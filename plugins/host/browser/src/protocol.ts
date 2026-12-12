@@ -34,6 +34,7 @@ export type BrowserActKind =
   | "downloads";
 
 export interface BrowserTabSummary {
+  readonly navigationRevision: number;
   readonly id: string;
   readonly url: string;
   readonly title: string;
@@ -52,6 +53,8 @@ export interface BrowserTabSummary {
 }
 
 export interface BrowserTabsState {
+  /** Monotonic across snapshots and notifications in the same main process. */
+  readonly revision: number;
   readonly tabs: readonly BrowserTabSummary[];
   readonly activeTabId: string | null;
 }
@@ -131,6 +134,8 @@ export interface BrowserDownloadEntry {
 }
 
 export interface BrowserDiagnosticsResult {
+  /** Generation of the active tab at read time, independent of an optional historical bucket. */
+  readonly navigationRevision: number;
   readonly tabId: string;
   readonly url: string;
   readonly navigationIndex?: number;

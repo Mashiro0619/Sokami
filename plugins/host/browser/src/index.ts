@@ -451,6 +451,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   const latestTabsById = new Map<string, BrowserTabSummary>();
   let latestActiveTabId: string | null = null;
+  let latestTabsRevision = 0;
   const sessionTabHints = new Map<string, string>();
   const lastActExpectation = new Map<
     string,
@@ -493,10 +494,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.platform.onBrowserEvent((event, payload) => {
     if (event === "tabsChanged" && typeof payload === "object" && payload !== null) {
       const state = payload as BrowserTabsState;
+      if (!Number.isSafeInteger(state.revision) || state.revision <= latestTabsRevision || !Array.isArray(state.tabs))
+        return;
+      latestTabsRevision = state.revision;
       latestTabsById.clear();
-      if (Array.isArray(state.tabs)) {
-        for (const t of state.tabs) latestTabsById.set(t.id, t);
-      }
+      for (const t of state.tabs) latestTabsById.set(t.id, t);
       latestActiveTabId = typeof state.activeTabId === "string" ? state.activeTabId : null;
       for (const [sid, tid] of sessionTabHints) {
         if (!latestTabsById.has(tid)) sessionTabHints.delete(sid);

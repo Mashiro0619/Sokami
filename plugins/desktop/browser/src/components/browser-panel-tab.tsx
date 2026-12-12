@@ -1,4 +1,4 @@
-// Right workbench panel tab hosting Sokami's isolated WebContentsView browser with serialized occlusion snapshot guard.
+// Right workbench panel tab hosting Sokami's isolated WebContentsView browser with navigation-scoped occlusion snapshots.
 
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { Translate } from "@sokami/desktop-i18n";
@@ -69,7 +69,9 @@ export interface BrowserPanelTabDeps {
   readonly t: Translate;
   readonly setViewport: (request: BrowserViewportRequest) => Promise<BrowserViewportResult>;
   readonly focusView: (tabId: string) => Promise<void>;
-  readonly onSnapshotCaptured: (tabId: string, dataUrl: string) => void;
+  readonly onSnapshotCaptured: (tabId: string, navigationRevision: number, dataUrl: string) => void;
+  readonly onRefreshTabs: () => Promise<void>;
+  readonly observeDiagnostics: () => () => void;
   readonly onCreateTab: (options?: { readonly url?: string; readonly ephemeral?: boolean }) => Promise<void>;
   readonly onActivateTab: (tabId: string) => Promise<void>;
   readonly onCloseTab: (tabId: string) => Promise<void>;
@@ -114,7 +116,11 @@ export function BrowserPanelTab(props: PanelTabComponentProps & { readonly deps:
   const activeUrl = activeTab?.url ?? "";
   const isBlank = activeTab === null || activeUrl === "" || activeUrl === "about:blank";
   const isHttps = activeUrl.startsWith("https://");
-  const snapshotUrl = activeTabId !== null ? view.snapshots[activeTabId] : undefined;
+  const snapshotUrl = view.snapshot;
+  useEffect(() => {
+    if (active && connected && asideOpen && shellView === "workbench" && view.diagnosticsOpen)
+      return deps.observeDiagnostics();
+  }, [active, connected, asideOpen, shellView, view.diagnosticsOpen, deps]);
 
   const [addressDraft, setAddressDraft] = useState(isBlank ? "" : activeUrl);
   const addressFocusedRef = useRef(false);
@@ -132,8 +138,6 @@ export function BrowserPanelTab(props: PanelTabComponentProps & { readonly deps:
     key: "",
   });
   const syncSeqRef = useRef(0);
-  const inFlightRef = useRef(false);
-  const queuedSyncRef = useRef<{ readonly key: string; readonly req: BrowserViewportRequest } | null>(null);
 
   // Sync address bar when tab or committed URL changes (without reverting an in-flight submit or active typing).
   const prevTabIdRef = useRef<string | null>(activeTabId);
@@ -156,45 +160,27 @@ export function BrowserPanelTab(props: PanelTabComponentProps & { readonly deps:
     }
   }, [activeTabId, activeUrl, isBlank]);
 
-  // Serialized, coalescing IPC queue: at most one `setViewport` call in flight; newer intents supersede pending ones.
+  // Main applies visibility synchronously. A slow capture must never delay a newer show intent.
   const enqueueViewport = useCallback(
     (key: string, req: BrowserViewportRequest, force = false) => {
-      if (!force && lastShownRef.current.key === key && queuedSyncRef.current === null) return;
-      queuedSyncRef.current = { key, req };
-      if (inFlightRef.current) return;
-
-      const drain = (): void => {
-        const next = queuedSyncRef.current;
-        if (next === null) {
-          inFlightRef.current = false;
-          return;
-        }
-        queuedSyncRef.current = null;
-        inFlightRef.current = true;
-        const seq = ++syncSeqRef.current;
-        const optimisticVisible = next.req.visible && next.req.tabId !== null;
-        lastShownRef.current = { tabId: next.req.tabId, visible: optimisticVisible, key: next.key };
-        void deps
-          .setViewport(next.req)
-          .then(
-            (res) => {
-              if (res.snapshotDataUrl !== undefined && res.snapshotTabId !== undefined) {
-                deps.onSnapshotCaptured(res.snapshotTabId, res.snapshotDataUrl);
-              }
-              if (seq !== syncSeqRef.current) return;
-            },
-            () => {
-              // Reset dedupe key on rejection so subsequent frames recover automatically.
-              if (seq === syncSeqRef.current) {
-                lastShownRef.current = { tabId: null, visible: false, key: "" };
-              }
-            },
+      if (!force && lastShownRef.current.key === key) return;
+      const seq = ++syncSeqRef.current;
+      lastShownRef.current = { tabId: req.tabId, visible: req.visible && req.tabId !== null, key };
+      void deps.setViewport(req).then(
+        (res) => {
+          if (
+            seq !== syncSeqRef.current ||
+            !res.snapshotDataUrl ||
+            !res.snapshotTabId ||
+            res.snapshotNavigationRevision === undefined
           )
-          .finally(() => {
-            drain();
-          });
-      };
-      drain();
+            return;
+          deps.onSnapshotCaptured(res.snapshotTabId, res.snapshotNavigationRevision, res.snapshotDataUrl);
+        },
+        () => {
+          if (seq === syncSeqRef.current) lastShownRef.current = { tabId: null, visible: false, key: "" };
+        },
+      );
     },
     [deps],
   );
@@ -325,7 +311,7 @@ export function BrowserPanelTab(props: PanelTabComponentProps & { readonly deps:
   // Only detach on unmount if this tab instance actually held the visible native view.
   useEffect(() => {
     return () => {
-      queuedSyncRef.current = null;
+      ++syncSeqRef.current;
       if (lastShownRef.current.visible) {
         lastShownRef.current = { tabId: null, visible: false, key: "" };
         void deps.setViewport({ tabId: null, visible: false, captureSnapshot: false }).catch(() => {});
@@ -356,6 +342,10 @@ export function BrowserPanelTab(props: PanelTabComponentProps & { readonly deps:
         <div className="flex flex-1 items-center justify-center gap-2 text-xs text-muted-foreground">
           <Spinner className="size-4" />
           <span>{t("browser.empty.disconnected")}</span>
+        </div>
+      ) : !view.loaded ? (
+        <div className="flex flex-1 items-center justify-center">
+          <Spinner />
         </div>
       ) : !view.available ? (
         <div className="flex flex-1 items-center justify-center p-6">
@@ -401,7 +391,7 @@ export function BrowserPanelTab(props: PanelTabComponentProps & { readonly deps:
             </EmptyContent>
           </Empty>
         </div>
-      ) : occluded && snapshotUrl !== undefined ? (
+      ) : occluded && snapshotUrl !== null ? (
         <img
           src={snapshotUrl}
           alt={t("browser.notice.snapshotAlt")}
@@ -635,6 +625,18 @@ export function BrowserPanelTab(props: PanelTabComponentProps & { readonly deps:
         </DropdownMenu>
       </div>
 
+      {view.tabsError ? (
+        <Alert variant="warning" className="shrink-0 rounded-none border-x-0 border-t-0 py-1.5">
+          <ShieldAlert className="size-3.5" />
+          <AlertDescription className="break-all text-xs">
+            {t("browser.tabs.failed", { message: view.tabsError })}
+            <Button size="xs" variant="outline" disabled={!connected} onClick={() => void deps.onRefreshTabs()}>
+              {t("browser.tabs.retry")}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
       {/* Inline error alert when last navigation failed or was blocked */}
       {activeTab?.lastError ? (
         <Alert variant="destructive" className="shrink-0 rounded-none border-x-0 border-t-0 py-1.5">
@@ -654,8 +656,9 @@ export function BrowserPanelTab(props: PanelTabComponentProps & { readonly deps:
             <ResizablePanel defaultSize="36%" minSize="18%">
               <BrowserDiagnosticsPanel
                 diagnostics={view.diagnostics}
-                loading={view.diagnosticsLoading}
-                canSendToAi={canSendToAi}
+                loading={view.diagnosticsLoading || !!activeTab?.loading}
+                error={view.diagnosticsError}
+                canSendToAi={canSendToAi && !view.tabsError}
                 t={t}
                 onRefresh={() => void deps.onRefreshDiagnostics()}
                 onClear={() => void deps.onClearDiagnostics()}

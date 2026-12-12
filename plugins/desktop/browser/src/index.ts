@@ -10,14 +10,19 @@ import type {} from "@sokami/desktop-native";
 import type {} from "@sokami/desktop-panel";
 import type {} from "@sokami/desktop-settings";
 import type {} from "@sokami/desktop-shell";
-import type { BrowserDiagnosticsResult, BrowserErrorCode, BrowserSettingsKey } from "@sokami/host-browser/protocol";
+import type {
+  BrowserDiagnosticsResult,
+  BrowserErrorCode,
+  BrowserSettingsKey,
+  BrowserTabsState,
+} from "@sokami/host-browser/protocol";
 import { createStore } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
 import { BrowserPanelTab, type BrowserPanelTabDeps } from "./components/browser-panel-tab.tsx";
 import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
-import { createBrowserViewStore } from "./store.ts";
+import { activePage, createBrowserViewStore } from "./store.ts";
 
 export const BROWSER_TAB_KIND = "browser";
 export const BROWSER_TAB_KEY = "main";
@@ -167,6 +172,20 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const store = createBrowserViewStore();
   const composerAvailable = createStore(false);
   let diagSeq = 0;
+  let tabsSeq = 0;
+  let epoch = 0;
+  let disposed = false;
+  let diagnosticViews = 0;
+  let diagTimer: ReturnType<typeof setTimeout> | undefined;
+  let queuedDiagnostics = false;
+
+  const stopDiagnostics = () => {
+    ++diagSeq;
+    queuedDiagnostics = false;
+    clearTimeout(diagTimer);
+    diagTimer = undefined;
+    store.setDiagnosticsLoading(false);
+  };
 
   let composer: ComposerService | undefined;
   ctx.plugin({
@@ -184,7 +203,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   // Always detach any native WebContentsView if the browser desktop plugin itself unloads.
   ctx.effect(() => () => {
-    void native.browser.setViewport({ tabId: null, visible: false, captureSnapshot: false }).catch(() => {});
+    disposed = true;
+    ++epoch;
+    stopDiagnostics();
+    void native.browser
+      .setViewport({ tabId: null, visible: false, captureSnapshot: false })
+      .catch((error) => ctx.logger.warn("browser detach failed", { error }));
   });
 
   const reportError = (error: unknown): void => {
@@ -208,41 +232,87 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     });
   };
 
-  const refreshTabs = async (): Promise<void> => {
-    if (host.connection.getSnapshot().state !== "connected") return;
+  const refreshDiagnostics = async (): Promise<void> => {
+    const page = activePage(store.get());
+    if (
+      disposed ||
+      !page ||
+      page.loading ||
+      !store.get().diagnosticsOpen ||
+      diagnosticViews === 0 ||
+      host.connection.getSnapshot().state !== "connected"
+    )
+      return;
+    const seq = ++diagSeq;
+    queuedDiagnostics = false;
+    clearTimeout(diagTimer);
+    diagTimer = undefined;
+    store.setDiagnosticsLoading(true);
     try {
-      const next = await host.request("browser/listTabs", {});
-      store.setTabs(next);
-    } catch (error) {
-      if (isUnavailableError(error)) {
-        store.setUnavailable();
+      const result = await host.request("browser/diagnostics", { tabId: page.id });
+      if (seq !== diagSeq) return;
+      if (result.tabId !== page.id || result.navigationRevision !== page.navigationRevision) {
+        store.setDiagnosticsLoading(false);
+        await refreshTabs();
+        return;
       }
+      store.setDiagnostics(result);
+    } catch (error) {
+      if (seq === diagSeq) store.setDiagnosticsError(errorMessage(error));
+    } finally {
+      if (seq === diagSeq && queuedDiagnostics) scheduleDiagnostics();
     }
   };
 
-  const refreshDiagnostics = async (): Promise<void> => {
-    const seq = ++diagSeq;
-    const activeTabId = store.get().activeTabId;
-    if (activeTabId === null || host.connection.getSnapshot().state !== "connected") {
-      store.setDiagnostics(null);
+  const scheduleDiagnostics = (): void => {
+    if (!diagnosticViews || !store.get().diagnosticsOpen || diagTimer !== undefined || disposed) return;
+    if (store.get().diagnosticsLoading) {
+      queuedDiagnostics = true;
       return;
     }
-    store.setDiagnosticsLoading(true);
+    diagTimer = setTimeout(() => {
+      diagTimer = undefined;
+      void refreshDiagnostics();
+    }, 150);
+  };
+
+  const acceptTabs = (next: BrowserTabsState): void => {
+    const prev = activePage(store.get());
+    if (!store.setTabs(next)) return;
+    const page = activePage(store.get());
+    if (page?.id !== prev?.id || page?.navigationRevision !== prev?.navigationRevision || page?.url !== prev?.url) {
+      stopDiagnostics();
+      if (page) void refreshDiagnostics();
+    } else if (page) scheduleDiagnostics();
+  };
+
+  const refreshTabs = async (): Promise<void> => {
+    if (disposed || host.connection.getSnapshot().state !== "connected") return;
+    const generation = epoch;
+    const seq = ++tabsSeq;
+    const before = store.get().tabsRevision;
     try {
-      const diag = await host.request("browser/diagnostics", { tabId: activeTabId });
-      if (seq !== diagSeq || store.get().activeTabId !== activeTabId) return;
-      store.setDiagnostics(diag);
-    } catch {
-      if (seq === diagSeq) store.setDiagnosticsLoading(false);
+      const next = await host.request("browser/listTabs", {});
+      if (generation === epoch) acceptTabs(next);
+    } catch (error) {
+      if (generation !== epoch || seq !== tabsSeq || store.get().tabsRevision !== before) return;
+      if (isUnavailableError(error)) store.setUnavailable();
+      else store.setTabsError(errorMessage(error));
     }
   };
 
   ctx.effect(() =>
+    host.connection.subscribe(() => {
+      if (host.connection.getSnapshot().state === "connected") return;
+      ++epoch;
+      stopDiagnostics();
+      store.reset();
+    }),
+  );
+
+  ctx.effect(() =>
     host.onNotification("browser/tabsChanged", (payload) => {
-      store.setTabs(payload);
-      if (store.get().diagnosticsOpen) {
-        void refreshDiagnostics();
-      }
+      if (!disposed && host.connection.getSnapshot().state === "connected") acceptTabs(payload);
     }),
   );
 
@@ -297,7 +367,14 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     t: i18n.t,
     setViewport: (req) => native.browser.setViewport(req),
     focusView: (tabId) => native.browser.focusView(tabId),
-    onSnapshotCaptured: (tabId, dataUrl) => store.setSnapshot(tabId, dataUrl),
+    onSnapshotCaptured: store.setSnapshot,
+    onRefreshTabs: refreshTabs,
+    observeDiagnostics: () => {
+      if (++diagnosticViews === 1) void refreshDiagnostics();
+      return () => {
+        if (--diagnosticViews === 0) stopDiagnostics();
+      };
+    },
     onCreateTab: async (opts) => {
       try {
         await host.request("browser/createTab", {
@@ -315,7 +392,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       try {
         await host.request("browser/activateTab", { tabId });
         await refreshTabs();
-        if (store.get().diagnosticsOpen) void refreshDiagnostics();
       } catch (error) {
         reportError(error);
       }
@@ -354,16 +430,21 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     },
     onToggleDiagnostics: async () => {
       const next = !store.get().diagnosticsOpen;
+      if (!next) stopDiagnostics();
       store.setDiagnosticsOpen(next);
-      if (next) await refreshDiagnostics();
     },
     onRefreshDiagnostics: refreshDiagnostics,
     onClearDiagnostics: async () => {
       const tabId = store.get().activeTabId;
       if (tabId === null) return;
       try {
+        const revision = activePage(store.get())?.navigationRevision;
         await host.request("browser/diagnostics", { tabId, clear: true });
-        await refreshDiagnostics();
+        const page = activePage(store.get());
+        if (page?.id === tabId && page.navigationRevision === revision) {
+          store.setDiagnostics(null);
+          await refreshDiagnostics();
+        }
         await refreshTabs();
       } catch (error) {
         reportError(error);
@@ -374,8 +455,15 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         toast.error(i18n.t("browser.diag.composerUnavailable"));
         return;
       }
-      const diag = store.get().diagnostics;
-      if (diag === null || diag.tabId !== store.get().activeTabId) {
+      const state = store.get();
+      const diag = state.diagnostics;
+      if (
+        !diag ||
+        state.diagnosticsError ||
+        state.tabsError ||
+        diag.tabId !== state.activeTabId ||
+        diag.navigationRevision !== activePage(state)?.navigationRevision
+      ) {
         toast.info(i18n.t("browser.diag.quoteEmpty"));
         return;
       }
@@ -389,7 +477,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         return;
       }
       composer.addQuote({
-        id: `browser-diag-${diag.tabId}`,
+        id: `browser-diag-${diag.tabId}-${diag.navigationRevision}`,
         kind: "diagnostic",
         label: i18n.t("browser.diag.quoteLabel", { count: total }),
         detail: diag.url,

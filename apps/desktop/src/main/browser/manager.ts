@@ -63,6 +63,7 @@ const POPUP_RATE_LIMIT = 3;
 const ALLOWED_POPUP_DISPOSITIONS = new Set(["foreground-tab", "background-tab", "new-window"]);
 
 export interface BrowserTabRecordSummary {
+  readonly navigationRevision: number;
   readonly id: string;
   readonly url: string;
   readonly title: string;
@@ -99,6 +100,8 @@ interface TabEntry {
   pendingBlockReason: string | null;
   pendingBlockNavSeq: number;
   navSeq: number;
+  /** Changes on every main-frame navigation, including page-initiated and same-URL reloads. */
+  navigationRevision: number;
   opQueue: Promise<void>;
   popupTimestamps: number[];
   cachedSnapshot: CachedSnapshot | null;
@@ -194,6 +197,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
   const activeTimers = new Set<ReturnType<typeof setTimeout>>();
   const sessionDefaultTab = new Map<string, string>();
   const freeEphemeralSlots: number[] = Array.from({ length: MAX_TABS }, (_v, i) => i);
+  let tabsRevision = 0;
   let activeTabId: string | null = null;
   let disposed = false;
   let notifyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -250,11 +254,27 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
     });
   }
 
+  function invalidatePage(tab: TabEntry): void {
+    tab.navigationRevision++;
+    tab.cachedSnapshot = null;
+  }
+
+  function cachedViewport(tab: TabEntry): BrowserViewportResult {
+    const snapshot = tab.cachedSnapshot;
+    if (!snapshot || tab.loading || snapshot.url !== tab.url) return {};
+    return {
+      snapshotTabId: tab.id,
+      snapshotNavigationRevision: tab.navigationRevision,
+      snapshotDataUrl: `data:${snapshot.mimeType};base64,${snapshot.dataBase64}`,
+    };
+  }
+
   function summaryOf(tab: TabEntry): BrowserTabRecordSummary {
     const counts = tab.diagnostics.getErrorCounts();
     const dlg = tab.cdp.currentDialog;
     return {
       id: tab.id,
+      navigationRevision: tab.navigationRevision,
       url: sanitizeDisplayUrl(tab.url, 2048),
       title: tab.title,
       loading: tab.loading,
@@ -270,10 +290,12 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
   }
 
   function statePayload(): {
+    readonly revision: number;
     readonly tabs: readonly BrowserTabRecordSummary[];
     readonly activeTabId: string | null;
   } {
     return {
+      revision: ++tabsRevision,
       tabs: [...tabs.values()].map(summaryOf),
       activeTabId,
     };
@@ -777,6 +799,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
       pendingBlockReason: null,
       pendingBlockNavSeq: 0,
       navSeq: 0,
+      navigationRevision: 0,
       opQueue: Promise.resolve(),
       popupTimestamps: [],
       cachedSnapshot: null,
@@ -899,6 +922,12 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
       });
     });
 
+    wc.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
+      if (!isMainFrame) return;
+      if (!isSameDocument) tab.loading = true;
+      invalidatePage(tab);
+      emitTabsChanged(true);
+    });
     wc.on("did-start-loading", () => {
       tab.loading = true;
       tab.lastError = null;
@@ -913,7 +942,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
       emitTabsChanged();
     });
     wc.on("did-navigate", (_event, url) => {
-      if (tab.url !== url) tab.cachedSnapshot = null;
+      invalidatePage(tab);
       tab.url = url;
       tab.lastError = null;
       tab.cdp.clearCrashedFlag();
@@ -923,7 +952,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
     wc.on("did-navigate-in-page", (_event, url, isMainFrame) => {
       if (!isMainFrame) return;
       tab.url = url;
-      tab.cachedSnapshot = null;
+      invalidatePage(tab);
       syncNavFlags(tab);
       emitTabsChanged();
     });
@@ -933,6 +962,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
     });
     wc.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
       if (!isMainFrame || errorCode === -3) return;
+      invalidatePage(tab);
       const message = `${errorDescription} (${errorCode})`;
       tab.loading = false;
       tab.lastError = message;
@@ -959,7 +989,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
       });
       tab.loading = false;
       tab.lastError = message;
-      tab.cachedSnapshot = null;
+      invalidatePage(tab);
       tab.diagnostics.recordPageError({
         ts: Date.now(),
         kind: "crash",
@@ -1504,54 +1534,63 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
         clipped !== null;
 
       if (!shouldShow) {
-        let snapshotDataUrl: string | undefined;
-        let snapshotTabId: string | undefined;
         const snapTarget = request.tabId !== null ? targetTab : previousTab;
-        if (
+        const canCapture =
           request.captureSnapshot === true &&
-          snapTarget !== undefined &&
+          snapTarget &&
           !snapTarget.disposed &&
-          snapTarget.attachedWindow === ownerWindow
-        ) {
-          try {
-            const captured = await captureBrowserScreenshot({
-              wc: snapTarget.view.webContents,
-              cdp: snapTarget.cdp,
-              refStore: snapTarget.refStore,
-              currentUrl: snapTarget.url,
-              cachedSnapshot: snapTarget.cachedSnapshot,
-              isVisibleOnScreen: isTabVisibleOnScreen(snapTarget),
-              format: "png",
-              quality: 85,
-              timeoutMs: OCCLUSION_CAPTURE_TIMEOUT_MS,
-            });
-            snapTarget.cachedSnapshot = captured.snapshot;
-            snapshotDataUrl = `data:${captured.snapshot.mimeType};base64,${captured.snapshot.dataBase64}`;
-            snapshotTabId = snapTarget.id;
-          } catch {
-            // No cached surface yet.
-          }
-        }
-        if (disposed || ownerWindow.isDestroyed() || windowViewportSeq.get(ownerWindow) !== seq) {
-          return {};
-        }
-        const currentAttachedId = windowActiveTab.get(ownerWindow);
-        const currentAttached = currentAttachedId !== undefined ? tabs.get(currentAttachedId) : undefined;
-        if (currentAttached !== undefined) {
-          if (request.tabId === currentAttached.id || request.captureSnapshot === true) {
-            if (currentAttached.viewVisible) {
-              try {
-                currentAttached.view.setVisible(false);
-              } catch {
-                detachTabFromWindow(currentAttached);
-              }
-              currentAttached.viewVisible = false;
+          !snapTarget.view.webContents.isDestroyed() &&
+          !snapTarget.view.webContents.isCrashed() &&
+          !snapTarget.loading &&
+          snapTarget.attachedWindow === ownerWindow &&
+          snapTarget.viewVisible;
+        const navigationRevision = snapTarget?.navigationRevision;
+        // Capture the currently composited viewport before hiding it. The offscreen CDP path requires
+        // multiple asynchronous steps and can wait for a new frame after the view is already hidden.
+        const capture =
+          canCapture && snapTarget
+            ? withTimeout(
+                snapTarget.view.webContents.capturePage(),
+                OCCLUSION_CAPTURE_TIMEOUT_MS,
+                "Viewport capture timed out",
+              )
+            : null;
+        if (previousTab !== undefined) {
+          if (request.tabId !== previousTab.id && request.captureSnapshot !== true) detachTabFromWindow(previousTab);
+          else if (previousTab.viewVisible) {
+            try {
+              previousTab.view.setVisible(false);
+            } catch {
+              detachTabFromWindow(previousTab);
             }
-          } else {
-            detachTabFromWindow(currentAttached);
+            previousTab.viewVisible = false;
           }
         }
-        return snapshotDataUrl !== undefined && snapshotTabId !== undefined ? { snapshotDataUrl, snapshotTabId } : {};
+        if (!capture || !snapTarget || navigationRevision === undefined) return {};
+        // A hidden or destroyed surface can legitimately have no frame available.
+        const captured = await capture.catch(() => null);
+        if (
+          disposed ||
+          ownerWindow.isDestroyed() ||
+          windowViewportSeq.get(ownerWindow) !== seq ||
+          snapTarget.disposed ||
+          snapTarget.attachedWindow !== ownerWindow ||
+          snapTarget.loading ||
+          snapTarget.navigationRevision !== navigationRevision
+        )
+          return {};
+        if (!captured || captured.isEmpty()) return cachedViewport(snapTarget);
+        const { width, height } = captured.getSize();
+        const dataBase64 = captured.toPNG().toString("base64");
+        snapTarget.cachedSnapshot = {
+          url: snapTarget.url,
+          mimeType: "image/png",
+          dataBase64,
+          width,
+          height,
+          capturedAt: Date.now(),
+        };
+        return cachedViewport(snapTarget);
       }
 
       if (previousTab !== undefined && previousTab.id !== targetTab.id) {
@@ -1559,14 +1598,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
       }
       if (targetTab.attachedWindow !== null && targetTab.attachedWindow !== ownerWindow) {
         if (targetTab.attachedWindow.isFocused() && !ownerWindow.isFocused()) {
-          const snap = targetTab.cachedSnapshot;
-          if (snap !== null && snap.url === targetTab.url) {
-            return {
-              snapshotDataUrl: `data:${snap.mimeType};base64,${snap.dataBase64}`,
-              snapshotTabId: targetTab.id,
-            };
-          }
-          return {};
+          return cachedViewport(targetTab);
         }
         detachTabFromWindow(targetTab);
       }
@@ -1670,8 +1702,9 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
           }
           await wipeSessionCompletely(targetSession);
           for (const t of tabs.values()) {
-            if (t.targetSession === targetSession) t.cachedSnapshot = null;
+            if (t.targetSession === targetSession) invalidatePage(t);
           }
+          emitTabsChanged(true);
           return { cleared: true };
         }
 
@@ -1898,6 +1931,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
               networkErrors: [],
               pageErrors: [],
               requestDetail: detail,
+              navigationRevision: tab.navigationRevision,
               summary: tab.diagnostics.getCurrentSummary(),
             };
           }
@@ -1922,6 +1956,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
           const dlg = tab.cdp.currentDialog;
           return {
             ...res,
+            navigationRevision: tab.navigationRevision,
             ...(dlg !== null ? { pendingDialog: { type: dlg.type, message: dlg.message } } : {}),
             downloads: tab.downloadLedger.list(),
           };
@@ -1937,6 +1972,7 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
             const ref = parseOptionalString(params, "ref");
             const selector = parseOptionalString(params, "selector");
             const annotate = parseOptionalBoolean(params, "annotate") === true;
+            const navigationRevision = tab.navigationRevision;
             const { snapshot, cached, annotations } = await captureBrowserScreenshot({
               wc: tab.view.webContents,
               cdp: tab.cdp,
@@ -1953,6 +1989,9 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
               timeoutMs: LIVE_CAPTURE_TIMEOUT_MS,
               ...(signal !== undefined ? { signal } : {}),
             });
+            assertAlive(tab, signal);
+            if (tab.navigationRevision !== navigationRevision || tab.url !== snapshot.url)
+              throw new BrowserManagerError("platform.browser_failed", "The page changed during screenshot capture");
             if (!fullPage && ref === undefined && selector === undefined && !annotate && !cached) {
               tab.cachedSnapshot = snapshot;
             }

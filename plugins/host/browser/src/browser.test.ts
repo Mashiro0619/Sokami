@@ -174,7 +174,7 @@ function setupHarness(options: {
 
 describe("@sokami/host-browser", () => {
   it("registers 7 dynamic tools gated by browser.enabled and marks browser_eval as forceAsk", async () => {
-    const h = setupHarness({ handler: async () => ({ tabs: [], activeTabId: null }) });
+    const h = setupHarness({ handler: async () => ({ revision: 1, tabs: [], activeTabId: null }) });
     await h.ready;
     try {
       const tools = h.resolveTools();
@@ -269,10 +269,11 @@ describe("@sokami/host-browser", () => {
   });
 
   it("forwards platform tabsChanged and reveal notifications to ctx.rpc", async () => {
-    const h = setupHarness({ handler: async () => ({ tabs: [], activeTabId: null }) });
+    const h = setupHarness({ handler: async () => ({ revision: 1, tabs: [], activeTabId: null }) });
     await h.ready;
     try {
-      h.emitBrowserEvent("tabsChanged", { tabs: [], activeTabId: null });
+      h.emitBrowserEvent("tabsChanged", { revision: 2, tabs: [], activeTabId: null });
+      h.emitBrowserEvent("tabsChanged", { revision: 1, tabs: [], activeTabId: null });
       h.emitBrowserEvent("reveal", { tabId: "brw_01" });
       assert.equal(h.notifications.length, 2);
       assert.equal(h.notifications[0]?.method, "browser/tabsChanged");
@@ -324,6 +325,7 @@ describe("@sokami/host-browser", () => {
       );
       // Another session makes localhost active, while ses_a stays bound to persistent bank tab.
       h.emitBrowserEvent("tabsChanged", {
+        revision: 1,
         activeTabId: "brw_local",
         tabs: [
           {
@@ -459,6 +461,7 @@ describe("@sokami/host-browser", () => {
 
       // Even on localhost, `upload` must ALWAYS enforce forceAsk.
       h.emitBrowserEvent("tabsChanged", {
+        revision: 1,
         activeTabId: "brw_01",
         tabs: [
           {

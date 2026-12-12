@@ -141,7 +141,7 @@ export interface BrowserViewportRequest {
   readonly tabId: string | null;
   readonly bounds?: BrowserViewportBounds;
   readonly visible: boolean;
-  /** When hiding a visible tab (e.g. behind a dialog/popover), capture a static snapshot first. */
+  /** When hiding a visible tab (e.g. behind a dialog/popover), optionally return a static snapshot for the same navigation. */
   readonly captureSnapshot?: boolean;
 }
 
@@ -149,6 +149,7 @@ export interface BrowserViewportRequest {
 export interface BrowserViewportResult {
   readonly snapshotDataUrl?: string;
   readonly snapshotTabId?: string;
+  readonly snapshotNavigationRevision?: number;
 }
 
 /** Stages an HTML/SVG artifact document behind `sokami-artifact://` with authoritative HTTP CSP headers. */

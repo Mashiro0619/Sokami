@@ -118,6 +118,8 @@ declare module "@deepseek-ai/cordis" {
 
 | `ctx.native` 的方法 | 做什么 | 兑现为 |
 |---|---|---|
+| `browser.setViewport(request)` | 同步本窗口内置浏览器的位置与遮挡状态，遮挡时可请求静态帧 | 有可用帧时一并返回 `snapshotTabId`、`snapshotNavigationRevision` 和 `snapshotDataUrl` |
+| `browser.focusView(tabId)` | 将焦点移到本窗口挂载的浏览器视图 | 无 |
 | `window.isFocused()` | 查询主进程本窗口此刻是否有焦点 | `boolean` |
 | `window.flashFrame(flash)` | 闪烁或停止闪烁任务栏图标 | 无 |
 | `window.setTitleBarOverlay({ color, symbolColor })` | 设置标题栏按钮区的底色与符号色，两个值都是 `#rrggbb` | 无 |

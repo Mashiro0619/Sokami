@@ -2,6 +2,7 @@
 
 import type { Translate } from "@sokami/desktop-i18n";
 import type { BrowserDiagnosticsResult } from "@sokami/host-browser/protocol";
+import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { ScrollArea } from "@sokami/ui-desktop/components/scroll-area";
@@ -16,6 +17,7 @@ type FilterTab = "all" | "console" | "network" | "page";
 export interface BrowserDiagnosticsPanelProps {
   readonly diagnostics: BrowserDiagnosticsResult | null;
   readonly loading: boolean;
+  readonly error: string | null;
   readonly canSendToAi: boolean;
   readonly t: Translate;
   readonly onRefresh: () => void;
@@ -33,7 +35,7 @@ function formatTime(ts: number): string {
 }
 
 export function BrowserDiagnosticsPanel(props: BrowserDiagnosticsPanelProps) {
-  const { diagnostics, loading, canSendToAi, t } = props;
+  const { diagnostics, loading, error, canSendToAi, t } = props;
   const [filter, setFilter] = useState<FilterTab>("all");
 
   const consoleLogs = diagnostics?.consoleLogs ?? [];
@@ -80,8 +82,8 @@ export function BrowserDiagnosticsPanel(props: BrowserDiagnosticsPanelProps) {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-card">
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-2 py-1">
-        <div className="flex min-w-0 items-center gap-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-b border-border px-2 py-1">
+        <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
           <Tabs value={filter} onValueChange={(v) => setFilter(v as FilterTab)}>
             <TabsList className="h-6">
               <TabsTrigger value="all" className="h-5 px-2 text-xs">
@@ -105,7 +107,7 @@ export function BrowserDiagnosticsPanel(props: BrowserDiagnosticsPanelProps) {
             <Button
               size="xs"
               variant={issueCount > 0 ? "secondary" : "ghost"}
-              disabled={issueCount === 0}
+              disabled={issueCount === 0 || error !== null}
               onClick={props.onSendToAi}
               className="gap-1"
             >
@@ -126,7 +128,18 @@ export function BrowserDiagnosticsPanel(props: BrowserDiagnosticsPanelProps) {
       </div>
 
       <ScrollArea className="min-h-0 flex-1">
-        {rows.length === 0 ? (
+        {error !== null ? (
+          <Alert variant="warning" className="rounded-none border-x-0 border-t-0">
+            <AlertTriangle aria-hidden="true" />
+            <AlertDescription className="break-all text-xs">
+              {t(diagnostics ? "browser.diag.stale" : "browser.diag.failed", { message: error })}
+              <Button size="xs" variant="outline" disabled={loading} onClick={props.onRefresh}>
+                {t("browser.diag.refresh")}
+              </Button>
+            </AlertDescription>
+          </Alert>
+        ) : null}
+        {rows.length === 0 && (error !== null || loading) ? null : rows.length === 0 ? (
           <div className="px-3 py-6 text-center text-xs text-muted-foreground">{t("browser.diag.empty")}</div>
         ) : (
           <div className="divide-y divide-border font-mono text-xs">

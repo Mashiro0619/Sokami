@@ -11,6 +11,8 @@
 - 方法：`browser/listTabs`、`browser/createTab`、`browser/activateTab`、`browser/closeTab`、`browser/navigate`、`browser/diagnostics`、`browser/clearData`、`browser/screenshot`、`browser/openDevTools`（全部默认仅允许本地连接调用，`allowRemote: false`）。
 - 通知：`browser/tabsChanged`、`browser/reveal`。
 
+`browser/listTabs` 与 `browser/tabsChanged` 返回同一主进程内单调递增的 `revision`。标签摘要及 `browser/diagnostics` 返回当前页面的 `navigationRevision`。同网址重载也会使旧代次失效。历史诊断的 `navigationIndex` 仅用于选择日志分桶。截图跨越导航时拒绝返回，避免把旧页面内容误认为当前页面。
+
 ## Agent 工具（7 个）
 
 | 工具名 | 类别 | 并发 | 说明 |
