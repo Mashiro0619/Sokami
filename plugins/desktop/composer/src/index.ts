@@ -16,7 +16,12 @@ import { Composer } from "./components/composer.tsx";
 import { ComposerSettingsSection } from "./components/composer-settings.tsx";
 import type { MentionCandidate } from "./components/mention-popover.tsx";
 import { createDrafts } from "./draft.ts";
-import type { ComposerInjected, ComposerSettingsInjected } from "./entries.ts";
+import {
+  type ComposerInjected,
+  type ComposerSettingsInjected,
+  INPUT_MAX_LENGTH,
+  MAX_ATTACHMENTS_PER_PLACE,
+} from "./entries.ts";
 import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createComposerFlow } from "./send.ts";
@@ -61,8 +66,6 @@ export const Config = z.strictObject({});
 
 /** Maximum pasted-text payload kept inline inside `UserAttachment` (32 KiB; larger spills to disk-only resource). */
 const INLINE_PASTE_MAX_BYTES = 32 * 1024;
-/** Maximum attachments per message (mirrors Host `turnStartSchema` / `draftSetSchema`). */
-const MAX_ATTACHMENTS_PER_PLACE = 20;
 /** Maximum single attachment byte size (25 MiB — checked BEFORE reading into renderer memory). */
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 /** Only formats decoded by Host image pipeline and supported by LLM vision APIs (.bmp/.svg stay `"file"`). */
@@ -134,6 +137,15 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   const store = createComposerViewStore();
   const loadingThumbs = new Set<ResourceId>();
+  let lastAttachments = store.getSnapshot().attachmentsByPlace;
+  ctx.effect(() =>
+    store.subscribe(() => {
+      const current = store.getSnapshot();
+      if (lastAttachments === current.attachmentsByPlace) return;
+      lastAttachments = current.attachmentsByPlace;
+      if (Object.keys(current.thumbnails).length) store.actions.trimThumbnails();
+    }),
+  );
 
   const hydrateThumbnail = (resourceId: ResourceId): void => {
     if (store.getSnapshot().thumbnails[resourceId] !== undefined || loadingThumbs.has(resourceId)) return;
@@ -278,94 +290,132 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   };
 
   const remainingCapacity = (target: Target): number => {
-    const count = store.getSnapshot().attachmentsByPlace[placeKey(target)]?.length ?? 0;
-    return Math.max(0, MAX_ATTACHMENTS_PER_PLACE - count);
-  };
-
-  const attachStaged = (target: Target, att: UserAttachment): void => {
+    const state = store.getSnapshot();
     const key = placeKey(target);
-    store.actions.ensure(target);
-    store.actions.addAttachment(key, att);
-    if (att.kind === "image") hydrateThumbnail(att.resourceId);
-    drafts.save(target);
+    return Math.max(
+      0,
+      MAX_ATTACHMENTS_PER_PLACE -
+        (state.attachmentsByPlace[key]?.length ?? 0) -
+        (state.places[key]?.staging?.length ?? 0),
+    );
   };
 
-  const onAttachFiles = async (target: Target, files: readonly File[]): Promise<void> => {
+  type Upload = { name: string; run: () => Promise<UserAttachment>; paste?: string };
+  const stageUploads = async (target: Target, uploads: readonly Upload[]) => {
     if (!canModifyAttachments(target)) return;
-    const sessionId = target.kind === "session" ? target.sessionId : null;
-    for (const file of files) {
-      if (remainingCapacity(target) <= 0) {
-        toast.warning(i18n.t("composer.attach.maxReached", { max: MAX_ATTACHMENTS_PER_PLACE }));
-        break;
-      }
-      if (file.size > MAX_ATTACHMENT_BYTES) {
-        toast(i18n.t("composer.attach.fileTooLarge", { name: file.name || "file" }));
-        continue;
-      }
-      const isImage = isImagePathOrMime(file.name, file.type);
-      const kind = isImage ? "image" : "file";
+    const key = placeKey(target);
+    const pending = uploads.slice(0, remainingCapacity(target)).map((item) => ({ ...item, id: crypto.randomUUID() }));
+    if (pending.length < uploads.length)
+      toast.warning(i18n.t("composer.attach.maxReached", { max: MAX_ATTACHMENTS_PER_PLACE }));
+    if (!pending.length) return;
+    store.actions.ensure(target);
+    store.actions.beginStaging(
+      key,
+      pending.map(({ id, name }) => ({ id, name })),
+    );
+    const reserved = (id: string) => store.getSnapshot().places[key]?.staging?.some((item) => item.id === id);
+    for (const upload of pending) {
+      if (!reserved(upload.id)) continue;
       try {
-        const diskPath = native.files.getPathForFile(file);
-        if (diskPath !== "") {
-          const { resource } = await host.request("resource/stageFile", { filePath: diskPath, kind, sessionId });
-          attachStaged(target, toAttachment(resource, kind));
+        const attachment = await upload.run();
+        if (!reserved(upload.id)) continue;
+        if ((store.getSnapshot().attachmentsByPlace[key]?.length ?? 0) >= MAX_ATTACHMENTS_PER_PLACE) {
+          toast.warning(i18n.t("composer.attach.maxReached", { max: MAX_ATTACHMENTS_PER_PLACE }));
           continue;
         }
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        const dataBase64 = bytesToBase64(bytes);
-        const mimeType = file.type || (isImage ? "image/png" : "application/octet-stream");
-        const { resource } = await host.request("resource/stageUpload", {
-          dataBase64,
-          kind,
-          mimeType,
-          filename: file.name || (isImage ? "clipboard.png" : "attachment"),
-          sessionId,
-        });
-        attachStaged(target, toAttachment(resource, kind));
+        store.actions.addAttachment(key, attachment);
+        if (attachment.kind === "image") hydrateThumbnail(attachment.resourceId);
+        drafts.save(target);
       } catch (error) {
-        logger.warn("failed to attach file", { name: file.name, error });
-        toast.error(i18n.t("composer.attach.uploadFailed", { name: file.name || "file" }));
+        logger.warn("failed to prepare attachment", { name: upload.name, error });
+        if (upload.paste && reserved(upload.id)) {
+          const text = store.getSnapshot().places[key]?.text ?? "";
+          const restored = text ? `${text}\n${upload.paste}` : upload.paste;
+          if (restored.length <= INPUT_MAX_LENGTH) {
+            drafts.change(target, restored, false);
+            toast.warning(i18n.t("composer.attach.pasteRestored"));
+            continue;
+          }
+        }
+        toast.error(i18n.t("composer.attach.uploadFailed", { name: upload.name }));
+      } finally {
+        store.actions.finishStaging(key, upload.id);
       }
     }
   };
 
-  const onPickFiles = async (target: Target): Promise<void> => {
+  const onAttachFiles = async (target: Target, files: readonly File[]) => {
+    const sessionId = target.kind === "session" ? target.sessionId : null;
+    const uploads: Upload[] = [];
+    for (const file of files) {
+      const name = file.name || "file";
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        toast.warning(i18n.t("composer.attach.fileTooLarge", { name }));
+        continue;
+      }
+      const image = isImagePathOrMime(file.name, file.type);
+      const kind = image ? "image" : "file";
+      uploads.push({
+        name,
+        run: async () => {
+          const filePath = native.files.getPathForFile(file);
+          if (filePath) {
+            const { resource } = await host.request("resource/stageFile", { filePath, kind, sessionId });
+            return toAttachment(resource, kind);
+          }
+          const { resource } = await host.request("resource/stageUpload", {
+            dataBase64: bytesToBase64(new Uint8Array(await file.arrayBuffer())),
+            kind,
+            mimeType: file.type || (image ? "image/png" : "application/octet-stream"),
+            filename: file.name || (image ? "clipboard.png" : "attachment"),
+            sessionId,
+          });
+          return toAttachment(resource, kind);
+        },
+      });
+    }
+    await stageUploads(target, uploads);
+  };
+
+  const onPickFiles = async (target: Target) => {
     if (!canModifyAttachments(target)) return;
     if (remainingCapacity(target) <= 0) {
       toast.warning(i18n.t("composer.attach.maxReached", { max: MAX_ATTACHMENTS_PER_PLACE }));
-      return;
-    }
-    let paths: string[];
-    try {
-      paths = await native.dialog.pickFiles({ title: i18n.t("composer.attach.pickTitle"), multiple: true });
-    } catch (error) {
-      logger.warn("file picker failed", { error });
       return;
     }
     const sessionId = target.kind === "session" ? target.sessionId : null;
-    for (const filePath of paths) {
-      if (remainingCapacity(target) <= 0) {
-        toast.warning(i18n.t("composer.attach.maxReached", { max: MAX_ATTACHMENTS_PER_PLACE }));
-        break;
-      }
-      const namePart = filePath.split(/[/\\]/).pop() ?? filePath;
-      const kind = isImagePathOrMime(namePart) ? "image" : "file";
-      try {
-        const { resource } = await host.request("resource/stageFile", { filePath, kind, sessionId });
-        attachStaged(target, toAttachment(resource, kind));
-      } catch (error) {
-        logger.warn("failed to stage picked file", { filePath, error });
-        toast.error(i18n.t("composer.attach.uploadFailed", { name: namePart }));
-      }
+    const picker = { id: crypto.randomUUID(), name: i18n.t("composer.attach.pickTitle") };
+    const key = placeKey(target);
+    store.actions.ensure(target);
+    store.actions.beginStaging(key, [picker]);
+    let paths: string[];
+    try {
+      paths = await native.dialog.pickFiles({ title: picker.name, multiple: true });
+      if (!store.getSnapshot().places[key]?.staging?.some((item) => item.id === picker.id)) return;
+    } catch (error) {
+      logger.warn("file picker failed", { error });
+      toast.error(i18n.t("composer.attach.uploadFailed", { name: picker.name }));
+      return;
+    } finally {
+      store.actions.finishStaging(key, picker.id);
     }
+    await stageUploads(
+      target,
+      paths.map((filePath) => {
+        const name = filePath.split(/[/\\]/).pop() ?? filePath;
+        const kind = isImagePathOrMime(name) ? "image" : "file";
+        return {
+          name,
+          run: async () => {
+            const { resource } = await host.request("resource/stageFile", { filePath, kind, sessionId });
+            return toAttachment(resource, kind);
+          },
+        };
+      }),
+    );
   };
 
-  const onPasteLargeText = async (target: Target, text: string): Promise<void> => {
-    if (!canModifyAttachments(target)) return;
-    if (remainingCapacity(target) <= 0) {
-      toast.warning(i18n.t("composer.attach.maxReached", { max: MAX_ATTACHMENTS_PER_PLACE }));
-      return;
-    }
+  const onPasteLargeText = async (target: Target, text: string) => {
     const sessionId = target.kind === "session" ? target.sessionId : null;
     const bytes = new TextEncoder().encode(text);
     if (bytes.byteLength > MAX_ATTACHMENT_BYTES) {
@@ -374,27 +424,27 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     }
     const lineCount = text.split(/\r?\n/).length;
     const charCount = text.length;
-    try {
-      const { resource } = await host.request("resource/stageUpload", {
-        dataBase64: bytesToBase64(bytes),
-        kind: "paste",
-        mimeType: "text/plain",
-        filename: "paste.txt",
-        sessionId,
-        meta: { lineCount, charCount },
-      });
-      attachStaged(
-        target,
-        toAttachment(resource, "paste", {
-          ...(bytes.byteLength <= INLINE_PASTE_MAX_BYTES ? { inlineText: text } : {}),
-          lineCount,
-          charCount,
-        }),
-      );
-    } catch (error) {
-      logger.warn("failed to stage large paste", { error });
-      toast.error(i18n.t("composer.attach.uploadFailed", { name: "paste.txt" }));
-    }
+    await stageUploads(target, [
+      {
+        name: "paste.txt",
+        paste: text,
+        run: async () => {
+          const { resource } = await host.request("resource/stageUpload", {
+            dataBase64: bytesToBase64(bytes),
+            kind: "paste",
+            mimeType: "text/plain",
+            filename: "paste.txt",
+            sessionId,
+            meta: { lineCount, charCount },
+          });
+          return toAttachment(resource, "paste", {
+            ...(bytes.byteLength <= INLINE_PASTE_MAX_BYTES ? { inlineText: text } : {}),
+            lineCount,
+            charCount,
+          });
+        },
+      },
+    ]);
   };
 
   const onRemoveAttachment = (target: Target, resourceId: ResourceId): void => {
@@ -499,6 +549,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     if (to !== null) {
       // Carry draft across "new" project switches only within the same pane when `from` is not mounted elsewhere.
       drafts.enter(to, from !== null && !fromStillMounted ? from : null);
+      for (const item of store.getSnapshot().attachmentsByPlace[placeKey(to)] ?? []) {
+        if (item.kind === "image") hydrateThumbnail(item.resourceId);
+      }
       if (to.kind === "session") void flow.refreshQueue(to.sessionId);
     }
   };

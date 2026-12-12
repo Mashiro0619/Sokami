@@ -29,6 +29,24 @@ export function sameAttachments(a: readonly UserAttachment[], b: readonly UserAt
   return true;
 }
 
+export interface PendingAttachment {
+  readonly id: string;
+  readonly name: string;
+}
+export interface SubmittedInput {
+  readonly text: string;
+  readonly attachments: readonly UserAttachment[];
+  readonly quotes: readonly ComposerQuote[];
+}
+
+export function submittedInput(state: ComposerViewState, key: PlaceKey): SubmittedInput {
+  return {
+    text: state.places[key]?.text ?? "",
+    attachments: state.attachmentsByPlace[key] ?? [],
+    quotes: state.quotesByPlace[key] ?? [],
+  };
+}
+
 /** What the input area holds for one place. */
 export interface PlaceState {
   readonly target: Target;
@@ -44,6 +62,7 @@ export interface PlaceState {
   readonly saving: boolean;
   /** A send is under way: the text area is read-only. */
   readonly sending: boolean;
+  readonly staging?: readonly PendingAttachment[];
   /** The turn "stop" was pressed for; means "stopping" only while that turn is still running. */
   readonly stopping: TurnId | null;
   /** The last error of sending or stopping. */
@@ -95,6 +114,50 @@ function withPlace(
   if (before === undefined) return state;
   const after = change(before);
   return after === before ? state : { ...state, places: { ...state.places, [key]: after } };
+}
+
+function consume(state: ComposerViewState, key: PlaceKey, submitted: SubmittedInput) {
+  const next = withPlace(state, key, (place) => ({
+    ...place,
+    sending: false,
+    text: place.text === submitted.text ? "" : place.text,
+  }));
+  const ids = new Set(submitted.attachments.map((a) => a.resourceId));
+  const quotes = new Set(submitted.quotes);
+  const { [key]: previousAttachments, ...attachmentsByPlace } = next.attachmentsByPlace;
+  const { [key]: previousQuotes, ...quotesByPlace } = next.quotesByPlace;
+  const retainedAttachments = previousAttachments?.filter((a) => !ids.has(a.resourceId));
+  const retainedQuotes = previousQuotes?.filter((q) => !quotes.has(q));
+  return {
+    ...next,
+    attachmentsByPlace: retainedAttachments?.length
+      ? { ...attachmentsByPlace, [key]: retainedAttachments }
+      : attachmentsByPlace,
+    quotesByPlace: retainedQuotes?.length ? { ...quotesByPlace, [key]: retainedQuotes } : quotesByPlace,
+  };
+}
+
+const THUMBNAIL_BYTES = 8 * 1024 * 1024;
+function trimThumbnails(state: ComposerViewState, add?: [ResourceId, string]) {
+  const referenced = new Set<string>();
+  for (const attachments of Object.values(state.attachmentsByPlace)) {
+    if (attachments) for (const item of attachments) if (item.kind === "image") referenced.add(item.resourceId);
+  }
+  const thumbnails = { ...state.thumbnails };
+  if (add && referenced.has(add[0])) thumbnails[add[0]] = add[1];
+  let bytes = 0,
+    count = 0;
+  let changed = Boolean(add && thumbnails[add[0]] !== state.thumbnails[add[0]]);
+  for (const [id, url] of Object.entries(thumbnails).reverse()) {
+    if (!referenced.has(id) || count >= 128 || bytes + url.length * 2 > THUMBNAIL_BYTES) {
+      delete thumbnails[id];
+      changed = true;
+    } else {
+      bytes += url.length * 2;
+      count++;
+    }
+  }
+  return changed ? { ...state, thumbnails } : state;
 }
 
 /** Creates the store. Every operation returns the same state when nothing changes. */
@@ -210,10 +273,16 @@ export function createComposerViewStore() {
         }
         return { ...state, savedAttachmentsByPlace: { ...state.savedAttachmentsByPlace, [key]: saved } };
       },
-      setThumbnail: (state, resourceId: ResourceId, dataUrl: string) =>
-        state.thumbnails[resourceId] === dataUrl
-          ? state
-          : { ...state, thumbnails: { ...state.thumbnails, [resourceId]: dataUrl } },
+      beginStaging: (state, key: PlaceKey, items: readonly PendingAttachment[]) =>
+        withPlace(state, key, (place) => ({ ...place, staging: [...(place.staging ?? []), ...items] })),
+      finishStaging: (state, key: PlaceKey, id: string) =>
+        withPlace(state, key, (place) => {
+          const { staging, ...rest } = place;
+          const remaining = staging?.filter((item) => item.id !== id);
+          return remaining?.length ? { ...rest, staging: remaining } : rest;
+        }),
+      setThumbnail: (state, resourceId: ResourceId, dataUrl: string) => trimThumbnails(state, [resourceId, dataUrl]),
+      trimThumbnails: (state) => trimThumbnails(state),
       addQuote: (state, key: PlaceKey, quote: ComposerQuote) => {
         const existing = state.quotesByPlace[key] ?? [];
         const index = existing.findIndex((item) => item.id === quote.id);
@@ -245,51 +314,23 @@ export function createComposerViewStore() {
         withPlace(state, key, (place) => (place.stopping === stopping ? place : { ...place, stopping })),
       setError: (state, key: PlaceKey, error: ShownError | null) =>
         withPlace(state, key, (place) => (sameError(place.error, error) ? place : { ...place, error })),
-      /**
-       * The session a "new session" place created takes over what was being sent: the text, attachments, and the send
-       * under way. It has no draft to load. The place it came from is left empty.
-       */
-      adopt: (state, from: PlaceKey, session: Target) => {
-        const origin = state.places[from];
-        if (origin === undefined) return state;
-        const sessionKey = placeKey(session);
-        const adopted: PlaceState = { ...fresh(session), text: origin.text, loaded: true, sending: true };
-        const originAttachments = state.attachmentsByPlace[from];
-        let attachmentsByPlace = state.attachmentsByPlace;
-        if (originAttachments !== undefined && originAttachments.length > 0) {
-          const { [from]: _moved, ...rest } = state.attachmentsByPlace;
-          attachmentsByPlace = { ...rest, [sessionKey]: originAttachments };
-        }
-        const originQuotes = state.quotesByPlace[from];
-        let quotesByPlace = state.quotesByPlace;
-        if (originQuotes !== undefined && originQuotes.length > 0) {
-          const { [from]: _movedQuotes, ...restQuotes } = state.quotesByPlace;
-          quotesByPlace = { ...restQuotes, [sessionKey]: originQuotes };
-        }
+      /** Move exactly the captured input to the new session; later additions remain in the original draft. */
+      adopt: (state, from: PlaceKey, session: Target, submitted: SubmittedInput) => {
+        if (!state.places[from]) return state;
+        const next = consume(state, from, submitted);
+        const key = placeKey(session);
         return {
-          ...state,
-          places: {
-            ...state.places,
-            [from]: { ...origin, text: "", sending: false },
-            [sessionKey]: adopted,
-          },
-          attachmentsByPlace,
-          quotesByPlace,
+          ...next,
+          places: { ...next.places, [key]: { ...fresh(session), text: submitted.text, loaded: true, sending: true } },
+          attachmentsByPlace: submitted.attachments.length
+            ? { ...next.attachmentsByPlace, [key]: submitted.attachments }
+            : next.attachmentsByPlace,
+          quotesByPlace: submitted.quotes.length
+            ? { ...next.quotesByPlace, [key]: submitted.quotes }
+            : next.quotesByPlace,
         };
       },
-      /** The message was accepted: the text, staged attachments, and staged quotes are gone and the send is over. */
-      sent: (state, key: PlaceKey) => {
-        let next = withPlace(state, key, (place) => ({ ...place, text: "", sending: false }));
-        if (key in next.attachmentsByPlace) {
-          const { [key]: _cleared, ...attachmentsByPlace } = next.attachmentsByPlace;
-          next = { ...next, attachmentsByPlace };
-        }
-        if (key in next.quotesByPlace) {
-          const { [key]: _clearedQuotes, ...quotesByPlace } = next.quotesByPlace;
-          next = { ...next, quotesByPlace };
-        }
-        return next;
-      },
+      sent: (state, key: PlaceKey, submitted: SubmittedInput) => consume(state, key, submitted),
       /** Forgets a place whose session or project no longer exists. */
       drop: (state, key: PlaceKey) => {
         if (!(key in state.places) && !(key in state.attachmentsByPlace) && !(key in state.quotesByPlace)) return state;

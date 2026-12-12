@@ -21,11 +21,13 @@ import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { CircleAlert, ClipboardPaste, CornerDownLeft, FileText, ImageIcon, X } from "lucide-react";
 import { useState } from "react";
+import type { PendingAttachment } from "../view-store.ts";
 
 const PASTE_PREVIEW_LIMIT = 8000;
 
 export interface AttachmentsBarProps {
   readonly attachments: readonly UserAttachment[];
+  readonly staging: readonly PendingAttachment[];
   readonly thumbnails: Readonly<Record<string, string>>;
   readonly imagesUnsupported: boolean;
   readonly t: Translate;
@@ -42,6 +44,7 @@ function formatBytes(bytes: number): string {
 
 export function AttachmentsBar({
   attachments,
+  staging,
   thumbnails,
   imagesUnsupported,
   t,
@@ -55,7 +58,7 @@ export function AttachmentsBar({
     Record<string, { status: "loading" | "ready" | "error"; text?: string }>
   >({});
 
-  if (attachments.length === 0) return null;
+  if (attachments.length === 0 && staging.length === 0) return null;
 
   const togglePaste = (att: UserAttachment): void => {
     if (expandedPasteId === att.resourceId) {
@@ -90,6 +93,17 @@ export function AttachmentsBar({
       )}
       <ScrollArea className="max-h-36">
         <div className="flex flex-wrap items-center gap-2">
+          {staging.map((item) => (
+            <Attachment key={item.id} size="sm" className="max-w-56 min-w-0 flex-nowrap" role="status">
+              <AttachmentMedia variant="icon">
+                <Spinner className="size-4" />
+              </AttachmentMedia>
+              <AttachmentContent>
+                <AttachmentTitle>{item.name}</AttachmentTitle>
+                <AttachmentDescription>{t("composer.attach.preparing")}</AttachmentDescription>
+              </AttachmentContent>
+            </Attachment>
+          ))}
           {attachments.map((att) => {
             const thumb = thumbnails[att.resourceId];
             if (att.kind === "image") {

@@ -11,7 +11,7 @@ import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { CircleAlert, CornerDownLeft, ListPlus, Plus, Upload, X } from "lucide-react";
 import { type ClipboardEvent, type DragEvent, type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
-import { type ComposerProps, INPUT_MAX_LENGTH } from "../entries.ts";
+import { type ComposerProps, INPUT_MAX_LENGTH, MAX_ATTACHMENTS_PER_PLACE } from "../entries.ts";
 import {
   type ActiveMention,
   applyMentionReplacement,
@@ -426,7 +426,8 @@ export function Composer(props: ComposerProps) {
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
     if (event.clipboardData.files.length > 0) {
       event.preventDefault();
-      if (!inputBlocked) {
+      if (!connected) toast.warning(t("composer.send.disconnected"));
+      else if (!inputBlocked) {
         void props.onAttachFiles(target, Array.from(event.clipboardData.files));
       }
       return;
@@ -435,11 +436,15 @@ export function Composer(props: ComposerProps) {
     if (pasted !== "") {
       const lineCount = pasted.split(/\r?\n/).length;
       if (pasted.length >= largePasteChars || lineCount >= largePasteLines) {
-        event.preventDefault();
-        if (!inputBlocked) {
-          void props.onPasteLargeText(target, pasted);
+        if (!connected) {
+          toast.warning(t("composer.attach.offlinePaste"));
+        } else if (attachments.length + (place?.staging?.length ?? 0) >= MAX_ATTACHMENTS_PER_PLACE) {
+          toast.warning(t("composer.attach.maxReached", { max: MAX_ATTACHMENTS_PER_PLACE }));
+        } else {
+          event.preventDefault();
+          if (!inputBlocked) void props.onPasteLargeText(target, pasted);
+          return;
         }
-        return;
       }
     }
     const element = event.currentTarget;
@@ -614,7 +619,8 @@ export function Composer(props: ComposerProps) {
             event.preventDefault();
             if (inputBlocked) return;
             const files = Array.from(event.dataTransfer.files);
-            if (files.length > 0) void props.onAttachFiles(target, files);
+            if (!connected) toast.warning(t("composer.send.disconnected"));
+            else if (files.length > 0) void props.onAttachFiles(target, files);
           }}
           className={cn(
             "relative z-10 h-auto flex-col items-stretch rounded-2xl border-foreground/10 shadow-sm transition-[color,background-color,border-color,box-shadow] duration-150 has-[[data-slot=input-group-control]:focus-visible]:border-foreground/20 has-[[data-slot=input-group-control]:focus-visible]:ring-0 has-[[data-slot=input-group-control]:focus-visible]:shadow-md dark:border-foreground/10 dark:has-[[data-slot=input-group-control]:focus-visible]:border-foreground/22",
@@ -634,6 +640,7 @@ export function Composer(props: ComposerProps) {
             onClearAll={() => props.onClearQuotes(target)}
           />
           <AttachmentsBar
+            staging={place?.staging ?? []}
             attachments={attachments}
             thumbnails={thumbnails}
             imagesUnsupported={imagesUnsupported}
@@ -747,7 +754,7 @@ export function Composer(props: ComposerProps) {
                 variant="ghost"
                 size="icon-sm"
                 className="rounded-full text-muted-foreground hover:bg-secondary/85 hover:text-foreground dark:hover:bg-secondary/70"
-                disabled={inputBlocked}
+                disabled={inputBlocked || !connected}
                 onClick={() => void props.onPickFiles(target)}
               >
                 <Plus className="size-4" />

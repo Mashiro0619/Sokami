@@ -7,12 +7,12 @@ import type {
   ModelProtocol as HostModelProtocol,
   ReasoningLevel as HostReasoningLevel,
 } from "@sokami/host-models/protocol";
-import type { QueueMode as HostQueueMode, UserAttachment } from "@sokami/host-sessions/protocol";
+import type { QueueMode as HostQueueMode } from "@sokami/host-sessions/protocol";
 import type { Drafts } from "./draft.ts";
 import { isDisconnected, isNotRunning, isQueueNotFound, sendError, stopError } from "./errors.ts";
 import { canEnqueue, contentReady, runningTurn, type SendState, sendState, textToSend } from "./send-state.ts";
 import { composeMessageWithQuotes } from "./types.ts";
-import { type ComposerViewStore, placeKey, samePlace } from "./view-store.ts";
+import { type ComposerViewStore, placeKey, type SubmittedInput, samePlace, submittedInput } from "./view-store.ts";
 
 export interface ComposerFlowOptions {
   /** `ctx.host.request`. */
@@ -102,11 +102,8 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
 
   const stateOf = (target: Target): SendState => sendState(stateInputOf(target));
 
-  const startTurn = async (
-    sessionId: SessionId,
-    text: string,
-    attachments: readonly UserAttachment[],
-  ): Promise<void> => {
+  const startTurn = async (sessionId: SessionId, text: string, submitted: SubmittedInput): Promise<void> => {
+    const { attachments } = submitted;
     const target: Target = { kind: "session", sessionId };
     const key = placeKey(target);
     try {
@@ -120,7 +117,7 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
       drafts.save(target);
       return;
     }
-    actions.sent(key);
+    actions.sent(key, submitted);
     drafts.save(target);
   };
 
@@ -148,14 +145,13 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
       if (sendState(input).kind !== "send") return;
       const key = placeKey(target);
       const snapshot = store.getSnapshot();
-      const quotes = snapshot.quotesByPlace[key] ?? [];
-      const text = composeMessageWithQuotes(quotes, snapshot.places[key]?.text ?? "");
-      const attachments = snapshot.attachmentsByPlace[key] ?? [];
+      const submitted = submittedInput(snapshot, key);
+      const text = composeMessageWithQuotes(submitted.quotes, submitted.text);
       actions.setSending(key, true);
       actions.setError(key, null);
       drafts.cancel(target);
       if (target.kind === "session") {
-        await startTurn(target.sessionId, text, attachments);
+        await startTurn(target.sessionId, text, submitted);
         return;
       }
 
@@ -174,13 +170,14 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
         drafts.save(target);
         return;
       }
-      actions.adopt(key, { kind: "session", sessionId });
+      actions.adopt(key, { kind: "session", sessionId }, submitted);
       drafts.save(target);
       const adoptedKey = placeKey({ kind: "session", sessionId });
       try {
         await options.beforeFirstTurn?.({ target, sessionId });
       } catch (error) {
         actions.setSending(adoptedKey, false);
+        drafts.save({ kind: "session", sessionId });
         if (!isDisconnected(error)) actions.setError(adoptedKey, sendError(error));
         if (options.openFromTarget !== undefined) {
           options.openFromTarget(target, sessionId);
@@ -194,7 +191,7 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
       } else if (samePlace(options.current().current, target)) {
         options.open(sessionId);
       }
-      await startTurn(sessionId, text, attachments);
+      await startTurn(sessionId, text, submitted);
     },
 
     sendEnabled() {
@@ -211,9 +208,9 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
       if (!canEnqueue(input)) return;
       const key = placeKey(target);
       const snapshot = store.getSnapshot();
-      const quotes = snapshot.quotesByPlace[key] ?? [];
-      const text = composeMessageWithQuotes(quotes, snapshot.places[key]?.text ?? "");
-      const attachments = snapshot.attachmentsByPlace[key] ?? [];
+      const submitted = submittedInput(snapshot, key);
+      const text = composeMessageWithQuotes(submitted.quotes, submitted.text);
+      const { attachments } = submitted;
       const mode = explicitMode ?? options.midTurnSendMode?.() ?? "steer";
       actions.setSending(key, true);
       actions.setError(key, null);
@@ -228,7 +225,7 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
       } catch (error) {
         // Race: if the active turn finished right as the user clicked send, start a fresh turn cleanly!
         if (isNotRunning(error)) {
-          await startTurn(target.sessionId, text, attachments);
+          await startTurn(target.sessionId, text, submitted);
           return;
         }
         actions.setSending(key, false);
@@ -236,7 +233,7 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
         drafts.save(target);
         return;
       }
-      actions.sent(key);
+      actions.sent(key, submitted);
       drafts.save(target);
     },
 

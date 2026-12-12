@@ -40,7 +40,7 @@ export type SendState =
 export interface SendStateInput {
   /** What the input area holds for the place; `undefined` before it was entered. */
   place:
-    | (Pick<PlaceState, "text" | "sending" | "stopping"> & Partial<Pick<PlaceState, "conflict" | "loaded">>)
+    | (Pick<PlaceState, "text" | "sending" | "stopping"> & Partial<Pick<PlaceState, "conflict" | "loaded" | "staging">>)
     | undefined;
   connected: boolean;
   /** `runningTurn()` of the place. */
@@ -67,6 +67,7 @@ export function sendState(input: SendStateInput): SendState {
   if (!input.connected) return { kind: "unavailable", reason: "composer.send.disconnected" };
   if (running !== null) return place?.stopping === running ? { kind: "stopping" } : { kind: "stop" };
   if (place?.sending === true) return { kind: "sending" };
+  if (place?.staging?.length) return { kind: "unavailable", reason: "composer.attach.preparing" };
   // The content of the session is still to come: whether a turn is running there is not known yet.
   if (!input.contentReady || place?.conflict || place?.loaded === false) return UNAVAILABLE;
   if (input.hasExternalExecutor !== true) {
@@ -99,6 +100,7 @@ export function canEnqueue(input: SendStateInput): boolean {
     !input.connected ||
     input.running === null ||
     input.place?.sending === true ||
+    input.place?.staging?.length ||
     input.place?.conflict ||
     input.place?.loaded === false
   )

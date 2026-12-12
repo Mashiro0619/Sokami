@@ -13,10 +13,10 @@ import { errorText, sendError, stopError } from "./errors.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { applyMentionReplacement, detectMentionAtCursor, formatPathMention, formatSessionMention } from "./mention.ts";
 import { createComposerFlow } from "./send.ts";
-import { contentReady, runningTurn, type SendStateInput, sendState, textToSend } from "./send-state.ts";
+import { canEnqueue, contentReady, runningTurn, type SendStateInput, sendState, textToSend } from "./send-state.ts";
 import { sendKeyLabel, shouldSendOnKeyDown } from "./settings.ts";
 import { type ComposerQuote, composeMessageWithQuotes } from "./types.ts";
-import { createComposerViewStore, placeKey, samePlace } from "./view-store.ts";
+import { createComposerViewStore, placeKey, samePlace, submittedInput } from "./view-store.ts";
 
 const MODEL_ID: ModelId = newId("mdl");
 const MODEL: Model = {
@@ -455,7 +455,7 @@ test("the view store keeps each place apart and tells nobody when nothing change
   actions.setText(placeKey(b), "first message");
   actions.setSending(placeKey(b), true);
   const created: Target = { kind: "session", sessionId: newId("ses") };
-  actions.adopt(placeKey(b), created);
+  actions.adopt(placeKey(b), created, submittedInput(store.getSnapshot(), placeKey(b)));
   assert.deepEqual(
     { ...store.getSnapshot().places[placeKey(created)] },
     {
@@ -473,7 +473,7 @@ test("the view store keeps each place apart and tells nobody when nothing change
   );
   assert.equal(store.getSnapshot().places[placeKey(b)]?.text, "");
   assert.equal(store.getSnapshot().places[placeKey(b)]?.sending, false);
-  actions.sent(placeKey(created));
+  actions.sent(placeKey(created), submittedInput(store.getSnapshot(), placeKey(created)));
   assert.equal(store.getSnapshot().places[placeKey(created)]?.text, "");
   assert.equal(store.getSnapshot().places[placeKey(created)]?.sending, false);
 
@@ -1056,6 +1056,80 @@ test("new-session drafts stay within their projects", async () => {
   assert.equal(h.placeOf(none)?.text, "");
   assert.equal(h.placeOf(placeA), undefined);
   assert.equal(h.pending.length, 0);
+});
+
+test("pending uploads block both sending paths but never block stop", async () => {
+  const h = setup();
+  const sessionId = newId("ses");
+  const target = { kind: "session" as const, sessionId };
+  const key = placeKey(target);
+  await h.enter(sessionState(sessionId), "hello");
+  h.store.actions.beginStaging(key, [
+    { id: "1", name: "a" },
+    { id: "2", name: "b" },
+  ]);
+  await h.flow.send();
+  assert.equal(h.pending.length, 0);
+  h.store.actions.finishStaging(key, "1");
+  const place = h.placeOf(target);
+  assert.deepEqual(sendState(input({ place })), { kind: "unavailable", reason: "composer.attach.preparing" });
+  const running = newId("trn");
+  assert.deepEqual(sendState(input({ place, running })), { kind: "stop" });
+  assert.equal(canEnqueue(input({ place, running })), false);
+  h.store.actions.finishStaging(key, "2");
+  assert.equal(h.flow.sendEnabled(), true);
+});
+test("a send receipt consumes only the submitted text, attachments and exact quote versions", async () => {
+  const h = setup();
+  const sessionId = newId("ses");
+  const target = { kind: "session" as const, sessionId };
+  const key = placeKey(target);
+  await h.enter(sessionState(sessionId), "hello");
+  const first = {
+    kind: "file" as const,
+    resourceId: newId("res"),
+    filename: "a",
+    mimeType: "text/plain",
+    sizeBytes: 1,
+  };
+  const second = { ...first, resourceId: newId("res"), filename: "b" };
+  const quote = { id: "q-1", kind: "diff-comment" as const, label: "x", markdown: "old" };
+  const updated = { ...quote, markdown: "new" };
+  const { actions } = h.store;
+  actions.addQuote(key, quote);
+  actions.addAttachment(key, first);
+  const sending = h.flow.send();
+  const start = h.take("turn/start");
+  actions.addAttachment(key, second);
+  actions.addQuote(key, updated);
+  actions.setText(key, "replacement");
+  start.resolve({ turnId: newId("trn") });
+  await sending;
+  assert.deepEqual(submittedInput(h.store.getSnapshot(), key), {
+    text: "replacement",
+    quotes: [updated],
+    attachments: [second],
+  });
+  assert.deepEqual(start.params, { sessionId, input: { text: "old\n\nhello", attachments: [first] } });
+});
+test("thumbnail budget evicts older entries and late reads cannot revive removed items", () => {
+  const store = createComposerViewStore();
+  const { actions } = store;
+  const target = { kind: "session" as const, sessionId: newId("ses") };
+  actions.ensure(target);
+  const key = placeKey(target);
+  const ids = [newId("res"), newId("res"), newId("res")];
+  for (const resourceId of ids) {
+    actions.addAttachment(key, { kind: "image", resourceId, filename: "a", mimeType: "image/png", sizeBytes: 10 });
+    actions.setThumbnail(resourceId, "x".repeat(1500000));
+  }
+  assert.deepEqual(Object.keys(store.getSnapshot().thumbnails), ids.slice(1));
+  const last = ids.at(-1);
+  assert.ok(last);
+  actions.removeAttachment(key, last);
+  actions.trimThumbnails();
+  actions.setThumbnail(last, "late");
+  assert.deepEqual(Object.keys(store.getSnapshot().thumbnails), ids.slice(1, 2));
 });
 
 test("shouldSendOnKeyDown honors Enter vs Ctrl+Enter mode", () => {

@@ -18,6 +18,7 @@ import type { ComposerViewStore } from "./view-store.ts";
 
 /** The longest message, as the Host limits it; the two ends disagreeing is a type error. */
 export const INPUT_MAX_LENGTH: SessionLimits["inputTextMaxLength"] = 1048576;
+export const MAX_ATTACHMENTS_PER_PLACE = 20;
 
 /** What the input area is given. */
 export interface ComposerInjected {
