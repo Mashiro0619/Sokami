@@ -1,8 +1,7 @@
 // Structured text diff generation using `diff@9.0.0` with 100ms timeout fallback to coarse whole-file replacement.
 
-import { isLikelyBinary } from "@sokami/text-io";
 import { structuredPatch } from "diff";
-import { ChangesLimits, type DiffHunk } from "./protocol.ts";
+import type { DiffHunk } from "./protocol.ts";
 
 export interface ComputedTextDiff {
   readonly hunks: readonly DiffHunk[];
@@ -46,20 +45,27 @@ function buildCoarseDiff(beforeText: string, afterText: string): ComputedTextDif
   };
 }
 
-/** Computes structured hunks + line counts for UTF-8 buffers, falling back cleanly on binary or timeout. */
+/** Binary detection runs before transfer. Only this Worker needs to load Myers diff. */
 export function computeBufferDiff(
   displayPath: string,
   beforeBuf: Uint8Array | null,
   afterBuf: Uint8Array | null,
-  timeoutMs: number = ChangesLimits.diffTimeoutMs,
-): { readonly binary: true } | ({ readonly binary: false } & ComputedTextDiff) {
-  if ((beforeBuf !== null && isLikelyBinary(beforeBuf)) || (afterBuf !== null && isLikelyBinary(afterBuf))) {
-    return { binary: true };
-  }
-  const beforeText = beforeBuf === null ? "" : Buffer.from(beforeBuf).toString("utf8").replaceAll("\r\n", "\n");
-  const afterText = afterBuf === null ? "" : Buffer.from(afterBuf).toString("utf8").replaceAll("\r\n", "\n");
+  timeoutMs: number,
+): ComputedTextDiff {
+  const beforeText =
+    beforeBuf === null
+      ? ""
+      : Buffer.from(beforeBuf.buffer, beforeBuf.byteOffset, beforeBuf.byteLength)
+          .toString("utf8")
+          .replaceAll("\r\n", "\n");
+  const afterText =
+    afterBuf === null
+      ? ""
+      : Buffer.from(afterBuf.buffer, afterBuf.byteOffset, afterBuf.byteLength)
+          .toString("utf8")
+          .replaceAll("\r\n", "\n");
   if (beforeText === afterText) {
-    return { binary: false, hunks: [], additions: 0, deletions: 0, coarse: false };
+    return { hunks: [], additions: 0, deletions: 0, coarse: false };
   }
 
   const patch = structuredPatch(displayPath, displayPath, beforeText, afterText, "", "", {
@@ -68,7 +74,7 @@ export function computeBufferDiff(
   });
 
   if (patch === undefined) {
-    return { binary: false, ...buildCoarseDiff(beforeText, afterText) };
+    return buildCoarseDiff(beforeText, afterText);
   }
 
   let additions = 0;
@@ -91,5 +97,5 @@ export function computeBufferDiff(
       lines: cleanLines,
     });
   }
-  return { binary: false, hunks, additions, deletions, coarse: false };
+  return { hunks, additions, deletions, coarse: false };
 }

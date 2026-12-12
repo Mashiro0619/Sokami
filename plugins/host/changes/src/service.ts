@@ -11,7 +11,7 @@ import type { ToolExecutionContext, ToolTargetDescriptor } from "@sokami/host-to
 import { atomicWriteBytes, runWithFileLocks, sha256Hex } from "@sokami/text-io";
 import { type BeforeImage, BeforeImages, readSnapshotBytes } from "./before-images.ts";
 import { Checkpoints, readVersion } from "./checkpoints.ts";
-import { computeBufferDiff } from "./diff.ts";
+import { ChangesDiffQueue } from "./diff-queue.ts";
 import {
   finishGitTurnSnapshot,
   type GitTurnScratch,
@@ -92,7 +92,7 @@ export class ChangesService extends Service {
   private readonly deps: ChangesServiceDeps;
   private readonly checkpoints: Checkpoints;
   private readonly maxFileBytes: number;
-  private readonly diffTimeoutMs: number;
+  private readonly diffs: ChangesDiffQueue;
   private readonly now: () => number;
   private readonly activeTurns = new Map<string, ActiveTurnTrack>();
   private readonly sessionQueues = new KeyedMutex();
@@ -101,7 +101,7 @@ export class ChangesService extends Service {
     super(ctx, "changes");
     this.deps = deps;
     this.maxFileBytes = deps.maxFileBytes ?? ChangesLimits.maxFileBytes;
-    this.diffTimeoutMs = deps.diffTimeoutMs ?? ChangesLimits.diffTimeoutMs;
+    this.diffs = new ChangesDiffQueue(deps.diffTimeoutMs ?? ChangesLimits.diffTimeoutMs);
     this.now = deps.now ?? Date.now;
     this.checkpoints = new Checkpoints(deps, this.maxFileBytes, this.now);
   }
@@ -347,12 +347,26 @@ export class ChangesService extends Service {
         let additions: number | null = null;
         let deletions: number | null = null;
         if (stored) {
-          const diff = computeBufferDiff(display, item.beforeBuf, item.afterBuf, this.diffTimeoutMs);
-          if (diff.binary) {
-            binary = true;
-          } else {
-            additions = diff.additions;
-            deletions = diff.deletions;
+          try {
+            const diff = await this.diffs.compute(
+              display,
+              async () => ({ before: item.beforeBuf, after: item.afterBuf }),
+              true,
+            );
+            if (diff?.binary) {
+              binary = true;
+            } else if (diff) {
+              additions = diff.additions;
+              deletions = diff.deletions;
+            }
+          } catch (error) {
+            // A failed summary must never throw away snapshots that are already persisted.
+            this.deps.logWarn?.("could not count changed lines", {
+              sessionId: info.sessionId,
+              turnId: info.turnId,
+              path: display,
+              error,
+            });
           }
         }
 
@@ -708,15 +722,21 @@ export class ChangesService extends Service {
       };
     }
 
-    const beforeBuf = row.beforeHash === null ? null : await this.deps.store.readBlob(sessionId, row.beforeHash);
-    signal?.throwIfAborted();
-    const afterBuf = row.afterHash === null ? null : await this.deps.store.readBlob(sessionId, row.afterHash);
-    signal?.throwIfAborted();
-    if ((row.beforeHash !== null && beforeBuf === null) || (row.afterHash !== null && afterBuf === null)) {
+    const computed = await this.diffs.compute(
+      row.display,
+      async () => {
+        const before = row.beforeHash === null ? null : await this.deps.store.readBlob(sessionId, row.beforeHash);
+        signal?.throwIfAborted();
+        const after = row.afterHash === null ? null : await this.deps.store.readBlob(sessionId, row.afterHash);
+        if ((row.beforeHash !== null && before === null) || (row.afterHash !== null && after === null)) return null;
+        return { before, after };
+      },
+      false,
+      signal,
+    );
+    if (computed === null) {
       return { kind: "unavailable", path: row.path, display: row.display, reason: "incomplete" };
     }
-
-    const computed = computeBufferDiff(row.display, beforeBuf, afterBuf, this.diffTimeoutMs);
     if (computed.binary) {
       return { kind: "binary", path: row.path, display: row.display, status: row.status };
     }
@@ -725,8 +745,8 @@ export class ChangesService extends Service {
       path: row.path,
       display: row.display,
       status: row.status,
-      before: beforeBuf !== null,
-      after: afterBuf !== null,
+      before: row.beforeHash !== null,
+      after: row.afterHash !== null,
       hunks: computed.hunks,
       coarse: computed.coarse,
     };
@@ -1088,7 +1108,7 @@ export class ChangesService extends Service {
   async closeCaptures() {
     const pending = Array.from(this.activeTurns.values());
     this.activeTurns.clear();
-    await Promise.all(pending.map((track) => this.cleanupActiveTurn(track)));
+    await Promise.all([this.diffs.close(), ...pending.map((track) => this.cleanupActiveTurn(track))]);
   }
 
   deleteTurns(sessionId: SessionId, turnIds: readonly TurnId[], anchorId?: TurnId): Promise<readonly TurnId[]> {

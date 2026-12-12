@@ -85,6 +85,7 @@
     ],
     "asarUnpack": [
       "out/main/file-index-worker.js",
+      "out/main/changes-diff-worker.js",
       "node_modules/@silvia-odwyer/photon-node/**",
       "node_modules/@vscode/ripgrep/**",
       "node_modules/@vscode/ripgrep-*/**",
