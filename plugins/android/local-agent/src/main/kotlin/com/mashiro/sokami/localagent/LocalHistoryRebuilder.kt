@@ -1,6 +1,7 @@
 package com.mashiro.sokami.localagent
 
 import com.mashiro.sokami.core.AssistantBlock
+import com.mashiro.sokami.core.ChatAttachment
 import com.mashiro.sokami.core.ConversationItem
 import com.mashiro.sokami.core.KeyLostException
 import com.mashiro.sokami.core.LastTurnSummary
@@ -16,6 +17,57 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
+import java.util.IdentityHashMap
+
+/**
+ * Owned by one running turn. Between model steps all previous tool results are settled, so a strict
+ * creation-sequence cursor is sufficient. A plan reset invalidates the prefix and every deferred read.
+ */
+internal class LocalRequestHistory(private val backend: LocalAndroidBackend, private val sessionId: String) {
+    private val messages = mutableListOf<LlmMessage>()
+    private val turns = hashSetOf<String>()
+    private val deferred = IdentityHashMap<LlmMessage, () -> LlmMessage>()
+    private var boundary: LocalAgentStore.ContextBoundary? = null
+    private var fromSeq = 0L
+    val activeTurns get() = turns.size
+
+    fun defer(placeholder: LlmMessage, load: () -> LlmMessage) {
+        deferred[placeholder] = load
+    }
+
+    fun prepare(
+        systemPrompt: String,
+        tools: List<ToolDeclaration>,
+        contextWindow: Int,
+        maxOutputTokens: Int,
+    ): ContextCompactor.RequestPlan {
+        val current = backend.store.getContextBoundary(sessionId)
+        val reset = boundary != current
+        if (reset) {
+            fromSeq = current.afterSeq ?: 0L
+            turns.clear()
+            messages.clear()
+            deferred.clear()
+            boundary = current
+        }
+        val slice = backend.store.readContextSlice(sessionId, fromSeq)
+        val appended = backend.rebuildMessagesFromStoreImpl(
+            sessionId, slice.content, if (reset) current else LocalAgentStore.ContextBoundary(),
+            slice.itemSeqs, deferredReads = this,
+        ) ?: error("Cannot rebuild model messages")
+        messages.addAll(appended)
+        for (entry in slice.content.turns) {
+            if (entry.items.any { slice.itemSeqs.getValue(it.id) > (current.afterSeq ?: 0L) }) {
+                turns.add(entry.turn.id)
+                entry.turn.retryOf?.let { turns.remove(it) }
+            }
+        }
+        fromSeq = slice.content.seq + 1
+        return ContextCompactor.planRequest(systemPrompt, messages, tools, contextWindow, maxOutputTokens) {
+            deferred[it]?.invoke() ?: it
+        }
+    }
+}
 
 internal fun LocalAndroidBackend.rebuildMessagesFromStoreImpl(
     sessionId: String,
@@ -23,6 +75,7 @@ internal fun LocalAndroidBackend.rebuildMessagesFromStoreImpl(
     boundary: LocalAgentStore.ContextBoundary = store.getContextBoundary(sessionId),
     seqMap: Map<String, Long> = if (boundary.afterSeq != null) store.getItemSeqMap(sessionId) else emptyMap(),
     forCompaction: Boolean = false,
+    deferredReads: LocalRequestHistory? = null,
 ): List<LlmMessage>? {
     if (content.readOnlyUnreadable) return null
     val resetAfterSeq = boundary.afterSeq
@@ -96,6 +149,17 @@ internal fun LocalAndroidBackend.rebuildMessagesFromStoreImpl(
                         out.add(LlmMessage.User("${item.text}\n[$expectedCount attachments, metadata only: $details]"))
                         continue
                     }
+                    if (deferredReads != null && expectedCount > 0) {
+                        val metadata = item.attachmentRefs.map { ref ->
+                            ChatAttachment(ref.id, ref.filename, ref.mimeType, "", ref.sizeBytes, ref.isImage)
+                        }
+                        val placeholder = LlmMessage.User(item.text, metadata, startsTurn = item.delivery != UserMessageDelivery.STEER)
+                        deferredReads.defer(placeholder) {
+                            placeholder.copy(attachments = attachmentStorage.loadUserAttachments(sessionId, item))
+                        }
+                        out.add(placeholder)
+                        continue
+                    }
                     val loaded = item.attachments.takeIf { list -> list.isNotEmpty() && list.all { it.base64Data.isNotEmpty() } }
                         ?: attachmentStorage.loadUserAttachments(sessionId, item)
                     out.add(LlmMessage.User(item.text, loaded, startsTurn = item.delivery != UserMessageDelivery.STEER))
@@ -115,6 +179,20 @@ internal fun LocalAndroidBackend.rebuildMessagesFromStoreImpl(
                     // Only emit ToolResult for an emitted pending ToolCallRef (prevents duplicates/orphans, P1-31).
                     if (item.completedAt != null && pendingCalls.remove(item.callId) != null) {
                         val sens = item.sensitive
+                        fun result(raw: String): LlmMessage.ToolResult {
+                            val body = if (raw.isNotBlank() && isUntrustedOutputTool(item.toolName)) {
+                                LocalAndroidBackend.wrapUntrustedToolOutput(item.toolName, raw)
+                            } else raw
+                            return LlmMessage.ToolResult(item.callId, item.toolName, body, item.isError)
+                        }
+                        if (sens != null && deferredReads != null) {
+                            val placeholder = result(sens.placeholderLabel)
+                            // The resolved value is scoped to this turn only, never attached to UI or disk state.
+                            val resolved by lazy(LazyThreadSafetyMode.NONE) { result(secrets.decrypt(sens.encryptedPayload)) }
+                            deferredReads.defer(placeholder) { resolved }
+                            out.add(placeholder)
+                            continue
+                        }
                         val rawBody = if (sens != null) {
                             // Decrypt in memory solely for the model request!
                             try {
@@ -125,12 +203,7 @@ internal fun LocalAndroidBackend.rebuildMessagesFromStoreImpl(
                         } else {
                             item.outputText.orEmpty()
                         }
-                        val body = if (rawBody.isNotBlank() && isUntrustedOutputTool(item.toolName)) {
-                            LocalAndroidBackend.wrapUntrustedToolOutput(item.toolName, rawBody)
-                        } else {
-                            rawBody
-                        }
-                        out.add(LlmMessage.ToolResult(item.callId, item.toolName, body, item.isError))
+                        out.add(result(rawBody))
                     }
                 }
                 else -> Unit

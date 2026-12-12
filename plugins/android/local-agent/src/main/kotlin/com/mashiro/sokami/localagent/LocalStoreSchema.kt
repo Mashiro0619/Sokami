@@ -4,7 +4,7 @@ import android.database.sqlite.SQLiteDatabase
 
 /** SQLite DDL & idempotent migrations for [SqliteLocalAgentStore]. */
 internal object LocalStoreSchema {
-    const val SCHEMA_VERSION = 7
+    const val SCHEMA_VERSION = 9
 
     fun onCreate(db: SQLiteDatabase) {
         db.execSQL(

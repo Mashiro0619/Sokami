@@ -11,6 +11,7 @@ import com.mashiro.sokami.core.PlanProposalStatus
 import com.mashiro.sokami.core.ReasoningLevel
 import com.mashiro.sokami.core.SecretRedactor
 import com.mashiro.sokami.core.SessionContent
+import com.mashiro.sokami.core.SessionContextUsage
 import com.mashiro.sokami.core.SessionReducer
 import com.mashiro.sokami.core.Turn
 import com.mashiro.sokami.core.TurnStatus
@@ -245,12 +246,15 @@ internal suspend fun LocalAndroidBackend.runTurnLoop(
 
     try {
         var stepCount = 0
+        val history = LocalRequestHistory(this, sessionId)
         while (stepCount < LocalAndroidBackend.MAX_STEPS_PER_TURN) {
             stepCount++
             val mode = store.getPermissionMode(sessionId)
             val systemPrompt = resolveLockedSystemPrompt(sessionId, mode)
-            val history = rebuildMessagesFromStoreImpl(sessionId)
-            if (history == null) {
+            val activeTools = buildActiveToolDeclarations(mode)
+            val requestPlan = try {
+                history.prepare(systemPrompt, activeTools, model.contextWindow, model.maxOutputTokens)
+            } catch (_: KeyLostException) {
                 store.markSessionReadOnly(sessionId, "keystore_key_lost")
                 finishTurn(
                     sessionId,
@@ -262,14 +266,6 @@ internal suspend fun LocalAndroidBackend.runTurnLoop(
                 )
                 return
             }
-            val activeTools = buildActiveToolDeclarations(mode)
-            val requestPlan = ContextCompactor.planRequest(
-                systemPrompt = systemPrompt,
-                messages = history,
-                tools = activeTools,
-                contextWindow = model.contextWindow,
-                maxOutputTokens = model.maxOutputTokens,
-            )
             val stepId = LocalAndroidBackend.newId("stp")
             val asstId = LocalAndroidBackend.newId("itm")
             val stepStart = System.currentTimeMillis()
@@ -433,12 +429,22 @@ internal suspend fun LocalAndroidBackend.runTurnLoop(
             )
             val endSeq = store.upsertItemWithSeq(sessionId, turnId, asstItem)
             updateActiveContent(sessionId) { SessionReducer.applyItemUpsert(it, endSeq, turnId, asstItem) }
-            val activeSnap = _state.value
-            if (activeSnap.activeSessionId == sessionId) {
-                val computedCtx = computeContextUsage(sessionId, activeSnap.content)
-                _state.update { cur ->
-                    if (cur.activeSessionId == sessionId) cur.copy(contextUsage = computedCtx) else cur
-                }
+            val actual = out.usage
+            val inputCount = actual?.let { it.inputTokens + it.cacheReadTokens + it.cacheWriteTokens } ?: 0
+            val outputCount = actual?.outputTokens?.takeIf { it > 0 }
+                ?: ContextCompactor.estimateMessageTokens(LlmMessage.Assistant(enrichedBlocks))
+            val usage = SessionContextUsage(
+                usedTokens = (inputCount.takeIf { it > 0 } ?: requestPlan.inputTokens) + outputCount,
+                contextWindow = model.contextWindow,
+                inputTokens = actual?.inputTokens ?: 0,
+                outputTokens = actual?.outputTokens ?: 0,
+                cacheReadTokens = actual?.cacheReadTokens ?: 0,
+                anchored = inputCount > 0,
+            )
+            _state.update { cur ->
+                if (cur.activeSessionId == sessionId) cur.copy(contextUsage = usage.copy(
+                    promptOutdated = cur.contextUsage?.promptOutdated == true,
+                )) else cur
             }
 
             if (out.outcome != "completed" && out.outcome != "interrupted") {
@@ -465,24 +471,13 @@ internal suspend fun LocalAndroidBackend.runTurnLoop(
                 // compaction failures or cancellation NEVER overwrite the already-COMPLETED turn!
                 try {
                     val automation = _promptSettings.value.automation
-                    if (automation.autoCompactionEnabled && sessionId !in deletingSessions && store.sessionExists(sessionId)) {
-                        val contentSnap = store.loadSessionContent(sessionId, secrets)
-                        val resetSeq = store.getContextBoundary(sessionId).afterSeq ?: 0L
-                        val seqMap = store.getItemSeqMap(sessionId)
-                        val turnsSinceReset = contentSnap.turns.count { entry ->
-                            entry.items.any { (seqMap[it.id] ?: Long.MAX_VALUE) > resetSeq }
-                        }
-                        if (turnsSinceReset >= 2) {
-                            val usage = buildContextInspectionSync(sessionId, contentSnap)?.usage
-                            if (usage != null && usage.ratio >= automation.autoCompactionThreshold) {
-                                compactSessionInternal(
-                                    sessionId = sessionId,
-                                    instructions = null,
-                                    trigger = "threshold",
-                                    insideActiveTurn = true,
-                                ).getOrThrow()
-                            }
-                        }
+                    if (automation.autoCompactionEnabled && history.activeTurns >= 2 &&
+                        usage.ratio >= automation.autoCompactionThreshold &&
+                        sessionId !in deletingSessions && store.sessionExists(sessionId)
+                    ) {
+                        compactSessionInternal(
+                            sessionId = sessionId, instructions = null, trigger = "threshold", insideActiveTurn = true,
+                        ).getOrThrow()
                     }
                 } catch (ce: CancellationException) {
                     throw ce

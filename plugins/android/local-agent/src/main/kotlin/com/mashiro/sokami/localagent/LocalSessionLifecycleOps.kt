@@ -103,20 +103,11 @@ internal suspend fun LocalAndroidBackend.sendMessageWithMutexHeld(
         error("Active session changed before send completed")
     }
     if (sid in deletingSessions) error("Session is being deleted")
-    val (session, freshContent) = withContext(Dispatchers.IO) {
-        val s = store.listSessions().firstOrNull { it.id == sid } ?: error("Session not found")
-        val fc = store.loadSessionContent(sid, secrets)
-        if (fc.readOnlyUnreadable) {
-            store.markSessionReadOnly(sid, "keystore_key_lost")
-            val list = store.listSessions()
-            _state.update { cur ->
-                if (cur.activeSessionId == sid) cur.copy(content = fc, sessions = list)
-                else cur.copy(sessions = list)
-            }
-        }
-        s to fc
+    val session = withContext(Dispatchers.IO) {
+        store.listSessions().firstOrNull { it.id == sid } ?: error("Session not found")
     }
-    if (session.readOnlyReason != null || freshContent.readOnlyUnreadable || _state.value.content?.readOnlyUnreadable == true) {
+    val selected = _state.value
+    if (session.readOnlyReason != null || (selected.activeSessionId == sid && selected.content?.readOnlyUnreadable == true)) {
         error("This session contains encrypted items whose Keystore key was lost and is read-only.")
     }
 

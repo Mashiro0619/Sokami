@@ -384,6 +384,19 @@ class InMemoryLocalAgentStore : LocalAgentStore {
         rawItems.values.filter { it.sessionId == sessionId }.sortedBy { it.seq }.associate { it.id to it.seq }
 
     @Synchronized override fun getPermissionMode(sessionId: String): PermissionMode = modes[sessionId] ?: PermissionMode.WORKSPACE_AUTO
+
+    @Synchronized override fun readContextSlice(sessionId: String, fromSeq: Long): LocalAgentStore.ContextSlice {
+        val rows = rawItems.values.filter { it.sessionId == sessionId && it.seq >= fromSeq }.sortedBy { it.seq }
+        val entries = rows.groupBy { it.turnId }.map { (turnId, items) ->
+            TurnEntry(turns.getValue(turnId).second, items.map { r ->
+                decodeItem(r.id, r.startedAt, r.completedAt, r.payloadJson, r.sensitiveLabel, r.sensitiveEnc, null).first
+            })
+        }
+        return LocalAgentStore.ContextSlice(
+            SessionContent(rows.lastOrNull()?.seq ?: (fromSeq - 1), entries),
+            rows.associate { it.id to it.seq },
+        )
+    }
     @Synchronized override fun setPermissionMode(sessionId: String, mode: PermissionMode) { modes[sessionId] = mode }
 
     @Synchronized override fun loadSessionContent(sessionId: String, secrets: SecretStore): SessionContent {

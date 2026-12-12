@@ -41,12 +41,14 @@ object ContextCompactor {
         tools: List<ToolDeclaration>,
         contextWindow: Int,
         maxOutputTokens: Int,
+        materialize: ((LlmMessage) -> LlmMessage)? = null,
     ): RequestPlan {
         val fixed = estimateTokens(systemPrompt) + 4 + toolCost(tools).tokens
         val available = contextWindow - fixed
         check(available > 0) { "System instructions and tool definitions exceed the model context window" }
         val reserve = minOf(maxOutputTokens, (available / 2).coerceAtLeast(1))
-        val selected = compact(messages, available - reserve)
+        val candidates = compact(messages, available - reserve)
+        val selected = if (materialize == null) candidates else compact(candidates.map(materialize), available - reserve)
         val input = fixed + selected.sumOf(::estimateMessageTokens)
         val output = minOf(maxOutputTokens, contextWindow - input)
         check(output >= minOf(256, maxOutputTokens)) {
@@ -106,7 +108,11 @@ object ContextCompactor {
 
     private fun compact(messages: List<LlmMessage>, budget: Int): List<LlmMessage> {
         if (messages.isEmpty()) return messages
-        val total = messages.sumOf(::estimateMessageTokens)
+        var total = 0L
+        for (index in messages.indices.reversed()) {
+            total += estimateMessageTokens(messages[index])
+            if (total > budget) break
+        }
         if (total <= budget) return messages
 
         // Keep newest messages starting on a User message boundary so tool_use/tool_result stay paired!

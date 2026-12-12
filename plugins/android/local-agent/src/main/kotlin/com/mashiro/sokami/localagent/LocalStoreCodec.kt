@@ -236,7 +236,7 @@ internal fun decodeItem(
     payloadJson: String,
     sensitiveLabel: String?,
     sensitiveEnc: String?,
-    secrets: SecretStore,
+    secrets: SecretStore?,
 ): Pair<ConversationItem, Boolean> {
     val p = try {
         storeJson.decodeFromString<StoredItemPayload>(payloadJson)
@@ -309,7 +309,7 @@ internal fun decodeItem(
             val meta = if (sensitiveLabel != null && sensitiveEnc != null) {
                 // Probe readability without caching plaintext in item state!
                 try {
-                    secrets.decrypt(sensitiveEnc)
+                    secrets?.decrypt(sensitiveEnc)
                 } catch (_: KeyLostException) {
                     unreadable = true
                 }

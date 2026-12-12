@@ -27,6 +27,47 @@ internal class SqliteTurnItemStoreOps(
         val sensitiveEnc: String?,
     )
 
+    fun readContextSlice(sessionId: String, fromSeq: Long): LocalAgentStore.ContextSlice {
+        val turns = linkedMapOf<String, Turn>()
+        val items = mutableMapOf<String, MutableList<ConversationItem>>()
+        val seqs = linkedMapOf<String, Long>()
+        var through = fromSeq - 1
+        // The turn engine calls this between steps, after all tool results and steers are committed.
+        // The per-session creation sequence stays fixed when an in-flight item is finalized.
+        helper.readableDatabase.rawQuery(
+            """
+            SELECT i.seq, i.id, i.turn_id, i.started_at, i.completed_at, i.payload_json, i.sensitive_label,
+                   i.sensitive_enc, t.started_at, t.status, t.retry_of
+            FROM items i JOIN turns t ON t.id = i.turn_id AND t.session_id = i.session_id
+            WHERE i.session_id = ? AND i.seq >= ?
+            ORDER BY i.seq ASC, i.started_at ASC
+            """.trimIndent(),
+            arrayOf(sessionId, fromSeq.toString()),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getString(1)
+                val turnId = cursor.getString(2)
+                through = cursor.getLong(0)
+                seqs[id] = through
+                if (turnId !in turns) {
+                    turns[turnId] = Turn(
+                        id = turnId, startedAt = cursor.getLong(8), status = TurnStatus.fromWire(cursor.getString(9)),
+                        retryOf = cursor.getString(10),
+                    )
+                }
+                val item = decodeItem(
+                    id, cursor.getLong(3), if (cursor.isNull(4)) null else cursor.getLong(4),
+                    cursor.getString(5), cursor.getString(6), cursor.getString(7), secrets = null,
+                ).first
+                items.getOrPut(turnId) { mutableListOf() }.add(item)
+            }
+        }
+        return LocalAgentStore.ContextSlice(
+            SessionContent(through, turns.values.map { TurnEntry(it, items.getValue(it.id)) }),
+            seqs,
+        )
+    }
+
     fun loadSessionContent(sessionId: String, secrets: SecretStore): SessionContent {
         val db = helper.readableDatabase
         var seq = 0L

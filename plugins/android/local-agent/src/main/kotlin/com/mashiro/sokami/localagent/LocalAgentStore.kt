@@ -88,6 +88,10 @@ interface LocalAgentStore {
 
     fun sessionExists(sessionId: String): Boolean
     data class ContextBoundary(val afterSeq: Long? = null, val summary: String? = null)
+    data class ContextSlice(val content: SessionContent, val itemSeqs: Map<String, Long>)
+
+    /** Read only rows created after the last fully evaluated step. No keystore probes or blob reads. */
+    fun readContextSlice(sessionId: String, fromSeq: Long): ContextSlice
     fun getContextBoundary(sessionId: String): ContextBoundary
     fun resetContextForPlan(sessionId: String, afterSeq: Long)
     fun getItemSeqMap(sessionId: String): Map<String, Long>

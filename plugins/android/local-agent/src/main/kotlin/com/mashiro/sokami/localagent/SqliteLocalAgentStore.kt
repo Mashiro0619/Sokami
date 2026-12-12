@@ -307,6 +307,7 @@ class SqliteLocalAgentStore(
     override fun getPermissionMode(sessionId: String): PermissionMode = sessionOps.getPermissionMode(sessionId)
     override fun setPermissionMode(sessionId: String, mode: PermissionMode) = sessionOps.setPermissionMode(sessionId, mode)
     override fun loadSessionContent(sessionId: String, secrets: SecretStore): SessionContent = turnItemOps.loadSessionContent(sessionId, secrets)
+    override fun readContextSlice(sessionId: String, fromSeq: Long) = turnItemOps.readContextSlice(sessionId, fromSeq)
     override fun upsertTurn(sessionId: String, turn: Turn) = turnItemOps.upsertTurn(sessionId, turn)
     override fun upsertItem(sessionId: String, turnId: String, item: ConversationItem, seq: Long) = turnItemOps.upsertItem(sessionId, turnId, item, seq)
     override fun upsertTurnWithSeq(sessionId: String, turn: Turn): Long = turnItemOps.upsertTurnWithSeq(sessionId, turn)
@@ -638,7 +639,7 @@ class SqliteLocalAgentStore(
     }
 
     companion object {
-        const val SCHEMA_VERSION = 9
+        const val SCHEMA_VERSION = LocalStoreSchema.SCHEMA_VERSION
         internal val SESSION_KV_PREFIXES = listOf(
             "session_prompt_snapshot:",
             "session_prompt_rev:",

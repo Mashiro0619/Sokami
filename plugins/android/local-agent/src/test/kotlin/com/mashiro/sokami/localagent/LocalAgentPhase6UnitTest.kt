@@ -338,6 +338,66 @@ class LocalAgentPhase6UnitTest {
     }
 
     @Test
+    fun requestHistoryReadsOnlyNewRowsSkipsDiscardedImagesAndDecryptsSelectedOutputsOnce() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val data = InMemoryLocalAgentStore()
+        val sizes = mutableListOf<Int>()
+        val store = object : LocalAgentStore by data {
+            override fun readContextSlice(sessionId: String, fromSeq: Long): LocalAgentStore.ContextSlice =
+                data.readContextSlice(sessionId, fromSeq).also { sizes.add(it.itemSeqs.size) }
+        }
+        val key = InMemorySecretStore()
+        val reads = AtomicInteger()
+        val secrets = object : com.mashiro.sokami.core.SecretStore by key {
+            override fun decrypt(blob: String): String {
+                reads.incrementAndGet()
+                return key.decrypt(blob)
+            }
+        }
+        val root = Files.createTempDirectory("sokami-history").toFile()
+        try {
+            val backend = LocalAndroidBackend(
+                store, secrets, client, LocalToolRegistry(emptyList()) { true },
+                WorkspaceFileEngine(File(root, "work")), null, File(root, "skills"), null, scope,
+            )
+            val sid = backend.createSession(modelId = "m1").getOrThrow().id
+            store.upsertTurnWithSeq(sid, Turn("old", TurnStatus.COMPLETED, startedAt = 1L))
+            store.upsertItemWithSeq(sid, "old", ConversationItem.UserMessage(
+                "discarded", 1L, 1L, "old text".repeat(2500), attachmentCount = 1,
+                attachmentRefs = listOf(com.mashiro.sokami.core.UserAttachmentRef("a1", "missing.png", "image/png", 123)),
+            ))
+            store.upsertTurnWithSeq(sid, Turn("current", TurnStatus.RUNNING, startedAt = 2L))
+            store.upsertItemWithSeq(sid, "current", ConversationItem.UserMessage("u", 2, 2, "current request"))
+            store.upsertItemWithSeq(sid, "current", ConversationItem.AssistantMessage(
+                "a", "s", 3, 4, blocks = listOf(AssistantBlock.ToolCallRef("call", "private_tool", "{}")),
+            ))
+            val through = store.upsertItemWithSeq(sid, "current", ConversationItem.ToolCall(
+                "result", "s", "call", "private_tool", startedAt = 5L, completedAt = 6L,
+                status = com.mashiro.sokami.core.ToolCallStatus.COMPLETED,
+                sensitive = com.mashiro.sokami.core.SensitiveMeta("private", key.encrypt("selected result")),
+            ))
+            val history = LocalRequestHistory(backend, sid)
+            fun messages() = history.prepare("system", emptyList(), 2048, 512).messages
+            assertEquals("selected result", (messages().last() as LlmMessage.ToolResult).text)
+            store.upsertItemWithSeq(sid, "current", ConversationItem.UserMessage(
+                "steer", 7, 7, "follow up", com.mashiro.sokami.core.UserMessageDelivery.STEER,
+            ))
+            assertEquals("follow up", (messages().last() as LlmMessage.User).text)
+            assertEquals(1, reads.get())
+            assertEquals(listOf(4, 1), sizes)
+            store.saveCompaction(sid, com.mashiro.sokami.core.CompactionCheckpoint(
+                id = "checkpoint", afterTurnId = "old", resetAfterSeq = through, summary = "new summary",
+            ))
+            assertTrue((messages().first() as LlmMessage.User).text.contains("new summary"))
+            assertEquals(1, reads.get())
+            assertEquals(listOf(4, 1, 2), sizes)
+        } finally {
+            scope.cancel()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun editingSteerForksAtTheExactMessageAndKeepsTheWholeSource() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val store = InMemoryLocalAgentStore()
