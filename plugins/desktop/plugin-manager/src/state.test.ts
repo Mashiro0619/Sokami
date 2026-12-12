@@ -29,6 +29,8 @@ function samplePlugin(overrides: Partial<PluginSummary>): PluginSummary {
     hasDesktop: true,
     hostLoaded: true,
     desktopLoaded: true,
+    desktopConfirmed: 1,
+    desktopWindows: 1,
     hasNativeAddon: false,
     restartRequired: false,
     compatible: true,
@@ -137,6 +139,7 @@ test("badge tone and i18n key helpers map every state, source, permission, and s
   assert.equal(stateBadgeTone("failed"), "destructive");
   assert.equal(stateBadgeTone("incompatible"), "destructive");
   assert.equal(stateBadgeTone("pending_builds"), "outline");
+  assert.equal(stateBadgeTone("deploying"), "outline");
   assert.equal(stateLabelKey("safe_mode"), "plugin-manager.state.safe_mode");
   assert.equal(sourceLabelKey("git"), "plugin-manager.source.git");
   assert.equal(permissionLabelKey("credentials"), "plugin-manager.perm.credentials");

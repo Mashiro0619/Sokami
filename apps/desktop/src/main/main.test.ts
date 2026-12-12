@@ -1433,6 +1433,9 @@ test("resolvePluginAsset and serveAsset enforce containment, allowlists, routes.
   const renderer = join(base, "renderer");
   const plugins = join(base, "plugins");
   const revDir = join(plugins, ".compiled", "demo-ext", "rev-3");
+  const candidateDir = join(plugins, ".compiled", "demo-ext", "rev-4");
+  mkdirSync(candidateDir, { recursive: true });
+  writeFileSync(join(candidateDir, "desktop.mjs"), "export default () => {};");
   const assetsDir = join(base, "ext-assets");
   mkdirSync(renderer, { recursive: true });
   mkdirSync(revDir, { recursive: true });
@@ -1446,12 +1449,13 @@ test("resolvePluginAsset and serveAsset enforce containment, allowlists, routes.
   writeFileSync(
     join(plugins, ".compiled", "routes.json"),
     JSON.stringify({
-      "demo-ext": { activeRev: 3, assetsRoot: assetsDir },
+      "demo-ext": { activeRev: 3, candidateRev: 4, assetsRoot: assetsDir },
       "bad-rel": { assetsRoot: "." },
     }),
   );
 
   assert.equal(resolvePluginAsset(plugins, "sokami://app/plugins/demo-ext/rev-3/desktop.mjs").status, 200);
+  assert.equal(resolvePluginAsset(plugins, "sokami://app/plugins/demo-ext/rev-4/desktop.mjs").status, 200);
   assert.equal(resolvePluginAsset(plugins, "sokami://app/plugins/demo-ext/rev-3/desktop.css").status, 200);
   assert.equal(resolvePluginAsset(plugins, "sokami://app/plugins/demo-ext/rev-3/host.mjs").status, 403);
   assert.equal(resolvePluginAsset(plugins, "sokami://app/plugins/demo-ext/rev-2/desktop.mjs").status, 404);

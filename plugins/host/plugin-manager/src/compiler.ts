@@ -186,6 +186,9 @@ export interface CompiledDesktopArtifact {
 }
 
 export interface PrecheckResult {
+  /** A Rolldown bundle check does not run TypeScript or invoke either plugin entry. */
+  readonly typeChecked: false;
+  readonly mounted: false;
   readonly ok: boolean;
   readonly hostHash?: string;
   readonly desktopHash?: string;
@@ -348,6 +351,7 @@ export async function compileDesktopPlugin(
  */
 export async function precheckPlugin(manifest: ParsedPluginManifest): Promise<PrecheckResult> {
   const warnings: string[] = [];
+  const scope = { typeChecked: false, mounted: false } as const;
   let hostHash: string | undefined;
   let desktopHash: string | undefined;
   try {
@@ -357,7 +361,7 @@ export async function precheckPlugin(manifest: ParsedPluginManifest): Promise<Pr
       warnings.push(...host.warnings);
     }
   } catch (error) {
-    return { ok: false, warnings, error: formatCompilerError("host", error) };
+    return { ...scope, ok: false, warnings, error: formatCompilerError("host", error) };
   }
   try {
     if (manifest.desktopEntry !== undefined) {
@@ -366,9 +370,10 @@ export async function precheckPlugin(manifest: ParsedPluginManifest): Promise<Pr
       warnings.push(...desktop.warnings);
     }
   } catch (error) {
-    return { ok: false, warnings, error: formatCompilerError("desktop", error) };
+    return { ...scope, ok: false, warnings, error: formatCompilerError("desktop", error) };
   }
   return {
+    ...scope,
     ok: true,
     ...(hostHash !== undefined ? { hostHash } : {}),
     ...(desktopHash !== undefined ? { desktopHash } : {}),

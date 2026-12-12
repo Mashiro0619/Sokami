@@ -170,6 +170,12 @@ void this.ctx.parallel("projects/removed", projectId).catch((error: unknown) => 
 - 发出方不等待通知的 promise，接住拒绝并记一条 `error` 日志。监听者失败不改变已提交操作的结果。
 - 监听者只做自己的事：更新自己的派生状态，发出自己的 RPC 通知。同步完成的监听者在发出方的调用返回之前就已经执行完，所以发出方紧接着发的 RPC 通知和响应排在这些通知之后。
 
+### 需要共同成功的操作
+
+同一业务操作的校验、互斥、持久化和最终回执归一个领域服务负责。调用方需要结果时直接等待该服务，不依赖事件监听顺序。涉及文件、远程服务等跨事务副作用时，先持久化操作身份和进度，失败后由同一所有者恢复或明确报告待确认。
+
+例如定时任务先占用唯一执行槽，再由会话服务启动轮次。完成通知可能早于启动调用返回，调度器先登记等待项，再核对返回的轮次 ID。重启时凭记录核对会话终态。渠道接收同样先持久化收件记录，再推进接收进度。插件边界保留各领域的所有权。
+
 ## 配置与设置
 
 插件有两种可调的值，归属不同：
@@ -271,8 +277,9 @@ Host 入口和桌面的渲染入口都要回答同一个问题：插件装配完
 外部插件服务于项目所有者与 Agent 自身的低摩擦扩展（不做陌生第三方 npm 插件商店与发行体系），按 2026-12-05 [方向重校准](../../.agents/notes/implemented/product/2026-12-05-direction-recalibration-and-end-state-roadmap.md) 固化如下：
 
 - 外部插件与第一方插件是同一种 Cordis 插件，统一托管在全局 `<根目录>/plugins/`，不自动扫描项目仓库内的 `.sokami/plugins/`。装进来之后，其 Host 部分在 Host 进程内运行，拥有应用的全部权限，没有运行时沙箱。
-- 支持本地目录、Git 仓库、压缩包与 Agent 现场自写插件；直接支持 TS/TSX 零构建加载与双端真 HMR 热重载（仅 `.node` 占用等不可热换场景回退重启）；依赖按需调用本机 `pnpm`/`npm` 与 `git`，默认禁用生命周期脚本并保留 `allowBuilds` 逐包批准（预打包路径禁止 `.node`/`.dll`/`.exe`，经 `allowBuilds` 显式批准的 `.node` 不硬拦但不承诺 Electron ABI 兼容）。
-- 信任在安装或热加载时给出：`sokami.permissions` 为可选自述能力标签，界面醒目提示同进程完全信任（非硬隔离）；Agent 触发加载、重载、卸载或批准构建脚本时复用 5 档权限并强制高风险审批（展示 Diff 摘要，仅 `full_access` 自动放行），重载前必过语法/类型预检，失败保留旧版本。
+- 支持本地目录、Git 仓库、压缩包与 Agent 现场自写插件；直接支持 TS/TSX 零构建加载与双端热重载（原生模块占用或达到热加载预算时提示重启）；依赖按需调用本机 `pnpm`/`npm` 与 `git`，默认禁用生命周期脚本并保留 `allowBuilds` 逐包批准（预打包路径禁止 `.node`/`.dll`/`.exe`，经 `allowBuilds` 显式批准的 `.node` 不硬拦但不承诺 Electron ABI 兼容）。
+- 信任在安装或热加载时给出：`sokami.permissions` 为可选自述能力标签，界面醒目提示同进程完全信任（非硬隔离）；Agent 触发加载、重载、卸载或批准构建脚本时复用 5 档权限并强制高风险审批（展示 Diff 摘要，仅 `full_access` 自动放行）。
+- Rolldown 预检只验证打包。插件作者另行运行 TypeScript 类型检查，并实际调用所需的运行时 API。热重载按部署代次排序，所有参与窗口确认后才提交。失败时用更高代次恢复旧修订。适用范围和恢复失败的处理见[热重载与恢复](../../plugins/host/plugin-manager/README.md#热重载与恢复)。
 - 外部插件在第一方插件装配成功之后单独执行第二阶段 `assemble()`。单个插件失败不让应用启动失败，用户总能在安全模式（`--disable-plugins` / `--safe-mode`、连续启动崩溃自动降级或致命恢复对话框）下进入应用。
 
 详细分发与外部插件提案见[分发与外部插件](../../.agents/notes/proposed/feature/2026-11-16-distribution-and-external-plugins.md)（以 [方向重校准与终态直达路线图](../../.agents/notes/implemented/product/2026-12-05-direction-recalibration-and-end-state-roadmap.md) 为准）。
@@ -282,7 +289,7 @@ Host 入口和桌面的渲染入口都要回答同一个问题：插件装配完
 | 机制 | 不用的原因 |
 |---|---|
 | YAML loader 与 `cordis.yml` | 第一方插件静态打包，外部插件用 `package.json` `sokami` 清单 |
-| Cordis 内置 HMR 插件 | 第一方开发由 Vite 处理；外部插件由 `host-plugin-manager` 经 Rolldown 编译与 `rev-<N>` 事务替换实现双端真 HMR 与失败回滚 |
+| Cordis 内置 HMR 插件 | 第一方开发由 Vite 处理；外部插件由 `host-plugin-manager` 协调 Rolldown 编译、窗口确认与失败恢复 |
 | 分组与 `isolate`（给一组插件独立的服务实例） | 没有同一服务要并存两个实例的需要 |
 | Schemastery 与可热更新的配置字段 | 配置用 Zod，改配置需要重启 |
 | `@Inject` 装饰器 | 装饰器不是可擦除的语法，`node --test` 直接运行源码时不支持 |

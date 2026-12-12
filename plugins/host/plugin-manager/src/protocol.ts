@@ -45,6 +45,7 @@ export type PluginInstallSource =
 /** Effective lifecycle state of an installed external plugin. */
 export type PluginLifecycleState =
   | "active"
+  | "deploying"
   | "disabled"
   | "safe_mode"
   | "failed"
@@ -55,6 +56,7 @@ export type PluginLifecycleState =
 
 /** Compiled desktop bundle served over `sokami://app/plugins/<id>/rev-<N>/...`. */
 export interface PluginDesktopBundle {
+  readonly deployment: number;
   readonly id: string;
   readonly displayName: string;
   readonly rev: number;
@@ -84,6 +86,10 @@ export interface PluginSummary {
   readonly hasDesktop: boolean;
   readonly hostLoaded: boolean;
   readonly desktopLoaded: boolean;
+  readonly desktopDeployment?: number;
+  readonly desktopConfirmed: number;
+  readonly desktopWindows: number;
+  readonly pendingDeployment?: { readonly deployment: number; readonly confirmed: number; readonly windows: number };
   readonly hostRev?: number;
   readonly desktopRev?: number;
   readonly hasNativeAddon: boolean;
@@ -190,11 +196,20 @@ export interface PluginChangedPayload {
   readonly pendingRestart: boolean;
 }
 
+export interface DesktopMountReport {
+  readonly id: string;
+  readonly rev: number;
+  readonly deployment: number;
+  readonly ok: boolean;
+  readonly error?: string;
+  readonly details?: string;
+}
+
 /** Instruction telling desktop renderers to hot-load, hot-swap, or unload external desktop plugin bundles. */
 export type PluginDesktopSyncPayload =
   | { readonly action: "sync_all"; readonly safeMode: boolean; readonly bundles: readonly PluginDesktopBundle[] }
   | { readonly action: "load"; readonly bundle: PluginDesktopBundle }
-  | { readonly action: "unload"; readonly pluginId: string };
+  | { readonly action: "unload"; readonly pluginId: string; readonly deployment: number; readonly rev: number };
 
 /** Error codes thrown by `@sokami/host-plugin-manager`. */
 export const PluginErrorCode = {
@@ -368,13 +383,7 @@ declare module "@sokami/contracts" {
       result: { readonly dir: string; readonly files: readonly string[] };
     };
     "plugin/reportDesktop": {
-      params: {
-        readonly id: string;
-        readonly rev: number;
-        readonly ok: boolean;
-        readonly error?: string;
-        readonly details?: string;
-      };
+      params: DesktopMountReport;
       result: { readonly ok: true };
     };
   }

@@ -184,6 +184,7 @@ export function attachExternalDesktopPlugins(ctx: Context): () => void {
   const mounted = new Map<string, MountedDesktopPlugin>();
   const desired = new Map<string, PluginDesktopBundle | null>();
   const touchedEpoch = new Map<string, number>();
+  const deployments = new Map<string, number>();
   let safeModeActive = false;
   let syncEpoch = 0;
   let lastSyncAllEpoch = 0;
@@ -192,22 +193,23 @@ export function attachExternalDesktopPlugins(ctx: Context): () => void {
   const isStaleBundle = (bundle: PluginDesktopBundle): boolean => {
     if (disposed || safeModeActive) return true;
     const want = desired.get(bundle.id);
-    return want === undefined || want === null || want.rev !== bundle.rev || want.hash !== bundle.hash;
+    return want !== bundle;
   };
 
-  const report = (id: string, rev: number, ok: boolean, error?: unknown): void => {
-    if (disposed) return;
+  const report = (id: string, rev: number, deployment: number, ok: boolean, error?: unknown): void => {
+    if (disposed || deployments.get(id) !== deployment) return;
     const msg = error instanceof Error ? error.message : error === undefined ? undefined : String(error);
     const details = error instanceof Error ? error.stack : undefined;
     void host
       .request("plugin/reportDesktop", {
         id,
         rev,
+        deployment,
         ok,
         ...(msg !== undefined ? { error: msg.slice(0, 4096) } : {}),
         ...(details !== undefined ? { details: details.slice(0, 65536) } : {}),
       })
-      .catch(() => {});
+      .catch((error: unknown) => logger.warn("could not report desktop mount", { id, deployment, error }));
   };
 
   const makeMountedRecord = (
@@ -228,8 +230,11 @@ export function attachExternalDesktopPlugins(ctx: Context): () => void {
       await Promise.resolve(fiber.dispose());
     },
     disposeAll: async () => {
-      await Promise.resolve(fiber.dispose());
-      cssLink?.remove();
+      try {
+        await Promise.resolve(fiber.dispose());
+      } finally {
+        cssLink?.remove();
+      }
     },
   });
 
@@ -238,9 +243,7 @@ export function attachExternalDesktopPlugins(ctx: Context): () => void {
       const prev = mounted.get(id);
       if (prev !== undefined) {
         mounted.delete(id);
-        await prev.disposeAll().catch((error: unknown) => {
-          logger.error("failed to dispose desktop plugin", { id, error });
-        });
+        await prev.disposeAll();
       }
       removeStaleStylesheets(id);
     });
@@ -250,16 +253,8 @@ export function attachExternalDesktopPlugins(ctx: Context): () => void {
       if (isStaleBundle(bundle)) return;
       const prev = mounted.get(bundle.id);
       if (prev !== undefined) {
-        if (bundle.rev < prev.rev) {
-          logger.warn("ignoring stale external desktop bundle revision", {
-            id: bundle.id,
-            requestedRev: bundle.rev,
-            mountedRev: prev.rev,
-          });
-          return;
-        }
         if (prev.rev === bundle.rev && prev.hash === bundle.hash) {
-          report(bundle.id, bundle.rev, true);
+          report(bundle.id, bundle.rev, bundle.deployment, true);
           return;
         }
       }
@@ -299,9 +294,7 @@ export function attachExternalDesktopPlugins(ctx: Context): () => void {
         if (prev !== undefined) {
           mounted.delete(bundle.id);
           disposedPrev = true;
-          await prev.disposeFiber().catch((error: unknown) => {
-            logger.error("error disposing previous desktop plugin revision", { id: bundle.id, error });
-          });
+          await prev.disposeFiber();
           if (isStaleBundle(bundle)) {
             prev.cssLink?.remove();
             newLink?.remove();
@@ -323,7 +316,7 @@ export function attachExternalDesktopPlugins(ctx: Context): () => void {
         removeStaleStylesheets(bundle.id, newLink);
         mounted.set(bundle.id, makeMountedRecord(bundle.id, bundle.rev, bundle.hash, normalized, fiber, newLink));
         logger.info("mounted external desktop plugin", { id: bundle.id, rev: bundle.rev });
-        report(bundle.id, bundle.rev, true);
+        report(bundle.id, bundle.rev, bundle.deployment, true);
       } catch (error) {
         newLink?.remove();
         // Transactional rollback: if the previous revision was disposed, restore its fiber & stylesheet.
@@ -356,7 +349,7 @@ export function attachExternalDesktopPlugins(ctx: Context): () => void {
           }
         }
         logger.error("failed to load external desktop plugin", { id: bundle.id, rev: bundle.rev, error });
-        report(bundle.id, bundle.rev, false, error);
+        if (!isStaleBundle(bundle)) report(bundle.id, bundle.rev, bundle.deployment, false, error);
       }
     });
 
@@ -384,6 +377,8 @@ export function attachExternalDesktopPlugins(ctx: Context): () => void {
     for (const bundle of bundles) {
       desiredIds.add(bundle.id);
       if (preserveNewerPerPlugin && epoch !== undefined && (touchedEpoch.get(bundle.id) ?? 0) > epoch) continue;
+      if ((deployments.get(bundle.id) ?? 0) > bundle.deployment) continue;
+      deployments.set(bundle.id, bundle.deployment);
       desired.set(bundle.id, bundle);
       toLoad.push(bundle);
     }
@@ -410,14 +405,22 @@ export function attachExternalDesktopPlugins(ctx: Context): () => void {
       lastSyncAllEpoch = epoch;
       void syncAll(payload.safeMode, payload.bundles, epoch);
     } else if (payload.action === "load") {
+      if ((deployments.get(payload.bundle.id) ?? 0) > payload.bundle.deployment) return;
+      deployments.set(payload.bundle.id, payload.bundle.deployment);
       safeModeActive = false;
       touchedEpoch.set(payload.bundle.id, epoch);
       desired.set(payload.bundle.id, payload.bundle);
       void loadOne(payload.bundle);
     } else if (payload.action === "unload") {
-      touchedEpoch.set(payload.pluginId, epoch);
-      desired.set(payload.pluginId, null);
-      void unloadOne(payload.pluginId);
+      const { pluginId, rev, deployment } = payload;
+      if ((deployments.get(pluginId) ?? 0) > deployment) return;
+      deployments.set(pluginId, deployment);
+      touchedEpoch.set(pluginId, epoch);
+      desired.set(pluginId, null);
+      void unloadOne(pluginId).then(
+        () => report(pluginId, rev, deployment, true),
+        (error: unknown) => report(pluginId, rev, deployment, false, error),
+      );
     }
   };
 
@@ -425,6 +428,9 @@ export function attachExternalDesktopPlugins(ctx: Context): () => void {
   const offNotify = host.onNotification("plugin/desktopSync", handleSync);
   const offConnected = host.onConnected(async () => {
     const startEpoch = ++syncEpoch;
+    lastSyncAllEpoch = startEpoch;
+    deployments.clear();
+    desired.clear();
     try {
       const manifest = await host.request("plugin/desktopManifest", {});
       if (disposed || lastSyncAllEpoch > startEpoch) return;
@@ -442,7 +448,7 @@ export function attachExternalDesktopPlugins(ctx: Context): () => void {
     const allIds = new Set<string>([...mounted.keys(), ...desired.keys()]);
     desired.clear();
     for (const id of allIds) {
-      void unloadOne(id);
+      void unloadOne(id).catch((error: unknown) => logger.warn("failed to unload desktop plugin", { id, error }));
     }
   };
 }

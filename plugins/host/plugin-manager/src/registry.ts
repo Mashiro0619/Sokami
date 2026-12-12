@@ -258,6 +258,7 @@ export function isCompatibilityExempt(
 }
 
 export interface DesktopAssetRouteEntry {
+  readonly candidateRev?: number;
   readonly activeRev?: number;
   readonly assetsRoot?: string;
 }

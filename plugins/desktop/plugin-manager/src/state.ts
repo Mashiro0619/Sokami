@@ -142,6 +142,7 @@ export function stateBadgeTone(state: PluginLifecycleState): BadgeTone {
     case "failed":
     case "incompatible":
       return "destructive";
+    case "deploying":
     case "pending_builds":
     case "pending_restart":
     case "pending_uninstall":

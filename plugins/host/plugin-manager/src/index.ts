@@ -157,7 +157,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     ...(ctx.platform.safeModeReason !== undefined ? { safeModeReason: ctx.platform.safeModeReason } : {}),
     notifyChanged: (payload) => ctx.rpc.notifyOrigin("local", "plugin/changed", payload),
     notifyProgress: (payload) => ctx.rpc.notifyOrigin("local", "plugin/installProgress", payload),
-    notifyDesktopSync: (payload) => ctx.rpc.notifyOrigin("local", "plugin/desktopSync", payload),
+    notifyDesktopSync: (payload, connections) => {
+      if (!connections) ctx.rpc.notifyOrigin("local", "plugin/desktopSync", payload);
+      else for (const id of connections) ctx.rpc.notifyTopic(`plugin-desktop:${id}`, "plugin/desktopSync", payload);
+    },
     notifyBootStable: () => ctx.platform.notifyBootStable(),
     purgeData: {
       purgeStorage: (pluginId) => ctx.storage.purgeExternalPlugin(pluginId),
@@ -174,9 +177,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     handler: () => service.list(),
   });
 
+  ctx.on("rpc/disconnected", (connection) => service.detachDesktop(connection));
   ctx.rpc.method("plugin/desktopManifest", {
     params: z.strictObject({}),
-    handler: () => service.getDesktopManifest(),
+    handler: (_, call) => {
+      ctx.rpc.subscribe(call.connection, `plugin-desktop:${call.connection}`);
+      return service.getDesktopManifest(call.connection);
+    },
   });
 
   ctx.rpc.method("plugin/inspect", {
@@ -298,11 +305,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     params: z.strictObject({
       id: pluginIdSchema,
       rev: z.number().int().min(1),
+      deployment: z.number().int().min(1),
       ok: z.boolean(),
       error: z.string().max(4096).exactOptional(),
       details: z.string().max(65536).exactOptional(),
     }),
-    handler: (params) => service.reportDesktop(params),
+    handler: (params, call) => service.reportDesktop(call.connection, params),
   });
 
   ctx.platform.registerActivityProvider("installs", () => {

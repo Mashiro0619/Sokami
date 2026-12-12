@@ -7,13 +7,13 @@ Host 外部插件运行时与生命周期管理插件：负责 `<根目录>/plug
 提供 `ctx.pluginManager`（`PluginManagerService`）。
 
 - `bootExternalPlugins()`：在第一方插件装配并 `started.resolve` 之后执行第二阶段装配；安全模式（`ctx.platform.disablePlugins`）下跳过加载并标记 `safe_mode`；加载完成后上报 `host/bootStable`。
-- `list()` / `getSummary(id)` / `discoverBundledPlugins()` / `getDesktopManifest()`：读取已安装外部插件状态、随应用捆绑的官方扩展（`extensions/`）及桌面端编译产物清单。
+- `list()` / `getSummary(id)` / `discoverBundledPlugins()` / `getDesktopManifest(connection?)`：读取已安装外部插件状态、随应用捆绑的官方扩展（`extensions/`）及桌面端编译产物清单。
 - `inspect(source)`：只读校验 `local`、`link`、`archive`（`.zip`/ZIP64、`.tgz`/USTAR/PAX/GNU longname）、`git`、`bundled` 来源的 `package.json` `sokami` 清单（`manifestVersion: 1`、`id` 保留名、可选 `permissions`、SemVer 兼容性与预打包二进制扫描）。
 - `install(params)` / `cancelInstall(jobId)`：串行（`KeyedMutex`）安装或链接插件、按需执行受控依赖/Git 拉取、编译 Host ESM 与 Desktop CJS-in-ESM 及 CSS 产物并立即热加载。
-- `reload(id, { precheckOnly? })`：先编译新修订版 `rev-<N>`；`precheckOnly: true` 时仅做内存预检不落盘不切换；Host 挂载失败自动回滚到上一已激活修订版。
+- `reload(id, { precheckOnly? })`：先编译候选修订 `rev-<N>`。`precheckOnly: true` 仅在内存中验证清单、平台兼容和 Rolldown 打包，不写文件、不切换插件。`plugin_inspect(action: "precheck")` 明示 `typeChecked: false` 与 `mounted: false`。TypeScript 类型由插件项目独立检查，运行时 API 需实际调用验证。
 - `setEnabled(id, enabled)` / `checkUpdate(id)` / `update(params)` / `revert(id)` / `uninstall(id, { deleteData? })` / `cancelUninstall(id)`：启停、检查/应用/回退更新与卸载；`deleteData: true` 时同步清理 `ext_<safeId>__*` SQLite 表/视图/触发器、`ext.<id>.*` 与 `view.ext.<id>.*` 设置键及 `credentials/ext.<id>`。
 - `approveBuilds(id, packages, jobId?)`：经 `yaml` AST 守卫写入 `pnpm-workspace.yaml` `allowBuilds`（拒绝锚点、别名、通配符、含凭据 Git URL 与非布尔值）并校验过期审批（`plugin.stale_approval`）。
-- `setCompatibilityExemption(id, exempt, acceptRisk?)` / `scaffold(params)` / `syncTypes()` / `reportDesktop(params)`：兼容豁免、脚手架生成、`.sokami-types/` 声明导出与渲染进程加载回执。
+- `setCompatibilityExemption(id, exempt, acceptRisk?)` / `scaffold(params)` / `syncTypes()` / `reportDesktop(connection, params)`：兼容豁免、脚手架生成、`.sokami-types/` 声明导出与渲染进程加载回执。
 
 ## 依赖的服务
 
@@ -32,11 +32,19 @@ Host 外部插件运行时与生命周期管理插件：负责 `<根目录>/plug
 
 - `plugin/changed`：插件列表或单个插件状态变化。
 - `plugin/installProgress`：安装/更新/构建审批的流式进度与日志行。
-- `plugin/desktopSync`：驱动渲染进程按 `rev-<N>` 加载、热替换或卸载桌面端 bundle 与 CSS。
+- `plugin/desktopSync`：驱动渲染进程按 `deployment` 的先后顺序加载或卸载指定修订的入口与样式。
+
+## 热重载与恢复
+
+本地窗口调用 `plugin/desktopManifest` 注册连接，断开即退出确认集合。Host 在编译前固定参与窗口，仅向这些窗口分发候选部署。等待期间新窗口读取已发布版本。主进程只允许当前与候选两个修订的 JS 和 CSS。每个窗口用 `plugin/reportDesktop` 回传插件 ID、代码修订、部署代次和挂载结果。重复、过期及其他连接的回执不计入本轮确认。
+
+`plugin/reload` 和开发链接自动重载共用同一流程。Host 先挂载候选代码，参与窗口全部确认后提交注册表，再把新版本发给期间加入的窗口。任一参与窗口失败、断开或超过 30 秒未确认，Host 尝试恢复原插件和路由，用更高的部署代次通知在线窗口恢复原代码，并再次等待确认。恢复不完整会标记失败。回滚限于编译入口、样式和注册的生命周期资源，无法撤销插件对外部文件或服务的写入。新装与升级仍分别报告安装和实际挂载状态。
+
+同一 Host 进程累计尝试热加载最多 128 次，新增 Host 与桌面入口的编译字节合计上限为 32 MiB，失败的挂载也计入。该上限控制不同 ESM URL 累积的代码量，不代表堆内存上限。达到限制或已加载原生模块无法替换时，保留当前代码并标记待重启。用户从桌面重启后按磁盘源码重新装配。
 
 ## Agent 工具
 
-向 `ctx.tools` 注册 2 个收敛后的核心工具：`plugin_inspect`（只读 `list` / `inspect` / `precheck`；仅远程 `git` 来源探测触发 `forceAsk: true`）与 `plugin_manage`（写操作 `scaffold` / `install` / `reload` / `set_enabled` / `uninstall` / `approve_builds` / `sync_types`，全部声明 `category: "write"`、`kind: "meta"`、`forceAsk: true` 并附带 `forceAskReason` 与 `nextStep` 提示）。压缩包解压采用流式 `yauzl` + `tar-stream`，`.module.css` 作用域化采用 PostCSS AST，开发链接模式（`kind: "link"`）内置 `chokidar` 防抖自动 HMR 监听，且桌面端挂载失败时自动联动回滚 Host 与桌面双端修订。
+向 `ctx.tools` 注册 2 个收敛后的核心工具：`plugin_inspect`（只读 `list` / `inspect` / `precheck`；仅远程 `git` 来源探测触发 `forceAsk: true`）与 `plugin_manage`（写操作 `scaffold` / `install` / `reload` / `set_enabled` / `uninstall` / `approve_builds` / `sync_types`，全部声明 `category: "write"`、`kind: "meta"`、`forceAsk: true` 并附带 `forceAskReason` 与 `nextStep` 提示）。压缩包解压采用流式 `yauzl` + `tar-stream`，`.module.css` 作用域化采用 PostCSS AST，开发链接模式（`kind: "link"`）内置 `chokidar` 防抖自动 HMR 监听，失败处理见上文热重载流程。
 
 ## 单例与隔离约定
 

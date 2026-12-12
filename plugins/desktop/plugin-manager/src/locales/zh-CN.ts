@@ -42,7 +42,7 @@ export const zhCN = {
   "plugin-manager.banner.safeMode.manual": "由你在启动失败界面手动选择不加载插件启动。",
   "plugin-manager.banner.safeMode.crash_guard": "检测到连续启动异常，已自动进入一次性安全模式以便停用或卸载问题插件。",
   "plugin-manager.banner.restartTitle": "部分插件变更需要重启应用后生效",
-  "plugin-manager.banner.restartDesc": "涉及原生 .node 扩展或被 Windows 占用的文件：{ids}。",
+  "plugin-manager.banner.restartDesc": "重启后完成以下插件的变更或释放热重载缓存。{ids}",
   "plugin-manager.banner.fullTrustWarning":
     "外部插件在 Sokami 同进程运行并拥有完全信任权限（无沙箱隔离），请仅安装你完全信任或自行编写的插件。",
 
@@ -56,6 +56,10 @@ export const zhCN = {
   "plugin-manager.empty.noMatchTitle": "没有匹配的插件",
   "plugin-manager.empty.noMatchDesc": "尝试更换关键词，或清除搜索条件。",
 
+  "plugin-manager.state.deploying": "等待窗口确认",
+  "plugin-manager.meta.confirming": "部署 {deployment} · 已确认 {confirmed}/{windows} 个窗口",
+  "plugin-manager.meta.mounted": "部署 {deployment} · 已挂载 {confirmed}/{windows} 个窗口",
+  "plugin-manager.meta.noWindows": "暂无桌面窗口",
   "plugin-manager.state.active": "运行中",
   "plugin-manager.state.disabled": "已停用",
   "plugin-manager.state.safe_mode": "安全模式",
@@ -177,7 +181,7 @@ export const zhCN = {
   "plugin-manager.exempt.confirm": "确认承担风险并豁免",
 
   "plugin-manager.toast.reloaded": "已热重载 {name}",
-  "plugin-manager.toast.reloadRestart": "{name} 含原生 .node 扩展，请重启应用以完成重载。",
+  "plugin-manager.toast.reloadRestart": "请重启应用以完成 {name} 的重载。",
   "plugin-manager.toast.installed": "已安装 {name} v{version}",
   "plugin-manager.toast.updated": "已更新 {name} 至 v{version}",
   "plugin-manager.toast.reverted": "已将 {name} 回退至 v{version}",

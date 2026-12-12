@@ -252,6 +252,7 @@ function resolveContainedFile(
 }
 
 interface PluginRouteEntry {
+  readonly candidateRev?: number;
   readonly assetsRoot?: string;
   readonly activeRev?: number;
 }
@@ -265,11 +266,15 @@ function readPluginRoute(pluginsDir: string, pluginId: string): PluginRouteEntry
     if (typeof entry !== "object" || entry === null) return undefined;
     const rawRoot = (entry as { assetsRoot?: unknown }).assetsRoot;
     const rawRev = (entry as { activeRev?: unknown }).activeRev;
+    const candidate = (entry as { candidateRev?: unknown }).candidateRev;
     const assetsRoot = typeof rawRoot === "string" && isFullAbsolutePath(rawRoot) ? rawRoot : undefined;
     const activeRev = typeof rawRev === "number" && Number.isInteger(rawRev) && rawRev >= 0 ? rawRev : undefined;
     return {
       ...(assetsRoot !== undefined ? { assetsRoot } : {}),
       ...(activeRev !== undefined ? { activeRev } : {}),
+      ...(typeof candidate === "number" && Number.isSafeInteger(candidate) && candidate > 0
+        ? { candidateRev: candidate }
+        : {}),
     };
   } catch {
     return undefined;
@@ -309,7 +314,7 @@ export function resolvePluginAsset(pluginsDir: string, requestUrl: string): Asse
       return { status: 403 };
     }
     const route = readPluginRoute(pluginsDir, pluginId);
-    if (route === undefined || (route.activeRev !== undefined && route.activeRev !== requestedRev)) {
+    if (route === undefined || (route.activeRev !== requestedRev && route.candidateRev !== requestedRev)) {
       return { status: 404 };
     }
     const compiledRoot = join(pluginsDir, ".compiled");

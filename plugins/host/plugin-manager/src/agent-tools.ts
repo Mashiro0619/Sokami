@@ -186,7 +186,7 @@ export function buildPluginAgentTools(manager: PluginManagerService): ToolDefini
               ok: pre.ok,
               precheck: pre,
               nextStep: pre.ok
-                ? `预编译通过，无语法或打包错误。现在可调用 plugin_manage(action: 'reload', id: '${id}', changeSummary: '...') 执行热重载。`
+                ? `Rolldown 预编译通过。TypeScript 类型、运行时 API 和实际挂载需要另行核对。可调用 plugin_manage(action: 'reload', id: '${id}', changeSummary: '...') 执行热重载。`
                 : `编译检查失败，请根据错误定位修复源码后再次调用 plugin_inspect(action: 'precheck', id: '${id}') 验证。`,
             },
             !pre.ok,
@@ -444,7 +444,7 @@ export function buildPluginAgentTools(manager: PluginManagerService): ToolDefini
             if (!pre.ok) {
               return errorResult(
                 Object.assign(new Error(pre.error ?? "precheck failed"), { code: "plugin.compile_failed" }),
-                `修复上述错误后先调用 plugin_inspect(action: 'precheck', id: '${id}') 验证。原有可用版本已自动保持或回滚，未被破坏。`,
+                `修复上述错误后先调用 plugin_inspect(action: 'precheck', id: '${id}') 验证。请通过 plugin_inspect(action: 'list') 核对修订和挂载状态。`,
                 { warnings: pre.warnings },
               );
             }
@@ -453,13 +453,15 @@ export function buildPluginAgentTools(manager: PluginManagerService): ToolDefini
               ok: true,
               reload: res,
               nextStep: res.restartRequired
-                ? `插件 ${id} 包含原生 .node 扩展，代码已更新，需提示用户重启应用生效。`
-                : `插件 ${id} 热重载完成（hostReloaded=${String(res.hostReloaded)}, desktopRev=${String(res.desktopRev ?? "none")}）。`,
+                ? `插件 ${id} 的更改将在重启后生效，请提示用户保存工作后重启应用。`
+                : !res.plugin.enabled
+                  ? `插件 ${id} 已停用。预编译通过，未挂载代码。`
+                  : `插件 ${id} 热重载完成（hostReloaded=${String(res.hostReloaded)}, desktopRev=${String(res.desktopRev ?? "none")}）。`,
             });
           } catch (error) {
             return errorResult(
               error,
-              `修复上述错误后先调用 plugin_inspect(action: 'precheck', id: '${id}') 验证。原有可用版本已自动保持或回滚，未被破坏。`,
+              `修复上述错误后先调用 plugin_inspect(action: 'precheck', id: '${id}') 验证。请通过 plugin_inspect(action: 'list') 核对修订和挂载状态。`,
             );
           }
         }

@@ -9,8 +9,10 @@ import { test } from "node:test";
 import { crc32, gzipSync } from "node:zlib";
 import { Context, Service } from "@deepseek-ai/cordis";
 import { isSokamiError, SokamiError } from "@sokami/contracts";
+import type { ConnectionId } from "@sokami/host-rpc";
 import { extractPluginArchive, parseTarEntries, parseZipEntries } from "./archive.ts";
 import { compileDesktopPlugin, compileHostPlugin, precheckPlugin, scopeCssModule, stripAnsi } from "./compiler.ts";
+import { DesktopDeployments } from "./desktop-deployments.ts";
 import {
   checkPluginCompatibility,
   diffPermissions,
@@ -18,7 +20,7 @@ import {
   readPluginManifest,
   scanPluginBinaries,
 } from "./manifest.ts";
-import { PluginErrorCode } from "./protocol.ts";
+import { type PluginDesktopBundle, PluginErrorCode } from "./protocol.ts";
 import { PluginManagerService } from "./service.ts";
 
 function makeTempDir(prefix = "sokami-pm-"): string {
@@ -312,8 +314,12 @@ test("compiler bundles TS enum + TSX + scoped .module.css and reports ANSI-free 
   writeSamplePlugin(srcDir, { id: "ui-demo", version: "0.1.0", withDesktop: true });
 
   const manifest = readPluginManifest(srcDir);
+  // Deliberate type mismatch. Rolldown strips types, so an OK result must not imply type safety.
+  writeFileSync(join(srcDir, "src", "host.ts"), "\nexport const sampleDiagnostic: string = 7;\n", { flag: "a" });
   const check = await precheckPlugin(manifest);
   assert.equal(check.ok, true);
+  assert.equal(check.typeChecked, false);
+  assert.equal(check.mounted, false);
 
   const hostOut = await compileHostPlugin(pluginsDir, manifest, 1);
   assert.ok(existsSync(hostOut.entryPath));
@@ -525,8 +531,7 @@ test("watcher ignores only paths relative to plugin root & cross-side desktop HM
   assert.equal(shouldIgnorePluginWatchPath("D:/dist/my-plugin", "D:/dist/my-plugin/dist/out.js"), true);
   assert.equal(shouldIgnorePluginWatchPath("D:/out/my-plugin", "D:/out/my-plugin/node_modules/pkg/index.js"), true);
 
-  // Cross-side HMR rollback: when desktop mount fails on rev-2, both desktop bundle AND host rev roll back to rev-1,
-  // `desktopReports` clears so rev-1 ok report is accepted, and record metadata reverts cleanly.
+  // One window succeeds and one fails. The replacement deployment carries the old code at a higher epoch.
   const base = mkdtempSync(join(tmpdir(), "sokami-pm-rollback-"));
   const pluginsDir = join(base, "plugins");
   const linkSource = join(base, "rollback-plugin");
@@ -534,7 +539,9 @@ test("watcher ignores only paths relative to plugin root & cross-side desktop HM
 
   writeSamplePlugin(linkSource, { id: "rb-demo", version: "1.0.0", helperValue: "v1", withDesktop: true });
   const ctx = new Context();
-  const syncEvents: Array<{ action: string; rev?: number }> = [];
+  let loaded = Promise.withResolvers<PluginDesktopBundle>();
+  let audience: readonly ConnectionId[] | undefined;
+
   const pm = new PluginManagerService(ctx, {
     rootCtx: ctx,
     logger: ctx.logger("pm-rb"),
@@ -543,8 +550,11 @@ test("watcher ignores only paths relative to plugin root & cross-side desktop HM
     safeMode: false,
     notifyChanged: () => {},
     notifyProgress: () => {},
-    notifyDesktopSync: (ev) => {
-      syncEvents.push(ev.action === "load" ? { action: "load", rev: ev.bundle.rev } : { action: ev.action });
+    notifyDesktopSync: (ev, windows) => {
+      if (ev.action === "load") {
+        audience = windows;
+        loaded.resolve(ev.bundle);
+      }
     },
     notifyBootStable: () => {},
     purgeData: {
@@ -558,25 +568,51 @@ test("watcher ignores only paths relative to plugin root & cross-side desktop HM
   });
 
   await pm.bootExternalPlugins();
-  const installed = await pm.install({ source: { kind: "link", path: linkSource } });
-  const rev1 = installed.plugin.desktopRev;
-  assert.ok(rev1 !== undefined);
-  pm.reportDesktop({ id: "rb-demo", rev: rev1, ok: true });
-  assert.equal(pm.getSummary("rb-demo")?.desktopLoaded, true);
-
-  // Reload to v2 -> succeeds on Host, then renderer reports desktop mount failure for rev2!
-  writeSamplePlugin(linkSource, { id: "rb-demo", version: "2.0.0", helperValue: "v2", withDesktop: true });
-  const reloaded = await pm.reload("rb-demo");
-  const rev2 = reloaded.desktopRev;
-  assert.ok(rev2 !== undefined && rev2 > rev1);
-  assert.equal(pm.getSummary("rb-demo")?.version, "2.0.0");
-
-  pm.reportDesktop({ id: "rb-demo", rev: rev2, ok: false, error: "Renderer blew up" });
-  // Wait briefly for async host rollback under mutex to complete.
-  await new Promise((r) => setTimeout(r, 80));
-
-  // Renderer now loads restored rev1 and reports ok -> MUST be accepted (not dropped by `rev < existing.rev`)!
-  pm.reportDesktop({ id: "rb-demo", rev: rev1, ok: true });
+  const installed = await pm.install({ source: { kind: "local", path: linkSource } });
+  const id = "rb-demo";
+  const first = "first" as ConnectionId,
+    second = "second" as ConnectionId,
+    late = "late" as ConnectionId;
+  const initial = pm.getDesktopManifest(first).bundles[0];
+  assert.ok(initial);
+  pm.getDesktopManifest(second);
+  const acknowledge = (connection: ConnectionId, bundle: PluginDesktopBundle, ok = true) => {
+    pm.reportDesktop(connection, {
+      id,
+      rev: bundle.rev,
+      deployment: bundle.deployment,
+      ok,
+      ...(!ok ? { error: "Renderer blew up" } : {}),
+    });
+  };
+  acknowledge(first, initial);
+  assert.equal(pm.getSummary(id)?.desktopLoaded, false);
+  assert.equal(pm.getSummary(id)?.state, "deploying");
+  acknowledge(second, initial);
+  assert.equal(pm.getSummary(id)?.desktopLoaded, true);
+  const rev1 = initial.rev;
+  writeSamplePlugin(installed.plugin.installDir, { id, version: "2.0.0", helperValue: "v2", withDesktop: true });
+  loaded = Promise.withResolvers<PluginDesktopBundle>();
+  const failed = assert.rejects(pm.reload(id), /Renderer blew up/);
+  const candidate = await loaded.promise;
+  assert.deepEqual(audience, [first, second]);
+  assert.ok(candidate.rev > initial.rev);
+  acknowledge(first, candidate);
+  assert.equal(pm.getSummary(id)?.pendingDeployment?.confirmed, 1);
+  assert.equal(pm.getSummary(id)?.version, "1.0.0");
+  assert.equal(pm.getDesktopManifest(late).bundles[0]?.rev, initial.rev);
+  acknowledge(late, candidate);
+  assert.equal(pm.getSummary(id)?.pendingDeployment?.confirmed, 1);
+  loaded = Promise.withResolvers<PluginDesktopBundle>();
+  acknowledge(second, candidate, false);
+  const rollback = await loaded.promise;
+  assert.equal(rollback.rev, initial.rev);
+  assert.ok(rollback.deployment > candidate.deployment);
+  acknowledge(first, rollback);
+  acknowledge(second, rollback);
+  acknowledge(late, rollback);
+  await failed;
+  acknowledge(first, candidate, false);
   const restored = pm.getSummary("rb-demo");
   assert.equal(restored?.version, "1.0.0");
   assert.equal(restored?.desktopRev, rev1);
@@ -586,5 +622,31 @@ test("watcher ignores only paths relative to plugin root & cross-side desktop HM
     (ctx as unknown as { get(k: string): { getInfo(): { value: string } } }).get("demoExt").getInfo().value,
     "v1",
   );
-  assert.equal(syncEvents.at(-1)?.rev, rev1);
+  assert.equal(restored?.desktopConfirmed, 3);
+  loaded = Promise.withResolvers<PluginDesktopBundle>();
+  const next = pm.reload(id);
+  const accepted = await loaded.promise;
+  acknowledge(first, accepted);
+  acknowledge(second, accepted);
+  assert.equal(pm.getDesktopManifest().bundles[0]?.rev, initial.rev);
+  acknowledge(late, accepted);
+  const updated = await next;
+  assert.equal(updated.plugin.version, "2.0.0");
+  assert.equal(updated.plugin.desktopConfirmed, 3);
+  assert.equal(updated.plugin.desktopLoaded, true);
+});
+
+test("desktop deployment rejects missing and disconnected participants", async () => {
+  const desktop = new DesktopDeployments();
+  const window = "A" as ConnectionId;
+  desktop.join(window);
+  await assert.rejects(
+    desktop.confirm("x", 1, desktop.next(), desktop.capture(), () => {}, 5),
+    /timed out/,
+  );
+  await assert.rejects(
+    desktop.confirm("x", 2, desktop.next(), desktop.capture(), () => desktop.leave(window)),
+    /disconnected/,
+  );
+  assert.equal(desktop.capture().size, 0);
 });

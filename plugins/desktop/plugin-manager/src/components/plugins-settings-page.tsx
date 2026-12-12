@@ -551,7 +551,7 @@ export function PluginsSettingsPage({
         ) : (
           <SettingGroup>
             {filtered.map((plugin) => {
-              const isBusy = busyIds.has(plugin.id);
+              const isBusy = busyIds.has(plugin.id) || plugin.pendingDeployment !== undefined;
               const errorLines: { readonly key: string; readonly text: string }[] = [];
               if (plugin.error !== undefined) {
                 errorLines.push({ key: "host", text: t("plugin-manager.meta.hostError", { message: plugin.error }) });
@@ -618,6 +618,19 @@ export function PluginsSettingsPage({
                                 hostRev: String(plugin.hostRev ?? "-"),
                                 desktopRev: String(plugin.desktopRev ?? "-"),
                               })}
+                            </span>
+                          ) : null}
+                          {plugin.pendingDeployment ? (
+                            <span>{t("plugin-manager.meta.confirming", { ...plugin.pendingDeployment })}</span>
+                          ) : plugin.desktopDeployment !== undefined ? (
+                            <span>
+                              {plugin.desktopWindows === 0
+                                ? t("plugin-manager.meta.noWindows")
+                                : t("plugin-manager.meta.mounted", {
+                                    deployment: plugin.desktopDeployment,
+                                    confirmed: plugin.desktopConfirmed,
+                                    windows: plugin.desktopWindows,
+                                  })}
                             </span>
                           ) : null}
                           {plugin.source.kind === "git" ? (

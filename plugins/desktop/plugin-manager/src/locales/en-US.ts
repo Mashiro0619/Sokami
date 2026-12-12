@@ -45,7 +45,7 @@ export const enUS: Record<PluginManagerMessageKey, string> & Dictionary<"plugin-
   "plugin-manager.banner.safeMode.crash_guard":
     "Consecutive boot crashes detected. Entered one-shot Safe Mode so you can disable or remove faulty plugins.",
   "plugin-manager.banner.restartTitle": "Restart required to finish plugin changes",
-  "plugin-manager.banner.restartDesc": "Native .node addons or files locked by Windows: {ids}.",
+  "plugin-manager.banner.restartDesc": "Restart to finish changes or release cached modules for {ids}.",
   "plugin-manager.banner.fullTrustWarning":
     "External plugins run in-process with full trust (no sandbox). Only install plugins you wrote or fully trust.",
 
@@ -59,6 +59,10 @@ export const enUS: Record<PluginManagerMessageKey, string> & Dictionary<"plugin-
   "plugin-manager.empty.noMatchTitle": "No Matching Plugins",
   "plugin-manager.empty.noMatchDesc": "Try another keyword or clear your search filter.",
 
+  "plugin-manager.state.deploying": "Waiting for windows",
+  "plugin-manager.meta.confirming": "Deployment {deployment} · {confirmed}/{windows} windows confirmed",
+  "plugin-manager.meta.mounted": "Deployment {deployment} · {confirmed}/{windows} windows mounted",
+  "plugin-manager.meta.noWindows": "No desktop windows",
   "plugin-manager.state.active": "Active",
   "plugin-manager.state.disabled": "Disabled",
   "plugin-manager.state.safe_mode": "Safe Mode",
@@ -184,7 +188,7 @@ export const enUS: Record<PluginManagerMessageKey, string> & Dictionary<"plugin-
   "plugin-manager.exempt.confirm": "Accept Risk & Exempt",
 
   "plugin-manager.toast.reloaded": "Hot reloaded {name}",
-  "plugin-manager.toast.reloadRestart": "{name} includes native .node addons; restart the app to finish reloading.",
+  "plugin-manager.toast.reloadRestart": "Restart the app to finish reloading {name}.",
   "plugin-manager.toast.installed": "Installed {name} v{version}",
   "plugin-manager.toast.updated": "Updated {name} to v{version}",
   "plugin-manager.toast.reverted": "Reverted {name} to v{version}",
