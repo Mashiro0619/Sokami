@@ -24,6 +24,7 @@ const zhCN = {
   "error.mainCrashed": "Sokami 遇到错误，需要关闭。详情在日志文件夹的 main 日志里。",
   "homeChange.title": "确认更改数据目录",
   "homeChange.failedTitle": "数据迁移未完成",
+  "update.homeOverlap": "请先将数据目录迁移到应用安装目录之外，再安装更新。",
   "homeChange.verifyFailed": "无法验证新目录中的数据或完成旧数据清理。请保留两处数据，并检查主进程日志。",
   "homeChange.candidateRetained":
     "仍在使用原目录。无法确认中断的迁移副本是否完整，已停止清理。请核对副本中的文件，选择空目录重试。\n\n原目录：{source}\n迁移副本：{target}",
@@ -109,6 +110,7 @@ const enUS: Record<MainStringKey, string> = {
   "error.mainCrashed": "Sokami encountered an error and needs to close. Details are in the main log file.",
   "homeChange.title": "Confirm Data Directory Change",
   "homeChange.failedTitle": "Data migration incomplete",
+  "update.homeOverlap": "Move the data folder outside the installation directory before installing this update.",
   "homeChange.candidateRetained":
     "Sokami is still using the original folder. Cleanup stopped because the interrupted copy could not be verified. Review the files and retry with an empty folder.\n\nOriginal: {source}\nMigration copy: {target}",
   "homeChange.cleanupInterrupted":

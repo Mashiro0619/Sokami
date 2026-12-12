@@ -126,6 +126,8 @@ export const zhCN = {
   "shell.about.rejectNotAbsolute": "路径不是绝对路径。",
   "shell.about.rejectSame": "所选目录就是当前数据目录。",
   "shell.about.rejectInside": "不能选择当前数据目录的子目录。",
+  "shell.about.rejectInstallation":
+    "数据目录不能与应用安装目录重叠。请选择安装目录之外的独立文件夹，避免更新或卸载时丢失文件。",
   "shell.about.rejectContains": "不能选择包含当前数据目录的上级目录。",
   "shell.about.rejectDriveRoot": "不能直接使用磁盘根目录或文件系统根目录，请在其中新建子文件夹（如 F:\\Sokami）。",
   "shell.about.rejectNotDir": "所选路径不是文件夹。",

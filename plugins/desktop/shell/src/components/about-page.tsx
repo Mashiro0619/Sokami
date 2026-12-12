@@ -35,6 +35,7 @@ const REJECT_KEYS: Record<HomeTargetRejectReason, ShellMessageKey> = {
   same_as_current: "shell.about.rejectSame",
   inside_current: "shell.about.rejectInside",
   contains_current: "shell.about.rejectContains",
+  installation_overlap: "shell.about.rejectInstallation",
   drive_root: "shell.about.rejectDriveRoot",
   not_directory: "shell.about.rejectNotDir",
   inaccessible: "shell.about.rejectInaccessible",

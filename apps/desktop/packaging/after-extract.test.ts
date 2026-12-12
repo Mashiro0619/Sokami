@@ -69,7 +69,7 @@ test("afterExtract cleans macOS .app bundle Contents/Resources/default_app.asar,
   );
 });
 
-test("afterPack marks macOS unpacked node-pty spawn-helper binaries executable and is a no-op on other platforms", async (t) => {
+test("afterPack marks macOS unpacked node-pty spawn-helper binaries executable and leaves Linux alone", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "sokami-after-pack-darwin-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const armHelper = join(
@@ -87,7 +87,7 @@ test("afterPack marks macOS unpacked node-pty spawn-helper binaries executable a
   mkdirSync(join(armHelper, ".."), { recursive: true });
   writeFileSync(armHelper, "bin", { mode: 0o644 });
 
-  await afterPack({ appOutDir: dir, electronPlatformName: "win32" });
+  await afterPack({ appOutDir: dir, electronPlatformName: "linux" });
   await afterPack({ appOutDir: dir, electronPlatformName: "darwin" });
   if (process.platform !== "win32") {
     assert.equal(statSync(armHelper).mode & 0o777, 0o755);

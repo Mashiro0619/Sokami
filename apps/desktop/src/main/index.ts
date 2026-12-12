@@ -43,12 +43,14 @@ import {
 import { createExternalIdeController } from "./external-ide.ts";
 import { listSystemFonts } from "./fonts.ts";
 import {
+  containsInstallation,
   finishHomeMigration,
   HOME_CHANGE_CONFIRM_BUTTON,
   HomeTransferWarning,
   homeChangeConfirmOptions,
   inspectTargetHome,
   migrateHomeDirectory,
+  overlapsInstallation,
   switchHomeDirectory,
 } from "./home-migration.ts";
 import { registerHome, removableHome } from "./home-ownership.ts";
@@ -406,6 +408,11 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     resourcesPath: process.resourcesPath,
     env: process.env,
   });
+  const installation = packaged && process.platform === "win32" ? dirname(process.execPath) : undefined;
+  // Existing installations may already have an unsafe home. Keep the app usable so it can migrate out.
+  const unsafeInstallHome = () => installation !== undefined && overlapsInstallation(paths.root, installation);
+  const canRemoveOldHome = () =>
+    !containsInstallation(paths.root, installation) && Boolean(removableHome(paths.root, paths.electron));
   let hostNotifyBrowserEvent: ((event: string, payload: unknown) => void) | undefined;
   const browser = createBrowserManager({
     log,
@@ -509,6 +516,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     installMode,
     ...(feedUrl !== undefined ? { feedUrl } : {}),
     ...(releasePageUrl !== undefined ? { releasePageUrl } : {}),
+    installBlocked: unsafeInstallHome(),
     ...(updatePublicKey !== undefined ? { ed25519PublicKeyPem: updatePublicKey } : {}),
     ...(requireAuthenticode ? { requireAuthenticode: true } : {}),
     ...(allowedPublisherThumbprints !== undefined && allowedPublisherThumbprints.length > 0
@@ -519,6 +527,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     autoCheck: feedUrl !== undefined && packaged,
     onLaunchInstaller: (installerPath, sha512) => {
       if (exiting !== undefined || forceQuitting || changingHomeBusy) return;
+      if (unsafeInstallHome()) throw new Error(text("update.homeOverlap"));
       pendingInstaller = { path: installerPath, sha512 };
       forceQuitting = true;
       setImmediate(() => app.quit());
@@ -804,10 +813,14 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
         if (!liveDisablePlugins && !runtimeCrashed) {
           clearBootGuard(guardPath, undefined, logBootGuardError);
           if (patch.ok)
-            transferCheck ??= finishHomeMigration(paths, async (bytes) => {
-              const { result } = await safeStorage.decryptStringAsync(bytes);
-              if (!result) throw new Error("Credential verification failed");
-            }).catch((error) => {
+            transferCheck ??= finishHomeMigration(
+              paths,
+              async (bytes) => {
+                const { result } = await safeStorage.decryptStringAsync(bytes);
+                if (!result) throw new Error("Credential verification failed");
+              },
+              installation,
+            ).catch((error) => {
               log.warn("storage", "could not verify the data transfer or clean its source", { error });
               dialog.showErrorBox(
                 text("homeChange.failedTitle"),
@@ -833,7 +846,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     if (paths.source === "env") {
       throw new Error("sokami.home_change.env_controlled");
     }
-    const inspection = inspectTargetHome(paths.root, change.target);
+    const inspection = inspectTargetHome(paths.root, change.target, process.platform, installation);
     if (!inspection.ok) throw new Error(`sokami.home_change.invalid_target:${inspection.reason}`);
     if (change.mode === "migrate" && inspection.state !== "empty") {
       throw new Error("sokami.home_change.target_not_empty");
@@ -843,8 +856,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     homeDialogOpen = true;
     try {
       const removeOld = change.mode === "migrate" && change.removeOld === true;
-      if (removeOld && !removableHome(paths.root, paths.electron))
-        throw new Error("sokami.home_change.verify_failed:ownership");
+      if (removeOld && !canRemoveOldHome()) throw new Error("sokami.home_change.verify_failed:ownership");
       const choice = await dialog.showMessageBox(
         parentWindow,
         homeChangeConfirmOptions({
@@ -873,6 +885,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
               log.info("storage", "migrating home directory", { target: inspection.target });
               log.pause();
               await migrateHomeDirectory({
+                installation,
                 removeOld,
                 sourceHome: paths.root,
                 targetHome: inspection.target,
@@ -882,6 +895,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
               });
             } else {
               switchHomeDirectory({
+                installation,
                 sourceHome: paths.root,
                 targetHome: inspection.target,
                 bootstrapPath: paths.bootstrap,
@@ -1062,8 +1076,8 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     paths: { root: paths.root, data: paths.data, logs: paths.logs, plugins: paths.plugins, source: paths.source },
     storage: {
       inspectTarget: (target) => {
-        const result = inspectTargetHome(paths.root, target);
-        return result.ok ? { ...result, canRemoveOld: Boolean(removableHome(paths.root, paths.electron)) } : result;
+        const result = inspectTargetHome(paths.root, target, process.platform, installation);
+        return result.ok ? { ...result, canRemoveOld: canRemoveOldHome() } : result;
       },
       changeHome,
     },

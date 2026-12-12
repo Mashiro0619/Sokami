@@ -796,6 +796,8 @@ async function readBoundedText(res: Response, maxBytes: number, label = "latest.
 }
 
 export interface UpdateControllerOptions {
+  /** The current data directory overlaps the installation. Keep all update actions manual. */
+  readonly installBlocked?: boolean;
   readonly currentVersion: string;
   readonly installMode: InstallMode;
   /** Build-time update feed base URL serving `latest.yml` and release artifacts (omit when unconfigured). */
@@ -853,7 +855,11 @@ export function createUpdateController(options: UpdateControllerOptions): Update
   const requireAuthenticode =
     options.requireAuthenticode === true || Boolean(options.allowedPublisherThumbprints?.length);
   const manualPage = validatedReleasePage ?? "https://github.com/Mashiro0619/Sokami/releases/latest";
-  const canInstall = options.installMode === "nsis" && pinnedPublicKey !== undefined && normalizedFeed !== null;
+  const canInstall =
+    options.installMode === "nsis" &&
+    !options.installBlocked &&
+    pinnedPublicKey !== undefined &&
+    normalizedFeed !== null;
   const manualOnly =
     (options.installMode === "nsis" && !canInstall) ||
     options.installMode === "macos" ||

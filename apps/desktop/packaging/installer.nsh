@@ -11,7 +11,180 @@
 ; Capture installer.nsh's own directory at include time (inside `!macro`, `${__FILEDIR__}` expands at the caller site).
 !define SOKAMI_PACKAGING_DIR "${__FILEDIR__}"
 
+; app-builder-lib invokes this hook before uninstallOldVersion. Never let a legacy
+; uninstaller recursively remove an unverified installation while replacing it.
+!macro SokamiUnsafeInstall
+  ${If} $LANGUAGE == 2052
+    MessageBox MB_OK|MB_ICONSTOP "无法安全地更改 Sokami 安装目录。请先关闭 Sokami，移出个人文件和数据目录，并核对安装位置。$\r$\n$INSTDIR$\r$\n$SokamiOldInstall$\r$\n$SokamiGuardMessage" /SD IDOK
+  ${Else}
+    MessageBox MB_OK|MB_ICONSTOP "Cannot safely change the Sokami installation. Close Sokami, move personal files and data folders out, and check the installation paths.$\r$\n$INSTDIR$\r$\n$SokamiOldInstall$\r$\n$SokamiGuardMessage" /SD IDOK
+  ${EndIf}
+  SetErrorLevel 2
+  Quit
+!macroend
+
+Var SokamiOldInstall
+Var SokamiGuardMessage
+Var SokamiGuardStatus
+
+; The stock template propagates this option to an old uninstaller and also
+; deletes whole APPDATA directories after customRemoveFiles. Never opt into it.
+!ifdef DELETE_APP_DATA_ON_UNINSTALL
+  !error "User data may only be removed by the verified Sokami uninstall page"
+!endif
+!macro SokamiRejectDeleteAppData
+  ; The builder uses StdUtils for forwarding and GetOptions for final removal.
+  ${If} ${isDeleteAppData}
+    StrCpy $SokamiGuardMessage "--delete-app-data"
+    !insertmacro SokamiUnsafeInstall
+  ${EndIf}
+  ClearErrors
+  ${GetParameters} $R6
+  ${GetOptions} $R6 "--delete-app-data" $R7
+  ${IfNot} ${Errors}
+    StrCpy $SokamiGuardMessage "--delete-app-data"
+    !insertmacro SokamiUnsafeInstall
+  ${EndIf}
+  ClearErrors
+!macroend
+
+!macro SokamiReadInstall ROOT_KEY
+  ReadRegStr $SokamiOldInstall ${ROOT_KEY} "${INSTALL_REGISTRY_KEY}" InstallLocation
+  ReadRegStr $R6 ${ROOT_KEY} "${UNINSTALL_REGISTRY_KEY}" UninstallString
+  !ifdef UNINSTALL_REGISTRY_KEY_2
+    ${If} $R6 == ""
+      ReadRegStr $R6 ${ROOT_KEY} "${UNINSTALL_REGISTRY_KEY_2}" UninstallString
+    ${EndIf}
+  !endif
+  ReadRegStr $R7 ${ROOT_KEY} "${INSTALL_REGISTRY_KEY}" SokamiInventorySHA256
+  System::Call 'Kernel32::SetEnvironmentVariable(t "SOKAMI_INSTALL_PREVIOUS", t "$SokamiOldInstall")'
+  System::Call 'Kernel32::SetEnvironmentVariable(t "SOKAMI_INSTALL_UNINSTALL", t R6)'
+  System::Call 'Kernel32::SetEnvironmentVariable(t "SOKAMI_INSTALL_DIGEST", t R7)'
+!macroend
+
+!macro SokamiGuard ACTION
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  File "/oname=$PLUGINSDIR\sokami-install-files.ps1" "${SOKAMI_PACKAGING_DIR}\install-files.ps1"
+  !ifndef BUILD_UNINSTALLER
+    File "/oname=$PLUGINSDIR\sokami-payload.json" "$%SOKAMI_NSIS_INVENTORY%"
+  !endif
+  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\sokami-install-files.ps1" -Action ${ACTION} -Root "$INSTDIR\." -BackupNotice "$PLUGINSDIR\sokami-backup.txt"'
+  Pop $SokamiGuardStatus
+  Pop $SokamiGuardMessage
+  ${If} $SokamiGuardStatus == 10
+  ${AndIf} "${ACTION}" == "remove"
+    ${If} $LANGUAGE == 2052
+      MessageBox MB_OK|MB_ICONINFORMATION "未删除安装目录中的其他文件或已修改的文件。$\r$\n$INSTDIR" /SD IDOK
+    ${Else}
+      MessageBox MB_OK|MB_ICONINFORMATION "Personal or modified files were kept in the installation folder.$\r$\n$INSTDIR" /SD IDOK
+    ${EndIf}
+  ${ElseIf} $SokamiGuardStatus != 0
+    !insertmacro SokamiUnsafeInstall
+  ${EndIf}
+!macroend
+
+!ifndef BUILD_UNINSTALLER
+; No interactive pause between checking a legacy tree and removing it.
+!macro SokamiShowBackup
+  ${If} ${FileExists} "$PLUGINSDIR\sokami-backup.txt"
+    ClearErrors
+    FileOpen $R7 "$PLUGINSDIR\sokami-backup.txt" r
+    FileReadUTF16LE $R7 $SokamiGuardMessage
+    FileClose $R7
+    ${If} ${Errors}
+    ${OrIf} $SokamiGuardMessage == ""
+      !insertmacro SokamiUnsafeInstall
+    ${EndIf}
+    Delete "$PLUGINSDIR\sokami-backup.txt"
+    DetailPrint "Legacy Sokami backup: $SokamiGuardMessage"
+    ${If} $LANGUAGE == 2052
+      MessageBox MB_OK|MB_ICONINFORMATION "旧版安装目录没有文件校验记录，已在以下位置保留副本。确认不再需要后可手动删除。$\r$\n$SokamiGuardMessage" /SD IDOK
+    ${Else}
+      MessageBox MB_OK|MB_ICONINFORMATION "Your previous installation had no file checksums. A backup will remain here until you remove it manually.$\r$\n$SokamiGuardMessage" /SD IDOK
+    ${EndIf}
+  ${EndIf}
+!macroend
+!endif
+
+; Never force-kill a running window to replace its files. Give an in-app update
+; time to finish the controlled shutdown before refusing a still-busy installation.
+!macro customCheckAppRunning
+  StrCpy $R5 0
+  ${Do}
+    ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $R6
+    ${If} $R6 == 603
+      ${ExitDo}
+    ${EndIf}
+    IntOp $R5 $R5 + 1
+    ${If} $R5 > 10
+      StrCpy $SokamiGuardMessage "$(appCannotBeClosed)"
+      !insertmacro SokamiUnsafeInstall
+    ${EndIf}
+    Sleep 300
+  ${Loop}
+  !ifndef BUILD_UNINSTALLER
+    !insertmacro SokamiReadInstall SHELL_CONTEXT
+    !insertmacro SokamiGuard preflight
+    ${If} $installMode == "all"
+      !insertmacro SokamiReadInstall HKEY_CURRENT_USER
+      ${If} $R6 != ""
+        !insertmacro SokamiGuard preflight
+      ${EndIf}
+    ${EndIf}
+  !endif
+!macroend
+
+; The assisted template skips CHECK_APP_RUNNING in the elevated inner instance.
+; This per-user installer cannot safely replace a second installation from there.
+!macro customInit
+  !insertmacro SokamiRejectDeleteAppData
+  ${If} ${UAC_IsInnerInstance}
+    StrCpy $SokamiGuardMessage "$(appCannotBeClosed)"
+    !insertmacro SokamiUnsafeInstall
+  ${EndIf}
+!macroend
+
+; Fail closed if a previous uninstall fails or leaves an unexpected occupant.
+!macro customUnInstallCheck
+  ${If} ${Errors}
+  ${OrIf} $R0 != 0
+    !insertmacro SokamiShowBackup
+    StrCpy $SokamiGuardMessage "$(uninstallFailed)"
+    !insertmacro SokamiUnsafeInstall
+  ${EndIf}
+  !insertmacro SokamiShowBackup
+  !insertmacro SokamiGuard empty
+!macroend
+
+!macro customUnInstallCheckCurrentUser
+  !insertmacro customUnInstallCheck
+!macroend
+
+; Replace app-builder-lib's recursive RMDir and un.atomicRMDir. The PowerShell
+; helper only removes individually verified files and already-empty directories.
+!macro customRemoveFiles
+  !insertmacro SokamiReadInstall SHELL_CONTEXT
+  ${If} ${isUpdated}
+    !insertmacro SokamiGuard replace
+  ${Else}
+    !insertmacro SokamiGuard remove
+  ${EndIf}
+!macroend
+
 !macro customInstall
+  !insertmacro SokamiGuard record
+  StrCpy $R7 $SokamiGuardMessage 64
+  StrLen $R6 $R7
+  ${If} $R6 != 64
+    !insertmacro SokamiUnsafeInstall
+  ${EndIf}
+  ClearErrors
+  WriteRegStr SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" SokamiInventorySHA256 "$R7"
+  ${If} ${Errors}
+    !insertmacro SokamiUnsafeInstall
+  ${EndIf}
+  SetOutPath "$INSTDIR"
   ; Grant ALL RESTRICTED APPLICATION PACKAGES (S-1-15-2-2) RX permission so Chromium's sandbox can start
   ; even when the user picks a non-default per-user folder outside %LOCALAPPDATA%\Programs.
   ; Strip any trailing backslash so CRT argument parsing never treats `\"` as an escaped quote;
@@ -59,6 +232,7 @@ Var SokamiStrConfirmInvalid
 Var SokamiStrConfirmValid
 
 !macro customUnInit
+  !insertmacro SokamiRejectDeleteAppData
   StrCpy $SokamiDeleteDataChecked "0"
   StrCpy $SokamiResolvedHome ""
   StrCpy $SokamiRuntimeHash ""

@@ -131,7 +131,12 @@ describe("desktop updater", () => {
 
   it("requires a trusted NSIS channel and keeps macOS and Linux on manual downloads", async () => {
     const manualPage = "https://example.com/releases";
-    for (const installMode of ["macos", "linux", "nsis"] as const) {
+    for (const { installMode, installBlocked } of [
+      { installMode: "macos", installBlocked: false },
+      { installMode: "linux", installBlocked: false },
+      { installMode: "nsis", installBlocked: false },
+      { installMode: "nsis", installBlocked: true },
+    ] as const) {
       if (installMode !== "nsis")
         assert.equal(
           detectInstallMode({
@@ -146,6 +151,8 @@ describe("desktop updater", () => {
       let contacted = false;
       const ctrl = createUpdateController({
         installMode,
+        installBlocked,
+        ...(installBlocked ? { ed25519PublicKeyPem: "trusted-channel" } : {}),
         currentVersion: "1.0.0",
         feedUrl: "https://example.com/signed",
         releasePageUrl: manualPage,

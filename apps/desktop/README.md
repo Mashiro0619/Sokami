@@ -26,8 +26,9 @@ apps/desktop/
   build/                     纯代码 SVG 图标源码与生成的 Windows 多分辨率 ICO（`icon.{svg,ico}`、`tray-on-dark.{svg,ico}`、`tray-on-light.{svg,ico}`；由 `node scripts/generate-icons.ts` 生成）
   packaging/
     after-extract.ts         electron-builder 的 afterExtract 钩子：清理默认应用并在 macOS 补齐 Electron/Chromium 许可
-    after-pack.ts            electron-builder 的 afterPack 钩子：修复 macOS 解包 `node-pty` `spawn-helper` 可执行权限
-    installer.nsh            自定义 NSIS 卸载页（默认保留数据、可选安全清空，按 `$LANGUAGE` 切换中英文）
+    after-pack.ts            生成 Windows 安装文件清单、修复 macOS 解包 `node-pty` `spawn-helper` 可执行权限
+    installer.nsh            NSIS 安装与卸载钩子、双语数据清理确认页
+    install-files.ps1        安装前检查、旧版备份、登记已安装文件哈希、按登记清理程序
     uninst-helper.ps1        迭代式防重解析点/联接点穿透与 Known Folder 守卫的卸载清理脚本
     package.ts               跨平台统一打包入口（`--target win|mac|linux`）
     package-win.ts           Windows 打包兼容转发入口（委托 `package.ts`）
@@ -164,7 +165,15 @@ export interface IpcEvents {
 3. 目标运行时的 `home-transfer.json` 记录迁移进度，原运行时的 `home-transfer-outgoing.json` 记录迁移编号、原目录与副本身份、引导文件版本和已校验副本的指纹。新根就绪后才更新 `bootstrap.json`。若写入指针失败，或在发布前后中断并重新启动到原目录，应用会逐项撤回已验证且未经修改的副本，允许重新选择同一目标。无法核对的副本留在原位，提示中会列出其位置。新根启动时，在 Chromium 初始化前交接 `Local State`。
 4. 用户选择清理旧数据时，迁移程序只在离线候选库写入本次[迁移标识](../../plugins/host/storage/README.md#表)。新 Host 稳定启动后，逐个解密凭据，核对两处目录的所有权、源目录指纹、源库与目标库的文件身份、库内迁移标识和 SQLite 完整性。数据库缺失、损坏、被替换或由 Host 重新建成空库时，保留旧数据。旧版迁移记录缺少这些依据时，记录为 `retained`，不再自动清理。
 5. 清理按已核对的条目逐项执行。发现源文件在核对后又有变化时停止，保留变更。清理失败时立即提示两处目录，若进程在 `cleaning` 阶段中断，重新启动后提示。记录进入 `retained`，不会自动重复删除。请核对两处文件和迁移记录后再处理残留。
-5. NSIS 卸载默认保留数据。用户选中删除后，助手在显示路径和执行删除前分别核实所有权、路径、目录条目与运行时哈希。无法确认时保留目录及其运行时密钥。
+6. Windows 打包版禁止把数据根切换到程序目录或将两者相互嵌套。校验同时覆盖实际路径与联接点路径。已有重叠时仍可启动并迁出，安装版暂停自动更新。旧根包含程序本身时只能保留旧根。
+
+### Windows 安装与卸载
+
+- 新装请选择本机空目录，避开联接点、数据根和运行时目录。安装、升级和卸载前应先退出 Sokami。仍有 Sokami 进程时安装程序停止，不会强制关闭窗口。
+- 升级在调用旧版卸载器前检查注册的旧路径、卸载命令和目录内容。额外文件、联接点、核验失败或已登记文件内容发生变化都会中止升级。请先移出个人文件并用应用内迁移功能迁出数据。清理旧版后，新安装位置必须再次通过空目录检查。
+- 旧安装没有文件哈希时，仅允许升级文件名符合包内清单、入口齐全的安装。安装器在旧目录旁保留逐文件核验的 `Sokami-legacy-<随机标识>` 副本，交互升级时显示完整路径。请预留一份安装目录大小的空间，核对副本后自行清理。新安装器无法改变已经发出的旧卸载器，单独运行旧版卸载器前务必迁出数据并备份个人文件。
+- `afterPack` 生成 `resources/sokami-install-files.json`。安装完成后以实际落盘文件的 SHA-256 生成 `.sokami-installed.json`，在安装注册项记录该收据的摘要。新版卸载时只删除路径和内容均匹配的文件及清空的目录。额外文件、改动文件与联接点留在原处。收据与注册项不符时停止操作。
+- NSIS 卸载默认保留数据。用户选中删除后，助手在显示路径和执行删除前分别核实所有权、路径、目录条目与运行时哈希。无法确认时保留目录及其运行时密钥。安装和卸载均拒绝 `--delete-app-data`，避免底层模板递归清除其他目录。
 
 ### 退出
 

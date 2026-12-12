@@ -68,6 +68,7 @@ export type HomeTargetRejectReason =
   | "same_as_current"
   | "inside_current"
   | "contains_current"
+  | "installation_overlap"
   | "drive_root"
   | "not_directory"
   | "inaccessible";

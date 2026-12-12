@@ -117,9 +117,9 @@ function homeChangeError(code: string, detail?: string): Error {
 }
 
 function isStrictSubpath(parent: string, child: string, platform: NodeJS.Platform): boolean {
-  const rel = relative(parent, child);
-  const sep = platform === "win32" ? "\\" : "/";
-  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !rel.startsWith("../") && !isAbsolute(rel);
+  const api = platform === "win32" ? win32 : posix;
+  const rel = api.relative(parent, child);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${api.sep}`) && !api.isAbsolute(rel);
 }
 
 /** Resolves the deepest existing ancestor via `realpathSync.native` so junctions, symlinks, and Windows 8.3 names cannot bypass containment checks. */
@@ -140,6 +140,29 @@ function resolveRealPath(targetPath: string): string {
   }
 }
 
+/** A junction can point into the installation or out of it. Test both lexical and physical paths. */
+export function containsInstallation(
+  home: string,
+  installation: string | undefined,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (!installation) return false;
+  const api = platform === "win32" ? win32 : posix;
+  const contains = (homePath: string, installPath: string) => {
+    const a = normalizeHomePath(homePath, platform);
+    const b = normalizeHomePath(installPath, platform);
+    return a === b || isStrictSubpath(a, b, platform);
+  };
+  return (
+    contains(api.resolve(home), api.resolve(installation)) ||
+    contains(resolveRealPath(home), resolveRealPath(installation))
+  );
+}
+
+export function overlapsInstallation(home: string, installation: string, platform: NodeJS.Platform = process.platform) {
+  return containsInstallation(home, installation, platform) || containsInstallation(installation, home, platform);
+}
+
 /**
  * Inspects a candidate target home directory before migrating or switching to it.
  * Rejects relative paths, the current home itself, any descendant or ancestor of the current home, files, and inaccessible folders.
@@ -148,6 +171,7 @@ export function inspectTargetHome(
   currentHome: string,
   target: string,
   platform: NodeJS.Platform = process.platform,
+  installation?: string,
 ): HomeTargetInspection {
   if (!isFullAbsolutePath(target, platform)) return { ok: false, reason: "not_absolute" };
   const pathApi = platform === "win32" ? win32 : posix;
@@ -161,6 +185,8 @@ export function inspectTargetHome(
   if (pathApi.dirname(resolvedTarget) === resolvedTarget || pathApi.dirname(realTarget) === realTarget) {
     return { ok: false, reason: "drive_root" };
   }
+  if (installation && overlapsInstallation(resolvedTarget, installation, platform))
+    return { ok: false, reason: "installation_overlap" };
 
   if (!existsSync(resolvedTarget)) {
     return { ok: true, target: resolvedTarget, state: "empty", recommendedMode: "migrate" };
@@ -485,6 +511,7 @@ async function verifyCredentials(root: string, decrypt: (ciphertext: Buffer) => 
 export async function finishHomeMigration(
   paths: DataPaths,
   decrypt: (ciphertext: Buffer) => Promise<unknown>,
+  installation?: string,
 ): Promise<void> {
   if (paths.source !== "env") await recoverOutgoing(paths.root, paths.electron, paths.bootstrap);
   const progress = progressFile(paths.electron);
@@ -520,6 +547,7 @@ export async function finishHomeMigration(
     const verified: VerifiedEntry[] = [];
     if (
       !sourceId ||
+      containsInstallation(source, installation) ||
       normalizeHomePath(source) === normalizeHomePath(paths.root) ||
       isStrictSubpath(source, paths.root, process.platform) ||
       isStrictSubpath(paths.root, source, process.platform) ||
@@ -575,6 +603,7 @@ export async function finishHomeMigration(
 }
 
 export interface MigrateHomeOptions {
+  readonly installation?: string | undefined;
   readonly removeOld?: boolean;
   readonly sourceHome: string;
   readonly targetHome: string;
@@ -591,7 +620,7 @@ export interface MigrateHomeOptions {
  * Caller must stop the Host before invoking so SQLite WAL is checkpointed and file handles are released.
  */
 export async function migrateHomeDirectory(options: MigrateHomeOptions): Promise<void> {
-  const inspection = inspectTargetHome(options.sourceHome, options.targetHome, options.platform);
+  const inspection = inspectTargetHome(options.sourceHome, options.targetHome, options.platform, options.installation);
   if (!inspection.ok) {
     throw homeChangeError("invalid_target", inspection.reason);
   }
@@ -602,7 +631,11 @@ export async function migrateHomeDirectory(options: MigrateHomeOptions): Promise
   if (normalizeHomePath(inspection.target) !== normalizeHomePath(options.targetHome))
     throw homeChangeError("target_not_empty");
   const sourceOwner = removableHome(options.sourceHome, options.sourceElectron);
-  if (options.removeOld && !sourceOwner) throw homeChangeError("verify_failed", "ownership");
+  if (
+    options.removeOld &&
+    (!sourceOwner || containsInstallation(options.sourceHome, options.installation, options.platform))
+  )
+    throw homeChangeError("verify_failed", "ownership");
   if (!isSokamiDatabase(options.sourceHome)) throw homeChangeError("verify_failed", "data/sokami.db");
   if (
     existsSync(join(options.targetElectron, "Local State")) ||
@@ -725,6 +758,7 @@ export async function migrateHomeDirectory(options: MigrateHomeOptions): Promise
 }
 
 export interface SwitchHomeOptions {
+  readonly installation?: string | undefined;
   readonly sourceHome: string;
   readonly targetHome: string;
   readonly bootstrapPath: string;
@@ -733,7 +767,7 @@ export interface SwitchHomeOptions {
 
 /** Switches `bootstrap.json` to point directly at a validated target directory without touching its contents. */
 export function switchHomeDirectory(options: SwitchHomeOptions): void {
-  const inspection = inspectTargetHome(options.sourceHome, options.targetHome, options.platform);
+  const inspection = inspectTargetHome(options.sourceHome, options.targetHome, options.platform, options.installation);
   if (!inspection.ok) {
     throw homeChangeError("invalid_target", inspection.reason);
   }

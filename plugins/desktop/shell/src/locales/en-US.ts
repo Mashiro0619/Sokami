@@ -135,6 +135,8 @@ export const enUS: Record<ShellMessageKey, Message> & Dictionary<"shell"> = {
   "shell.about.rejectNotAbsolute": "Path is not absolute.",
   "shell.about.rejectSame": "Selected folder is already the active data directory.",
   "shell.about.rejectInside": "Cannot select a subfolder inside the active data directory.",
+  "shell.about.rejectInstallation":
+    "Use a separate data folder outside the installation directory to keep your files safe during updates and uninstallation.",
   "shell.about.rejectContains": "Cannot select a parent folder containing the active data directory.",
   "shell.about.rejectDriveRoot":
     "Cannot use a drive root directly. Create a subfolder inside it (for example, F:\\Sokami).",

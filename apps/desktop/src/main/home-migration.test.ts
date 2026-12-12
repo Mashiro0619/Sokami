@@ -23,6 +23,7 @@ import {
   HomeTransferWarning,
   inspectTargetHome,
   migrateHomeDirectory,
+  overlapsInstallation,
   switchHomeDirectory,
 } from "./home-migration.ts";
 import { registerHome, removableHome } from "./home-ownership.ts";
@@ -57,6 +58,37 @@ function setup(t: TestContext, legacy = false) {
   };
   return { base, options, boot };
 }
+
+test("install roots, descendants and aliases cannot become homes, but existing unsafe homes can move out", async (t) => {
+  const { base, options } = setup(t);
+  const installation = join(base, "Sokami");
+  mkdirSync(installation);
+  writeFileSync(join(installation, "Sokami.exe"), "app");
+  const link = join(base, "alias");
+  symlinkSync(installation, link, process.platform === "win32" ? "junction" : "dir");
+  for (const candidate of [installation, join(installation, "profile"), join(link, "future", "data")]) {
+    assert.deepEqual(inspectTargetHome(options.sourceHome, candidate, process.platform, installation), {
+      ok: false,
+      reason: "installation_overlap",
+    });
+    await assert.rejects(
+      migrateHomeDirectory({ ...options, targetHome: candidate, installation }),
+      /installation_overlap/,
+    );
+    assert.throws(
+      () => switchHomeDirectory({ ...options, targetHome: candidate, installation }),
+      /installation_overlap/,
+    );
+  }
+  assert.equal(overlapsInstallation(join(base, "Sokami-data"), installation), false);
+  assert.equal(overlapsInstallation(base, installation), true);
+  const inside = join(installation, "profile");
+  assert.equal(inspectTargetHome(inside, options.targetHome, process.platform, installation).ok, true);
+  // An old, unsafe home inside the installation must be allowed to migrate out.
+  await assert.rejects(migrateHomeDirectory({ ...options, installation: options.sourceHome }), /ownership/);
+  await migrateHomeDirectory({ ...options, installation: options.sourceHome, removeOld: false });
+  assert.ok(existsSync(join(options.targetHome, "data", "sokami.db")));
+});
 
 test("cleanup only follows successful startup and actual credential verification", async (t) => {
   const { options, boot } = setup(t);
