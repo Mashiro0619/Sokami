@@ -64,6 +64,7 @@ fun SokamiModalBottomSheet(
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
     skipPartiallyExpanded: Boolean = true,
+    dismissible: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val semantic = LocalSokamiColors.current
@@ -81,8 +82,10 @@ fun SokamiModalBottomSheet(
         onDispose { setBlur(false) }
     }
     val cs = MaterialTheme.colorScheme
-    val sheetProperties = remember(semantic.isDark) {
+    val sheetProperties = remember(semantic.isDark, dismissible) {
         ModalBottomSheetProperties(
+            shouldDismissOnBackPress = dismissible,
+            shouldDismissOnClickOutside = dismissible,
             isAppearanceLightStatusBars = !semantic.isDark,
             isAppearanceLightNavigationBars = !semantic.isDark,
         )
@@ -90,6 +93,7 @@ fun SokamiModalBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
+        sheetGesturesEnabled = dismissible,
         modifier = modifier,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         containerColor = if (semantic.isDark) cs.surfaceContainerLow else semantic.pageCanvas,

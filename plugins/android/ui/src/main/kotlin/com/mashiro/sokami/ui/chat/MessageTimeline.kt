@@ -47,7 +47,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.focus.FocusRequester
@@ -179,7 +178,7 @@ fun ExpressiveMessageTimeline(
     onUndoFileBatch: (String) -> Unit,
     onLoadRemoteImageDataUrl: suspend (String) -> Result<String>,
     onRetryTurn: (turnId: String, itemId: String?) -> Unit,
-    onEditTurn: (turnId: String, itemId: String, newText: String) -> Unit,
+    onEditTurn: (turnId: String, itemId: String, newText: String, onResult: (String?) -> Unit) -> Unit,
     onForkSession: () -> Unit,
     modifier: Modifier = Modifier,
     sessionId: String? = null,
@@ -199,7 +198,7 @@ fun ExpressiveMessageTimeline(
 
     var activeToolbarKey by remember(sessionId) { mutableStateOf<String?>(null) }
     var selectCopyText by remember(sessionId) { mutableStateOf<String?>(null) }
-    var editingTurn by remember(sessionId) { mutableStateOf<Pair<String, ConversationItem.UserMessage>?>(null) }
+    var editingTurn by viewport.edit
     var lightboxImage by remember(sessionId) { mutableStateOf<ImageBitmap?>(null) }
     var traceInspectorTarget by remember(sessionId) { mutableStateOf<TraceInspectorTarget?>(null) }
     var inspectedCompaction by remember(sessionId) { mutableStateOf<CompactionCheckpoint?>(null) }
@@ -482,7 +481,7 @@ fun ExpressiveMessageTimeline(
                                         onOpenLightbox = { lightboxImage = it },
                                         onEdit = {
                                             activeToolbarKey = null
-                                            editingTurn = seg.turnId to item
+                                            editingTurn = MessageEdit(seg.turnId, item)
                                         },
                                         onRetry = {
                                             activeToolbarKey = null
@@ -704,31 +703,33 @@ fun ExpressiveMessageTimeline(
     }
 
     // Edit & Resend User Turn Modal Sheet
-    editingTurn?.let { (turnId, message) ->
-        val editState = rememberTextFieldState(message.text)
-        val editFocusRequester = remember(turnId) { FocusRequester() }
-        LaunchedEffect(turnId) {
+    editingTurn?.let { edit ->
+        val editFocusRequester = remember(edit) { FocusRequester() }
+        LaunchedEffect(edit) {
             try {
                 editFocusRequester.requestFocus()
             } catch (_: Throwable) {
                 // Sheet attaching
             }
         }
-        SokamiModalBottomSheet(onDismissRequest = { editingTurn = null }) {
+        SokamiModalBottomSheet(onDismissRequest = { editingTurn = null }, dismissible = !edit.submitting) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(stringResource(R.string.chat_edit_turn_title), style = MaterialTheme.typography.titleMedium)
                 Text(
-                    stringResource(if (message.delivery == com.mashiro.sokami.core.UserMessageDelivery.STEER)
+                    stringResource(if (edit.steer)
                         R.string.chat_edit_steer_hint else R.string.chat_edit_turn_hint),
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 SokamiTonalTextField(
-                    state = editState,
+                    state = edit.text,
+                    readOnly = edit.submitting,
+                    errorText = edit.failure,
                     singleLine = false,
                     minHeight = 120.dp,
                     containerColor = LocalSokamiColors.current.cardSurface,
@@ -739,18 +740,24 @@ fun ExpressiveMessageTimeline(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 ) {
-                    SokamiOutlinedButton(onClick = { editingTurn = null }) {
+                    SokamiOutlinedButton(enabled = !edit.submitting, onClick = { editingTurn = null }) {
                         Text(stringResource(R.string.action_cancel))
                     }
                     SokamiPrimaryButton(
-                        enabled = editState.text.isNotBlank(),
+                        enabled = !edit.submitting && edit.text.text.isNotBlank(),
                         onClick = {
-                            val updated = editState.text.toString().trim()
-                            editingTurn = null
-                            if (updated.isNotEmpty()) onEditTurn(turnId, message.id, updated)
+                            if (!edit.submitting) {
+                                edit.submitting = true
+                                edit.failure = null
+                                onEditTurn(edit.turnId, edit.itemId, edit.text.text.toString().trim()) { error ->
+                                    edit.submitting = false
+                                    edit.failure = error
+                                    if (error == null && editingTurn === edit) editingTurn = null
+                                }
+                            }
                         },
                     ) {
-                        Text(stringResource(R.string.composer_send))
+                        Text(stringResource(if (edit.submitting) R.string.chat_edit_sending else R.string.composer_send))
                     }
                 }
                 Spacer(Modifier.height(12.dp))

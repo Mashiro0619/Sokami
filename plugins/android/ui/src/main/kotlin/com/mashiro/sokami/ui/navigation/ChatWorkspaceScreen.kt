@@ -63,6 +63,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mashiro.sokami.core.AppPreferences
+import com.mashiro.sokami.core.AttachmentUnavailable
 import com.mashiro.sokami.core.BackendKind
 import com.mashiro.sokami.core.ChatAttachment
 import com.mashiro.sokami.core.ConnectionPhase
@@ -539,6 +540,14 @@ private fun ChatBodySliceSlot(
         }
     }
 
+    fun describeReplayError(error: Throwable): String {
+        if (error is AttachmentUnavailable) {
+            val names = error.files.joinToString(", ").ifBlank { context.getString(R.string.chat_edit_missing_attachment) }
+            return context.getString(R.string.chat_edit_attachment_error, names)
+        }
+        return error.message ?: context.getString(R.string.err_generic_failed)
+    }
+
     AnimatedContent(
         targetState = body.hasSessionContent,
         transitionSpec = {
@@ -592,14 +601,18 @@ private fun ChatBodySliceSlot(
                     onRetryTurn = { tid, itemId ->
                         scope.launch {
                             activeBackend.retryTurn(tid, itemId).onFailure {
-                                showChatSnack(it.message ?: context.getString(R.string.err_generic_failed))
+                                showChatSnack(describeReplayError(it))
                             }
                         }
                     },
-                    onEditTurn = { tid, itemId, newTxt ->
+                    onEditTurn = { tid, itemId, newTxt, finish ->
+                        // Selecting the new branch disposes its source timeline. Finish the request in the parent scope.
                         scope.launch {
-                            activeBackend.editTurn(tid, itemId, newTxt).onFailure {
-                                showChatSnack(it.message ?: context.getString(R.string.err_generic_failed))
+                            var error: String? = context.getString(R.string.err_generic_failed)
+                            try {
+                                error = activeBackend.editTurn(tid, itemId, newTxt).exceptionOrNull()?.let(::describeReplayError)
+                            } finally {
+                                finish(error)
                             }
                         }
                     },
@@ -608,7 +621,7 @@ private fun ChatBodySliceSlot(
                         scope.launch {
                             activeBackend.forkSession(sid).onSuccess {
                                 showChatSnack(forkedToast)
-                            }
+                            }.onFailure { showChatSnack(describeReplayError(it)) }
                         }
                     },
                     sessionId = body.activeSessionId,

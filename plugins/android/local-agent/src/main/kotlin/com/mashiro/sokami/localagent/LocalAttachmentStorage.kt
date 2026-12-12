@@ -1,5 +1,6 @@
 package com.mashiro.sokami.localagent
 
+import com.mashiro.sokami.core.AttachmentUnavailable
 import com.mashiro.sokami.core.ChatAttachment
 import com.mashiro.sokami.core.ConversationItem
 import com.mashiro.sokami.core.SessionContent
@@ -116,11 +117,16 @@ internal class LocalAttachmentStorage(
         return attachments
     }
 
-    fun loadUserAttachments(sessionId: String, item: ConversationItem.UserMessage, fromDisk: Boolean = false) =
+    fun loadUserAttachments(sessionId: String, item: ConversationItem.UserMessage, fromDisk: Boolean = false) = try {
         loadItemAttachments(
             sessionId, item.id, maxOf(item.attachmentCount, item.attachmentRefs.size, item.attachments.size),
             item.attachmentRefs, fromDisk,
         )
+    } catch (failure: Exception) {
+        if (failure is kotlinx.coroutines.CancellationException) throw failure
+        val files = item.attachmentRefs.map { it.filename }.ifEmpty { item.attachments.map { it.filename } }
+        throw AttachmentUnavailable(files, item.id, failure)
+    }
 
     fun deleteSessionAttachments(sessionId: String) {
         require(sessionId.isNotBlank())

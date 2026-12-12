@@ -293,6 +293,7 @@ fun SokamiTonalTextField(
     errorText: String? = null,
     supportingText: String? = null,
     maxLength: Int? = null,
+    readOnly: Boolean = false,
 ) {
     val cs = MaterialTheme.colorScheme
     val semantic = LocalSokamiColors.current
@@ -384,6 +385,7 @@ fun SokamiTonalTextField(
                     }
                     BasicTextField(
                         state = state,
+                        readOnly = readOnly,
                         inputTransformation = remember(maxLength) { maxLength?.let { InputTransformation.maxLengthTrim(it) } },
                         interactionSource = interactionSource,
                         textStyle = baseTextStyle.copy(color = cs.onSurface),

@@ -370,6 +370,9 @@
     <string name="chat_edit_turn_title">Edit in a new branch</string>
     <string name="chat_edit_turn_hint">Sending creates a branch before this message. The original conversation is preserved. Files are not rewound.</string>
     <string name="chat_edit_steer_hint">The branch keeps the steps before this follow-up and runs again from here in the same workspace.</string>
+    <string name="chat_edit_sending">Sending…</string>
+    <string name="chat_edit_missing_attachment">original attachment</string>
+    <string name="chat_edit_attachment_error">Could not read %1$s. Restore the original attachment and retry.</string>
     <string name="chat_show_more">Show more</string>
     <string name="chat_show_less">Show less</string>
     <string name="chat_scroll_bottom">Jump to latest</string>
