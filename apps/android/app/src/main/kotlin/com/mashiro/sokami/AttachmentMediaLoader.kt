@@ -60,7 +60,8 @@ object AttachmentMediaLoader {
                 if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() }?.let { displayName = it }
             }
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, boundsOpts) } ?: return null
+            val boundsStream = contentResolver.openInputStream(uri) ?: return null
+            boundsStream.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
             if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
 
             var sampleSize = 1

@@ -1,7 +1,6 @@
 package com.mashiro.sokami.vm
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.net.Uri
 import java.util.Base64
 import androidx.lifecycle.ViewModel
@@ -85,7 +84,6 @@ class MainShellViewModel(
 
     interface MediaAttachmentDecoder {
         fun decodeImage(uri: Uri): ChatAttachment?
-        fun decodeBitmap(bmp: Bitmap, displayName: String): ChatAttachment?
         fun decodeDocument(uri: Uri, mimeHint: String?): ChatAttachment?
     }
 
@@ -252,19 +250,23 @@ class MainShellViewModel(
                 _effects.tryEmit(ShellUiEffect.ToastMessage(stringProvider.attachLimitReached(MAX_ATTACHMENTS)))
                 return@launch
             }
-            val decoded = uris.take(MAX_ATTACHMENTS).mapNotNull { decoder.decodeImage(it) }
-            if (decoded.isNotEmpty()) {
-                addAttachments(kind, sessionId, decoded)
-            } else {
+            val selected = uris.take(remaining)
+            val decoded = selected.mapNotNull { decoder.decodeImage(it) }
+            if (decoded.isNotEmpty()) addAttachments(kind, sessionId, decoded)
+            if (decoded.size < selected.size) {
                 _effects.tryEmit(ShellUiEffect.ToastMessage(stringProvider.attachImageFailed()))
             }
+            if (uris.size > remaining) _effects.tryEmit(ShellUiEffect.ToastMessage(stringProvider.attachLimitReached(MAX_ATTACHMENTS)))
         }
     }
 
-    fun ingestCameraPhoto(kind: BackendKind, sessionId: String?, bmp: Bitmap) {
-        val decoder = mediaDecoder ?: return
+    fun ingestCameraPhoto(kind: BackendKind, sessionId: String?, uri: Uri, cleanup: () -> Unit) {
         appScope.launch(ioDispatcher) {
-            val att = decoder.decodeBitmap(bmp, "camera-${System.currentTimeMillis() % 10000}.jpg")
+            val att = try {
+                mediaDecoder?.decodeImage(uri)
+            } finally {
+                cleanup()
+            }
             if (att != null) {
                 addAttachments(kind, sessionId, listOf(att))
             } else {
@@ -740,9 +742,6 @@ class MainShellViewModel(
                     val decoder = object : MediaAttachmentDecoder {
                         override fun decodeImage(uri: Uri): ChatAttachment? =
                             AttachmentMediaLoader.decodeImageAttachmentFromUri(app.contentResolver, uri)
-
-                        override fun decodeBitmap(bmp: Bitmap, displayName: String): ChatAttachment? =
-                            AttachmentMediaLoader.encodeBitmapAsAttachment(bmp, displayName)
 
                         override fun decodeDocument(uri: Uri, mimeHint: String?): ChatAttachment? {
                             val mime = app.contentResolver.getType(uri) ?: mimeHint ?: "application/octet-stream"

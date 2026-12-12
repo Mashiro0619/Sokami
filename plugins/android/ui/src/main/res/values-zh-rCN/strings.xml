@@ -755,4 +755,6 @@
     <string name="image_load_failed">加载失败 · 点击重试</string>
     <string name="context_inspector_prompt_outdated_short">提示词配置已更新，刷新后立即生效于当前会话。</string>
     <string name="drawer_resize_handle">拖动调整左右栏宽度</string>
+    <string name="chat_camera_denied">允许相机权限后才能拍照。</string>
+    <string name="chat_paste_text_large">粘贴的文本超过 2 MiB 附件上限。</string>
 </resources>

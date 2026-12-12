@@ -22,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.mashiro.sokami.core.AppLocaleMode
@@ -48,6 +49,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.Locale
 
 /**
@@ -77,10 +79,40 @@ class MainActivity : ComponentActivity() {
         shellViewModel.ingestGalleryUris(kind, sid, uris)
     }
 
-    private val takePhotoLauncher = registerForActivityResult(ActivityResultContracts.TakePicturePreview()) { bmp ->
-        if (bmp == null) return@registerForActivityResult
-        val (kind, sid) = activeSessionKey()
-        shellViewModel.ingestCameraPhoto(kind, sid, bmp)
+    private var pendingPhoto: File? = null
+    private var photoTarget: Pair<BackendKind, String?>? = null
+
+    private fun cameraUri(photo: File) = FileProvider.getUriForFile(this, "$packageName.camera", photo)
+
+    private val takePhotoLauncher = registerForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
+        val photo = pendingPhoto ?: return@registerForActivityResult
+        val target = photoTarget
+        pendingPhoto = null
+        photoTarget = null
+        if (saved && target != null) {
+            shellViewModel.ingestCameraPhoto(target.first, target.second, cameraUri(photo)) { photo.delete() }
+        } else {
+            photo.delete()
+        }
+    }
+
+    private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) {
+            photoTarget = null
+            Toast.makeText(this, UiR.string.chat_camera_denied, Toast.LENGTH_SHORT).show()
+            return@registerForActivityResult
+        }
+        try {
+            val dir = File(cacheDir, "camera").apply { mkdirs() }
+            val photo = File.createTempFile("capture-", ".jpg", dir)
+            pendingPhoto = photo
+            takePhotoLauncher.launch(cameraUri(photo))
+        } catch (e: Exception) {
+            pendingPhoto?.delete()
+            pendingPhoto = null
+            photoTarget = null
+            Toast.makeText(this, UiR.string.attach_image_failed, Toast.LENGTH_SHORT).show()
+        }
     }
 
     private val pickDocumentLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -184,8 +216,21 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        photoTarget?.let { (kind, sessionId) ->
+            outState.putString("photoBackend", kind.name)
+            outState.putString("photoSession", sessionId)
+            outState.putString("photoName", pendingPhoto?.name)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        savedInstanceState?.getString("photoBackend")?.let { backend ->
+            photoTarget = BackendKind.valueOf(backend) to savedInstanceState.getString("photoSession")
+            pendingPhoto = savedInstanceState.getString("photoName")?.let { File(File(cacheDir, "camera"), it) }
+        }
         container = (application as SokamiApplication).container
         val startup = SokamiStartupThemePrefs.readSync(this)
         val systemDarkInitial = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
@@ -278,7 +323,10 @@ class MainActivity : ComponentActivity() {
                     onConsumeIncomingNewChat = { shellViewModel.consumePendingNewChat() },
                     onSwitchBackend = { next -> container.updatePreferences(prefs.copy(activeBackend = next)) },
                     onPickImageGallery = { pickImageLauncher.launch("image/*") },
-                    onPickPhotoCamera = { takePhotoLauncher.launch(null) },
+                    onPickPhotoCamera = {
+                        photoTarget = activeSessionKey()
+                        cameraPermission.launch(Manifest.permission.CAMERA)
+                    },
                     onPickDocument = { pickDocumentLauncher.launch("*/*") },
                     onAddPastedAttachment = { att ->
                         val (k, sid) = activeSessionKey()

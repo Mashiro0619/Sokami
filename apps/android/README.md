@@ -1,5 +1,7 @@
 # Android 应用
 
+拍照时相机将原图写入应用缓存中本次授权的 URI。应用按相册附件的规则缩放、校正方向、转成 JPEG，再删除拍照临时文件。相册附图和相册识码先读取宽高，再按需采样。粘贴的图片和长文本转成附件后最多 2 MiB，超限时保留原草稿并提示。
+
 `apps/android/` 是 Sokami 纯原生 Android 应用的 Gradle 根工程与应用模块（`com.mashiro.sokami`，Gradle `9.8.2` + AGP `9.5.3` Built-in Kotlin + Kotlin `2.5.0` + Java `21` + Compose Alpha BOM `2026.12.00` + Material 3 Expressive `1.6.0-alpha02` + Navigation 3 `1.3.0-alpha06` + Adaptive `1.4.0-alpha03`，`compileSdk = 37.2` / `buildToolsVersion = 37.0.0` / `minSdk = 34` / `targetSdk = 36`，**不包含 `package.json`、也不在手机上运行 Node.js**）。
 
 应用内通过统一 `SessionBackend` 抽象无缝切换双后端（顶栏 `Clover4Leaf` ↔ `Gem` 弹簧变形切换）：

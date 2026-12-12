@@ -339,24 +339,26 @@ fun FloatingPillComposer(
                     val att = withContext(Dispatchers.IO) {
                         runCatching {
                             val mime = context.contentResolver.getType(uri) ?: "image/png"
-                            val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                                ?: return@runCatching null
+                            val limit = 2 * 1024 * 1024
+                            val rawBytes = context.contentResolver.openInputStream(uri)?.use {
+                                it.readNBytes(limit + 1)
+                            } ?: return@runCatching null
                             if (rawBytes.isEmpty()) return@runCatching null
                             val (finalBytes, finalMime, ext) = if (rawBytes.size > 1_500_000) {
                                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                                BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+                                context.contentResolver.openInputStream(uri)?.use {
+                                    BitmapFactory.decodeStream(it, null, bounds)
+                                }
+                                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
                                 var sample = 1
                                 val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
-                                while (maxSide > 0 && maxSide / (sample * 2) >= 1600) sample *= 2
-                                val bmp = BitmapFactory.decodeByteArray(
-                                    rawBytes,
-                                    0,
-                                    rawBytes.size,
-                                    BitmapFactory.Options().apply { inSampleSize = sample },
-                                ) ?: return@runCatching null
+                                while (maxSide / (sample * 2) >= 1600) sample *= 2
+                                val bmp = context.contentResolver.openInputStream(uri)?.use {
+                                    BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+                                } ?: return@runCatching null
                                 try {
                                     val baos = ByteArrayOutputStream()
-                                    bmp.compress(Bitmap.CompressFormat.JPEG, 86, baos)
+                                    if (!bmp.compress(Bitmap.CompressFormat.JPEG, 86, baos)) return@runCatching null
                                     Triple(baos.toByteArray(), "image/jpeg", "jpg")
                                 } finally {
                                     bmp.recycle()
@@ -364,7 +366,7 @@ fun FloatingPillComposer(
                             } else {
                                 Triple(rawBytes, mime, mime.substringAfter('/', "png"))
                             }
-                            if (finalBytes.isEmpty() || finalBytes.size > 4 * 1024 * 1024) return@runCatching null
+                            if (finalBytes.isEmpty() || finalBytes.size > limit) return@runCatching null
                             ChatAttachment(
                                 id = "clip_${UUID.randomUUID().toString().take(8)}",
                                 filename = "pasted.$ext",
@@ -389,7 +391,13 @@ fun FloatingPillComposer(
             transferable.consume { item ->
                 val pasted = item.text?.toString().orEmpty()
                 if (pasted.length > 2_048) {
-                    val bytes = pasted.toByteArray(Charsets.UTF_8)
+                    val limit = 2 * 1024 * 1024
+                    val bytes = pasted.takeIf { it.length <= limit }?.toByteArray(Charsets.UTF_8)
+                    if (bytes == null || bytes.size > limit) {
+                        haptics.reject()
+                        Toast.makeText(context, R.string.chat_paste_text_large, Toast.LENGTH_SHORT).show()
+                        return@consume true
+                    }
                     haptics.confirm()
                     currentOnAddPastedAttachment(
                         ChatAttachment(

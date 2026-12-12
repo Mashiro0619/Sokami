@@ -344,6 +344,8 @@
     <string name="chat_voice_input">Voice input</string>
     <string name="chat_voice_listening">Listening…</string>
     <string name="chat_attach_camera">Take photo</string>
+    <string name="chat_camera_denied">Allow camera access to take a photo.</string>
+    <string name="chat_paste_text_large">Pasted text exceeds the 2 MiB attachment limit.</string>
     <string name="chat_attach_gallery">Photo library</string>
     <string name="chat_attach_file">Attach document</string>
     <string name="chat_context_usage_fmt">%1$d%% context</string>
