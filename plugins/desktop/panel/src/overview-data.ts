@@ -61,6 +61,26 @@ export const EMPTY_OVERVIEW: OverviewSnapshot = {
   mcp: null,
 };
 
+/** Give limited preview space to work that needs attention, preserving Host order within each state. */
+export function summarizeSubagents<T extends Pick<SubagentInfo, "status">>(subagents: readonly T[]) {
+  const limit = 4;
+  const waiting: T[] = [];
+  const running: T[] = [];
+  const done: T[] = [];
+  for (const agent of subagents) {
+    if (agent.status === "awaiting_approval") waiting.push(agent);
+    else if (agent.status === "running") running.push(agent);
+    else if (done.length < limit) done.push(agent);
+  }
+  const visible = [...waiting.slice(0, limit), ...running.slice(0, limit), ...done].slice(0, limit);
+  return {
+    waiting: waiting.length,
+    running: running.length,
+    visible,
+    hidden: subagents.length - visible.length,
+  };
+}
+
 /** Collects all descendant subagent session IDs belonging to `rootSessionId` (breadth-first, cycle-safe). */
 export function collectDescendantSessionIds(
   rootSessionId: SessionId,

@@ -14,6 +14,7 @@ import {
   summarizeGitStatus,
   summarizeMcp,
   summarizeSkills,
+  summarizeSubagents,
 } from "./overview-data.ts";
 
 const S1 = "ses_01j00000000000000000000001" as SessionId;
@@ -251,4 +252,19 @@ test("findLatestFamilyChangeTarget picks the newest change turn across root and 
   ]);
 
   assert.deepEqual(target, { sessionId: child, turnId: tChild });
+});
+
+test("the subagent preview surfaces approvals first and only counts executing agents as running", () => {
+  const done = { status: "completed" } as const;
+  const waiting = { status: "awaiting_approval" } as const;
+  const first = { status: "running", id: 1 } as const;
+  const second = { status: "running", id: 2 } as const;
+  assert.deepEqual(summarizeSubagents([done, done, done, first, done, second, waiting]), {
+    waiting: 1,
+    running: 2,
+    visible: [waiting, first, second, done],
+    hidden: 3,
+  });
+  assert.equal(summarizeSubagents([waiting]).running, 0);
+  assert.equal(summarizeSubagents([]).hidden, 0);
 });

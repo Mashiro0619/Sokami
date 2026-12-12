@@ -1,6 +1,5 @@
 // Right workbench aside container: narrow back button, per-project tab strip with `+` new-tab page, and tab content host.
 
-import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@sokami/ui-desktop/components/empty";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@sokami/ui-desktop/components/tabs";
@@ -88,7 +87,7 @@ function PanelLauncherHome({
 
   return (
     <div className="flex size-full flex-col overflow-y-auto p-4">
-      <Empty className="my-auto flex-none gap-4 p-0 md:p-0">
+      <Empty className="my-auto flex-none gap-3 p-0 md:p-0">
         <EmptyHeader className="gap-1">
           <EmptyTitle className="text-base">{t("panel.emptyTitle")}</EmptyTitle>
           <EmptyDescription className="text-xs">
@@ -104,7 +103,7 @@ function PanelLauncherHome({
         {actionCount > 0 ? (
           <EmptyContent
             className={cn(
-              "grid w-full gap-2",
+              "grid w-full gap-x-2 gap-y-0.5",
               actionCount === 1 ? "max-w-[160px] grid-cols-1" : "max-w-[300px] grid-cols-2",
             )}
           >
@@ -114,9 +113,9 @@ function PanelLauncherHome({
               return (
                 <Button
                   key={def.launcher.id}
-                  variant="secondary"
+                  variant="ghost"
                   size="default"
-                  className="h-9 w-full min-w-0 justify-start gap-2 rounded-lg px-3 text-sm font-normal"
+                  className="h-9 w-full min-w-0 justify-start gap-2 rounded-md px-2 text-ui-sm font-normal"
                   onClick={() => {
                     if (isOpen) {
                       onFocusTab(def.kind, def.launcher.defaultKey);
@@ -135,10 +134,10 @@ function PanelLauncherHome({
                 <TooltipTrigger
                   render={
                     <Button
-                      variant="secondary"
+                      variant="ghost"
                       size="default"
                       aria-label={t("panel.ide.openExternal")}
-                      className="h-9 w-full min-w-0 justify-start gap-2 rounded-lg px-3 text-sm font-normal"
+                      className="h-9 w-full min-w-0 justify-start gap-2 rounded-md px-2 text-ui-sm font-normal"
                       onClick={() => onOpenPreferredIde(targetWorkspacePath)}
                     />
                   }
@@ -246,7 +245,7 @@ export function PanelShell({
   // biome-ignore lint/correctness/useExhaustiveDependencies: changing the tab count can resize the visible strip.
   useLayoutEffect(() => {
     const container = tabListRef.current;
-    if (activeIndex < 0 || !container) return;
+    if (activeIndex < 0 || !container || !asideOpen) return;
     if (virtualized) strip.scrollToIndex(activeIndex, { align: "auto" });
     const trigger = container.querySelector<HTMLElement>(`[data-panel-index="${activeIndex}"] [role=tab]`);
     if (!virtualized) trigger?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -254,7 +253,14 @@ export function PanelShell({
       focusAfterMove.current = false;
       trigger?.focus({ preventScroll: true });
     }
-  }, [activeIndex, activeId, tabs.length, virtualized, strip]);
+    // The overlay can mount at zero width or shrink when the back action appears.
+    // The active trigger is pinned, so resizing never needs to render the other tabs.
+    const observer = new ResizeObserver(() => {
+      if (container.clientWidth > 0) trigger?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    });
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [activeIndex, activeId, tabs.length, virtualized, strip, asideOpen]);
 
   // Attach non-passive wheel listener so vertical wheel scrolls the horizontal tab strip without console warnings.
   // Re-run whenever `hasTabs` toggles (`0 -> 1` tabs mounts `<TabsList>` for the first time or creates a fresh DOM node).
@@ -316,7 +322,7 @@ export function PanelShell({
           <div className="flex min-w-0 flex-1 items-center gap-1">
             <TabsList
               ref={tabListRef}
-              variant="pill"
+              variant="line"
               size="auto"
               aria-label={t("panel.tabsLabel")}
               onKeyDownCapture={(event) => {
@@ -400,8 +406,8 @@ export function PanelShell({
                           onCloseTab(tab.kind, tab.key);
                         }}
                         className={cn(
-                          "h-7 w-full min-w-0 flex-none cursor-pointer gap-1 overflow-hidden rounded-lg pl-2 text-xs font-normal transition-[background-color,color,padding] duration-150 not-data-active:group-hover/tab:bg-secondary/75",
-                          "pr-6",
+                          "h-7 w-full min-w-0 flex-none cursor-pointer scroll-mx-2 gap-1 overflow-hidden rounded-md pl-2 text-ui-sm font-normal transition-colors duration-100 not-data-active:group-hover/tab:bg-secondary/75 data-horizontal:after:inset-x-1 data-horizontal:after:bottom-0",
+                          "pr-7",
                         )}
                       >
                         <Icon className="size-3.5 shrink-0 opacity-80" aria-hidden="true" />
@@ -413,9 +419,9 @@ export function PanelShell({
                           </>
                         ) : null}
                         {tab.badge !== undefined && tab.badge > 0 ? (
-                          <Badge variant="secondary" className="px-1.5 tabular-nums">
+                          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
                             {tab.badge > 99 ? "99+" : tab.badge}
-                          </Badge>
+                          </span>
                         ) : null}
                       </TabsTrigger>
                       <IconActionButton
@@ -424,7 +430,7 @@ export function PanelShell({
                         size="icon-xs"
                         tabIndex={isActive ? 0 : -1}
                         className={cn(
-                          "absolute right-0.5 z-10 size-5 text-muted-foreground transition-opacity hover:text-foreground group-focus-within/tab:opacity-100 pointer-coarse:opacity-100",
+                          "absolute right-0.5 z-10 size-6 rounded-md text-muted-foreground transition-opacity hover:text-foreground group-focus-within/tab:opacity-100 pointer-coarse:opacity-100",
                           isActive
                             ? "opacity-75 hover:bg-background/70 hover:opacity-100"
                             : "pointer-events-none opacity-0 group-hover/tab:pointer-events-auto group-hover/tab:opacity-75 group-focus-within/tab:pointer-events-auto group-focus-within/tab:opacity-75 hover:bg-accent hover:opacity-100 focus-visible:opacity-100 pointer-coarse:pointer-events-auto",

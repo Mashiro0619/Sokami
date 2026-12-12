@@ -1,9 +1,8 @@
 // Floating Overview Card trigger & popover mounted in `workbench.main.actions`:
 // combines quick workbench launchers, live Git/diagnostics status, subagent activity, and skills/MCP shortcuts.
 
-import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
-import { Popover, PopoverContent, PopoverTrigger } from "@sokami/ui-desktop/components/popover";
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@sokami/ui-desktop/components/popover";
 import { ScrollArea } from "@sokami/ui-desktop/components/scroll-area";
 import { Separator } from "@sokami/ui-desktop/components/separator";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
@@ -33,6 +32,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { OverviewCardProps } from "../entries.ts";
+import { summarizeSubagents } from "../overview-data.ts";
 import type { PanelIconName, StoredPanelKindDefinition } from "../types.ts";
 
 const PANEL_ICONS: Record<PanelIconName, LucideIcon> = {
@@ -50,8 +50,6 @@ const PANEL_ICONS: Record<PanelIconName, LucideIcon> = {
   SquareTerminal,
   Users,
 };
-
-const MAX_SUBAGENTS = 4;
 
 /** Renders the floating Overview Card toggle button and anchored popover in the conversation header. */
 export function OverviewCardButton({
@@ -109,14 +107,31 @@ export function OverviewCardButton({
     [kinds, scope],
   );
 
-  const runningSubagents = useMemo(
-    () => overview.subagents.filter((sub) => sub.status === "running" || sub.status === "awaiting_approval"),
-    [overview.subagents],
-  );
+  const activity = useMemo(() => summarizeSubagents(overview.subagents), [overview.subagents]);
 
   if (group === "window") return null;
 
-  const hasActivity = runningSubagents.length > 0;
+  const hasActivity = activity.running > 0 || activity.waiting > 0;
+  const waiting = activity.waiting ? t("panel.overview.subagentsWaiting", { count: activity.waiting }) : "";
+  const running = activity.running ? t("panel.overview.subagentsRunning", { count: activity.running }) : "";
+  const title = [t("panel.overview.button"), waiting, running].filter(Boolean).join(" · ");
+  const summary = (
+    <>
+      <span className="inline-flex items-center gap-1.5 text-ui-sm font-medium">
+        {t("panel.overview.subagentsSection")}
+        {overview.subagents.length ? (
+          <span className="text-xs font-normal text-muted-foreground tabular-nums">{overview.subagents.length}</span>
+        ) : null}
+      </span>
+      <span className="ml-auto inline-flex flex-wrap items-center justify-end gap-x-2 text-xs font-normal tabular-nums">
+        {waiting ? <span className="text-warning">{waiting}</span> : null}
+        {running ? <span className="text-muted-foreground">{running}</span> : null}
+      </span>
+      {subagentsLauncher ? (
+        <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      ) : null}
+    </>
+  );
   const handleOpenChange = (next: boolean): void => {
     setOpen(next);
     onOpenChange(next);
@@ -125,12 +140,14 @@ export function OverviewCardButton({
   const renderLauncherMeta = (kind: string) => {
     if (kind === "git.panel" && overview.git !== null) {
       return (
-        <span className="ml-auto inline-flex max-w-[116px] shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-          <span className="truncate font-mono">{overview.git.branch}</span>
+        <span className="ml-auto inline-flex max-w-[65%] shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+          <span className="truncate font-mono" title={overview.git.branch}>
+            {overview.git.branch}
+          </span>
           {overview.git.dirtyCount > 0 ? (
-            <Badge variant="secondary" className="px-1.5 font-mono tabular-nums">
-              {overview.git.dirtyCount}
-            </Badge>
+            <span className="shrink-0 tabular-nums text-foreground">
+              {t("panel.overview.gitChanges", { count: overview.git.dirtyCount })}
+            </span>
           ) : null}
         </span>
       );
@@ -139,17 +156,18 @@ export function OverviewCardButton({
       const { errorCount, warningCount } = overview.diagnostics;
       if (errorCount === 0 && warningCount === 0) return null;
       return (
-        <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 font-mono text-xs tabular-nums">
-          {errorCount > 0 ? <span className="text-destructive">{errorCount}</span> : null}
-          {warningCount > 0 ? <span className="text-warning">{warningCount}</span> : null}
+        <span className="ml-auto inline-flex shrink-0 items-center gap-2 text-xs tabular-nums">
+          {errorCount > 0 ? (
+            <span className="text-destructive">{t("panel.overview.errors", { count: errorCount })}</span>
+          ) : null}
+          {warningCount > 0 ? (
+            <span className="text-warning">{t("panel.overview.warnings", { count: warningCount })}</span>
+          ) : null}
         </span>
       );
     }
     return null;
   };
-
-  const visibleSubagents = overview.subagents.slice(0, MAX_SUBAGENTS);
-  const hiddenSubagentCount = Math.max(0, overview.subagents.length - MAX_SUBAGENTS);
 
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
@@ -163,7 +181,7 @@ export function OverviewCardButton({
                   id="sokami-overview-card-toggle"
                   variant={open ? "secondary" : "ghost"}
                   size="icon-sm"
-                  aria-label={t("panel.overview.button")}
+                  aria-label={title}
                   className={cn(
                     "relative shrink-0",
                     open ? "text-foreground" : "text-muted-foreground hover:text-foreground",
@@ -175,11 +193,17 @@ export function OverviewCardButton({
         >
           <LayoutList />
           {hasActivity ? (
-            <span aria-hidden="true" className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-primary" />
+            <span
+              aria-hidden="true"
+              className={cn(
+                "absolute top-1.5 right-1.5 size-1.5 rounded-full",
+                activity.waiting ? "bg-warning" : "bg-primary",
+              )}
+            />
           ) : null}
         </PopoverTrigger>
         <TooltipContent side="bottom" sideOffset={6}>
-          {t("panel.overview.button")}
+          {title}
         </TooltipContent>
       </Tooltip>
 
@@ -188,24 +212,21 @@ export function OverviewCardButton({
         align="end"
         side="bottom"
         sideOffset={10}
-        className="w-[292px] gap-0 overflow-hidden p-0"
+        className="w-[328px] max-w-[var(--available-width)] gap-0 overflow-hidden rounded-2xl p-0"
       >
-        <ScrollArea className="max-h-[min(72vh,520px)]">
+        <ScrollArea className="max-h-[min(78dvh,600px)]">
           {/* Section 1: Overview & Quick Workbench Launchers */}
           <div className="px-1.5 pt-2 pb-1.5">
-            <div className="flex items-center justify-between gap-2 px-2 pb-1">
-              <span className="text-xs font-medium text-muted-foreground">{t("panel.overview.title")}</span>
+            <div className="flex items-center justify-between gap-2 px-2 py-1.5">
+              <PopoverTitle className="shrink-0 text-sm font-semibold">{t("panel.overview.title")}</PopoverTitle>
               {scope.projectName !== null ? (
-                <span className="inline-flex max-w-[180px] items-center gap-1 truncate text-xs text-muted-foreground">
-                  {overview.git !== null ? <GitBranch className="size-3 shrink-0" aria-hidden="true" /> : null}
-                  <span className="truncate">
-                    {overview.git !== null ? `${scope.projectName} · ${overview.git.branch}` : scope.projectName}
-                  </span>
+                <span className="min-w-0 truncate text-xs text-muted-foreground" title={scope.projectName}>
+                  {scope.projectName}
                 </span>
               ) : null}
             </div>
 
-            <div className="flex flex-col gap-0.5">
+            <div className="flex flex-col gap-px">
               {enabledLaunchers.map((def) => {
                 const Icon = PANEL_ICONS[def.icon];
                 return (
@@ -213,7 +234,7 @@ export function OverviewCardButton({
                     key={def.launcher.id}
                     type="button"
                     variant="ghost"
-                    className="h-8 w-full justify-start gap-2.5 rounded-lg px-2 text-left text-ui-sm font-normal text-foreground"
+                    className="h-8 w-full justify-start gap-2 rounded-md px-2 text-left text-ui-sm font-normal text-foreground"
                     onClick={() => {
                       onLaunch(def, scope);
                       handleOpenChange(false);
@@ -236,48 +257,21 @@ export function OverviewCardButton({
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="h-7 w-full justify-between gap-2 rounded-lg px-2 text-left"
+                className="h-auto min-h-8 w-full justify-between gap-2 rounded-md px-2 text-left"
                 onClick={() => {
                   onLaunch(subagentsLauncher, scope);
                   handleOpenChange(false);
                 }}
               >
-                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                  <span>{t("panel.overview.subagentsSection")}</span>
-                  <Badge variant="secondary" className="px-1.5 font-mono tabular-nums">
-                    {overview.subagents.length}
-                  </Badge>
-                </span>
-                <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-                  {runningSubagents.length > 0 ? (
-                    <span className="inline-flex items-center gap-1 text-primary">
-                      <Spinner className="size-2.5" />
-                      <span>{t("panel.overview.subagentsRunning", { count: runningSubagents.length })}</span>
-                    </span>
-                  ) : null}
-                  <ChevronRight className="size-3.5" aria-hidden="true" />
-                </span>
+                {summary}
               </Button>
             ) : (
-              <div className="flex items-center justify-between gap-2 px-2 py-0.5">
-                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                  <span>{t("panel.overview.subagentsSection")}</span>
-                  <Badge variant="secondary" className="px-1.5 font-mono tabular-nums">
-                    {overview.subagents.length}
-                  </Badge>
-                </span>
-                {runningSubagents.length > 0 ? (
-                  <span className="inline-flex items-center gap-1 text-xs text-primary">
-                    <Spinner className="size-2.5" />
-                    <span>{t("panel.overview.subagentsRunning", { count: runningSubagents.length })}</span>
-                  </span>
-                ) : null}
-              </div>
+              <div className="flex items-center justify-between gap-2 px-2 py-1">{summary}</div>
             )}
 
-            {visibleSubagents.length > 0 ? (
-              <div className="mt-1 flex flex-col gap-0.5">
-                {visibleSubagents.map((sub) => (
+            {activity.visible.length > 0 ? (
+              <div className="mt-1 flex flex-col gap-px">
+                {activity.visible.map((sub) => (
                   <Tooltip key={sub.sessionId}>
                     <TooltipTrigger
                       render={
@@ -303,7 +297,16 @@ export function OverviewCardButton({
                         <SubagentOrb seed={sub.sessionId} className="size-3.5 shrink-0" />
                       )}
                       <span className="min-w-0 flex-1 truncate">{sub.role || sub.title}</span>
-                      <span className="shrink-0 text-xs text-muted-foreground">
+                      <span
+                        className={cn(
+                          "shrink-0 text-xs",
+                          sub.status === "awaiting_approval"
+                            ? "text-warning"
+                            : sub.status === "failed"
+                              ? "text-destructive"
+                              : "text-muted-foreground",
+                        )}
+                      >
                         {t(`panel.overview.subagentStatus.${sub.status}`)}
                       </span>
                     </TooltipTrigger>
@@ -312,7 +315,7 @@ export function OverviewCardButton({
                     </TooltipContent>
                   </Tooltip>
                 ))}
-                {hiddenSubagentCount > 0 ? (
+                {activity.hidden > 0 ? (
                   subagentsLauncher !== undefined ? (
                     <Button
                       type="button"
@@ -324,12 +327,12 @@ export function OverviewCardButton({
                         handleOpenChange(false);
                       }}
                     >
-                      <span>{t("panel.overview.subagentsMore", { count: hiddenSubagentCount })}</span>
+                      <span>{t("panel.overview.subagentsMore", { count: activity.hidden })}</span>
                       <ChevronRight className="size-3.5" aria-hidden="true" />
                     </Button>
                   ) : (
                     <div className="px-2 py-1 text-xs text-muted-foreground">
-                      {t("panel.overview.subagentsMore", { count: hiddenSubagentCount })}
+                      {t("panel.overview.subagentsMore", { count: activity.hidden })}
                     </div>
                   )
                 ) : null}
@@ -337,17 +340,17 @@ export function OverviewCardButton({
             ) : null}
           </div>
 
-          {/* Section 4: Sources & Extensions (Skills, MCP) */}
+          {/* Section 3: Sources & Extensions (Skills, MCP) */}
           <Separator />
           <div className="px-1.5 py-2">
             <div className="px-2 pb-1 text-xs font-medium text-muted-foreground">
               {t("panel.overview.sourcesSection")}
             </div>
-            <div className="flex flex-col gap-0.5">
+            <div className="flex flex-col gap-px">
               <Button
                 type="button"
                 variant="ghost"
-                className="h-8 w-full justify-start gap-2.5 rounded-lg px-2 text-left text-ui-sm font-normal text-foreground"
+                className="h-7 w-full justify-start gap-2 rounded-md px-2 text-left text-xs font-normal text-foreground"
                 onClick={() => {
                   onOpenSettingsPage("skills");
                   handleOpenChange(false);
@@ -366,7 +369,7 @@ export function OverviewCardButton({
               <Button
                 type="button"
                 variant="ghost"
-                className="h-8 w-full justify-start gap-2.5 rounded-lg px-2 text-left text-ui-sm font-normal text-foreground"
+                className="h-7 w-full justify-start gap-2 rounded-md px-2 text-left text-xs font-normal text-foreground"
                 onClick={() => {
                   onOpenSettingsPage("mcp");
                   handleOpenChange(false);
