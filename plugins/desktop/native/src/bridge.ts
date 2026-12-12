@@ -238,3 +238,17 @@ export interface NativeActivityCounts {
   readonly pluginInstalls: number;
   readonly downloadingUpdate: boolean;
 }
+
+/** Main never receives document contents. Each renderer validates its inspected revisions before acting. */
+export type DocumentCloseScope = { readonly projectId: string } | { readonly sessionId: string };
+export interface DocumentCloseRequest {
+  readonly id: string;
+  readonly ticket: string;
+  readonly action: "inspect" | "save" | "discard";
+  readonly scope?: DocumentCloseScope;
+}
+export interface DocumentCloseReply {
+  readonly id: string;
+  readonly ok: boolean;
+  readonly paths: readonly string[];
+}

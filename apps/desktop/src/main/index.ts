@@ -75,6 +75,7 @@ import {
   windowOptions,
 } from "./window.ts";
 import { cascadeBounds, fitBounds, readWindowState, type WindowState } from "./window-state.ts";
+import { DocumentCloseCoordinator } from "./working-copies.ts";
 
 declare const __SOKAMI_UPDATE_FEED_URL__: string | undefined;
 declare const __SOKAMI_RELEASE_PAGE_URL__: string | undefined;
@@ -230,6 +231,36 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     }
     return undefined;
   }
+
+  const documents = new DocumentCloseCoordinator({
+    send: (id, request) => {
+      const win = windows.get(id);
+      if (!win || win.isDestroyed() || win.webContents.isDestroyed()) throw new Error("Window closed");
+      win.webContents.send("sokami:documents:close", request);
+    },
+    choose: async (paths, id) => {
+      const owner = id === undefined ? activeWindow() : windows.get(id);
+      const options: Electron.MessageBoxOptions = {
+        type: "warning",
+        title: text("documents.title"),
+        message: text("documents.message", { count: String(paths.length) }),
+        detail: paths.join("\n"),
+        buttons: [text("documents.save"), text("documents.discard"), text("quitConfirm.cancel")],
+        defaultId: 2,
+        cancelId: 2,
+        noLink: true,
+      };
+      const choice = owner?.isVisible()
+        ? await dialog.showMessageBox(owner, options)
+        : await dialog.showMessageBox(options);
+      return choice.response === 0 ? "save" : choice.response === 1 ? "discard" : "cancel";
+    },
+    failed: (error) => {
+      log.warn("window", "unsaved documents stopped close", { error });
+      dialog.showErrorBox(text("documents.title"), text("documents.failed"));
+    },
+  });
+  let checkingQuit = false;
 
   function countActiveWindowsExcluding(excludeId: number): number {
     let count = 0;
@@ -804,6 +835,8 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
       }
       changingHomeBusy = true;
       try {
+        if (!(await documents.prepare())) return false;
+        for (const win of windows.values()) if (!win.isDestroyed()) win.setEnabled(false);
         const task = (async (): Promise<void> => {
           windowState.stop();
           try {
@@ -868,7 +901,10 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
         }
         return true;
       } finally {
-        if (!migrationCommitted) changingHomeBusy = false;
+        if (!migrationCommitted) {
+          changingHomeBusy = false;
+          for (const win of windows.values()) if (!win.isDestroyed()) win.setEnabled(true);
+        }
       }
     } finally {
       homeDialogOpen = false;
@@ -906,6 +942,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
   }
 
   registerIpc({
+    documents,
     ipcMain,
     dialog,
     shell,
@@ -1012,7 +1049,22 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
   app.on("before-quit", (event) => {
     if (exited) return;
     event.preventDefault();
+    if (checkingQuit || exiting !== undefined || (changingHomeBusy && !migrationCommitted)) return;
     forceQuitting = true;
+    if (documents.needsCheck()) {
+      checkingQuit = true;
+      void documents.prepare().then((allow) => {
+        checkingQuit = false;
+        if (allow) app.quit();
+        else {
+          forceQuitting = false;
+          pendingInstaller = undefined;
+          relaunch = false;
+          relaunchSafeMode = undefined;
+        }
+      });
+      return;
+    }
     tray.dispose();
     // Hide all open windows immediately so the page's reaction to the Host going away is never flashed.
     for (const win of windows.values()) {
@@ -1174,18 +1226,29 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
       created.flashFrame(false);
     });
     created.on("close", (event) => {
-      if (migratingTask !== undefined && !migrationCommitted) {
+      if ((changingHomeBusy && !migrationCommitted) || checkingQuit) {
         // Never allow closing a window to interrupt an active home-directory migration (P1-19).
         event.preventDefault();
         return;
       }
-      if (exiting !== undefined || forceQuitting) {
+      if (exiting === undefined && forceQuitting) {
+        event.preventDefault();
+        return;
+      }
+      if (exiting !== undefined) {
         if (!created.isDestroyed()) {
           void browser.setViewport(created, { tabId: null, visible: false }).catch(() => {});
         }
         return;
       }
       if (countActiveWindowsExcluding(winId) > 0 || hiddenByTray.size > 0) {
+        if (documents.needsCheck(winId)) {
+          event.preventDefault();
+          void documents.prepare(winId).then((allow) => {
+            if (allow && !created.isDestroyed()) created.close();
+          });
+          return;
+        }
         void browser.setViewport(created, { tabId: null, visible: false }).catch(() => {});
         return;
       }
@@ -1198,14 +1261,16 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
         return;
       }
       const counts = currentActivityCounts();
-      if (counts.total > 0) {
+      if (counts.total > 0 || documents.needsCheck(winId)) {
         event.preventDefault();
         void requestQuit(created);
         return;
       }
       void browser.setViewport(created, { tabId: null, visible: false }).catch(() => {});
     });
+    created.webContents.on("render-process-gone", () => documents.remove(winId));
     created.on("closed", () => {
+      documents.remove(winId);
       windows.delete(winId);
       hiddenByTray.delete(winId);
       pendingShow.delete(winId);

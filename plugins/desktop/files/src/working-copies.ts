@@ -1,6 +1,8 @@
 // Per-window document owner. Keep CodeMirror's immutable tree across view destruction and save round trips.
+
 import { Text } from "@codemirror/state";
 import type { ProjectId, SessionId } from "@sokami/contracts";
+import type { DocumentCloseReply, DocumentCloseRequest } from "@sokami/desktop-native/bridge";
 import type {
   DocumentFormat,
   DocumentVersion,
@@ -23,6 +25,7 @@ export type SaveConflict = Extract<WorkspaceWriteFileResult, { ok: false }>;
 type TextFile = Extract<WorkspaceReadFileResult, { kind: "text" }>;
 
 export class WorkingCopy {
+  readonly id = Symbol();
   readonly target: FileIdentity;
   readonly key: string;
   readonly path: string;
@@ -130,6 +133,7 @@ export class WorkingCopy {
 }
 
 export class WorkingCopies {
+  private inspected: { ticket: string; versions: Map<symbol, number> } | null = null;
   private readonly unsaved = new Map<string, WorkingCopy>();
   private readonly changed: (copy: WorkingCopy) => void;
   constructor(changed: (copy: WorkingCopy) => void) {
@@ -147,6 +151,34 @@ export class WorkingCopies {
   }
   get(key: string) {
     return this.unsaved.get(key);
+  }
+  get dirty() {
+    return this.unsaved.size > 0;
+  }
+  async close(
+    request: DocumentCloseRequest,
+    write: (request: DocumentWrite) => Promise<WorkspaceWriteFileResult>,
+  ): Promise<DocumentCloseReply> {
+    const { id, ticket, action, scope } = request;
+    const copies = this.pending(scope);
+    if (action === "inspect") {
+      this.inspected = { ticket, versions: new Map(copies.map((copy) => [copy.id, copy.revision])) };
+      return { id, ok: true, paths: copies.map((copy) => copy.path) };
+    }
+    const inspected = this.inspected;
+    this.inspected = null;
+    if (inspected?.ticket !== ticket || copies.some((copy) => inspected.versions.get(copy.id) !== copy.revision))
+      return { id, ok: false, paths: [] };
+    if (action === "discard") {
+      if (copies.some((copy) => copy.saving !== null)) return { id, ok: false, paths: [] };
+      for (const copy of copies) copy.discard();
+    } else {
+      const saves = await Promise.allSettled(copies.map((copy) => copy.save(write)));
+      const error = saves.find((save) => save.status === "rejected");
+      if (error) throw error.reason;
+    }
+    const paths = this.pending(scope).map((copy) => copy.path);
+    return { id, ok: paths.length === 0, paths };
   }
   pending(scope?: { projectId?: string; sessionId?: string }) {
     return Array.from(this.unsaved.values()).filter(

@@ -37,6 +37,10 @@ function fakeBridge(): FakeBridge {
 
   const bridge: NativeBridge = {
     window: {
+      updateDirtyDocuments: (dirty) => call("window.updateDirtyDocuments", [dirty], undefined),
+      onDocumentClose: () => () => {},
+      replyDocumentClose: (reply) => call("window.replyDocumentClose", [reply], undefined),
+      prepareDocumentRemoval: (scope) => call("window.prepareDocumentRemoval", [scope], false),
       isFocused: () => call("window.isFocused", [], true),
       flashFrame: (flash) => call("window.flashFrame", [flash], undefined),
       setTitleBarOverlay: (colors) => call("window.setTitleBarOverlay", [colors], undefined),
@@ -198,6 +202,17 @@ test("every forwarded method calls the bridge once with the same arguments and r
     "caller",
     (service) =>
       [
+        ["window.updateDirtyDocuments", service.window.updateDirtyDocuments(true), [true]],
+        [
+          "window.prepareDocumentRemoval",
+          service.window.prepareDocumentRemoval({ sessionId: "a" }),
+          [{ sessionId: "a" }],
+        ],
+        [
+          "window.replyDocumentClose",
+          service.window.replyDocumentClose({ id: "id", ok: true, paths: [] }),
+          [{ id: "id", ok: true, paths: [] }],
+        ],
         ["window.isFocused", service.window.isFocused(), []],
         ["window.flashFrame", service.window.flashFrame(true), [true]],
         ["window.setTitleBarOverlay", service.window.setTitleBarOverlay(colors), [colors]],
@@ -228,10 +243,10 @@ test("every forwarded method calls the bridge once with the same arguments and r
   for (const [method, promise] of result) {
     assert.equal(promise, fake.returned.get(method)?.[0], method);
   }
-  assert.equal(await result[8][1], "D:\\work");
-  assert.deepEqual(await result[9][1], ["D:\\a.png", "D:\\b.txt"]);
+  assert.equal(await result.find(([method]) => method === "dialog.pickFolder")?.[1], "D:\\work");
+  assert.deepEqual(await result.find(([method]) => method === "dialog.pickFiles")?.[1], ["D:\\a.png", "D:\\b.txt"]);
   assert.equal((await user(ctx, "drop", (s) => s.files.getPathForFile(dummyFile))).result, "D:\\dropped\\note.txt");
-  assert.deepEqual(await result[16][1], {
+  assert.deepEqual(await result.find(([method]) => method === "paths")?.[1], {
     root: "F:\\root",
     data: "F:\\root\\data",
     logs: "F:\\root\\logs",

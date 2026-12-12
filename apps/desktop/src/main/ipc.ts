@@ -38,6 +38,7 @@ import type { MainLog } from "./log.ts";
 import { isOwnOrigin, type PageOrigin } from "./security.ts";
 import { text } from "./strings.ts";
 import { TITLE_BAR_HEIGHT } from "./window.ts";
+import type { DocumentCloseCoordinator } from "./working-copies.ts";
 
 const none = z.tuple([]);
 const color = z.string().regex(/^#[0-9a-fA-F]{6}$/, "must be #rrggbb");
@@ -120,6 +121,16 @@ export const ipcSchemas = {
   "sokami:app:set-locale": z.tuple([appLocale]),
   "sokami:app:open-chromium-licenses": none,
   "sokami:app:activity": none,
+  "sokami:documents:dirty": z.tuple([z.boolean()]),
+  "sokami:documents:reply": z.tuple([
+    z.strictObject({ id: z.uuid(), ok: z.boolean(), paths: z.array(z.string().max(32768)).max(10000) }),
+  ]),
+  "sokami:documents:remove": z.tuple([
+    z.union([
+      z.strictObject({ projectId: z.string().min(1).max(256) }),
+      z.strictObject({ sessionId: z.string().min(1).max(256) }),
+    ]),
+  ]),
   "sokami:window:is-focused": none,
   "sokami:window:flash-frame": z.tuple([z.boolean()]),
   "sokami:window:set-title-bar-overlay": z.tuple([z.strictObject({ color, symbolColor: color })]),
@@ -275,6 +286,7 @@ type Handler<C extends keyof IpcInvoke> = (
 
 /** What the handlers act on. Everything Electron is handed in, so this module loads without it. */
 export interface IpcOptions {
+  documents: Pick<DocumentCloseCoordinator, "setDirty" | "acknowledge" | "prepare">;
   ipcMain: Pick<IpcMain, "handle">;
   dialog: Pick<Dialog, "showOpenDialog"> & Partial<Pick<Dialog, "showSaveDialog" | "showMessageBox">>;
   shell: Pick<Shell, "openExternal" | "showItemInFolder" | "openPath">;
@@ -436,6 +448,18 @@ export function registerIpc(options: IpcOptions): void {
     );
   });
 
+  handle("sokami:documents:dirty", (event, dirty) => {
+    options.documents.setDirty(windowOf(event).id, dirty);
+    return undefined;
+  });
+  handle("sokami:documents:reply", (event, reply) => {
+    options.documents.acknowledge(windowOf(event).id, reply);
+    return undefined;
+  });
+  handle("sokami:documents:remove", (event, scope) => {
+    windowOf(event);
+    return options.documents.prepare(undefined, scope);
+  });
   handle("sokami:window:is-focused", (event) => windowOf(event).isFocused());
   handle("sokami:window:flash-frame", (event, flash) => {
     windowOf(event).flashFrame(flash);

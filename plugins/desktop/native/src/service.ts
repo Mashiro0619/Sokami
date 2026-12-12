@@ -10,6 +10,9 @@ import type {
   ChangeHomeOptions,
   CloseBehavior,
   DialogFileFilter,
+  DocumentCloseReply,
+  DocumentCloseRequest,
+  DocumentCloseScope,
   ExternalIde,
   ExternalIdeKind,
   HomeChangeMode,
@@ -71,6 +74,10 @@ export type {
 /** The system capabilities the preload exposes; implemented by `apps/desktop`. */
 export interface NativeBridge {
   window: {
+    updateDirtyDocuments(dirty: boolean): Promise<void>;
+    onDocumentClose(listener: (request: DocumentCloseRequest) => void): () => void;
+    replyDocumentClose(reply: DocumentCloseReply): Promise<void>;
+    prepareDocumentRemoval(scope: DocumentCloseScope): Promise<boolean>;
     isFocused(): Promise<boolean>;
     flashFrame(flash: boolean): Promise<void>;
     /** Both colours are `#rrggbb`. */
@@ -242,6 +249,10 @@ export class NativeService extends Service {
       storage,
     } = state.bridge;
     this.window = {
+      updateDirtyDocuments: (dirty) => win.updateDirtyDocuments(dirty),
+      onDocumentClose: (listener) => win.onDocumentClose(listener),
+      replyDocumentClose: (reply) => win.replyDocumentClose(reply),
+      prepareDocumentRemoval: (scope) => win.prepareDocumentRemoval(scope),
       isFocused: () => win.isFocused(),
       flashFrame: (flash) => win.flashFrame(flash),
       setTitleBarOverlay: (colors) => win.setTitleBarOverlay(colors),

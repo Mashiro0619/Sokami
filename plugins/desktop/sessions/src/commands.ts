@@ -128,7 +128,10 @@ export function createSessionsCommands(options: SessionsCommandsOptions): Sessio
               [currentSessionId(), view.renamingId],
             );
       try {
-        await model.remove(id);
+        if (!(await model.remove(id))) {
+          actions.closeRemove();
+          return null;
+        }
       } catch (error) {
         if (isDisconnected(error)) return "disconnected";
         const failure = removeError(error);

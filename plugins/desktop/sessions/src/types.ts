@@ -148,7 +148,7 @@ export interface SessionsClient {
   resubscribe(sessionId?: SessionId): void;
 
   rename(id: SessionId, title: string): Promise<void>;
-  remove(id: SessionId): Promise<void>;
+  remove(id: SessionId): Promise<boolean>;
   /** Updates archive, pin, or tags metadata via `session/updateMeta`. */
   updateMeta(id: SessionId, patch: SessionMetaPatch): Promise<void>;
   /** Exports a session transcript to Markdown via `session/exportMarkdown`. */

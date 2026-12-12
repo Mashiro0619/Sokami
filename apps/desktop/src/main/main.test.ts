@@ -834,6 +834,7 @@ test("registerIpc forwards the calling window to storage.changeHome and returns 
   const received: { options: unknown; window: unknown }[] = [];
 
   registerIpc({
+    documents: { setDirty: () => {}, acknowledge: () => {}, prepare: async () => false },
     ipcMain: {
       handle: (channel, listener) => {
         handlers.set(channel, listener as (event: unknown, ...args: unknown[]) => unknown);
@@ -925,6 +926,7 @@ test("pickFiles validates schema and shares the per-window dialog lock with pick
   let resolveDialog!: (value: { canceled: boolean; filePaths: string[] }) => void;
 
   registerIpc({
+    documents: { setDirty: () => {}, acknowledge: () => {}, prepare: async () => false },
     ipcMain: {
       handle: (channel, listener) => {
         handlers.set(channel, listener as (event: unknown, ...args: unknown[]) => unknown);
@@ -1227,6 +1229,7 @@ test("Stage 3 IPC channels validate schemas, lock save-text-file per window, and
   } as unknown as Electron.BrowserWindow;
 
   registerIpc({
+    documents: { setDirty: () => {}, acknowledge: () => {}, prepare: async () => false },
     ipcMain: {
       handle: (channel, listener) => {
         handlers.set(channel, listener as (event: unknown, ...args: unknown[]) => unknown);
@@ -1541,6 +1544,7 @@ test("custom IDE command requires native confirmation once per exact template an
   let nextResponse = 0;
 
   registerIpc({
+    documents: { setDirty: () => {}, acknowledge: () => {}, prepare: async () => false },
     ipcMain: {
       handle: (channel, listener) => {
         handlers.set(channel, listener as (event: unknown, ...args: unknown[]) => unknown);

@@ -20,6 +20,7 @@ export interface ProjectsState {
 }
 
 export interface ProjectsModelOptions {
+  prepareRemoval?(id: ProjectId): Promise<boolean>;
   /** `ctx.host.request`. */
   request<M extends MethodName>(method: M, params: ParamsOf<M>): Promise<ResultOf<M>>;
   connected(): boolean;
@@ -46,7 +47,7 @@ export interface ProjectsModel {
   pickAndAdd(): Promise<{ project: Project; created: boolean } | null>;
   rename(id: ProjectId, name: string): Promise<void>;
   relocate(id: ProjectId, path: string): Promise<void>;
-  remove(id: ProjectId): Promise<void>;
+  remove(id: ProjectId): Promise<boolean>;
   /** `project/updated`. */
   applyUpdated(project: Project): void;
   /** `project/removed`. */
@@ -194,8 +195,10 @@ export function createProjectsModel(options: ProjectsModelOptions): ProjectsMode
     },
 
     async remove(id) {
+      if (options.prepareRemoval && !(await options.prepareRemoval(id))) return false;
       await request("project/remove", { projectId: id });
       drop(id);
+      return true;
     },
 
     applyUpdated: upsert,

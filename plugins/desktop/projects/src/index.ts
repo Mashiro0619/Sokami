@@ -41,6 +41,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   const connected = (): boolean => host.connection.getSnapshot().state === "connected";
   const model = createProjectsModel({
+    prepareRemoval: (id) => native.window.prepareDocumentRemoval({ projectId: id }),
     request: (method, params) => host.request(method, params),
     connected,
     pickFolder: () => native.dialog.pickFolder({ title: i18n.t("projects.add.dialogTitle") }),

@@ -8,6 +8,9 @@ import type {
   ChangeHomeOptions,
   CloseBehavior,
   DialogFileFilter,
+  DocumentCloseReply,
+  DocumentCloseRequest,
+  DocumentCloseScope,
   ExternalIde,
   ExternalIdeKind,
   HomeChangeMode,
@@ -77,6 +80,9 @@ export type HostStatus =
 
 /** Every `ipcRenderer.invoke` channel: its arguments and what the call fulfils with. */
 export interface IpcInvoke {
+  "sokami:documents:dirty": { args: [dirty: boolean]; result: undefined };
+  "sokami:documents:reply": { args: [reply: DocumentCloseReply]; result: undefined };
+  "sokami:documents:remove": { args: [scope: DocumentCloseScope]; result: boolean };
   "sokami:profile-patch": { args: []; result: unknown };
   "sokami:startup-failure": { args: [report: { reason: string; details: string }]; result: undefined };
   "sokami:host:connect": { args: []; result: undefined };
@@ -122,6 +128,7 @@ export interface IpcInvoke {
 
 /** Every channel the main process sends events on, with its payload. */
 export interface IpcEvents {
+  "sokami:documents:close": DocumentCloseRequest;
   "sokami:host:status-changed": HostStatus;
   "sokami:theme:system-changed": Theme;
   "sokami:tray:prefs-changed": TrayPrefs;

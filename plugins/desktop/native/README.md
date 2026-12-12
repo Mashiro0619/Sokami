@@ -262,3 +262,5 @@ preload 与主进程一侧（来源的核对、参数的校验、对话框与窗
 - 本插件是桌面专用的。Android 上需要系统界面的能力由 Android 界面一侧自己实现，不经这个包。
 
 `dialog.saveTextFile` 支持 `createOnly: true`。工作副本另存时采用独占创建，目标已经存在会返回错误，原文件保持不变。
+
+`window.updateDirtyDocuments` 通知主进程本窗口是否有未保存代码。`onDocumentClose` 与 `replyDocumentClose` 处理按窗口、项目或会话限定范围的关闭检查。主进程只接收文件路径及处理结果。每次询问和确认分别使用请求 ID，并按检查批次复核文档修订。`prepareDocumentRemoval` 返回 `false` 时禁止继续移除。

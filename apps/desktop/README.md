@@ -797,3 +797,5 @@ electron-builder 的配置在 `package.json` 的 `build` 字段：
 ### Android
 
 Android 应用是独立的纯原生 Kotlin + Compose 工程（`apps/android`），不使用本包与 Node Host 代码，仅在远程操控场景下经加密 JSON-RPC 连接桌面端 Host（[Android 提案](../../.agents/notes/proposed/architecture/2026-11-16-android.md)）。
+
+主进程在实际关闭窗口、退出、更新安装和数据目录变更前，使用 [native 工作副本协议](../../plugins/desktop/native/README.md) 汇总未保存文件。保存冲突、窗口未确认或用户取消都会阻止关闭，Host 继续运行。

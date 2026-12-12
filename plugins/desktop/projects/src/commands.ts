@@ -140,7 +140,10 @@ export function createProjectsCommands(options: ProjectsCommandsOptions): Projec
       const index = before.findIndex((project) => project.id === id);
       const next = index === -1 ? undefined : (before[index + 1] ?? before[index - 1]);
       try {
-        await model.remove(id);
+        if (!(await model.remove(id))) {
+          actions.closeRemove();
+          return null;
+        }
       } catch (error) {
         if (isDisconnected(error)) return "disconnected";
         const failure = removeError(error);

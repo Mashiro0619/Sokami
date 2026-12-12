@@ -114,6 +114,10 @@ const bridge: SokamiBridge = {
   },
   native: {
     window: {
+      updateDirtyDocuments: (dirty) => invoke("sokami:documents:dirty", dirty),
+      onDocumentClose: events("sokami:documents:close"),
+      replyDocumentClose: (reply) => invoke("sokami:documents:reply", reply),
+      prepareDocumentRemoval: (scope) => invoke("sokami:documents:remove", scope),
       isFocused: () => invoke("sokami:window:is-focused"),
       flashFrame: (flash) => invoke("sokami:window:flash-frame", flash),
       setTitleBarOverlay: (colors) => invoke("sokami:window:set-title-bar-overlay", colors),

@@ -25,6 +25,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"files"> = {
   "files.tree.menuReveal": "Reveal in Explorer",
   "files.tree.copiedPath": "Copied path: {path}",
 
+  "files.editor.closeUnavailable": "The window could not register unsaved files. Save them manually before closing.",
   "files.editor.save": "Save",
   "files.editor.saving": "Saving…",
   "files.editor.saved": "Saved {path}",

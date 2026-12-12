@@ -24,6 +24,7 @@ export const zhCN = {
   "files.tree.menuReveal": "在资源管理器中显示",
   "files.tree.copiedPath": "已复制路径：{path}",
 
+  "files.editor.closeUnavailable": "无法通知主窗口保护未保存内容，请先手动保存。",
   "files.editor.save": "保存",
   "files.editor.saving": "保存中…",
   "files.editor.saved": "已保存 {path}",

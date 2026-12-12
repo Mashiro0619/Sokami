@@ -38,6 +38,7 @@ import type {
 export const VIEW_CACHE_SIZE = 8;
 
 export interface SessionsModelOptions {
+  prepareRemoval?(id: SessionId): Promise<boolean>;
   /** `ctx.host.request`. */
   request<M extends MethodName>(method: M, params: ParamsOf<M>): Promise<ResultOf<M>>;
   projects: {
@@ -91,7 +92,7 @@ export interface SessionsModel {
   isSessionVisible(sessionId: SessionId): boolean;
   resubscribe(sessionId?: SessionId): void;
   rename(id: SessionId, title: string): Promise<void>;
-  remove(id: SessionId): Promise<void>;
+  remove(id: SessionId): Promise<boolean>;
   updateMeta(id: SessionId, patch: SessionMetaPatch): Promise<void>;
   exportMarkdown(id: SessionId, includeToolOutputs?: boolean): Promise<{ markdown: string; suggestedFilename: string }>;
   /** Resolves with the id of the new session, which is in the list by then. The place does not change. */
@@ -929,8 +930,10 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     },
 
     async remove(id) {
+      if (options.prepareRemoval && !(await options.prepareRemoval(id))) return false;
       await request("session/delete", { sessionId: id });
       forget(id);
+      return true;
     },
 
     async updateMeta(id, patch) {

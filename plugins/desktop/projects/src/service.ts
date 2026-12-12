@@ -66,7 +66,7 @@ export class ProjectsService extends Service implements ProjectsClient {
     return this.model.relocate(id, path);
   }
 
-  remove(id: ProjectId): Promise<void> {
+  remove(id: ProjectId): Promise<boolean> {
     return this.model.remove(id);
   }
 

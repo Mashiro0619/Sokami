@@ -26,7 +26,7 @@ export interface ProjectsClient {
   pickAndAdd(): Promise<{ project: Project; created: boolean } | null>;
   rename(id: ProjectId, name: string): Promise<void>;
   relocate(id: ProjectId, path: string): Promise<void>;
-  remove(id: ProjectId): Promise<void>;
+  remove(id: ProjectId): Promise<boolean>;
   /** Expands the project in the sidebar and scrolls to it. Does not open a hidden sidebar. */
   showInSidebar(id: ProjectId, options?: { focus?: boolean }): void;
 }

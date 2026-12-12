@@ -70,11 +70,47 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   const store = createFilesStore();
   const writeFile = (request: DocumentWrite) => host.request("workspace/writeFile", request);
-  const copies = new WorkingCopies((copy) => {
+  const reportDirty = (dirty: boolean) =>
+    native.window.updateDirtyDocuments(dirty).catch((error) => {
+      logger.warn("failed to notify main about unsaved documents", { error });
+      toast.error(i18n.t("files.editor.closeUnavailable"));
+    });
+  let wasDirty = false;
+  const copies: WorkingCopies = new WorkingCopies((copy) => {
     const dirty = copy.dirty;
+    if (wasDirty !== copies.dirty) {
+      wasDirty = copies.dirty;
+      void reportDirty(wasDirty);
+    }
     if (dirty === copy.key in store.getSnapshot().dirtyKeys) return;
     store.actions.setDirty(copy.key, dirty);
     panel.updateTab(EDITOR_TAB_KIND, copy.key, { dirty }, copy.target.projectId ?? "global");
+  });
+  ctx.effect(() => {
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      if (copies.dirty) {
+        event.preventDefault();
+        event.returnValue = true;
+      }
+    };
+    window.addEventListener("beforeunload", beforeUnload);
+    const stop = native.window.onDocumentClose((request) => {
+      void copies
+        .close(request, writeFile)
+        .catch((error) => {
+          toast.error(
+            i18n.t("files.editor.saveFailed", { reason: error instanceof Error ? error.message : String(error) }),
+          );
+          return { id: request.id, ok: false, paths: [] };
+        })
+        .then((reply) => native.window.replyDocumentClose(reply))
+        .catch((error) => logger.warn("document close reply failed", { error }));
+    });
+    void reportDirty(copies.dirty);
+    return () => {
+      stop();
+      window.removeEventListener("beforeunload", beforeUnload);
+    };
   });
   const dirtyCloseResolvers = new Map<string, (allow: boolean) => void>();
   // Ref-counted shallow directory watches shared between `FileTreeTab` and open `CodeEditorTab`s.

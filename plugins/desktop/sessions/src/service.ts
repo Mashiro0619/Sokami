@@ -130,7 +130,7 @@ export class SessionsService extends Service implements SessionsClient {
     return this.model.rename(id, title);
   }
 
-  remove(id: SessionId): Promise<void> {
+  remove(id: SessionId): Promise<boolean> {
     return this.model.remove(id);
   }
 

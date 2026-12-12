@@ -97,3 +97,22 @@ test("failed saves retain the base and recreating a missing file requires an exp
   );
   assert.equal(copy.conflict, null);
 });
+test("a discard only affects the inspected versions and scope", async () => {
+  const { copy, copies, target, written, file } = harness();
+  copy.edit(Text.of(["edited"]));
+  const other = copies.open("other", { ...target, sessionId: newId("ses") }, file);
+  other.edit(Text.of(["untouched"]));
+  const request = { id: "id", ticket: "t1", scope: { sessionId: target.sessionId } };
+  const write = async () => written;
+  assert.deepEqual((await copies.close({ ...request, action: "inspect" }, write)).paths, [file.path]);
+  copy.edit(Text.of(["newer"]));
+  assert.equal((await copies.close({ ...request, action: "discard" }, write)).ok, false);
+  assert.equal(copy.doc.toString(), "newer");
+  assert.equal(copy.dirty, true);
+  assert.equal((await copies.close({ ...request, action: "inspect" }, write)).ok, true);
+  assert.equal((await copies.close({ ...request, action: "discard" }, write)).ok, true);
+  assert.equal(copy.doc.toString(), "base");
+  assert.equal(other.doc.toString(), "untouched");
+  assert.equal(other.dirty, true);
+  assert.equal(copies.dirty, true);
+});

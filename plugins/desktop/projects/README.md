@@ -129,6 +129,7 @@ AlertDialog 确认，默认焦点在“取消”。
 | 正文 | “只从 Sokami 中移除，不会删除磁盘上的文件。这个项目的会话会移到“会话”分组。” |
 | 按钮 | “取消”“移除项目”（`destructive`） |
 
+- 移除项目前检查所有桌面窗口中受影响的未保存文件。取消、保存冲突或窗口未确认时 `remove` 返回 `false`，不向 Host 发送删除请求。
 - 确认后调用 `ctx.projects.remove()`（`project/remove`）。请求期间“移除项目”按钮显示 Spinner，两个按钮都不可点，`Esc` 和点遮罩不关闭弹窗。对哪个项目开着弹窗记在视图 store 的 `removingId`；请求中与失败是弹窗组件自己的状态。
 - 成功：弹窗关闭，项目组从侧栏消失，焦点移到下一个项目行；它是最后一个时移到上一个项目行；一个项目也不剩时移到“添加项目”行。
 - 取消（“取消”按钮或 `Esc`）：弹窗关闭，焦点回到这个项目的项目行。
@@ -289,7 +290,7 @@ interface ProjectsClient {
   pickAndAdd(): Promise<{ project: Project; created: boolean } | null>;  // 选文件夹再 add；用户取消时为 null
   rename(id: ProjectId, name: string): Promise<void>;
   relocate(id: ProjectId, path: string): Promise<void>;
-  remove(id: ProjectId): Promise<void>;
+  remove(id: ProjectId): Promise<boolean>;
   showInSidebar(id: ProjectId, options?: { focus?: boolean }): void;     // 展开它并滚动到可见；由服务类实现，写视图 store
 }
 ```

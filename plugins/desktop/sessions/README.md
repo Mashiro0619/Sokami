@@ -111,6 +111,7 @@ AlertDialog 确认，默认焦点在“取消”。
 | 正文 | “会话的全部内容将被删除，无法恢复。” 会话运行中时加一句：“这个会话正在运行，删除前会先停止。” |
 | 按钮 | “取消”“删除会话”（`destructive`） |
 
+- 删除会话前检查所有桌面窗口中受影响的未保存文件。取消、保存冲突或窗口未确认时 `remove` 返回 `false`，不向 Host 发送删除请求。
 - 确认后调用 `ctx.sessions.remove()`（`session/delete`）。先停止再删除由 Host 在这一个方法里完成；请求期间“删除会话”按钮显示 Spinner，两个按钮都不可点，`Esc` 和点遮罩不关闭弹窗。
 - 成功：弹窗关闭，行从列表里消失，不另外提示。删除是从会话行发起的（打开弹窗时键盘焦点在这一行：`Delete`、行的菜单）时，键盘焦点移到同一个列表里显示着的下一行，没有就上一行，再没有就“新会话”按钮；从别处发起的（会话标题栏的菜单）不移动焦点。取消时同样：从会话行发起的回到那一行。
 - 删除的是当前会话：当前位置换成“新会话”位置，项目沿用被删会话摘要里的 `projectId`。
@@ -216,7 +217,7 @@ interface SessionsClient {
 
   // 写操作
   rename(id: SessionId, title: string): Promise<void>;         // session/rename
-  remove(id: SessionId): Promise<void>;                        // session/delete
+  remove(id: SessionId): Promise<boolean>;                        // session/delete
   fork(id: SessionId, turnId: TurnId, cut: "after" | "before"): Promise<SessionId>;  // session/fork；兑现的是新会话的 ID
 
   // 可观察的源：@sokami/store 的 Source，三组互不影响

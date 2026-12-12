@@ -168,7 +168,7 @@ export function CodeEditorTab({
     return copy ? { status: "text", path: copy.path, copy } : { status: "loading" };
   });
   const copy = loaded.status === "text" ? loaded.copy : null;
-  useSyncExternalStore(copy?.subscribe ?? noSubscribe, copy?.snapshot ?? emptySnapshot);
+  const copyGeneration = useSyncExternalStore(copy?.subscribe ?? noSubscribe, copy?.snapshot ?? emptySnapshot);
   const dirty = copy?.dirty ?? false;
   const saving = Boolean(copy?.saving);
   const savingSlow = useLasting(saving);
@@ -393,6 +393,14 @@ export function CodeEditorTab({
       viewRef.current = null;
     };
   }, [isTextReady, relPath, copy]);
+
+  // A discard confirmed from another window must also update the still-mounted editor.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only external working-copy changes trigger this synchronization.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !copy || view.state.doc.eq(copy.doc)) return;
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: copy.doc } });
+  }, [copy, copyGeneration]);
 
   // Apply cursor jump requests (e.g. from Diagnostics Problems tab or file open with line/col).
   useEffect(() => {
