@@ -166,16 +166,30 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   // Optional mirror of configured model providers so Multi-Session Overview can resolve readable model names
   // without making `@sokami/desktop-models` a hard dependency of `conversation`.
   const providersStore = createStore<readonly ModelProvider[]>([]);
+  const modelSetup = createStore<"model" | "provider" | null>(null);
   ctx.plugin({
     name: "conversation-models-mirror",
     inject: ["models"],
     apply(inner: Context) {
-      providersStore.set(inner.models.providersSource.getSnapshot());
-      const off = inner.models.providersSource.subscribe(() => {
-        providersStore.set(inner.models.providersSource.getSnapshot());
-      });
+      const models = inner.models;
+      const sync = () => {
+        const providers = models.providersSource.getSnapshot();
+        providersStore.set(providers);
+        modelSetup.set(
+          models.status !== "ready" || providers.some((provider) => provider.models.length > 0)
+            ? null
+            : providers.length === 0
+              ? "provider"
+              : "model",
+        );
+      };
+      sync();
+      const offProviders = models.providersSource.subscribe(sync);
+      const offStatus = models.stateSource.subscribe(sync);
       inner.effect(() => () => {
-        off();
+        offProviders();
+        offStatus();
+        modelSetup.set(null);
         providersStore.set([]);
       });
     },
@@ -212,6 +226,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           projects: projects.listSource,
           projectsState: projects.stateSource,
           providers: providersStore,
+          modelSetup,
           connection: host.connection,
           items: itemsSource,
           deleteCommand,
@@ -225,6 +240,15 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onPickProject: (projectId) => void ctx.commands.run("sessions.new", { projectId }),
         formatRelativeTime: (timestamp, now) => i18n.formatRelativeTime(timestamp, now),
         onAddProject: () => void actions.addProject(),
+        onSetupModel: () => {
+          const providers = providersStore.getSnapshot();
+          if (providers.length === 0) void ctx.commands.run("models.addProvider");
+          else
+            void ctx.commands.run(
+              "models.openSettings",
+              providers.length === 1 && providers[0] ? { providerId: providers[0].id } : undefined,
+            );
+        },
         onSubmitRename: actions.submitRename,
         onDelete: (sessionId) => void ctx.commands.run("sessions.delete", { sessionId }),
         onNewSession: openNew,

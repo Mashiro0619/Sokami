@@ -19,6 +19,7 @@ export interface ViewInjected {
   };
   isPageDirty(pageKey: string): boolean;
   discardPage(pageKey: string): void;
+  returnFocus(): HTMLElement | true;
   onClose(): void;
   onRetry(): void;
 }

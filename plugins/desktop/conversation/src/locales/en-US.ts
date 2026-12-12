@@ -4,9 +4,18 @@ import type { Dictionary } from "@sokami/desktop-i18n";
 import type { zhCN } from "./zh-CN.ts";
 
 export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"conversation"> = {
-  "conversation.new.greeting": "What would you like to build today?",
-  "conversation.new.greetingProjectPrefix": "What would you like to build in",
-  "conversation.new.greetingProjectSuffix": "?",
+  "conversation.new.greeting": "Start a development task",
+  "conversation.new.greetingProjectPrefix": "Work in",
+  "conversation.new.setup": "Connect a model to get started",
+  "conversation.new.addProvider": "Add model provider",
+  "conversation.new.addModel": "Add model",
+  "conversation.new.openProject": "Open project",
+  "conversation.new.task": "New development task",
+  "conversation.new.standalone": "Standalone chat",
+  "conversation.new.continue": "Continue",
+  "conversation.new.failed": "Failed",
+  "conversation.new.interrupted": "Interrupted",
+  "conversation.new.running": "Running",
   "conversation.new.local": "Local",
   "conversation.new.noProject": "No project",
   "conversation.new.projectLabel": "Project",

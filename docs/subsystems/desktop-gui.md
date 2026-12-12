@@ -241,6 +241,7 @@ ctx.slots.register(
 | `projects.group.sessions` | `projects` | 单个 | 一个项目分组下的会话列表 | `sessions` |
 | `conversation.item` | `conversation` | 按键选一，键是条目类型 | 一个条目的渲染 | `conversation`（`userMessage`、`assistantMessage`）、`tools`（`toolCall`）、`permissions`（`planProposal`） |
 | `conversation.turn.footer` | `conversation` | 有序列表 | 每轮对话结束后的页脚卡片 | `changes`（轮次改动摘要卡） |
+| `conversation.new.attention` | `conversation` | 有序列表 | 新会话中的待处理请求入口 | `permissions` |
 | `conversation.composer` | `conversation` | 单个 | 输入区 | `composer` |
 | `composer.header` | `composer` | 有序列表 | 输入区顶部附着内凹托盘（单行左右自适应排布，为空隐藏） | `conversation`（全会话性能与用量条）、`subagents`（运行中子 Agent 胶囊与 Worktree 抽屉） |
 | `composer.controls` | `composer` | 有序列表 | 输入区的控件行 | `models`（模型/协议/思考强度）、`permissions`（5 档权限模式）、`context`（微缩上下文环） |

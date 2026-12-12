@@ -22,6 +22,7 @@ import { ModeSelector, type ModeSelectorInjected } from "./components/mode-selec
 import { type PermissionsSettingsInjected, PermissionsSettingsPage } from "./components/permissions-settings.tsx";
 import { PlanCard, type PlanCardInjected } from "./components/plan-card.tsx";
 import { PromptBar, type PromptBarInjected } from "./components/prompt-bar.tsx";
+import { StartAttention } from "./components/start-attention.tsx";
 import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createPermissionsStore, draftScopeKey } from "./store.ts";
@@ -211,6 +212,16 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       }),
     },
     ModeSelector,
+  );
+
+  ctx.slots.register(
+    {
+      name: "conversation.new.attention",
+      id: "pending-review",
+      order: 10,
+      store,
+    },
+    StartAttention,
   );
 
   // 2. Bottom-docked Approval & Clarification bar in `composer.notice`.

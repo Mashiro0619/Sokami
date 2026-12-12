@@ -3,6 +3,7 @@
 import type { Dictionary } from "@sokami/desktop-i18n";
 
 export const zhCN = {
+  "permissions.pending.open": "待审批或回复 · {count}",
   "permissions.mode.label": "权限模式",
   "permissions.mode.plan": "Plan（只读规划）",
   "permissions.mode.plan.short": "Plan",

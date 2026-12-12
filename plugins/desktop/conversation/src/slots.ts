@@ -55,6 +55,7 @@ declare module "@sokami/desktop-slots" {
   interface SlotMap {
     "conversation.item": { kind: "keyed"; props: ConversationItemProps };
     "conversation.turn.footer": { kind: "list"; props: ConversationTurnFooterProps };
+    "conversation.new.attention": { kind: "list"; props: { onOpenSession(sessionId: SessionId): void } };
     "conversation.composer": { kind: "single"; props: ConversationComposerProps };
     // biome-ignore lint/complexity/noBannedTypes: `{}` means the section takes no parent props.
     "settings.chat.section": { kind: "list"; props: {} };
@@ -66,6 +67,7 @@ export const MAIN_CHILDREN = {
   "conversation.item": "keyed",
   "conversation.turn.footer": "list",
   "conversation.composer": "single",
+  "conversation.new.attention": "list",
   "workbench.main.actions": "list",
 } as const;
 

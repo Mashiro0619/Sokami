@@ -3,9 +3,18 @@
 import type { Dictionary } from "@sokami/desktop-i18n";
 
 export const zhCN = {
-  "conversation.new.greeting": "今天想构建什么？",
-  "conversation.new.greetingProjectPrefix": "你想在",
-  "conversation.new.greetingProjectSuffix": "中构建什么？",
+  "conversation.new.greeting": "开始开发任务",
+  "conversation.new.greetingProjectPrefix": "当前项目",
+  "conversation.new.setup": "接入模型，开始新任务",
+  "conversation.new.addProvider": "添加模型服务",
+  "conversation.new.addModel": "添加模型",
+  "conversation.new.openProject": "打开项目",
+  "conversation.new.task": "新建开发任务",
+  "conversation.new.standalone": "独立会话",
+  "conversation.new.continue": "继续",
+  "conversation.new.failed": "失败",
+  "conversation.new.interrupted": "中断",
+  "conversation.new.running": "运行中",
   "conversation.new.local": "本机",
   "conversation.new.noProject": "不使用项目",
   "conversation.new.projectLabel": "项目",

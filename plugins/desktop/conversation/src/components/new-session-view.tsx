@@ -1,29 +1,43 @@
 // The new-session hero center (brand mark + interactive project greeting) and its attached composer context bar.
 
-import type { ProjectId } from "@sokami/contracts";
+import type { ProjectId, SessionId } from "@sokami/contracts";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { Project } from "@sokami/host-projects/protocol";
+import type { SessionSummary } from "@sokami/host-sessions/protocol";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Details } from "@sokami/ui-desktop/composed/details";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { SokamiLogo } from "@sokami/ui-desktop/composed/sokami-logo";
 import {
   BookOpen,
+  Box,
   ChevronDown,
+  CircleAlert,
   FileText,
   FlaskConical,
   Folder,
+  FolderOpen,
   FolderTree,
   GitCompareArrows,
+  History,
   Laptop,
   ListTodo,
+  MessageSquarePlus,
+  Radio,
   Scale,
   Terminal,
 } from "lucide-react";
+import { type ReactNode, useMemo } from "react";
 import type { ShownError } from "../errors.ts";
+import { startPageTasks } from "../overview-helpers.ts";
 import { ProjectPickerMenu } from "./project-picker.tsx";
 
 export interface NewSessionViewProps {
+  sessions: readonly SessionSummary[];
+  setup: "provider" | "model" | null;
+  attention: ReactNode;
+  onSetupModel(): void;
+  onOpenSession(id: SessionId): void;
   projectId: ProjectId | null;
   /** The registered projects in the sidebar's order; empty until the list has been read. */
   projects: readonly Project[];
@@ -97,6 +111,11 @@ const GENERAL_SUGGESTIONS = [
 
 /** Centered hero area above the bottom-anchored two-layer composer dock. */
 export function NewSessionView({
+  setup,
+  sessions,
+  attention,
+  onSetupModel,
+  onOpenSession,
   projectId,
   projects,
   connected,
@@ -110,76 +129,141 @@ export function NewSessionView({
 }: NewSessionViewProps) {
   const current = projectId === null ? undefined : projects.find((project) => project.id === projectId);
   const suggestions = current !== undefined ? PROJECT_SUGGESTIONS : GENERAL_SUGGESTIONS;
-
+  const { failed, running, recent } = useMemo(() => startPageTasks(sessions, projectId), [sessions, projectId]);
+  const sessionButton = (session: SessionSummary, label: string, icon: ReactNode) => (
+    <Button
+      size="sm"
+      variant="ghost"
+      title={session.title}
+      data-start-session={session.id}
+      className="max-w-full min-w-0 justify-start gap-2 rounded-md px-2 font-normal"
+      onClick={() => onOpenSession(session.id)}
+    >
+      {icon}
+      <span className="shrink-0 text-xs text-muted-foreground">{label}</span>
+      <span className="truncate text-sm">{session.title || t("conversation.header.untitled")}</span>
+    </Button>
+  );
   return (
-    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-y-auto px-6 py-4 pb-8">
-      <SokamiLogo className="h-7 w-auto text-foreground/95" />
-      <h1 className="flex max-w-[680px] flex-wrap items-baseline justify-center gap-x-1.5 text-center text-[26px] leading-snug font-normal tracking-[-0.01em] text-foreground">
-        {current === undefined ? (
-          t("conversation.new.greeting")
-        ) : (
-          <>
-            <span>{t("conversation.new.greetingProjectPrefix")}</span>
-            <ProjectPickerMenu
-              projectId={projectId}
-              projects={projects}
-              connected={connected}
-              adding={adding}
-              side="bottom"
-              align="center"
-              t={t}
-              onPick={onPick}
-              onAdd={onAdd}
-              onMenuOpen={onMenuOpen}
-              renderTrigger={(ref, label) => (
-                <button
-                  ref={ref}
-                  type="button"
-                  aria-label={t("conversation.new.projectPicker", { name: label })}
-                  className="inline-flex max-w-[280px] cursor-pointer items-baseline truncate border-b border-foreground/25 pb-0.5 font-normal text-foreground transition-colors outline-none hover:border-foreground/70 focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <span className="truncate">{current.name}</span>
-                </button>
-              )}
-            />
-            <span>{t("conversation.new.greetingProjectSuffix")}</span>
-          </>
-        )}
-      </h1>
-      {onPickSuggestion !== undefined ? (
-        <section
-          aria-label={t("conversation.new.suggestionsLabel")}
-          data-slot="new-session-suggestions"
-          className="mt-1.5 flex w-full max-w-[720px] min-w-0 flex-wrap items-center justify-center gap-2 py-1"
-        >
-          {suggestions.map((entry) => {
-            const Icon = entry.icon;
-            return (
-              <Button
-                key={entry.id}
-                type="button"
-                variant="secondary"
-                size="sm"
-                disabled={!connected}
-                className="h-8 shrink-0 gap-1.5 rounded-full bg-secondary/90 px-3.5 text-xs font-normal text-muted-foreground hover:bg-accent/70 hover:text-foreground dark:bg-secondary/55 dark:hover:bg-secondary"
-                onClick={() => onPickSuggestion(t(entry.promptKey))}
-              >
-                <Icon
-                  aria-hidden="true"
-                  className="size-3.5 opacity-70 transition-opacity group-hover/button:opacity-100"
+    <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-5 py-3">
+      <div
+        data-slot="new-session-start"
+        className="my-auto flex w-full max-w-[640px] shrink-0 flex-col items-center gap-3"
+      >
+        <div className="flex max-w-full flex-wrap items-center justify-center gap-x-3 gap-y-2">
+          <SokamiLogo className="h-5 w-auto shrink-0 text-foreground/80" />
+          <h1 className="flex max-w-full flex-wrap items-baseline justify-center gap-x-1.5 text-center text-xl leading-snug font-medium tracking-tight text-foreground">
+            {setup !== null ? (
+              t("conversation.new.setup")
+            ) : current === undefined ? (
+              t("conversation.new.greeting")
+            ) : (
+              <>
+                <span>{t("conversation.new.greetingProjectPrefix")}</span>
+                <ProjectPickerMenu
+                  projectId={projectId}
+                  projects={projects}
+                  connected={connected}
+                  adding={adding}
+                  side="bottom"
+                  align="center"
+                  t={t}
+                  onPick={onPick}
+                  onAdd={onAdd}
+                  onMenuOpen={onMenuOpen}
+                  renderTrigger={(ref, label) => (
+                    <Button
+                      ref={ref}
+                      variant="link"
+                      size="sm"
+                      aria-label={t("conversation.new.projectPicker", { name: label })}
+                      className="h-auto max-w-[min(280px,100%)] gap-1 rounded-sm px-0 py-0 text-xl font-medium"
+                    >
+                      <span className="truncate">{current.name}</span>
+                      <ChevronDown aria-hidden="true" className="size-3.5 text-muted-foreground" />
+                    </Button>
+                  )}
                 />
-                <span>{t(entry.labelKey)}</span>
-              </Button>
-            );
-          })}
-        </section>
-      ) : null}
-      {error === null ? null : (
-        <div className="flex max-w-md flex-col items-center">
-          <RowError className="mt-0">{t(error.message)}</RowError>
-          {error.details === null ? null : <Details className="mt-1" text={error.details} />}
+              </>
+            )}
+          </h1>
         </div>
-      )}
+        <div className="flex max-w-full flex-col items-center gap-1 empty:hidden">
+          {attention}
+          {failed
+            ? sessionButton(
+                failed,
+                t(failed.lastTurn?.status === "failed" ? "conversation.new.failed" : "conversation.new.interrupted"),
+                <CircleAlert aria-hidden="true" className="text-destructive" />,
+              )
+            : null}
+          {running
+            ? sessionButton(
+                running,
+                t("conversation.new.running"),
+                <Radio aria-hidden="true" className="text-muted-foreground" />,
+              )
+            : null}
+        </div>
+        <div className="flex max-w-full flex-wrap items-center justify-center gap-2">
+          {setup ? (
+            <Button size="sm" disabled={!connected} onClick={onSetupModel}>
+              <Box aria-hidden="true" />
+              {t(setup === "provider" ? "conversation.new.addProvider" : "conversation.new.addModel")}
+            </Button>
+          ) : null}
+          {current === undefined ? (
+            <Button variant={setup ? "outline" : "default"} size="sm" disabled={!connected || adding} onClick={onAdd}>
+              <FolderOpen aria-hidden="true" />
+              {t("conversation.new.openProject")}
+            </Button>
+          ) : null}
+          {!setup ? (
+            <Button variant={current ? "default" : "outline"} size="sm" onClick={() => onPick(projectId)}>
+              <MessageSquarePlus aria-hidden="true" />
+              {t(current ? "conversation.new.task" : "conversation.new.standalone")}
+            </Button>
+          ) : null}
+        </div>
+        {recent
+          ? sessionButton(
+              recent,
+              t("conversation.new.continue"),
+              <History aria-hidden="true" className="text-muted-foreground" />,
+            )
+          : null}
+        {!setup && onPickSuggestion !== undefined ? (
+          <section
+            aria-label={t("conversation.new.suggestionsLabel")}
+            data-slot="new-session-suggestions"
+            className="flex w-full min-w-0 flex-wrap items-center justify-center gap-x-1 gap-y-0.5"
+          >
+            {suggestions.map((entry) => {
+              const Icon = entry.icon;
+              return (
+                <Button
+                  key={entry.id}
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={!connected}
+                  className="h-7 gap-1.5 rounded-md px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
+                  onClick={() => onPickSuggestion(t(entry.promptKey))}
+                >
+                  <Icon aria-hidden="true" className="size-3.5" />
+                  <span>{t(entry.labelKey)}</span>
+                </Button>
+              );
+            })}
+          </section>
+        ) : null}
+        {error === null ? null : (
+          <div className="flex max-w-md flex-col items-center">
+            <RowError className="mt-0">{t(error.message)}</RowError>
+            {error.details === null ? null : <Details className="mt-1" text={error.details} />}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

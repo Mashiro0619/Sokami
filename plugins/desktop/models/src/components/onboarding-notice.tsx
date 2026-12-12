@@ -6,8 +6,9 @@ import { onboarding } from "../picker.ts";
 import { NoticeAlert } from "./notice.tsx";
 import { RequestButton } from "./request-button.tsx";
 
-/** Shown at every place. Compact single-row bar that never covers or interrupts the text area. */
+/** New chats put setup in the main welcome area. Load failures always stay by the composer. */
 export function OnboardingNotice({
+  target,
   focusInput,
   t,
   useModel,
@@ -21,7 +22,7 @@ export function OnboardingNotice({
   const providers = useProviders();
   const connected = useConnection((connection) => connection.state === "connected");
   const shown = onboarding(state, providers);
-  if (shown === null) return null;
+  if (shown === null || (target.kind === "new" && shown.kind !== "loadFailed")) return null;
   // Not connected, the buttons keep their words and say why they cannot be used.
   const reason = connected ? null : t("models.picker.disconnected");
   // The notice is gone once a model is there: on the way back the focus belongs in the text area.

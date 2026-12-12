@@ -36,6 +36,7 @@ export interface MainInjected {
     projects: Source<readonly Project[]>;
     projectsState: Source<ProjectsState>;
     providers: Source<readonly ModelProvider[]>;
+    modelSetup: Source<"provider" | "model" | null>;
     connection: Source<ConnectionState>;
     /** The items of a turn, by its session and its `itemIds`. */
     items: (key: TurnItemsKey) => Source<TurnItems>;
@@ -52,6 +53,7 @@ export interface MainInjected {
   onPickProject(projectId: ProjectId | null): void;
   /** Formats a timestamp as a localized relative age string. */
   formatRelativeTime(timestamp: number, now?: number): string;
+  onSetupModel(): void;
   /** "Add project…" of the project picker. */
   onAddProject(): void;
   /** Sends the rename the title bar confirmed. */

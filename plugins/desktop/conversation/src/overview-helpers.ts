@@ -38,6 +38,24 @@ export function compactOverviewAge(timestamp: number, now: number): CompactAge {
   return { unit: "d", value: Math.floor(diff / DAY_MS) };
 }
 
+/** The start page shows one direct return per task state, independent of sidebar pin order. */
+export function startPageTasks(sessions: readonly SessionSummary[], projectId: ProjectId | null) {
+  let failed: SessionSummary | null = null;
+  let running: SessionSummary | null = null;
+  let recent: SessionSummary | null = null;
+  for (const session of sessions) {
+    if (session.archivedAt !== undefined || (projectId !== null && session.projectId !== projectId)) continue;
+    const turn = session.lastTurn;
+    if (turn?.status === "running") {
+      if (!running || running.lastActivityAt < session.lastActivityAt) running = session;
+    } else if (turn?.status === "failed" || (turn?.status === "interrupted" && turn.interruptReason !== "user")) {
+      if (!failed || failed.lastActivityAt < session.lastActivityAt) failed = session;
+    } else if (session.kind !== "subagent" && (!recent || recent.lastActivityAt < session.lastActivityAt))
+      recent = session;
+  }
+  return { failed, running, recent };
+}
+
 /** Returns active (non-archived) root sessions eligible for Multi-Session Overview cards. */
 export function activeRootSessions(sessions: readonly SessionSummary[]): SessionSummary[] {
   return sessions.filter((session) => session.archivedAt === undefined && session.kind !== "subagent");

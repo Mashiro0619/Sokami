@@ -4,6 +4,7 @@ import type { Dictionary } from "@sokami/desktop-i18n";
 import type { zhCN } from "./zh-CN.ts";
 
 export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"permissions"> = {
+  "permissions.pending.open": "Review pending requests · {count}",
   "permissions.mode.label": "Permission Mode",
   "permissions.mode.plan": "Plan (Read-only)",
   "permissions.mode.plan.short": "Plan",

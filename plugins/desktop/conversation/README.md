@@ -1,6 +1,6 @@
 # @sokami/desktop-conversation
 
-主区的内容：新会话视图、会话标题栏、对话记录、轮次状态与错误提示、滚动跟随，以及当 `panel` 可用时按根会话所属[工作区](../panel/README.md#布局与工作区)定位右侧工作台的「子智能体」标签页（列表视图 + Codex 风格详情视图 `← [SubagentOrb] <role>   模型 · 档位` + 完整对话流与直发输入）。它把一个组件注册到 `shell` 的 `workbench.main`，并声明 `conversation.item`、`conversation.turn.footer` 与 `conversation.composer` 插槽；输入区本身属于 [composer](../composer/README.md)。
+主区的内容：新会话视图、会话标题栏、对话记录、轮次状态与错误提示、滚动跟随，以及当 `panel` 可用时按根会话所属[工作区](../panel/README.md#布局与工作区)定位右侧工作台的「子智能体」标签页（列表视图 + Codex 风格详情视图 `← [SubagentOrb] <role>   模型 · 档位` + 完整对话流与直发输入）。它把一个组件注册到 `shell` 的 `workbench.main`，并声明 `conversation.item`、`conversation.turn.footer`、`conversation.new.attention` 与 `conversation.composer` 插槽；输入区本身属于 [composer](../composer/README.md)。
 
 - 依赖的服务：`host`（[connection](../connection/README.md)）、`sessions`（[会话的客户端模型](../sessions/README.md)）、`projects`（[项目的客户端模型](../projects/README.md)）、`shell`（[shell](../shell/README.md)：只读 `view`）、`native`（用系统浏览器打开链接）、`slots`、`commands`、`i18n`。
 - 消费的 Host 协议：[`@sokami/host-sessions`](../../host/sessions/README.md) 的 `turn/retry`、`turn/edit`。只 `import type` 它的 `./protocol`。会话内容和通知不由本插件订阅，从 `ctx.sessions` 读取；重命名经 `ctx.sessions.rename()`；分叉经 `ctx.sessions.fork()`；添加项目经 `ctx.projects.pickAndAdd()`。
@@ -57,27 +57,12 @@
 
 ### 新会话视图
 
-没有打开会话，或执行了“新会话”时显示。
+新会话保留底部输入框、运行环境和项目选择器。上方区域根据当前任务与配置提供操作，空间不足时可独立滚动。
 
-```text
-                       >_<
-             你想在 Sokami 中构建什么？        ← 居中欢迎区（无框纯符号 + 常规字重标题，选中项目时项目名带虚线下划线可直接点选）
-         (📄 …)  (⚖ …)  (>_ …)  (📖 …)         ← 无边框软底语义图标建议胶囊行
-
-                                               （主区弹性留白）
-
-        ┌─ 💻 本机  📁 Sokami ▾ ──────────────┐ ← 附着上下文条（通过 conversation.composer.header 传入）
-       ┌┴─────────────────────────────────────┴┐
-       │ 输入消息…                              │ ← 底部锚定 conversation.composer（layout: "hero"）
-       │ 模型 ▾  思考 ▾                     (↑) │
-       └───────────────────────────────────────┘
-```
-
-- 居中欢迎区采用极简无框布局（**W2**）：居中裸 `>_<` 品牌标志（`SokamiLogo`，继承 `text-foreground/95`，无外框圆圈与重复 `Sokami` 小字）、常规字重单行标题（`text-[26px] font-normal`，避免中文假粗体发闷）与横向 `scroll-fade-x` 无边框软底快捷建议胶囊行（复用官方 shadcn `Button` `variant="secondary"`，每项配细线语义图标）：未选项目时显示“今天想构建什么？”及 4 条通用起手建议，已选项目时显示“你想在 `<项目名>` 中构建什么？”（项目名带虚线下划线，点击即可打开项目选择菜单）及 4 条项目起手建议；点击建议通过可选子插件 `conversation-composer` 调用 `ctx.composer.insertText(text, target)` 并聚焦输入框（不直接发送）。
-- 输入区锚定在主区底部（与会话视图一致，发出首条消息时不产生上下跳动），顶部附着上下文条显示当前运行环境（“本机”）与项目选择器。
-- 主区高度不够放下整组时，整组上移到顶部留白 24px，不产生滚动条；输入区始终完整可见。
-- 进入这个视图时焦点在输入区的文本区。Tab 顺序：项目选择器、文本区、输入区的控件、发送按钮。
-- 没有任何模型时的引导由 [models](../models/README.md) 注册到 `composer.notice`，显示在输入区上方；本视图不另外提示。
+- 模型配置读取成功后，没有服务时提供“添加模型服务”，已有服务但未添加模型时提供“添加模型”。加载失败与重试由 [models](../models/README.md) 的输入区提示条处理。
+- 主区通过 `conversation.new.attention` 提供待审批、澄清与计划的会话入口。只打开对应会话，决定仍在原始请求中完成。
+- 首屏分别列出最近失败或意外中断的任务、运行中的任务和可以继续的会话。选中项目后只看该项目，排除归档项。手动停止不会列为异常。
+- 有模型时，未选择项目可打开项目或开始独立会话。已选择项目可在标题切换项目，或点击“新建开发任务”聚焦输入框。通用建议和项目建议以轻量文字按钮展示，点击只插入提示词，发送由用户确认。
 
 项目选择器点开是一个 DropdownMenu：
 
@@ -480,10 +465,11 @@
 | 插槽 | 基数 | 给注册者的数据 | 没有注册者时 |
 |---|---|---|---|
 | `conversation.item` | 按键选一，键是条目的 `type` | 会话 ID、条目、所属轮次的摘要、是否还在生成 | 显示“无法显示这个条目（{type}）” |
+| `conversation.new.attention` | 有序列表 | `onOpenSession(sessionId)`，打开待处理请求所在的会话 | 不占位 |
 | `conversation.composer` | 单个 | 当前位置、布局 | 该位置为空，会话只能查看 |
 | `settings.chat.section` | 有序列表 | `{}` | 只显示本插件自己的思考过程设置分组 |
 
-三个插槽分别写在主区组件和设置「对话」页注册项的 `children` 里，类型登记在 `SlotMap`。给注册者的 props（示意）：
+这些插槽分别写在主区组件和设置「对话」页注册项的 `children` 里，类型登记在 `SlotMap`。给注册者的 props（示意）：
 
 ```ts
 // 示意，精确类型以源码为准

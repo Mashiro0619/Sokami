@@ -16,6 +16,7 @@ import {
   panePlacementOf,
   projectIdFromFilter,
   resolveOverviewModelName,
+  startPageTasks,
 } from "./overview-helpers.ts";
 
 const DEFAULT_MODEL_ID: ModelId = newId("mdl", 1);
@@ -48,6 +49,24 @@ function makeProject(id: ProjectId, name: string): Project {
 }
 
 describe("overview-helpers", () => {
+  it("keeps project tasks separate and excludes archived work, pinned order and user stops from failures", () => {
+    const projectId = newId("prj", 1);
+    const older = makeSession(newId("ses", 1), "older", { projectId, pinned: true });
+    const recent = makeSession(newId("ses", 2), "recent", {
+      projectId,
+      lastActivityAt: 2000,
+      lastTurn: { id: newId("trn", 2), status: "interrupted", interruptReason: "user" },
+    });
+    const failed = makeSession(newId("ses", 3), "failed", {
+      projectId,
+      lastTurn: { id: newId("trn", 3), status: "failed" },
+    });
+    const running = makeSession(newId("ses", 4), "running", { lastTurn: { id: newId("trn", 4), status: "running" } });
+    const archived = makeSession(newId("ses", 5), "archived", { projectId, archivedAt: 9000, lastActivityAt: 8500 });
+    const sessions = [older, archived, running, failed, recent];
+    assert.deepEqual(startPageTasks(sessions, projectId), { recent, failed, running: null });
+    assert.deepEqual(startPageTasks(sessions, null), { recent, failed, running });
+  });
   it("distinguishes user-stopped vs unexpectedly interrupted, failed, running, and independent unread state", () => {
     const sRun = makeSession(newId("ses", 1), "running", {
       lastTurn: { id: newId("trn", 1), status: "running" },

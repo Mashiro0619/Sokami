@@ -82,6 +82,7 @@ export function SettingsView({
   actions,
   isPageDirty,
   discardPage,
+  returnFocus,
   onClose,
   onRetry,
   renderSlot,
@@ -220,6 +221,7 @@ export function SettingsView({
       <DialogContent
         data-sokami-overlay="top-level"
         initialFocus={() => panelRef.current}
+        finalFocus={returnFocus}
         onKeyDown={onDialogKeyDown}
         className="top-[calc(50%+16px)] flex h-[clamp(380px,84dvh,940px)] max-h-[calc(100dvh-48px)] w-[clamp(660px,82vw,1360px)] max-w-[calc(100vw-2rem)] flex-row gap-0 overflow-hidden rounded-[min(var(--radius-4xl),24px)] bg-background p-0 shadow-2xl ring-1 ring-foreground/8 sm:max-w-[calc(100vw-2rem)] dark:ring-foreground/10"
       >

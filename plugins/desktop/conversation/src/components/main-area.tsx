@@ -257,9 +257,16 @@ function NewSession({ main, view }: { main: MainProps; view: Extract<MainView, {
   const adding = main.useProjectsState((state) => state.adding);
   const connected = main.useConnection((connection) => connection.state === "connected");
   const canSuggest = main.useCanInsertSuggestion();
+  const sessions = main.useSessions();
+  const modelSetup = main.useModelSetup();
   const error = main.useStore((state) => state.addProjectError);
   return (
     <NewSessionView
+      sessions={sessions}
+      setup={modelSetup}
+      onSetupModel={main.onSetupModel}
+      onOpenSession={main.onOpenSession}
+      attention={main.renderSlot("conversation.new.attention", { onOpenSession: main.onOpenSession })}
       projectId={view.projectId}
       projects={projects}
       connected={connected}

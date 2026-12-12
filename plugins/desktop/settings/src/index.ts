@@ -62,6 +62,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   const store = createSettingsViewStore();
   const pages = ctx.slots.entries("settings.page");
+  let origin: WeakRef<HTMLElement> | undefined;
   const runAny = ctx.commands.run.bind(ctx.commands) as (id: string) => Promise<unknown>;
   const commands = createSettingsCommands({
     store,
@@ -75,6 +76,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       ) {
         return false;
       }
+      // Page-specific autofocus can run before the dialog captures its own return target.
+      const active = typeof document === "undefined" ? null : document.activeElement;
+      origin = active && active instanceof HTMLElement && active !== document.body ? new WeakRef(active) : undefined;
       // Mutually close switchable top-level overlays (`Ctrl+K` palette and `Ctrl+Shift+F` search) when switching.
       void runAny("palette.close").catch(() => {});
       void runAny("search.close").catch(() => {});
@@ -109,6 +113,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         sources: { pages, status: model.status, loadError: model.loadError },
         isPageDirty: guards.isDirty,
         discardPage: guards.discard,
+        returnFocus: () => {
+          const target = origin?.deref();
+          return target?.isConnected && !target.matches(":disabled") && target.getClientRects().length > 0
+            ? target
+            : true;
+        },
         onClose: () => void ctx.commands.run("settings.close"),
         onRetry: () => void model.load(),
       }),
