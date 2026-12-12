@@ -152,6 +152,12 @@ class AppPhase6UnitTest {
         override suspend fun listWorkspaceFiles(relativePath: String) = Result.success(
             workspaceFiles.keys.map { WorkspaceFileItem(relativePath = it, name = it.substringAfterLast('/'), isDirectory = false, sizeBytes = workspaceFiles[it]!!.size.toLong(), lastModifiedAt = 1L) },
         )
+        override fun workspaceFilePages(query: String) = kotlinx.coroutines.flow.flow {
+            val matches = listWorkspaceFiles("").getOrThrow().filter { it.relativePath.contains(query) }
+            matches.forEachIndexed { index, file ->
+                emit(com.mashiro.sokami.core.WorkspaceFilePage(listOf(file), index < matches.lastIndex))
+            }
+        }
         override suspend fun readWorkspaceFile(relativePath: String): Result<String> {
             val bytes = workspaceFiles[relativePath] ?: return Result.failure(IllegalArgumentException("File not found"))
             if (bytes.any { it == 0.toByte() }) {
@@ -538,13 +544,22 @@ class AppPhase6UnitTest {
             currentBackendKindProvider = { BackendKind.LOCAL },
             ioDispatcher = testDispatcher,
         )
-        vm.refreshWorkspaceFilesForMentions(localBackend, BackendKind.LOCAL)
+        localBackend.workspaceFiles["b.kt"] = "fun b() {}".toByteArray()
+        vm.requestWorkspaceFiles(localBackend, "")
         advanceUntilIdle()
-        assertEquals(listOf("a.kt"), vm.workspaceFilesCache.value.map { it.relativePath })
+        assertEquals(listOf("a.kt"), vm.workspaceFilesCache.value.files.map { it.relativePath })
+        vm.requestWorkspaceFiles(localBackend, "", more = true)
+        advanceUntilIdle()
+        assertEquals(listOf("a.kt", "b.kt"), vm.workspaceFilesCache.value.files.map { it.relativePath })
+        vm.requestWorkspaceFiles(localBackend, "a")
+        vm.requestWorkspaceFiles(localBackend, "b")
+        vm.requestWorkspaceFiles(localBackend, "a", more = true)
+        advanceUntilIdle()
+        assertEquals(listOf("b.kt"), vm.workspaceFilesCache.value.files.map { it.relativePath })
 
-        vm.refreshWorkspaceFilesForMentions(localBackend, BackendKind.REMOTE)
+        vm.requestWorkspaceFiles(FakeSessionBackend(BackendKind.REMOTE), "")
         advanceUntilIdle()
-        assertTrue("Remote mode must clear local workspace file cache", vm.workspaceFilesCache.value.isEmpty())
+        assertTrue("Remote mode must clear local workspace file cache", vm.workspaceFilesCache.value.files.isEmpty())
     }
 
     @Test

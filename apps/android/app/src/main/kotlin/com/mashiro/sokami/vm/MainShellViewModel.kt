@@ -21,7 +21,7 @@ import com.mashiro.sokami.core.QueueMode
 import com.mashiro.sokami.core.ReasoningLevel
 import com.mashiro.sokami.ui.navigation.MessageSearchUiState
 import com.mashiro.sokami.core.SessionBackend
-import com.mashiro.sokami.core.WorkspaceFileItem
+import com.mashiro.sokami.ui.navigation.WorkspaceMentions
 import com.mashiro.sokami.ui.R as UiR
 import com.mashiro.sokami.ui.chat.extractAtMentionPaths
 import com.mashiro.sokami.ui.navigation.PendingNewSessionDraft
@@ -36,6 +36,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -124,8 +125,10 @@ class MainShellViewModel(
     private val _messageSearch = MutableStateFlow(MessageSearchUiState())
     override val messageSearch: StateFlow<MessageSearchUiState> = _messageSearch.asStateFlow()
 
-    private val _workspaceFilesCache = MutableStateFlow<List<WorkspaceFileItem>>(emptyList())
-    override val workspaceFilesCache: StateFlow<List<WorkspaceFileItem>> = _workspaceFilesCache.asStateFlow()
+    private val _workspaceFilesCache = MutableStateFlow(WorkspaceMentions())
+    override val workspaceFilesCache = _workspaceFilesCache.asStateFlow()
+    private var workspaceSearchJob: Job? = null
+    private var nextWorkspacePage: CompletableDeferred<Unit>? = null
 
     private val _pendingNewSessionByBackend = MutableStateFlow<Map<BackendKind, PendingNewSessionDraft>>(emptyMap())
     override val pendingNewSessionByBackend: StateFlow<Map<BackendKind, PendingNewSessionDraft>> =
@@ -308,32 +311,40 @@ class MainShellViewModel(
         _messageSearch.value = MessageSearchUiState()
     }
 
-    override fun refreshWorkspaceFilesForMentions(backend: SessionBackend, backendKind: BackendKind) {
-        if (backendKind != BackendKind.LOCAL) {
-            _workspaceFilesCache.value = emptyList()
+    override fun requestWorkspaceFiles(backend: SessionBackend, query: String?, more: Boolean) {
+        if (more) {
+            val current = _workspaceFilesCache.value
+            if (query != null && current.query == query && current.hasMore && !current.loading) {
+                _workspaceFilesCache.value = current.copy(loading = true)
+                nextWorkspacePage?.complete(Unit)
+            }
             return
         }
-        viewModelScope.launch {
-            val collected = mutableListOf<WorkspaceFileItem>()
-            val queue = ArrayDeque<Pair<String, Int>>()
-            queue.add("" to 0)
-            var visitedDirs = 0
-            while (queue.isNotEmpty() && collected.size < 150 && visitedDirs < 40) {
-                val (dir, depth) = queue.removeFirst()
-                visitedDirs++
-                val entries = backend.listWorkspaceFiles(dir).getOrDefault(emptyList())
-                for (entry in entries) {
-                    if (entry.isDirectory) {
-                        if (depth < 3 && visitedDirs + queue.size < 40) {
-                            queue.add(entry.relativePath to (depth + 1))
-                        }
-                    } else {
-                        collected.add(entry)
-                        if (collected.size >= 150) break
-                    }
+        workspaceSearchJob?.cancel()
+        nextWorkspacePage = null
+        if (backend.kind != BackendKind.LOCAL || query == null) {
+            _workspaceFilesCache.value = WorkspaceMentions()
+            return
+        }
+        _workspaceFilesCache.value = WorkspaceMentions(query = query, loading = true)
+        workspaceSearchJob = viewModelScope.launch {
+            if (query.isNotEmpty()) delay(120L)
+            try {
+                backend.workspaceFilePages(query).collect { page ->
+                    val morePages = if (page.hasMore) CompletableDeferred<Unit>() else null
+                    nextWorkspacePage = morePages
+                    _workspaceFilesCache.value = WorkspaceMentions(
+                        query = query,
+                        files = _workspaceFilesCache.value.files + page.files,
+                        hasMore = page.hasMore,
+                    )
+                    morePages?.await()
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _workspaceFilesCache.value = _workspaceFilesCache.value.copy(loading = false, hasMore = false, failed = true)
             }
-            _workspaceFilesCache.value = collected.take(150)
         }
     }
 

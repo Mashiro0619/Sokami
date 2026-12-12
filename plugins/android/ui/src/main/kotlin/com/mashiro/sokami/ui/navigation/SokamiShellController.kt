@@ -37,6 +37,14 @@ sealed interface ShellUiEffect {
 
 data class DraftQuotes(val sessionId: String, val origin: String, val items: List<DraftQuote>)
 
+data class WorkspaceMentions(
+    val query: String? = null,
+    val files: List<WorkspaceFileItem> = emptyList(),
+    val hasMore: Boolean = false,
+    val loading: Boolean = false,
+    val failed: Boolean = false,
+)
+
 data class DraftVersions(val device: SessionDraft, val host: SessionDraft)
 
 data class MessageSearchUiState(
@@ -60,7 +68,7 @@ interface SokamiShellController {
     fun chooseDraft(useHost: Boolean, onSelected: (String) -> Unit)
     fun dismissDraftConflict()
     val messageSearch: StateFlow<MessageSearchUiState>
-    val workspaceFilesCache: StateFlow<List<WorkspaceFileItem>>
+    val workspaceFilesCache: StateFlow<WorkspaceMentions>
     val pendingNewSessionByBackend: StateFlow<Map<BackendKind, PendingNewSessionDraft>>
     val effects: SharedFlow<ShellUiEffect>
 
@@ -68,7 +76,7 @@ interface SokamiShellController {
 
     fun clearSearchHits()
 
-    fun refreshWorkspaceFilesForMentions(backend: SessionBackend, backendKind: BackendKind)
+    fun requestWorkspaceFiles(backend: SessionBackend, query: String?, more: Boolean = false)
 
     fun updatePendingNewSession(
         backendKind: BackendKind,

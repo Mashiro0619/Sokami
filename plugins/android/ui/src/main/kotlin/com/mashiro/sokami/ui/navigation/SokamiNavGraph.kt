@@ -630,8 +630,8 @@ fun SokamiAppShell(
                                     )
                                 },
                                 onSlashCommand = ::handleSlashCommand,
-                                onRequestWorkspaceFiles = {
-                                    shellController.refreshWorkspaceFilesForMentions(activeBackend, prefs.activeBackend)
+                                onRequestWorkspaceFiles = { query, more ->
+                                    shellController.requestWorkspaceFiles(activeBackend, query, more)
                                 },
                                 onPickImageGallery = onPickImageGallery,
                                 onPickPhotoCamera = onPickPhotoCamera,

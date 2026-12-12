@@ -90,6 +90,8 @@
     <string name="delivery_queue">Queued</string>
     <string name="user_attachments_count">%1$d attachment(s)</string>
     <string name="attachment_range_loading">Checking input…</string>
+    <string name="at_mention_retry">Could not search the workspace. Retry</string>
+    <string name="at_mention_more">Show more files</string>
     <string name="attachment_metadata_only">File details only</string>
     <string name="at_mention_prefix">@%1$s · Only the first %2$d bytes are included in the model input.</string>
     <string name="attachment_text_full">Full text · %1$d B</string>

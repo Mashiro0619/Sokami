@@ -90,6 +90,8 @@
     <string name="delivery_queue">排队</string>
     <string name="user_attachments_count">%1$d 个附件</string>
     <string name="attachment_range_loading">正在检查输入…</string>
+    <string name="at_mention_retry">搜索工作区失败，点按重试</string>
+    <string name="at_mention_more">显示更多</string>
     <string name="attachment_metadata_only">仅发送文件信息</string>
     <string name="at_mention_prefix">@%1$s · 仅向模型提供前 %2$d 字节。</string>
     <string name="attachment_text_full">全文 · %1$d 字节</string>

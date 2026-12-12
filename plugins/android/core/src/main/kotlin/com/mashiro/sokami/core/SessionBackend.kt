@@ -1,6 +1,10 @@
 package com.mashiro.sokami.core
 
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+
+data class WorkspaceFilePage(val files: List<WorkspaceFileItem>, val hasMore: Boolean)
 
 /** Complete immutable state snapshot rendered by the shared Compose UI for either backend. */
 data class BackendUiState(
@@ -122,6 +126,8 @@ interface SessionBackend {
 
     suspend fun listWorkspaceFiles(relativePath: String = ""): Result<List<WorkspaceFileItem>> =
         Result.success(emptyList())
+
+    fun workspaceFilePages(query: String): Flow<WorkspaceFilePage> = emptyFlow()
 
     suspend fun readWorkspaceFile(relativePath: String): Result<String> =
         Result.failure(UnsupportedOperationException("Workspace file reading is unavailable on this backend"))

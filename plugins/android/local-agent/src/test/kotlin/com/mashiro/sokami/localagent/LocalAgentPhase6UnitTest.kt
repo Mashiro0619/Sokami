@@ -25,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
@@ -481,6 +482,30 @@ class LocalAgentPhase6UnitTest {
             scope.cancel()
             wsDir.deleteRecursively()
             skDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun mentionSearchPagesBeyondTheDirectoryPickerAndReachesDeepFiles() = runBlocking {
+        val root = Files.createTempDirectory("sokami-mention").toFile()
+        try {
+            val reader = LocalWorkspaceReader(WorkspaceFileEngine(root))
+            repeat(515) { File(root, "row-$it.txt").writeText("") }
+            repeat(45) { File(root, "directory-$it").mkdir() }
+            val deep = File(root, "directory-44/a/b/c/d/e/target.kt")
+            deep.parentFile!!.mkdirs()
+            deep.writeText("hello")
+            File(root, ".sokami_tmp_target.kt").writeText("ignore")
+            val pages = reader.workspaceFilePages("row-").toList()
+            assertTrue(pages.size > 1)
+            assertTrue(pages.dropLast(1).all { it.hasMore })
+            assertFalse(pages.last().hasMore)
+            assertEquals(515, pages.flatMap { it.files }.distinctBy { it.relativePath }.size)
+            val found = reader.workspaceFilePages("TARGET").toList().single().files.single()
+            assertEquals("directory-44/a/b/c/d/e/target.kt", found.relativePath)
+            assertTrue(reader.workspaceFilePages("absent").toList().single().files.isEmpty())
+        } finally {
+            root.deleteRecursively()
         }
     }
 

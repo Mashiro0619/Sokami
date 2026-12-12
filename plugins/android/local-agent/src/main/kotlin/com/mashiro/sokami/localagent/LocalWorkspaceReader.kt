@@ -1,13 +1,23 @@
 package com.mashiro.sokami.localagent
 
 import com.mashiro.sokami.core.WorkspaceFileItem
+import com.mashiro.sokami.core.WorkspaceFilePage
 import com.mashiro.sokami.localtools.WorkspaceFileEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.Locale
 
 /** Confined read-only local workspace file listing and preview reader. */
@@ -53,6 +63,44 @@ internal class LocalWorkspaceReader(
                 .orEmpty()
         }
     }
+
+    /** Emits one page at a time and stops walking when the picker is closed or its query changes. */
+    fun workspaceFilePages(query: String): Flow<WorkspaceFilePage> = flow {
+        val root = workspaceEngine.rootDir.canonicalFile.toPath()
+        val pending = ArrayDeque<java.nio.file.Path>()
+        pending.add(root)
+        var page = ArrayList<WorkspaceFileItem>(MENTION_PAGE_SIZE)
+        while (pending.isNotEmpty()) {
+            currentCoroutineContext().ensureActive()
+            val dir = pending.removeFirst()
+            if (Files.isSymbolicLink(dir) || !dir.toRealPath().startsWith(root)) continue
+            Files.newDirectoryStream(dir).use { entries ->
+                for (file in entries) {
+                    currentCoroutineContext().ensureActive()
+                    val name = file.fileName.toString()
+                    if (name == WorkspaceFileEngine.TRASH_DIR || name.startsWith(".sokami_tmp_")) continue
+                    val attributes = try {
+                        Files.readAttributes(file, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+                    } catch (_: NoSuchFileException) {
+                        continue
+                    }
+                    if (attributes.isDirectory) {
+                        pending.add(file)
+                        continue
+                    }
+                    if (!attributes.isRegularFile) continue
+                    val relative = root.relativize(file).toString().replace('\\', '/')
+                    if (!relative.contains(query, ignoreCase = true)) continue
+                    if (page.size == MENTION_PAGE_SIZE) {
+                        emit(WorkspaceFilePage(page, hasMore = true))
+                        page = ArrayList(MENTION_PAGE_SIZE)
+                    }
+                    page.add(WorkspaceFileItem(relative, name, false, attributes.size(), attributes.lastModifiedTime().toMillis()))
+                }
+            }
+        }
+        emit(WorkspaceFilePage(page, hasMore = false))
+    }.flowOn(Dispatchers.IO).buffer(0)
 
     suspend fun readWorkspaceFile(relativePath: String): Result<String> = runCatchingWithCancel {
         withContext(Dispatchers.IO) {
@@ -109,6 +157,7 @@ internal class LocalWorkspaceReader(
     }
 
     companion object {
+        private const val MENTION_PAGE_SIZE = 24
         private const val MAX_LIST_WORKSPACE_ENTRIES = 500
     }
 }

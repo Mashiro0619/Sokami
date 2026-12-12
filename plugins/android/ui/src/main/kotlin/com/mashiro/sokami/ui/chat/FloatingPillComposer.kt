@@ -46,6 +46,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -107,7 +109,7 @@ import com.mashiro.sokami.core.QueueMode
 import com.mashiro.sokami.core.QueuedMessageItem
 import com.mashiro.sokami.core.SessionContextUsage
 import com.mashiro.sokami.core.SkillEntry
-import com.mashiro.sokami.core.WorkspaceFileItem
+import com.mashiro.sokami.ui.navigation.WorkspaceMentions
 import com.mashiro.sokami.ui.R
 import com.mashiro.sokami.ui.kit.SokamiCircularWavyProgress
 import com.mashiro.sokami.ui.kit.SokamiExpressiveDialog
@@ -165,7 +167,7 @@ internal fun extractActiveAtMentionQuery(text: String, cursor: Int = text.length
     if (atIdx < 0) return null
     if (atIdx > 0 && !prefix[atIdx - 1].isWhitespace()) return null
     val tail = prefix.substring(atIdx + 1)
-    if (tail.any { it.isWhitespace() } || tail.length > 64) return null
+    if (tail.any { it.isWhitespace() }) return null
     return tail
 }
 
@@ -226,13 +228,13 @@ fun FloatingPillComposer(
     contextUsage: SessionContextUsage?,
     queuedMessages: List<QueuedMessageItem>,
     skills: List<SkillEntry>,
-    workspaceFiles: List<WorkspaceFileItem> = emptyList(),
+    workspaceFiles: WorkspaceMentions = WorkspaceMentions(),
     isLocalBackend: Boolean = true,
     draftSessionKey: String = "",
     isVoiceListening: Boolean,
     onSend: (text: String, queueMode: QueueMode?) -> Unit,
     onSlashCommand: (BuiltinSlashCommand, String) -> Unit = { _, _ -> },
-    onRequestWorkspaceFiles: () -> Unit = {},
+    onRequestWorkspaceFiles: (String?, Boolean) -> Unit = { _, _ -> },
     onStop: () -> Unit,
     onAttachImageFromGallery: () -> Unit,
     onAttachPhotoFromCamera: () -> Unit,
@@ -311,21 +313,12 @@ fun FloatingPillComposer(
     val atMentionQuery = remember(currentText, cursorPos, readOnly, isLocalBackend) {
         if (readOnly || !isLocalBackend) null else extractActiveAtMentionQuery(currentText, cursorPos)
     }
-    LaunchedEffect(atMentionQuery != null) {
-        if (atMentionQuery != null) {
-            onRequestWorkspaceFiles()
-        }
+    DisposableEffect(atMentionQuery, draftSessionKey) {
+        if (atMentionQuery != null) onRequestWorkspaceFiles(atMentionQuery, false)
+        onDispose { if (atMentionQuery != null) onRequestWorkspaceFiles(null, false) }
     }
-    val matchedAtFiles = remember(atMentionQuery, workspaceFiles) {
-        if (atMentionQuery == null) emptyList()
-        else workspaceFiles.filter { f ->
-            !f.isDirectory && (
-                atMentionQuery.isEmpty() ||
-                    f.relativePath.contains(atMentionQuery, ignoreCase = true) ||
-                    f.name.contains(atMentionQuery, ignoreCase = true)
-                )
-        }.take(8)
-    }
+    val matches = workspaceFiles.takeIf { it.query == atMentionQuery }
+        ?: WorkspaceMentions(query = atMentionQuery, loading = true)
 
     fun dispatchSendOrCommand(payload: String, queueMode: QueueMode?) {
         val slash = parseBuiltinSlashCommand(payload)
@@ -671,7 +664,7 @@ fun FloatingPillComposer(
 
         // @ Workspace file mention autocomplete popup (with empty-match feedback)
         AnimatedVisibility(
-            visible = atMentionQuery != null && (matchedAtFiles.isNotEmpty() || isLocalBackend),
+            visible = atMentionQuery != null && isLocalBackend,
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
@@ -684,64 +677,72 @@ fun FloatingPillComposer(
                     .fillMaxWidth()
                     .heightIn(max = popupMaxHeight),
             ) {
-                Column(
-                    modifier = Modifier
-                        .verticalScroll(rememberScrollState())
-                        .padding(vertical = 6.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.chat_at_files_header),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = cs.primary,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-                    )
-                    if (matchedAtFiles.isEmpty()) {
+                LazyColumn(contentPadding = PaddingValues(vertical = 6.dp)) {
+                    item(key = "header") {
                         Text(
-                            text = stringResource(R.string.at_mention_empty),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            text = stringResource(R.string.chat_at_files_header),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.primary,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
                         )
-                    } else {
-                        matchedAtFiles.forEach { file ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .clickable(role = Role.Button) {
-                                        haptics.click()
-                                        val cur = textState.text.toString()
-                                        val selStart = textState.selection.start.coerceIn(0, cur.length)
-                                        val (next, nextCursor) = replaceActiveAtMention(cur, selStart, file.relativePath)
-                                        textState.edit {
-                                            replace(0, length, next)
-                                            selection = TextRange(nextCursor.coerceIn(0, length))
-                                        }
+                    }
+                    items(matches.files, key = { "file:${it.relativePath}" }) { file ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable(role = Role.Button) {
+                                    haptics.click()
+                                    val cur = textState.text.toString()
+                                    val selStart = textState.selection.start.coerceIn(0, cur.length)
+                                    val (next, nextCursor) = replaceActiveAtMention(cur, selStart, file.relativePath)
+                                    textState.edit {
+                                        replace(0, length, next)
+                                        selection = TextRange(nextCursor.coerceIn(0, length))
                                     }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Icon(SokamiIcons.Code, contentDescription = null, tint = cs.primary, modifier = Modifier.size(16.dp))
-                                Column(modifier = Modifier.weight(1f)) {
+                                }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(SokamiIcons.Code, contentDescription = null, tint = cs.primary, modifier = Modifier.size(16.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = file.name,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = cs.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (file.relativePath != file.name) {
                                     Text(
-                                        text = file.name,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = cs.onSurface,
+                                        text = file.relativePath,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    if (file.relativePath != file.name) {
-                                        Text(
-                                            text = file.relativePath,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = cs.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
                                 }
                             }
+                        }
+                    }
+                    item(key = "footer") {
+                        when {
+                            matches.failed -> TextButton(onClick = { onRequestWorkspaceFiles(atMentionQuery, false) }) {
+                                Text(stringResource(R.string.at_mention_retry))
+                            }
+                            matches.loading -> Box(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                                SokamiCircularWavyProgress(size = 18.dp)
+                            }
+                            matches.hasMore -> TextButton(onClick = { onRequestWorkspaceFiles(atMentionQuery, true) }) {
+                                Text(stringResource(R.string.at_mention_more))
+                            }
+                            matches.files.isEmpty() -> Text(
+                                text = stringResource(R.string.at_mention_empty),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            )
                         }
                     }
                 }

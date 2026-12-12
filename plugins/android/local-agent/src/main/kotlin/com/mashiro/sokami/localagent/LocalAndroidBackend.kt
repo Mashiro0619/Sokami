@@ -438,6 +438,8 @@ class LocalAndroidBackend(
     override suspend fun listWorkspaceFiles(relativePath: String): Result<List<WorkspaceFileItem>> =
         workspaceReader.listWorkspaceFiles(relativePath)
 
+    override fun workspaceFilePages(query: String) = workspaceReader.workspaceFilePages(query)
+
     override suspend fun loadRemoteImageDataUrl(resourceId: String, maxDimension: Int): Result<String> = suspendRunCatching {
         if (!resourceId.startsWith("local:")) {
             error("Unsupported local attachment resource: $resourceId")
