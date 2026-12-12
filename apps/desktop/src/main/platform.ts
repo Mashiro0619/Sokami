@@ -89,6 +89,8 @@ export interface PlatformEndOptions {
   crypto: CredentialCrypto;
   /** Optional isolated built-in browser handler for `platform/browser/call`. */
   onBrowserCall?(action: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
+  /** Optional handler returning Sokami's own PIDs and top-level window HWNDs for anti-self-click. */
+  onSelfIdentity?(): { readonly pids: readonly number[]; readonly hwnds: readonly string[] };
   /** Called at most once per Host; `undefined` when the report did not have the expected shape. */
   onStartFailed(failure: StartFailure | undefined): void;
   /** Called at most once per Host when `host/bootStable` arrives after external plugin boot finishes. */
@@ -169,7 +171,9 @@ export function createPlatformEnd(transport: Transport, options: PlatformEndOpti
           ? () => decrypt(params)
           : method === "platform/browser/call"
             ? () => browserCall(params, signal)
-            : undefined;
+            : method === "platform/windows/selfIdentity"
+              ? () => Promise.resolve(options.onSelfIdentity?.() ?? { pids: [process.pid], hwnds: [] })
+              : undefined;
     if (run === undefined) throw new RpcError(RPC_CODE.methodNotFound, "Method not found");
     try {
       return await run();

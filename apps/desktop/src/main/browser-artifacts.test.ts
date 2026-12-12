@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, it } from "node:test";
 import { transformDevCsp } from "../../electron.vite.config.ts";
+import { filterConsoleLogsByLevel, sanitizeBrowserUserAgent } from "./browser-url.ts";
 import { createArtifactStageStore } from "./security.ts";
 
 describe("createArtifactStageStore (true LRU + byte cap + release)", () => {
@@ -43,12 +44,50 @@ describe("createArtifactStageStore (true LRU + byte cap + release)", () => {
     const offlineCsp = store.serve({ method: "GET", url: htmlOfflineUrl }).headers.get("Content-Security-Policy") ?? "";
     assert.match(offlineCsp, /worker-src 'none'/);
     assert.match(offlineCsp, /child-src 'none'/);
-    assert.match(offlineCsp, /;\s*sandbox allow-scripts$/);
+    assert.match(offlineCsp, /form-action 'none'/);
+    assert.match(offlineCsp, /;\s*sandbox allow-scripts allow-forms$/);
 
     const extCsp = store.serve({ method: "GET", url: htmlExtUrl }).headers.get("Content-Security-Policy") ?? "";
     assert.match(extCsp, /worker-src 'none'/);
     assert.match(extCsp, /child-src 'none'/);
-    assert.match(extCsp, /;\s*sandbox allow-scripts$/);
+    assert.match(extCsp, /form-action 'none'/);
+    assert.match(extCsp, /;\s*sandbox allow-scripts allow-forms$/);
+  });
+});
+
+describe("browser UA sanitization & cumulative console diagnostics level filter", () => {
+  it("strips Electron and Sokami tokens from User-Agent while preserving Chromium Chrome token", () => {
+    const raw =
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Sokami/0.1.0 Chrome/136.0.7103.48 Electron/45.6.1 Safari/537.36";
+    assert.equal(
+      sanitizeBrowserUserAgent(raw),
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.7103.48 Safari/537.36",
+    );
+  });
+
+  it("filters browser console diagnostics cumulatively by severity threshold", () => {
+    const logs = [
+      { level: "error" as const, message: "e" },
+      { level: "warning" as const, message: "w" },
+      { level: "info" as const, message: "i" },
+      { level: "debug" as const, message: "d" },
+    ];
+    assert.deepEqual(
+      filterConsoleLogsByLevel(logs, "error").map((x) => x.level),
+      ["error"],
+    );
+    assert.deepEqual(
+      filterConsoleLogsByLevel(logs, "warning").map((x) => x.level),
+      ["error", "warning"],
+    );
+    assert.deepEqual(
+      filterConsoleLogsByLevel(logs, "info").map((x) => x.level),
+      ["error", "warning", "info"],
+    );
+    assert.deepEqual(
+      filterConsoleLogsByLevel(logs, "debug").map((x) => x.level),
+      ["error", "warning", "info", "debug"],
+    );
   });
 });
 

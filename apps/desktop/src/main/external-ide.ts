@@ -2,7 +2,7 @@
 
 import { execFile, spawn } from "node:child_process";
 import { existsSync, readdirSync, statSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, win32 } from "node:path";
 import { promisify } from "node:util";
 import type { ExternalIde, ExternalIdeKind, OpenInIdeRequest } from "../shared/ipc.ts";
 import type { MainLog } from "./log.ts";
@@ -403,7 +403,7 @@ export function buildIdeLaunchArgs(
   targetIsDirectory = true,
 ): readonly string[] {
   const { path, line, column } = req;
-  const workspaceDir = targetIsDirectory ? path : dirname(path);
+  const workspaceDir = targetIsDirectory ? path : /^[a-zA-Z]:[\\/]/.test(path) ? win32.dirname(path) : dirname(path);
   const targetFile = req.file ?? (!targetIsDirectory ? path : undefined);
   switch (ide.kind) {
     case "vscode":

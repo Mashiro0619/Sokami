@@ -146,6 +146,7 @@ const bridge: SokamiBridge = {
     },
     artifacts: {
       stage: (request) => invoke("sokami:artifact:stage", request),
+      release: (url) => invoke("sokami:artifact:release", url),
     },
     notifications: {
       show: (payload) => invoke("sokami:notification:show", payload),

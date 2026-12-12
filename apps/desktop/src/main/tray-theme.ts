@@ -66,11 +66,17 @@ function loadAdvapiBinding(): KoffiAdvapiBinding | null {
   return cachedBinding;
 }
 
-export function resolveTrayIconPaths(packaged: boolean, resourcesPath: string, mainDir: string): TrayIconPaths {
+export function resolveTrayIconPaths(
+  packaged: boolean,
+  resourcesPath: string,
+  mainDir: string,
+  platform: NodeJS.Platform = process.platform,
+): TrayIconPaths {
   const dir = packaged ? resourcesPath : join(mainDir, "../../build");
+  const ext = platform === "win32" ? "ico" : "png";
   return {
-    onDark: join(dir, "tray-on-dark.ico"),
-    onLight: join(dir, "tray-on-light.ico"),
+    onDark: join(dir, `tray-on-dark.${ext}`),
+    onLight: join(dir, `tray-on-light.${ext}`),
   };
 }
 

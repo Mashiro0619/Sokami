@@ -4,8 +4,12 @@
   "private": true,
   "type": "module",
   "main": "out/main/index.js",
+  "license": "MIT",
   "description": "Plugin-first agent harness",
-  "author": "Mashiro",
+  "author": {
+    "name": "Mashiro",
+    "email": "Mashiro070619@gmail.com"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/Mashiro0619/Sokami.git",
@@ -19,7 +23,9 @@
     "dev": "electron-vite dev --watch",
     "build": "electron-vite build",
     "start": "electron .",
-    "package:win": "node ./packaging/package-win.ts"
+    "package:win": "node ./packaging/package.ts --target win",
+    "package:mac": "node ./packaging/package.ts --target mac",
+    "package:linux": "node ./packaging/package.ts --target linux"
   },
   "dependencies": {
     "@silvia-odwyer/photon-node": "0.3.4",
@@ -40,6 +46,7 @@
     "@sokami/desktop-slots": "workspace:*",
     "@sokami/host-platform": "workspace:*",
     "@sokami/host-plugin-manager": "workspace:*",
+    "@sokami/plugin-sdk": "workspace:*",
     "@sokami/profile-desktop": "workspace:*",
     "@sokami/rpc": "workspace:*",
     "@sokami/store": "workspace:*",
@@ -68,14 +75,13 @@
       "out/**",
       "!node_modules/tree-sitter-powershell/{prebuilds,src,bindings}/**",
       "!node_modules/tree-sitter-bash/{prebuilds,src,bindings}/**",
-      "!node_modules/node-pty/prebuilds/{darwin-*,linux-*,win32-arm64}/**",
       "!node_modules/node-pty/prebuilds/win32-x64/*.pdb",
       "!node_modules/node-pty/lib/**/*.test.js*",
       "!node_modules/node-pty/lib/**/*.map",
-      "!node_modules/node-pty/{third_party,src,deps,scripts,build,typings}/**",
+      "!node_modules/node-pty/{third_party,src,deps,scripts,typings}/**",
+      "!node_modules/node-pty/build/{Makefile,binding.Makefile,config.gypi,*.target.mk,Release/obj.target,Release/.deps,Debug}/**",
       "!node_modules/web-tree-sitter/debug/**",
-      "!node_modules/web-tree-sitter/**/*.map",
-      "!node_modules/@rolldown/binding-{darwin-*,linux-*,freebsd-*,openbsd-*,android-*,win32-arm64-*,win32-ia32-*}/**"
+      "!node_modules/web-tree-sitter/**/*.map"
     ],
     "asarUnpack": [
       "node_modules/@silvia-odwyer/photon-node/**",
@@ -97,12 +103,24 @@
         "to": "icon.ico"
       },
       {
+        "from": "build/icon.png",
+        "to": "icon.png"
+      },
+      {
         "from": "build/tray-on-dark.ico",
         "to": "tray-on-dark.ico"
       },
       {
         "from": "build/tray-on-light.ico",
         "to": "tray-on-light.ico"
+      },
+      {
+        "from": "build/tray-on-dark.png",
+        "to": "tray-on-dark.png"
+      },
+      {
+        "from": "build/tray-on-light.png",
+        "to": "tray-on-light.png"
       },
       {
         "from": "../web/dist",
@@ -117,9 +135,17 @@
           "!**/*.test.ts",
           "!**/fake-acp-server.mjs"
         ]
+      },
+      {
+        "from": "out/sandbox",
+        "to": "sandbox",
+        "filter": [
+          "**/*"
+        ]
       }
     ],
     "afterExtract": "./packaging/after-extract.ts",
+    "afterPack": "./packaging/after-pack.ts",
     "electronFuses": {
       "runAsNode": false,
       "enableCookieEncryption": true,
@@ -127,9 +153,16 @@
       "enableNodeCliInspectArguments": false,
       "enableEmbeddedAsarIntegrityValidation": true,
       "onlyLoadAppFromAsar": true,
-      "grantFileProtocolExtraPrivileges": false
+      "grantFileProtocolExtraPrivileges": false,
+      "resetAdHocDarwinSignature": true
     },
     "win": {
+      "icon": "build/icon.ico",
+      "files": [
+        "!node_modules/node-pty/build/**",
+        "!node_modules/node-pty/prebuilds/{darwin-*,linux-*,win32-arm64}/**",
+        "!node_modules/@rolldown/binding-{darwin-*,linux-*,freebsd-*,openbsd-*,android-*,win32-arm64-*,win32-ia32-*}/**"
+      ],
       "target": [
         {
           "target": "nsis",
@@ -150,6 +183,38 @@
           ]
         }
       ]
+    },
+    "mac": {
+      "icon": "build/icon.png",
+      "category": "public.app-category.developer-tools",
+      "files": [
+        "!node_modules/node-pty/build/**",
+        "!node_modules/node-pty/prebuilds/{win32-*,linux-*}/**",
+        "!node_modules/@rolldown/binding-{win32-*,linux-*,freebsd-*,openbsd-*,android-*}/**"
+      ],
+      "target": [
+        "dmg",
+        "zip"
+      ]
+    },
+    "linux": {
+      "icon": "build/icon.png",
+      "category": "Development",
+      "executableName": "sokami",
+      "maintainer": "Mashiro <Mashiro070619@gmail.com>",
+      "artifactName": "${productName}-${version}-${arch}.${ext}",
+      "files": [
+        "!node_modules/node-pty/prebuilds/{win32-*,darwin-*}/**",
+        "!node_modules/@rolldown/binding-{win32-*,darwin-*,freebsd-*,openbsd-*,android-*}/**"
+      ],
+      "target": [
+        "AppImage",
+        "deb"
+      ]
+    },
+    "deb": {
+      "packageName": "sokami",
+      "artifactName": "${productName}-${version}-${arch}.deb"
     },
     "nsis": {
       "artifactName": "${productName}-Setup-${version}.${ext}",

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { test } from "node:test";
 import {
   BOOT_GUARD_THRESHOLD,
@@ -72,6 +72,10 @@ function scratch(): string {
 }
 
 const silentLog = { info() {}, warn() {}, error() {}, close() {} };
+const ABS_FILE = process.platform === "win32" ? "C:\\Users\\u\\file.txt" : "/tmp/sokami-u/file.txt";
+const ABS_HOME = process.platform === "win32" ? "D:\\Sokami" : "/tmp/sokami-home";
+const ABS_PROJ = process.platform === "win32" ? "D:\\Project\\Sokami" : "/tmp/sokami-proj";
+const ABS_OTHER = process.platform === "win32" ? "D:\\other" : "/tmp/sokami-other";
 
 // Data root
 
@@ -84,14 +88,14 @@ test("without SOKAMI_HOME or bootstrap.json the root is <homeDir>/.sokami with s
     localAppData,
     platform: "win32",
   });
-  const expectedRoot = join("C:\\Users\\u", ".sokami");
+  const expectedRoot = win32.join("C:\\Users\\u", ".sokami");
   assert.equal(paths.root, expectedRoot);
   assert.equal(paths.source, "default");
-  assert.equal(paths.data, join(expectedRoot, "data"));
-  assert.equal(paths.credentials, join(expectedRoot, "credentials"));
-  assert.equal(paths.logs, join(expectedRoot, "logs"));
-  assert.equal(paths.profilePatch, join(expectedRoot, "profile.patch.json"));
-  assert.equal(paths.windowState, join(expectedRoot, "window-state.json"));
+  assert.equal(paths.data, win32.join(expectedRoot, "data"));
+  assert.equal(paths.credentials, win32.join(expectedRoot, "credentials"));
+  assert.equal(paths.logs, win32.join(expectedRoot, "logs"));
+  assert.equal(paths.profilePatch, win32.join(expectedRoot, "profile.patch.json"));
+  assert.equal(paths.windowState, win32.join(expectedRoot, "window-state.json"));
   assert.equal(paths.electron, runtimeDirForHome(join(localAppData, "Sokami", "runtime"), expectedRoot, "win32"));
   assert.equal(pendingLocalStateFrom, undefined);
 });
@@ -108,7 +112,7 @@ test("SOKAMI_HOME overrides bootstrap.json and separates its Electron runtime by
   });
   assert.equal(paths.root, "F:\\dev\\a");
   assert.equal(paths.source, "env");
-  assert.equal(paths.data, join("F:\\dev\\a", "data"));
+  assert.equal(paths.data, win32.join("F:\\dev\\a", "data"));
   assert.equal(paths.electron, runtimeDirForHome(join(localAppData, "Sokami", "runtime"), "F:\\dev\\a", "win32"));
 });
 
@@ -577,11 +581,11 @@ test("openExternal takes an http or https address without credentials, at most 2
 });
 
 test("showItemInFolder takes an absolute path without NUL", () => {
-  assert.equal(accepts("sokami:shell:show-item-in-folder", "C:\\Users\\u\\file.txt"), true);
+  assert.equal(accepts("sokami:shell:show-item-in-folder", ABS_FILE), true);
   assert.equal(accepts("sokami:shell:show-item-in-folder", "relative\\file.txt"), false);
-  assert.equal(accepts("sokami:shell:show-item-in-folder", "C:\\a\0b"), false);
+  assert.equal(accepts("sokami:shell:show-item-in-folder", `${ABS_HOME}\0b`), false);
   assert.equal(accepts("sokami:shell:show-item-in-folder", ""), false);
-  assert.equal(accepts("sokami:shell:show-item-in-folder", `C:\\${"a".repeat(32767)}`), false);
+  assert.equal(accepts("sokami:shell:show-item-in-folder", `${ABS_HOME}/${"a".repeat(32767)}`), false);
 });
 
 test("setTitleBarOverlay takes exactly two #rrggbb colours", () => {
@@ -598,12 +602,12 @@ test("openFolder, storage channels, and remember take their schemas only", () =>
   assert.equal(accepts("sokami:shell:open-folder", "data"), true);
   assert.equal(accepts("sokami:shell:open-folder", "logs"), true);
   assert.equal(accepts("sokami:shell:open-folder", "C:\\Windows"), false);
-  assert.equal(accepts("sokami:storage:inspect-target", "D:\\Sokami"), true);
+  assert.equal(accepts("sokami:storage:inspect-target", ABS_HOME), true);
   assert.equal(accepts("sokami:storage:inspect-target", "relative"), false);
-  assert.equal(accepts("sokami:storage:change-home", { target: "D:\\Sokami", mode: "migrate" }), true);
-  assert.equal(accepts("sokami:storage:change-home", { target: "D:\\Sokami", mode: "switch", removeOld: false }), true);
+  assert.equal(accepts("sokami:storage:change-home", { target: ABS_HOME, mode: "migrate" }), true);
+  assert.equal(accepts("sokami:storage:change-home", { target: ABS_HOME, mode: "switch", removeOld: false }), true);
   assert.equal(accepts("sokami:storage:change-home", { target: "relative", mode: "migrate" }), false);
-  assert.equal(accepts("sokami:storage:change-home", { target: "D:\\Sokami", mode: "copy" }), false);
+  assert.equal(accepts("sokami:storage:change-home", { target: ABS_HOME, mode: "copy" }), false);
   assert.equal(accepts("sokami:theme:remember", "dark"), true);
   assert.equal(accepts("sokami:theme:remember", "dark", "olive"), true);
   assert.equal(accepts("sokami:theme:remember", "dark", "neon"), false);
@@ -883,15 +887,13 @@ test("registerIpc forwards the calling window to storage.changeHome and returns 
   const result = await handler(
     { senderFrame: frame, sender: { mainFrame: frame } },
     {
-      target: "D:\\Sokami",
+      target: ABS_HOME,
       mode: "migrate",
       removeOld: true,
     },
   );
   assert.equal(result, false);
-  assert.deepEqual(received, [
-    { options: { target: "D:\\Sokami", mode: "migrate", removeOld: true }, window: fakeWindow },
-  ]);
+  assert.deepEqual(received, [{ options: { target: ABS_HOME, mode: "migrate", removeOld: true }, window: fakeWindow }]);
 });
 
 test("pickFiles validates schema and shares the per-window dialog lock with pickFolder", async () => {
@@ -1152,22 +1154,22 @@ test("external-ide builds safe launch args, tokenizes custom templates, and vali
   assert.equal(accepts("sokami:ide:detect"), true);
   assert.equal(accepts("sokami:ide:detect", { refresh: true }), true);
   assert.equal(accepts("sokami:ide:detect", { extra: 1 }), false);
-  assert.equal(accepts("sokami:ide:open", { ideId: "vscode", path: "D:\\Project\\Sokami" }), true);
+  assert.equal(accepts("sokami:ide:open", { ideId: "vscode", path: ABS_PROJ }), true);
   assert.equal(
     accepts("sokami:ide:open", {
       ideId: "vscode",
-      path: "D:\\Project\\Sokami",
-      file: "D:\\Project\\Sokami\\README.md",
+      path: ABS_PROJ,
+      file: join(ABS_PROJ, "README.md"),
       line: 10,
       column: 2,
     }),
     true,
   );
   assert.equal(accepts("sokami:ide:open", { ideId: "vscode", path: "relative\\path" }), false);
-  assert.equal(accepts("sokami:ide:open", { ideId: "", path: "D:\\Project\\Sokami" }), false);
+  assert.equal(accepts("sokami:ide:open", { ideId: "", path: ABS_PROJ }), false);
   // Regression guard: `col` is rejected by strict IPC schema; callers must send `column`.
   assert.equal(
-    accepts("sokami:ide:open", { ideId: "vscode", path: "D:\\Project\\Sokami\\README.md", line: 10, col: 2 }),
+    accepts("sokami:ide:open", { ideId: "vscode", path: join(ABS_PROJ, "README.md"), line: 10, col: 2 }),
     false,
   );
 });
@@ -1591,17 +1593,17 @@ test("custom IDE command requires native confirmation once per exact template an
   const ev = { senderFrame: frame, sender: { mainFrame: frame } };
 
   nextResponse = 0;
-  await ideOpen(ev, { ideId: "custom", path: "D:\\proj", customCommand: "nvim {dir}" });
+  await ideOpen(ev, { ideId: "custom", path: ABS_PROJ, customCommand: "nvim {dir}" });
   assert.equal(promptCount, 1);
   assert.equal(opened.length, 0);
 
   nextResponse = 1;
-  await ideOpen(ev, { ideId: "custom", path: "D:\\proj", customCommand: "nvim {dir}" });
-  await ideOpen(ev, { ideId: "custom", path: "D:\\other", customCommand: "nvim {dir}" });
+  await ideOpen(ev, { ideId: "custom", path: ABS_PROJ, customCommand: "nvim {dir}" });
+  await ideOpen(ev, { ideId: "custom", path: ABS_OTHER, customCommand: "nvim {dir}" });
   assert.equal(promptCount, 2, "approved custom template should be cached for this session");
   assert.equal(opened.length, 2);
 
-  await ideOpen(ev, { ideId: "custom", path: "D:\\proj", customCommand: "evil.exe {dir}" });
+  await ideOpen(ev, { ideId: "custom", path: ABS_PROJ, customCommand: "evil.exe {dir}" });
   assert.equal(promptCount, 3, "a different custom command template must prompt again");
 
   // Verify installSecurity defaultSession handlers

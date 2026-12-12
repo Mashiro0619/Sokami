@@ -204,6 +204,7 @@ export const ipcSchemas = {
       allowExternal: z.boolean().exactOptional(),
     }),
   ]),
+  "sokami:artifact:release": z.tuple([z.string().min(1).max(256)]),
   "sokami:notification:show": z.tuple([
     z.strictObject({
       tag: z.string().min(1).max(160),
@@ -292,6 +293,8 @@ export interface IpcOptions {
     readonly kind: "html" | "svg";
     readonly allowExternal?: boolean;
   }): string;
+  /** Releases a previously staged `sokami-artifact://` URL from main-process memory. */
+  releaseArtifact?(url: string): boolean;
   log: MainLog;
   origins: readonly PageOrigin[];
   /** `BrowserWindow.fromWebContents`. */
@@ -438,11 +441,18 @@ export function registerIpc(options: IpcOptions): void {
     return undefined;
   });
   handle("sokami:window:set-title-bar-overlay", (event, colors) => {
-    windowOf(event).setTitleBarOverlay({
-      color: colors.color,
-      symbolColor: colors.symbolColor,
-      height: TITLE_BAR_HEIGHT,
-    });
+    const win = windowOf(event);
+    if (typeof win.setTitleBarOverlay === "function") {
+      try {
+        win.setTitleBarOverlay({
+          color: colors.color,
+          symbolColor: colors.symbolColor,
+          height: TITLE_BAR_HEIGHT,
+        });
+      } catch {
+        // Linux windows without Window Controls Overlay expose the method but reject calls when overlay is inactive.
+      }
+    }
     return undefined;
   });
   handle("sokami:window:open-new", async () => {
@@ -618,6 +628,10 @@ export function registerIpc(options: IpcOptions): void {
 
   handle("sokami:artifact:stage", (_event, request) => {
     return options.stageArtifact ? options.stageArtifact(request) : null;
+  });
+
+  handle("sokami:artifact:release", (_event, url) => {
+    return options.releaseArtifact ? options.releaseArtifact(url) : false;
   });
 
   handle("sokami:notification:show", (_event, payload) => {

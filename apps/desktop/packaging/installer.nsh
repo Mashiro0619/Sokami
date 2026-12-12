@@ -239,9 +239,15 @@ FunctionEnd
       ${AndIf} $SokamiResolvedHome != "$INSTDIR"
         System::Call 'Kernel32::SetEnvironmentVariable(t "SOKAMI_DEL_HOME", t "$SokamiResolvedHome")'
         System::Call 'Kernel32::SetEnvironmentVariable(t "SOKAMI_DEL_HASH", t "$SokamiRuntimeHash")'
+        System::Call 'Kernel32::SetEnvironmentVariable(t "SOKAMI_DEL_BOOTSTRAP_ONLY", t "0")'
       ${Else}
         System::Call 'Kernel32::SetEnvironmentVariable(t "SOKAMI_DEL_HOME", t "")'
         System::Call 'Kernel32::SetEnvironmentVariable(t "SOKAMI_DEL_HASH", t "")'
+        ${If} $SokamiBootstrapStatus == "invalid"
+          System::Call 'Kernel32::SetEnvironmentVariable(t "SOKAMI_DEL_BOOTSTRAP_ONLY", t "1")'
+        ${Else}
+          System::Call 'Kernel32::SetEnvironmentVariable(t "SOKAMI_DEL_BOOTSTRAP_ONLY", t "0")'
+        ${EndIf}
       ${EndIf}
       nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\sokami-uninst.ps1" -Action delete'
       Pop $0

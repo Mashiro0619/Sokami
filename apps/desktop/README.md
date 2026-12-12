@@ -9,7 +9,7 @@
 
 ## 结构
 
-三段代码运行在两个进程里，与独立 Web 端一起由全仓[五份 tsconfig](../../docs/conventions.md#typescript) 检查（`tsconfig.host.json`、`tsconfig.desktop.json`、`tsconfig.desktop-test.json`、`tsconfig.web.json`、`tsconfig.preload.json`）；Host 的入口在 [`apps/host`](../host/README.md)，由这个包一起构建。
+三段代码运行在两个进程里，与捆绑扩展、独立 Web 端一起由全仓[六份 tsconfig](../../docs/conventions.md#typescript) 检查（`tsconfig.host.json`、`tsconfig.extensions.json`、`tsconfig.desktop.json`、`tsconfig.desktop-test.json`、`tsconfig.web.json`、`tsconfig.preload.json`）；Host 的入口在 [`apps/host`](../host/README.md)，由这个包一起构建。
 
 | 部分 | 运行在 | TypeScript 程序 | 产物 |
 |---|---|---|---|
@@ -25,10 +25,12 @@ apps/desktop/
   README.md
   build/                     纯代码 SVG 图标源码与生成的 Windows 多分辨率 ICO（`icon.{svg,ico}`、`tray-on-dark.{svg,ico}`、`tray-on-light.{svg,ico}`；由 `node scripts/generate-icons.ts` 生成）
   packaging/
-    after-extract.ts         electron-builder 的 afterExtract 钩子：去掉 Electron 的默认应用
+    after-extract.ts         electron-builder 的 afterExtract 钩子：清理默认应用并在 macOS 补齐 Electron/Chromium 许可
+    after-pack.ts            electron-builder 的 afterPack 钩子：修复 macOS 解包 `node-pty` `spawn-helper` 可执行权限
     installer.nsh            自定义 NSIS 卸载页（默认保留数据、可选安全清空，按 `$LANGUAGE` 切换中英文）
     uninst-helper.ps1        迭代式防重解析点/联接点穿透与 Known Folder 守卫的卸载清理脚本
-    package-win.ts           Windows 三件套打包入口（NSIS + Portable + Zip）
+    package.ts               跨平台统一打包入口（`--target win|mac|linux`）
+    package-win.ts           Windows 打包兼容转发入口（委托 `package.ts`）
   src/
     shared/
       ipc.ts                 IPC 通道名与每个通道的参数、返回类型；主进程与 preload 共用，只有类型和常量

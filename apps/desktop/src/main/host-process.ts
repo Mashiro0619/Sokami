@@ -39,6 +39,8 @@ export interface HostSupervisorOptions<P extends PortLike> {
   crypto: CredentialCrypto;
   /** Optional isolated built-in browser handler forwarded to the Host's platform connection. */
   onBrowserCall?(action: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
+  /** Optional self-identity provider returning Sokami's PIDs & native window handles. */
+  onSelfIdentity?(): { readonly pids: readonly number[]; readonly hwnds: readonly string[] };
   /** Called for every change of the status, in order. */
   onStatus(status: HostStatus): void;
   /** Called when a Host instance emits `host/bootStable`. */
@@ -113,6 +115,7 @@ export function createHostSupervisor<P extends PortLike>(options: HostSupervisor
         log,
         crypto: options.crypto,
         ...(options.onBrowserCall !== undefined ? { onBrowserCall: options.onBrowserCall } : {}),
+        ...(options.onSelfIdentity !== undefined ? { onSelfIdentity: options.onSelfIdentity } : {}),
         onStartFailed(failure) {
           if (failure !== undefined) log.error("host", "host start failed", { ...failure });
           running.failure = failure;

@@ -35,9 +35,9 @@ const MAX_STAGED_TOTAL_BYTES = 32 * 1024 * 1024;
 const ARTIFACT_CSP_SVG =
   "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'; child-src 'none'; sandbox";
 const ARTIFACT_CSP_HTML_OFFLINE =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'; child-src 'none'; sandbox allow-scripts";
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'; child-src 'none'; sandbox allow-scripts allow-forms";
 const ARTIFACT_CSP_HTML_EXTERNAL =
-  "default-src https: data: blob: 'unsafe-inline'; script-src https: 'unsafe-inline'; style-src https: 'unsafe-inline'; img-src https: data: blob:; font-src https: data:; media-src https: data: blob:; connect-src https:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'; child-src 'none'; sandbox allow-scripts";
+  "default-src https: data: blob: 'unsafe-inline'; script-src https: 'unsafe-inline'; style-src https: 'unsafe-inline'; img-src https: data: blob:; font-src https: data:; media-src https: data: blob:; connect-src https:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'; child-src 'none'; sandbox allow-scripts allow-forms";
 
 const EXTERNAL_DNS_CACHE_TTL_MS = 15_000;
 const EXTERNAL_DNS_TIMEOUT_MS = 3_000;

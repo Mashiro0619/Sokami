@@ -5,21 +5,29 @@
 // - Enforces `redirect: "manual"` with same-origin HTTPS checks on every hop, bounded YAML streaming, resettable 60s
 //   idle timeout during downloads, strict SemVer without downgrades, and `.exe`-only containment inside `downloadDir`.
 
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, sign, timingSafeEqual, verify } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { InstallMode, UpdateState } from "@sokami/desktop-native/bridge";
+import { isPrivateOrLocalHostname } from "./browser-url.ts";
 
 const REQUEST_IDLE_TIMEOUT_MS = 60_000;
 const BASE_POLL_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const BACKOFF_STEPS_MS = [10, 20, 40, 60].map((m) => m * 60_000);
 const MAX_YAML_BYTES = 128 * 1024;
+const MAX_SIG_BYTES = 4096;
 const MAX_INSTALLER_BYTES = 1024 * 1024 * 1024; // 1 GiB hard cap
 const MAX_REDIRECT_HOPS = 5;
 const MAX_URL_LENGTH = 2048;
 const SHA512_HEX_RE = /^[0-9a-fA-F]{128}$/u;
 const SHA512_B64_RE = /^[A-Za-z0-9+/]{86}==$/u;
+const ED25519_HEX_RE = /^[0-9a-fA-F]{128}$/u;
+const SHA256_HEX_RE = /^[0-9a-fA-F]{64}$/u;
+
+function normalizePem(raw: string): string {
+  return raw.trim().replaceAll("\\n", "\n");
+}
 
 export interface ParsedLatestYml {
   readonly version: string;
@@ -295,6 +303,275 @@ export async function verifyFileSha512(filePath: string, expectedDigest: string)
   return timingSafeEqual(actual, expected);
 }
 
+/** Signs raw `latest.yml` bytes with an Ed25519 private key (PEM) and returns a canonical base64 signature. */
+export function signLatestYmlPayload(payload: Uint8Array | string, privateKeyPem: string): string {
+  const data = typeof payload === "string" ? Buffer.from(payload, "utf8") : Buffer.from(payload);
+  const key = createPrivateKey(normalizePem(privateKeyPem));
+  return sign(null, data, key).toString("base64");
+}
+
+/** Verifies a detached Ed25519 signature (base64 or 128-char hex) against exact `latest.yml` bytes. */
+export function verifyLatestYmlSignature(
+  payload: Uint8Array | string,
+  signatureText: string,
+  publicKeyPem: string,
+): boolean {
+  const trimmed = signatureText.trim();
+  const normalizedKey = normalizePem(publicKeyPem);
+  if (trimmed === "" || normalizedKey === "") return false;
+  let sigBytes: Buffer;
+  if (ED25519_HEX_RE.test(trimmed)) {
+    sigBytes = Buffer.from(trimmed, "hex");
+  } else {
+    // Reject non-base64 noise before decoding.
+    if (!/^[A-Za-z0-9+/]+={0,2}$/u.test(trimmed)) return false;
+    sigBytes = Buffer.from(trimmed, "base64");
+  }
+  if (sigBytes.byteLength !== 64) return false;
+  try {
+    const data = typeof payload === "string" ? Buffer.from(payload, "utf8") : Buffer.from(payload);
+    const key = createPublicKey(normalizedKey);
+    return verify(null, data, key, sigBytes);
+  } catch {
+    return false;
+  }
+}
+
+export interface AuthenticodeResult {
+  readonly trusted: boolean;
+  readonly statusCode: number;
+  readonly statusHex: string;
+  readonly signerSha256?: string;
+  readonly reason?: string;
+}
+
+export interface VerifyAuthenticodeOptions {
+  /** Optional allowlist of lowercase/uppercase 64-hex SHA-256 leaf publisher certificate thumbprints. */
+  readonly allowedPublisherThumbprints?: readonly string[];
+}
+
+interface WinVerifyTrustBinding {
+  readonly fileInfoSize: number;
+  readonly dataSize: number;
+  readonly call: (hwnd: number, actionGuid: Record<string, unknown>, data: Record<string, unknown>) => number;
+  readonly extractLeafSignerSha256: (stateData: unknown) => string | undefined;
+}
+
+let cachedWinVerifyTrust: WinVerifyTrustBinding | null = null;
+
+// WINTRUST_ACTION_GENERIC_VERIFY_V2 = {00AAC56B-CD44-11d0-8CC2-00C04FC295EE}
+const WINTRUST_ACTION_GENERIC_VERIFY_V2 = {
+  Data1: 0x00aac56b,
+  Data2: 0xcd44,
+  Data3: 0x11d0,
+  Data4: [0x8c, 0xc2, 0x00, 0xc0, 0x4f, 0xc2, 0x95, 0xee],
+};
+
+async function getWinVerifyTrustBinding(): Promise<WinVerifyTrustBinding> {
+  if (cachedWinVerifyTrust !== null) return cachedWinVerifyTrust;
+  const koffiMod = (await import("koffi")).default;
+  const wintrust = koffiMod.load("wintrust.dll");
+  const GUID = koffiMod.struct("SOKAMI_WVT_GUID", {
+    Data1: "uint32",
+    Data2: "uint16",
+    Data3: "uint16",
+    Data4: koffiMod.array("uint8", 8),
+  });
+  const WINTRUST_FILE_INFO = koffiMod.struct("SOKAMI_WINTRUST_FILE_INFO", {
+    cbStruct: "uint32",
+    pcwszFilePath: "str16",
+    hFile: "void *",
+    pgKnownSubject: "void *",
+  });
+  const WINTRUST_DATA = koffiMod.struct("SOKAMI_WINTRUST_DATA", {
+    cbStruct: "uint32",
+    pPolicyCallbackData: "void *",
+    pSIPClientData: "void *",
+    dwUIChoice: "uint32",
+    fdwRevocationChecks: "uint32",
+    dwUnionChoice: "uint32",
+    pFile: "SOKAMI_WINTRUST_FILE_INFO *",
+    dwStateAction: "uint32",
+    hWVTStateData: "void *",
+    pwszURLReference: "void *",
+    dwProvFlags: "uint32",
+    dwUIContext: "uint32",
+    pSignatureSettings: "void *",
+  });
+  const CERT_CONTEXT = koffiMod.struct("SOKAMI_WVT_CERT_CONTEXT", {
+    dwCertEncodingType: "uint32",
+    pbCertEncoded: "uint8 *",
+    cbCertEncoded: "uint32",
+    pCertInfo: "void *",
+    hCertStore: "void *",
+  });
+  const CRYPT_PROVIDER_CERT = koffiMod.struct("SOKAMI_WVT_PROV_CERT", {
+    cbStruct: "uint32",
+    pCert: "SOKAMI_WVT_CERT_CONTEXT *",
+  });
+  const call = wintrust.func("__stdcall", "WinVerifyTrust", "int32", [
+    "intptr",
+    koffiMod.pointer(GUID),
+    koffiMod.inout(koffiMod.pointer(WINTRUST_DATA)),
+  ]) as (hwnd: number, actionGuid: Record<string, unknown>, data: Record<string, unknown>) => number;
+  const provDataFromState = wintrust.func("__stdcall", "WTHelperProvDataFromStateData", "void *", ["void *"]) as (
+    stateData: unknown,
+  ) => unknown;
+  const provSignerFromChain = wintrust.func("__stdcall", "WTHelperGetProvSignerFromChain", "void *", [
+    "void *",
+    "uint32",
+    "int32",
+    "uint32",
+  ]) as (provData: unknown, idxSigner: number, counterSigner: number, idxCounterSigner: number) => unknown;
+  const provCertFromChain = wintrust.func("__stdcall", "WTHelperGetProvCertFromChain", "void *", [
+    "void *",
+    "uint32",
+  ]) as (provSigner: unknown, idxCert: number) => unknown;
+  const extractLeafSignerSha256 = (stateData: unknown): string | undefined => {
+    try {
+      if (stateData === null || stateData === undefined) return undefined;
+      const provData = provDataFromState(stateData);
+      if (provData === null || provData === undefined) return undefined;
+      const provSigner = provSignerFromChain(provData, 0, 0, 0);
+      if (provSigner === null || provSigner === undefined) return undefined;
+      const provCertPtr = provCertFromChain(provSigner, 0);
+      if (provCertPtr === null || provCertPtr === undefined) return undefined;
+      const provCert = koffiMod.decode(provCertPtr, CRYPT_PROVIDER_CERT) as { pCert?: unknown } | null;
+      if (provCert?.pCert === null || provCert?.pCert === undefined) return undefined;
+      const certCtx = koffiMod.decode(provCert.pCert, CERT_CONTEXT) as {
+        pbCertEncoded?: unknown;
+        cbCertEncoded?: number;
+      } | null;
+      if (
+        certCtx?.pbCertEncoded === null ||
+        certCtx?.pbCertEncoded === undefined ||
+        typeof certCtx.cbCertEncoded !== "number" ||
+        certCtx.cbCertEncoded <= 0 ||
+        certCtx.cbCertEncoded > 1024 * 1024
+      ) {
+        return undefined;
+      }
+      const der = koffiMod.decode(certCtx.pbCertEncoded, "uint8", certCtx.cbCertEncoded) as Uint8Array;
+      return createHash("sha256").update(Buffer.from(der)).digest("hex");
+    } catch {
+      return undefined;
+    }
+  };
+  cachedWinVerifyTrust = {
+    fileInfoSize: koffiMod.sizeof(WINTRUST_FILE_INFO),
+    dataSize: koffiMod.sizeof(WINTRUST_DATA),
+    call,
+    extractLeafSignerSha256,
+  };
+  return cachedWinVerifyTrust;
+}
+
+/**
+ * Verifies an embedded Windows Authenticode PE signature via `wintrust.dll!WinVerifyTrust` (`koffi`)
+ * with cached revocation checks (`WTD_REVOKE_WHOLECHAIN | WTD_CACHE_ONLY_URL_RETRIEVAL | WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT`),
+ * optional leaf publisher SHA-256 thumbprint pinning, and `finally`-guarded `WTD_STATEACTION_CLOSE` (clearing `pFile`).
+ */
+export async function verifyWindowsAuthenticode(
+  filePath: string,
+  options: VerifyAuthenticodeOptions = {},
+): Promise<AuthenticodeResult> {
+  if (process.platform !== "win32") {
+    return { trusted: false, statusCode: -1, statusHex: "0xffffffff", reason: "WinVerifyTrust requires Windows" };
+  }
+  if (!existsSync(filePath)) {
+    return { trusted: false, statusCode: -1, statusHex: "0xffffffff", reason: "Target file does not exist" };
+  }
+  const allowedThumbprints = (options.allowedPublisherThumbprints ?? [])
+    .map((t) => t.trim().replaceAll(":", "").toLowerCase())
+    .filter((t) => t !== "");
+  for (const fp of allowedThumbprints) {
+    if (!SHA256_HEX_RE.test(fp)) {
+      return {
+        trusted: false,
+        statusCode: -1,
+        statusHex: "0xffffffff",
+        reason: "Invalid pinned Authenticode publisher SHA-256 thumbprint",
+      };
+    }
+  }
+  try {
+    const binding = await getWinVerifyTrustBinding();
+    const fileInfo = {
+      cbStruct: binding.fileInfoSize,
+      pcwszFilePath: resolve(filePath),
+      hFile: null,
+      pgKnownSubject: null,
+    };
+    const data: Record<string, unknown> = {
+      cbStruct: binding.dataSize,
+      pPolicyCallbackData: null,
+      pSIPClientData: null,
+      dwUIChoice: 2, // WTD_UI_NONE
+      fdwRevocationChecks: 1, // WTD_REVOKE_WHOLECHAIN
+      dwUnionChoice: 1, // WTD_CHOICE_FILE
+      pFile: fileInfo,
+      dwStateAction: 1, // WTD_STATEACTION_VERIFY
+      hWVTStateData: null,
+      pwszURLReference: null,
+      // WTD_CACHE_ONLY_URL_RETRIEVAL (0x1000) | WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT (0x80)
+      dwProvFlags: 0x00001080,
+      dwUIContext: 0,
+      pSignatureSettings: null,
+    };
+    let status = 0xffffffff;
+    let signerSha256: string | undefined;
+    try {
+      status = binding.call(-1, WINTRUST_ACTION_GENERIC_VERIFY_V2, data) >>> 0;
+      if (status === 0 && data.hWVTStateData !== null) {
+        signerSha256 = binding.extractLeafSignerSha256(data.hWVTStateData);
+      }
+    } finally {
+      if (data.hWVTStateData !== null) {
+        data.dwStateAction = 2; // WTD_STATEACTION_CLOSE
+        data.pFile = null; // Avoid passing a freed marshaled pointer on close.
+        try {
+          binding.call(-1, WINTRUST_ACTION_GENERIC_VERIFY_V2, data);
+        } catch {
+          // Best-effort trust-state release.
+        }
+      }
+    }
+    const statusHex = `0x${status.toString(16).padStart(8, "0")}`;
+    if (status !== 0) {
+      return {
+        trusted: false,
+        statusCode: status,
+        statusHex,
+        reason: `WinVerifyTrust returned ${statusHex}`,
+      };
+    }
+    if (allowedThumbprints.length > 0) {
+      if (signerSha256 === undefined || !allowedThumbprints.includes(signerSha256)) {
+        return {
+          trusted: false,
+          statusCode: status,
+          statusHex,
+          ...(signerSha256 !== undefined ? { signerSha256 } : {}),
+          reason: `Authenticode publisher thumbprint mismatch (got ${signerSha256 ?? "none"})`,
+        };
+      }
+    }
+    return {
+      trusted: true,
+      statusCode: status,
+      statusHex,
+      ...(signerSha256 !== undefined ? { signerSha256 } : {}),
+    };
+  } catch (error) {
+    return {
+      trusted: false,
+      statusCode: -1,
+      statusHex: "0xffffffff",
+      reason: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
 function validateFeedUrl(raw: string | undefined, allowInsecureHttp: boolean): string | null {
   if (raw === undefined || raw.trim() === "") return null;
   try {
@@ -349,7 +626,6 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 /** Default HTTPS redirect hosts permitted for GitHub Releases CDN downloads (P2-22). */
 export const GITHUB_RELEASE_REDIRECT_HOSTS: readonly string[] = [
-  "github.com",
   "objects.githubusercontent.com",
   "release-assets.githubusercontent.com",
 ];
@@ -383,6 +659,22 @@ function pruneSupersededInstallers(downloadDir: string, keepFilePath: string | n
   }
 }
 
+function computeAllowedOriginPathPrefix(normalizedFeed: string): string {
+  const parsed = new URL(`${normalizedFeed}/`);
+  // GitHub Releases `/<owner>/<repo>/releases/latest/download` redirects on-origin to `/<owner>/<repo>/releases/download/<tag>/...`.
+  if (parsed.hostname.toLowerCase() === "github.com") {
+    const match = /^(\/[^/]+\/[^/]+\/releases)\/latest\/download\/$/u.exec(parsed.pathname);
+    if (match !== null) {
+      return `${match[1]}/`;
+    }
+  }
+  return parsed.pathname;
+}
+
+function isPrivateOrLoopbackHost(hostname: string): boolean {
+  return isPrivateOrLocalHostname(hostname);
+}
+
 export async function fetchUpdateSafe(
   fetchFn: typeof fetch,
   initialUrl: string,
@@ -392,9 +684,13 @@ export async function fetchUpdateSafe(
     readonly headers?: Record<string, string>;
     readonly signal: AbortSignal;
     readonly allowedRedirectHosts?: ReadonlySet<string>;
+    readonly allowedOriginPathPrefix?: string;
   },
 ): Promise<Response> {
-  const redirectHosts = options.allowedRedirectHosts ?? new Set(GITHUB_RELEASE_REDIRECT_HOSTS);
+  const allowedOriginHost = new URL(allowedOrigin).hostname.toLowerCase();
+  const defaultRedirectHosts =
+    allowedOriginHost === "github.com" ? new Set(GITHUB_RELEASE_REDIRECT_HOSTS) : new Set<string>();
+  const redirectHosts = options.allowedRedirectHosts ?? defaultRedirectHosts;
   let currentUrl = initialUrl;
   let sawHttps = new URL(initialUrl).protocol === "https:";
   for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
@@ -433,8 +729,21 @@ export async function fetchUpdateSafe(
     if (nextUrl.protocol !== "https:" && !isAllowedLoopbackHttp(nextUrl, allowInsecureHttp)) {
       throw new Error("refusing insecure redirect protocol");
     }
+    if (!allowInsecureHttp && isPrivateOrLoopbackHost(nextUrl.hostname)) {
+      throw new Error("refusing redirect to private or loopback host");
+    }
     const isSameOrigin = nextUrl.origin === allowedOrigin;
-    const isAllowedHttpsCdn = nextUrl.protocol === "https:" && redirectHosts.has(nextUrl.hostname.toLowerCase());
+    if (
+      isSameOrigin &&
+      options.allowedOriginPathPrefix !== undefined &&
+      !nextUrl.pathname.startsWith(options.allowedOriginPathPrefix)
+    ) {
+      throw new Error("refusing same-origin redirect outside allowed feed path prefix");
+    }
+    const isAllowedHttpsCdn =
+      nextUrl.protocol === "https:" &&
+      (nextUrl.port === "" || nextUrl.port === "443") &&
+      redirectHosts.has(nextUrl.hostname.toLowerCase());
     if (!isSameOrigin && !isAllowedHttpsCdn) {
       throw new Error("refusing cross-origin redirect for update request");
     }
@@ -444,18 +753,18 @@ export async function fetchUpdateSafe(
   throw new Error("too many redirects while fetching update");
 }
 
-async function readBoundedText(res: Response, maxBytes: number): Promise<string> {
+async function readBoundedBytes(res: Response, maxBytes: number, label = "latest.yml"): Promise<Buffer> {
   const contentLen = Number.parseInt(res.headers.get("content-length") ?? "", 10);
   if (Number.isFinite(contentLen) && contentLen > maxBytes) {
     await res.body?.cancel().catch(() => {});
-    throw new Error("latest.yml exceeds maximum allowed size");
+    throw new Error(`${label} exceeds maximum allowed size`);
   }
   if (res.body === null) {
-    const text = await res.text();
-    if (Buffer.byteLength(text, "utf8") > maxBytes) {
-      throw new Error("latest.yml exceeds maximum allowed size");
+    const bytes = Buffer.from(await res.arrayBuffer());
+    if (bytes.byteLength > maxBytes) {
+      throw new Error(`${label} exceeds maximum allowed size`);
     }
-    return text;
+    return bytes;
   }
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -467,14 +776,18 @@ async function readBoundedText(res: Response, maxBytes: number): Promise<string>
       total += value.byteLength;
       if (total > maxBytes) {
         await reader.cancel().catch(() => {});
-        throw new Error("latest.yml exceeds maximum allowed size");
+        throw new Error(`${label} exceeds maximum allowed size`);
       }
       chunks.push(value);
     }
   } finally {
     reader.releaseLock();
   }
-  return Buffer.concat(chunks, total).toString("utf8");
+  return Buffer.concat(chunks, total);
+}
+
+async function readBoundedText(res: Response, maxBytes: number, label = "latest.yml"): Promise<string> {
+  return (await readBoundedBytes(res, maxBytes, label)).toString("utf8");
 }
 
 export interface UpdateControllerOptions {
@@ -486,6 +799,14 @@ export interface UpdateControllerOptions {
   readonly releasePageUrl?: string;
   /** Optional extra HTTPS hostnames permitted for release asset redirects (merged with GitHub Releases CDN hosts). */
   readonly allowedRedirectHosts?: readonly string[];
+  /** Optional pinned Ed25519 public key (PEM) requiring a valid detached `latest.yml.sig` before accepting updates. */
+  readonly ed25519PublicKeyPem?: string;
+  /** When true, require a valid Windows Authenticode signature (`WinVerifyTrust`) on staged NSIS `.exe` binaries. */
+  readonly requireAuthenticode?: boolean;
+  /** Optional allowlist of 64-hex SHA-256 leaf publisher certificate thumbprints enforced during Authenticode checks. */
+  readonly allowedPublisherThumbprints?: readonly string[];
+  /** Injectable Authenticode verifier override (defaults to `verifyWindowsAuthenticode`). */
+  readonly verifyAuthenticodeFn?: (filePath: string) => Promise<AuthenticodeResult>;
   /** Directory under `%LOCALAPPDATA%\Sokami\runtime\<hash>\updates` for staged NSIS downloads. */
   readonly downloadDir: string;
   /** Only for automated local HTTP unit/integration tests. Never true in production builds. */
@@ -520,8 +841,21 @@ export function createUpdateController(options: UpdateControllerOptions): Update
   const idleTimeoutMs = options.idleTimeoutMs ?? REQUEST_IDLE_TIMEOUT_MS;
   const normalizedFeed = validateFeedUrl(options.feedUrl, allowInsecure);
   const feedOrigin = normalizedFeed !== null ? new URL(`${normalizedFeed}/`).origin : null;
+  const allowedOriginPathPrefix = normalizedFeed !== null ? computeAllowedOriginPathPrefix(normalizedFeed) : undefined;
   const validatedReleasePage = validateReleaseUrl(options.releasePageUrl, allowInsecure);
-  const allowedRedirectHosts = new Set<string>(GITHUB_RELEASE_REDIRECT_HOSTS);
+  const pinnedPublicKey =
+    options.ed25519PublicKeyPem !== undefined ? normalizePem(options.ed25519PublicKeyPem) || undefined : undefined;
+  const requireAuthenticode = options.requireAuthenticode === true;
+  const allowedPublisherThumbprints = options.allowedPublisherThumbprints;
+  const verifyAuthenticode =
+    options.verifyAuthenticodeFn ??
+    ((filePath: string) =>
+      verifyWindowsAuthenticode(
+        filePath,
+        allowedPublisherThumbprints !== undefined ? { allowedPublisherThumbprints } : {},
+      ));
+  const feedOriginHost = feedOrigin !== null ? new URL(feedOrigin).hostname.toLowerCase() : null;
+  const allowedRedirectHosts = new Set<string>(feedOriginHost === "github.com" ? GITHUB_RELEASE_REDIRECT_HOSTS : []);
   for (const host of options.allowedRedirectHosts ?? []) {
     const trimmed = host.trim().toLowerCase();
     if (trimmed !== "" && !trimmed.includes("/") && !trimmed.includes(":")) {
@@ -605,13 +939,32 @@ export function createUpdateController(options: UpdateControllerOptions): Update
           headers: { "Cache-Control": "no-cache" },
           signal: AbortSignal.any([thisCheckAbort.signal, AbortSignal.timeout(idleTimeoutMs)]),
           allowedRedirectHosts,
+          ...(allowedOriginPathPrefix !== undefined ? { allowedOriginPathPrefix } : {}),
         });
         if (!res.ok) {
           await res.body?.cancel().catch(() => {});
           throw new Error(`HTTP ${res.status} fetching latest.yml`);
         }
-        const text = await readBoundedText(res, MAX_YAML_BYTES);
+        const rawBytes = await readBoundedBytes(res, MAX_YAML_BYTES, "latest.yml");
         if (disposed || downloadAbort !== null || thisCheckAbort.signal.aborted) return;
+        if (pinnedPublicKey !== undefined) {
+          const sigRes = await fetchUpdateSafe(fetchFn, `${normalizedFeed}/latest.yml.sig`, feedOrigin, allowInsecure, {
+            headers: { "Cache-Control": "no-cache" },
+            signal: AbortSignal.any([thisCheckAbort.signal, AbortSignal.timeout(idleTimeoutMs)]),
+            allowedRedirectHosts,
+            ...(allowedOriginPathPrefix !== undefined ? { allowedOriginPathPrefix } : {}),
+          });
+          if (!sigRes.ok) {
+            await sigRes.body?.cancel().catch(() => {});
+            throw new Error(`HTTP ${sigRes.status} fetching required latest.yml.sig`);
+          }
+          const sigText = await readBoundedText(sigRes, MAX_SIG_BYTES, "latest.yml.sig");
+          if (disposed || downloadAbort !== null || thisCheckAbort.signal.aborted) return;
+          if (!verifyLatestYmlSignature(rawBytes, sigText, pinnedPublicKey)) {
+            throw new Error("latest.yml Ed25519 signature verification failed");
+          }
+        }
+        const text = rawBytes.toString("utf8");
         const parsed = parseLatestYml(text);
         failCount = 0;
 
@@ -754,6 +1107,7 @@ export function createUpdateController(options: UpdateControllerOptions): Update
         const res = await fetchUpdateSafe(fetchFn, artifactUrl.href, feedOrigin, allowInsecure, {
           signal: controller.signal,
           allowedRedirectHosts,
+          ...(allowedOriginPathPrefix !== undefined ? { allowedOriginPathPrefix } : {}),
         });
         if (!res.ok || res.body === null) {
           await res.body?.cancel().catch(() => {});
@@ -862,6 +1216,20 @@ export function createUpdateController(options: UpdateControllerOptions): Update
           });
           return;
         }
+        if (requireAuthenticode) {
+          const sigCheck = await verifyAuthenticode(tmpPath);
+          if (!sigCheck.trusted) {
+            rmSync(tmpPath, { force: true });
+            setState({
+              status: "error",
+              installMode: "nsis",
+              stage: "verify",
+              version: target.parsed.version,
+              message: `Authenticode signature verification failed (${sigCheck.statusHex}); update package discarded.`,
+            });
+            return;
+          }
+        }
 
         // Replace atomically without pre-deleting `finalPath`, then prune any superseded `.exe` files.
         renameSync(tmpPath, finalPath);
@@ -956,6 +1324,26 @@ export function createUpdateController(options: UpdateControllerOptions): Update
         message: "SHA-512 verification failed before install; package discarded.",
       });
       throw new Error("update package failed SHA-512 verification before launch");
+    }
+    if (requireAuthenticode) {
+      const sigCheck = await verifyAuthenticode(readyFile.path);
+      if (!sigCheck.trusted) {
+        const tampered = readyFile;
+        readyFile = null;
+        try {
+          rmSync(tampered.path, { force: true });
+        } catch {
+          // Ignore cleanup failure.
+        }
+        setState({
+          status: "error",
+          installMode: "nsis",
+          stage: "verify",
+          version: tampered.version,
+          message: `Authenticode verification failed before install (${sigCheck.statusHex}); package discarded.`,
+        });
+        throw new Error(`update package failed Authenticode verification before launch (${sigCheck.statusHex})`);
+      }
     }
     await options.onLaunchInstaller(readyFile.path, readyFile.sha512);
   };

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
@@ -13,6 +13,9 @@ import {
   fetchUpdateSafe,
   parseLatestYml,
   semverGt,
+  signLatestYmlPayload,
+  verifyLatestYmlSignature,
+  verifyWindowsAuthenticode,
 } from "./updater.ts";
 
 const cleanup: string[] = [];
@@ -294,6 +297,45 @@ describe("desktop updater", () => {
       /credentials/i,
     );
 
+    // Custom non-GitHub feed must NOT allow cross-origin redirects to github.com or *.githubusercontent.com,
+    // both in `fetchUpdateSafe` directly AND through `createUpdateController`.
+    const customFeedFetch: typeof fetch = async () =>
+      new Response(null, {
+        status: 302,
+        headers: { location: "https://objects.githubusercontent.com/attacker/latest.yml" },
+      });
+    await assert.rejects(
+      () =>
+        fetchUpdateSafe(
+          customFeedFetch,
+          "https://updates.example.com/feed/latest.yml",
+          "https://updates.example.com",
+          false,
+          {
+            signal: AbortSignal.timeout(5000),
+          },
+        ),
+      /cross-origin redirect/i,
+    );
+    const customCtrl = createUpdateController({
+      currentVersion: "0.1.0",
+      installMode: "nsis",
+      feedUrl: "https://updates.example.com/feed",
+      releasePageUrl: "https://updates.example.com/releases",
+      downloadDir: freshUpdaterDir("custom-feed-ctrl"),
+      fetchFn: customFeedFetch,
+      onLaunchInstaller: () => {},
+      onStateChanged: () => {},
+    });
+    try {
+      await customCtrl.check(true);
+      const customState = customCtrl.getState();
+      assert.equal(customState.status, "error");
+      assert.match(customState.message ?? "", /cross-origin redirect/i);
+    } finally {
+      customCtrl.dispose();
+    }
+
     // P1-20: Untrusted `releaseNotesUrl` in latest.yml must NEVER hijack `downloadPageUrl` or `notesUrl`.
     const dlDir = freshUpdaterDir("race");
     const payload = Buffer.from("installer-bytes");
@@ -359,6 +401,276 @@ describe("desktop updater", () => {
       assert.equal(ctrl.getState().status, "available");
     } finally {
       ctrl.dispose();
+    }
+  });
+
+  it("verifies detached Ed25519 latest.yml.sig, rejects tampered manifests, and enforces redirect prefix/private-IP guards", async () => {
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519", {
+      publicKeyEncoding: { type: "spki", format: "pem" },
+      privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    });
+    const otherKeys = generateKeyPairSync("ed25519", {
+      publicKeyEncoding: { type: "spki", format: "pem" },
+      privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    });
+
+    const payload = Buffer.from("signed-installer-v0.3.0");
+    const sha = createHash("sha512").update(payload).digest("base64");
+    const yaml = `version: 0.3.0\npath: Sokami-Setup-0.3.0.exe\nsha512: ${sha}\n`;
+    const validSig = signLatestYmlPayload(yaml, privateKey);
+
+    assert.equal(verifyLatestYmlSignature(yaml, validSig, publicKey), true);
+    assert.equal(verifyLatestYmlSignature(`${yaml}\n`, validSig, publicKey), false);
+    assert.equal(verifyLatestYmlSignature(yaml, validSig, otherKeys.publicKey), false);
+    assert.equal(verifyLatestYmlSignature(yaml, "not-a-valid-signature", publicKey), false);
+
+    // Fail-closed when pinned key is set and signature is tampered or missing.
+    let serveTampered = false;
+    const signedFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/latest.yml")) {
+        return new Response(serveTampered ? yaml.replace("0.3.0", "0.3.1") : yaml, { status: 200 });
+      }
+      if (url.endsWith("/latest.yml.sig")) {
+        return new Response(validSig, { status: 200 });
+      }
+      return new Response(payload, { status: 200 });
+    };
+
+    const dir = freshUpdaterDir("ed25519");
+    const ctrl = createUpdateController({
+      currentVersion: "0.1.0",
+      installMode: "nsis",
+      feedUrl: "https://updates.example.com/releases",
+      ed25519PublicKeyPem: publicKey,
+      requireAuthenticode: true,
+      verifyAuthenticodeFn: async () => ({ trusted: false, statusCode: 0x800b0100, statusHex: "0x800b0100" }),
+      downloadDir: dir,
+      fetchFn: signedFetch,
+      onLaunchInstaller: () => {},
+      onStateChanged: () => {},
+    });
+    try {
+      await ctrl.check(true);
+      assert.equal(ctrl.getState().status, "available");
+
+      // Download rejects unsigned installer when requireAuthenticode is enabled.
+      await ctrl.download(1);
+      const errState = ctrl.getState();
+      assert.equal(errState.status, "error");
+      if (errState.status === "error") {
+        assert.equal(errState.stage, "verify");
+        assert.match(errState.message, /Authenticode/i);
+      }
+
+      // Tampered latest.yml fails signature check immediately.
+      serveTampered = true;
+      await ctrl.check(true);
+      const sigErr = ctrl.getState();
+      assert.equal(sigErr.status, "error");
+      if (sigErr.status === "error") {
+        assert.match(sigErr.message, /Ed25519/i);
+      }
+    } finally {
+      ctrl.dispose();
+    }
+
+    // Redirect guards: private IP & outside same-origin prefix must be blocked.
+    const redirectFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/to-private")) {
+        return new Response(null, { status: 302, headers: { Location: "https://127.0.0.1/evil.exe" } });
+      }
+      if (url.endsWith("/escape-prefix")) {
+        return new Response(null, { status: 302, headers: { Location: "https://updates.example.com/other/evil.exe" } });
+      }
+      return new Response("ok", { status: 200 });
+    };
+    await assert.rejects(
+      () =>
+        fetchUpdateSafe(
+          redirectFetch,
+          "https://updates.example.com/releases/to-private",
+          "https://updates.example.com",
+          false,
+          {
+            signal: AbortSignal.timeout(5000),
+            allowedRedirectHosts: new Set(["127.0.0.1"]),
+          },
+        ),
+      /private or loopback/i,
+    );
+    await assert.rejects(
+      () =>
+        fetchUpdateSafe(
+          redirectFetch,
+          "https://updates.example.com/releases/escape-prefix",
+          "https://updates.example.com",
+          false,
+          {
+            signal: AbortSignal.timeout(5000),
+            allowedOriginPathPrefix: "/releases/",
+          },
+        ),
+      /path prefix/i,
+    );
+  });
+
+  it("verifies Windows Authenticode via WinVerifyTrust (signed node.exe vs unsigned temp file and publisher thumbprint)", async () => {
+    if (process.platform !== "win32") return;
+    const signedRes = await verifyWindowsAuthenticode(process.execPath);
+    assert.equal(signedRes.trusted, true);
+    assert.equal(signedRes.statusCode, 0);
+    assert.ok(signedRes.signerSha256 !== undefined && /^[0-9a-f]{64}$/u.test(signedRes.signerSha256));
+
+    // Pinned publisher thumbprint matches the verified signer and rejects mismatches.
+    const pinnedMatch = await verifyWindowsAuthenticode(process.execPath, {
+      allowedPublisherThumbprints: [signedRes.signerSha256.toUpperCase()],
+    });
+    assert.equal(pinnedMatch.trusted, true);
+    const pinnedMismatch = await verifyWindowsAuthenticode(process.execPath, {
+      allowedPublisherThumbprints: ["0".repeat(64)],
+    });
+    assert.equal(pinnedMismatch.trusted, false);
+    assert.match(pinnedMismatch.reason ?? "", /thumbprint mismatch/i);
+
+    const dir = freshUpdaterDir("authenticode");
+    const unsignedPath = join(dir, "unsigned.exe");
+    writeFileSync(unsignedPath, Buffer.from("MZ-unsigned-test-binary"));
+    const unsignedRes = await verifyWindowsAuthenticode(unsignedPath);
+    assert.equal(unsignedRes.trusted, false);
+    assert.notEqual(unsignedRes.statusCode, 0);
+  });
+
+  it("blocks IPv6-mapped IPv4/fe90::1 redirects, enforces allowedOriginPathPrefix in controller, and unescapes \\n PEM keys", async () => {
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519", {
+      publicKeyEncoding: { type: "spki", format: "pem" },
+      privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    });
+    const escapedPublicPem = publicKey.replaceAll("\n", "\\n");
+    const payload = Buffer.from("signed-v0.4.0");
+    const sha = createHash("sha512").update(payload).digest("base64");
+    const yaml = `version: 0.4.0\npath: Sokami-Setup-0.4.0.exe\nsha512: ${sha}\n`;
+    const validSig = signLatestYmlPayload(yaml, privateKey.replaceAll("\n", "\\n"));
+    assert.equal(verifyLatestYmlSignature(yaml, validSig, escapedPublicPem), true);
+
+    // IPv6-mapped IPv4 (`[::ffff:127.0.0.1]` -> `[::ffff:7f00:1]`), IMDS (`[::ffff:169.254.169.254]`), and `fe90::1` must be blocked.
+    const ipv6RedirectFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/mapped-loopback")) {
+        return new Response(null, { status: 302, headers: { Location: "https://[::ffff:127.0.0.1]/evil.exe" } });
+      }
+      if (url.endsWith("/mapped-imds")) {
+        return new Response(null, { status: 302, headers: { Location: "https://[::ffff:169.254.169.254]/latest" } });
+      }
+      if (url.endsWith("/fe90-linklocal")) {
+        return new Response(null, { status: 302, headers: { Location: "https://[fe90::1]/evil.exe" } });
+      }
+      return new Response("ok", { status: 200 });
+    };
+    for (const [suffix, host] of [
+      ["/mapped-loopback", "[::ffff:7f00:1]"],
+      ["/mapped-imds", "[::ffff:a9fe:a9fe]"],
+      ["/fe90-linklocal", "[fe90::1]"],
+    ] as const) {
+      await assert.rejects(
+        () =>
+          fetchUpdateSafe(
+            ipv6RedirectFetch,
+            `https://updates.example.com/releases${suffix}`,
+            "https://updates.example.com",
+            false,
+            {
+              signal: AbortSignal.timeout(5000),
+              allowedRedirectHosts: new Set([host]),
+            },
+          ),
+        /private or loopback/i,
+      );
+    }
+
+    // Controller enforces `allowedOriginPathPrefix` on same-origin redirects and supports escaped `\n` Ed25519 PEM.
+    let escapePrefix = true;
+    const ctrlFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url === "https://updates.example.com/releases/latest.yml") {
+        if (escapePrefix) {
+          return new Response(null, {
+            status: 302,
+            headers: { Location: "https://updates.example.com/other/latest.yml" },
+          });
+        }
+        return new Response(yaml, { status: 200 });
+      }
+      if (url === "https://updates.example.com/releases/latest.yml.sig") {
+        return new Response(validSig, { status: 200 });
+      }
+      return new Response(payload, { status: 200 });
+    };
+
+    const dir = freshUpdaterDir("prefix-and-pem");
+    const ctrl = createUpdateController({
+      currentVersion: "0.1.0",
+      installMode: "nsis",
+      feedUrl: "https://updates.example.com/releases",
+      ed25519PublicKeyPem: escapedPublicPem,
+      downloadDir: dir,
+      fetchFn: ctrlFetch,
+      onLaunchInstaller: () => {},
+      onStateChanged: () => {},
+    });
+    try {
+      await ctrl.check(true);
+      const blocked = ctrl.getState();
+      assert.equal(blocked.status, "error");
+      if (blocked.status === "error") assert.match(blocked.message, /path prefix/i);
+
+      escapePrefix = false;
+      await ctrl.check(true);
+      assert.equal(ctrl.getState().status, "available");
+    } finally {
+      ctrl.dispose();
+    }
+
+    // GitHub Releases `/releases/latest/download` allows same-origin redirect to `/releases/download/<tag>/` but blocks other repos.
+    let ghEscapeRepo = false;
+    const ghFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url === "https://github.com/org/sokami/releases/latest/download/latest.yml") {
+        return new Response(null, {
+          status: 302,
+          headers: {
+            Location: ghEscapeRepo
+              ? "https://github.com/attacker/evil/releases/download/v0.4.0/latest.yml"
+              : "https://github.com/org/sokami/releases/download/v0.4.0/latest.yml",
+          },
+        });
+      }
+      if (url === "https://github.com/org/sokami/releases/download/v0.4.0/latest.yml") {
+        return new Response(yaml, { status: 200 });
+      }
+      return new Response(null, { status: 404 });
+    };
+    const ghCtrl = createUpdateController({
+      currentVersion: "0.1.0",
+      installMode: "nsis",
+      feedUrl: "https://github.com/org/sokami/releases/latest/download",
+      downloadDir: dir,
+      fetchFn: ghFetch,
+      onLaunchInstaller: () => {},
+      onStateChanged: () => {},
+    });
+    try {
+      await ghCtrl.check(true);
+      assert.equal(ghCtrl.getState().status, "available");
+
+      ghEscapeRepo = true;
+      await ghCtrl.check(true);
+      const err = ghCtrl.getState();
+      assert.equal(err.status, "error");
+      if (err.status === "error") assert.match(err.message, /path prefix/i);
+    } finally {
+      ghCtrl.dispose();
     }
   });
 });

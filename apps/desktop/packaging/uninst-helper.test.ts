@@ -153,6 +153,52 @@ describe("NSIS uninst-helper.ps1 (P0-5 reparse-point-safe delete & validation)",
       SOKAMI_OUT_FILE: outFile,
     });
     assert.equal(readFileSync(outFile, "utf16le").split(/\r?\n/u)[0], "invalid");
+
+    // 4. Non-string array `{"home": ["..."]}` must NOT coerce to string (P1-16).
+    const decoyHome = join(base, "decoy-home");
+    mkdirSync(decoyHome, { recursive: true });
+    writeFileSync(join(localAppData, "Sokami", "bootstrap.json"), JSON.stringify({ home: [decoyHome] }), "utf8");
+    runHelper("resolve", {
+      LOCALAPPDATA: localAppData,
+      USERPROFILE: userProfile,
+      SOKAMI_UNINST_DIR: uninstDir,
+      SOKAMI_OUT_FILE: outFile,
+    });
+    assert.equal(readFileSync(outFile, "utf16le").split(/\r?\n/u)[0], "invalid");
+
+    // 5. %LOCALAPPDATA%\Sokami and its descendants must be rejected so sibling portable DPAPI keys are never wiped.
+    writeFileSync(
+      join(localAppData, "Sokami", "bootstrap.json"),
+      JSON.stringify({ home: join(localAppData, "Sokami") }),
+      "utf8",
+    );
+    runHelper("resolve", {
+      LOCALAPPDATA: localAppData,
+      USERPROFILE: userProfile,
+      SOKAMI_UNINST_DIR: uninstDir,
+      SOKAMI_OUT_FILE: outFile,
+    });
+    assert.equal(readFileSync(outFile, "utf16le").split(/\r?\n/u)[0], "invalid");
+
+    // 6. 8.3 short aliases (e.g. C:\PROGRA~1\foo) and intermediate trailing space/dot segments must be rejected!
+    for (const bypassPath of [
+      "C:\\PROGRA~1\\SokamiData",
+      `${join(localAppData, "Sokami ")}\\sub`,
+      `${join(localAppData, "Sokami.")}\\sub`,
+    ]) {
+      writeFileSync(join(localAppData, "Sokami", "bootstrap.json"), JSON.stringify({ home: bypassPath }), "utf8");
+      runHelper("resolve", {
+        LOCALAPPDATA: localAppData,
+        USERPROFILE: userProfile,
+        SOKAMI_UNINST_DIR: uninstDir,
+        SOKAMI_OUT_FILE: outFile,
+      });
+      assert.equal(
+        readFileSync(outFile, "utf16le").split(/\r?\n/u)[0],
+        "invalid",
+        `expected bypass path "${bypassPath}" to be rejected`,
+      );
+    }
   });
 
   it("preserves runtime DPAPI directory and bootstrap.json when SOKAMI_DEL_HOME is rejected or hash mismatches", () => {
@@ -204,6 +250,25 @@ describe("NSIS uninst-helper.ps1 (P0-5 reparse-point-safe delete & validation)",
     });
 
     assert.equal(existsSync(validHome), false);
+    assert.equal(readFileSync(join(siblingRuntime, "Local State"), "utf8"), "sibling-key");
+
+    // When bootstrap.json is corrupted (`invalid`), NSIS passes SOKAMI_DEL_BOOTSTRAP_ONLY=1 with empty SOKAMI_DEL_HOME:
+    // bootstrap.json must be removed while unrelated sibling runtime directories remain intact.
+    const corruptBoot = join(localAppData, "Sokami", "bootstrap.json");
+    writeFileSync(corruptBoot, "{corrupt json", "utf8");
+    runHelper("delete", {
+      LOCALAPPDATA: localAppData,
+      USERPROFILE: userProfile,
+      SOKAMI_UNINST_DIR: uninstDir,
+      SOKAMI_DEL_HOME: "",
+      SOKAMI_DEL_HASH: "",
+      SOKAMI_DEL_BOOTSTRAP_ONLY: "1",
+    });
+    assert.equal(
+      existsSync(corruptBoot),
+      false,
+      "corrupt bootstrap.json must be deleted when SOKAMI_DEL_BOOTSTRAP_ONLY=1",
+    );
     assert.equal(readFileSync(join(siblingRuntime, "Local State"), "utf8"), "sibling-key");
   });
 });

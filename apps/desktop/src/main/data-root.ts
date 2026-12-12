@@ -2,7 +2,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, join, posix, win32 } from "node:path";
 import { z } from "zod";
 
 /** Matches Windows reserved DOS device names (with optional extension after `.`). */
@@ -25,7 +25,7 @@ export function isFullAbsolutePath(value: string, platform: NodeJS.Platform = pr
     }
     return true;
   }
-  return isAbsolute(value);
+  return posix.isAbsolute(value);
 }
 
 /** Where the active Sokami home directory came from. */
@@ -94,12 +94,16 @@ const bootstrapSchema = z.strictObject({
   pendingLocalStateFrom: z.string().min(1).exactOptional(),
 });
 
+function pathFor(platform: NodeJS.Platform): typeof win32 | typeof posix {
+  return platform === "win32" ? win32 : posix;
+}
+
 /**
  * Normalizes a home directory path for stable hashing and containment comparisons: resolves separators, strips
  * trailing slashes (except drive/filesystem roots), and lowercases on Windows.
  */
 export function normalizeHomePath(root: string, platform: NodeJS.Platform = process.platform): string {
-  const resolved = resolve(root);
+  const resolved = pathFor(platform).resolve(root);
   const trimmed =
     platform === "win32"
       ? /^[a-zA-Z]:\\$/.test(resolved)
@@ -135,13 +139,13 @@ export function resolveLocalAppData(
   if (platform === "win32") {
     const local = env.LOCALAPPDATA;
     if (local !== undefined && local !== "" && isFullAbsolutePath(local, platform)) return local;
-    return join(homeDir, "AppData", "Local");
+    return win32.join(homeDir, "AppData", "Local");
   }
   return appData;
 }
 
 /** Reads and validates `bootstrap.json`. Returns `null` when the file does not exist. */
-export function readBootstrap(path: string): BootstrapData | null {
+export function readBootstrap(path: string, platform: NodeJS.Platform = process.platform): BootstrapData | null {
   let raw: string;
   try {
     raw = readFileSync(path, "utf8");
@@ -160,10 +164,13 @@ export function readBootstrap(path: string): BootstrapData | null {
     const first = checked.error.issues[0];
     throw new BootstrapInvalidError(path, first === undefined ? "invalid shape" : first.message);
   }
-  if (!isFullAbsolutePath(checked.data.home)) {
+  if (!isFullAbsolutePath(checked.data.home, platform)) {
     throw new BootstrapInvalidError(path, `home must be an absolute path: ${checked.data.home}`);
   }
-  if (checked.data.pendingLocalStateFrom !== undefined && !isFullAbsolutePath(checked.data.pendingLocalStateFrom)) {
+  if (
+    checked.data.pendingLocalStateFrom !== undefined &&
+    !isFullAbsolutePath(checked.data.pendingLocalStateFrom, platform)
+  ) {
     throw new BootstrapInvalidError(
       path,
       `pendingLocalStateFrom must be an absolute path: ${checked.data.pendingLocalStateFrom}`,
@@ -206,6 +213,7 @@ export interface ResolveDataPathsOptions {
  */
 export function resolveDataPaths(options: ResolveDataPathsOptions): ResolvedDataPaths {
   const platform = options.platform ?? process.platform;
+  const targetPath = pathFor(platform);
   const localAppData =
     options.localAppData ?? resolveLocalAppData(options.env, options.homeDir, options.appData, platform);
   const localRoot = join(localAppData, "Sokami");
@@ -219,16 +227,16 @@ export function resolveDataPaths(options: ResolveDataPathsOptions): ResolvedData
   const override = options.env.SOKAMI_HOME;
   if (override !== undefined && override !== "") {
     if (!isFullAbsolutePath(override, platform)) throw new HomeDirNotAbsoluteError(override);
-    root = resolve(override);
+    root = targetPath.resolve(override);
     source = "env";
   } else {
-    const boot = readBootstrap(bootstrap);
+    const boot = readBootstrap(bootstrap, platform);
     if (boot !== null) {
-      root = resolve(boot.home);
+      root = targetPath.resolve(boot.home);
       source = "custom";
       pendingLocalStateFrom = boot.pendingLocalStateFrom;
     } else {
-      root = join(options.homeDir, ".sokami");
+      root = targetPath.join(options.homeDir, ".sokami");
       source = "default";
     }
   }
@@ -237,15 +245,15 @@ export function resolveDataPaths(options: ResolveDataPathsOptions): ResolvedData
     paths: {
       root,
       source,
-      data: join(root, "data"),
-      credentials: join(root, "credentials"),
-      logs: join(root, "logs"),
-      plugins: join(root, "plugins"),
+      data: targetPath.join(root, "data"),
+      credentials: targetPath.join(root, "credentials"),
+      logs: targetPath.join(root, "logs"),
+      plugins: targetPath.join(root, "plugins"),
       electron: runtimeDirForHome(runtimeRoot, root, platform),
       bootstrap,
       runtimeRoot,
-      profilePatch: join(root, "profile.patch.json"),
-      windowState: join(root, "window-state.json"),
+      profilePatch: targetPath.join(root, "profile.patch.json"),
+      windowState: targetPath.join(root, "window-state.json"),
     },
     pendingLocalStateFrom,
   };

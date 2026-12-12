@@ -53,6 +53,9 @@ export default defineConfig({
     define: {
       __SOKAMI_UPDATE_FEED_URL__: JSON.stringify(process.env.SOKAMI_UPDATE_FEED_URL ?? ""),
       __SOKAMI_RELEASE_PAGE_URL__: JSON.stringify(process.env.SOKAMI_RELEASE_PAGE_URL ?? ""),
+      __SOKAMI_UPDATE_PUBLIC_KEY__: JSON.stringify(process.env.SOKAMI_UPDATE_PUBLIC_KEY ?? ""),
+      __SOKAMI_UPDATE_REQUIRE_AUTHENTICODE__: JSON.stringify(process.env.SOKAMI_UPDATE_REQUIRE_AUTHENTICODE ?? ""),
+      __SOKAMI_UPDATE_PUBLISHER_THUMBPRINTS__: JSON.stringify(process.env.SOKAMI_UPDATE_PUBLISHER_THUMBPRINTS ?? ""),
     },
     build: {
       rollupOptions: {
@@ -70,6 +73,8 @@ export default defineConfig({
           index: resolve(import.meta.dirname, "src/main/index.ts"),
           // The Host entry is built next to the main process, which forks it as `host.js`.
           host: resolve(import.meta.dirname, "../host/src/main.ts"),
+          // Companion Windows zero-UAC ACL restricted-token runner invoked by `@sokami/host-sandbox`.
+          "win-acl-runner": resolve(import.meta.dirname, "../../plugins/host/sandbox/src/win-acl-runner.ts"),
         },
       },
     },

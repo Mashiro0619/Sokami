@@ -21,13 +21,19 @@ test("parseSystemUsesLightThemeDword follows explicit Windows DWORD before fallb
 });
 
 test("resolveTrayIconPaths and resolveTrayIconPath select unambiguous dark/light taskbar variants", () => {
-  const packagedPaths = resolveTrayIconPaths(true, join("app", "resources"), join("app", "out", "main"));
-  assert.equal(resolveTrayIconPath(packagedPaths, "dark"), join("app", "resources", "tray-on-dark.ico"));
-  assert.equal(resolveTrayIconPath(packagedPaths, "light"), join("app", "resources", "tray-on-light.ico"));
+  const packagedWin = resolveTrayIconPaths(true, join("app", "resources"), join("app", "out", "main"), "win32");
+  assert.equal(resolveTrayIconPath(packagedWin, "dark"), join("app", "resources", "tray-on-dark.ico"));
+  assert.equal(resolveTrayIconPath(packagedWin, "light"), join("app", "resources", "tray-on-light.ico"));
 
-  const devPaths = resolveTrayIconPaths(false, "unused", join("repo", "apps", "desktop", "out", "main"));
-  assert.equal(resolveTrayIconPath(devPaths, "dark"), join("repo", "apps", "desktop", "build", "tray-on-dark.ico"));
-  assert.equal(resolveTrayIconPath(devPaths, "light"), join("repo", "apps", "desktop", "build", "tray-on-light.ico"));
+  const devWin = resolveTrayIconPaths(false, "unused", join("repo", "apps", "desktop", "out", "main"), "win32");
+  assert.equal(resolveTrayIconPath(devWin, "dark"), join("repo", "apps", "desktop", "build", "tray-on-dark.ico"));
+  assert.equal(resolveTrayIconPath(devWin, "light"), join("repo", "apps", "desktop", "build", "tray-on-light.ico"));
+
+  for (const platform of ["darwin", "linux"] as const) {
+    const packagedPosix = resolveTrayIconPaths(true, join("app", "resources"), join("app", "out", "main"), platform);
+    assert.equal(resolveTrayIconPath(packagedPosix, "dark"), join("app", "resources", "tray-on-dark.png"));
+    assert.equal(resolveTrayIconPath(packagedPosix, "light"), join("app", "resources", "tray-on-light.png"));
+  }
 });
 
 test("readWindowsTaskbarTheme returns a valid TrayTheme without throwing", () => {
@@ -35,7 +41,7 @@ test("readWindowsTaskbarTheme returns a valid TrayTheme without throwing", () =>
   assert.ok(theme === "dark" || theme === "light");
 });
 
-test("committed desktop app and tray ICO files exist with multi-resolution headers", () => {
+test("committed desktop app and tray ICO and PNG files exist with expected dimensions", () => {
   const buildDir = resolve(import.meta.dirname, "..", "..", "build");
   const expected: readonly [string, readonly number[]][] = [
     ["icon.ico", [16, 24, 32, 48, 64, 128, 256]],
@@ -58,5 +64,20 @@ test("committed desktop app and tray ICO files exist with multi-resolution heade
       actualSizes.push(w);
     }
     assert.deepEqual(actualSizes, [...sizes], `${name} frame sizes`);
+  }
+
+  const expectedPngs: readonly [string, number][] = [
+    ["icon.png", 512],
+    ["tray-on-dark.png", 32],
+    ["tray-on-light.png", 32],
+  ];
+  const pngSig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  for (const [name, size] of expectedPngs) {
+    const filePath = resolve(buildDir, name);
+    assert.ok(existsSync(filePath), `missing ${name}`);
+    const buf = readFileSync(filePath);
+    assert.ok(buf.byteLength >= 33 && buf.subarray(0, 8).equals(pngSig), `${name} PNG signature`);
+    assert.equal(buf.readUInt32BE(16), size, `${name} width`);
+    assert.equal(buf.readUInt32BE(20), size, `${name} height`);
   }
 });

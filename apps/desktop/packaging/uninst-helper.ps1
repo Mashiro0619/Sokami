@@ -8,10 +8,66 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+if (-not ('SokamiUninstWin32' -as [type])) {
+  Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class SokamiUninstWin32 {
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  public static extern uint GetLongPathNameW(string lpszShortPath, StringBuilder lpszLongPath, uint cchBuffer);
+}
+"@ -ErrorAction Stop
+}
+
+function Resolve-WinLongPath([string]$fullPath) {
+  if ([string]::IsNullOrWhiteSpace($fullPath)) { return $fullPath }
+  $cur = $fullPath.TrimEnd('\')
+  $tail = New-Object 'System.Collections.Generic.List[string]'
+  while ($cur -and $cur.Length -gt 3 -and -not ([IO.Directory]::Exists($cur) -or [IO.File]::Exists($cur))) {
+    $leaf = Split-Path -Leaf $cur
+    $parent = Split-Path -Parent $cur
+    if (-not $parent -or $parent -eq $cur) { break }
+    $tail.Add($leaf)
+    $cur = $parent.TrimEnd('\')
+  }
+  $resolved = $cur
+  if ([IO.Directory]::Exists($cur) -or [IO.File]::Exists($cur)) {
+    $sb = New-Object System.Text.StringBuilder 1024
+    $len = [SokamiUninstWin32]::GetLongPathNameW($cur, $sb, [uint32]$sb.Capacity)
+    if ($len -gt $sb.Capacity) {
+      $sb = New-Object System.Text.StringBuilder ([int]$len + 1)
+      $len = [SokamiUninstWin32]::GetLongPathNameW($cur, $sb, [uint32]$sb.Capacity)
+    }
+    if ($len -gt 0 -and $len -lt $sb.Capacity) {
+      $resolved = $sb.ToString().TrimEnd('\')
+    }
+  }
+  for ($i = $tail.Count - 1; $i -ge 0; $i--) {
+    $resolved = Join-Path $resolved $tail[$i]
+  }
+  return $resolved
+}
+
+function Test-SuspiciousWinPathSegments([string]$pathStr) {
+  if ([string]::IsNullOrEmpty($pathStr) -or $pathStr.Length -lt 3) { return $true }
+  $rest = $pathStr.Substring(2)
+  $segs = $rest -split '[\\/]+'
+  foreach ($seg in $segs) {
+    if ($seg.Length -eq 0 -or $seg -eq '.' -or $seg -eq '..') { continue }
+    # Reject trailing spaces or dots (Win32 strips them silently on intermediate/leaf segments, bypassing string checks).
+    if ($seg -match '[\s\.]$') { return $true }
+    # Reject Windows 8.3 short-name tilde aliases (e.g. PROGRA~1, SOKAMI~1, MICROS~2.NET).
+    if ($seg -match '~\d+(?:\.[^.]+)?$') { return $true }
+  }
+  return $false
+}
+
 function Normalize-WinPath([string]$raw) {
   if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
   try {
-    return [IO.Path]::GetFullPath($raw.Trim()).TrimEnd('\').ToLowerInvariant()
+    $full = [IO.Path]::GetFullPath($raw.Trim()).TrimEnd('\')
+    return (Resolve-WinLongPath $full).TrimEnd('\').ToLowerInvariant()
   } catch {
     return $null
   }
@@ -96,31 +152,35 @@ function Get-KnownUserFolders() {
   return $folders
 }
 
-function Test-SafeHomePath([string]$raw, [string]$uninstDir) {
+function Test-SafeHomePath([object]$raw, [string]$uninstDir) {
   if (-not ($raw -is [string])) { return $null }
   if ($raw.Length -eq 0 -or $raw.Length -ge 900) { return $null }
   if ($raw -notmatch '^[A-Za-z]:[\\/]') { return $null }
   if ($raw -match '[\x00-\x1f*?<>|]') { return $null }
   if ($raw.StartsWith('\\')) { return $null }
+  if (Test-SuspiciousWinPathSegments $raw) { return $null }
 
   $full = $null
   try {
     $full = [IO.Path]::GetFullPath($raw).TrimEnd('\')
+    $full = (Resolve-WinLongPath $full).TrimEnd('\')
   } catch {
     return $null
   }
   if (-not $full -or $full.Length -ge 900 -or ($full -notmatch '^[A-Za-z]:\\.+')) {
     return $null
   }
+  if (Test-SuspiciousWinPathSegments $full) { return $null }
   $low = $full.ToLowerInvariant()
   $driveRoot = Normalize-WinPath ([IO.Path]::GetPathRoot($full))
 
   $localPrograms = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "Programs" } else { $null }
-  # Prefixes whose descendants must never be auto-deleted (includes 64-bit ProgramW6432 and %LOCALAPPDATA%\Programs\).
+  $localSokami = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "Sokami" } else { $null }
+  # Prefixes whose descendants must never be auto-deleted (includes 64-bit ProgramW6432, %LOCALAPPDATA%\Programs\, and %LOCALAPPDATA%\Sokami\ to protect sibling portable/zip DPAPI Local State keys).
   $prefixBlocked = @(
     $env:WINDIR, $env:SystemRoot, $env:ProgramW6432, $env:ProgramFiles,
     ${env:ProgramFiles(x86)}, $env:CommonProgramW6432, $env:CommonProgramFiles,
-    ${env:CommonProgramFiles(x86)}, $env:ProgramData, $localPrograms, $uninstDir
+    ${env:CommonProgramFiles(x86)}, $env:ProgramData, $localPrograms, $localSokami, $uninstDir
   ) | ForEach-Object { Normalize-WinPath $_ } | Where-Object { $_ }
 
   # Protected roots whose strict ancestors (e.g. C:\Users, %USERPROFILE%\AppData) must never be auto-deleted.
@@ -255,11 +315,13 @@ if ($Action -eq "resolve") {
       $bootPath = Join-Path $localAppData "Sokami\bootstrap.json"
       if ([IO.File]::Exists($bootPath) -and -not (Has-ReparsePointInChain $bootPath)) {
         $json = Get-Content -LiteralPath $bootPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        $safe = Test-SafeHomePath $json.home $uninstDir
-        if ($safe) {
-          $status = "custom"
-          $resolvedPath = $safe
-          $hash = Get-RuntimeHash $safe
+        if ($json -is [pscustomobject] -and ($json.PSObject.Properties.Name -contains "home") -and ($json.home -is [string])) {
+          $safe = Test-SafeHomePath $json.home $uninstDir
+          if ($safe) {
+            $status = "custom"
+            $resolvedPath = $safe
+            $hash = Get-RuntimeHash $safe
+          }
         }
       } elseif (-not [IO.File]::Exists($bootPath) -and -not [string]::IsNullOrWhiteSpace($userProfile)) {
         $defaultHome = Join-Path $userProfile ".sokami"
@@ -289,6 +351,7 @@ if ($Action -eq "delete") {
   $localAppData = $env:LOCALAPPDATA
   $delHome = $env:SOKAMI_DEL_HOME
   $delHash = $env:SOKAMI_DEL_HASH
+  $delBootstrapOnly = ($env:SOKAMI_DEL_BOOTSTRAP_ONLY -eq "1")
 
   $deletedHomeSafe = $null
   if (-not [string]::IsNullOrWhiteSpace($delHome)) {
@@ -301,22 +364,27 @@ if ($Action -eq "delete") {
     }
   }
 
-  if ($deletedHomeSafe -and -not [string]::IsNullOrWhiteSpace($localAppData)) {
+  if (($deletedHomeSafe -or $delBootstrapOnly) -and -not [string]::IsNullOrWhiteSpace($localAppData)) {
     $localRoot = Join-Path $localAppData "Sokami"
     if ([IO.Directory]::Exists($localRoot) -and -not (Has-ReparsePointInChain $localRoot)) {
-      $computedHash = Get-RuntimeHash $deletedHomeSafe
-      if (
-        $computedHash -match '^[0-9a-f]{16}$' -and
-        ([string]::IsNullOrWhiteSpace($delHash) -or $delHash -eq $computedHash)
-      ) {
-        $runtimeDir = Join-Path $localRoot ("runtime\" + $computedHash)
-        Remove-ReparseSafeTree $runtimeDir
+      if ($deletedHomeSafe) {
+        $computedHash = Get-RuntimeHash $deletedHomeSafe
+        if (
+          $computedHash -match '^[0-9a-f]{16}$' -and
+          ([string]::IsNullOrWhiteSpace($delHash) -or $delHash -eq $computedHash)
+        ) {
+          $runtimeDir = Join-Path $localRoot ("runtime\" + $computedHash)
+          Remove-ReparseSafeTree $runtimeDir
+        }
       }
       $bootPath = Join-Path $localRoot "bootstrap.json"
       if ([IO.File]::Exists($bootPath)) {
         try {
           $ba = [IO.File]::GetAttributes($bootPath)
           if (($ba -band [IO.FileAttributes]::ReparsePoint) -eq 0) {
+            if (($ba -band [IO.FileAttributes]::ReadOnly) -ne 0) {
+              [IO.File]::SetAttributes($bootPath, ($ba -band (-bnot [IO.FileAttributes]::ReadOnly)))
+            }
             [IO.File]::Delete($bootPath)
           }
         } catch {}

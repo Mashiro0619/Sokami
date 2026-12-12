@@ -525,3 +525,33 @@ export function formatCompactAxTree(
 
   return { text: lines.join("\n"), count: lines.length, truncated };
 }
+
+export type BrowserConsoleLevel = "error" | "warning" | "info" | "debug";
+
+const CONSOLE_LEVEL_SEVERITY: Record<BrowserConsoleLevel, number> = {
+  error: 0,
+  warning: 1,
+  info: 2,
+  debug: 3,
+};
+
+/** Removes `Sokami/<ver>` and `Electron/<ver>` tokens from the default Chromium UA so modern web apps don't block the preview. */
+export function sanitizeBrowserUserAgent(rawUa: string): string {
+  return rawUa
+    .replace(/\s+Sokami\/[^\s]+/gi, "")
+    .replace(/\s+Electron\/[^\s]+/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+/** Filters console logs by cumulative severity threshold (`error` <= `warning` <= `info` <= `debug`). */
+export function filterConsoleLogsByLevel<T extends { readonly level: BrowserConsoleLevel }>(
+  logs: readonly T[],
+  level: string | undefined,
+): T[] {
+  if (level !== "error" && level !== "warning" && level !== "info" && level !== "debug") {
+    return [...logs];
+  }
+  const threshold = CONSOLE_LEVEL_SEVERITY[level];
+  return logs.filter((entry) => CONSOLE_LEVEL_SEVERITY[entry.level] <= threshold);
+}

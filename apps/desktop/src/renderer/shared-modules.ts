@@ -3,6 +3,8 @@
 
 import * as cordis from "@deepseek-ai/cordis";
 import * as contracts from "@sokami/contracts";
+import * as pluginSdk from "@sokami/plugin-sdk";
+import * as pluginSdkDesktop from "@sokami/plugin-sdk/desktop";
 import * as store from "@sokami/store";
 import * as lucideReact from "lucide-react";
 import * as react from "react";
@@ -45,6 +47,8 @@ function buildSharedModuleMap(): ReadonlyMap<string, unknown> {
     ["react-dom/client", reactDomClient],
     ["@deepseek-ai/cordis", cordis],
     ["@sokami/contracts", contracts],
+    ["@sokami/plugin-sdk", pluginSdk],
+    ["@sokami/plugin-sdk/desktop", pluginSdkDesktop],
     ["@sokami/store", store],
     ["lucide-react", lucideReact],
     ["zod", zod],

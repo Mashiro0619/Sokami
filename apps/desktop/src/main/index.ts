@@ -78,6 +78,9 @@ import { cascadeBounds, fitBounds, readWindowState, type WindowState } from "./w
 
 declare const __SOKAMI_UPDATE_FEED_URL__: string | undefined;
 declare const __SOKAMI_RELEASE_PAGE_URL__: string | undefined;
+declare const __SOKAMI_UPDATE_PUBLIC_KEY__: string | undefined;
+declare const __SOKAMI_UPDATE_REQUIRE_AUTHENTICODE__: string | undefined;
+declare const __SOKAMI_UPDATE_PUBLISHER_THUMBPRINTS__: string | undefined;
 
 const packaged = app.isPackaged;
 const MAX_OPEN_WINDOWS = 16;
@@ -366,6 +369,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
   const browser = createBrowserManager({
     log,
     installMode,
+    downloadRoot: join(paths.data, "tmp", "browser-downloads"),
     onEvent: (event, payload) => {
       hostNotifyBrowserEvent?.(event, payload);
     },
@@ -444,6 +448,16 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
 
   const feedUrl = readBuildDefine(() => __SOKAMI_UPDATE_FEED_URL__);
   const releasePageUrl = readBuildDefine(() => __SOKAMI_RELEASE_PAGE_URL__);
+  const updatePublicKey = readBuildDefine(() => __SOKAMI_UPDATE_PUBLIC_KEY__);
+  const requireAuthenticode = readBuildDefine(() => __SOKAMI_UPDATE_REQUIRE_AUTHENTICODE__) === "1";
+  const publisherThumbprintsRaw = readBuildDefine(() => __SOKAMI_UPDATE_PUBLISHER_THUMBPRINTS__);
+  const allowedPublisherThumbprints =
+    publisherThumbprintsRaw !== undefined
+      ? publisherThumbprintsRaw
+          .split(",")
+          .map((s) => s.trim())
+          .filter((s) => s !== "")
+      : undefined;
   // Declare before `createUpdateController` so callbacks never hit a TDZ ReferenceError.
   let trayRef: TrayController | undefined;
   const update = createUpdateController({
@@ -451,6 +465,11 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     installMode,
     ...(feedUrl !== undefined ? { feedUrl } : {}),
     ...(releasePageUrl !== undefined ? { releasePageUrl } : {}),
+    ...(updatePublicKey !== undefined ? { ed25519PublicKeyPem: updatePublicKey } : {}),
+    ...(requireAuthenticode ? { requireAuthenticode: true } : {}),
+    ...(allowedPublisherThumbprints !== undefined && allowedPublisherThumbprints.length > 0
+      ? { allowedPublisherThumbprints }
+      : {}),
     downloadDir: updatesDir,
     fetchFn: (input, init) => net.fetch(input instanceof URL ? input.href : input, init),
     autoCheck: feedUrl !== undefined && packaged,
@@ -469,9 +488,10 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
 
   const currentActivityCounts = () => computeActivityCounts(currentHostActivity, update.isDownloading());
 
+  const iconFile = process.platform === "win32" ? "icon.ico" : "icon.png";
   const iconPath = packaged
-    ? join(process.resourcesPath, "icon.ico")
-    : join(import.meta.dirname, "../../build/icon.ico");
+    ? join(process.resourcesPath, iconFile)
+    : join(import.meta.dirname, "../../build", iconFile);
   const trayIconPaths = resolveTrayIconPaths(packaged, process.resourcesPath, import.meta.dirname);
 
   let createAppWindowRef: ((options?: { readonly secondary?: boolean }) => BrowserWindow | undefined) | undefined;
@@ -663,6 +683,27 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     createChannel: () => new MessageChannelMain(),
     crypto: safeStorage,
     onBrowserCall: (action, params, signal) => browser.handleCall(action, params, signal),
+    onSelfIdentity: () => {
+      const pids = new Set<number>([process.pid]);
+      for (const metric of app.getAppMetrics()) {
+        if (typeof metric.pid === "number" && metric.pid > 0) pids.add(metric.pid);
+      }
+      const hwnds: string[] = [];
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (win.isDestroyed()) continue;
+        try {
+          const buf = win.getNativeWindowHandle();
+          if (buf.byteLength >= 8) {
+            hwnds.push(`0x${buf.readBigUInt64LE(0).toString(16)}`);
+          } else if (buf.byteLength >= 4) {
+            hwnds.push(`0x${buf.readUInt32LE(0).toString(16)}`);
+          }
+        } catch {
+          // Ignore platform handle read failures.
+        }
+      }
+      return { pids: [...pids], hwnds };
+    },
     forceKillPid: (pid) => {
       if (process.platform === "win32") {
         const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? process.env.windir ?? "C:\\Windows";
@@ -851,10 +892,14 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
   });
 
   async function openChromiumLicenses(): Promise<void> {
-    const candidates = [join(dirname(process.execPath), "LICENSES.chromium.html")];
+    const candidates = [
+      join(dirname(process.execPath), "LICENSES.chromium.html"),
+      join(process.resourcesPath, "LICENSES.chromium.html"),
+      resolve(dirname(process.execPath), "..", "..", "..", "LICENSES.chromium.html"),
+    ];
     const target = candidates.find((p) => existsSync(p));
     if (target === undefined) {
-      throw new Error("LICENSES.chromium.html not found alongside executable");
+      throw new Error("LICENSES.chromium.html not found alongside executable or resources directory");
     }
     const failure = await shell.openPath(target);
     if (failure !== "") throw new Error(failure);
@@ -869,6 +914,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     browser,
     isIsolatedBrowserSession: (target) => browser.isIsolatedSession(target),
     stageArtifact: (request) => artifacts.stage(request),
+    releaseArtifact: (url) => artifacts.release(url),
     log,
     origins,
     windowOf: (sender) => BrowserWindow.fromWebContents(sender),

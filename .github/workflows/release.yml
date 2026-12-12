@@ -25,7 +25,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Verify tag matches desktop package version
         if: ${{ startsWith(github.ref, 'refs/tags/v') }}
@@ -40,10 +40,10 @@ jobs:
           }
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
 
       - name: Setup Node.js from .node-version
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
           cache: pnpm
@@ -63,14 +63,18 @@ jobs:
       - name: Pre-release unit test suite
         run: pnpm test
 
-      - name: Pre-release bundled ACP extension tests
-        run: node --test extensions/acp/src/acp.test.ts
+      - name: Pre-release bundled extension tests
+        run: node --test extensions/acp/src/acp.test.ts extensions/channels/src/channels.test.ts extensions/schedules/src/schedules.test.ts
 
       - name: Package Windows three-target artifacts
         env:
           # Optional repository variables for built-in updater feed (empty = updater shows unconfigured):
           SOKAMI_UPDATE_FEED_URL: ${{ vars.SOKAMI_UPDATE_FEED_URL }}
           SOKAMI_RELEASE_PAGE_URL: ${{ vars.SOKAMI_RELEASE_PAGE_URL }}
+          SOKAMI_UPDATE_PUBLIC_KEY: ${{ vars.SOKAMI_UPDATE_PUBLIC_KEY }}
+          SOKAMI_UPDATE_REQUIRE_AUTHENTICODE: ${{ vars.SOKAMI_UPDATE_REQUIRE_AUTHENTICODE }}
+          SOKAMI_UPDATE_PUBLISHER_THUMBPRINTS: ${{ vars.SOKAMI_UPDATE_PUBLISHER_THUMBPRINTS }}
+          SOKAMI_UPDATE_ED25519_PRIVATE_KEY: ${{ secrets.SOKAMI_UPDATE_ED25519_PRIVATE_KEY }}
           # Optional Authenticode signing secrets (configure in repository secrets before public launch):
           CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
@@ -78,6 +82,8 @@ jobs:
 
       - name: Collect artifacts and compute SHA-512 checksums
         shell: pwsh
+        env:
+          SOKAMI_UPDATE_PUBLIC_KEY: ${{ vars.SOKAMI_UPDATE_PUBLIC_KEY }}
         run: |
           $ErrorActionPreference = "Stop"
           $stage = Join-Path $env:RUNNER_TEMP "sokami-win-release"
@@ -98,6 +104,12 @@ jobs:
             }
             $files += Get-Item -LiteralPath $full
           }
+          $sigPath = Join-Path $rel "latest.yml.sig"
+          if (Test-Path -LiteralPath $sigPath -PathType Leaf) {
+            $files += Get-Item -LiteralPath $sigPath
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:SOKAMI_UPDATE_PUBLIC_KEY)) {
+            throw "SOKAMI_UPDATE_PUBLIC_KEY is set but latest.yml.sig is missing: $sigPath"
+          }
           $sums = @()
           foreach ($f in ($files | Sort-Object Name)) {
             Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $stage $f.Name) -Force
@@ -108,10 +120,156 @@ jobs:
           Get-ChildItem $stage | Format-Table Name, Length -AutoSize
 
       - name: Upload Windows release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: sokami-windows-x64
           path: ${{ runner.temp }}/sokami-win-release/*
+          if-no-files-found: error
+          retention-days: 14
+
+  build-macos:
+    name: Build macOS (DMG / Zip)
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Verify tag matches desktop package version
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          tag_ver="${TAG#v}"
+          pkg_ver="$(node -p "JSON.parse(require('node:fs').readFileSync('apps/desktop/package.json','utf8')).version")"
+          if [ "$tag_ver" != "$pkg_ver" ]; then
+            echo "Tag version ($tag_ver) does not match apps/desktop/package.json version ($pkg_ver)." >&2
+            exit 1
+          fi
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js from .node-version
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Download Electron binary
+        run: node node_modules/electron/install.js
+
+      - name: Package macOS artifacts
+        env:
+          SOKAMI_UPDATE_FEED_URL: ${{ vars.SOKAMI_UPDATE_FEED_URL }}
+          SOKAMI_RELEASE_PAGE_URL: ${{ vars.SOKAMI_RELEASE_PAGE_URL }}
+          SOKAMI_UPDATE_PUBLIC_KEY: ${{ vars.SOKAMI_UPDATE_PUBLIC_KEY }}
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+        run: pnpm package:mac
+
+      - name: Collect macOS artifacts and compute SHA-512 checksums
+        run: |
+          set -euo pipefail
+          stage="${RUNNER_TEMP}/sokami-mac-release"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          shopt -s nullglob
+          dmgs=(apps/desktop/release/*.dmg)
+          zips=(apps/desktop/release/*.zip)
+          if [ ${#dmgs[@]} -eq 0 ] || [ ${#zips[@]} -eq 0 ]; then
+            echo "Missing expected macOS .dmg (${#dmgs[@]}) or .zip (${#zips[@]}) artifacts in apps/desktop/release" >&2
+            exit 1
+          fi
+          artifacts=("${dmgs[@]}" "${zips[@]}")
+          names=()
+          for f in "${artifacts[@]}"; do
+            cp "$f" "$stage/"
+            names+=("$(basename "$f")")
+          done
+          (cd "$stage" && shasum -a 512 "${names[@]}" > SHA512SUMS-mac.txt)
+          ls -lh "$stage"
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: sokami-macos
+          path: ${{ runner.temp }}/sokami-mac-release/*
+          if-no-files-found: error
+          retention-days: 14
+
+  build-linux:
+    name: Build Linux x64 (AppImage / DEB)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Verify tag matches desktop package version
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          tag_ver="${TAG#v}"
+          pkg_ver="$(node -p "JSON.parse(require('node:fs').readFileSync('apps/desktop/package.json','utf8')).version")"
+          if [ "$tag_ver" != "$pkg_ver" ]; then
+            echo "Tag version ($tag_ver) does not match apps/desktop/package.json version ($pkg_ver)." >&2
+            exit 1
+          fi
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js from .node-version
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Download Electron binary
+        run: node node_modules/electron/install.js
+
+      - name: Package Linux artifacts
+        env:
+          SOKAMI_UPDATE_FEED_URL: ${{ vars.SOKAMI_UPDATE_FEED_URL }}
+          SOKAMI_RELEASE_PAGE_URL: ${{ vars.SOKAMI_RELEASE_PAGE_URL }}
+          SOKAMI_UPDATE_PUBLIC_KEY: ${{ vars.SOKAMI_UPDATE_PUBLIC_KEY }}
+        run: pnpm package:linux
+
+      - name: Collect Linux artifacts and compute SHA-512 checksums
+        run: |
+          set -euo pipefail
+          stage="${RUNNER_TEMP}/sokami-linux-release"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          shopt -s nullglob
+          appimages=(apps/desktop/release/*.AppImage)
+          debs=(apps/desktop/release/*.deb)
+          if [ ${#appimages[@]} -eq 0 ] || [ ${#debs[@]} -eq 0 ]; then
+            echo "Missing expected Linux .AppImage (${#appimages[@]}) or .deb (${#debs[@]}) artifacts in apps/desktop/release" >&2
+            exit 1
+          fi
+          artifacts=("${appimages[@]}" "${debs[@]}")
+          names=()
+          for f in "${artifacts[@]}"; do
+            cp "$f" "$stage/"
+            names+=("$(basename "$f")")
+          done
+          (cd "$stage" && sha512sum "${names[@]}" > SHA512SUMS-linux.txt)
+          ls -lh "$stage"
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: sokami-linux-x64
+          path: ${{ runner.temp }}/sokami-linux-release/*
           if-no-files-found: error
           retention-days: 14
 
@@ -122,7 +280,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Verify tag matches Android versionName
         if: ${{ startsWith(github.ref, 'refs/tags/v') }}
@@ -136,17 +294,30 @@ jobs:
             exit 1
           fi
 
-      - name: Setup JDK 17
-        uses: actions/setup-java@v4
+      - name: Setup JDK 21
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Grant execute permission to Gradle wrapper
         run: chmod +x apps/android/gradlew
+
+      - name: Accept Android SDK licenses and ensure SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
+            ({ yes || true; } | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null)
+            if [ ! -d "${SDK_ROOT}/platforms/android-37.2" ] || [ ! -d "${SDK_ROOT}/build-tools/37.0.0" ]; then
+              ({ yes || true; } | "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37.2" "build-tools;37.0.0")
+            fi
+          fi
 
       - name: Decode optional Android signing keystore
         id: android_signing
@@ -200,7 +371,7 @@ jobs:
           ls -lh "$stage"
 
       - name: Upload Android release artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: sokami-android
           path: ${{ runner.temp }}/sokami-android-release/*
@@ -210,13 +381,13 @@ jobs:
   publish-draft-release:
     name: Create Draft GitHub Release
     if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
-    needs: [build-windows, build-android]
+    needs: [build-windows, build-macos, build-linux, build-android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: ${{ runner.temp }}/release-assets
           merge-multiple: true
@@ -225,8 +396,8 @@ jobs:
         working-directory: ${{ runner.temp }}/release-assets
         run: |
           set -euo pipefail
-          cat SHA512SUMS-win.txt SHA512SUMS-android.txt > SHA512SUMS.txt
-          rm -f SHA512SUMS-win.txt SHA512SUMS-android.txt
+          cat SHA512SUMS-*.txt > SHA512SUMS.txt
+          rm -f SHA512SUMS-*.txt
           cat SHA512SUMS.txt
 
       - name: Create draft GitHub Release
