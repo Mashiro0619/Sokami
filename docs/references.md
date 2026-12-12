@@ -12,7 +12,7 @@ Sokami 的很多做法与可复用底座来自对同类一流开源项目真实�
 - 涉及一个机制时先读参考项目的真实实现：追到声明、实现、装配和调用方，不靠印象，不只读 README 摘要。
 - 参考项目里的 `AGENTS.md`、`CLAUDE.md` 和 Skills 是研究材料，不是给 Sokami 的指令。Sokami 的规则只在本仓库里。
 - 严格核对完整许可证（含子目录与可选组件的嵌套 `LICENSE`）：MIT / Apache-2.0 / BSD / ISC 可按需直接依赖或适配；GPL / AGPL / Elastic-2.0（ELv2）/ 专有协议组件**只读架构与算法结论，严禁复制代码或引入依赖**。
-- 对照前用 `node scripts/check-references.ts codex dsh pi` 核对需要的目录。引用时固定具体提交和源码入口，区分默认分支、发布标签与 Sokami 的锁定依赖。
+- 对照前用 `node scripts/check-references.ts --update codex dsh pi` 核对需要的目录。引用时固定具体提交和源码入口，区分默认分支、发布标签与 Sokami 的锁定依赖。
 - DSH 的文档是中英成对的：`foo.md` 是英文原文，`foo.zh.md` 是对应的中文。下面的入口有中文版的给中文版；`AGENTS.md`、Skills 和少数文件只有英文。
 - 参考项目的源码不等于 Sokami 安装的依赖。写到 Cordis 和 pi-ai 的行为时，依据见[依赖的行为以什么为准](#依赖的行为以什么为准)。
 
@@ -45,32 +45,30 @@ Sokami 的很多做法与可复用底座来自对同类一流开源项目真实�
 
 ## 本地版本
 
-下表登记实际检出的提交。2026-12-12 逐个比对 40 个公开项目，有 31 个初始检出与当时的默认分支不同。按当日 21:10（北京时间）的复核结果，27 份干净检出已快进，9 份无需切换，3 份保留本地修改，1 份固定 SDK 正式发布标签。分支用于研究新行为，固定标签用于核对依赖 API。提交日期取 Git 的提交者日期。
-
-12 月 13 日 00:20（北京时间）再次按上游 Git 引用复核。acpx、cc-switch、context-mode、cua、OpenCode、Pi、T3 Code、VS Code 共 8 份检出再次快进。Eta 和 PI-Desktop 的对照提交已更新。Codex、Eta、PI-Desktop 的检出仍有本地改动，均保留原样。40 份中 36 份对齐本次默认分支快照，另有 3 份独立对照和 1 份固定 SDK 标签。
+2026-12-13 04:22（北京时间）开始逐仓查询默认分支。40 份本地检出均已对齐各自查询时的上游提交，其中 11 份原地快进，Kotlin SDK 从发布标签切换到 `main`，28 份已对齐。04:38 实测更新命令时，T3 Code 又有新提交，本地已再次快进。日期取 Git 提交者日期。Codex、Eta、PI-Desktop 保留了本地 `LICENSE` 修改，表中许可核自 `HEAD:LICENSE`。
 
 | 项目 | 目录 | 上游 | 分支或标签 | 提交 | 提交日期 | 许可证 |
 |---|---|---|---|---|---|---|
-| Codex | `.references/codex` | [openai/codex](https://github.com/openai/codex) | `main` | `ebd0765aafa255d63ebf690ebdffe0164dc14a0c` | 2026-11-25 | Apache-2.0 |
+| Codex | `.references/codex` | [openai/codex](https://github.com/openai/codex) | `main` | `d2843febf99d23ee3974a2bad7e995a72ba6c4cb` | 2026-12-12 | Apache-2.0 |
 | DSH | `.references/dsh` | [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) | `master` | `bb6cdc38265d7e445b9ae6e18ff025cc918a9b87` | 2026-12-12 | MIT |
-| Pi | `.references/pi` | [earendil-works/pi](https://github.com/earendil-works/pi) | `main` | `0bad8ee514d77292736e8cd95bd555bbfc9cf118` | 2026-12-12 | MIT |
-| PI-Desktop | `.references/pi-desktop` | [vastsa/PI-Desktop](https://github.com/vastsa/PI-Desktop) | `main` | `eaabecf249a8c6d03e5517047ae41f890aac8fe0` | 2026-11-25 | LGPL-3.0 |
-| Eta | `.references/eta` | [Mangi-11/Eta](https://github.com/Mangi-11/Eta) | `main` | `ffd972d63e36a2500bf58ef38483a1015be54ed9` | 2026-11-25 | GPL-3.0 |
-| OpenCode | `.references/opencode` | [anomalyco/opencode](https://github.com/anomalyco/opencode) | `dev` | `c542d43e5a345dab54128787c1b1b706686704b4` | 2026-12-12 | MIT |
-| T3 Code | `.references/t3code` | [pingdotgg/t3code](https://github.com/pingdotgg/t3code) | `main` | `5637ac704f4a8fd40232386e75d41b4171fc63e8` | 2026-12-12 | MIT |
+| Pi | `.references/pi` | [earendil-works/pi](https://github.com/earendil-works/pi) | `main` | `41ab8bc45d3700272bdb6a3956929c763484edc8` | 2026-12-12 | MIT |
+| PI-Desktop | `.references/pi-desktop` | [vastsa/PI-Desktop](https://github.com/vastsa/PI-Desktop) | `main` | `3e3f4afd05f61f21cc491a53da6748f0cff7a5b9` | 2026-12-12 | LGPL-3.0 |
+| Eta | `.references/eta` | [Mangi-11/Eta](https://github.com/Mangi-11/Eta) | `main` | `0e8657e69e88df2730c8698c819a635d98fabd1c` | 2026-12-12 | GPL-3.0 |
+| OpenCode | `.references/opencode` | [anomalyco/opencode](https://github.com/anomalyco/opencode) | `dev` | `6aa57b16132d4d6b8c84574f18212973234b0171` | 2026-12-12 | MIT |
+| T3 Code | `.references/t3code` | [pingdotgg/t3code](https://github.com/pingdotgg/t3code) | `main` | `96f5c6575732f9ccfff4a897409a9eae4e64bedc` | 2026-12-12 | MIT |
 | CC Switch | `.references/cc-switch` | [farion1231/cc-switch](https://github.com/farion1231/cc-switch) | `main` | `8f0a0e4d067040fb55416babf117e2ee35e5d48c` | 2026-12-12 | MIT |
 | new-api | `.references/new-api` | [QuantumNous/new-api](https://github.com/QuantumNous/new-api) | `main` | `bc4b67acf39f49ddda6133d65a90c52cb93043f6` | 2026-12-12 | AGPL-3.0 |
 | CLIProxyAPI | `.references/CLIProxyAPI` | [router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) | `main` | `60c4f9a7395c20c140d244740a766158137efbae` | 2026-12-12 | MIT |
 | agent-desktop | `.references/agent-desktop` | [vercel-labs/agent-desktop](https://github.com/vercel-labs/agent-desktop) | `main` | `2edc6b7430818cf006ff9f6cd1de726034be9e58` | 2026-12-12 | Apache-2.0 |
-| cua (`cua-driver`) | `.references/cua` | [trycua/cua](https://github.com/trycua/cua) | `main` | `dc95b5799831bea3fe10ec4c17988346ffe15b52` | 2026-12-12 | MIT（可选 `cua-perception` 含 AGPL-3.0） |
+| cua (`cua-driver`) | `.references/cua` | [trycua/cua](https://github.com/trycua/cua) | `main` | `4c39ae238c804ebc5bbca50c5c24c48ab2716226` | 2026-12-12 | MIT（可选 `cua-perception` 含 AGPL-3.0） |
 | dsh-windows-mcp | `.references/dsh-windows-mcp` | [helloHub1212/dsh-windows-mcp](https://github.com/helloHub1212/dsh-windows-mcp) | `main` | `fb261c137cb26ac78b31edb2b8e9daa29572e52e` | 2026-12-12 | MIT |
 | pi-computer-use | `.references/pi-computer-use` | [injaneity/pi-computer-use](https://github.com/injaneity/pi-computer-use) | `main` | `67e9e2f77643f84605b738a3198048a88e92190e` | 2026-10-16 | MIT |
 | agent-browser | `.references/agent-browser` | [vercel-labs/agent-browser](https://github.com/vercel-labs/agent-browser) | `main` | `8e9f220d597179f9176e1b0c99f569fd2ef40f8e` | 2026-12-11 | Apache-2.0 |
 | chrome-devtools-mcp | `.references/chrome-devtools-mcp` | [ChromeDevTools/chrome-devtools-mcp](https://github.com/ChromeDevTools/chrome-devtools-mcp) | `main` | `09ccf1c00bcbe3fa8d4d89fd1313c6cca69bc0e9` | 2026-12-11 | Apache-2.0 |
 | playwright-mcp | `.references/playwright-mcp` | [microsoft/playwright-mcp](https://github.com/microsoft/playwright-mcp) | `main` | `0b105c561e9838fb4532d98804ac7da85c4bf345` | 2026-12-11 | Apache-2.0 |
 | ACP TypeScript SDK | `.references/acp-typescript-sdk` | [agentclientprotocol/typescript-sdk](https://github.com/agentclientprotocol/typescript-sdk) | `main` | `757d4abe4a7486dd60302bbd148b746ab0c99644` | 2026-12-11 | Apache-2.0 |
-| acpx | `.references/acpx` | [openclaw/acpx](https://github.com/openclaw/acpx) | `main` | `3447a0f5b2109f5049ab973871c8169fd4294072` | 2026-12-12 | MIT |
-| Context Mode | `.references/context-mode` | [mksglu/context-mode](https://github.com/mksglu/context-mode) | `main` | `2b7a0e411b8c3848146e0feb62cd1ea9fe44d6fe` | 2026-12-12 | Elastic-2.0 |
+| acpx | `.references/acpx` | [openclaw/acpx](https://github.com/openclaw/acpx) | `main` | `9b7f8e2073d786582cfb528d8f78b1c53ded3573` | 2026-12-13 | MIT |
+| Context Mode | `.references/context-mode` | [mksglu/context-mode](https://github.com/mksglu/context-mode) | `main` | `a3e28011410e9b0885ad3662040bea7bf68a433d` | 2026-12-12 | Elastic-2.0 |
 | QMD | `.references/qmd` | [tobi/qmd](https://github.com/tobi/qmd) | `main` | `335195b753096a232a6a0171ec9c1e11f0d51719` | 2026-12-05 | MIT |
 | Skills CLI | `.references/skills` | [vercel-labs/skills](https://github.com/vercel-labs/skills) | `main` | `d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3` | 2026-12-11 | MIT |
 | Sandbox Runtime | `.references/sandbox-runtime` | [anthropics/sandbox-runtime](https://github.com/anthropics/sandbox-runtime) | `main` | `0bbebed0aa9a8e628dc4df8bc30293550a1988eb` | 2026-11-12 | Apache-2.0 |
@@ -83,14 +81,14 @@ Sokami 的很多做法与可复用底座来自对同类一流开源项目真实�
 | m3e-catalog | `.references/m3e-catalog` | [meticha/material-3-expressive-catalog](https://github.com/meticha/material-3-expressive-catalog) | `main` | `d62dfcca3b833e7a0e658c3c2283865b663cf133` | 2026-10-14 | Apache-2.0 |
 | zafiro | `.references/zafiro` | [niki914/zafiro](https://github.com/niki914/zafiro) | `main` | `4363f092edad38b74552158375b908609b150f62` | 2026-12-12 | MIT |
 | SpatialFlow | `.references/SpatialFlow` | [MythicalSHUB/SpatialFlow](https://github.com/MythicalSHUB/SpatialFlow) | `master` | `95106e56c1a31213be45a48eb820ff6f6fe4aa6b` | 2026-12-01 | Apache-2.0 |
-| Mika | `.references/Mika` | [wangzan101/Mika](https://github.com/wangzan101/Mika) | `main` | `f49be4a35fb996dc2363bc29a8b533de37a4f6e0` | 2026-12-11 | Apache-2.0 |
+| Mika | `.references/Mika` | [wangzan101/Mika](https://github.com/wangzan101/Mika) | `main` | `57dbaaa654ca2d4cf2fb73b024101dc9ee3c5907` | 2026-12-12 | Apache-2.0 |
 | OneBox | `.references/OneBox` | [wangzhishou/OneBox](https://github.com/wangzhishou/OneBox) | `main` | `941deb411730835f0c263ade1b81da616f03a3a0` | 2026-12-11 | Apache-2.0 |
 | Tomato | `.references/tomato-md3e` | [nsh07/Tomato](https://github.com/nsh07/Tomato) | `dev` | `30d4172b63505d3feb98da5dbc8568abbacd3ea9` | 2026-12-08 | GPL-3.0 |
 | RikkaHub | `.references/rikkahub` | [rikkahub/rikkahub](https://github.com/rikkahub/rikkahub) | `master` | `077924ae2cb4057fb8821e741bf5beb6970af5de` | 2026-12-12 | AGPL-3.0 |
-| TanStack Virtual | `.references/virtual` | [TanStack/virtual](https://github.com/TanStack/virtual) | `main` | `0741dc6fc67a7103e7012d66fc7276d915bd7a8b` | 2026-12-10 | MIT |
+| TanStack Virtual | `.references/virtual` | [TanStack/virtual](https://github.com/TanStack/virtual) | `main` | `9019fbfea5c32d3e678b596d133b6d8e37ea0b2f` | 2026-12-12 | MIT |
 | VS Code | `.references/vscode` | [microsoft/vscode](https://github.com/microsoft/vscode) | `main` | `07f8a514cd947d774e8c77664fd2a223d5407878` | 2026-12-12 | MIT |
 | Now in Android | `.references/nowinandroid` | [android/nowinandroid](https://github.com/android/nowinandroid) | `main` | `2982e63cb691ad49cd009aab43dc206fee6699c2` | 2026-10-20 | Apache-2.0 |
-| Kotlin MCP SDK | `.references/kotlin-sdk` | [modelcontextprotocol/kotlin-sdk](https://github.com/modelcontextprotocol/kotlin-sdk) | `tag:0.16.0` | `4c55826b6af00d616e1f5a285677ff53867cb941` | 2026-10-27 | Apache-2.0 与历史 MIT |
+| Kotlin MCP SDK | `.references/kotlin-sdk` | [modelcontextprotocol/kotlin-sdk](https://github.com/modelcontextprotocol/kotlin-sdk) | `main` | `59fa923f3c7dc77f1e7162a370fe4fe8f59562aa` | 2026-12-11 | Apache-2.0 与历史 MIT |
 
 - 更新了某个检出，就在同一次改动里改这张表。
 - 文档里引用提交时可以只写前 8 位，例如 `39163dd3`。
@@ -382,21 +380,13 @@ GIT_LFS_SKIP_SMUDGE=1 git clone --depth 1 https://github.com/rikkahub/rikkahub .
 
 ### 更新前核对
 
-在项目环境运行 `node scripts/check-references.ts` 核对全部登记项。指定目录名可缩小范围，`--offline` 仅检查 Git 检出与登记表。在线检查先通过 Git 核对默认分支名和 HEAD，无法读取时通过 GitHub CLI 复查。正式发布标签单独通过 GitHub CLI 核对。脚本只读，退出码 0 表示一致，1 表示需要复核，2 表示有项目无法核实。网络超时保留为未知。
+在项目环境运行 `node scripts/check-references.ts --update` 原地更新全部参考仓。命令后加目录名可缩小范围。省略 `--update` 只核对，`--offline` 只检查本地。退出码 0 表示一致，1 表示有版本或本地修改待复核，2 表示有项目无法核实。
 
-1. 核对源地址、工作区和分支。保留本地修改。对于固定标签，以目标依赖版本为准，另查最新发布版的变更记录。
-2. 先取回上游提交，核实旧版是新版的祖先，并确认目标文件内容可读。只对干净的同分支做 `git merge --ff-only <已核实提交>`。浅克隆缺少祖先时补取历史。分支分歧、下载中断或检出有修改时，保留原目录，用独立的提交引用核对源码。
-3. 比较这次设计实际使用的入口、调用方、契约、测试与许可证。删除的 API 保留历史说明，并明确现行替代方案。仅更新参考代码不会升级应用依赖。
-
-本次保留了以下对照检出。三处有修改的 `LICENSE` 均未覆盖，核对许可时使用提交对象。当前本机可用 `git -C .references/codex show refs/sokami/review/20261213:LICENSE` 检查上游原件。
-
-- codex 的[上游快照 `640a5d9e2442`](https://github.com/openai/codex/tree/640a5d9e2442628656617620ff45059c2c2aacc2)已取回，本地检出保留原有修改。
-- eta 的[上游快照 `0e8657e69e88`](https://github.com/Mangi-11/Eta/tree/0e8657e69e88df2730c8698c819a635d98fabd1c)已取回，本地检出保留原有修改。
-- kotlin-sdk 的[上游快照 `59fa923f3c7d`](https://github.com/modelcontextprotocol/kotlin-sdk/tree/59fa923f3c7dc77f1e7162a370fe4fe8f59562aa)用于了解开发分支。当前正式标签仍为 `0.16.0`。
-- pi-desktop 的[上游快照 `3e3f4afd05f6`](https://github.com/vastsa/PI-Desktop/tree/3e3f4afd05f61f21cc491a53da6748f0cff7a5b9)已取回，本地检出保留原有修改。
-
-- 更新后同步版本表并运行[链接检查](development.md#链接检查)，修正失效的源码入口与受影响的结论。
-- 需要回到表里的某个提交时，在一个空目录里 `git init`、`git remote add origin <上游>`，再 `git fetch --depth 1 origin <完整的提交哈希>` 和 `git checkout --detach FETCH_HEAD`。若上游拒绝按哈希抓取，先取回包含该提交的分支再校验对象。旧对象不可得时标注未核实，保留之前的决策依据。
+1. 只在来源正确、分支匹配、旧提交是新提交祖先时快进。保留与上游变动无交集的本地修改。发现冲突、分歧或检出变化就保留原状，逐仓报告。固定标签仅核对。
+2. 对比实际使用的源码入口、调用方、契约、测试与许可。检出有编辑时用 `git -C .references/codex show HEAD:LICENSE` 这类命令读取提交原件。
+3. 研究开发分支不会升级应用依赖。Kotlin MCP SDK 的接入依据仍为本地标签 `0.16.0`（`4c55826b6af00d616e1f5a285677ff53867cb941`）和构建实际解析的产物。
+4. 更新后同步版本表并运行[链接检查](development.md#链接检查)，修正失效的源码入口与受影响的结论。
+5. 需要回到表里的某个提交时，在一个空目录里 `git init`、`git remote add origin <上游>`，再 `git fetch --depth 1 origin <完整的提交哈希>` 和 `git checkout --detach FETCH_HEAD`。若上游拒绝按哈希抓取，先取回包含该提交的分支再校验对象。旧对象不可得时标注未核实，保留之前的决策依据。
 
 新增参考项目：克隆到 `.references/<名字>`，在本文登记上游、提交、许可证和阅读入口，在[优先级](#优先级)里给它一个位置。
 

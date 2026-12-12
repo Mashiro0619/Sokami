@@ -427,9 +427,9 @@ Host `plugin-manager` 暴露的 RPC 方法：
 
 ### Codex（提交 `ebd0765a`）
 
-- [`codex/codex-rs/core-plugins/src/npm_source.rs`](../../../../.references/codex/codex-rs/core-plugins/src/npm_source.rs)、[`plugin_bundle_archive.rs`](../../../../.references/codex/codex-rs/core-plugins/src/plugin_bundle_archive.rs)：归档 50 MiB / 解包 250 MiB 上限，严格拒绝符号链接、硬链接、`..` 与 Windows 路径前缀穿越。
+- [`codex/codex-rs/core-plugins/src/npm_source.rs`](../../../../.references/codex/codex-rs/core-plugins/src/npm_source.rs)、[`plugin_bundle_archive.rs`](../../../../.references/codex/codex-rs/plugin-materialization/src/plugin_bundle_archive.rs)：归档 50 MiB / 解包 250 MiB 上限，严格拒绝符号链接、硬链接、`..` 与 Windows 路径前缀穿越。
 - [`codex/codex-rs/core-plugins/src/git_policy.rs`](../../../../.references/codex/codex-rs/core-plugins/src/git_policy.rs)：自动 Git 命令剥离 18 个 `GIT_*` 环境变量并禁用不安全裸仓库配置。
-- [`codex/codex-rs/core-plugins/src/store.rs`](../../../../.references/codex/codex-rs/core-plugins/src/store.rs)：版本化缓存目录、暂存后二次校验清单、原子改名替换。
+- [`codex/codex-rs/plugin-materialization/src/store.rs`](../../../../.references/codex/codex-rs/plugin-materialization/src/store.rs)：版本化缓存目录、暂存后二次校验清单、原子改名替换。
 - [`codex/codex-rs/install-context/src/lib.rs`](../../../../.references/codex/codex-rs/install-context/src/lib.rs)：按实际安装形态区分更新策略（直接启发 Sokami `nsis` / `portable` / `zip` 分流）。
 - [`codex/codex-rs/plugin-host/src/process.rs`](../../../../.references/codex/codex-rs/plugin-host/src/process.rs)、[`plugin-archive-verification/src/archive_verification.rs`](../../../../.references/codex/codex-rs/plugin-archive-verification/src/archive_verification.rs)：独立 V8 进程 + Win32 `JobObject` 与 `RSA_PKCS1_SHA256` 离线签名校验（留作未来可选官方市场参考）。
 
