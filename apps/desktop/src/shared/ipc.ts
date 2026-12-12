@@ -117,6 +117,7 @@ export interface IpcInvoke {
   "sokami:browser:focus-view": { args: [tabId: string]; result: undefined };
   "sokami:artifact:stage": { args: [request: StageArtifactRequest]; result: string | null };
   "sokami:artifact:release": { args: [url: string]; result: boolean };
+  "sokami:notification:claim": { args: [eventKey: string, visible: boolean, flash: boolean]; result: boolean };
   "sokami:notification:show": { args: [payload: NativeNotificationPayload]; result: boolean };
   "sokami:shell:open-external": { args: [url: string]; result: undefined };
   "sokami:shell:show-item-in-folder": { args: [path: string]; result: undefined };

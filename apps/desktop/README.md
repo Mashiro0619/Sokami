@@ -44,7 +44,7 @@ apps/desktop/
       external-ide.ts        Windows 外部 IDE 探测与拉起
       home-migration.ts      候选目标目录检查、业务数据迁移与切换
       log.ts                 logs/main-<日期>.log
-      notifications.ts       Windows 原生通知句柄生命周期与点击直达
+      notifications.ts       统一决定多窗口提醒、任务栏闪烁和系统通知点击直达
       window-state.ts        window-state.json 的读写与校验
       window.ts              建窗口、标题栏、应用菜单
       tray.ts                系统托盘、隐藏窗口计数、主题自适应图标与多语言菜单

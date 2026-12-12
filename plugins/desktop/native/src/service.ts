@@ -117,6 +117,7 @@ export interface NativeBridge {
     release?(url: string): Promise<boolean>;
   };
   notifications: {
+    claim(eventKey: string, visible: boolean, flash: boolean): Promise<boolean>;
     show(payload: NativeNotificationPayload): Promise<boolean>;
     onClicked(listener: (event: NativeNotificationClickEvent) => void): () => void;
   };
@@ -323,6 +324,7 @@ export class NativeService extends Service {
     const ctx = this.ctx;
     const { bridge, notificationClickListeners } = this.state;
     return {
+      claim: (eventKey, visible, flash) => bridge.notifications.claim(eventKey, visible, flash),
       show: (payload) => bridge.notifications.show(payload),
       onClicked: (listener) => register(ctx, notificationClickListeners, listener),
     };

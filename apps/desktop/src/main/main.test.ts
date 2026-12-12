@@ -1196,6 +1196,9 @@ test("Stage 3 IPC channels validate schemas, lock save-text-file per window, and
   assert.equal(accepts("sokami:window:is-focused", true), false);
   assert.equal(accepts("sokami:window:flash-frame", true), true);
   assert.equal(accepts("sokami:window:flash-frame", "yes"), false);
+  assert.equal(accepts("sokami:notification:claim", "turn:id:completed", true, false), true);
+  assert.equal(accepts("sokami:notification:claim", "x".repeat(161), true, false), false);
+  assert.equal(accepts("sokami:notification:claim", "turn:id:completed", 1, false), false);
   assert.equal(
     accepts("sokami:notification:show", { tag: "turn:1", title: "Done", body: "Ready", silent: true }),
     true,
@@ -1266,6 +1269,10 @@ test("Stage 3 IPC channels validate schemas, lock save-text-file per window, and
     },
     nativeTheme: { shouldUseDarkColors: false },
     notifications: {
+      claim: async (window, key, visible, flash) => {
+        assert.equal(window, fakeWindow);
+        return key === "event" && !visible && flash;
+      },
       show: (payload) => {
         shownNotif = payload;
         return true;
@@ -1307,6 +1314,7 @@ test("Stage 3 IPC channels validate schemas, lock save-text-file per window, and
   assert.equal(handlers.get("sokami:window:is-focused")?.(ev), false);
   handlers.get("sokami:window:flash-frame")?.(ev, true);
   assert.deepEqual(flashes, [true]);
+  assert.equal(await handlers.get("sokami:notification:claim")?.(ev, "event", false, true), true);
   assert.equal(handlers.get("sokami:notification:show")?.(ev, { tag: "t1", title: "Hi", body: "Body" }), true);
   assert.deepEqual(shownNotif, { tag: "t1", title: "Hi", body: "Body" });
 
@@ -1325,6 +1333,55 @@ test("Stage 3 IPC channels validate schemas, lock save-text-file per window, and
   assert.equal(readFileSync(outFile, "utf8"), "# Hello");
 });
 
+test("notification election silences a visible foreground session before any window plays sound", async () => {
+  let focused = true;
+  let flashes = 0;
+  const primary = {
+    id: 1,
+    isFocused: () => focused,
+    isDestroyed: () => false,
+    isMinimized: () => false,
+    restore() {},
+    show() {},
+    focus() {},
+    flashFrame: () => {
+      flashes++;
+    },
+  };
+  const secondary = { ...primary, id: 2, isFocused: () => false };
+  const controller = createNotificationController({
+    getWindow: () => primary,
+    onClicked() {},
+    factory: {
+      isSupported: () => false,
+      create: () => {
+        throw new Error("unexpected toast");
+      },
+    },
+  });
+
+  const submit = (key: string, visible: boolean) =>
+    Promise.all([controller.claim(secondary, key, false, true), controller.claim(primary, key, visible, true)]);
+  assert.deepEqual(await submit("turn:one", true), [false, false]);
+  assert.deepEqual(await submit("turn:one", false), [false, false], "late duplicates stay silent");
+  assert.deepEqual(await submit("turn:two", false), [false, true], "a hidden tab needs one notice");
+  assert.equal(flashes, 0);
+  focused = false;
+  assert.deepEqual(await submit("approval:one", true), [true, false]);
+  assert.equal(flashes, 1);
+  focused = true;
+  assert.equal(
+    await controller.claim(secondary, "plan:one", false, false),
+    true,
+    "a missing foreground vote cannot stall delivery",
+  );
+  assert.equal(await controller.claim(primary, "plan:one", false, false), false);
+  const pending = controller.claim(secondary, "clarification:one", false, true);
+  controller.dispose();
+  assert.equal(await pending, false);
+  assert.equal(await controller.claim(primary, "turn:three", false, true), false);
+});
+
 test("createNotificationController caps active instances, deduplicates by tag, and clears flashFrame on click", () => {
   interface FakeNotif extends NotificationLike {
     readonly title: string;
@@ -1339,6 +1396,8 @@ test("createNotificationController caps active instances, deduplicates by tag, a
   const controller = createNotificationController({
     maxActive: 2,
     getWindow: () => ({
+      id: 1,
+      isFocused: () => false,
       isDestroyed: () => false,
       isMinimized: () => true,
       restore: () => void winActions.push("restore"),

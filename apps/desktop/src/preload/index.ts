@@ -154,6 +154,7 @@ const bridge: SokamiBridge = {
       release: (url) => invoke("sokami:artifact:release", url),
     },
     notifications: {
+      claim: (eventKey, visible, flash) => invoke("sokami:notification:claim", eventKey, visible, flash),
       show: (payload) => invoke("sokami:notification:show", payload),
       onClicked: events("sokami:notification:clicked"),
     },

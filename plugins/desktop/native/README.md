@@ -45,6 +45,7 @@ export interface NativeBridge {
     saveTextFile(options: SaveTextFileOptions): Promise<string | null>;
   };
   notifications: {
+    claim(eventKey: string, visible: boolean, flash: boolean): Promise<boolean>;
     show(payload: NativeNotificationPayload): Promise<boolean>;
     onClicked(listener: (event: NativeNotificationClickEvent) => void): () => void;
   };
@@ -133,7 +134,8 @@ declare module "@deepseek-ai/cordis" {
 | `dialog.pickFolder({ title })` | 打开系统的选择文件夹对话框，`title` 是对话框标题 | 选定的绝对路径；用户取消时是 `null` |
 | `dialog.pickFiles({ title, multiple?, filters? })` | 打开系统的选择文件对话框（供输入区添加附件、本地技能文件导入等） | 选定的绝对路径数组；取消时为空数组 |
 | `dialog.saveTextFile(options)` | 打开系统保存文本文件对话框并写出内容 | 选定的绝对路径；取消时为 `null` |
-| `notifications.show(payload)` | 发送系统原生通知 | `boolean`（是否已展示） |
+| `notifications.claim(eventKey, visible, flash)` | 窗口上报某次事件的目标会话能否看到、是否请求任务栏闪烁。主进程从发送者确认窗口身份，统一决定是否闪烁与由哪个窗口提醒 | `boolean`，只有收到 `true` 的窗口可以播放提示音并调用 `show` |
+| `notifications.show(payload)` | 发送系统原生通知。用户主动测试通知可直接调用 | `boolean`（是否已展示） |
 | `notifications.onClicked(listener)` | 订阅系统通知点击事件（随调用方插件卸载自动撤销） | 撤销函数 `() => void` |
 | `files.getPathForFile(file)` | 经 Electron `webUtils.getPathForFile` 解析拖放 `File` 对象的本机绝对路径 | 绝对路径字符串；无法解析时为空串 |
 | `shell.openExternal(url)` | 用系统浏览器打开一个 `http:` 或 `https:` 地址 | 无 |
@@ -174,6 +176,7 @@ export class NativeService extends Service {
     const ctx = this.ctx;                                // 调用方的上下文
     const { bridge, notificationClickListeners } = this.state;
     return {
+      claim: (eventKey, visible, flash) => bridge.notifications.claim(eventKey, visible, flash),
       show: (payload) => bridge.notifications.show(payload),
       onClicked: (listener) =>
         ctx.effect(() => {

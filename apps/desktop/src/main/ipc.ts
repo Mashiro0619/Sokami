@@ -23,7 +23,6 @@ import {
   type HostStatus,
   type IpcInvoke,
   type NativeActivityCounts,
-  type NativeNotificationPayload,
   type NativePaths,
   type OpenInIdeRequest,
   type RelaunchOptions,
@@ -35,6 +34,7 @@ import {
 } from "../shared/ipc.ts";
 import { isFullAbsolutePath, WINDOWS_RESERVED_DEVICE_RE } from "./data-root.ts";
 import type { MainLog } from "./log.ts";
+import type { NotificationController } from "./notifications.ts";
 import { isOwnOrigin, type PageOrigin } from "./security.ts";
 import { text } from "./strings.ts";
 import { TITLE_BAR_HEIGHT } from "./window.ts";
@@ -217,6 +217,7 @@ export const ipcSchemas = {
     }),
   ]),
   "sokami:artifact:release": z.tuple([z.string().min(1).max(256)]),
+  "sokami:notification:claim": z.tuple([z.string().min(1).max(160), z.boolean(), z.boolean()]),
   "sokami:notification:show": z.tuple([
     z.strictObject({
       tag: z.string().min(1).max(160),
@@ -291,9 +292,7 @@ export interface IpcOptions {
   dialog: Pick<Dialog, "showOpenDialog"> & Partial<Pick<Dialog, "showSaveDialog" | "showMessageBox">>;
   shell: Pick<Shell, "openExternal" | "showItemInFolder" | "openPath">;
   nativeTheme: Pick<NativeTheme, "shouldUseDarkColors">;
-  notifications?: {
-    show(payload: NativeNotificationPayload): boolean;
-  };
+  notifications?: Pick<NotificationController, "claim" | "show">;
   browser?: {
     setViewport(window: BrowserWindow, request: BrowserViewportRequest): Promise<BrowserViewportResult>;
     focusView(window: BrowserWindow, tabId: string): void;
@@ -659,6 +658,9 @@ export function registerIpc(options: IpcOptions): void {
     return options.releaseArtifact ? options.releaseArtifact(url) : false;
   });
 
+  handle("sokami:notification:claim", (event, eventKey, visible, flash) => {
+    return options.notifications?.claim(windowOf(event), eventKey, visible, flash) ?? false;
+  });
   handle("sokami:notification:show", (_event, payload) => {
     return options.notifications?.show(payload) ?? false;
   });

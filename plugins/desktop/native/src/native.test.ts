@@ -68,6 +68,7 @@ function fakeBridge(): FakeBridge {
       saveTextFile: (options) => call("dialog.saveTextFile", [options], "D:\\out.md"),
     },
     notifications: {
+      claim: (key, visible, flash) => call("notifications.claim", [key, visible, flash], true),
       show: (payload) => call("notifications.show", [payload], true),
       onClicked(listener) {
         notificationListeners.add(listener);
@@ -215,6 +216,7 @@ test("every forwarded method calls the bridge once with the same arguments and r
           [{ id: "id", ok: true, paths: [] }],
         ],
         ["window.isFocused", service.window.isFocused(), []],
+        ["notifications.claim", service.notifications.claim("turn:1", true, false), ["turn:1", true, false]],
         ["window.flashFrame", service.window.flashFrame(true), [true]],
         ["window.setTitleBarOverlay", service.window.setTitleBarOverlay(colors), [colors]],
         ["theme.system", service.theme.system(), []],

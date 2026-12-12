@@ -90,7 +90,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.effect(() => failedSrc.subscribe(sync));
   ctx.effect(() => soundSrc.subscribe(sync));
 
-  ctx.effect(() => () => disposeAudioContext());
+  let disposed = false;
+  ctx.effect(() => () => {
+    disposed = true;
+    disposeAudioContext();
+  });
 
   let commands: Pick<Commands, "run"> | undefined;
   ctx.plugin({
@@ -124,35 +128,38 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   const notifyEvent = async (input: {
     tag: string;
+    eventKey?: string;
     sessionId: SessionId;
     title: string;
     body: string;
     chime: ChimeKind;
     flash?: boolean;
   }): Promise<void> => {
-    const focused = await native.window.isFocused().catch(() => true);
-    if (
-      focused &&
+    // A narrow split view keeps the inactive tab mounted. Its session is subscribed,
+    // but the conversation isn't visible and still needs notifications.
+    const visible =
       shell.view.getSnapshot() === "workbench" &&
       !isModalOpen() &&
-      sessions.isSessionVisible(input.sessionId)
-    ) {
-      return;
-    }
-    const soundEnabled = soundSrc.getSnapshot() ?? false;
-    const chimePlayed = soundEnabled ? await playNotificationChime(input.chime) : false;
-    if (input.flash === true && !focused) {
-      void native.window.flashFrame(true).catch(() => {});
-    }
-    await native.notifications
-      .show({
+      sessions.isSessionVisible(input.sessionId) &&
+      typeof document !== "undefined" &&
+      Array.from(document.querySelectorAll<HTMLElement>("[data-composer-session-id]")).some(
+        (el) => el.dataset.composerSessionId === input.sessionId && el.checkVisibility({ visibilityProperty: true }),
+      );
+    try {
+      const claimed = await native.notifications.claim(input.eventKey ?? input.tag, visible, input.flash === true);
+      if (disposed || !claimed) return;
+      const chimePlayed = soundSrc.getSnapshot() === true ? await playNotificationChime(input.chime) : false;
+      if (disposed) return;
+      await native.notifications.show({
         tag: truncateForIpc(input.tag, MAX_TAG_LEN),
         title: truncateForIpc(input.title, MAX_TITLE_LEN),
         body: truncateForIpc(input.body, MAX_BODY_LEN),
         silent: chimePlayed,
         sessionId: input.sessionId,
-      })
-      .catch(() => {});
+      });
+    } catch (error) {
+      if (!disposed) ctx.logger.warn("desktop notification failed", { error });
+    }
   };
 
   // Track last known turn status per session so background (unsubscribed) sessions fire turn completion/failure notifications too.
@@ -187,6 +194,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       if (!(completedSrc.getSnapshot() ?? true)) return;
       void notifyEvent({
         tag: `turn:${sessionId}`,
+        eventKey: `turn:${dedupeKey}`,
         sessionId,
         title: i18n.t("notifications.toast.completedTitle", { session: sessionTitle(sessionId) }),
         body: i18n.t("notifications.toast.completedBody"),
@@ -196,6 +204,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       if (!(failedSrc.getSnapshot() ?? true)) return;
       void notifyEvent({
         tag: `turn:${sessionId}`,
+        eventKey: `turn:${dedupeKey}`,
         sessionId,
         title: i18n.t("notifications.toast.failedTitle", { session: sessionTitle(sessionId) }),
         body: i18n.t("notifications.toast.failedBody"),
