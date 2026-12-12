@@ -7,6 +7,35 @@ import { foldContent } from "./fold-events.ts";
 import { createEmptySessionStats, foldSessionStats, hasSessionStatsActivity } from "./stats.ts";
 import { addTurn, createLog, endTurn, stepSnapshot } from "./testing.ts";
 
+test("inherited token counts remain distinct through a nested fork, rebuild and projected append", () => {
+  const log = createLog();
+  const usage = { inputTokens: 100, outputTokens: 10, cacheReadTokens: 30, cacheWriteTokens: 4 };
+  for (let i = 0; i < 2; i++) {
+    const turn = addTurn(log, { text: "copied" });
+    endTurn(log, turn, { blocks: [], outcome: "completed", usage });
+    log.add({ type: "session.auxiliary_usage", turnId: null, body: { source: "precompaction", usage } });
+    log.add({
+      type: "session.forked",
+      turnId: null,
+      body: { from: { sessionId: newId("ses"), turnId: turn.turnId, cut: "after" } },
+    });
+  }
+  const inherited = foldSessionStats(log.events);
+  assert.deepEqual(inherited.inherited, { mainTokens: 288, auxiliaryTokens: 288 });
+  assert.equal(inherited.steps, 0);
+  assert.equal(inherited.usage.inputTokens, 0);
+  const n = log.events.length;
+  log.add({ type: "session.auxiliary_usage", turnId: null, body: { source: "distillation", usage } });
+  const current = addTurn(log, { text: "new" });
+  endTurn(log, current, { blocks: [], outcome: "completed", usage });
+  const stats = foldSessionStats(log.events);
+  assert.equal(stats.steps, 1);
+  assert.equal(stats.usage.inputTokens, 100);
+  assert.deepEqual(stats.auxiliaryTokens, { distillation: 144 });
+  assert.deepEqual(foldSessionStats(log.events.slice(n), inherited), stats);
+  assert.equal(inherited.auxiliaryTokens, undefined);
+});
+
 test("empty session produces zero stats and reports no activity", () => {
   const log = createLog();
   const stats = foldSessionStats(log.events);

@@ -98,7 +98,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
 
   let dataDir: string | undefined;
-  let sessions: Pick<SessionService, "getSummary" | "getEvents"> | undefined;
+  let sessions: Pick<SessionService, "getSummary" | "getEvents" | "recordAuxiliaryUsage"> | undefined;
   let models: Pick<ModelService, "stream" | "getModel"> | undefined;
   let search:
     | (Pick<SearchService, "syncMemoryDocument" | "removeMemoryDocument" | "queryMemories"> &

@@ -349,6 +349,16 @@ export class SessionService extends Service {
     return raw;
   }
 
+  recordAuxiliaryUsage(sessionId: SessionId, body: EventOf<"session.auxiliary_usage">["body"]): void {
+    const { store, now, rpc } = this.parts;
+    if (!store.summary(sessionId)) return;
+    store.write(sessionId, now(), (append) => append({ type: "session.auxiliary_usage", turnId: null, body }));
+    rpc.notifyTopic(sessionTopic(sessionId), "session/statsUpdated", {
+      sessionId,
+      stats: store.history.stats(sessionId),
+    });
+  }
+
   getTurnReply(sessionId: SessionId, turnId: TurnId) {
     this.parts.store.requireSummary(sessionId);
     return this.parts.store.history.turnReply(sessionId, turnId);
@@ -1176,6 +1186,7 @@ export class SessionService extends Service {
         now: time,
         draft: "",
         createdOverride: {
+          inheritedThroughSeq: throughSeq,
           projectId: source.projectId,
           parentSessionId: input.parentSessionId,
           kind: "subagent",
@@ -2457,6 +2468,7 @@ export class SessionService extends Service {
     },
     startReplay?: (input: MessageInput) => TurnId,
   ): Promise<TurnId> {
+    const acceptedAt = performance.now();
     this.assertSessionWritable(sessionId);
     this.parts.store.requireSummary(sessionId);
     if (this.isRunning(sessionId)) {
@@ -2492,6 +2504,7 @@ export class SessionService extends Service {
         }
         const collectedContexts = [...(input.extraContexts ?? []), ...evaluated.extraContexts];
         const evaluatedInput = {
+          acceptedAt,
           text: input.text,
           ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
           ...(collectedContexts.length > 0 ? { extraContexts: collectedContexts } : {}),

@@ -166,6 +166,25 @@ function ActivityStatPill({
         {stats.toolMs > 0 ? (
           <DetailRow label={t("conversation.stats.toolTime")} value={formatTelemetryDuration(stats.toolMs, t)} />
         ) : null}
+        {stats.hostTiming && stats.hostTiming.firstTextTurns > 0 && (
+          <DetailRow
+            label={t("conversation.stats.hostFirstText")}
+            value={formatTelemetryDuration(stats.hostTiming.firstTextMs / stats.hostTiming.firstTextTurns, t)}
+          />
+        )}
+        {stats.hostTiming && (
+          <>
+            <DetailRow
+              label={t("conversation.stats.preparation")}
+              value={formatTelemetryDuration(stats.hostTiming.preparationMs, t)}
+            />
+            <DetailRow
+              label={t("conversation.stats.requestTime")}
+              value={formatTelemetryDuration(stats.hostTiming.requestMs, t)}
+            />
+            <DetailRow label={t("conversation.stats.retryCount")} value={String(stats.hostTiming.retries)} />
+          </>
+        )}
         {stats.ttftSteps > 0 ? (
           <DetailRow
             label={t("conversation.stats.ttft")}
@@ -189,7 +208,8 @@ function UsageStatPill({
 }) {
   const mainTotal = totalUsageTokens(stats.usage);
   const auxTotal = totalUsageTokens(stats.auxiliaryUsage);
-  if (mainTotal <= 0 && auxTotal <= 0) return null;
+  const inherited = (stats.inherited?.mainTokens ?? 0) + (stats.inherited?.auxiliaryTokens ?? 0);
+  if (mainTotal <= 0 && auxTotal <= 0 && !inherited && !stats.missingUsageSteps) return null;
 
   const promptTokens = billedInputTokens(stats.usage);
   const cacheHit = formatCacheHitPercent(stats.usage.cacheReadTokens, promptTokens, 0);
@@ -206,8 +226,11 @@ function UsageStatPill({
     );
   }
 
-  const headlineTotal = mainTotal > 0 ? mainTotal : auxTotal;
-  const totalText = t("conversation.stats.tokenCount", { count: formatCompactTokens(headlineTotal) });
+  const headlineTotal = mainTotal + auxTotal;
+  const totalText =
+    stats.missingUsageSteps && !headlineTotal
+      ? t("conversation.stats.usageMissing")
+      : t("conversation.stats.tokenCount", { count: formatCompactTokens(headlineTotal) });
   const exactTotalText = t("conversation.stats.tokenCount", { count: formatExactTokens(headlineTotal) });
   const ariaLabel = cacheHitText === null ? totalText : `${totalText} · ${cacheHitText}`;
 
@@ -218,8 +241,8 @@ function UsageStatPill({
       first={totalText}
       second={cacheHitText}
       ariaLabel={ariaLabel}
-      title={t("conversation.stats.usageTitle")}
-      titleValue={exactTotalText}
+      title={t(stats.inherited ? "conversation.stats.branchUsage" : "conversation.stats.usageTitle")}
+      titleValue={stats.missingUsageSteps && !headlineTotal ? t("conversation.stats.usageMissing") : exactTotalText}
     >
       {mainTotal > 0 ? (
         <dl className="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-1.5 text-xs">
@@ -266,9 +289,33 @@ function UsageStatPill({
               </span>
             </div>
             <p className="text-xs text-muted-foreground">{t("conversation.stats.auxiliaryHint")}</p>
+            <dl className="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-1.5 text-xs">
+              {(["title", "guardian", "compaction", "precompaction", "distillation", "cache_warming"] as const).map(
+                (source) => {
+                  const amount = stats.auxiliaryTokens?.[source];
+                  return amount ? (
+                    <DetailRow
+                      key={source}
+                      label={t(`conversation.stats.aux.${source}` as const)}
+                      value={formatExactTokens(amount)}
+                    />
+                  ) : null;
+                },
+              )}
+            </dl>
           </div>
         </>
       ) : null}
+      {inherited > 0 && (
+        <p className="text-xs text-muted-foreground">
+          {t("conversation.stats.inherited", { count: formatExactTokens(inherited) })}
+        </p>
+      )}
+      {!!stats.missingUsageSteps && (
+        <p className="text-xs text-muted-foreground">
+          {t("conversation.stats.unreported", { count: stats.missingUsageSteps })}
+        </p>
+      )}
     </StatPopoverPill>
   );
 }
@@ -289,7 +336,8 @@ export const SessionStatsHeader = memo(function SessionStatsHeader(props: Compos
   const hasCacheHit =
     mainTotal > 0 && formatCacheHitPercent(stats.usage.cacheReadTokens, billedInputTokens(stats.usage), 0) !== null;
   const showActivity = mode === "compact" ? hasSpeed : stats.steps > 0;
-  const showUsage = mode === "compact" ? hasCacheHit : mainTotal > 0 || auxTotal > 0;
+  const showUsage =
+    mode === "compact" ? hasCacheHit : mainTotal > 0 || auxTotal > 0 || !!stats.inherited || !!stats.missingUsageSteps;
 
   if (!showActivity && !showUsage) return null;
 

@@ -196,6 +196,7 @@ export function applyToSummary(
       };
     }
     case "session.rewound":
+    case "session.auxiliary_usage":
     case "title.requested":
     case "context.message":
     case "tools.declared":
@@ -576,6 +577,7 @@ export function foldMarkers(
       case "session.rewound":
       case "session.renamed":
       case "session.meta_updated":
+      case "session.auxiliary_usage":
       case "title.requested":
       case "context.message":
       case "tools.declared":
@@ -853,6 +855,7 @@ export function foldContent(
       case "session.renamed":
       case "session.meta_updated":
       case "session.model_changed":
+      case "session.auxiliary_usage":
       case "title.requested":
       case "context.message":
       case "tools.declared":

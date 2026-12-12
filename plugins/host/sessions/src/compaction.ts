@@ -844,6 +844,7 @@ export async function precomputeWarmCompaction(
   input: {
     sessionId: SessionId;
     upToSeq: number;
+    recordUsage?: (usage: ModelUsage) => void;
     compactionReasoning?: ReasoningLevel | null;
     cacheKey?: string;
     signal?: AbortSignal;
@@ -939,6 +940,8 @@ export async function precomputeWarmCompaction(
       },
       controller.signal,
     );
+    // Record the cost even when the speculative summary is invalidated, expired or never used.
+    if (totalUsage) input.recordUsage?.(totalUsage);
     if (controller.signal.aborted) return null;
     const summaryText = extractSummaryText(output);
     if (summaryText === "") return null;
@@ -950,7 +953,7 @@ export async function precomputeWarmCompaction(
       promptUsed,
       tokensBefore,
       tokensAfter: estimateTextTokens(summaryText),
-      ...(totalUsage === undefined ? {} : { usage: totalUsage }),
+      ...(totalUsage === undefined || input.recordUsage ? {} : { usage: totalUsage }),
       modelId: targetModel.id,
       protocol,
       createdAt,

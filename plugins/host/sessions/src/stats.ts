@@ -48,8 +48,13 @@ function extractGuardianUsage(details: JsonObject | undefined): ModelUsage | und
   };
 }
 
-function usageSum(totals: SessionUsageTotals): number {
-  return totals.inputTokens + totals.outputTokens + totals.cacheReadTokens + totals.cacheWriteTokens;
+function usageSum(totals: ModelUsage): number {
+  return (
+    nonNegFinite(totals.inputTokens) +
+    nonNegFinite(totals.outputTokens) +
+    nonNegFinite(totals.cacheReadTokens) +
+    nonNegFinite(totals.cacheWriteTokens)
+  );
 }
 
 /** Zero-initialized token usage buckets. */
@@ -83,7 +88,13 @@ export function createEmptySessionStats(): SessionStats {
 
 /** True once any step, tool timing, or token usage has been recorded for the session. */
 export function hasSessionStatsActivity(stats: SessionStats): boolean {
-  return stats.steps > 0 || stats.toolMs > 0 || usageSum(stats.usage) > 0 || usageSum(stats.auxiliaryUsage) > 0;
+  return (
+    stats.steps > 0 ||
+    stats.toolMs > 0 ||
+    usageSum(stats.usage) > 0 ||
+    usageSum(stats.auxiliaryUsage) > 0 ||
+    (stats.inherited?.mainTokens ?? 0) + (stats.inherited?.auxiliaryTokens ?? 0) > 0
+  );
 }
 
 /**
@@ -98,6 +109,29 @@ export function foldSessionStats(events: readonly SessionEvent[], initial?: Sess
     ? { ...initial, usage: { ...initial.usage }, auxiliaryUsage: { ...initial.auxiliaryUsage } }
     : createEmptySessionStats();
   if (events.length === 0) return stats;
+
+  const source = events.findLast((e) => e.type === "session.forked");
+  const head = events[0];
+  const boundary = source?.seq ?? (head?.type === "session.created" ? head.body.inheritedThroughSeq : undefined) ?? 0;
+  const inherited = boundary > 0 ? { mainTokens: 0, auxiliaryTokens: 0 } : undefined;
+  if (inherited) stats.inherited = inherited;
+  if (initial?.auxiliaryTokens) stats.auxiliaryTokens = { ...initial.auxiliaryTokens };
+  if (initial?.hostTiming) stats.hostTiming = { ...initial.hostTiming };
+  function auxiliary(
+    source: keyof NonNullable<SessionStats["auxiliaryTokens"]>,
+    usage: ModelUsage | undefined,
+    copied: boolean,
+  ) {
+    if (!usage) return;
+    const amount = usageSum(usage);
+    if (copied && inherited) {
+      inherited.auxiliaryTokens += amount;
+      return;
+    }
+    addUsage(stats.auxiliaryUsage, usage);
+    stats.auxiliaryTokens ??= {};
+    stats.auxiliaryTokens[source] = (stats.auxiliaryTokens[source] ?? 0) + amount;
+  }
 
   const supersededTurns = new Set<TurnId>();
   const turnStartSeq = new Map<TurnId, number>();
@@ -120,11 +154,17 @@ export function foldSessionStats(events: readonly SessionEvent[], initial?: Sess
   const toolStartedAt = new Map<ItemId, number>();
 
   for (const event of events) {
+    const copied = event.seq <= boundary;
     switch (event.type) {
       case "step.started":
         stepStartedAt.set(event.body.itemId, event.createdAt);
         break;
       case "assistant.message": {
+        if (copied && inherited) {
+          if (event.body.output.usage) inherited.mainTokens += usageSum(event.body.output.usage);
+          break;
+        }
+        if (!event.body.output.usage) stats.missingUsageSteps = (stats.missingUsageSteps ?? 0) + 1;
         stats.steps += 1;
         if (!supersededTurns.has(event.turnId)) {
           activeTurnsWithSteps.add(event.turnId);
@@ -132,6 +172,26 @@ export function foldSessionStats(events: readonly SessionEvent[], initial?: Sess
         const startTime = stepStartedAt.get(event.body.itemId);
         const fallbackMs = startTime === undefined ? 0 : Math.max(0, event.createdAt - startTime);
         const timing = event.body.output.timing;
+        const host = timing?.host;
+        if (host) {
+          stats.hostTiming ??= {
+            steps: 0,
+            preparationMs: 0,
+            requestMs: 0,
+            retries: 0,
+            firstTextMs: 0,
+            firstTextTurns: 0,
+          };
+          const measured = stats.hostTiming;
+          measured.steps++;
+          measured.preparationMs += host.preparationMs;
+          measured.requestMs += host.requestMs;
+          measured.retries += host.retries;
+          if (host.firstTextMs !== undefined) {
+            measured.firstTextTurns++;
+            measured.firstTextMs += host.firstTextMs;
+          }
+        }
         const stepDurationMs =
           timing !== undefined && Number.isFinite(timing.durationMs) && timing.durationMs >= 0
             ? timing.durationMs
@@ -163,6 +223,8 @@ export function foldSessionStats(events: readonly SessionEvent[], initial?: Sess
         toolStartedAt.set(event.body.itemId, event.createdAt);
         break;
       case "tool.result": {
+        auxiliary("guardian", extractGuardianUsage(event.body.details), copied);
+        if (copied) break;
         const recorded = event.body.durationMs;
         if (typeof recorded === "number" && Number.isFinite(recorded) && recorded >= 0) {
           stats.toolMs += recorded;
@@ -172,12 +234,14 @@ export function foldSessionStats(events: readonly SessionEvent[], initial?: Sess
             stats.toolMs += Math.max(0, event.createdAt - callStart);
           }
         }
-        addUsage(stats.auxiliaryUsage, extractGuardianUsage(event.body.details));
         break;
       }
+      case "session.auxiliary_usage":
+        auxiliary(event.body.source, event.body.usage, copied);
+        break;
       case "compaction.completed":
       case "session.renamed":
-        addUsage(stats.auxiliaryUsage, event.body.usage);
+        auxiliary(event.type === "session.renamed" ? "title" : "compaction", event.body.usage, copied);
         break;
       default:
         break;

@@ -101,6 +101,7 @@ export type NewEvent =
         kind?: "root" | "subagent";
         agentRole?: string;
         delegationDepth?: number;
+        inheritedThroughSeq?: number;
         worktree?: SessionWorktreeInfo;
         executor?: SessionExecutorRef | null;
       };
@@ -111,6 +112,11 @@ export type NewEvent =
       body: { executor: SessionExecutorRef | null };
     }
   | { type: "session.renamed"; turnId: null; body: { title: string; source: "user" | "auto"; usage?: ModelUsage } }
+  | {
+      type: "session.auxiliary_usage";
+      turnId: null;
+      body: { source: "precompaction" | "cache_warming" | "distillation"; usage: ModelUsage };
+    }
   | {
       type: "session.meta_updated";
       turnId: null;
@@ -444,6 +450,14 @@ const usage = z.looseObject({
 });
 
 const timing = z.looseObject({
+  host: z
+    .strictObject({
+      preparationMs: z.number().finite().nonnegative(),
+      requestMs: z.number().finite().nonnegative(),
+      retries: z.number().int().nonnegative(),
+      firstTextMs: z.number().finite().nonnegative().exactOptional(),
+    })
+    .exactOptional(),
   durationMs: z.number().finite().min(0),
   ttftMs: z.number().finite().min(0).exactOptional(),
   decodeMs: z.number().finite().min(0).exactOptional(),
@@ -568,6 +582,7 @@ const eventSchema: z.ZodType<NewEvent> = z.discriminatedUnion("type", [
       kind: z.enum(["root", "subagent"]).exactOptional(),
       agentRole: z.string().min(1).max(100).exactOptional(),
       delegationDepth: z.number().int().min(0).max(16).exactOptional(),
+      inheritedThroughSeq: z.number().int().nonnegative().exactOptional(),
       worktree: sessionWorktreeSchema.exactOptional(),
       executor: sessionExecutorRefSchema.nullable().exactOptional(),
     }),
@@ -578,6 +593,11 @@ const eventSchema: z.ZodType<NewEvent> = z.discriminatedUnion("type", [
     body: z.strictObject({
       executor: sessionExecutorRefSchema.nullable(),
     }),
+  }),
+  z.strictObject({
+    type: z.literal("session.auxiliary_usage"),
+    turnId: z.null(),
+    body: z.strictObject({ source: z.enum(["precompaction", "cache_warming", "distillation"]), usage }),
   }),
   z.strictObject({
     type: z.literal("session.renamed"),

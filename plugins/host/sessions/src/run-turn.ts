@@ -173,6 +173,7 @@ export interface TurnRunnerOptions {
   isCompacting?: (sessionId: SessionId) => boolean;
   /** Optional pluggable context sources (skills catalog, memory index, deferred MCP catalog, etc.). */
   getContextSources?: () => readonly SessionContextSource[];
+  recordAuxiliaryUsage?: (sessionId: SessionId, body: EventOf<"session.auxiliary_usage">["body"]) => void;
   /** Optional stop-gate hooks evaluated right before a clean completion finish (e.g. `Stop` hooks). */
   getStopGates?: () => readonly StopGateHook[];
   /** Optional async `UserPromptSubmit` hook evaluator applied to mid-turn Steer and auto-started Queue messages. */
@@ -246,6 +247,7 @@ export interface TurnRunner {
     sessionId: SessionId,
     input:
       | {
+          acceptedAt?: number;
           text: string;
           attachments?: UserAttachment[];
           delivery?: UserMessageDelivery;
@@ -351,6 +353,10 @@ export async function hydrateResourceImages(
 }
 
 interface RunningTurn {
+  acceptedAt: number;
+  preparingAt: number;
+  dispatchedAt?: number | undefined;
+  firstText: boolean;
   sessionId: SessionId;
   turn: Turn;
   step: StepSnapshot;
@@ -588,6 +594,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
   };
 
   const cacheWarmer = createCacheWarmer({
+    recordUsage: (sessionId, usage) => options.recordAuxiliaryUsage?.(sessionId, { source: "cache_warming", usage }),
     isEnabled: () => options.isCacheWarmingEnabled?.() === true,
     getCurrentCacheRetention: (_sid, req) => resolveEffectiveCacheRetention(req.modelId),
     stream: (req, signal) => models.stream(req, signal),
@@ -716,6 +723,9 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
         {
           sessionId,
           upToSeq: balanced.throughSeq,
+          ...(options.recordAuxiliaryUsage
+            ? { recordUsage: (usage) => options.recordAuxiliaryUsage?.(sessionId, { source: "precompaction", usage }) }
+            : {}),
           ...(cfg.compactionReasoning === undefined ? {} : { compactionReasoning: cfg.compactionReasoning }),
           cacheKey: resolveSessionCacheKey(sessionId, store),
           signal: controller.signal,
@@ -1029,6 +1039,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     sessionId: SessionId,
     input:
       | {
+          acceptedAt?: number;
           text: string;
           attachments?: UserAttachment[];
           delivery?: UserMessageDelivery;
@@ -1038,6 +1049,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       | { systemContexts: readonly PendingContext[] }
       | { retryOf: TurnId; extraContexts?: ReadonlyArray<{ source: string; text: string }> },
   ): TurnId {
+    const acceptedAt = ("acceptedAt" in input ? input.acceptedAt : undefined) ?? performance.now();
     const summary = store.requireSummary(sessionId);
     const retryOf = "retryOf" in input ? input.retryOf : undefined;
     const consumeQueued = "consumeQueued" in input ? input.consumeQueued : undefined;
@@ -1273,6 +1285,9 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     const { promise: ended, resolve, reject } = Promise.withResolvers<void>();
     ended.catch(() => {});
     const entry: RunningTurn = {
+      acceptedAt,
+      preparingAt: acceptedAt,
+      firstText: false,
       sessionId,
       turn,
       step,
@@ -1343,11 +1358,37 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     const topic = sessionTopic(sessionId);
     let output: AssistantOutput | undefined;
     let thrown: { error: unknown } | undefined;
+    let retries = 0;
+    let firstTextMs: number | undefined;
     try {
       for await (const event of stream) {
         if (event.type === "start") continue;
+        if (event.type === "retrying") retries++;
+        if (!entry.firstText && event.type === "text.delta" && event.text.length) {
+          entry.firstText = true;
+          firstTextMs = Math.round(performance.now() - entry.acceptedAt);
+        }
         if (event.type === "end") {
           output = event.output;
+          if (output.timing && entry.dispatchedAt !== undefined) {
+            const endedAt = performance.now();
+            if (!entry.firstText && output.blocks.some((b) => b.type === "text" && b.text.length)) {
+              entry.firstText = true;
+              firstTextMs = Math.round(endedAt - entry.acceptedAt);
+            }
+            output = {
+              ...output,
+              timing: {
+                ...output.timing,
+                host: {
+                  preparationMs: Math.round(entry.dispatchedAt - entry.preparingAt),
+                  requestMs: Math.round(endedAt - entry.dispatchedAt),
+                  retries,
+                  ...(firstTextMs === undefined ? {} : { firstTextMs }),
+                },
+              },
+            };
+          }
           break;
         }
         fold(entry.item, event);
@@ -2220,6 +2261,8 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
 
   /** Opens step N (N >= 2) inside an active turn and returns its model stream. */
   function beginNextStep(entry: RunningTurn): AsyncIterable<ModelStreamEvent> {
+    entry.preparingAt = performance.now();
+    entry.dispatchedAt = undefined;
     const { sessionId } = entry;
     const turnId = entry.turn.id;
     const summary = store.requireSummary(sessionId);
@@ -2410,6 +2453,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
         }
       }
       recordDispatchedRequest(params.entry, request);
+      params.entry.dispatchedAt = performance.now();
       return models.stream(request, params.stepSignal);
     };
     if (params.imageIds.length === 0) {

@@ -121,7 +121,8 @@ interface SessionService {
 - [订阅与回读](../../../docs/subsystems/protocol.md#订阅一个会话)规定首屏预算、轮内切页、条目版本、订阅进度和失效后的重同步。
 - 运行中的轮次的助手消息条目取自内存（[运行中的轮次](#运行中的轮次)）：`blocks` 是到此刻为止折叠出的内容，没有 `completedAt`、`outcome`。
 - 会话有 `session.forked` 事件时带 `forkedFrom`：最后一条的 `body.from`，加上 `inheritedTurns`，即这条事件之前开始的轮次数。带不带 `afterSeq` 它都在，值相同。
-- 会话有已落库的模型步骤、工具调用、上下文压缩、自动标题或 Guardian 自动审查用量时，响应附带全会话统计 `stats: SessionStats`（由纯函数 `foldSessionStats` 折叠完整事件日志得到，带不带 `afterSeq` 均覆盖整条会话）：统计有效轮次、总步数、LLM/工具累计耗时、TTFT 与解码阶段速率（`decodeMs` / `decodeTokens`）及历史无 `timing` 步骤的回退计量，并将主对话用量 `usage` 与压缩/自动标题/Guardian 自动审查产生的辅助用量 `auxiliaryUsage` 严格隔离。
+- 会话统计 `stats` 在提交时增量更新。以最后一条 `session.forked` 或新子会话创建事件的 `inheritedThroughSeq` 划分继承与本分支，多次分叉不会重记旧消耗。旧子会话没有明确继承边界时不推测。主模型的 `timing.host` 按 Host 单调时钟计算，直接发送包括提交钩子，队列从实际启动开始计时。未收到首段正文时不记首字等待。
+- `session.auxiliary_usage` 记录预压缩、缓存保温和记忆蒸馏已返回的用量。预压缩按请求结算，采用摘要时不重复计数。普通压缩、标题和自动审查来自原有完成事件。均不把估算值填作实际消耗。
 - 会话存在有效 `todo_write` 快照时，响应附带 `todos?: SessionTodoState`（由纯函数 `foldSessionTodos` 从完整事件日志折叠最新非废弃且成功的 `tool.result.details` 得到；遇到 `[]`、`plan.adopted(clearContext: true)` 或「全部条目已完成后的下一非重试 `turn.started`」时清空，未完成清单跨轮保留，并在全部 3 条上下文压缩路径末尾注入活动任务清单尾注）。
 - 读出事件时按事件类型校验一次 `body`（schema 在 `src/events.ts`，标注成对应的事件类型；`output` 标注成 `@sokami/host-models/protocol` 的 `AssistantOutput`）。遇到不认识的类型或不合结构的 `body` 时抛 `Error`（`Session <会话 ID>: invalid event at seq <序号>`），请求以 `-32603` 结束，不跳过这条事件。
 - v0.1 不合并增量（见[接收与结束](#接收与结束)），所以读出状态时没有尚未发出的增量，[订阅](../../../docs/subsystems/sessions.md#订阅)里“先发出尚未发出的增量”这一步在这里是空的。

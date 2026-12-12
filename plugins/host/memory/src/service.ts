@@ -98,7 +98,9 @@ function extractJsonObject(raw: string): string {
 export interface MemoryServiceDeps {
   storage: StorageService;
   getDataDir: () => string | undefined;
-  getSessions: () => Pick<SessionService, "getSummary" | "getEvents"> | undefined;
+  getSessions: () =>
+    | (Pick<SessionService, "getSummary" | "getEvents"> & Partial<Pick<SessionService, "recordAuxiliaryUsage">>)
+    | undefined;
   getModels: () => Pick<ModelService, "stream" | "getModel"> | undefined;
   getSettings: () => Pick<SettingsService, "get"> | undefined;
   getRpc: () => Pick<RpcService, "notifyOrigin"> | undefined;
@@ -795,6 +797,10 @@ export class MemoryService extends Service {
         },
         requestSignal,
       )) {
+        if (ev.type === "end" && ev.output.usage)
+          this.deps
+            .getSessions()
+            ?.recordAuxiliaryUsage?.(sessionId, { source: "distillation", usage: ev.output.usage });
         requestSignal.throwIfAborted();
         if (ev.type === "retrying") {
           endOutput = undefined;

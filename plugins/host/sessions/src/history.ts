@@ -176,11 +176,13 @@ export function createHistoryProjection(
   function readHead(id: SessionId, seq: number): Head | undefined {
     const row = getHead.get(id);
     if (!row || row.through_seq !== seq) return;
+    const metadata: Head["metadata"] = JSON.parse(String(row.metadata));
+    if (metadata.forkedFrom && metadata.stats && !metadata.stats.inherited) return;
     return {
       seq,
       generation: Number(row.generation),
       count: Number(row.turn_count),
-      metadata: JSON.parse(String(row.metadata)),
+      metadata,
     };
   }
 
@@ -285,7 +287,12 @@ export function createHistoryProjection(
       counted = turn.has_step === 1;
       updateTurn.run(e.seq, completed, e.type === "assistant.message" ? 1 : 0, id, e.turnId);
     }
-    if (e.type === "assistant.message" || e.type === "tool.result" || e.type === "session.renamed") {
+    if (
+      e.type === "assistant.message" ||
+      e.type === "tool.result" ||
+      e.type === "session.renamed" ||
+      e.type === "session.auxiliary_usage"
+    ) {
       const stats = foldSessionStats(pair, meta.stats);
       if (counted && e.type === "assistant.message") stats.turns--;
       if (hasSessionStatsActivity(stats)) meta.stats = stats;

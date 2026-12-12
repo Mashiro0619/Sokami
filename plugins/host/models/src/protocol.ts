@@ -304,6 +304,8 @@ export interface ModelUsage {
 
 /** Monotonic wall-clock timing for the final attempt of one model request. */
 export interface ModelTiming {
+  /** Host timings include preparation, all attempts and retry delays. First text is recorded once per turn. */
+  host?: { preparationMs: number; requestMs: number; retries: number; firstTextMs?: number };
   /** Duration from request dispatch to stream end, in milliseconds. */
   durationMs: number;
   /** Time from request dispatch to the first non-empty content delta, in milliseconds. */

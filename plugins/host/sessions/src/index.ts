@@ -310,6 +310,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     getPermissionMode: (sessionId) => permissionModeReader?.(sessionId),
     isCompacting: (sessionId) => sessionsRef?.isCompacting(sessionId) ?? false,
     getContextSources: () => sessionsRef?.listContextSources() ?? [],
+    recordAuxiliaryUsage: (sessionId, body) => sessionsRef?.recordAuxiliaryUsage(sessionId, body),
     getStopGates: () => sessionsRef?.listStopGates() ?? [],
     evaluateBeforeUserMessage: (info) =>
       sessionsRef !== undefined

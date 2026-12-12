@@ -222,7 +222,7 @@ test("createCacheWarmer enforces opt-in, 20K/short threshold, max 2 pings, and c
   }
 });
 
-test("precomputeWarmCompaction runs without writing events and runSessionCompaction commits it immediately keeping tail turns", async (t) => {
+test("warm compaction accounts for usage before adoption without changing the active history boundary or counting it twice", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "sokami-precompact-"));
   class TestPlatform extends Service {
     constructor(ctx: Context) {
@@ -370,12 +370,22 @@ test("precomputeWarmCompaction runs without writing events and runSessionCompact
       getFallbackSystemPrompt: () => "System",
       getTools: () => [],
     },
-    { sessionId: sid, upToSeq: t1Done.result.seq },
+    {
+      sessionId: sid,
+      upToSeq: t1Done.result.seq,
+      recordUsage: (usage) => {
+        store.write(sid, 300, (append) =>
+          append({ type: "session.auxiliary_usage", turnId: null, body: { source: "precompaction", usage } }),
+        );
+      },
+    },
   );
   assert.ok(precomputed !== null);
   assert.equal(streamCalls, 1);
-  // Pre-compaction MUST NOT mutate the event log!
-  assert.equal(store.events(sid).length, countBefore);
+  // The request has already incurred usage, independently of any future decision to apply the summary.
+  assert.equal(store.events(sid).length, countBefore + 1);
+  assert.equal(store.history.stats(sid).auxiliaryTokens?.precompaction, 15030);
+  assert.equal(store.events(sid).at(-1)?.type, "session.auxiliary_usage");
 
   // Append a newer Turn 2 after pre-computation finished.
   const t2 = newId("trn", 2);
@@ -400,6 +410,8 @@ test("precomputeWarmCompaction runs without writing events and runSessionCompact
   assert.equal(streamCalls, 1);
   assert.equal(entry.status, "completed");
   assert.equal(entry.summary, "Warm precomputed checkpoint summary.");
+  assert.equal(store.history.stats(sid).auxiliaryTokens?.precompaction, 15030);
+  assert.equal(store.history.stats(sid).auxiliaryTokens?.compaction, undefined);
   assert.equal(entry.firstKeptSeq, t1Done.result.seq + 1);
 });
 

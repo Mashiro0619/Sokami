@@ -4,7 +4,7 @@
 // 3. Aborts immediately for the idle gap on any error or when `cacheReadTokens < cacheWriteTokens`.
 
 import type { SessionId } from "@sokami/contracts";
-import type { CacheRetention, ModelRequest, ModelStreamEvent } from "@sokami/host-models/protocol";
+import type { CacheRetention, ModelRequest, ModelStreamEvent, ModelUsage } from "@sokami/host-models/protocol";
 
 /** Minimum prompt tokens required before idle cache warming can arm. */
 export const CACHE_WARMING_MIN_PROMPT_TOKENS = 20_000;
@@ -22,6 +22,7 @@ export interface CacheWarmerDeps {
   stream(request: ModelRequest, signal: AbortSignal): AsyncIterable<ModelStreamEvent>;
   delayMs?: number;
   maxPings?: number;
+  recordUsage?(sessionId: SessionId, usage: ModelUsage): void;
   minPromptTokens?: number;
   onPing?(info: {
     sessionId: SessionId;
@@ -115,6 +116,7 @@ export function createCacheWarmer(deps: CacheWarmerDeps): CacheWarmer {
       for await (const evt of deps.stream({ ...entry.request, cacheWarming: true }, controller.signal)) {
         if (evt.type === "end") {
           endEvent = evt;
+          if (evt.output.usage) deps.recordUsage?.(sessionId, evt.output.usage);
           break;
         }
       }

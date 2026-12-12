@@ -1,5 +1,7 @@
 # `@sokami/host-memory`
 
+记忆蒸馏在模型返回用量时立即交给会话服务登记，后续解析失败或内容未被采用也保留已经发生的消耗。删除会话后不重建该会话。
+
 Sokami 的透明 Markdown 分层记忆插件，内置防复活墓碑（Anti-Resurrection Tombstone）与可选后台提炼流水线。
 
 ## 磁盘透明布局与安全边界

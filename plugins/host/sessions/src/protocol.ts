@@ -480,6 +480,21 @@ export interface SessionUsageTotals {
 
 /** Whole-log conversation telemetry folded on the Host and pushed after settled steps, tools, or compactions. */
 export interface SessionStats {
+  /** History copied at the last fork. Never added to this branch's new usage. */
+  inherited?: { mainTokens: number; auxiliaryTokens: number };
+  /** Subtotals of actual reported usage. Missing usage is never inferred from estimates. */
+  auxiliaryTokens?: Partial<
+    Record<"precompaction" | "cache_warming" | "distillation" | "guardian" | "title" | "compaction", number>
+  >;
+  missingUsageSteps?: number;
+  hostTiming?: {
+    steps: number;
+    preparationMs: number;
+    requestMs: number;
+    retries: number;
+    firstTextMs: number;
+    firstTextTurns: number;
+  };
   /** Distinct non-superseded turns with at least one settled assistant step. */
   turns: number;
   /** Total settled assistant steps across the session log. */

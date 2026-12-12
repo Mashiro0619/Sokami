@@ -2401,6 +2401,7 @@ test("a start ends the turns the last run left open, without telling and without
 const EVENT_TYPES: Record<
   Exclude<
     SessionEvent["type"],
+    | "session.auxiliary_usage"
     | "tools.declared"
     | "context.message"
     | "tool.call"
@@ -3373,8 +3374,9 @@ test("turn/edit branches at the exact message, preserves source history and atta
     assert.equal(editedUser.text, "second revised");
     assert.deepEqual(editedUser.attachments, [attachment]);
   }
-  assert.equal(sub.stats?.turns, 2);
-  assert.equal(sub.stats?.steps, 2);
+  assert.equal(sub.stats?.turns, 1);
+  assert.equal(sub.stats?.steps, 1);
+  assert.ok(sub.stats?.inherited);
 
   const forked = h.call("session/fork", { sessionId: edited.sessionId, turnId: edited.turnId, cut: "after" }).session;
   const forkedSub = h.call("session/subscribe", { sessionId: forked.id });
