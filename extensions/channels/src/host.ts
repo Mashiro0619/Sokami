@@ -19,13 +19,13 @@ import {
   validateChannelBaseUrl,
   verifyDingTalkSignature,
 } from "./drivers.ts";
+import { createChannelInbox, INBOX_MIGRATION, type InboundResult, sourceKey } from "./inbox.ts";
 import {
   type ChannelAccessPolicy,
   DEFAULT_ACCESS_POLICY,
   evaluateAccessPolicy,
   extractSafeMediaDirectives,
   generatePairingCode,
-  MediaCoalescer,
 } from "./policy.ts";
 
 export const CHANNELS_MIGRATIONS = [
@@ -80,6 +80,7 @@ export const CHANNELS_MIGRATIONS = [
       ALTER TABLE ext_channels__binding ADD COLUMN last_sender_id TEXT NOT NULL DEFAULT '';
     `,
   },
+  INBOX_MIGRATION,
 ];
 
 const platformSchema = z.enum(["feishu", "wechat", "dingtalk", "telegram", "discord", "qq"]);
@@ -178,13 +179,6 @@ export interface ChannelRuntimeOptions {
   readonly disableAutoPoll?: boolean;
 }
 
-interface PendingTurnWaiter {
-  readonly sessionId: string;
-  readonly turnId: string;
-  resolve(status: string): void;
-  reject(error: Error): void;
-}
-
 const DEFAULT_TURN_TIMEOUT_MS = 10 * 60_000;
 
 /** Mounts the complete `@sokami/ext-channels` Host runtime onto `ctx` (exported for end-to-end integration tests). */
@@ -195,19 +189,15 @@ export function mountChannelsRuntime(
   readonly handleInbound: (
     msg: NormalizedInboundMessage,
     opts?: { readonly immediate?: boolean },
-  ) => Promise<{
-    readonly accepted: boolean;
-    readonly reason: string;
-    readonly sessionId?: string;
-    readonly turnId?: string;
-    readonly pairingCode?: string;
-    readonly approvalResolved?: boolean;
-  }>;
+  ) => Promise<InboundResult>;
   readonly relay: ImApprovalRelay;
   readonly dispose: () => void;
 } {
   // Always use the `ext.<id>` migration namespace so `storage.purgeExternalPlugin("channels")` removes it cleanly!
   ctx.storage.migrate("ext.channels", CHANNELS_MIGRATIONS);
+  const transaction = ctx.storage.transaction?.bind(ctx.storage);
+  if (!transaction)
+    throw new SokamiError("channels.no_transaction", "Channel configuration requires SQLite transactions.");
 
   const stmtList = ctx.storage.prepare("SELECT * FROM ext_channels__config ORDER BY updated_at DESC");
   const stmtGet = ctx.storage.prepare("SELECT * FROM ext_channels__config WHERE id = ?");
@@ -258,23 +248,22 @@ export function mountChannelsRuntime(
   const netOpts: DriverNetworkOptions = { ...options.network, tokenCache };
   const relay = new ImApprovalRelay();
   const pollers = new Map<string, TelegramPoller>();
-  const turnWaiters = new Set<PendingTurnWaiter>();
-  const completedTurns = new Map<string, string>();
-  const MAX_COMPLETED_TURN_CACHE = 256;
-  const pendingMetaByKey = new Map<
-    string,
-    {
-      readonly channelId: string;
-      readonly peerId: string;
-      readonly senderId: string;
-      readonly isGroup: boolean;
-      readonly messageId?: string;
-      readonly contextToken?: string;
-    }
-  >();
   let disposed = false;
-
-  const listAll = (): ChannelConfigRecord[] => (stmtList.all() as unknown as ConfigRow[]).map(rowToConfig);
+  const readConfig = (id: string) => {
+    const row = stmtGet.get(id) as unknown as ConfigRow | undefined;
+    return row ? rowToConfig(row) : undefined;
+  };
+  const listAll = (): ChannelConfigRecord[] =>
+    (stmtList.all() as unknown as ConfigRow[]).map((row) => ({ ...rowToConfig(row), inbox: inbox.stats(row.id) }));
+  let queued = false;
+  const notify = () => {
+    if (disposed || queued) return;
+    queued = true;
+    queueMicrotask(() => {
+      queued = false;
+      if (!disposed) ctx.rpc.notify("ext/channels/updated", { channels: listAll() });
+    });
+  };
 
   const getTokenForChannel = async (cfg: ChannelConfigRecord): Promise<string> => {
     if (cfg.credentialId === null || ctx.credentials === undefined) {
@@ -288,10 +277,11 @@ export function mountChannelsRuntime(
     peerId: string,
     text: string,
     extras?: { readonly isGroup?: boolean; readonly replyToMessageId?: string; readonly contextToken?: string },
-  ): Promise<void> => {
-    if (text.trim() === "") return;
+  ): Promise<boolean> => {
+    if (text.trim() === "" || disposed || !cfg.enabled) return false;
     try {
       const token = await getTokenForChannel(cfg);
+      if (disposed || readConfig(cfg.id)?.updatedAt !== cfg.updatedAt) return false;
       const res = await sendImMessage(
         cfg,
         token,
@@ -311,45 +301,15 @@ export function mountChannelsRuntime(
           error: res.error,
         });
       }
+      return res.ok;
     } catch (error) {
       ctx.logger.warn("ext-channels outbound delivery error", {
         channelId: cfg.id,
         platform: cfg.platform,
         error: error instanceof Error ? error.message : String(error),
       });
+      return false;
     }
-  };
-
-  const waitForTurnCompletion = (sessionId: string, turnId: string): Promise<string> => {
-    const turnKey = `${sessionId}::${turnId}`;
-    const alreadyDone = completedTurns.get(turnKey);
-    if (alreadyDone !== undefined) {
-      completedTurns.delete(turnKey);
-      return Promise.resolve(alreadyDone);
-    }
-    const timeoutMs = options.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS;
-    return new Promise<string>((resolve, reject) => {
-      const waiter: PendingTurnWaiter = {
-        sessionId,
-        turnId,
-        resolve(status) {
-          clearTimeout(timer);
-          turnWaiters.delete(waiter);
-          resolve(status);
-        },
-        reject(error) {
-          clearTimeout(timer);
-          turnWaiters.delete(waiter);
-          reject(error);
-        },
-      };
-      const timer = setTimeout(() => {
-        turnWaiters.delete(waiter);
-        reject(new Error(`Timed out waiting for turn "${turnId}" after ${timeoutMs}ms.`));
-      }, timeoutMs);
-      timer.unref?.();
-      turnWaiters.add(waiter);
-    });
   };
 
   const resolveOrCreateBoundSession = (
@@ -357,13 +317,21 @@ export function mountChannelsRuntime(
     peerId: string,
     senderId: string,
     isGroup: boolean,
-  ): string => {
+  ): string | undefined => {
     const existing = stmtGetBinding.get(cfg.id, peerId) as unknown as BindingRow | undefined;
-    if (existing !== undefined && ctx.sessions.getSummary(existing.session_id) !== undefined) {
+    const bound = existing ? ctx.sessions.getSummary(existing.session_id) : undefined;
+    if (
+      existing &&
+      bound &&
+      existing.is_group === Number(isGroup) &&
+      (bound.projectId ?? null) === cfg.projectId &&
+      (!ctx.permissions.getMode || ctx.permissions.getMode(existing.session_id) === cfg.permissionMode)
+    ) {
+      if (ctx.sessions.isRunning?.(existing.session_id)) return undefined;
       stmtUpsertBinding.run(cfg.id, peerId, existing.session_id, isGroup ? 1 : 0, senderId, Date.now());
       return existing.session_id;
     }
-    if (ctx.sessions.create === undefined) {
+    if (ctx.sessions.create === undefined || !ctx.permissions.initSessionMode) {
       throw new SokamiError("channels.sessions_unavailable", "Host sessions.create API is unavailable.");
     }
     const { modelId, protocol, reasoning } = resolveDefaultModelConfig(ctx);
@@ -374,119 +342,65 @@ export function mountChannelsRuntime(
       reasoning,
     });
     // Explicitly enforce the channel's configured permission mode (never implicit full_access).
-    ctx.permissions.initSessionMode?.(created.id, cfg.permissionMode, { override: true });
+    ctx.permissions.initSessionMode(created.id, cfg.permissionMode, { override: true });
     stmtUpsertBinding.run(cfg.id, peerId, created.id, isGroup ? 1 : 0, senderId, Date.now());
     return created.id;
   };
 
-  const dispatchTurnAndReply = async (input: {
-    readonly channelId: string;
-    readonly peerId: string;
-    readonly senderId: string;
-    readonly isGroup: boolean;
-    readonly text: string;
-    readonly replyToMessageId?: string;
-    readonly contextToken?: string;
-  }): Promise<{ readonly sessionId: string; readonly turnId: string }> => {
-    const cfgRow = stmtGet.get(input.channelId) as unknown as ConfigRow | undefined;
-    if (cfgRow === undefined) {
-      throw new SokamiError("channels.not_found", `Channel "${input.channelId}" not found.`);
-    }
-    const cfg = rowToConfig(cfgRow);
-    const sessionId = resolveOrCreateBoundSession(cfg, input.peerId, input.senderId, input.isGroup);
+  const inbox = createChannelInbox(ctx, {
+    delay: options.coalesceDelayMs ?? 1500,
+    timeout: options.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS,
+    config: readConfig,
+    notify,
+    bind: resolveOrCreateBoundSession,
+    reply: async (cfg, batch, contextToken) => {
+      const { session_id: sessionId, turn_id: turnId } = batch;
+      const extras = {
+        isGroup: batch.is_group === 1,
+        ...(batch.message_id !== null ? { replyToMessageId: batch.message_id } : {}),
+        ...(contextToken !== undefined ? { contextToken } : {}),
+      };
+      if (!sessionId || !turnId)
+        return sendReplySafe(
+          cfg,
+          batch.peer_id,
+          "Sokami could not start the task. Check the channel configuration.",
+          extras,
+        );
+      const transcript = ctx.sessions.transcript?.(sessionId) ?? [];
+      const assistant = transcript.findLast((entry) => entry.turnId === turnId && entry.role === "assistant");
+      const replyText =
+        batch.state === "failed"
+          ? "Sokami could not complete the task. Check the session for details."
+          : assistant?.text || "(Completed with no text output.)";
 
-    let turnId: string;
-    if (ctx.sessions.hasBeforeUserMessageHooks?.() && ctx.sessions.startTurnAsync !== undefined) {
-      turnId = await ctx.sessions.startTurnAsync(sessionId, { text: input.text });
-    } else if (ctx.sessions.startTurn !== undefined) {
-      turnId = ctx.sessions.startTurn(sessionId, { text: input.text });
-    } else {
-      throw new SokamiError("channels.sessions_unavailable", "Host sessions.startTurn API is unavailable.");
-    }
-
-    const turnStatus = await waitForTurnCompletion(sessionId, turnId);
-    const transcript = ctx.sessions.transcript?.(sessionId) ?? [];
-    let replyText = "";
-    for (let i = transcript.length - 1; i >= 0; i -= 1) {
-      const entry = transcript[i];
-      if (entry === undefined || entry.role !== "assistant") continue;
-      if (entry.turnId === turnId) {
-        replyText = entry.text;
-        break;
-      }
-      // Only fall back when a mock/legacy transcript entry omits `turnId`; never re-send a prior turn's answer!
-      if (entry.turnId === undefined && replyText === "") {
-        replyText = entry.text;
-      }
-    }
-
-    if (replyText.trim() === "") {
-      replyText =
-        turnStatus === "completed" ? "(Completed with no text output.)" : `Turn finished with status: ${turnStatus}.`;
-    }
-
-    const workspaceRoot = ctx.sessions.resolveCwd?.(sessionId) ?? "";
-    const filtered =
-      workspaceRoot !== ""
-        ? await extractSafeMediaDirectives(replyText, workspaceRoot)
-        : { cleanedText: replyText, media: [], rejected: [] };
-    if (filtered.rejected.length > 0) {
-      ctx.logger.warn("ext-channels stripped unsafe MEDIA directives", {
-        channelId: cfg.id,
-        sessionId,
-        rejectedCount: filtered.rejected.length,
-      });
-    }
-    const finalReply =
-      filtered.cleanedText !== ""
-        ? filtered.cleanedText
-        : filtered.media.length > 0
-          ? `Prepared ${filtered.media.length} file(s) inside workspace.`
-          : "(No output)";
-
-    await sendReplySafe(cfg, input.peerId, finalReply, {
-      isGroup: input.isGroup,
-      ...(input.replyToMessageId !== undefined ? { replyToMessageId: input.replyToMessageId } : {}),
-      ...(input.contextToken !== undefined ? { contextToken: input.contextToken } : {}),
-    });
-    return { sessionId, turnId };
-  };
-
-  const coalescer = new MediaCoalescer({
-    delayMs: options.coalesceDelayMs ?? 1_500,
-    onFlush: (key, combinedText) => {
-      const meta = pendingMetaByKey.get(key);
-      pendingMetaByKey.delete(key);
-      if (meta === undefined || disposed) return;
-      void dispatchTurnAndReply({
-        channelId: meta.channelId,
-        peerId: meta.peerId,
-        senderId: meta.senderId,
-        isGroup: meta.isGroup,
-        text: combinedText,
-        ...(meta.messageId !== undefined ? { replyToMessageId: meta.messageId } : {}),
-        ...(meta.contextToken !== undefined ? { contextToken: meta.contextToken } : {}),
-      }).catch((error) => {
-        ctx.logger.warn("ext-channels inbound turn failed", {
-          channelId: meta.channelId,
-          peerId: meta.peerId,
-          error: error instanceof Error ? error.message : String(error),
+      const workspaceRoot = ctx.sessions.resolveCwd?.(sessionId) ?? "";
+      const filtered =
+        workspaceRoot !== ""
+          ? await extractSafeMediaDirectives(replyText, workspaceRoot)
+          : { cleanedText: replyText, media: [], rejected: [] };
+      if (filtered.rejected.length > 0) {
+        ctx.logger.warn("ext-channels stripped unsafe MEDIA directives", {
+          channelId: cfg.id,
+          sessionId,
+          rejectedCount: filtered.rejected.length,
         });
-      });
+      }
+      const finalReply =
+        filtered.cleanedText !== ""
+          ? filtered.cleanedText
+          : filtered.media.length > 0
+            ? `Prepared ${filtered.media.length} file(s) inside workspace.`
+            : "(No output)";
+
+      return sendReplySafe(cfg, batch.peer_id, finalReply, extras);
     },
   });
 
   const handleInbound = async (
     msg: NormalizedInboundMessage,
     opts?: { readonly immediate?: boolean },
-  ): Promise<{
-    readonly accepted: boolean;
-    readonly reason: string;
-    readonly sessionId?: string;
-    readonly turnId?: string;
-    readonly pairingCode?: string;
-    readonly approvalResolved?: boolean;
-  }> => {
+  ): Promise<InboundResult> => {
     const cfgRow = stmtGet.get(msg.channelId) as unknown as ConfigRow | undefined;
     if (cfgRow === undefined) {
       throw new SokamiError("channels.not_found", `Channel "${msg.channelId}" not found.`);
@@ -495,6 +409,11 @@ export function mountChannelsRuntime(
     if (!cfg.enabled) {
       return { accepted: false, reason: "Channel is disabled." };
     }
+
+    const key = sourceKey(cfg, msg);
+    const duplicate = inbox.duplicate(key);
+    if (duplicate) return duplicate;
+    const control = (result: InboundResult) => inbox.remember(key, cfg.id, result);
 
     // 1. Check whether this inbound message is a mobile approval reply (`/approve <code>`, `允许 <code>`, etc.).
     const approvalMatch = relay.consumeReply({
@@ -515,10 +434,10 @@ export function mountChannelsRuntime(
             ...(msg.messageId !== undefined ? { replyToMessageId: msg.messageId } : {}),
           });
         }
-        return { accepted: false, reason: approvalMatch.reason };
+        return control({ accepted: false, reason: approvalMatch.reason });
       }
       if (ctx.permissions.respondApproval === undefined) {
-        return { accepted: false, reason: "Host permissions.respondApproval API is unavailable." };
+        return control({ accepted: false, reason: "Host permissions.respondApproval API is unavailable." });
       }
       ctx.permissions.respondApproval(
         {
@@ -528,6 +447,7 @@ export function mountChannelsRuntime(
         },
         { origin: "remote" },
       );
+      const resolved = control({ accepted: true, reason: "approval_resolved", approvalResolved: true });
       await sendReplySafe(
         cfg,
         msg.peerId,
@@ -539,7 +459,7 @@ export function mountChannelsRuntime(
           ...(msg.messageId !== undefined ? { replyToMessageId: msg.messageId } : {}),
         },
       );
-      return { accepted: true, reason: "approval_resolved", approvalResolved: true };
+      return resolved;
     }
 
     // 2. Enforce strict fail-closed access policy (allowlist / 6-digit pairing / group mention).
@@ -553,7 +473,10 @@ export function mountChannelsRuntime(
       if (access.requiresPairing === true) {
         const code = generatePairingCode();
         const now = Date.now();
-        stmtInsertPairing.run(code, cfg.id, msg.senderId, now, now + 10 * 60_000);
+        const receipt = transaction(() => {
+          stmtInsertPairing.run(code, cfg.id, msg.senderId, now, now + 10 * 60_000);
+          return control({ accepted: false, reason: access.reason, pairingCode: code });
+        });
         await sendReplySafe(
           cfg,
           msg.peerId,
@@ -563,36 +486,12 @@ export function mountChannelsRuntime(
             ...(msg.messageId !== undefined ? { replyToMessageId: msg.messageId } : {}),
           },
         );
-        return { accepted: false, reason: access.reason, pairingCode: code };
+        return receipt;
       }
-      return { accepted: false, reason: access.reason };
+      return control({ accepted: false, reason: access.reason });
     }
 
-    // 3. Immediate mode (used by synchronous RPC callers/tests) or burst coalescing mode (live IM stream).
-    if (opts?.immediate === true || (options.coalesceDelayMs ?? 1_500) <= 0) {
-      const dispatched = await dispatchTurnAndReply({
-        channelId: cfg.id,
-        peerId: msg.peerId,
-        senderId: msg.senderId,
-        isGroup: msg.isGroup,
-        text: msg.text,
-        ...(msg.messageId !== undefined ? { replyToMessageId: msg.messageId } : {}),
-        ...(msg.contextToken !== undefined ? { contextToken: msg.contextToken } : {}),
-      });
-      return { accepted: true, reason: access.reason, sessionId: dispatched.sessionId, turnId: dispatched.turnId };
-    }
-
-    const key = `${cfg.id}::${msg.peerId}`;
-    pendingMetaByKey.set(key, {
-      channelId: cfg.id,
-      peerId: msg.peerId,
-      senderId: msg.senderId,
-      isGroup: msg.isGroup,
-      ...(msg.messageId !== undefined ? { messageId: msg.messageId } : {}),
-      ...(msg.contextToken !== undefined ? { contextToken: msg.contextToken } : {}),
-    });
-    coalescer.push(key, { text: msg.text, receivedAt: Date.now() });
-    return { accepted: true, reason: "coalesced" };
+    return inbox.accept(cfg, msg, key, opts?.immediate === true);
   };
 
   // Manage live Telegram long-polling loops per enabled channel.
@@ -637,14 +536,17 @@ export function mountChannelsRuntime(
       liveCfg,
       token.trim(),
       async (inbound) => {
+        if (disposed || pollerEpochs.get(cfg.id) !== epoch) return;
         await handleInbound(inbound);
       },
       {
         initialOffset,
-        onOffsetChange: (nextOffset) => {
-          if (!disposed && pollerEpochs.get(cfg.id) === epoch) {
+        onOffsetChange: (nextOffset, skipped) => {
+          if (disposed || pollerEpochs.get(cfg.id) !== epoch) return;
+          transaction(() => {
+            if (skipped) inbox.skipped(liveCfg, nextOffset, skipped);
             stmtSetTelegramOffset.run(nextOffset, cfg.id);
-          }
+          });
         },
         network: netOpts,
         onError: (err) => {
@@ -663,34 +565,14 @@ export function mountChannelsRuntime(
   const unsubTurnCompleted = ctx.on?.("sessions/turnCompleted", (rawInfo: unknown) => {
     const info = rawInfo as { sessionId?: string; turnId?: string; status?: string } | undefined;
     if (info?.sessionId === undefined || info.turnId === undefined) return;
-    const status = info.status ?? "completed";
-    let matchedWaiter = false;
-    for (const waiter of [...turnWaiters]) {
-      if (waiter.sessionId === info.sessionId && waiter.turnId === info.turnId) {
-        matchedWaiter = true;
-        waiter.resolve(status);
-      }
-    }
-    if (!matchedWaiter) {
-      const turnKey = `${info.sessionId}::${info.turnId}`;
-      completedTurns.delete(turnKey);
-      completedTurns.set(turnKey, status);
-      if (completedTurns.size > MAX_COMPLETED_TURN_CACHE) {
-        const oldestKey = completedTurns.keys().next().value;
-        if (oldestKey !== undefined) completedTurns.delete(oldestKey);
-      }
-    }
+    inbox.complete(info.sessionId, info.turnId, info.status ?? "unknown");
   });
 
-  const unsubSessionDeleted = ctx.on?.("sessions/deleted", (rawSessionId: unknown) => {
-    if (typeof rawSessionId !== "string") return;
-    stmtDeleteBindingBySession.run(rawSessionId);
-    relay.pruneForSession(rawSessionId, new Set());
-    for (const waiter of [...turnWaiters]) {
-      if (waiter.sessionId === rawSessionId) {
-        waiter.reject(new Error(`Session "${rawSessionId}" was deleted while awaiting turn completion.`));
-      }
-    }
+  const unsubSessionDeleted = ctx.on?.("sessions/deleted", (session: unknown) => {
+    if (typeof session !== "string") return;
+    stmtDeleteBindingBySession.run(session);
+    relay.pruneForSession(session, new Set());
+    inbox.deleted(session);
   });
 
   const unsubApprovalRequested = ctx.on?.("permissions/approvalRequested", (rawApproval: unknown) => {
@@ -750,6 +632,7 @@ export function mountChannelsRuntime(
     relay.pruneForSession(rawSessionId, activeIds);
   });
 
+  inbox.recover();
   // Start pollers for all already-enabled Telegram channels at boot.
   if (options.disableAutoPoll !== true) {
     for (const cfg of listAll()) {
@@ -766,6 +649,19 @@ export function mountChannelsRuntime(
       pollingIds: [...pollers.keys()],
     }),
   });
+
+  const disposeInbox = ctx.rpc.method("ext/channels/inbox", {
+    params: z.strictObject({ channelId: z.string().min(1).max(64) }),
+    handler: ({ channelId }) => ({ receipts: inbox.list(channelId) }),
+  });
+
+  const deleteCredential = async (id: string) => {
+    try {
+      await ctx.credentials?.delete(id);
+    } catch {
+      ctx.logger.warn("Unused channel credential could not be removed", { id });
+    }
+  };
 
   const disposeUpsert = ctx.rpc.method("ext/channels/upsert", {
     params: z.strictObject({
@@ -787,7 +683,7 @@ export function mountChannelsRuntime(
         throw new SokamiError("channels.invalid_base_url", urlCheck.reason ?? "Blocked channel base URL.");
       }
 
-      const id = params.id ?? `chn_${newId("itm").slice(-10)}`;
+      const id = params.id ?? `chn_${newId("itm")}`;
       const existingRow = stmtGet.get(id) as unknown as ConfigRow | undefined;
       const existingCfg = existingRow !== undefined ? rowToConfig(existingRow) : undefined;
       let credentialId = existingRow?.credential_id ?? null;
@@ -796,38 +692,64 @@ export function mountChannelsRuntime(
         if (ctx.credentials === undefined) {
           throw new SokamiError("channels.credentials_unavailable", "Encrypted credential store is unavailable.");
         }
-        const credId = credentialId ?? newId("crd");
+        const credId = newId("crd");
         await ctx.credentials.set(credId, params.secretToken.trim());
         credentialId = credId;
-        tokenCache.invalidateChannel(id);
       }
 
       const policy: ChannelAccessPolicy = params.accessPolicy ?? existingCfg?.accessPolicy ?? DEFAULT_ACCESS_POLICY;
       const permissionMode: ChannelPermissionMode =
         params.permissionMode ?? existingCfg?.permissionMode ?? "workspace_auto";
       const projectId = params.projectId !== undefined ? params.projectId : (existingCfg?.projectId ?? null);
-      const now = Date.now();
-      stmtUpsert.run(
-        id,
-        params.name.trim(),
-        params.platform,
-        params.enabled ? 1 : 0,
-        credentialId,
-        params.appId.trim(),
-        normalizedBaseUrl,
-        JSON.stringify(policy),
-        permissionMode,
-        projectId,
-        now,
-      );
-      // Reset persisted Telegram polling offset whenever a channel switches to Telegram or rotates its bot token.
-      const rotatedSecret = params.secretToken !== undefined && params.secretToken.trim() !== "";
-      if (params.platform === "telegram" && (existingCfg?.platform !== "telegram" || rotatedSecret)) {
-        stmtSetTelegramOffset.run(0, id);
+      const generation = Math.max(Date.now(), (existingCfg?.updatedAt ?? 0) + 1);
+      const rotated = credentialId !== existingCfg?.credentialId;
+      const rebind =
+        existingCfg &&
+        (existingCfg.projectId !== projectId ||
+          existingCfg.permissionMode !== permissionMode ||
+          existingCfg.platform !== params.platform ||
+          existingCfg.appId !== params.appId.trim() ||
+          existingCfg.baseUrl !== normalizedBaseUrl ||
+          rotated);
+      let cleanup: () => void;
+      try {
+        cleanup = transaction(() => {
+          if (readConfig(id)?.updatedAt !== existingCfg?.updatedAt)
+            throw new SokamiError("channels.changed", "Channel was edited during save.");
+          stmtUpsert.run(
+            id,
+            params.name.trim(),
+            params.platform,
+            params.enabled ? 1 : 0,
+            credentialId,
+            params.appId.trim(),
+            normalizedBaseUrl,
+            JSON.stringify(policy),
+            permissionMode,
+            projectId,
+            generation,
+          );
+          if (rebind) {
+            ctx.storage.prepare("DELETE FROM ext_channels__binding WHERE channel_id=?").run(id);
+          }
+          if (rebind || !params.enabled)
+            ctx.storage.prepare("DELETE FROM ext_channels__pairing WHERE channel_id=?").run(id);
+          if (params.platform === "telegram" && (existingCfg?.platform !== "telegram" || rotated))
+            stmtSetTelegramOffset.run(0, id);
+          return inbox.cancel(id);
+        });
+      } catch (error) {
+        if (rotated && credentialId) await deleteCredential(credentialId);
+        throw error;
       }
+      cleanup();
+      for (const pending of relay.listPending())
+        if (pending.channelId === id) relay.pruneForSession(pending.sessionId, new Set());
+      tokenCache.invalidateChannel(id);
       const saved = rowToConfig(stmtGet.get(id) as unknown as ConfigRow);
+      notify();
       await syncPollerForChannel(saved);
-      ctx.rpc.notify("ext/channels/updated", { channels: listAll() });
+      if (rotated && existingCfg?.credentialId) await deleteCredential(existingCfg.credentialId);
       return { channel: saved };
     },
   });
@@ -835,14 +757,19 @@ export function mountChannelsRuntime(
   const disposeDelete = ctx.rpc.method("ext/channels/delete", {
     params: z.strictObject({ id: z.string().min(1).max(64) }),
     handler: async ({ id }) => {
+      const existing = readConfig(id);
+      const cleanup = transaction(() => {
+        const release = inbox.cancel(id);
+        stmtDelete.run(id);
+        return release;
+      });
       stopPoller(id);
+      cleanup();
       tokenCache.invalidateChannel(id);
-      const existingRow = stmtGet.get(id) as unknown as ConfigRow | undefined;
-      stmtDelete.run(id);
-      if (existingRow?.credential_id != null && ctx.credentials !== undefined) {
-        await ctx.credentials.delete(existingRow.credential_id).catch(() => {});
-      }
-      ctx.rpc.notify("ext/channels/updated", { channels: listAll() });
+      for (const pending of relay.listPending())
+        if (pending.channelId === id) relay.pruneForSession(pending.sessionId, new Set());
+      if (existing?.credentialId) await deleteCredential(existing.credentialId);
+      notify();
       return { deleted: true };
     },
   });
@@ -872,9 +799,10 @@ export function mountChannelsRuntime(
       groupId: z.string().min(1).max(160).optional(),
       mentionedBot: z.boolean().optional(),
       text: z.string().min(1).max(16_000),
-      messageId: z.string().max(160).optional(),
+      messageId: z.string().trim().min(1).max(160),
+      replyToMessageId: z.string().min(1).max(160).optional(),
       contextToken: z.string().max(512).optional(),
-      immediate: z.boolean().default(true),
+      immediate: z.boolean().default(false),
       dingtalkTimestamp: z.string().max(32).optional(),
       dingtalkSignature: z.string().max(256).optional(),
     }),
@@ -894,6 +822,8 @@ export function mountChannelsRuntime(
           throw new SokamiError("channels.invalid_signature", "Invalid or missing DingTalk webhook HMAC signature.");
         }
       }
+      if (readConfig(cfg.id)?.updatedAt !== cfg.updatedAt)
+        throw new SokamiError("channels.changed", "Channel configuration changed.");
       return handleInbound(
         {
           channelId: params.channelId,
@@ -903,7 +833,8 @@ export function mountChannelsRuntime(
           ...(params.groupId !== undefined ? { groupId: params.groupId } : {}),
           ...(params.mentionedBot !== undefined ? { mentionedBot: params.mentionedBot } : {}),
           text: params.text,
-          ...(params.messageId !== undefined ? { messageId: params.messageId } : {}),
+          messageId: params.messageId,
+          ...(params.replyToMessageId !== undefined ? { replyToMessageId: params.replyToMessageId } : {}),
           ...(params.contextToken !== undefined ? { contextToken: params.contextToken } : {}),
         },
         { immediate: params.immediate },
@@ -956,21 +887,13 @@ export function mountChannelsRuntime(
       const cfg = rowToConfig(cfgRow);
       const allowFrom = Array.from(new Set([...cfg.accessPolicy.allowFrom, pRow.sender_id]));
       const nextPolicy: ChannelAccessPolicy = { ...cfg.accessPolicy, allowFrom };
-      stmtUpsert.run(
-        cfg.id,
-        cfg.name,
-        cfg.platform,
-        cfg.enabled ? 1 : 0,
-        cfg.credentialId,
-        cfg.appId,
-        cfg.baseUrl,
-        JSON.stringify(nextPolicy),
-        cfg.permissionMode,
-        cfg.projectId,
-        Date.now(),
-      );
-      stmtDeletePairing.run(code);
-      ctx.rpc.notify("ext/channels/updated", { channels: listAll() });
+      transaction(() => {
+        ctx.storage
+          .prepare("UPDATE ext_channels__config SET access_policy_json=? WHERE id=?")
+          .run(JSON.stringify(nextPolicy), cfg.id);
+        stmtDeletePairing.run(code);
+      });
+      notify();
       return { ok: true, channelId: cfg.id, senderId: pRow.sender_id };
     },
   });
@@ -980,12 +903,8 @@ export function mountChannelsRuntime(
     disposed = true;
     for (const poller of pollers.values()) poller.stop();
     pollers.clear();
-    coalescer.dispose();
-    pendingMetaByKey.clear();
-    for (const waiter of [...turnWaiters]) {
-      waiter.reject(new Error("ext-channels plugin disposed."));
-    }
-    turnWaiters.clear();
+    inbox.dispose();
+    disposeInbox?.();
     unsubTurnCompleted?.();
     unsubSessionDeleted?.();
     unsubApprovalRequested?.();

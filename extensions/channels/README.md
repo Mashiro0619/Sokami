@@ -1,11 +1,23 @@
-# `@sokami/ext-channels`
+# @sokami/ext-channels
 
-Sokami 官方捆绑零构建外部插件：纯 Node、零重型第三方 SDK 的多平台 IM 频道网关。
+设置中的「IM 频道网关」连接飞书、微信 iLink、钉钉、Telegram、Discord 与 QQ。Telegram 支持长轮询，其余入站由本地适配方调用 `ext/channels/handleInbound`。频道卡片展示排队、等待超时、执行失败、回复投递失败和待确认数量。展开「最近收件」可查看最近 30 批消息的发送者、会话、回执和处理状态。
 
-## 能力与安全边界
+## 接收与派发
 
-- **6 大平台纯 Node 真实协议驱动与入站路由**：飞书（Feishu/Lark，2h OAuth2 令牌换取）、微信 iLink（`ilinkai.weixin.qq.com/ilink/bot/sendmessage`）、钉钉（DingTalk OAuth2 + HMAC 验签）、Telegram Bot（含长轮询 `TelegramPoller`：响应截断或解析失败时减半 `batchLimit`，单条 >1 MiB 更新解析 `update_id` 推进位点防止卡死）、Discord Bot（含 `/users/@me/channels` DM 建立）、QQ 机器人（2h OAuth2 令牌换取），全驱动带 IPv4/IPv6+DNS SSRF 防护、重定向阻断、HTTP 200 业务错误校验与令牌脱敏；经 `ext/channels/handleInbound` 与 `TelegramPoller` 实时驱动 `ctx.sessions` 会话轮次并将回复回传至原频道。所有密钥加密存于 `ctx.credentials`，SQLite 仅保存脱敏配置与会话映射（表前缀 `ext_channels__*`，迁移命名空间 `ext.channels`，v3 记录 `last_sender_id`）。
-- **严格访问控制（`StrictAccessPolicy`）**：私聊默认 `allowlist`（失败关闭，绝不默认向公网开放），支持 6 位一次性配对码（`pairing`）；群聊默认 `disabled` 或 `mention_only`。
-- **防抖合批（`MediaCoalescer`）**：将同一会话短时间内连续到达的文字与媒体附件按 1500ms 窗口合并为单轮 Agent 提示。
-- **移动端双向审批中继（`ImApprovalRelay`）**：直接订阅 `permissions/approvalRequested` 与 `permissions/pendingChanged` 事件，签发 40-bit CSPRNG Crockford Base32 一次性审批码并精确绑定至发起会话的 `(channelId, peerId)`，支持在 IM 端通过 `/approve <code>` / `/deny <code>`（含群聊 `/approve@bot <code>` 与 `@bot /approve <code>`）响应 `ctx.permissions.respondApproval`；回传前强制校验显式 `allowFrom` 白名单（含核对 DM 绑定 `last_sender_id` 防止移出白名单后继续收到命令摘要）与群聊 `groupPolicy === "allowlist"` + `groupAllowFrom` 门禁（禁止在 `open`/`mention_only` 下转发或审批），未授权发送者静默丢弃。
-- **工作区限制的 `MEDIA:` 附件回传**：解析模型输出中的 `MEDIA:<path>` 指令，强制校验原始路径与 `realpath` 严格位于当前工作区内，阻断目录逃逸、符号链接、`.git/config`、`.ssh/config`、`.aws/credentials`、`.env` 与超大文件。
+`ext/channels/handleInbound` 要求原始 `messageId`，按频道账户、对话和原始消息身份去重。`replyToMessageId` 表示消息回复的原始上下文。准入后先在同一 SQLite 事务中写入收件箱和回执，再返回 `receiptId`。重复提交返回原回执。`immediate` 仅跳过聚合窗口，已有任务时仍按接收顺序排队。通过 `ext/channels/inbox` 查询最近记录。
+
+默认聚合间隔为 1.5 秒，单批最长 5 秒、最多 16,000 个 UTF-16 码元。仅合并同一频道、同一对话、同一发送者和同一回复上下文的连续消息。群发言者身份随轮次上下文一起记录。任务超过 10 分钟仍未返回时显示等待超时并继续跟踪原轮次。回复失败会保留实际执行结果。
+
+Telegram 在处理完一条更新并成功保存位点后才推进内存偏移。数据库失败会从原偏移重读。超限或格式错误的响应先减小批量，单条仍失败且能取得更新 ID 时，先持久记录跳过原因再推进位点。
+
+## 存储和恢复
+
+迁移命名空间为 `ext.channels`。配置、会话绑定、配对码、收件箱和去重回执分别保存在 `ext_channels__config`、`ext_channels__binding`、`ext_channels__pairing`、`ext_channels__inbox` 和 `ext_channels__receipt`。待派发正文保存在本机 SQLite，取得轮次 ID 后清空。密钥及私有回复令牌使用 `ctx.credentials`。
+
+Host 重启后继续派发排队消息，按已记录的会话和轮次核对进行中任务。无法确认的执行或投递标为待确认，不自动重复发送。更新配置时撤销旧配置的排队内容，已经启动的任务保留在原会话。项目、权限、平台、账户或服务地址变化会解除旧绑定。停用或删除频道后，不再使用旧配置发起新回复。
+
+## 准入与审批
+
+私聊默认使用白名单，可启用 6 位一次性配对码。群聊默认禁用，可配置仅提及或白名单。移动审批另需明确授权的发送者和目标会话，群聊还要求群白名单。审批码只能使用一次。关闭频道或更换绑定时原有审批码失效。
+
+出站请求检查目标地址和 DNS 结果，拒绝重定向，检查平台返回的业务状态。回复中的 `MEDIA:` 文件引用需通过工作区路径、真实路径、敏感文件及大小检查。

@@ -1,4 +1,4 @@
-// Strict access policy, burst media coalescer, and workspace-confined MEDIA: attachment extractor.
+// Strict access policy and workspace-confined MEDIA: attachment extractor.
 
 import { randomInt } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
@@ -76,73 +76,6 @@ export function evaluateAccessPolicy(policy: ChannelAccessPolicy, check: Inbound
 /** Generates a 6-digit numeric pairing code (100000..999999) for safe DM onboarding. */
 export function generatePairingCode(): string {
   return String(randomInt(100_000, 1_000_000));
-}
-
-export interface CoalescedMessagePart {
-  readonly text: string;
-  readonly attachments?: readonly string[];
-  readonly receivedAt: number;
-}
-
-/** Groups burst messages from the same `(channelId, peerId)` within a bounded debounce window. */
-export class MediaCoalescer {
-  private readonly delayMs: number;
-  private readonly maxWaitMs: number;
-  private readonly onFlush: (key: string, combinedText: string, attachments: readonly string[]) => void;
-  private readonly buffers = new Map<
-    string,
-    { firstAt: number; parts: CoalescedMessagePart[]; timer: ReturnType<typeof setTimeout> }
-  >();
-
-  constructor(options: {
-    readonly delayMs?: number;
-    readonly maxWaitMs?: number;
-    readonly onFlush: (key: string, combinedText: string, attachments: readonly string[]) => void;
-  }) {
-    this.delayMs = options.delayMs ?? 1_500;
-    this.maxWaitMs = options.maxWaitMs ?? 5_000;
-    this.onFlush = options.onFlush;
-  }
-
-  push(key: string, part: CoalescedMessagePart): void {
-    const now = part.receivedAt;
-    const existing = this.buffers.get(key);
-    if (existing !== undefined) {
-      clearTimeout(existing.timer);
-      existing.parts.push(part);
-      const elapsed = Math.max(0, now - existing.firstAt);
-      const wait = Math.max(0, Math.min(this.delayMs, this.maxWaitMs - elapsed));
-      existing.timer = setTimeout(() => this.flush(key), wait);
-      existing.timer.unref?.();
-      return;
-    }
-    const timer = setTimeout(() => this.flush(key), this.delayMs);
-    timer.unref?.();
-    this.buffers.set(key, { firstAt: now, parts: [part], timer });
-  }
-
-  flush(key: string): void {
-    const entry = this.buffers.get(key);
-    if (entry === undefined) return;
-    clearTimeout(entry.timer);
-    this.buffers.delete(key);
-    const combinedText = entry.parts
-      .map((p) => p.text.trim())
-      .filter((t) => t !== "")
-      .join("\n");
-    const attachments: string[] = [];
-    for (const p of entry.parts) {
-      if (p.attachments !== undefined) attachments.push(...p.attachments);
-    }
-    if (combinedText !== "" || attachments.length > 0) {
-      this.onFlush(key, combinedText, attachments);
-    }
-  }
-
-  dispose(): void {
-    for (const entry of this.buffers.values()) clearTimeout(entry.timer);
-    this.buffers.clear();
-  }
 }
 
 const MAX_MEDIA_FILE_BYTES = 20 * 1024 * 1024;

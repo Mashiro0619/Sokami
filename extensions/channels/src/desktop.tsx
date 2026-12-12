@@ -10,6 +10,7 @@ import { createStore } from "@sokami/store";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@sokami/ui-desktop/components/card";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@sokami/ui-desktop/components/collapsible";
 import { Input } from "@sokami/ui-desktop/components/input";
 import { Label } from "@sokami/ui-desktop/components/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@sokami/ui-desktop/components/select";
@@ -17,15 +18,38 @@ import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Switch } from "@sokami/ui-desktop/components/switch";
 import { ConfirmDialog } from "@sokami/ui-desktop/composed/confirm-dialog";
 import { Plus, Trash2 } from "lucide-react";
-import { type ComponentType, useEffect, useMemo, useState } from "react";
+import { type ComponentType, useEffect, useId, useState } from "react";
 import type { ChannelConfigRecord, ChannelPermissionMode, ChannelPlatform } from "./drivers.ts";
+import type { ChannelReceipt } from "./inbox.ts";
 import type { DmPolicy } from "./policy.ts";
 
 const zhCN: Record<string, string> = {
   "ext.channels.title": "IM 频道网关",
   "ext.channels.keywords": "im channels 飞书 微信 钉钉 telegram discord qq 机器人 审批",
-  "ext.channels.subtitle":
-    "纯 Node 零重型 SDK 接入飞书、微信 iLink、钉钉、Telegram、Discord 与 QQ，默认白名单模式（fail-closed）并支持移动端审批回传。",
+  "ext.channels.subtitle": "同一会话的消息按接收顺序处理。关闭频道会撤销待派发的消息，已启动的任务可在会话中查看。",
+  "ext.channels.count.queued": "排队 {count}",
+  "ext.channels.count.waiting": "等待超时 {count}",
+  "ext.channels.count.failed": "执行失败 {count}",
+  "ext.channels.count.unsent": "投递失败 {count}",
+  "ext.channels.count.unconfirmed": "状态待确认 {count}",
+  "ext.channels.count.rejected": "超限或异常 {count}",
+  "ext.channels.state.queued": "排队中",
+  "ext.channels.state.starting": "启动中",
+  "ext.channels.state.running": "执行中",
+  "ext.channels.state.waiting": "等待超时，仍在跟踪",
+  "ext.channels.state.completed": "已完成",
+  "ext.channels.state.failed": "执行失败",
+  "ext.channels.state.unconfirmed": "结果待确认",
+  "ext.channels.state.cancelled": "已撤销",
+  "ext.channels.reply.sending": "投递中",
+  "ext.channels.reply.sent": "已送达",
+  "ext.channels.reply.failed": "回复投递失败",
+  "ext.channels.reply.unconfirmed": "投递待确认",
+  "ext.channels.reply.cancelled": "已取消投递",
+  "ext.channels.history": "最近收件",
+  "ext.channels.sender": "发送者 {sender} · 会话 {peer}",
+  "ext.channels.noReceipts": "暂无收件记录。",
+  "ext.channels.loading": "正在加载…",
   "ext.channels.addTitle": "添加 IM 频道",
   "ext.channels.name": "频道名称",
   "ext.channels.platform": "平台",
@@ -62,7 +86,30 @@ const enUS: Record<string, string> = {
   "ext.channels.title": "IM Channels",
   "ext.channels.keywords": "im channels feishu wechat dingtalk telegram discord qq bot relay",
   "ext.channels.subtitle":
-    "Pure-Node zero-SDK gateway for Feishu, WeChat iLink, DingTalk, Telegram, Discord, and QQ with fail-closed allowlists and mobile approval relay.",
+    "Messages for a conversation run in order. Disabling a channel cancels queued messages. Check the session for tasks already started.",
+  "ext.channels.count.queued": "Queued {count}",
+  "ext.channels.count.waiting": "Wait timed out {count}",
+  "ext.channels.count.failed": "Execution failed {count}",
+  "ext.channels.count.unsent": "Delivery failed {count}",
+  "ext.channels.count.unconfirmed": "Unconfirmed {count}",
+  "ext.channels.count.rejected": "Oversized or invalid {count}",
+  "ext.channels.state.queued": "Queued",
+  "ext.channels.state.starting": "Starting",
+  "ext.channels.state.running": "Running",
+  "ext.channels.state.waiting": "Wait timed out, still tracking",
+  "ext.channels.state.completed": "Completed",
+  "ext.channels.state.failed": "Execution failed",
+  "ext.channels.state.unconfirmed": "Outcome unconfirmed",
+  "ext.channels.state.cancelled": "Cancelled",
+  "ext.channels.reply.sending": "Sending",
+  "ext.channels.reply.sent": "Delivered",
+  "ext.channels.reply.failed": "Reply delivery failed",
+  "ext.channels.reply.unconfirmed": "Delivery unconfirmed",
+  "ext.channels.reply.cancelled": "Delivery cancelled",
+  "ext.channels.history": "Recent messages",
+  "ext.channels.sender": "From {sender} · Chat {peer}",
+  "ext.channels.noReceipts": "No messages yet.",
+  "ext.channels.loading": "Loading…",
   "ext.channels.addTitle": "Add IM Channel",
   "ext.channels.name": "Channel Name",
   "ext.channels.platform": "Platform",
@@ -103,6 +150,7 @@ interface PageProps {
   readonly useChannels: SokamiUseSourceFn<ChannelsState>;
   readonly useConnection: SokamiUseSourceFn<{ readonly state: string }>;
   readonly onRefresh: () => Promise<void>;
+  readonly onHistory: (channelId: string) => Promise<ChannelReceipt[]>;
   readonly onSave: (input: {
     name: string;
     platform: ChannelPlatform;
@@ -121,7 +169,75 @@ function errorDetail(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function ChannelsSettingsPage({ useChannels, useConnection, onRefresh, onSave, onToggle, onDelete, t }: PageProps) {
+function InboxHistory({
+  channel,
+  onHistory,
+  t,
+}: Pick<PageProps, "onHistory" | "t"> & { channel: ChannelConfigRecord }) {
+  const [receipts, setReceipts] = useState<ChannelReceipt[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let current = true;
+    void onHistory(channel.id).then(
+      (rows) => {
+        if (current) {
+          setReceipts(rows);
+          setError(null);
+        }
+      },
+      (err: unknown) => {
+        if (current) setError(errorDetail(err));
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [channel, onHistory]);
+  if (error)
+    return (
+      <p role="alert" className="text-xs text-destructive">
+        {t("ext.channels.error")} · {error}
+      </p>
+    );
+  if (!receipts?.length)
+    return (
+      <p className="px-4 text-xs text-muted-foreground">
+        {t(receipts ? "ext.channels.noReceipts" : "ext.channels.loading")}
+      </p>
+    );
+  return (
+    <ol className="max-h-72 divide-y overflow-y-auto text-xs">
+      {receipts.map((row) => (
+        <li key={row.id} className="flex flex-wrap items-center gap-2 py-2">
+          <span>{new Date(row.receivedAt).toLocaleString()}</span>
+          <span className="break-all select-text">
+            {t("ext.channels.sender", { sender: row.senderId, peer: row.peerId })}
+          </span>
+          <Badge variant={row.state === "failed" ? "destructive" : "outline"}>
+            {t(`ext.channels.state.${row.state}`)}
+          </Badge>
+          {row.reply !== "none" ? (
+            <span className={row.reply === "failed" ? "text-destructive" : undefined}>
+              {t(`ext.channels.reply.${row.reply}`)}
+            </span>
+          ) : null}
+          <span className="select-text font-mono text-muted-foreground">{row.id}</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function ChannelsSettingsPage({
+  useChannels,
+  useConnection,
+  onRefresh,
+  onHistory,
+  onSave,
+  onToggle,
+  onDelete,
+  t,
+}: PageProps) {
   const { channels } = useChannels();
   const conn = useConnection();
   const [name, setName] = useState("");
@@ -134,36 +250,28 @@ function ChannelsSettingsPage({ useChannels, useConnection, onRefresh, onSave, o
   const [saving, setSaving] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<ChannelConfigRecord | null>(null);
 
-  const platformItems = useMemo(
-    () => ({
-      feishu: t("ext.channels.platform.feishu"),
-      wechat: t("ext.channels.platform.wechat"),
-      dingtalk: t("ext.channels.platform.dingtalk"),
-      telegram: t("ext.channels.platform.telegram"),
-      discord: t("ext.channels.platform.discord"),
-      qq: t("ext.channels.platform.qq"),
-    }),
-    [t],
-  );
+  const field = useId();
+  const platformItems = {
+    feishu: t("ext.channels.platform.feishu"),
+    wechat: t("ext.channels.platform.wechat"),
+    dingtalk: t("ext.channels.platform.dingtalk"),
+    telegram: t("ext.channels.platform.telegram"),
+    discord: t("ext.channels.platform.discord"),
+    qq: t("ext.channels.platform.qq"),
+  };
 
-  const dmPolicyItems = useMemo(
-    () => ({
-      allowlist: t("ext.channels.dmPolicy.allowlist"),
-      pairing: t("ext.channels.dmPolicy.pairing"),
-      open: t("ext.channels.dmPolicy.open"),
-    }),
-    [t],
-  );
+  const dmPolicyItems = {
+    allowlist: t("ext.channels.dmPolicy.allowlist"),
+    pairing: t("ext.channels.dmPolicy.pairing"),
+    open: t("ext.channels.dmPolicy.open"),
+  };
 
-  const permissionModeItems = useMemo(
-    () => ({
-      plan: t("ext.channels.mode.plan"),
-      ask: t("ext.channels.mode.ask"),
-      workspace_auto: t("ext.channels.mode.workspace_auto"),
-      auto_review: t("ext.channels.mode.auto_review"),
-    }),
-    [t],
-  );
+  const permissionModeItems = {
+    plan: t("ext.channels.mode.plan"),
+    ask: t("ext.channels.mode.ask"),
+    workspace_auto: t("ext.channels.mode.workspace_auto"),
+    auto_review: t("ext.channels.mode.auto_review"),
+  };
 
   useEffect(() => {
     if (conn.state !== "connected") return;
@@ -215,11 +323,15 @@ function ChannelsSettingsPage({ useChannels, useConnection, onRefresh, onSave, o
         </CardHeader>
         <CardContent className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="space-y-1">
-            <Label className="text-xs">{t("ext.channels.name")}</Label>
-            <Input value={name} onChange={(e) => setName(e.target.value)} />
+            <Label htmlFor={`${field}-name`} className="text-xs">
+              {t("ext.channels.name")}
+            </Label>
+            <Input id={`${field}-name`} value={name} onChange={(e) => setName(e.target.value)} />
           </div>
           <div className="space-y-1">
-            <Label className="text-xs">{t("ext.channels.platform")}</Label>
+            <Label htmlFor={`${field}-platform`} className="text-xs">
+              {t("ext.channels.platform")}
+            </Label>
             <Select
               value={platform}
               items={platformItems}
@@ -227,7 +339,7 @@ function ChannelsSettingsPage({ useChannels, useConnection, onRefresh, onSave, o
                 if (v !== null) setPlatform(v as ChannelPlatform);
               }}
             >
-              <SelectTrigger className="w-full">
+              <SelectTrigger id={`${field}-platform`} className="w-full">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -241,15 +353,21 @@ function ChannelsSettingsPage({ useChannels, useConnection, onRefresh, onSave, o
             </Select>
           </div>
           <div className="space-y-1">
-            <Label className="text-xs">{t("ext.channels.appId")}</Label>
-            <Input value={appId} onChange={(e) => setAppId(e.target.value)} />
+            <Label htmlFor={`${field}-appId`} className="text-xs">
+              {t("ext.channels.appId")}
+            </Label>
+            <Input id={`${field}-appId`} value={appId} onChange={(e) => setAppId(e.target.value)} />
           </div>
           <div className="space-y-1">
-            <Label className="text-xs">{t("ext.channels.token")}</Label>
-            <Input type="password" value={token} onChange={(e) => setToken(e.target.value)} />
+            <Label htmlFor={`${field}-token`} className="text-xs">
+              {t("ext.channels.token")}
+            </Label>
+            <Input id={`${field}-token`} type="password" value={token} onChange={(e) => setToken(e.target.value)} />
           </div>
           <div className="space-y-1">
-            <Label className="text-xs">{t("ext.channels.dmPolicy")}</Label>
+            <Label htmlFor={`${field}-dmPolicy`} className="text-xs">
+              {t("ext.channels.dmPolicy")}
+            </Label>
             <Select
               value={dmPolicy}
               items={dmPolicyItems}
@@ -257,7 +375,7 @@ function ChannelsSettingsPage({ useChannels, useConnection, onRefresh, onSave, o
                 if (v !== null) setDmPolicy(v as DmPolicy);
               }}
             >
-              <SelectTrigger className="w-full">
+              <SelectTrigger id={`${field}-dmPolicy`} className="w-full">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -268,7 +386,9 @@ function ChannelsSettingsPage({ useChannels, useConnection, onRefresh, onSave, o
             </Select>
           </div>
           <div className="space-y-1">
-            <Label className="text-xs">{t("ext.channels.permissionMode")}</Label>
+            <Label htmlFor={`${field}-permissionMode`} className="text-xs">
+              {t("ext.channels.permissionMode")}
+            </Label>
             <Select
               value={permissionMode}
               items={permissionModeItems}
@@ -276,7 +396,7 @@ function ChannelsSettingsPage({ useChannels, useConnection, onRefresh, onSave, o
                 if (v !== null) setPermissionMode(v as ChannelPermissionMode);
               }}
             >
-              <SelectTrigger className="w-full">
+              <SelectTrigger id={`${field}-permissionMode`} className="w-full">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -288,8 +408,10 @@ function ChannelsSettingsPage({ useChannels, useConnection, onRefresh, onSave, o
             </Select>
           </div>
           <div className="space-y-1 sm:col-span-2">
-            <Label className="text-xs">{t("ext.channels.allowFrom")}</Label>
-            <Input value={allowFrom} onChange={(e) => setAllowFrom(e.target.value)} />
+            <Label htmlFor={`${field}-allowFrom`} className="text-xs">
+              {t("ext.channels.allowFrom")}
+            </Label>
+            <Input id={`${field}-allowFrom`} value={allowFrom} onChange={(e) => setAllowFrom(e.target.value)} />
           </div>
           <div className="sm:col-span-2">
             <Button
@@ -311,18 +433,27 @@ function ChannelsSettingsPage({ useChannels, useConnection, onRefresh, onSave, o
         ) : (
           channels.map((ch) => (
             <Card key={ch.id}>
-              <CardHeader className="flex flex-row items-center justify-between gap-2 py-3">
-                <div className="min-w-0">
+              <CardHeader className="flex items-center justify-between gap-2 py-3">
+                <div className="min-w-0 flex-1">
                   <CardTitle className="flex flex-wrap items-center gap-2 text-sm">
-                    <span>{ch.name}</span>
+                    <span className="break-all">{ch.name}</span>
                     <Badge variant="secondary">{platformItems[ch.platform]}</Badge>
                     <Badge variant="outline">{dmPolicyItems[ch.accessPolicy.dmPolicy]}</Badge>
                     <Badge variant="outline">{permissionModeItems[ch.permissionMode]}</Badge>
+                    {Object.entries(ch.inbox ?? {}).map(([key, count]) =>
+                      count > 0 ? (
+                        <Badge key={key} variant={key === "queued" ? "outline" : "destructive"}>
+                          {t(`ext.channels.count.${key}`, { count })}
+                        </Badge>
+                      ) : null,
+                    )}
                   </CardTitle>
                   <CardDescription className="truncate font-mono text-xs">{ch.baseUrl}</CardDescription>
                 </div>
                 <div className="flex items-center gap-2">
                   <Switch
+                    aria-label={ch.name}
+                    disabled={conn.state !== "connected"}
                     checked={ch.enabled}
                     onCheckedChange={(checked) => {
                       void onToggle(ch, checked).catch((error) => {
@@ -334,6 +465,7 @@ function ChannelsSettingsPage({ useChannels, useConnection, onRefresh, onSave, o
                     type="button"
                     variant="ghost"
                     size="icon-xs"
+                    disabled={conn.state !== "connected"}
                     aria-label={t("ext.channels.deleteTitle")}
                     onClick={() => setPendingDelete(ch)}
                   >
@@ -341,6 +473,14 @@ function ChannelsSettingsPage({ useChannels, useConnection, onRefresh, onSave, o
                   </Button>
                 </div>
               </CardHeader>
+              <Collapsible className="px-4">
+                <CollapsibleTrigger render={<Button size="xs" variant="ghost" />}>
+                  {t("ext.channels.history")}
+                </CollapsibleTrigger>
+                <CollapsibleContent>
+                  <InboxHistory channel={ch} onHistory={onHistory} t={t} />
+                </CollapsibleContent>
+              </Collapsible>
             </Card>
           ))
         )}
@@ -394,6 +534,8 @@ export const plugin = defineDesktopPlugin({
         inject: () => ({
           sources: { channels: store, connection: ctx.host.connection },
           onRefresh: refresh,
+          onHistory: async (channelId: string) =>
+            (await ctx.host.request<{ receipts: ChannelReceipt[] }>("ext/channels/inbox", { channelId })).receipts,
           onSave: async (input: {
             name: string;
             platform: ChannelPlatform;

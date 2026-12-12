@@ -26,8 +26,13 @@ import {
   extractSafeMediaDirectives,
   generatePairingCode,
   isSensitiveMediaPath,
-  MediaCoalescer,
 } from "./policy.ts";
+
+async function eventually(check: () => boolean) {
+  const deadline = Date.now() + 3000;
+  while (!check() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(check(), "expected channel state was not reached");
+}
 
 function createTestHostContext(db: DatabaseSync): {
   ctx: SokamiHostContext;
@@ -85,6 +90,17 @@ function createTestHostContext(db: DatabaseSync): {
           db.prepare(
             "INSERT INTO storage_migration (plugin, version, applied_at) VALUES (?, ?, ?) ON CONFLICT(plugin) DO UPDATE SET version = excluded.version",
           ).run(plugin, migrations.length, Date.now());
+        }
+      },
+      transaction(fn) {
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          const result = fn();
+          db.exec("COMMIT");
+          return result;
+        } catch (error) {
+          db.exec("ROLLBACK");
+          throw error;
         }
       },
       prepare(sql) {
@@ -458,7 +474,254 @@ describe("@sokami/ext-channels", () => {
     }
   });
 
-  it("runs real end-to-end inbound routing -> session turn -> reply, bidirectional approval relay, Telegram polling, and clean ext.channels migration purge", async () => {
+  it("commits the receipt before the Telegram cursor, retries failed storage and suppresses replay", async () => {
+    const db = new DatabaseSync(":memory:");
+    const env = createTestHostContext(db);
+    const runtime = mountChannelsRuntime(env.ctx, { disableAutoPoll: true, coalesceDelayMs: 100 });
+    const order: string[] = [];
+    let poller: TelegramPoller | undefined;
+    try {
+      const save = env.rpcMethods.get("ext/channels/upsert");
+      assert.ok(save);
+      const { channel } = (await save({
+        platform: "telegram",
+        name: "test",
+        enabled: true,
+        secretToken: "local",
+        accessPolicy: { dmPolicy: "allowlist", allowFrom: ["42"] },
+      })) as { channel: ChannelConfigRecord };
+      let rejected = false;
+      let offsetFailed = false;
+      const cursor: number[] = [];
+      db.exec(
+        "CREATE TRIGGER fail_receipt BEFORE INSERT ON ext_channels__receipt BEGIN SELECT RAISE(ABORT,'disk full'); END",
+      );
+      poller = new TelegramPoller(
+        channel,
+        "local",
+        async (message) => {
+          order.push("receive");
+          assert.equal(message.replyToMessageId, "9");
+          try {
+            const result = await runtime.handleInbound(message);
+            order.push(result.reason);
+          } catch (error) {
+            if (!rejected) {
+              rejected = true;
+              db.exec("DROP TRIGGER fail_receipt");
+              assert.equal(db.prepare("SELECT count(*) AS n FROM ext_channels__inbox").get()?.n, 0);
+            }
+            throw error;
+          }
+        },
+        {
+          baseBackoffMs: 5,
+          maxBackoffMs: 10,
+          onOffsetChange(offset) {
+            assert.equal(offset, 501);
+            assert.equal(db.prepare("SELECT count(*) AS n FROM ext_channels__receipt").get()?.n, 1);
+            if (!offsetFailed) {
+              offsetFailed = true;
+              throw new Error("offset storage failure");
+            }
+            order.push("committed");
+          },
+          network: {
+            skipDnsCheck: true,
+            fetchFn: async (input, init) => {
+              if (String(input).endsWith("/getMe"))
+                return new Response(JSON.stringify({ ok: true, result: { id: 99, username: "fixture" } }));
+              const offset = (JSON.parse(String(init?.body)) as { offset: number }).offset;
+              cursor.push(offset);
+              if (offset === 501 || cursor.length > 6) poller?.stop();
+              return new Response(
+                JSON.stringify({
+                  ok: true,
+                  result: [
+                    {
+                      update_id: 500,
+                      message: {
+                        message_id: 10,
+                        from: { id: 42 },
+                        chat: { id: 42, type: "private" },
+                        text: "one",
+                        reply_to_message: { message_id: 9 },
+                      },
+                    },
+                  ],
+                }),
+              );
+            },
+          },
+        },
+      );
+      poller.start();
+      await eventually(() => cursor.length >= 4);
+      await poller.waitStopped();
+      assert.deepEqual(cursor, [0, 0, 0, 501]);
+      assert.deepEqual(order, ["receive", "receive", "queued", "receive", "duplicate", "committed"]);
+      await eventually(() => env.startedTurns.length === 1);
+      assert.equal(env.startedTurns[0]?.text, "one");
+    } finally {
+      poller?.stop();
+      runtime.dispose();
+      db.close();
+      rmSync(env.workspaceDir, { recursive: true, force: true });
+    }
+  });
+
+  it("retains ordered groups across reload and distinguishes wait timeout, Agent failure and reply failure", async () => {
+    const db = new DatabaseSync(":memory:");
+    const env = createTestHostContext(db);
+    const posted: string[] = [];
+    const options = {
+      disableAutoPoll: true,
+      coalesceDelayMs: 80,
+      turnTimeoutMs: 35,
+      network: {
+        skipDnsCheck: true,
+        fetchFn: async (_: unknown, init?: RequestInit) => {
+          posted.push(String(init?.body));
+          return new Response(
+            JSON.stringify({ ok: posted.length !== 1, result: { message_id: 1 }, description: "test" }),
+          );
+        },
+      },
+    };
+    let runtime = mountChannelsRuntime(env.ctx, options);
+    try {
+      const save = env.rpcMethods.get("ext/channels/upsert");
+      assert.ok(save);
+      const { channel } = (await save({
+        name: "group",
+        platform: "telegram",
+        enabled: true,
+        secretToken: "local",
+        accessPolicy: { groupPolicy: "allowlist", groupAllowFrom: ["-100"], allowFrom: ["a", "b"] },
+      })) as { channel: ChannelConfigRecord };
+      const inbound = (senderId: string, id: string, replyToMessageId: string) =>
+        runtime.handleInbound({
+          channelId: channel.id,
+          peerId: "-100",
+          groupId: "-100",
+          senderId,
+          messageId: id,
+          replyToMessageId,
+          isGroup: true,
+          text: `part ${id}`,
+        });
+      const first = await inbound("a", "1", "r1");
+      const second = await inbound("a", "2", "r1");
+      const other = await inbound("b", "3", "r1");
+      const thread = await inbound("b", "4", "r2");
+      assert.equal(first.receiptId, second.receiptId);
+      assert.notEqual(first.receiptId, other.receiptId);
+      assert.notEqual(other.receiptId, thread.receiptId);
+      runtime.dispose();
+      runtime = mountChannelsRuntime(env.ctx, options);
+      const state = (id?: string) =>
+        db.prepare("SELECT state,reply FROM ext_channels__inbox WHERE id=?").get(String(id));
+      await eventually(() => state(first.receiptId)?.state === "waiting");
+      assert.equal(posted.length, 0);
+      assert.equal(env.startedTurns.length, 1);
+      assert.equal(env.startedTurns[0]?.text, "part 1\npart 2");
+      const complete = (index: number, status: string) => {
+        const turn = env.startedTurns[index];
+        assert.ok(turn);
+        env.setTranscript(turn.sessionId, [{ turnId: turn.turnId, role: "assistant", text: `answer ${index}` }]);
+        env.emitEvent("sessions/turnCompleted", { ...turn, status });
+      };
+      complete(0, "completed");
+      await eventually(() => env.startedTurns.length === 2);
+      assert.equal(env.startedTurns[1]?.text, "part 3");
+      assert.equal(state(first.receiptId)?.reply, "failed");
+      assert.equal(state(first.receiptId)?.state, "completed");
+      complete(1, "failed");
+      await eventually(() => env.startedTurns.length === 3);
+      assert.equal(state(other.receiptId)?.state, "failed");
+      assert.equal(state(other.receiptId)?.reply, "sent");
+      assert.equal(env.startedTurns[2]?.text, "part 4");
+      complete(2, "completed");
+      await eventually(() => state(thread.receiptId)?.reply === "sent");
+      assert.equal(env.createdSessions.length, 1);
+      assert.equal((await inbound("a", "1", "r1")).reason, "duplicate");
+      assert.equal(env.startedTurns.length, 3);
+    } finally {
+      runtime.dispose();
+      db.close();
+      rmSync(env.workspaceDir, { recursive: true, force: true });
+    }
+  });
+
+  it("queues behind desktop turns, rebinds the changed workspace and drops queued input when disabled", async () => {
+    const db = new DatabaseSync(":memory:");
+    const env = createTestHostContext(db);
+    let busy = false;
+    env.ctx.sessions.isRunning = () => busy;
+    const runtime = mountChannelsRuntime(env.ctx, {
+      disableAutoPoll: true,
+      coalesceDelayMs: 60,
+      network: {
+        skipDnsCheck: true,
+        fetchFn: async () => new Response(JSON.stringify({ ok: true, result: { message_id: 1 } })),
+      },
+    });
+    try {
+      const save = env.rpcMethods.get("ext/channels/upsert");
+      assert.ok(save);
+      const initial = {
+        name: "bot",
+        platform: "telegram",
+        enabled: true,
+        permissionMode: "ask",
+        projectId: "first",
+        accessPolicy: { dmPolicy: "allowlist", allowFrom: ["a"] },
+      };
+      const { channel } = (await save({ ...initial, secretToken: "first-token" })) as { channel: ChannelConfigRecord };
+      const message = (messageId: string, immediate = true) =>
+        runtime.handleInbound(
+          { messageId, channelId: channel.id, senderId: "a", peerId: "a", isGroup: false, text: `review ${messageId}` },
+          { immediate },
+        );
+      const first = await message("1");
+      assert.ok(first.sessionId);
+      env.emitEvent("sessions/turnCompleted", { ...env.startedTurns[0], status: "completed" });
+      await eventually(() => db.prepare("SELECT reply FROM ext_channels__inbox").get()?.reply === "sent");
+      busy = true;
+      const queued = await message("2");
+      assert.equal(queued.reason, "queued");
+      assert.equal(env.startedTurns.length, 1);
+      busy = false;
+      env.emitEvent("sessions/turnCompleted", { sessionId: first.sessionId, turnId: "desktop", status: "completed" });
+      await eventually(() => env.startedTurns.length === 2);
+      assert.equal(env.startedTurns[1]?.text, "review 2");
+      env.emitEvent("sessions/turnCompleted", { ...env.startedTurns[1], status: "completed" });
+      await eventually(
+        () => db.prepare("SELECT count(*) AS n FROM ext_channels__inbox WHERE reply='sent'").get()?.n === 2,
+      );
+      const config = { ...initial, id: channel.id, projectId: "second", permissionMode: "plan" };
+      await save(config);
+      const next = await message("3");
+      assert.notEqual(next.sessionId, first.sessionId);
+      assert.equal(env.createdSessions.at(-1)?.projectId, "second");
+      assert.equal(env.pinnedModes.at(-1)?.mode, "plan");
+      const dropped = await message("4", false);
+      await save({ ...config, enabled: false });
+      env.emitEvent("sessions/turnCompleted", { ...env.startedTurns[2], status: "completed" });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.equal(env.startedTurns.length, 3);
+      assert.equal(
+        db.prepare("SELECT state FROM ext_channels__inbox WHERE id=?").get(String(dropped.receiptId))?.state,
+        "cancelled",
+      );
+    } finally {
+      runtime.dispose();
+      db.close();
+      rmSync(env.workspaceDir, { recursive: true, force: true });
+    }
+  });
+
+  it("runs end-to-end inbound routing -> session turn -> reply, bidirectional approval relay, Telegram polling, and clean ext.channels migration purge", async () => {
     const db = new DatabaseSync(":memory:");
     const sentMessages: Array<{ url: string; body: string }> = [];
     const env = createTestHostContext(db);
@@ -480,7 +743,7 @@ describe("@sokami/ext-channels", () => {
         | { plugin: string; version: number }
         | undefined;
       assert.equal(migRow?.plugin, "ext.channels");
-      assert.equal(migRow?.version, 3);
+      assert.equal(migRow?.version, 4);
 
       // Upsert enabled Telegram channel with allowlisted owner
       const upsert = env.rpcMethods.get("ext/channels/upsert");
@@ -598,6 +861,7 @@ describe("@sokami/ext-channels", () => {
       assert.equal(inboundRes.accepted, true);
       assert.equal(inboundRes.sessionId, boundSessionId);
 
+      await eventually(() => sentMessages.some((entry) => entry.body.includes("All green!")));
       const finalMsg = sentMessages[sentMessages.length - 1];
       assert.ok(finalMsg?.body.includes("All green!"));
       assert.equal(finalMsg?.body.includes(".git/config"), false);
@@ -655,20 +919,6 @@ describe("@sokami/ext-channels", () => {
       await poller.waitStopped();
       assert.deepEqual(polled, [{ peerId: "42", senderId: "42", text: "Ping from TG" }]);
 
-      // 4. Test MediaCoalescer burst merging
-      const flushed: Array<{ key: string; text: string; att: readonly string[] }> = [];
-      const coalescer = new MediaCoalescer({
-        delayMs: 20,
-        maxWaitMs: 60,
-        onFlush: (key, text, att) => flushed.push({ key, text, att }),
-      });
-      coalescer.push("c1:u1", { text: "Part 1", attachments: ["a.png"], receivedAt: Date.now() });
-      coalescer.push("c1:u1", { text: "Part 2", attachments: ["b.png"], receivedAt: Date.now() + 5 });
-      await new Promise((r) => setTimeout(r, 50));
-      coalescer.dispose();
-      assert.equal(flushed.length, 1);
-      assert.equal(flushed[0]?.text, "Part 1\nPart 2");
-
       // 4b. DingTalk handleInbound RPC MUST reject missing signature headers unconditionally!
       const dtSaved = (await upsert({
         name: "DT Bot",
@@ -688,6 +938,7 @@ describe("@sokami/ext-channels", () => {
               peerId: "p1",
               senderId: "u1",
               text: "unsigned",
+              messageId: "msg_unsigned",
             }),
           ),
         /Invalid or missing DingTalk/i,
@@ -813,7 +1064,9 @@ describe("@sokami/ext-channels", () => {
 
       // 5. Simulate uninstall purge (`DROP TABLE ext_channels__*` + `DELETE FROM storage_migration WHERE plugin='ext.channels'`) & clean re-mount!
       runtime.dispose();
-      db.exec("DROP TABLE ext_channels__pairing; DROP TABLE ext_channels__binding; DROP TABLE ext_channels__config;");
+      db.exec(
+        "DROP TABLE ext_channels__receipt; DROP TABLE ext_channels__inbox; DROP TABLE ext_channels__pairing; DROP TABLE ext_channels__binding; DROP TABLE ext_channels__config;",
+      );
       db.prepare("DELETE FROM storage_migration WHERE plugin = ?").run("ext.channels");
       const remounted = mountChannelsRuntime(env.ctx, { disableAutoPoll: true });
       remounted.dispose();

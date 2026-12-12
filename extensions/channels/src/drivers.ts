@@ -21,6 +21,14 @@ export interface ChannelConfigRecord {
   readonly permissionMode: ChannelPermissionMode;
   readonly projectId: string | null;
   readonly updatedAt: number;
+  readonly inbox?: {
+    readonly queued: number;
+    readonly waiting: number;
+    readonly failed: number;
+    readonly unsent: number;
+    readonly unconfirmed: number;
+    readonly rejected: number;
+  };
 }
 
 export interface OutboundImMessage {
@@ -865,6 +873,8 @@ export interface NormalizedInboundMessage {
   readonly mentionedBot?: boolean;
   readonly text: string;
   readonly messageId?: string;
+  readonly replyToMessageId?: string;
+  readonly sourceId?: string;
   readonly contextToken?: string;
 }
 
@@ -878,7 +888,7 @@ interface TelegramUpdate {
     readonly is_topic_message?: boolean;
     readonly from?: { readonly id?: number; readonly is_bot?: boolean; readonly username?: string };
     readonly chat?: { readonly id?: number; readonly type?: string; readonly is_forum?: boolean };
-    readonly reply_to_message?: { readonly from?: { readonly id?: number } };
+    readonly reply_to_message?: { readonly message_id?: number; readonly from?: { readonly id?: number } };
     readonly entities?: ReadonlyArray<{
       readonly type?: string;
       readonly offset?: number;
@@ -939,7 +949,7 @@ export class TelegramPoller {
     readonly baseBackoffMs?: number;
     readonly maxBackoffMs?: number;
     readonly initialOffset?: number;
-    readonly onOffsetChange?: (offset: number) => void;
+    readonly onOffsetChange?: (offset: number, skipped?: "oversized" | "malformed") => void;
     readonly onError?: (err: string) => void;
     readonly network?: DriverNetworkOptions;
   };
@@ -959,7 +969,7 @@ export class TelegramPoller {
       readonly baseBackoffMs?: number;
       readonly maxBackoffMs?: number;
       readonly initialOffset?: number;
-      readonly onOffsetChange?: (offset: number) => void;
+      readonly onOffsetChange?: (offset: number, skipped?: "oversized" | "malformed") => void;
       readonly onError?: (err: string) => void;
       readonly network?: DriverNetworkOptions;
     } = {},
@@ -992,6 +1002,12 @@ export class TelegramPoller {
   async waitStopped(): Promise<void> {
     this.controller.abort();
     await this.loopPromise?.catch(() => {});
+  }
+
+  private acknowledge(next: number, skipped?: "oversized" | "malformed") {
+    if (next <= this.offset || this.controller.signal.aborted) return;
+    this.options.onOffsetChange?.(next, skipped);
+    this.offset = next;
   }
 
   private async sleepAbortable(ms: number): Promise<void> {
@@ -1084,12 +1100,7 @@ export class TelegramPoller {
           }
           const skippedId = extractOversizedUpdateId(res.text);
           if (skippedId !== null && skippedId + 1 > this.offset) {
-            this.offset = skippedId + 1;
-            try {
-              this.options.onOffsetChange?.(this.offset);
-            } catch {
-              // Best-effort persistence.
-            }
+            this.acknowledge(skippedId + 1, "oversized");
             this.options.onError?.(`Skipped oversized Telegram update ${skippedId} exceeding 1 MiB response budget.`);
             continue;
           }
@@ -1111,12 +1122,7 @@ export class TelegramPoller {
           }
           const skippedId = extractOversizedUpdateId(res.text);
           if (skippedId !== null && skippedId + 1 > this.offset) {
-            this.offset = skippedId + 1;
-            try {
-              this.options.onOffsetChange?.(this.offset);
-            } catch {
-              // Best-effort persistence.
-            }
+            this.acknowledge(skippedId + 1, "malformed");
             this.options.onError?.(`Skipped malformed Telegram update ${skippedId}: ${String(parseErr)}`);
             continue;
           }
@@ -1132,23 +1138,20 @@ export class TelegramPoller {
         }
 
         for (const update of parsed.result) {
-          if (typeof update.update_id === "number") {
-            const nextOffset = update.update_id + 1;
-            if (nextOffset > this.offset) {
-              this.offset = nextOffset;
-              try {
-                this.options.onOffsetChange?.(this.offset);
-              } catch {
-                // Best-effort persistence; do not drop updates on storage failure.
-              }
-            }
+          if (this.controller.signal.aborted) return;
+          if (typeof update.update_id !== "number" || !Number.isSafeInteger(update.update_id)) {
+            throw new Error("Telegram update has no valid update_id.");
           }
+          const next = update.update_id + 1;
+          if (next <= this.offset) continue;
           const msg = update.message;
-          if (msg === undefined || msg.from?.is_bot === true) continue;
-          const senderId = msg.from?.id !== undefined ? String(msg.from.id) : "";
-          const rawChatId = msg.chat?.id !== undefined ? String(msg.chat.id) : "";
-          const text = (msg.text ?? msg.caption ?? "").trim();
-          if (senderId === "" || rawChatId === "" || text === "") continue;
+          const senderId = msg?.from?.id !== undefined ? String(msg.from.id) : "";
+          const rawChatId = msg?.chat?.id !== undefined ? String(msg.chat.id) : "";
+          const text = (msg?.text ?? msg?.caption ?? "").trim();
+          if (!msg || msg.from?.is_bot === true || !senderId || !rawChatId || !text) {
+            this.acknowledge(next);
+            continue;
+          }
 
           const isGroup = msg.chat?.type !== "private";
           const isForum = isGroup && (msg.chat?.is_forum === true || msg.is_topic_message === true);
@@ -1164,8 +1167,15 @@ export class TelegramPoller {
             ...(isGroup ? { groupId: rawChatId } : {}),
             mentionedBot,
             text,
-            ...(msg.message_id !== undefined ? { messageId: String(msg.message_id) } : {}),
+            ...(msg.message_id !== undefined
+              ? { messageId: String(msg.message_id) }
+              : { sourceId: `update:${update.update_id}` }),
+            ...(msg.reply_to_message?.message_id !== undefined
+              ? { replyToMessageId: String(msg.reply_to_message.message_id) }
+              : {}),
           });
+          // The callback resolves only after durable acceptance. On either failure retry from the same cursor.
+          this.acknowledge(next);
         }
       } catch (error) {
         if (this.controller.signal.aborted) return;
