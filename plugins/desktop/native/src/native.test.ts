@@ -42,6 +42,7 @@ function fakeBridge(): FakeBridge {
       replyDocumentClose: (reply) => call("window.replyDocumentClose", [reply], undefined),
       prepareDocumentRemoval: (scope) => call("window.prepareDocumentRemoval", [scope], false),
       isFocused: () => call("window.isFocused", [], true),
+      onFocusChange: () => () => {},
       flashFrame: (flash) => call("window.flashFrame", [flash], undefined),
       setTitleBarOverlay: (colors) => call("window.setTitleBarOverlay", [colors], undefined),
     },
@@ -318,4 +319,27 @@ test("unloading the plugin removes both bridge listeners", async () => {
   await fiber.dispose();
   assert.equal(fake.themeListeners.size, 0);
   assert.equal(fake.notificationListeners.size, 0);
+});
+
+test("window activation events route to the subscribing window and allow explicit release", async () => {
+  const fake = fakeBridge();
+  const listeners = new Set<(active: boolean) => void>();
+  fake.bridge.window.onFocusChange = (listener) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
+  const { service, fiber } = await mount(fake);
+  try {
+    const updates: boolean[] = [];
+    const off = service.window.onFocusChange((active) => updates.push(active));
+    for (const listener of listeners) {
+      listener(false);
+      listener(true);
+    }
+    off();
+    assert.deepEqual(updates, [false, true]);
+    assert.equal(listeners.size, 0);
+  } finally {
+    await fiber.dispose();
+  }
 });

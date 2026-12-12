@@ -128,6 +128,7 @@ export interface IpcInvoke {
 
 /** Every channel the main process sends events on, with its payload. */
 export interface IpcEvents {
+  "sokami:window:focus-changed": boolean;
   "sokami:documents:close": DocumentCloseRequest;
   "sokami:host:status-changed": HostStatus;
   "sokami:theme:system-changed": Theme;

@@ -133,6 +133,27 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.i18n.register("zh-CN", zhCN);
   ctx.i18n.register("en-US", enUS);
 
+  // Keep activation out of the React tree. Switching windows must not rerender every pane.
+  ctx.effect(() => {
+    const root = document.documentElement;
+    let pending = true;
+    const unbind = native.window.onFocusChange((focused) => {
+      pending = false;
+      root.dataset.windowFocused = String(focused);
+    });
+    void native.window.isFocused().then(
+      (focused) => {
+        if (pending) root.dataset.windowFocused = String(focused);
+      },
+      (error) => logger.warn("could not read initial window focus", { error }),
+    );
+    return () => {
+      pending = false;
+      unbind();
+      delete root.dataset.windowFocused;
+    };
+  });
+
   let applyingFromSetting = false;
   const persistReloadLocaleHint = (next: "zh-CN" | "en-US"): void => {
     try {

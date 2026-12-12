@@ -119,6 +119,7 @@ const bridge: SokamiBridge = {
       replyDocumentClose: (reply) => invoke("sokami:documents:reply", reply),
       prepareDocumentRemoval: (scope) => invoke("sokami:documents:remove", scope),
       isFocused: () => invoke("sokami:window:is-focused"),
+      onFocusChange: events("sokami:window:focus-changed"),
       flashFrame: (flash) => invoke("sokami:window:flash-frame", flash),
       setTitleBarOverlay: (colors) => invoke("sokami:window:set-title-bar-overlay", colors),
       openNew: () => invoke("sokami:window:open-new"),

@@ -9,7 +9,7 @@
 - 注册内容：
   - `ctx.panel` 标签类型 `"files.tree"`（图标 `FolderTree`，快速启动器 `order: 20`）：延迟展开目录树、ripgrep 文件名搜索、右键菜单与诊断角标。
   - `ctx.panel` 标签类型 `"files.editor"`（图标 `FileCode2`）：显式装配的 CodeMirror 6 编辑器、CSS 变量零重建切主题、工作副本与磁盘版本冲突确认、未保存关闭守卫、代码选区引用到 `ctx.composer`、`file:line:col` 跳转外部 IDE。`ctx.files.openFile(projectId: ProjectId | null, relPath, options?)` 支持 `line`、`col` 与 `sessionId`，兼容项目、Git Worktree、分屏与无项目独立会话。
-  - 命令 `files.quickOpen`（`Ctrl+P`）：打开并聚焦文件树快速搜索。输入时使用[工作区文件名索引](../../host/workspace/README.md#文件名检索)，先展示已找到的候选，再等当前索引完成。输入、连接或工作区变化后立即清除旧选择并取消上一次请求。超时、容量限制和检索失败均可重试。
+  - 命令 `files.quickOpen`（`Ctrl+P`）：打开并聚焦文件树快速搜索。窄窗口等待抽屉建立焦点范围，再选中搜索框内容。切回文件树时不重放之前的聚焦请求。输入时使用[工作区文件名索引](../../host/workspace/README.md#文件名检索)，先展示已找到的候选，再等当前索引完成。输入、连接或工作区变化后立即清除旧选择并取消上一次请求。超时、容量限制和检索失败均可重试。
 
 文件树、编辑器和恢复入口通过 `ctx.panel.scopeIdFor` 选择[工作区面板组](../panel/README.md#布局与工作区)。窗口按项目或会话与相对路径保存工作副本，记录读入时的规范绝对路径。编辑使用 CodeMirror `Text`，后台标签只保留编辑状态，切换项目或关闭面板不会丢失未保存内容。保存时固定当前修订，回包仅确认该修订。重新读取失败时保留原始内容和版本。冲突时可对照原始、磁盘和本地版本合并，覆盖前复核磁盘版本。文件被删除后可重新创建。另存副本只允许新文件，原标签仍保留未保存状态。
 

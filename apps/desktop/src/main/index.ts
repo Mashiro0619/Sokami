@@ -1250,7 +1250,14 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
         void created.webContents.executeJavaScript("window.dispatchEvent(new Event('resize'))").catch(() => {});
       }
     });
+    // BrowserWindow focus includes its native child views. Renderer DOM blur alone cannot distinguish them.
+    const publishFocus = (focused: boolean) => {
+      if (!created.isDestroyed() && !created.webContents.isDestroyed())
+        created.webContents.send("sokami:window:focus-changed", focused);
+    };
+    created.on("blur", () => publishFocus(false));
     created.on("focus", () => {
+      publishFocus(true);
       lastFocusedWindowId = winId;
       created.flashFrame(false);
     });

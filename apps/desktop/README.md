@@ -471,6 +471,7 @@ preload 一侧的规则（总的规则在[安全页](../../docs/subsystems/secur
 | 成员 | 通道 | 载荷 | 何时发 |
 |---|---|---|---|
 | `host.onStatus(listener)` | `sokami:host:status-changed` | `HostStatus` | Host 进程的状态每次变化 |
+| `native.window.onFocusChange(listener)` | `sokami:window:focus-changed` | `boolean` | 本窗口 `BrowserWindow` 激活或失活时，仅通知该窗口的渲染进程 |
 | `native.theme.onSystemChange(listener)` | `sokami:theme:system-changed` | `"light"` 或 `"dark"` | `nativeTheme` 的 `updated` 事件里，系统的明暗与上次发出的不同 |
 
 - 主进程不改 `nativeTheme.themeSource`：应用自己的明暗由页面根元素的 `.dark` 类表达，系统的明暗只作为“跟随系统”时的输入。

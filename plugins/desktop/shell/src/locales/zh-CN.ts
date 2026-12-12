@@ -7,6 +7,7 @@ export const zhCN = {
   "shell.command.toggleAside": "切换工作台面板",
   "shell.command.toggleBottom": "切换底部终端",
   "shell.command.newWindow": "新建窗口",
+  "shell.titlebar.inactive": "窗口未激活",
   "shell.titlebar.collapseSidebar": "收起侧栏",
   "shell.titlebar.expandSidebar": "展开侧栏",
   "shell.titlebar.sidebarUnavailable": "当前视图没有侧栏",

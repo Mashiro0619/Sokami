@@ -8,6 +8,7 @@ export const enUS: Record<ShellMessageKey, string> & Dictionary<"shell"> = {
   "shell.command.toggleAside": "Toggle Workbench Panel",
   "shell.command.toggleBottom": "Toggle Bottom Terminal",
   "shell.command.newWindow": "New Window",
+  "shell.titlebar.inactive": "Inactive window",
   "shell.titlebar.collapseSidebar": "Collapse sidebar",
   "shell.titlebar.expandSidebar": "Expand sidebar",
   "shell.titlebar.sidebarUnavailable": "No sidebar in this view",

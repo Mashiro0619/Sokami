@@ -39,6 +39,10 @@ import {
 } from "../view-store.ts";
 import { workbenchLayout } from "../workbench-layout.ts";
 
+// Reserve no layout space and preserve the focused control's own keyboard ring.
+const FOCUS_STRIP =
+  "after:pointer-events-none after:absolute after:inset-x-0 after:top-0 after:z-10 after:h-0.5 [[data-window-focused=true]_&]:focus-within:after:bg-ring";
+
 /** Keeps docked sidebar, main, bottom drawer, and right aside mounted so components never lose local state on toggle. */
 export function Workbench({
   narrow,
@@ -371,7 +375,7 @@ export function Workbench({
       id={SIDEBAR_ID}
       aria-label={t("shell.sidebar.label")}
       inert={inertWhenHidden}
-      className="flex h-full w-full flex-col bg-sidebar text-sidebar-foreground"
+      className={cn("relative flex h-full w-full flex-col bg-sidebar text-sidebar-foreground", FOCUS_STRIP)}
     >
       <div
         className={cn(
@@ -410,7 +414,7 @@ export function Workbench({
       onLayoutChanged={handleCenterLayoutChanged}
     >
       <ResizablePanel id="main" minSize={bottomDockedAvailable ? mainMinHeight : 0} className="min-h-0 min-w-0">
-        <main className="isolate size-full overflow-hidden bg-background">
+        <main className={cn("relative isolate size-full overflow-hidden bg-background", FOCUS_STRIP)}>
           {renderSlot("workbench.main", {
             minPaneWidth: MAIN_MIN_WIDTH,
             availableHeight: Math.max(0, frameSize.height - 1),
@@ -445,7 +449,12 @@ export function Workbench({
             groupResizeBehavior="preserve-pixel-size"
             className="min-h-0 min-w-0 overflow-hidden bg-background"
           >
-            <div ref={bottomRef} id={BOTTOM_ID} inert={!bottomVisible} className="size-full overflow-hidden">
+            <div
+              ref={bottomRef}
+              id={BOTTOM_ID}
+              inert={!bottomVisible}
+              className={cn("relative size-full overflow-hidden", FOCUS_STRIP)}
+            >
               {renderSlot("workbench.bottom", { closeBottom })}
             </div>
           </ResizablePanel>
@@ -504,7 +513,11 @@ export function Workbench({
                 id={ASIDE_ID}
                 aria-label={t("shell.aside.label")}
                 inert={!asideDockedVisible}
-                className={cn("size-full overflow-hidden bg-background", enlargedDock && "absolute inset-0 z-20")}
+                className={cn(
+                  "relative size-full overflow-hidden bg-background",
+                  FOCUS_STRIP,
+                  enlargedDock && "absolute inset-0 z-20",
+                )}
               >
                 {renderSlot("workbench.aside", { narrow: false, closeAside, expanded, onExpandedChange: setExpanded })}
               </aside>
@@ -604,7 +617,11 @@ export function Workbench({
               <SheetTitle className="text-sm font-medium">{t("shell.bottom.title")}</SheetTitle>
             </div>
             <SheetDescription className="sr-only">{t("shell.bottom.backToChat")}</SheetDescription>
-            <div id={BOTTOM_ID} inert={!bottomOverlayOpen} className="min-h-0 flex-1 overflow-hidden">
+            <div
+              id={BOTTOM_ID}
+              inert={!bottomOverlayOpen}
+              className={cn("relative min-h-0 flex-1 overflow-hidden", FOCUS_STRIP)}
+            >
               {renderSlot("workbench.bottom", { closeBottom })}
             </div>
           </SheetContent>
@@ -635,7 +652,7 @@ export function Workbench({
               id={ASIDE_ID}
               aria-label={t("shell.aside.label")}
               inert={!asideSheetVisible}
-              className="size-full overflow-hidden bg-background"
+              className={cn("relative size-full overflow-hidden bg-background", FOCUS_STRIP)}
             >
               {renderSlot("workbench.aside", { narrow: true, closeAside, expanded, onExpandedChange: setExpanded })}
             </aside>

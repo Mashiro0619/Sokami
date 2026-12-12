@@ -243,11 +243,20 @@ export function FileTreeTab({
 
   // Focus search box when `files.quickOpen` (`Ctrl+P`) fires.
   useEffect(() => {
-    if (active && state.searchFocusNonce > 0) {
-      searchInputRef.current?.focus();
-      searchInputRef.current?.select();
-    }
-  }, [active, state.searchFocusNonce]);
+    const nonce = state.searchFocusNonce;
+    if (!active || !nonce) return;
+    // A kept-mounted Sheet restores its focus trap in a microtask when it opens.
+    // Let that run before selecting the search field, without waiting for the transition.
+    const frame = requestAnimationFrame(() => {
+      const input = searchInputRef.current;
+      if (input && !input.closest("[inert]")) {
+        input.focus({ preventScroll: true });
+        input.select();
+      }
+      store.actions.completeSearchFocus(nonce);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [active, state.searchFocusNonce, store]);
 
   const loadDirectory = useCallback(
     (pid: ProjectId | null, sid: SessionId | undefined, relPath: string, hidden: boolean, cursor?: DirectoryCursor) => {

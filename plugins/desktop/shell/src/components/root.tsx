@@ -54,13 +54,17 @@ export function ShellRoot({
     <UiProvider labels={labels} stageArtifact={stageArtifact} releaseArtifact={releaseArtifact}>
       <div className="flex h-screen w-screen flex-col overflow-hidden bg-sidebar text-sm text-foreground">
         <header
-          className="flex h-8 shrink-0 items-center pl-3 text-sidebar-foreground select-none [-webkit-app-region:drag]"
+          className="flex h-8 shrink-0 items-center pl-3 text-sidebar-foreground select-none [-webkit-app-region:drag] [[data-window-focused=false]_&]:bg-background [[data-window-focused=false]_&]:text-muted-foreground"
           style={{ paddingRight: TITLEBAR_PADDING_RIGHT }}
         >
           <div className="flex items-center gap-1 [-webkit-app-region:no-drag]">
             {renderSlot("shell.titlebar.start", { view, narrow })}
           </div>
-          <div className="min-w-0 flex-1" />
+          <div className="min-w-0 flex-1">
+            <span className="ml-2 hidden text-xs [[data-window-focused=false]_&]:inline">
+              {t("shell.titlebar.inactive")}
+            </span>
+          </div>
           <div className="mr-2 flex items-center gap-1 [-webkit-app-region:no-drag]">
             {renderSlot("shell.titlebar.end", { view, narrow })}
           </div>

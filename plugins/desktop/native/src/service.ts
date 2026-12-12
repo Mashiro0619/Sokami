@@ -79,6 +79,7 @@ export interface NativeBridge {
     replyDocumentClose(reply: DocumentCloseReply): Promise<void>;
     prepareDocumentRemoval(scope: DocumentCloseScope): Promise<boolean>;
     isFocused(): Promise<boolean>;
+    onFocusChange(listener: (focused: boolean) => void): () => void;
     flashFrame(flash: boolean): Promise<void>;
     /** Both colours are `#rrggbb`. */
     setTitleBarOverlay(colors: { color: string; symbolColor: string }): Promise<void>;
@@ -254,6 +255,7 @@ export class NativeService extends Service {
       replyDocumentClose: (reply) => win.replyDocumentClose(reply),
       prepareDocumentRemoval: (scope) => win.prepareDocumentRemoval(scope),
       isFocused: () => win.isFocused(),
+      onFocusChange: (listener) => win.onFocusChange(listener),
       flashFrame: (flash) => win.flashFrame(flash),
       setTitleBarOverlay: (colors) => win.setTitleBarOverlay(colors),
       openNew: () => (win.openNew ? win.openNew() : Promise.resolve()),

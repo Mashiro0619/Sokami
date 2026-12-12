@@ -193,6 +193,8 @@ export function createFilesStore() {
       },
 
       requestSearchFocus: (state) => ({ ...state, searchFocusNonce: state.searchFocusNonce + 1 }),
+      completeSearchFocus: (state, nonce: number) =>
+        state.searchFocusNonce === nonce ? { ...state, searchFocusNonce: 0 } : state,
 
       requestJump: (state, tabKey: string, line: number, col: number) => ({
         ...state,
