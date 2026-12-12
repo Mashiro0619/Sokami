@@ -1,7 +1,7 @@
 // Per-window document owner. Keep CodeMirror's immutable tree across view destruction and save round trips.
 
 import { Text } from "@codemirror/state";
-import type { ProjectId, SessionId } from "@sokami/contracts";
+import type { ProjectId, SessionId, WorktreeId } from "@sokami/contracts";
 import type { DocumentCloseReply, DocumentCloseRequest } from "@sokami/desktop-native/bridge";
 import type {
   DocumentFormat,
@@ -13,6 +13,7 @@ import type {
 export interface FileIdentity {
   readonly projectId: ProjectId | null;
   readonly sessionId?: SessionId;
+  readonly worktreeId?: WorktreeId;
   readonly relPath: string;
 }
 export interface DocumentWrite extends FileIdentity {

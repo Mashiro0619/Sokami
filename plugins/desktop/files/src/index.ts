@@ -10,7 +10,7 @@ import type {} from "@sokami/desktop-projects";
 import type {} from "@sokami/desktop-sessions";
 import type {} from "@sokami/desktop-shell";
 import type {} from "@sokami/host-workspace/protocol";
-import { rpcErrorText } from "@sokami/rpc";
+import { RPC_CODE, RpcError, rpcErrorText } from "@sokami/rpc";
 import { watchRemoved } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Details } from "@sokami/ui-desktop/composed/details";
@@ -30,6 +30,7 @@ import { createFilesStore } from "./store.ts";
 import {
   buildCodeSelectionQuote,
   editorTabKey,
+  editorWorktree,
   type FilesService as FilesServiceContract,
   type OpenWorkspaceFileOptions,
   workspaceScopeKey,
@@ -104,7 +105,25 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       duration: 10000,
     });
   };
-  const writeFile = (request: DocumentWrite) => host.request("workspace/writeFile", request);
+  const writeFile = async ({ worktreeId, ...request }: DocumentWrite) => {
+    if (worktreeId) {
+      // Use the visible binding only when it still resolves to the very same tree.
+      // The Host also checks the original absolute path and disk version under its write lock.
+      const active = panel.scopeSource.getSnapshot();
+      if (active.sessionId && editorWorktree(request.projectId, active.scopeId) === worktreeId) {
+        request.sessionId = active.sessionId;
+      }
+      if (
+        !request.sessionId ||
+        editorWorktree(request.projectId, panel.scopeIdFor(request.projectId, request.sessionId)) !== worktreeId
+      ) {
+        throw new RpcError(RPC_CODE.application, "The session no longer belongs to this worktree", {
+          code: "workspace.target_changed",
+        });
+      }
+    }
+    return host.request("workspace/writeFile", request);
+  };
   const reportDirty = (dirty: boolean) =>
     native.window.updateDirtyDocuments(dirty).catch((error) => {
       logger.warn("failed to notify main about unsaved documents", { error });
@@ -136,7 +155,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       EDITOR_TAB_KIND,
       copy.key,
       { dirty },
-      panel.scopeIdFor(copy.target.projectId, copy.target.sessionId),
+      copy.target.worktreeId && copy.target.projectId
+        ? `${copy.target.projectId}:${copy.target.worktreeId}`
+        : panel.scopeIdFor(copy.target.projectId, copy.target.sessionId),
     );
   });
   host.onConnected(() => {
@@ -217,7 +238,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ): void => {
     const normalizedRel = relPath.replaceAll("\\", "/").replace(/^\/+/, "");
     const sessionId = options?.sessionId;
-    const key = editorTabKey(projectId, normalizedRel, sessionId);
+    const scopeId = panel.scopeIdFor(projectId, sessionId);
+    const key = editorTabKey(projectId, normalizedRel, sessionId, editorWorktree(projectId, scopeId));
     const title = basenameOf(normalizedRel) || normalizedRel;
     panel.open({
       kind: EDITOR_TAB_KIND,
@@ -228,7 +250,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         ...(sessionId !== undefined ? { sessionId } : {}),
         relPath: normalizedRel,
       },
-      scopeId: panel.scopeIdFor(projectId, sessionId),
+      scopeId,
       reveal: options?.reveal ?? true,
     });
     if (options?.line !== undefined) {
@@ -256,22 +278,33 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   };
 
   let focusWorkspace: ((row: BackupRecord) => void) | undefined;
+  let recoverBinding: ((row: BackupRecord) => SessionId | undefined) | undefined;
   const resolveBackup = async (row: BackupRecord, action: RecoveryAction) => {
     if (action === "restore") {
-      const { projectId, relPath, sessionId } = row;
-      const key = editorTabKey(projectId, relPath, sessionId);
+      const { projectId, relPath } = row;
+      let sessionId = row.sessionId;
+      if (row.worktreeId && editorWorktree(projectId, panel.scopeIdFor(projectId, sessionId)) !== row.worktreeId) {
+        sessionId = recoverBinding?.(row);
+        if (!sessionId) throw new Error(i18n.t("files.recovery.unavailable"));
+      }
+      const worktreeId = editorWorktree(projectId, panel.scopeIdFor(projectId, sessionId));
+      const key = editorTabKey(projectId, relPath, sessionId, worktreeId);
       const target = { projectId, relPath, ...(sessionId === undefined ? {} : { sessionId }) };
       const disk = await host.request("workspace/readFile", target);
       if (disk.kind !== "text" || disk.path !== row.path || copies.get(key))
         throw new Error(i18n.t("files.recovery.unavailable"));
-      const copy = copies.open(key, target, {
-        ...disk,
-        text: row.saved,
-        hash: row.hash,
-        bom: row.bom,
-        lineEnding: row.lineEnding,
-      });
-      focusWorkspace?.(row);
+      const copy = copies.open(
+        key,
+        { ...target, ...(worktreeId && { worktreeId }) },
+        {
+          ...disk,
+          text: row.saved,
+          hash: row.hash,
+          bom: row.bom,
+          lineEnding: row.lineEnding,
+        },
+      );
+      focusWorkspace?.({ ...row, ...target });
       openWorkspaceFile(projectId, relPath, sessionId ? { sessionId } : undefined);
       copy.restore(row.content, row.mtimeMs);
       await backups.flush();
@@ -354,12 +387,22 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     inject: ["sessions"],
     apply(inner: Context) {
       inner.effect(() => {
+        recoverBinding = ({ projectId, worktreeId }) =>
+          inner.sessions
+            .list()
+            .find(
+              (session) =>
+                session.projectId === projectId &&
+                session.worktree?.id === worktreeId &&
+                session.worktree?.inherited !== true,
+            )?.id;
         focusWorkspace = ({ projectId, sessionId }) => {
           if (sessionId) inner.sessions.open(sessionId);
           else if (panel.scopeSource.getSnapshot().projectId !== projectId) inner.sessions.openNew(projectId);
         };
         return () => {
           focusWorkspace = undefined;
+          recoverBinding = undefined;
         };
       });
       inner.effect(() =>

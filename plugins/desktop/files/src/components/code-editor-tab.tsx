@@ -54,7 +54,7 @@ import { AlertTriangle, ExternalLink, FileCode2, MessageSquareQuote, RefreshCw, 
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { fenceLanguageForPath, loadLanguageExtension, sokamiCodeMirrorTheme } from "../cm-languages.ts";
 import { diagnosticMatchesPath, type FilesStore, fileChangeKey } from "../store.ts";
-import { type FileDiagnosticItem, workspaceScopeKey } from "../types.ts";
+import { editorWorktree, type FileDiagnosticItem, workspaceScopeKey } from "../types.ts";
 
 import type { DocumentWrite, SaveConflict, WorkingCopies, WorkingCopy } from "../working-copies.ts";
 
@@ -156,14 +156,21 @@ function CodeEditorTabView({
   const rawProjectId = readParam(tab.params.projectId);
   const projectId: ProjectId | null = rawProjectId !== "" ? (rawProjectId as ProjectId) : null;
   const rawSessionId = readParam(tab.params.sessionId);
-  const sessionId: SessionId | undefined = rawSessionId !== "" ? (rawSessionId as SessionId) : undefined;
+  const worktreeId = editorWorktree(projectId, scope.scopeId);
+  // Persisted tabs can originate in another session borrowing the same tree.
+  const sessionId = worktreeId
+    ? (scope.sessionId ?? undefined)
+    : rawSessionId !== ""
+      ? (rawSessionId as SessionId)
+      : undefined;
   const relPath = readParam(tab.params.relPath);
   const tabKey = tab.key;
   const wsKey = workspaceScopeKey(projectId, sessionId);
   const externalRev = state.fileRevision[fileChangeKey(wsKey, relPath)] ?? 0;
   const jumpRequest = state.jumpByTabKey[tabKey];
   const pendingCloseForMe = state.pendingClose?.tabKey === tabKey ? state.pendingClose : null;
-  const hasTarget = (projectId !== null || sessionId !== undefined) && relPath !== "";
+  const hasTarget =
+    (worktreeId ? sessionId !== undefined : projectId !== null || sessionId !== undefined) && relPath !== "";
   const activeWorkspacePath =
     scope.projectId === projectId && (sessionId === undefined || scope.sessionId === sessionId)
       ? scope.workspacePath
@@ -268,7 +275,7 @@ function CodeEditorTabView({
       }
       const next = deps.copies.open(
         tabKey,
-        { projectId, relPath, ...(sessionId !== undefined ? { sessionId } : {}) },
+        { projectId, relPath, ...(sessionId !== undefined ? { sessionId } : {}), ...(worktreeId && { worktreeId }) },
         res,
       );
       setLoaded({ status: "text", path: next.path, copy: next });
@@ -292,6 +299,7 @@ function CodeEditorTabView({
     sessionId,
     relPath,
     tabKey,
+    worktreeId,
     activeWorkspacePath,
     reloadNonce,
     checkNonce,

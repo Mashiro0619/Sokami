@@ -237,8 +237,8 @@ export function createFilesStore() {
           dirRevisionByProject,
           diagnosticsByProject,
           fileRevision: omitByPrefix(state.fileRevision, prefix),
-          dirtyKeys: omitByPrefix(state.dirtyKeys, prefix),
-          jumpByTabKey: omitByPrefix(state.jumpByTabKey, prefix),
+          dirtyKeys: omitByPrefix(omitByPrefix(state.dirtyKeys, prefix), `${projectId}:wkt_`),
+          jumpByTabKey: omitByPrefix(omitByPrefix(state.jumpByTabKey, prefix), `${projectId}:wkt_`),
           pendingCloseQueue,
           pendingClose: pendingCloseQueue[0] ?? null,
         };

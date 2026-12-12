@@ -1,5 +1,5 @@
 // Renderer-local crash copies. A live window holds its owner lock, so another window never offers its pending edits.
-import { isId, type ProjectId, type SessionId } from "@sokami/contracts";
+import { isId, type ProjectId, type SessionId, type WorktreeId } from "@sokami/contracts";
 import { createStore } from "@sokami/store";
 import { z } from "zod";
 import type { WorkingCopy } from "./working-copies.ts";
@@ -8,6 +8,7 @@ const recordSchema = z
   .strictObject({
     projectId: z.custom<ProjectId>((id) => isId("prj", id)).nullable(),
     sessionId: z.custom<SessionId>((id) => isId("ses", id)).exactOptional(),
+    worktreeId: z.custom<WorktreeId>((id) => isId("wkt", id)).exactOptional(),
     path: z.string().min(1),
     relPath: z.string().min(1),
     hash: z.string().regex(/^[0-9a-f]{64}$/),

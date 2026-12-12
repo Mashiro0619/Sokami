@@ -1,6 +1,6 @@
 // Public service contract and diagnostic/quote types of `@sokami/desktop-files`.
 
-import type { ProjectId, SessionId } from "@sokami/contracts";
+import { isId, type ProjectId, type SessionId, type WorktreeId } from "@sokami/contracts";
 import type { ComposerQuote } from "@sokami/desktop-composer";
 import type { Translate } from "@sokami/desktop-i18n";
 import { quoteCodeFence } from "@sokami/ui-desktop/lib/code-fence";
@@ -40,8 +40,20 @@ export function workspaceScopeKey(projectId: ProjectId | null, sessionId?: Sessi
   return sessionId !== undefined && sessionId !== null ? `ses:${sessionId}` : (projectId ?? "global");
 }
 
-export function editorTabKey(projectId: ProjectId | null, relPath: string, sessionId?: SessionId | null): string {
-  return `${workspaceScopeKey(projectId, sessionId)}\0${relPath.replaceAll("\\", "/")}`;
+export function editorWorktree(projectId: ProjectId | null, scopeId: string) {
+  if (!projectId || !scopeId.startsWith(`${projectId}:`)) return undefined;
+  const id = scopeId.slice(projectId.length + 1);
+  return isId("wkt", id) ? id : undefined;
+}
+
+export function editorTabKey(
+  projectId: ProjectId | null,
+  relPath: string,
+  sessionId?: SessionId | null,
+  worktreeId?: WorktreeId,
+): string {
+  const scope = worktreeId && projectId ? `${projectId}:${worktreeId}` : workspaceScopeKey(projectId, sessionId);
+  return `${scope}\0${relPath.replaceAll("\\", "/")}`;
 }
 
 /** Formats a code selection from the editor into a `ComposerQuote` chip. */

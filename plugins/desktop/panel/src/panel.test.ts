@@ -2,8 +2,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { newId, type ProjectId } from "@sokami/contracts";
-import { claimSlot, splitLegacyLayout } from "./layouts.ts";
+import { newId, type ProjectId, type SessionId } from "@sokami/contracts";
+import { claimSlot, normalizeWorktreeEditors, splitLegacyLayout } from "./layouts.ts";
 import { MAX_TAB_PARAMS_BYTES, type PersistedScopeLayout, panelLayoutSchema } from "./settings.ts";
 import { createPanelModel, NEW_TAB_KEY, NEW_TAB_KIND, panelScopeId, panelTabId, parsePanelTabId } from "./store.ts";
 import type { PanelKindDefinition, PanelScope } from "./types.ts";
@@ -340,4 +340,26 @@ test("initial restoration preserves concurrent opens and closes and ignores stal
     ["old.ts", "new.ts"],
   );
   assert.equal(model.activeTabSource.getSnapshot()?.key, "new.ts");
+});
+
+test("worktree hydration merges old editor aliases and keeps the active document", () => {
+  const projectId = newId("prj");
+  const scopeId = panelScopeId(projectId, undefined, newId("wkt"));
+  const make = (sessionId: SessionId, relPath: string) => ({
+    kind: "files.editor",
+    key: `ses:${sessionId}\0${relPath}`,
+    params: { projectId, sessionId, relPath },
+  });
+  const owner = newId("ses");
+  const borrower = newId("ses");
+  const old = make(borrower, "src/index.ts");
+  const layout = { tabs: [make(owner, "a.ts"), make(owner, "src/index.ts"), old], active: old };
+  const restored = normalizeWorktreeEditors(scopeId, layout);
+  assert.equal(normalizeWorktreeEditors(projectId, layout), layout);
+  const model = createPanelModel();
+  model.setScope({ ...SCOPE_A, projectId, scopeId, sessionId: owner });
+  model.hydrateLayout({ [scopeId]: restored });
+  assert.equal(model.tabsSource.getSnapshot().length, 2);
+  assert.equal(model.activeTabSource.getSnapshot()?.key, `${scopeId}\0src/index.ts`);
+  assert.equal(model.activeTabSource.getSnapshot()?.params.sessionId, owner);
 });

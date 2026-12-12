@@ -67,6 +67,25 @@ export function splitLegacyLayout(
   return groups;
 }
 
+/** Migrate the former session-scoped editor keys without touching the file path or the original RPC binding.
+ * The panel model merges matching keys during hydration, preferring tabs already opened in this window. */
+export function normalizeWorktreeEditors(scopeId: string, layout: PersistedScopeLayout): PersistedScopeLayout {
+  const [project, tree, extra] = scopeId.split(":");
+  if (!isId("prj", project) || !isId("wkt", tree) || extra !== undefined) return layout;
+  let active = layout.active;
+  const tabs = layout.tabs.map((tab) => {
+    const { sessionId, projectId, relPath } = tab.params;
+    if (tab.kind !== "files.editor" || projectId !== project || !isId("ses", sessionId) || typeof relPath !== "string")
+      return tab;
+    const path = relPath.replaceAll("\\", "/");
+    if (tab.key !== `ses:${sessionId}\0${path}`) return tab;
+    const key = `${scopeId}\0${path}`;
+    if (active?.kind === tab.kind && active.key === tab.key) active = { kind: tab.kind, key };
+    return { ...tab, key };
+  });
+  return { tabs, active };
+}
+
 export class WindowLayouts {
   private readonly release = Promise.withResolvers<void>();
   private readonly pending = new Set<Promise<void>>();
@@ -97,7 +116,7 @@ export class WindowLayouts {
     const out: Record<string, PersistedScopeLayout> = {};
     for (const value of records.result) {
       const row = storedRow.safeParse(value);
-      if (row.success) out[row.data.id] = row.data.layout;
+      if (row.success) out[row.data.id] = normalizeWorktreeEditors(row.data.id, row.data.layout);
     }
     if (slot === 0 && !imported.result) {
       // Never hold a database transaction open across a network read. Retry an unavailable legacy
@@ -108,8 +127,8 @@ export class WindowLayouts {
       const target = migrate.objectStore("scopes");
       for (const [id, layout] of Object.entries(saved)) {
         if (out[id]) continue;
-        out[id] = layout;
-        target.put({ id, layout }, [slot, id]);
+        out[id] = normalizeWorktreeEditors(id, layout);
+        target.put({ id, layout: out[id] }, [slot, id]);
       }
       target.put(true, "imported");
       await completed(migrate);

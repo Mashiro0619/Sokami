@@ -6,7 +6,7 @@ import { newId, type ProjectId, type SessionId } from "@sokami/contracts";
 import { fenceLanguageForPath } from "./cm-languages.ts";
 import { enUS } from "./locales/en-US.ts";
 import { aggregateDiagnosticBadges, createFilesStore, diagnosticMatchesPath, fileChangeKey } from "./store.ts";
-import { buildCodeSelectionQuote, editorTabKey, workspaceScopeKey } from "./types.ts";
+import { buildCodeSelectionQuote, editorTabKey, editorWorktree, workspaceScopeKey } from "./types.ts";
 
 test("aggregateDiagnosticBadges rolls up file errors and warnings onto ancestor directories", () => {
   const badges = aggregateDiagnosticBadges([
@@ -125,4 +125,20 @@ test("editor diagnostics and badges reject suffix collisions, other roots and un
   assert.deepEqual(branch.get("src/index.ts"), { errors: 0, warnings: 1 });
   const main = aggregateDiagnosticBadges(items, { root: "D:/main", isolated: false });
   assert.deepEqual(main.get("src"), { errors: 2, warnings: 0 });
+});
+
+test("editor keys identify a worktree file independently of the borrowing session", () => {
+  const project = newId("prj");
+  const tree = newId("wkt");
+  const first = newId("ses");
+  const second = newId("ses");
+  const scope = `${project}:${tree}`;
+  assert.equal(editorWorktree(project, scope), tree);
+  assert.equal(editorWorktree(newId("prj"), scope), undefined);
+  assert.equal(editorWorktree(project, project), undefined);
+  assert.equal(editorWorktree(null, first), undefined);
+  const key = editorTabKey(project, "src\\sample.ts", first, tree);
+  assert.equal(key, editorTabKey(project, "src/sample.ts", second, tree));
+  assert.notEqual(key, editorTabKey(project, "src/sample.ts", first, newId("wkt")));
+  assert.notEqual(key, editorTabKey(project, "src/sample.ts"));
 });
