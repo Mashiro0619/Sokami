@@ -53,7 +53,7 @@ import { prefersReducedMotion } from "@sokami/ui-desktop/lib/motion";
 import { AlertTriangle, ExternalLink, FileCode2, MessageSquareQuote, RefreshCw, Save } from "lucide-react";
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { fenceLanguageForPath, loadLanguageExtension, sokamiCodeMirrorTheme } from "../cm-languages.ts";
-import { type FilesStore, fileChangeKey } from "../store.ts";
+import { diagnosticMatchesPath, type FilesStore, fileChangeKey } from "../store.ts";
 import { type FileDiagnosticItem, workspaceScopeKey } from "../types.ts";
 
 import type { DocumentWrite, SaveConflict, WorkingCopies, WorkingCopy } from "../working-copies.ts";
@@ -449,19 +449,11 @@ function CodeEditorTabView({
     store.actions.clearJump(tabKey);
   }, [jumpRequest, isTextReady, store, tabKey]);
 
-  // Sync diagnostic markers pushed by `desktop-diagnostics` into CodeMirror `@codemirror/lint`!
+  const documentPath = copy?.path;
   const fileDiagnostics = useMemo(() => {
-    const all = projectId === null ? undefined : state.diagnosticsByProject[projectId];
-    if (all === undefined || all.length === 0) return [];
-    const canonical = copy ? fileChangeKey("", copy.path) : null;
-    const targetRel = fileChangeKey("", relPath);
-    return all.filter((item) => {
-      const candidate = fileChangeKey("", item.filePath);
-      if (canonical !== null && candidate === canonical) return true;
-      if (sessionId !== undefined || /^([A-Za-z]:[\\/]|[\\/])/.test(item.filePath)) return false;
-      return fileChangeKey("", item.relPath ?? item.filePath) === targetRel;
-    });
-  }, [state.diagnosticsByProject, projectId, sessionId, relPath, copy]);
+    const items = projectId === null ? undefined : state.diagnosticsByProject[projectId];
+    return items?.filter((item) => diagnosticMatchesPath(item, relPath, documentPath, sessionId !== undefined)) ?? [];
+  }, [state.diagnosticsByProject, projectId, sessionId, relPath, documentPath]);
 
   useEffect(() => {
     if (!isTextReady) return;

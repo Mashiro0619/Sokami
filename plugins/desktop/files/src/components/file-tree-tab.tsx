@@ -232,8 +232,12 @@ export function FileTreeTab({
     [wsKey, state.dirRevisionByProject],
   );
   const diagnosticBadges = useMemo(
-    () => aggregateDiagnosticBadges(projectId === null ? undefined : state.diagnosticsByProject[projectId]),
-    [projectId, state.diagnosticsByProject],
+    () =>
+      aggregateDiagnosticBadges(projectId === null ? undefined : state.diagnosticsByProject[projectId], {
+        root: scope.workspacePath ?? scope.projectPath,
+        isolated: isolatedSessionId !== undefined,
+      }),
+    [projectId, state.diagnosticsByProject, scope.workspacePath, scope.projectPath, isolatedSessionId],
   );
 
   // Focus search box when `files.quickOpen` (`Ctrl+P`) fires.

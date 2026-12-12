@@ -65,6 +65,19 @@ function omitByPrefix<T>(record: Readonly<Record<string, T>>, prefix: string): R
   return changed ? next : record;
 }
 
+/** Absolute locations identify their own root. Relative-only results belong to the main project. */
+export function diagnosticMatchesPath(
+  item: FileDiagnosticItem,
+  relative: string,
+  absolute: string | undefined,
+  isolated: boolean,
+): boolean {
+  if (/^([A-Za-z]:[\\/]|[\\/])/.test(item.filePath)) {
+    return absolute !== undefined && fileChangeKey("", item.filePath) === fileChangeKey("", absolute);
+  }
+  return !isolated && fileChangeKey("", item.relPath ?? item.filePath) === fileChangeKey("", relative);
+}
+
 export interface DiagnosticCounts {
   readonly errors: number;
   readonly warnings: number;
@@ -73,6 +86,7 @@ export interface DiagnosticCounts {
 /** Aggregates error/warning counts per relative file path and every ancestor directory for tree badges. */
 export function aggregateDiagnosticBadges(
   items: readonly FileDiagnosticItem[] | undefined,
+  scope?: { root: string | null; isolated: boolean },
 ): ReadonlyMap<string, DiagnosticCounts> {
   const map = new Map<string, { errors: number; warnings: number }>();
   if (items === undefined || items.length === 0) return map;
@@ -91,6 +105,10 @@ export function aggregateDiagnosticBadges(
   for (const item of items) {
     const rel = (item.relPath ?? item.filePath).replaceAll("\\", "/").replace(/^\/+/, "");
     if (rel === "") continue;
+    if (scope) {
+      const absolute = scope.root ? `${scope.root.replace(/[\\/]$/, "")}/${rel}` : undefined;
+      if (!diagnosticMatchesPath(item, rel, absolute, scope.isolated)) continue;
+    }
     bump(rel, item.severity);
     let slash = rel.lastIndexOf("/");
     while (slash > 0) {

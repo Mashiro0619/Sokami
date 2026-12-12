@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { newId, type ProjectId, type SessionId } from "@sokami/contracts";
 import { fenceLanguageForPath } from "./cm-languages.ts";
-import { aggregateDiagnosticBadges, createFilesStore, fileChangeKey } from "./store.ts";
+import { aggregateDiagnosticBadges, createFilesStore, diagnosticMatchesPath, fileChangeKey } from "./store.ts";
 import { buildCodeSelectionQuote, editorTabKey, workspaceScopeKey } from "./types.ts";
 
 test("aggregateDiagnosticBadges rolls up file errors and warnings onto ancestor directories", () => {
@@ -94,4 +94,32 @@ test("files store queues dirty-close prompts FIFO, normalizes Windows keys, and 
   assert.equal(store.getSnapshot().dirtyKeys[keyA], undefined);
   assert.equal(store.getSnapshot().pendingClose, null);
   assert.equal(store.getSnapshot().dirtyKeys[keyOther], true);
+});
+
+test("editor diagnostics and badges reject suffix collisions, other roots and unscoped worktree results", () => {
+  const project = {
+    filePath: "D:\\main\\src\\index.ts",
+    relPath: "src/index.ts",
+    line: 1,
+    severity: "error",
+    message: "project",
+  } as const;
+  const worktree = {
+    ...project,
+    filePath: "D:/branch/src/index.ts",
+    message: "worktree",
+    severity: "warning",
+  } as const;
+  const relative = { ...project, filePath: "src/index.ts" };
+  assert.equal(diagnosticMatchesPath(project, "index.ts", "D:/main/index.ts", false), false);
+  assert.equal(diagnosticMatchesPath(project, "src/index.ts", "D:/main/src/index.ts", false), true);
+  assert.equal(diagnosticMatchesPath(project, "src/index.ts", "D:/branch/src/index.ts", true), false);
+  assert.equal(diagnosticMatchesPath(relative, "src/index.ts", "D:/branch/src/index.ts", true), false);
+  assert.equal(diagnosticMatchesPath(relative, "src/index.ts", "D:/main/src/index.ts", false), true);
+  assert.equal(diagnosticMatchesPath(relative, "index.ts", "D:/main/index.ts", false), false);
+  const items = [project, worktree, relative];
+  const branch = aggregateDiagnosticBadges(items, { root: "D:/branch/", isolated: true });
+  assert.deepEqual(branch.get("src/index.ts"), { errors: 0, warnings: 1 });
+  const main = aggregateDiagnosticBadges(items, { root: "D:/main", isolated: false });
+  assert.deepEqual(main.get("src"), { errors: 2, warnings: 0 });
 });
