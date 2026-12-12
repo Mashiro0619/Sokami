@@ -53,6 +53,7 @@ export interface SendStateInput {
   attachmentsCount?: number;
   /** Number of staged quote chips on the current place. */
   quotesCount?: number;
+  overBudget?: boolean;
   /** Whether any staged attachment is an image. */
   hasImageAttachments?: boolean;
   /** True when an existing session is assigned to an external `TurnExecutor` (does not require a Sokami native model). */
@@ -67,6 +68,7 @@ export function sendState(input: SendStateInput): SendState {
   if (!input.connected) return { kind: "unavailable", reason: "composer.send.disconnected" };
   if (running !== null) return place?.stopping === running ? { kind: "stopping" } : { kind: "stop" };
   if (place?.sending === true) return { kind: "sending" };
+  if (input.overBudget) return { kind: "unavailable", reason: "composer.input.overBudget" };
   if (place?.staging?.length) return { kind: "unavailable", reason: "composer.attach.preparing" };
   // The content of the session is still to come: whether a turn is running there is not known yet.
   if (!input.contentReady || place?.conflict || place?.loaded === false) return UNAVAILABLE;
@@ -99,6 +101,7 @@ export function canEnqueue(input: SendStateInput): boolean {
   if (
     !input.connected ||
     input.running === null ||
+    input.overBudget ||
     input.place?.sending === true ||
     input.place?.staging?.length ||
     input.place?.conflict ||

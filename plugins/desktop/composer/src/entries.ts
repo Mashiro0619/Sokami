@@ -41,7 +41,7 @@ export interface ComposerInjected {
   onResolveDraft(target: Target, choice: "local" | "remote"): void;
   onSend(target: Target): void;
   onEnqueue(target: Target, mode?: QueueMode): void;
-  onUpdateQueued(sessionId: SessionId, messageId: QueuedMessageId, text: string): void;
+  onUpdateQueued(sessionId: SessionId, messageId: QueuedMessageId, text: string): Promise<boolean>;
   onRemoveQueued(sessionId: SessionId, messageId: QueuedMessageId): void;
   onPromoteQueued(sessionId: SessionId, messageId: QueuedMessageId, mode?: QueueMode): void;
   onStop(target: Target): void;
@@ -52,6 +52,7 @@ export interface ComposerInjected {
   onRemoveAttachment(target: Target, resourceId: ResourceId): void;
   onRemoveQuote(target: Target, quoteId: string): void;
   onClearQuotes(target: Target): void;
+  onAttachQuotes(target: Target): Promise<void>;
   onReadResourceText: ReadTextPage<ResourceId>;
   getFreshDraft?(target: Target): { text: string; sending: boolean; attachments: readonly UserAttachment[] };
   onQueryMentions(input: {

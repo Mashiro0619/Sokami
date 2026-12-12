@@ -9,9 +9,10 @@ import type {
 } from "@sokami/host-models/protocol";
 import type { QueueMode as HostQueueMode } from "@sokami/host-sessions/protocol";
 import type { Drafts } from "./draft.ts";
+import { INPUT_MAX_LENGTH } from "./entries.ts";
 import { isDisconnected, isNotRunning, isQueueNotFound, sendError, stopError } from "./errors.ts";
 import { canEnqueue, contentReady, runningTurn, type SendState, sendState, textToSend } from "./send-state.ts";
-import { composeMessageWithQuotes } from "./types.ts";
+import { composedLength, composeMessageWithQuotes } from "./types.ts";
 import { type ComposerViewStore, placeKey, type SubmittedInput, samePlace, submittedInput } from "./view-store.ts";
 
 export interface ComposerFlowOptions {
@@ -53,7 +54,7 @@ export interface ComposerFlow {
   sendEnabled(): boolean;
   enqueue(mode?: HostQueueMode, target?: Target): Promise<void>;
   refreshQueue(sessionId: SessionId): Promise<void>;
-  updateQueued(sessionId: SessionId, messageId: QueuedMessageId, text: string): Promise<void>;
+  updateQueued(sessionId: SessionId, messageId: QueuedMessageId, text: string): Promise<boolean>;
   removeQueued(sessionId: SessionId, messageId: QueuedMessageId): Promise<void>;
   promoteQueued(sessionId: SessionId, messageId: QueuedMessageId, mode?: HostQueueMode): Promise<void>;
   stop(target?: Target): Promise<void>;
@@ -96,6 +97,7 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
       selection: options.selectionFor(target),
       attachmentsCount: attachments.length,
       quotesCount: quotes.length,
+      overBudget: composedLength(quotes, snapshot.places[key]?.text ?? "") > INPUT_MAX_LENGTH,
       hasImageAttachments: attachments.some((item) => item.kind === "image"),
       ...(options.hasExternalExecutor?.(target) === true ? { hasExternalExecutor: true } : {}),
     };
@@ -245,22 +247,23 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
       const clean = textToSend(text);
       const existing = store.getSnapshot().queues[sessionId]?.find((m) => m.id === messageId);
       const hasAttachments = (existing?.attachments?.length ?? 0) > 0;
-      if (clean === "" && !hasAttachments) return;
+      if ((clean === "" && !hasAttachments) || clean.length > INPUT_MAX_LENGTH) return false;
       const key = placeKey({ kind: "session", sessionId });
       try {
         await request("turn/queueUpdate", { sessionId, messageId, text: clean });
+        return true;
       } catch (error) {
-        if (!isDisconnected(error) && !isQueueNotFound(error)) {
-          actions.setError(key, sendError(error));
-        }
+        actions.setError(key, sendError(error));
+        return false;
       }
     },
 
     async removeQueued(sessionId, messageId) {
       try {
         await request("turn/queueRemove", { sessionId, messageId });
-      } catch {
-        // Ignored on disconnect/stale item.
+      } catch (error) {
+        if (isQueueNotFound(error)) await refreshQueue(sessionId);
+        else actions.setError(placeKey({ kind: "session", sessionId }), sendError(error));
       }
     },
 

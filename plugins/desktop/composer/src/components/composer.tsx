@@ -34,7 +34,7 @@ import {
 import { canEnqueue, contentReady, runningTurn, sendState } from "../send-state.ts";
 import { DEFAULT_LARGE_PASTE_CHARS, DEFAULT_LARGE_PASTE_LINES, shouldSendOnKeyDown } from "../settings.ts";
 import { type ActiveSlash, applySlashReplacement, detectSlashAtCursor } from "../slash.ts";
-import type { ComposerQuote, SlashCommandItem } from "../types.ts";
+import { type ComposerQuote, composedLength, type SlashCommandItem } from "../types.ts";
 import { placeKey } from "../view-store.ts";
 import { AttachmentsBar } from "./attachments-bar.tsx";
 import { type MentionCandidate, MentionPopover, type MentionResults } from "./mention-popover.tsx";
@@ -105,7 +105,10 @@ export function Composer(props: ComposerProps) {
   const imagesUnsupported =
     !hasExternalExecutor && hasImageAttachments && selection.state === "ok" && !selection.model.input.includes("image");
 
+  const length = composedLength(quotes, place?.text ?? "");
+  const overBudget = length > INPUT_MAX_LENGTH;
   const input = {
+    overBudget,
     place,
     connected,
     running,
@@ -502,8 +505,9 @@ export function Composer(props: ComposerProps) {
     <div data-composer-session-id={target.kind === "session" ? target.sessionId : undefined} className="flex flex-col">
       <div className="flex flex-col gap-2 not-empty:mb-2.5">
         {props.renderSlot("composer.notice", { target, focusInput: () => textarea.current?.focus() })}
-        {target.kind === "session" && sessionQueue.length > 0 ? (
+        {target.kind === "session" ? (
           <QueueBar
+            key={target.sessionId}
             sessionId={target.sessionId}
             messages={sessionQueue}
             connected={connected}
@@ -681,6 +685,36 @@ export function Composer(props: ComposerProps) {
             onRemove={(quoteId) => props.onRemoveQuote(target, quoteId)}
             onClearAll={() => props.onClearQuotes(target)}
           />
+          {(quotes.length > 0 || length >= INPUT_MAX_LENGTH * 0.9) && (
+            <div
+              className={cn(
+                "flex flex-wrap items-center gap-x-2 px-3 text-xs tabular-nums",
+                overBudget ? "text-destructive" : "text-muted-foreground",
+              )}
+            >
+              <span>{t("composer.input.budget", { used: length, max: INPUT_MAX_LENGTH })}</span>
+              {overBudget && (
+                <>
+                  <span role="alert">{t("composer.input.overBudget")}</span>
+                  {quotes.length > 0 && (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={
+                        !connected ||
+                        inputBlocked ||
+                        !!place?.staging?.length ||
+                        attachments.length >= MAX_ATTACHMENTS_PER_PLACE
+                      }
+                      onClick={() => void props.onAttachQuotes(target)}
+                    >
+                      {t("composer.input.attachQuotes")}
+                    </Button>
+                  )}
+                </>
+              )}
+            </div>
+          )}
           <AttachmentsBar
             staging={place?.staging ?? []}
             attachments={attachments}

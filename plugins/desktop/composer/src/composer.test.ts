@@ -9,13 +9,14 @@ import type { CurrentState, Target, TurnView } from "@sokami/desktop-sessions";
 import type { Model } from "@sokami/host-models/protocol";
 import { CONNECTION_CLOSED, RPC_CODE, RpcError } from "@sokami/rpc";
 import { createDrafts, DRAFT_DEBOUNCE_MS } from "./draft.ts";
+import { INPUT_MAX_LENGTH } from "./entries.ts";
 import { errorText, sendError, stopError } from "./errors.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { applyMentionReplacement, detectMentionAtCursor, formatPathMention, formatSessionMention } from "./mention.ts";
 import { createComposerFlow } from "./send.ts";
 import { canEnqueue, contentReady, runningTurn, type SendStateInput, sendState, textToSend } from "./send-state.ts";
 import { sendKeyLabel, shouldSendOnKeyDown } from "./settings.ts";
-import { type ComposerQuote, composeMessageWithQuotes } from "./types.ts";
+import { type ComposerQuote, composedLength, composeMessageWithQuotes } from "./types.ts";
 import { createComposerViewStore, placeKey, samePlace, submittedInput } from "./view-store.ts";
 
 const MODEL_ID: ModelId = newId("mdl");
@@ -175,6 +176,24 @@ test("what is sent loses blank lines around it and trailing whitespace, nothing 
   assert.equal(textToSend("  leading spaces stay"), "  leading spaces stay");
   assert.equal(textToSend(" \n\t\n  "), "");
   assert.equal(textToSend(""), "");
+});
+
+test("quote fences, trimming and separators share the exact send and enqueue limit", async () => {
+  const h = setup();
+  const sessionId = newId("ses");
+  await h.enter(sessionState(sessionId), "hello");
+  const target = { kind: "session" as const, sessionId };
+  const quote = { id: "quote", kind: "diff-comment" as const, label: "x", markdown: "中".repeat(INPUT_MAX_LENGTH - 6) };
+  for (const text of ["", "hello", " \n  a\n\n\t", "🎈"]) {
+    const quotes = [quote, { ...quote, id: "other", markdown: "  `\n  " }];
+    assert.equal(composedLength(quotes, text), composeMessageWithQuotes(quotes, text).length);
+  }
+  h.store.actions.addQuote(placeKey(target), quote);
+  assert.equal(h.flow.sendEnabled(), false);
+  assert.equal(canEnqueue(input({ running: newId("trn"), overBudget: true })), false);
+  assert.equal(sendState(input({ running: newId("trn"), overBudget: true })).kind, "stop");
+  h.type("four");
+  assert.equal(h.flow.sendEnabled(), true);
 });
 
 test("the send button: every row of the table", () => {
@@ -1202,7 +1221,10 @@ test("mid-turn send enqueues with Steer by default or Queue when toggled, and qu
   upd.resolve({
     message: { id: msgId, sessionId, mode: "steer", text: "updated steer", position: 1, createdAt: 1, updatedAt: 3 },
   });
-  await updating;
+  assert.equal(await updating, true);
+  const failed = h.flow.updateQueued(sessionId, msgId, "retry me");
+  h.take("turn/queueUpdate").reject(disconnected());
+  assert.equal(await failed, false);
 
   const promoting = h.flow.promoteQueued(sessionId, msgId, "steer");
   const prom = h.take("turn/queuePromote");

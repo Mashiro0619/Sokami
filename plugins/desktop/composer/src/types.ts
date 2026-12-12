@@ -69,3 +69,19 @@ export function composeMessageWithQuotes(quotes: readonly ComposerQuote[], rawTe
   const prefix = blocks.join("\n\n");
   return cleanText === "" ? prefix : `${prefix}\n\n${cleanText}`;
 }
+
+// The quote list is immutable between revisions. Avoid rebuilding a potentially multi-MiB string on each keystroke.
+const lengths = new WeakMap<readonly ComposerQuote[], number>();
+export function composedLength(quotes: readonly ComposerQuote[], text: string): number {
+  let prefix = lengths.get(quotes);
+  if (prefix === undefined) {
+    prefix = 0;
+    for (const quote of quotes) {
+      const n = quote.markdown.trim().length;
+      if (n > 0) prefix += (prefix ? 2 : 0) + n;
+    }
+    lengths.set(quotes, prefix);
+  }
+  const body = textToSend(text).length;
+  return prefix + body + (prefix && body ? 2 : 0);
+}

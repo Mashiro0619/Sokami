@@ -13,6 +13,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/comp
 import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import { Check, CornerDownLeft, Paperclip, Pencil, Trash2, X } from "lucide-react";
 import { useRef, useState } from "react";
+import { INPUT_MAX_LENGTH } from "../entries.ts";
 
 export interface QueueBarProps {
   sessionId: SessionId;
@@ -20,7 +21,7 @@ export interface QueueBarProps {
   connected: boolean;
   running: boolean;
   t: Translate;
-  onUpdate(sessionId: SessionId, messageId: QueuedMessageId, text: string): void;
+  onUpdate(sessionId: SessionId, messageId: QueuedMessageId, text: string): Promise<boolean>;
   onRemove(sessionId: SessionId, messageId: QueuedMessageId): void;
   onPromote(sessionId: SessionId, messageId: QueuedMessageId, mode?: QueueMode): void;
 }
@@ -30,7 +31,9 @@ export function QueueBar({ sessionId, messages, connected, running, t, onUpdate,
   const [draft, setDraft] = useState("");
   const editButtonRefs = useRef<Map<QueuedMessageId, HTMLButtonElement>>(new Map());
 
-  if (messages.length === 0) return null;
+  const [saving, setSaving] = useState(false);
+  const pending = useRef(false);
+  if (messages.length === 0 && editingId === null) return null;
 
   const finishEdit = (id: QueuedMessageId): void => {
     setEditingId(null);
@@ -39,11 +42,19 @@ export function QueueBar({ sessionId, messages, connected, running, t, onUpdate,
     });
   };
 
-  const commitEdit = (msg: QueuedMessage): void => {
+  const commitEdit = async (msg: QueuedMessage): Promise<void> => {
+    if (pending.current || !connected) return;
     const trimmed = draft.trim();
     const hasAttachments = (msg.attachments?.length ?? 0) > 0;
-    if (trimmed !== "" || hasAttachments) onUpdate(sessionId, msg.id, trimmed);
-    finishEdit(msg.id);
+    if (!trimmed && !hasAttachments) return;
+    pending.current = true;
+    setSaving(true);
+    try {
+      if (await onUpdate(sessionId, msg.id, trimmed)) finishEdit(msg.id);
+    } finally {
+      pending.current = false;
+      setSaving(false);
+    }
   };
 
   const firstActiveSteerId = running ? messages.find((m) => m.paused !== true && m.mode === "steer")?.id : undefined;
@@ -56,6 +67,22 @@ export function QueueBar({ sessionId, messages, connected, running, t, onUpdate,
       <CardContent className="px-1.5 text-xs">
         <ScrollArea className="max-h-40">
           <ItemGroup className="gap-0.5!">
+            {editingId !== null && !messages.some((m) => m.id === editingId) && (
+              <Item size="xs">
+                <ItemContent>
+                  <span role="status">{t("composer.queue.noLongerPending")}</span>
+                  <Textarea readOnly value={draft} aria-label={t("composer.queue.editLabel")} />
+                </ItemContent>
+                <IconActionButton
+                  tooltip={t("composer.queue.cancel")}
+                  size="icon-xs"
+                  disabled={saving}
+                  onClick={() => finishEdit(editingId)}
+                >
+                  <X className="size-3.5" />
+                </IconActionButton>
+              </Item>
+            )}
             {messages.map((msg) => {
               const isEditing = editingId === msg.id;
               const isPaused = msg.paused === true || !running;
@@ -96,6 +123,8 @@ export function QueueBar({ sessionId, messages, connected, running, t, onUpdate,
                     <ItemContent className="flex-row items-start gap-1">
                       <Textarea
                         value={draft}
+                        readOnly={saving}
+                        maxLength={INPUT_MAX_LENGTH}
                         autoFocus
                         aria-label={t("composer.queue.editLabel")}
                         rows={Math.min(6, Math.max(1, draft.split("\n").length))}
@@ -103,10 +132,10 @@ export function QueueBar({ sessionId, messages, connected, running, t, onUpdate,
                         className="max-h-32 min-h-7 flex-1 resize-none py-1 text-xs leading-snug"
                         onChange={(e) => setDraft(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                          if (pending.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
                           if (e.key === "Enter" && !e.shiftKey) {
                             e.preventDefault();
-                            commitEdit(msg);
+                            void commitEdit(msg);
                           } else if (e.key === "Escape") {
                             e.preventDefault();
                             e.stopPropagation();
@@ -117,12 +146,14 @@ export function QueueBar({ sessionId, messages, connected, running, t, onUpdate,
                       <IconActionButton
                         tooltip={t("composer.queue.save")}
                         size="icon-xs"
-                        onClick={() => commitEdit(msg)}
+                        disabled={!connected || saving || (!draft.trim() && !attachmentCount)}
+                        onClick={() => void commitEdit(msg)}
                       >
-                        <Check className="size-3.5" />
+                        {saving ? <Spinner className="size-3.5" /> : <Check className="size-3.5" />}
                       </IconActionButton>
                       <IconActionButton
                         tooltip={t("composer.queue.cancel")}
+                        disabled={saving}
                         size="icon-xs"
                         onClick={() => finishEdit(msg.id)}
                       >
@@ -178,7 +209,7 @@ export function QueueBar({ sessionId, messages, connected, running, t, onUpdate,
                           tooltip={t("composer.queue.edit")}
                           size="icon-xs"
                           className="text-muted-foreground hover:text-foreground"
-                          disabled={!connected}
+                          disabled={!connected || editingId !== null}
                           onClick={() => {
                             setEditingId(msg.id);
                             setDraft(msg.text);

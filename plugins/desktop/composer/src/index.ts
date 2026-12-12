@@ -40,7 +40,12 @@ import {
 } from "./settings.ts";
 import { scoreSlashMatch } from "./slash.ts";
 import { COMPOSER_CHILDREN } from "./slots.ts";
-import type { ComposerService as ComposerServiceContract, SlashCommandItem } from "./types.ts";
+import {
+  type ComposerQuote,
+  type ComposerService as ComposerServiceContract,
+  composeMessageWithQuotes,
+  type SlashCommandItem,
+} from "./types.ts";
 import { createComposerViewStore, placeKey, samePlace } from "./view-store.ts";
 
 export type { ComposerControlProps, ComposerHeaderProps, ComposerNoticeProps } from "./slots.ts";
@@ -301,7 +306,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     );
   };
 
-  type Upload = { name: string; run: () => Promise<UserAttachment>; paste?: string };
+  type Upload = { name: string; run: () => Promise<UserAttachment>; paste?: string; quotes?: readonly ComposerQuote[] };
   const stageUploads = async (target: Target, uploads: readonly Upload[]) => {
     if (!canModifyAttachments(target)) return;
     const key = placeKey(target);
@@ -324,7 +329,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           toast.warning(i18n.t("composer.attach.maxReached", { max: MAX_ATTACHMENTS_PER_PLACE }));
           continue;
         }
+        if (upload.quotes && store.getSnapshot().quotesByPlace[key] !== upload.quotes) {
+          toast.warning(i18n.t("composer.input.quotesChanged"));
+          continue;
+        }
         store.actions.addAttachment(key, attachment);
+        if (upload.quotes) store.actions.clearQuotes(key);
         if (attachment.kind === "image") hydrateThumbnail(attachment.resourceId);
         drafts.save(target);
       } catch (error) {
@@ -413,24 +423,25 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     );
   };
 
-  const onPasteLargeText = async (target: Target, text: string) => {
+  const onPasteLargeText = async (target: Target, text: string, quotes?: readonly ComposerQuote[]) => {
+    const name = quotes ? "references.md" : "paste.txt";
     const bytes = new TextEncoder().encode(text);
     if (bytes.byteLength > MAX_ATTACHMENT_BYTES) {
-      toast.warning(i18n.t("composer.attach.fileTooLarge", { name: "paste.txt" }));
+      toast.warning(i18n.t("composer.attach.fileTooLarge", { name }));
       return;
     }
     const lineCount = text.split(/\r?\n/).length;
     const charCount = text.length;
     await stageUploads(target, [
       {
-        name: "paste.txt",
-        paste: text,
+        name,
+        ...(quotes ? { quotes } : { paste: text }),
         run: async () => {
           const { resource } = await host.request("resource/stageUpload", {
             dataBase64: bytesToBase64(bytes),
             kind: "paste",
             mimeType: "text/plain",
-            filename: "paste.txt",
+            filename: name,
             meta: { lineCount, charCount },
           });
           return toAttachment(resource, "paste", {
@@ -750,7 +761,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onResolveDraft: (target, choice) => drafts.resolve(target, choice),
         onSend: (target) => void flow.send(target),
         onEnqueue: (target, mode) => void flow.enqueue(mode, target),
-        onUpdateQueued: (sessionId, messageId, text) => void flow.updateQueued(sessionId, messageId, text),
+        onUpdateQueued: flow.updateQueued,
         onRemoveQueued: (sessionId, messageId) => void flow.removeQueued(sessionId, messageId),
         onPromoteQueued: (sessionId, messageId, mode) => void flow.promoteQueued(sessionId, messageId, mode),
         onStop: (target) => void flow.stop(target),
@@ -761,6 +772,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onRemoveAttachment,
         onRemoveQuote,
         onClearQuotes,
+        onAttachQuotes: async (target) => {
+          const quotes = store.getSnapshot().quotesByPlace[placeKey(target)];
+          if (quotes?.length) await onPasteLargeText(target, composeMessageWithQuotes(quotes, ""), quotes);
+        },
         onReadResourceText,
         getFreshDraft: (target) => {
           const snap = store.getSnapshot();

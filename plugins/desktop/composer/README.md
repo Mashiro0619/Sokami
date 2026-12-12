@@ -35,6 +35,7 @@
 ### 文本区
 
 - 用 `@sokami/ui-desktop` 的 Textarea，去掉它自己的边框、底色和焦点环。文字 15px／26px（`text-prose`）。占位文字“输入消息…”。可访问名称“消息”。
+- 输入区按正文、所有引用及分隔换行的实际拼接长度校验发送和排队。超限后可将引用保存为 `references.md` 附件，上传失败或转换期间引用有改动时保留当前引用。排队编辑等待 Host 确认才退出；失败可继续编辑，消息已经离开队列时仍可复制修改。
 - `maxLength` 是 1048576，即 Host `sessions` 的 `SessionLimits.inputTextMaxLength`。桌面插件只能 `import type`，所以本插件写一个用 `SessionLimits["inputTextMaxLength"]` 标注类型的字面量，两端不一致时类型检查报错（[参数的限制](../../host/sessions/README.md#参数的限制)）。粘贴的内容超出时被文本区截断，用 `toast` 提示“内容太长，超出的部分没有粘贴进来。”。
 - 自动增高用 CSS 的 `field-sizing: content`，不用脚本量高度。`layout` 为 `"docked"` 时最少 1 行，`"hero"` 时最少 3 行；最多 12 行（312px），并且不超过窗口高度的 40%（`max-height: min(312px, 40vh)`），超过后文本区内部滚动。窗口高 480px 时上限是 192px，约 7 行。
 - 支持从系统对话框、拖放和剪贴板添加文件或图片。文件选择和上传时显示准备状态，准备中的文件计入每个输入位置 20 件的上限。准备完毕前禁用发送、插话和排队，停止运行不受影响。单件失败会提示文件名。
