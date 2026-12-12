@@ -1,6 +1,17 @@
 # 参考项目
 
-Sokami 的很多做法与可复用底座来自对同类一流开源项目真实源码的阅读与横向比对。三十六个参考项目的检出放在仓库的 `.references/` 下（被 Git 忽略，位于 D 盘）。本文给出它们的优先级、本地检出的版本、许可证红线、按主题从哪读起，以及怎样获取和更新。完整的全网扫榜、Build vs Reuse 门禁与落笔流程在 [sokami-reference-study](../.agents/skills/sokami-reference-study/SKILL.md)；读后的结论不写在这里，写进它影响的那份文档或 Agent Note。
+Sokami 的很多做法与可复用底座来自对同类一流开源项目真实源码的阅读与横向比对。参考项目的检出放在仓库的 `.references/` 下（被 Git 忽略，位于 D 盘）。本文给出它们的优先级、本地检出的版本、许可证红线、按主题从哪读起，以及怎样获取和更新。完整的全网扫榜、Build vs Reuse 门禁与落笔流程在 [sokami-reference-study](../.agents/skills/sokami-reference-study/SKILL.md)；读后的结论不写在这里，写进它影响的那份文档或 Agent Note。
+
+## 工作台整改参考
+
+下列项目按目录稀疏检出，提交号对应本机 Git 对象。选型与取舍见[整改设计](../.agents/notes/proposed/architecture/2026-12-12-sokami-reliability.md)。
+
+| 项目 | 提交 | 许可 | 阅读入口与用途 |
+|---|---|---|---|
+| [TanStack Virtual](https://github.com/TanStack/virtual) | `0741dc6fc67a` | MIT | `virtual/packages/virtual-core/src/index.ts` 的测量、可见范围和滚动锚点 |
+| [VS Code](https://github.com/microsoft/vscode) | `86cb8036e2b9` | MIT | `vscode/src/vs/workbench/services/` 下的 `workingCopyBackupTracker.ts` 和 `textFileEditorModel.ts`，保存代次和退出协调 |
+| [Now in Android](https://github.com/android/nowinandroid) | `2982e63cb691` | Apache-2.0 | `nowinandroid/core/data/src/main/` 中的 `OfflineFirstNewsRepository.kt`，离线同步 |
+| [Kotlin MCP SDK](https://github.com/modelcontextprotocol/kotlin-sdk) | `4c55826b6af0` | Apache-2.0 与历史 MIT | `kotlin-sdk/kotlin-sdk-client/src/commonMain/` 的 `Client.listTools` 和 Core 的 `Transport` |
 
 ## 怎么用
 
