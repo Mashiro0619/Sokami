@@ -20,7 +20,7 @@ export interface ShellService {
   readonly bottomOpen: Source<boolean>;
   /** Whether the built-in terminal prefers the bottom drawer or the right aside panel. */
   readonly terminalDock: Source<TerminalDock>;
-  /** Switches the view at once. The same view again does nothing. Leaving the workbench closes the sidebar overlay. */
+  /** Switches to a registered view. Unknown keys and the current view leave the workbench untouched. */
   showView(view: ShellView): void;
   /** Opens or closes the right workbench panel. */
   setAsideOpen(open: boolean): void;

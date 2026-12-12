@@ -20,6 +20,8 @@ export function asideMode(overlay: boolean, asideOpen: boolean, asideOverlayOpen
 }
 
 export interface ShellModelOptions {
+  /** Registered top-level views. Overlays such as settings have no entry here. */
+  views: Source<readonly { key: string }[]>;
   /** Whether the window is narrower than the threshold right now. */
   narrow: Source<boolean>;
   /** Whether the right workbench aside cannot dock side-by-side right now. Defaults to `narrow`. */
@@ -50,8 +52,13 @@ export interface ShellModel {
 }
 
 /** Creates the reactive sources' logic over the view store. */
-export function createShellModel({ narrow, asideOverlay = narrow, store }: ShellModelOptions): ShellModel {
+export function createShellModel({ views, narrow, asideOverlay = narrow, store }: ShellModelOptions): ShellModel {
   const view = createStore<ShellView>("workbench");
+  const registered = (key: ShellView): boolean =>
+    key === "workbench" || views.getSnapshot().some((entry) => entry.key === key);
+  const offViews = views.subscribe(() => {
+    if (!registered(view.getSnapshot())) view.set("workbench");
+  });
   const visibleNow = (): boolean => {
     const { sidebarCollapsed, overlayOpen } = store.getSnapshot();
     return sidebarMode(narrow.getSnapshot(), sidebarCollapsed, overlayOpen) !== "hidden";
@@ -91,7 +98,7 @@ export function createShellModel({ narrow, asideOverlay = narrow, store }: Shell
     bottomOpen,
     terminalDock,
     showView(next) {
-      if (view.getSnapshot() === next) return;
+      if (view.getSnapshot() === next || !registered(next)) return;
       if (next !== "workbench") {
         store.actions.setOverlayOpen(false);
         store.actions.setAsideOverlayOpen(false);
@@ -128,6 +135,7 @@ export function createShellModel({ narrow, asideOverlay = narrow, store }: Shell
       store.actions.setTerminalDock(dock);
     },
     dispose() {
+      offViews();
       offNarrow();
       offAsideOverlay();
       offStore();

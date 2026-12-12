@@ -237,7 +237,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         group: "builtin",
         description: i18n.t("composer.slash.builtinSettings"),
         run: () => {
-          shell.showView("settings");
+          void ctx.commands.run("settings.open");
         },
       },
     ];

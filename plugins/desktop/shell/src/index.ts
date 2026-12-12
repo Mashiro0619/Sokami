@@ -169,7 +169,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     wide.addEventListener("change", sync);
     return () => wide.removeEventListener("change", sync);
   });
-  const model = createShellModel({ narrow, asideOverlay, store });
+  const model = createShellModel({ views: ctx.slots.entries("shell.view"), narrow, asideOverlay, store });
   ctx.effect(() => () => model.dispose());
 
   const asidePresence = presenceSource(ctx.slots.entries("workbench.aside"));

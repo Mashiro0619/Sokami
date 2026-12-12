@@ -14,8 +14,9 @@ import { clampAsideWidth, clampBottomHeight, clampSidebarWidth, createShellViewS
 function setup(narrowAtStart = false) {
   const narrow = createStore(narrowAtStart);
   const store = createShellViewStore();
-  const model = createShellModel({ narrow, store });
-  return { narrow, store, model };
+  const views = createStore([{ key: "extension" }]);
+  const model = createShellModel({ views, narrow, store });
+  return { narrow, store, model, views };
 }
 
 function count(source: { subscribe(listener: () => void): () => void }): { readonly calls: number } {
@@ -94,15 +95,27 @@ test("showView: the same view does not notify; leaving the workbench closes the 
   assert.equal(changes.calls, 0);
   model.toggleSidebar();
   assert.equal(store.getSnapshot().overlayOpen, true);
-  model.showView("settings");
-  assert.equal(model.view.getSnapshot(), "settings");
+  model.showView("extension");
+  assert.equal(model.view.getSnapshot(), "extension");
   assert.equal(store.getSnapshot().overlayOpen, false);
   assert.equal(changes.calls, 1);
-  model.showView("settings");
+  model.showView("extension");
   assert.equal(changes.calls, 1);
   model.showView("workbench");
   assert.equal(changes.calls, 2);
   assert.equal(narrow.getSnapshot(), true);
+});
+
+test("unregistered names cannot blank the workspace, and unloading the visible view restores it", () => {
+  const { views, store, model } = setup(true);
+  model.toggleSidebar();
+  model.showView("settings");
+  assert.equal(model.view.getSnapshot(), "workbench");
+  assert.equal(store.getSnapshot().overlayOpen, true);
+  model.showView("extension");
+  views.set([]);
+  assert.equal(model.view.getSnapshot(), "workbench");
+  model.dispose();
 });
 
 test("dismissSidebar does nothing unless the overlay is open, and is one function", () => {
@@ -139,7 +152,7 @@ test("sidebarVisible: the saved choice in a wide window, the overlay in a narrow
   narrow.set(false);
   store.actions.setSidebarCollapsed(false);
   const before = changes.calls;
-  model.showView("settings");
+  model.showView("extension");
   assert.equal(model.sidebarVisible.getSnapshot(), true);
   assert.equal(changes.calls, before);
 
@@ -525,7 +538,7 @@ test("asideMode and shell model: narrow asideOverlay hides docked aside without 
   const narrow = createStore(false);
   const asideOverlay = createStore(false);
   const store = createShellViewStore();
-  const model = createShellModel({ narrow, asideOverlay, store });
+  const model = createShellModel({ views: createStore([]), narrow, asideOverlay, store });
 
   model.setAsideOpen(true);
   assert.equal(store.getSnapshot().asideOpen, true);

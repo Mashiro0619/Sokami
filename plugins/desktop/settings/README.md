@@ -6,7 +6,7 @@
 - 消费的 Host 协议：[`@sokami/host-settings`](../../host/settings/README.md#协议) 的 `settings/get`、`settings/set` 与通知 `settings/changed`。只 `import type` 它的 `./protocol`。
 - 依赖的库：[`@sokami/store`](../../../packages/store/README.md)（`Source`、`createStore`、`defineStore`）、`@sokami/contracts`（`SettingKey`、`SettingValues`，只用类型）、`@sokami/rpc`（`businessCode`）、[`@sokami/ui-desktop`](../../../packages/ui-desktop/README.md)（组件）、`lucide-react`（图标）、`zod`（`Config`；`ViewSettingDefinition` 里 schema 的类型）。
 - 使用者：[`theme`](../theme/README.md)（`view.theme.mode`，外观页）、[`shell`](../shell/README.md)（`view.shell.sidebarWidth`、`view.shell.sidebarCollapsed`，关于页）、[`sessions`](../sessions/README.md#上次打开的会话)（`view.sessions.lastOpened`）、[`projects`](../projects/README.md)（`view.projects.collapsed`）、[`models`](../models/README.md)（Host 的键 `models.defaultModel`、`models.defaultReasoning`，模型页）。
-- 两类设置键、键的格式、Host 一侧的校验与通知在 [Host `settings` 的 README](../../host/settings/README.md)；客户端模型共同遵守的规则在[桌面 GUI](../../../docs/subsystems/desktop-gui.md#store-与客户端模型)。本页写界面一侧的接口和设置视图。
+- 两类设置键、键的格式、Host 一侧的校验与通知在 [Host `settings` 的 README](../../host/settings/README.md)；客户端模型共同遵守的规则在[桌面 GUI](../../../docs/subsystems/desktop-gui.md#store-与客户端模型)。本页写界面一侧的接口和设置弹窗。
 
 ## 界面
 
@@ -27,15 +27,16 @@
 
 ### 入口
 
-进入设置视图有三条路，执行的都是命令 `settings.open`。
+所有入口都调用 `settings.open` 打开同一个设置弹窗。
 
 | 入口 | 位置 | 行为 |
 |---|---|---|
 | “设置”一项 | 侧栏底部（`workbench.sidebar.bottom`） | 一行，高 32px：Lucide 的 `Settings` 图标（16px）加文字“设置”，悬停提示“打开设置（Ctrl+,）”。点击执行 `settings.open` |
+| `/settings` | 对话输入框 | 在斜杠菜单选择命令后弹出设置 |
 | `Ctrl+,` | 任何位置 | `settings.open` 的默认键位 |
 | 别的插件 | 它们自己的界面 | `ctx.commands.run("settings.open", { page })`，例如 [`models`](../models/README.md#命令与快捷键) 的“添加模型服务”直接打开模型页 |
 
-侧栏是浮层时点击“设置”不需要另外收回它：离开工作台时 `shell` 自己收回侧栏浮层。
+窄窗点击侧栏中的“设置”时，入口先收回侧栏浮层。
 
 ### 目录
 
@@ -87,7 +88,7 @@
 
 ### 键盘与焦点
 
-- 设置视图挂载后，焦点落在目录的当前项上。页面在挂载时已经把焦点放到自己的某个控件上时不动它：打开设置的那个命令要的就是那个位置（例如 `models.addProvider` 把焦点放在“名称”上）。回到工作台时焦点还给谁由 [`shell`](../shell/README.md) 决定。
+- 设置弹窗挂载后，焦点落在目录的当前项上。页面在挂载时已经把焦点放到自己的某个控件上时不动它：打开设置的那个命令要的就是那个位置（例如 `models.addProvider` 把焦点放在“名称”上）。关闭后由弹窗恢复原焦点。
 - `Tab` 的顺序是“返回”、目录、页面内容。
 - 目录是一个停靠点：`↑`、`↓` 在各项之间移动，`Home`、`End` 到第一项和最后一项；焦点移到哪一项，页面区就换成哪一页。
 - 换页不移动焦点。
@@ -107,7 +108,7 @@
 - 控件显示的是镜像里的值，经 `ctx.settings.source(key)` 生成的钩子读取。操作时调用注入的回调，回调里调用 `ctx.settings.set()`；界面不抢先显示新值，`settings/changed` 到达后控件随镜像改变。
 - 写入失败时，在发起它的那一行下方显示错误，保留到这个控件下一次写入成功或页面卸载。控件仍然显示镜像里的值，也就是失败之前的值。
 - 连接状态不是 `connected` 时（`ctx.host.connection`），禁用要写设置的控件，并在它旁边说明原因。
-- 页面组件会在换页和离开设置视图时卸载；含未保存草稿的表单页应经 `ctx.settings.registerPageGuard(pageKey, { isDirty, discard })` 注册守卫，切页、关闭、`settings.open({ page })` 或 `settings.close`（含 `Ctrl+K` / `Ctrl+Shift+F` 切换）均先弹确认框；存在未保存改动时，左侧搜索仅过滤目录项，不自动切换或卸载当前脏页。需要跨打开周期保留的输入放进页面所属插件的视图 store。
+- 页面组件会在换页和离开设置弹窗时卸载；含未保存草稿的表单页应经 `ctx.settings.registerPageGuard(pageKey, { isDirty, discard })` 注册守卫，切页、关闭、`settings.open({ page })` 或 `settings.close`（含 `Ctrl+K` / `Ctrl+Shift+F` 切换）均先弹确认框；存在未保存改动时，左侧搜索仅过滤目录项，不自动切换或卸载当前脏页。需要跨打开周期保留的输入放进页面所属插件的视图 store。
 
 ### 文案
 
@@ -229,14 +230,13 @@ declare module "@sokami/desktop-commands" {
 
 | 调用时 | 带 `page` | 不带 `page` |
 |---|---|---|
-| 当前不在设置视图 | 视图 store 的 `page` 设为它，再切到设置视图 | `page` 设为 `null`（显示第一页），再切到设置视图 |
-| 当前已经在设置视图 | 换到那一页 | 什么也不做 |
+| 当前不在设置弹窗 | 视图 store 的 `page` 设为它，再切到设置弹窗 | `page` 设为 `null`（显示第一页），再切到设置弹窗 |
+| 当前已经在设置弹窗 | 换到那一页 | 什么也不做 |
 
-- 切换顶层视图是 `ctx.shell.showView("settings")`；`settings.close` 是 `ctx.shell.showView("workbench")`。当前显示哪个顶层视图由 `shell` 保存，本插件不另存一份。
+- `settings` 用自己的视图 store 管理弹窗开关与页面。它通过 `shell.overlay` 渲染，底下的工作台仍在原位。
 - `page` 不是任何已注册的页的键时，显示第一页，并记一条 `warn`（`settings page not found`，带 `page`）。
 - 每次从工作台打开设置都从第一页开始，除非调用方指定了页。
-- 两条命令的处理函数都是同步的，没有预期之内的失败：`showView` 不发请求。
-- `Esc` 与 [`composer.stop`](../composer/README.md#命令与快捷键) 共用键位，两者的可用条件互斥：一个只在设置视图里可用，一个只在工作台视图里可用。
+- 命令在切页和关闭前检查未保存表单。`Esc` 由最上层弹窗处理，保留正在运行的轮次。
 - 按键先归控件，再归命令：设置页里打开着的浮层、处理了 `Esc` 的输入框先得到这次按键，它们没有处理时才执行 `settings.close`。
 
 ## 状态
@@ -398,7 +398,7 @@ ctx.host.onConnected(() => model.load());
 
 ### 视图 store
 
-视图 store 记着设置视图要显示哪一页，由命令的处理函数和目录组件共用。
+视图 store 记着设置弹窗要显示哪一页，由命令的处理函数和目录组件共用。
 
 ```ts
 // 示意：plugins/desktop/settings/src/view-store.ts
@@ -420,7 +420,7 @@ export function createSettingsViewStore() {
 
 - 在 `apply` 里创建一次，作为 `shell.view` 那次注册的 `store`；命令的处理函数直接调用 `actions.showPage()`。
 - 实际显示的页在组件里由 `page` 和 `usePages()` 算出，不存进 store：`page` 对应的条目不在时退到第一页。
-- 它只在本次运行内有效，不写进设置。“读取失败”的原始错误文本放在模型里的另一个源里，不经 `ctx.settings` 公开，只给设置视图用。
+- 它只在本次运行内有效，不写进设置。“读取失败”的原始错误文本放在模型里的另一个源里，不经 `ctx.settings` 公开，只给设置弹窗用。
 
 ### 设置键
 
@@ -432,7 +432,7 @@ export function createSettingsViewStore() {
 
 ## 验证过的行为
 
-模型、视图 store 和两条命令有测试（见[测试](#测试)）。在构建后的应用里经调试协议操作过的（v0.1.0 W04）：`Ctrl+,` 打开设置视图，焦点落在目录的当前项上，工作台带 `inert`、侧栏开关禁用；`Esc` 回到工作台；点侧栏底部的“设置”同样打开；`settings/get` 取回之后页面才渲染；`view.shell.sidebarCollapsed` 写入后重启读回。目录的方向键、加载超过 300ms 的提示、读取失败的显示还没有在应用里看过。
+模型、视图 store 和两条命令有测试（见[测试](#测试)）。在构建后的应用里经调试协议操作过的（v0.1.0 W04）：`Ctrl+,` 打开设置弹窗，焦点落在目录的当前项上，工作台带 `inert`、侧栏开关禁用；`Esc` 回到工作台；点侧栏底部的“设置”同样打开；`settings/get` 取回之后页面才渲染；`view.shell.sidebarCollapsed` 写入后重启读回。目录的方向键、加载超过 300ms 的提示、读取失败的显示还没有在应用里看过。
 
 ## 测试
 

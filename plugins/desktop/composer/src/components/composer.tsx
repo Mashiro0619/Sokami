@@ -245,8 +245,9 @@ export function Composer(props: ComposerProps) {
     if (item.run !== undefined) {
       const { text: cleared } = applySlashReplacement(text, activeSlash, "");
       props.onChange(target, cleared.trimStart(), false);
+      // Set the return target before dispatch. Modal commands own focus once they open.
+      textarea.current?.focus();
       void item.run({ target });
-      requestAnimationFrame(() => textarea.current?.focus());
       return;
     }
     const replacement = item.insertText ?? `/${item.name} `;

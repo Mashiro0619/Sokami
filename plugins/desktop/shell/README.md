@@ -34,16 +34,14 @@ declare module "@deepseek-ai/cordis" {
 
 | 成员 | 行为 |
 |---|---|
-| `view` | 当前顶层视图的源（[`Source`](../../../packages/store/README.md#source)），快照是 `"workbench"` 或 `"settings"`。`apply` 结束时是 `"workbench"`：应用每次启动都从工作台开始，这个值不保存 |
-| `sidebarVisible` | 侧栏此刻是否显示着的源：停靠着或浮层打开着时是 `true`，隐藏时是 `false`（三种显示方式见[窄窗](#窄窗)）。它不随顶层视图变化：设置视图盖住工作台时保持原值 |
+| `view` | 当前顶层视图的源（[`Source`](../../../packages/store/README.md#source)），快照是 `"workbench"` 或其他已注册的 `shell.view` 键。`apply` 结束时是 `"workbench"`：应用每次启动都从工作台开始，这个值不保存 |
+| `sidebarVisible` | 侧栏此刻是否显示着的源：停靠着或浮层打开着时是 `true`，隐藏时是 `false`（三种显示方式见[窄窗](#窄窗)）。它不随顶层视图变化：打开设置弹窗时保持原值 |
 | `showView(view)` | 同步切换顶层视图。与当前视图相同时什么也不做，也不通知订阅者。离开工作台时先收回侧栏浮层 |
 
 - 两个源都由 `@sokami/store` 的 `createStore` 建立，通知方式是 `"sync"`，值没有变化时不通知。源对象在本插件存活期间不变，可以直接放进命令的 `watch` 或注册项的 `sources`。
-- 谁调用 `showView`：桌面 [`settings`](../settings/README.md) 的命令 `settings.open` 调用 `showView("settings")`，`settings.close` 调用 `showView("workbench")`；桌面 [`sessions`](../sessions/README.md) 的 `sessions.new`、`sessions.open` 在设置视图里执行时先调用 `showView("workbench")`。
-- 谁读 `view`：可用条件与视图有关的命令把它放进自己的 `watch`。各 README 里的“工作台视图里”指快照是 `"workbench"`（`composer.stop`、`composer.focus`、`conversation.copyLastReply`、`shell.toggleSidebar`），“当前是设置视图”指快照是 `"settings"`（`settings.close`）。
+- `view` 只表示顶层视图。设置由 `settings.open` 在 `shell.overlay` 中弹出，`settings.close` 关闭弹窗。两者保留工作台的视图、焦点还原目标和会话状态。
 - 谁读 `sidebarVisible`：可用条件要求侧栏显示着的命令（`sessions.rename`）。别的插件不靠设置键 `view.shell.sidebarCollapsed` 判断侧栏是否显示着：窄窗时侧栏的显示与这个键无关。
-- `showView` 不检查这个键在 `shell.view` 里有没有注册者。没有注册者时视图区显示[后备内容](#声明)，状态不回退。
-- `ShellView` 的两个值就是 `shell.view` 的两个键。新增一个顶层视图时，在同一次改动里给这个类型加一个值、给 `shell.view` 加一个注册者、改本页。
+- `showView` 忽略未注册的键。正在显示的插件视图被移除时，窗口自动回到工作台。
 - 使用者把 `shell` 写进 `inject`。桌面 `settings` 也在其中，所以 `shell` 自己的 `inject` 里没有 `settings`：用到 `ctx.settings` 的只有保存侧栏状态的子插件（见[状态](#状态)）。
 - 服务怎样挂载见[插件体系](../../../docs/subsystems/plugins.md#服务)。
 
@@ -93,7 +91,7 @@ declare module "@deepseek-ai/cordis" {
 | 断开提示条 | `shell` | `shell` |
 | 侧栏 | `shell` | `workbench.sidebar.top`、`workbench.sidebar.section`、`workbench.sidebar.bottom` 的注册者 |
 | 主区 | `shell` | `workbench.main` 的注册者 |
-| 设置视图 | `shell` 只给出视图区 | 桌面 `settings` 的框架与目录；各页归注册它的插件 |
+| 设置弹窗 | `shell.overlay` 提供全局浮层出口 | 桌面 `settings` 的框架与目录；各页归注册它的插件 |
 | toast | `shell` 挂载 Toaster | 发消息的插件 |
 
 ### 标题栏
@@ -158,13 +156,7 @@ v0.1 的标题栏里只有一个控件：`shell` 自己注册到 `shell.titlebar
 
 ### 顶层视图
 
-视图区显示 `shell.view` 这个按键选一的插槽，显示哪个键取决于 `ctx.shell.view` 的快照。每个视图渲染在视图区里它自己的容器中，容器占满视图区。
-
-- 工作台视图始终挂载。显示别的视图时，工作台的容器带 `inert` 并且 `opacity: 0`，仍然参与布局、尺寸不变。所以从设置回来时，对话的滚动位置、输入区里的文字、侧栏的滚动位置都与离开时相同，运行中的轮次照常更新。
-- 隐藏用 `opacity` 不用 `visibility`：`visibility` 会被后代逐个继承，带 `transition-all` 的元素（Button、Streamdown 的代码复制按钮）在容器恢复可见的那一刻自己还是 `hidden`，`focus()` 落空。在构建出的应用里看过（v0.1.0 W07）：用 `visibility: hidden` 时，焦点在发送按钮上打开设置再按 `Esc`，焦点落在 `body` 上；改成 `opacity: 0` 后回到发送按钮。`opacity` 小于 1 的容器自成一个层叠上下文，里面带 `z-index` 的元素不会盖到别的视图上面。
-- 别的视图只在显示时挂载，盖满视图区；切走时卸载。它要在下次打开时保留的东西放进自己的视图 store。
-- 切到别的视图时，`shell` 记下工作台里当时有焦点的元素；回到工作台时把焦点还给它；它已经不在，或者当时没有元素有焦点（焦点在 `body` 上）时，把焦点放到侧栏开关上。别的视图出现时焦点放在哪里归那个视图。
-- 视图区把 `narrow`（窗口此刻是否窄于 900px）作为 props 交给每个视图，视图要按窄窗调整布局时用它，不各自再定一个阈值。工作台用它切换侧栏的显示方式；v0.1 的设置视图不用它，目录宽度固定。
+`shell.view` 中的工作台始终挂载，其他已注册视图按需显示。切出工作台前记录焦点，保留原尺寸、对话滚动位置、输入框与侧栏状态。切回后恢复原焦点，控件消失时聚焦侧栏开关。各顶层视图都收到 `narrow`，设置弹窗独立管理焦点和未保存表单。
 
 ### 窄窗
 
@@ -298,7 +290,7 @@ v0.1 的标题栏里只有一个控件：`shell` 自己注册到 `shell.titlebar
 
 | 插槽 | 基数 | 给注册者的 props | 后备内容 |
 |---|---|---|---|
-| `shell.view` | 按键选一，键是 `workbench`、`settings` | `{ narrow: boolean }` | 键没有注册者时视图区为空，只有背景 `--background` |
+| `shell.view` | 按键选一，默认键是 `workbench` | `{ narrow: boolean }` | 无匹配项时保留当前视图 |
 | `shell.overlay` | 有序列表 | `{ narrow: boolean }` | 无，全局模态浮层按顺序挂载在工作台之上 |
 | `shell.titlebar.start` | 有序列表 | `{ view: ShellView; narrow: boolean }` | 无，不占宽度 |
 | `shell.titlebar.end` | 有序列表 | `{ view: ShellView; narrow: boolean }` | 无，不占宽度 |
@@ -441,7 +433,7 @@ declare module "@sokami/contracts" {
 | 测什么 | 断言 |
 |---|---|
 | 侧栏的显示方式 | [窄窗](#窄窗)那张表的四行；宽变窄、窄变宽时 `overlayOpen` 复位，`sidebarCollapsed` 不变 |
-| `shell.toggleSidebar` | 宽窗时改 `sidebarCollapsed` 并写一次设置；窄窗时只改 `overlayOpen`、不写设置；视图是 `settings` 时不可用 |
+| `shell.toggleSidebar` | 宽窗时改 `sidebarCollapsed` 并写一次设置；窄窗时只改 `overlayOpen`、不写设置；离开工作台时不可用 |
 | 宽度 | 限制在 200–420 并取整；结束时只写一次；与原值相同时不写 |
 | 初值 | 保存的值到达时应用一次；到达之前用户已经改过的那一项不被覆盖，并被写回；之后键的变化不再应用 |
 | 写设置失败 | store 的值保留；`protocol.connection_closed` 不记日志，其余记一条 `warn` |
@@ -455,7 +447,7 @@ declare module "@sokami/contracts" {
 
 - 标题栏空白处能拖动窗口；双击最大化与还原；拖到屏幕边缘出现贴靠布局；悬停最大化按钮出现贴靠布局的选择；窗口四边与四角都能拖动调整大小，包括顶边。
 - 标题栏里的控件不与系统按钮重叠，显示缩放 100%、150%、200% 各看一次；深色与浅色下系统按钮区与标题栏同色。
-- 窗口缩到 720 × 480：标题栏、侧栏浮层、主区、设置视图、关于页都不破裂。
+- 窗口缩到 720 × 480：标题栏、侧栏浮层、主区、设置弹窗、关于页都不破裂。
 - 宽度跨过 900px：侧栏在停靠与浮层之间切换，滚动位置保留；回到宽窗后收起状态与之前相同。
 - 只用键盘：`Ctrl+B` 开合侧栏；手柄上用方向键调宽度；浮层里 `Esc` 收回，焦点回到侧栏开关；正在重命名时 `Esc` 只取消重命名（侧栏里有了可重命名的行之后看，v0.1.0 W05）。
 - 在任务管理器里结束 Host 进程：出现“后台进程已退出”；点“重新启动”后依次看到“正在重新启动…”“正在重新连接后台进程…”，然后提示条消失，侧栏与对话的数据重新读出（W04 时能看到的是提示条消失、设置页恢复可写；侧栏与对话在 W05、W07 再看）。
@@ -464,7 +456,6 @@ declare module "@sokami/contracts" {
 ## 限制与后续
 
 - 一个窗口。`ctx.shell`、视图 store、两个设置键都按一个窗口设计；多窗口时每个窗口的侧栏状态如何保存要重新决定。
-- 顶层视图只有工作台与设置两个，`ShellView` 是封闭的联合类型。
 - `shell.titlebar.end` 在 v0.1 没有注册者；标题栏不显示标题文字。
 - 侧栏只在左侧，以浮层显示时不能调整宽度。
 - 关于页不列第三方依赖及其许可证，也没有检查更新。对外分发安装包之前要补上第三方许可证的清单。
