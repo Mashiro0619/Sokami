@@ -157,46 +157,31 @@ class InMemoryLocalAgentStore : LocalAgentStore {
         sessions.values.sortedWith(compareByDescending<SessionSummary> { it.pinned }.thenByDescending { it.lastActivityAt })
 
     @Synchronized override fun searchSessions(query: String): List<SessionSummary> {
-        val q = query.trim().lowercase()
+        val q = query.replace("\u0000", "").trim().lowercase()
         if (q.isEmpty()) return listSessions()
         val ftsMatch = rawItems.values.filter { it.ftsText.lowercase().contains(q) }.map { it.sessionId }.toSet()
-        return listSessions().filter { it.title.lowercase().contains(q) || it.id in ftsMatch }
+        return listSessions().filter { it.archivedAt == null && (it.title.lowercase().contains(q) || it.id in ftsMatch) }
     }
 
     @Synchronized override fun searchMessages(query: String, limit: Int): List<SearchHit> {
-        val q = query.trim()
-        if (q.isEmpty()) return emptyList()
-        val hits = mutableListOf<SearchHit>()
-        for (row in rawItems.values) {
-            if (hits.size >= limit) break
-            if (row.ftsText.contains(q, ignoreCase = true)) {
-                val s = sessions[row.sessionId] ?: continue
-                hits.add(
-                    SearchHit(
-                        sessionId = row.sessionId,
-                        sessionTitle = s.title,
-                        turnId = row.turnId,
-                        itemId = row.id,
-                        snippet = buildSearchSnippet(row.ftsText, q),
-                        lastActivityAt = s.lastActivityAt,
-                    ),
-                )
+        val q = query.replace("\u0000", "").trim()
+        if (q.isEmpty() || limit <= 0) return emptyList()
+        val rows = rawItems.values.filter { it.ftsText.contains(q, ignoreCase = true) }.groupBy { it.sessionId }
+        val ordered = sessions.values.filter { it.archivedAt == null }
+            .sortedWith(compareByDescending<SessionSummary> { it.lastActivityAt }.thenBy { it.id })
+        return buildList {
+            for (s in ordered) {
+                if (size >= limit) break
+                val items = rows[s.id].orEmpty().sortedWith(compareByDescending<RawRow> { it.seq }.thenBy { it.id })
+                if (items.isEmpty() && s.title.contains(q, ignoreCase = true)) {
+                    add(SearchHit(s.id, s.title, snippet = s.title, lastActivityAt = s.lastActivityAt))
+                }
+                for (item in items) {
+                    if (size >= limit) break
+                    add(SearchHit(s.id, s.title, item.turnId, item.id, buildSearchSnippet(item.ftsText, q), s.lastActivityAt))
+                }
             }
         }
-        for (s in sessions.values) {
-            if (hits.size >= limit) break
-            if (s.title.contains(q, ignoreCase = true) && hits.none { it.sessionId == s.id }) {
-                hits.add(
-                    SearchHit(
-                        sessionId = s.id,
-                        sessionTitle = s.title,
-                        snippet = s.title,
-                        lastActivityAt = s.lastActivityAt,
-                    ),
-                )
-            }
-        }
-        return hits.sortedByDescending { it.lastActivityAt }
     }
 
     @Synchronized override fun createSession(summary: SessionSummary, permissionMode: PermissionMode) {

@@ -63,106 +63,69 @@ internal class SqliteSessionStoreOps(
         return out
     }
 
+    private val indexedMatches = """
+        SELECT rowid FROM items_fts WHERE text MATCH ?
+        UNION
+        SELECT rowid FROM items_fts WHERE instr(lower(text), lower(?)) > 0
+    """.trimIndent()
+
+    private fun phrase(token: String) = "\"" + token.replace("\"", "\"\"") + "\""
+
     fun searchSessions(query: String): List<SessionSummary> {
-        val clean = query.trim()
-        val all = listSessions()
-        if (clean.isEmpty()) return all
+        val token = query.replace("\u0000", "").trim()
+        val sessions = listSessions()
+        if (token.isEmpty()) return sessions
         val matchedIds = mutableSetOf<String>()
-        val lower = clean.lowercase()
-        all.filter { it.title.lowercase().contains(lower) }.forEach { matchedIds.add(it.id) }
-        // Safe sanitized FTS + CJK substring search on non-sensitive `items_fts.text` ONLY.
-        val token = clean.replace("\u0000", "").replace("\"", "").trim()
-        if (token.isNotEmpty()) {
-            runCatching {
-                helper.readableDatabase.rawQuery(
-                    "SELECT DISTINCT session_id FROM items_fts WHERE text MATCH ? LIMIT 50",
-                    arrayOf("\"$token\""),
-                ).use { c ->
-                    while (c.moveToNext()) matchedIds.add(c.getString(0))
-                }
-            }
-            val escaped = token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            runCatching {
-                helper.readableDatabase.rawQuery(
-                    "SELECT DISTINCT session_id FROM items_fts WHERE text LIKE ? ESCAPE '\\' LIMIT 50",
-                    arrayOf("%$escaped%"),
-                ).use { c ->
-                    while (c.moveToNext()) matchedIds.add(c.getString(0))
-                }
-            }
+        helper.readableDatabase.rawQuery(
+            "SELECT DISTINCT session_id FROM items_fts WHERE rowid IN ($indexedMatches)",
+            arrayOf(phrase(token), token),
+        ).use { c ->
+            while (c.moveToNext()) matchedIds.add(c.getString(0))
         }
-        return all.filter { it.id in matchedIds }
+        return sessions.filter { it.archivedAt == null && (it.id in matchedIds || it.title.contains(token, ignoreCase = true)) }
     }
 
     fun searchMessages(query: String, limit: Int): List<SearchHit> {
-        val clean = query.trim()
-        if (clean.isEmpty()) return emptyList()
-        val sessionsById = listSessions().associateBy { it.id }
-        val hits = linkedMapOf<String, SearchHit>()
-        val token = clean.replace("\u0000", "").replace("\"", "").trim()
-        if (token.isNotEmpty()) {
-            fun addRow(itemId: String, sessionId: String, text: String, turnId: String?) {
-                if (hits.size >= limit || itemId in hits) return
-                val session = sessionsById[sessionId] ?: return
-                hits[itemId] = SearchHit(
-                    sessionId = sessionId,
-                    sessionTitle = session.title,
-                    turnId = turnId,
-                    itemId = itemId,
-                    snippet = buildSearchSnippet(text, token),
-                    lastActivityAt = session.lastActivityAt,
-                )
-            }
-            runCatching {
-                helper.readableDatabase.rawQuery(
-                    """
-                    SELECT f.item_id, f.session_id, f.text, i.turn_id
-                    FROM items_fts f
-                    LEFT JOIN items i ON i.id = f.item_id
-                    WHERE f.text MATCH ?
-                    LIMIT ?
-                    """.trimIndent(),
-                    arrayOf("\"$token\"", limit.toString()),
-                ).use { c ->
-                    while (c.moveToNext()) {
-                        addRow(c.getString(0), c.getString(1), c.getString(2), if (c.isNull(3)) null else c.getString(3))
-                    }
-                }
-            }
-            if (hits.size < limit) {
-                val escaped = token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-                runCatching {
-                    helper.readableDatabase.rawQuery(
-                        """
-                        SELECT f.item_id, f.session_id, f.text, i.turn_id
-                        FROM items_fts f
-                        LEFT JOIN items i ON i.id = f.item_id
-                        WHERE f.text LIKE ? ESCAPE '\'
-                        LIMIT ?
-                        """.trimIndent(),
-                        arrayOf("%$escaped%", limit.toString()),
-                    ).use { c ->
-                        while (c.moveToNext()) {
-                            addRow(c.getString(0), c.getString(1), c.getString(2), if (c.isNull(3)) null else c.getString(3))
-                        }
-                    }
+        val token = query.replace("\u0000", "").trim()
+        if (token.isEmpty() || limit <= 0) return emptyList()
+        // Rank lightweight IDs across both sources first. Only the final page reads message snippets.
+        val sql = """
+            WITH messages AS (
+                SELECT s.id AS sid, s.title, s.last_activity_at AS activity, i.turn_id, i.id AS item_id, i.seq, f.rowid AS doc
+                FROM items_fts f
+                JOIN items i ON i.id = f.item_id AND i.session_id = f.session_id
+                JOIN sessions s ON s.id = i.session_id
+                WHERE s.archived_at IS NULL AND f.rowid IN ($indexedMatches)
+            ), ranked AS (
+                SELECT * FROM messages
+                UNION ALL
+                SELECT id, title, last_activity_at, NULL, NULL, 0, NULL FROM sessions
+                WHERE archived_at IS NULL AND instr(lower(title), lower(?)) > 0
+                  AND id NOT IN (SELECT sid FROM messages)
+                ORDER BY activity DESC, sid, seq DESC, item_id LIMIT ?
+            )
+            SELECT r.sid, r.title, r.activity, r.turn_id, r.item_id,
+                   substr(f.text, max(1, instr(lower(f.text), lower(?)) - 48), 192)
+            FROM ranked r LEFT JOIN items_fts f ON f.rowid = r.doc
+            ORDER BY r.activity DESC, r.sid, r.seq DESC, r.item_id
+        """.trimIndent()
+        val args = arrayOf(phrase(token), token, token, limit.toString(), token)
+        return buildList {
+            helper.readableDatabase.rawQuery(sql, args).use { c ->
+                while (c.moveToNext()) {
+                    add(
+                        SearchHit(
+                            sessionId = c.getString(0),
+                            sessionTitle = c.getString(1),
+                            lastActivityAt = c.getLong(2),
+                            turnId = if (c.isNull(3)) null else c.getString(3),
+                            itemId = if (c.isNull(4)) null else c.getString(4),
+                            snippet = if (c.isNull(5)) c.getString(1) else buildSearchSnippet(c.getString(5), token),
+                        ),
+                    )
                 }
             }
         }
-        // Include title matches not already represented
-        val lower = clean.lowercase()
-        for (s in sessionsById.values) {
-            if (hits.size >= limit) break
-            if (s.title.lowercase().contains(lower) && hits.values.none { it.sessionId == s.id }) {
-                hits["title:${s.id}"] = SearchHit(
-                    sessionId = s.id,
-                    sessionTitle = s.title,
-                    snippet = s.title,
-                    lastActivityAt = s.lastActivityAt,
-                )
-            }
-        }
-        return hits.values.sortedByDescending { it.lastActivityAt }
     }
 
     fun createSession(summary: SessionSummary, permissionMode: PermissionMode) = synchronized(writeLock) {

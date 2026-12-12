@@ -8,6 +8,7 @@ import com.mashiro.sokami.core.ModelConfig
 import com.mashiro.sokami.core.ModelProtocol
 import com.mashiro.sokami.core.ModelProviderConfig
 import com.mashiro.sokami.core.PermissionMode
+import com.mashiro.sokami.core.SessionSummary
 import com.mashiro.sokami.core.ReasoningLevel
 import com.mashiro.sokami.core.Turn
 import com.mashiro.sokami.core.TurnStatus
@@ -540,6 +541,28 @@ class LocalAgentPhase6UnitTest {
             wsDir.deleteRecursively()
             skDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun searchRanksVisibleTitlesAndMessagesBeforeLimiting() {
+        val store = InMemoryLocalAgentStore()
+        for (n in 1..72) {
+            val session = SessionSummary(
+                id = "s$n", title = "混合 search_$n", modelId = "m", createdAt = 0, lastActivityAt = n.toLong(),
+                archivedAt = if (n == 72) 100L else null, pinned = n == 1,
+            )
+            store.createSession(session, PermissionMode.WORKSPACE_AUTO)
+            if (n == 71) continue
+            store.upsertTurn(session.id, Turn("t$n", TurnStatus.COMPLETED, startedAt = 10L, completedAt = 20L))
+            for (seq in 1L..2L) {
+                val item = ConversationItem.UserMessage("u${n}_$seq", 10L, 10L, "混合 Search_100%")
+                store.upsertItem(session.id, "t$n", item, seq)
+            }
+        }
+        assertEquals(listOf(null, "u70_2", "u70_1"), store.searchMessages("混合 search_", 3).map { it.itemId })
+        assertEquals("s70", store.searchMessages("_100%", 1).single().sessionId)
+        assertEquals(70, store.searchSessions("_100%").size)
+        assertEquals(0, store.searchMessages("混合", 0).size)
     }
 
     @Test
