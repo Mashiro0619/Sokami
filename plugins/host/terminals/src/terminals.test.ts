@@ -80,9 +80,18 @@ test("detectAvailableShells finds at least one Windows shell and PTY executes UT
     );
 
     // Clean close kills process cleanly with zero hang.
-    const [closed, duplicate] = await Promise.all([service.close(created.id), service.close(created.id)]);
+    const closing = service.close(created.id);
+    const again = service.close(created.id);
+    assert.equal(service.list(projectId)[0]?.status, "stopping");
+    await assert.rejects(service.write(created.id, "unaccepted"), /no longer accepting input/);
+    const [closed, duplicate] = await Promise.all([closing, again]);
     assert.equal(closed && duplicate, true);
-    assert.deepEqual(events, [`running:${created.id}`, `exited:${created.id}`, `removed:${created.id}`]);
+    assert.deepEqual(events, [
+      `running:${created.id}`,
+      `stopping:${created.id}`,
+      `exited:${created.id}`,
+      `removed:${created.id}`,
+    ]);
     assert.equal(await service.close(created.id), false);
     assert.equal(exits.length, 1);
     assert.equal(service.list(projectId).length, 0);

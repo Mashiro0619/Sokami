@@ -5,7 +5,8 @@ import type { ProjectId, SessionId, TerminalId } from "@sokami/contracts";
 
 export type TerminalShellPreference = "auto" | "pwsh" | "powershell" | "cmd" | "git-bash" | "wsl";
 export type TerminalShellKind = "pwsh" | "powershell" | "cmd" | "git-bash" | "wsl" | "sh";
-export type TerminalStatus = "running" | "exited";
+/** Only running accepts input. A stop timeout leaves an unconfirmed process occupying its workspace. */
+export type TerminalStatus = "running" | "stopping" | "unconfirmed" | "exited";
 
 export interface AvailableTerminalShell {
   readonly kind: TerminalShellKind;

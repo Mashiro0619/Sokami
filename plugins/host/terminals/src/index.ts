@@ -120,7 +120,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     apply(inner: Context) {
       notifyActivity = () => inner.platform.notifyActivityChanged();
       inner.platform.registerActivityProvider("terminals", () => {
-        const active = service.list(undefined, undefined).filter((t) => t.status === "running");
+        const active = service.list(undefined, undefined).filter((t) => t.status !== "exited");
         return {
           runningTerminals: active.length,
           items: active.slice(0, 6).map((t) => ({
@@ -151,7 +151,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   ctx.on("git/prepareWorktreeRemoval", ({ contains, block, onRelease }) => {
     for (const terminal of service.list()) {
-      if (terminal.status === "running" && contains(terminal.cwd)) block(`terminal ${terminal.id} (${terminal.title})`);
+      if (terminal.status !== "exited" && contains(terminal.cwd)) block(`terminal ${terminal.id} (${terminal.title})`);
     }
     removals.add(contains);
     onRelease(() => removals.delete(contains));

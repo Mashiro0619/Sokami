@@ -259,7 +259,11 @@ export function TerminalWorkspace({
     if (confirmAction.kind === "killJob") {
       const job = state.jobs.find((item) => item.id === confirmAction.id);
       if (job === undefined || job.status !== "running") setConfirmAction(null);
-    } else if (!state.terminals.some((item) => item.id === confirmAction.id)) {
+    } else if (
+      !state.terminals.some(
+        (item) => item.id === confirmAction.id && (item.status === "running" || item.status === "unconfirmed"),
+      )
+    ) {
       setConfirmAction(null);
     }
   }, [confirmAction, state.jobs, state.terminals, setConfirmAction]);
@@ -383,29 +387,37 @@ export function TerminalWorkspace({
                     <span
                       className={cn(
                         "size-1.5 shrink-0 rounded-full",
-                        term.status === "running" ? "bg-success" : "bg-muted-foreground/50",
+                        term.status === "running"
+                          ? "bg-success"
+                          : term.status === "unconfirmed"
+                            ? "bg-destructive"
+                            : "bg-muted-foreground/50",
                       )}
                       aria-hidden="true"
                     />
                     <SquareTerminal className="size-3 shrink-0 opacity-75" aria-hidden="true" />
                     <span className="min-w-0 truncate">{term.title}</span>
                   </TabsTrigger>
-                  <IconActionButton
-                    tooltip={t("terminal.closeTab")}
-                    side="bottom"
-                    size="icon-xs"
-                    tabIndex={isActive ? 0 : -1}
-                    className="absolute right-0.5 z-10 size-6 text-muted-foreground transition-colors hover:bg-background/70 hover:text-foreground"
-                    onClick={() => {
-                      if (term.status === "running") {
-                        setConfirmAction({ kind: "closePty", id: term.id, title: term.title });
-                      } else {
-                        void deps.closeTerminal(term.id);
-                      }
-                    }}
-                  >
-                    <X className="size-3" />
-                  </IconActionButton>
+                  {term.status === "stopping" ? (
+                    <Spinner className="pointer-events-none absolute right-2 size-3" label={t("terminal.stopping")} />
+                  ) : (
+                    <IconActionButton
+                      tooltip={t("terminal.closeTab")}
+                      side="bottom"
+                      size="icon-xs"
+                      tabIndex={isActive ? 0 : -1}
+                      className="absolute right-0.5 z-10 size-6 text-muted-foreground transition-colors hover:bg-background/70 hover:text-foreground"
+                      onClick={() => {
+                        if (term.status !== "exited") {
+                          setConfirmAction({ kind: "closePty", id: term.id, title: term.title });
+                        } else {
+                          void deps.closeTerminal(term.id);
+                        }
+                      }}
+                    >
+                      <X className="size-3" />
+                    </IconActionButton>
+                  )}
                 </div>
               );
             })}
@@ -484,7 +496,7 @@ export function TerminalWorkspace({
             ) : null}
           </ButtonGroup>
 
-          {activePty !== null && activePty.status === "running" ? (
+          {activePty !== null && (activePty.status === "running" || activePty.status === "unconfirmed") ? (
             <IconActionButton
               tooltip={t("terminal.kill")}
               size="icon-xs"
@@ -571,6 +583,11 @@ export function TerminalWorkspace({
           <>
             {activePty !== null && activeInThisHost ? (
               <div key={activePty.id} className="flex size-full flex-col overflow-hidden">
+                {activePty.status === "stopping" || activePty.status === "unconfirmed" ? (
+                  <div role="status" className="shrink-0 border-b px-3 py-1.5 text-xs text-muted-foreground">
+                    {activePty.status === "stopping" ? t("terminal.stopping") : t("terminal.stopFailed")}
+                  </div>
+                ) : null}
                 {activePty.status === "exited" ? (
                   <Alert className="rounded-none border-x-0 border-t-0 py-1.5 has-data-[slot=alert-action]:pr-24">
                     <AlertDescription className="text-xs">
@@ -609,7 +626,8 @@ export function TerminalWorkspace({
                         write={deps.writeTerminal}
                         resize={deps.resizeTerminal}
                         onClose={() => {
-                          if (activePty.status === "running")
+                          if (activePty.status === "stopping") return;
+                          if (activePty.status !== "exited")
                             setConfirmAction({ kind: "closePty", id: activePty.id, title: activePty.title });
                           else void deps.closeTerminal(activePty.id);
                         }}

@@ -23,6 +23,7 @@ export const zhCN = {
   "terminal.gap": "部分终端输出缺失。请重新连接以恢复可用记录。",
   "terminal.writeFailed": "输入可能只发送了一部分。重新连接后请先检查命令，再执行。",
   "terminal.stopFailed": "未能确认终端进程已退出。请检查进程状态后重试。",
+  "terminal.stopping": "正在停止进程，等待确认退出…",
   "terminal.retry": "重新连接",
   "terminal.disconnected": "与主机的连接已中断。重新连接后将恢复终端画面。",
   "terminal.clipboardFailed": "无法访问剪贴板。请检查系统权限。",

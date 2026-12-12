@@ -165,6 +165,7 @@ export class TerminalService extends Service {
         rows,
         now: this.deps.now,
         onData: (terminalId, data, seq) => this.deps.onData(terminalId, data, seq),
+        onUpdated: (info) => this.deps.onUpdated(info),
         onExit: (terminalId, info) => {
           this.deps.onExit(terminalId, info.exitCode);
           this.deps.onUpdated(info);

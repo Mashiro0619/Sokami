@@ -24,6 +24,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"terminal"> = 
   "terminal.gap": "Some terminal output is missing. Reconnect to restore available history.",
   "terminal.writeFailed": "Input may have been partially sent. Reconnect and check the command before running it.",
   "terminal.stopFailed": "Could not confirm that the terminal exited. Check the process and retry.",
+  "terminal.stopping": "Stopping the process and waiting for it to exit…",
   "terminal.retry": "Reconnect",
   "terminal.disconnected": "Disconnected from Host. The terminal will refresh when the connection resumes.",
   "terminal.clipboardFailed": "Cannot access the clipboard. Check system permissions.",

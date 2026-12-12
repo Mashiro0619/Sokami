@@ -33,6 +33,7 @@ export interface ManagedPtyOptions {
   readonly rows: number;
   readonly now: () => number;
   onData(terminalId: TerminalId, data: string, seq: number): void;
+  onUpdated(info: TerminalInfo): void;
   onExit(terminalId: TerminalId, info: TerminalInfo): void;
   logWarn(message: string, fields?: Record<string, unknown>): void;
 }
@@ -107,7 +108,7 @@ export class ManagedPtySession {
 
   private cols: number;
   private rows: number;
-  private status: "running" | "exited" = "running";
+  private status: TerminalInfo["status"] = "running";
   private exitCode: number | null = null;
   private exitedAt: number | null = null;
   private readonly ptyProcess: pty.IPty;
@@ -210,7 +211,7 @@ export class ManagedPtySession {
 
   async write(data: string): Promise<void> {
     await this.ready.promise;
-    if (this.status !== "running" || this.stopping !== null) {
+    if (this.status !== "running") {
       throw new SokamiError(TerminalErrorCode.stopped, "The terminal is no longer accepting input");
     }
     if (data !== "") this.ptyProcess.write(data);
@@ -252,9 +253,15 @@ export class ManagedPtySession {
   async kill(): Promise<boolean> {
     if (this.status === "exited") return false;
     if (this.stopping === null) {
+      this.status = "stopping";
       this.stopping = this.stopAndWait().finally(() => {
         this.stopping = null;
+        if (this.status !== "exited") {
+          this.status = "unconfirmed";
+          this.options.onUpdated(this.getInfo());
+        }
       });
+      if (this.exitedAt === null) this.options.onUpdated(this.getInfo());
     }
     return this.stopping;
   }
@@ -267,12 +274,12 @@ export class ManagedPtySession {
       if (windows) await Promise.race([runTaskkill(pid, false), this.exited.promise]);
       else this.safePtyKill();
       await this.waitForExit(KILL_ESCALATE_MS);
-      if (this.status === "running") {
+      if (this.exitedAt === null) {
         if (windows) await Promise.race([runTaskkill(pid, true), this.exited.promise]);
-        if (this.status === "running") this.safePtyKill(windows ? undefined : "SIGKILL");
+        if (this.exitedAt === null) this.safePtyKill(windows ? undefined : "SIGKILL");
         await this.waitForExit(1000);
       }
-      if (this.status === "running") {
+      if (this.exitedAt === null) {
         throw new SokamiError(TerminalErrorCode.stopUnconfirmed, "Terminal process exit was not confirmed", {
           details: { terminalId: this.id, pid },
         });
@@ -285,7 +292,7 @@ export class ManagedPtySession {
 
   /** Kills the process if still running and releases headless terminal memory and Windows ConPTY worker threads. */
   async close(): Promise<void> {
-    if (this.status === "running") {
+    if (this.status !== "exited") {
       await this.kill();
     }
     this.disposeHeadless();
@@ -295,7 +302,7 @@ export class ManagedPtySession {
     try {
       this.ptyProcess.kill(signal);
     } catch (error) {
-      if (this.status === "running") this.options.logWarn("PTY kill failed", { terminalId: this.id, error });
+      if (this.status !== "exited") this.options.logWarn("PTY kill failed", { terminalId: this.id, error });
     }
   }
 
@@ -381,7 +388,7 @@ export class ManagedPtySession {
     while (this.emitQueue.length > 0) {
       this.emitFrame();
     }
-    if (this.paused && this.status === "running") {
+    if (this.paused && this.status !== "exited") {
       this.paused = false;
       try {
         this.ptyProcess.resume();

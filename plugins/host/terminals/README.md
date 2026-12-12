@@ -13,4 +13,6 @@
 
 仅本地窗口可调用终端 RPC。可见标签通过 `terminal/attach` 订阅该终端并取得屏幕、至多 2,000 行回滚记录及输出序号 `seq`。快照在解析器处理完对应数据时生成。输出按 16 ms 合并，设置高低水位控制背压。只有订阅窗口收到 `terminal/data`，每帧带终端内递增的 `seq`。隐藏时调用 `terminal/detach`，断开连接自动取消订阅，重新显示时重新附着。
 
-`terminal/kill` 停止进程并保留可读快照。`terminal/exit` 通知进程退出，退出码未知时为 `null`。`terminal/close` 还会释放终端，完成后向各本地窗口广播一次 `terminal/removed`。项目或会话移除也走同一关闭流程。
+`terminal/kill` 停止进程并保留可读快照。`terminal/close` 还会释放终端，完成后向各本地窗口广播一次 `terminal/removed`。项目或会话移除也走同一关闭流程。
+
+`terminal/updated`、列表和附着快照共享进程状态。只有 `running` 接受输入。发起停止时转为 `stopping`，超时未确认时转为 `unconfirmed` 并允许重试。两种状态都继续占用工作树。确认进程退出后才转为 `exited` 并发出 `terminal/exit`，退出码未知时为 `null`。
