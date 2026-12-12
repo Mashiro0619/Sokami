@@ -27,6 +27,57 @@ import java.nio.file.Files
 
 class LocalToolsUnitTest {
     @Test
+    fun malformedArgumentsCannotWriteOrImplicitlyOrganizeFiles() = runTest {
+        val root = Files.createTempDirectory("sokami-bad-file-args").toFile()
+        try {
+            val engine = WorkspaceFileEngine(root)
+            engine.writeTextFile("readme.txt", "keep")
+            val registry = LocalToolRegistry(buildFileTools(engine, null)) { true }
+            val ctx = ToolExecutionContext("session", "turn") { error("No batch should be created") }
+            for (args in listOf(
+                buildJsonObject { put("path", "readme.txt") },
+                buildJsonObject { put("path", "readme.txt"); put("content", false) },
+            )) assertTrue(registry.executeGuarded("write_text_file", args, ctx).isError)
+            val args = buildJsonObject { put("moves", "bad") }
+            assertTrue(registry.executeGuarded("organize_move_files", args, ctx).isError)
+            assertEquals("keep", File(root, "readme.txt").readText())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun partialUndoRetriesOnlyRemainingMovesAndKeepsPreexistingDirectories() {
+        val root = Files.createTempDirectory("sokami-partial-undo").toFile()
+        try {
+            val engine = WorkspaceFileEngine(root)
+            File(root, "existing").mkdir()
+            engine.writeTextFile("a", "a")
+            engine.writeTextFile("b", "b")
+            var batch = engine.executeMoves(null, "test", listOf(
+                MoveSpec("a", "existing/new/a"), MoveSpec("b", "existing/new/b"),
+            ))
+            engine.writeTextFile("a", "manual")
+            val first = engine.undoBatch(batch) { index ->
+                val records = batch.records.toMutableList()
+                records[index] = records[index].copy(restored = true)
+                batch = batch.copy(records = records)
+            }
+            assertEquals(1, first.skipped.size)
+            assertEquals("manual", File(root, "a").readText())
+            assertTrue(File(root, "a").renameTo(File(root, "manual")))
+            val second = engine.undoBatch(batch)
+            assertTrue(second.skipped.isEmpty())
+            assertEquals(1, second.restoredCount)
+            assertEquals("b", File(root, "b").readText())
+            assertTrue(File(root, "existing").isDirectory)
+            assertFalse(File(root, "existing/new").exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun workspaceOrganizerConfinesPathsMovesAndUndoesCleanly() {
         val root = Files.createTempDirectory("sokami-ws-test").toFile()
         try {

@@ -296,11 +296,9 @@ class SqliteLocalAgentStore(
     }
 
     private fun readBatchRow(c: android.database.Cursor): FileOpBatch {
-        val recs = runCatching {
-            storeJson.decodeFromString<List<StoredFileRecord>>(c.getString(3)).map {
-                FileOpRecord(it.source, it.target, it.isSaf)
-            }
-        }.getOrDefault(emptyList())
+        val recs = storeJson.decodeFromString<List<StoredFileRecord>>(c.getString(3)).map {
+            FileOpRecord(it.source, it.target, it.isSaf, it.createdParents, it.restored)
+        }
         return FileOpBatch(
             id = c.getString(0),
             sessionId = if (c.isNull(1)) null else c.getString(1),
@@ -313,7 +311,9 @@ class SqliteLocalAgentStore(
     }
 
     override fun saveFileBatch(batch: FileOpBatch) = synchronized(writeLock) {
-        val recs = batch.records.map { StoredFileRecord(it.sourcePath, it.targetPath, it.isSafUri) }
+        val recs = batch.records.map {
+            StoredFileRecord(it.sourcePath, it.targetPath, it.isSafUri, it.createdParents, it.restored)
+        }
         val cv = ContentValues().apply {
             put("id", batch.id)
             if (batch.sessionId == null) putNull("session_id") else put("session_id", batch.sessionId)

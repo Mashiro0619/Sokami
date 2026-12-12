@@ -760,6 +760,9 @@ data class FileOpRecord(
     val sourcePath: String,
     val targetPath: String,
     val isSafUri: Boolean = false,
+    /** Paths relative to the authorized root; never prune a pre-existing directory. */
+    val createdParents: List<String> = emptyList(),
+    val restored: Boolean = false,
 )
 
 data class FileOpBatch(

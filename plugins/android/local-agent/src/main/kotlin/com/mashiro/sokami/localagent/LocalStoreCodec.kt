@@ -35,6 +35,8 @@ internal data class StoredFileRecord(
     val source: String,
     val target: String,
     val isSaf: Boolean = false,
+    val createdParents: List<String> = emptyList(),
+    val restored: Boolean = false,
 )
 
 @Serializable

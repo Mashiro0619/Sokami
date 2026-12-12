@@ -4,6 +4,8 @@
 
 ## 模块清单
 
+本机文件工具要求明确传入字符串内容。文件整理只在省略 `moves` 时自动分类。撤销时逐项保存还原结果，跳过已还原的文件，保留被占用的路径和原有目录。用户处理冲突后可再次撤销剩余文件。
+
 | Gradle 模块 | 路径 | 职责 |
 |---|---|---|
 | `:core` | `plugins/android/core/` | 统一 `SessionBackend` 契约（含 `clearActiveSession()` 草稿态延迟新建与 `readWorkspaceFileBytes()`）与状态模型（含六维 `ContextInspection`、`CompactionCheckpoint`、`SessionMarker`、`SessionStats`、透明记忆 `MemoryDocument`、提示词模板/预设/自动化配置、工作区文件项 `WorkspaceFileItem`、置顶/归档/标签/变更 Diff/草稿/图片预览/队列操控/时间线回退）、`SessionReducer`、`SecretStore`（Android Keystore AES-256-GCM）、`SecretRedactor`、`UrlSecurity`（SSRF 网段拦截与受守卫 `SocketFactory`）、`ProviderPresets`（7 家模型服务预设）、`PairingQrCodec`（`sokami://pair` URI 编解码）、`SessionExporter`（强制脱敏占位与动态反引号围栏）、`MarkdownSkillLoader`、`StreamableHttpMcpClient`（`Mcp-Session-Id`、自定义 Header、JSON 导入器 `McpJsonImporter`） |

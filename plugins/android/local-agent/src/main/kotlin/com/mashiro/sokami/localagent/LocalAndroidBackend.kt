@@ -739,25 +739,35 @@ class LocalAndroidBackend(
         waiter.complete(decision to feedback)
     }
 
+    private val undoLock = Mutex()
+
     override suspend fun undoFileBatch(batchId: String): Result<String> = suspendRunCatching {
+        undoLock.withLock { restoreFileBatch(batchId) }
+    }
+
+    private suspend fun restoreFileBatch(batchId: String): String =
         // NonCancellable ensures scrolling off-screen or navigating away mid-SAF rollback never leaves a batch half-restored.
         withContext(Dispatchers.IO + NonCancellable) {
             val batch = store.getFileBatch(batchId) ?: error("Batch not found: $batchId")
             if (batch.rolledBackAt != null) error("This batch was already rolled back.")
+            val records = batch.records.toMutableList()
+            val saveProgress: (Int) -> Unit = { index ->
+                records[index] = records[index].copy(restored = true)
+                store.saveFileBatch(batch.copy(records = records.toList()))
+            }
             val isSaf = batch.records.any { it.isSafUri }
             val report = if (isSaf) {
-                safHelper?.undoSafBatch(batch) ?: error("SAF storage helper unavailable")
+                safHelper?.undoSafBatch(batch, saveProgress) ?: error("SAF storage helper unavailable")
             } else {
-                workspaceEngine.undoBatch(batch)
+                workspaceEngine.undoBatch(batch, saveProgress)
             }
             if (report.skipped.isEmpty()) {
                 store.markFileBatchRolledBack(batchId, System.currentTimeMillis())
-                val freshBatches = store.listFileBatches()
-                _state.update { it.copy(fileBatches = freshBatches) }
             }
+            val freshBatches = store.listFileBatches()
+            _state.update { it.copy(fileBatches = freshBatches) }
             formatUndoReport(report.restoredCount, report.skipped)
         }
-    }
 
     override fun decryptSensitive(meta: SensitiveMeta): Result<String> = runCatching {
         secrets.decrypt(meta.encryptedPayload)

@@ -8,10 +8,12 @@ import com.mashiro.sokami.core.FileOpBatch
 import com.mashiro.sokami.core.FileOpRecord
 import com.mashiro.sokami.core.RiskLevel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -220,22 +222,37 @@ class WorkspaceFileEngine(
         }
 
         val completed = mutableListOf<FileOpRecord>()
+        val createdParents = mutableListOf<File>()
         try {
             for ((spec, src, dst) in resolved) {
-                dst.parentFile?.mkdirs()
+                val newParents = generateSequence(dst.parentFile) { it.parentFile }
+                    .takeWhile { !it.exists() }
+                    .toList()
+                    .asReversed()
+                val created = newParents.filter { it.mkdir() }
+                createdParents += created
                 Files.move(src.toPath(), dst.toPath())
-                completed.add(FileOpRecord(sourcePath = spec.source, targetPath = spec.target, isSafUri = false))
+                completed.add(FileOpRecord(
+                    sourcePath = spec.source,
+                    targetPath = spec.target,
+                    createdParents = created.map { it.relativeTo(canonicalRoot).invariantSeparatorsPath },
+                ))
             }
         } catch (e: Exception) {
+            val failures = mutableListOf<String>()
             for (rec in completed.asReversed()) {
-                runCatching {
+                try {
                     val dst = resolveConfined(rec.targetPath, allowTrash = true)
                     val src = resolveConfined(rec.sourcePath)
-                    if (dst.exists() && !src.exists()) {
-                        src.parentFile?.mkdirs()
-                        Files.move(dst.toPath(), src.toPath())
-                    }
+                    src.parentFile?.mkdirs()
+                    Files.move(dst.toPath(), src.toPath())
+                } catch (rollback: Exception) {
+                    failures += "${rec.targetPath} -> ${rec.sourcePath}: ${rollback.message}"
                 }
+            }
+            pruneCreatedParents(createdParents)
+            if (failures.isNotEmpty()) {
+                throw IllegalStateException("Move failed; incomplete rollback: ${failures.joinToString()}", e)
             }
             throw e
         }
@@ -265,10 +282,12 @@ class WorkspaceFileEngine(
     }
 
     /** Moves every file in [batch] back from `targetPath` to `sourcePath` in reverse order. */
-    fun undoBatch(batch: FileOpBatch): UndoReport = synchronized(lock) {
+    fun undoBatch(batch: FileOpBatch, onRestored: (Int) -> Unit = {}): UndoReport = synchronized(lock) {
         var restored = 0
         val skipped = mutableListOf<String>()
-        for (rec in batch.records.asReversed()) {
+        for (index in batch.records.indices.reversed()) {
+            val rec = batch.records[index]
+            if (rec.restored) continue
             if (rec.isSafUri) {
                 skipped.add("${rec.targetPath} (SAF rollback requires SafStorageHelper)")
                 continue
@@ -282,26 +301,28 @@ class WorkspaceFileEngine(
                 else -> {
                     val moved = runCatching {
                         src.parentFile?.mkdirs()
-                        val oldParent = dst.parentFile
                         Files.move(dst.toPath(), src.toPath())
-                        pruneEmptyParents(oldParent)
                     }
-                    if (moved.isSuccess) restored++ else skipped.add("${rec.targetPath} (${moved.exceptionOrNull()?.message ?: "move error"})")
+                    if (moved.isSuccess) {
+                        onRestored(index)
+                        restored++
+                    } else {
+                        skipped.add("${rec.targetPath} (${moved.exceptionOrNull()?.message ?: "move error"})")
+                    }
                 }
             }
+        }
+        if (skipped.isEmpty()) {
+            pruneCreatedParents(batch.records.flatMap { it.createdParents }.map { resolveConfined(it, allowTrash = true) })
         }
         UndoReport(restoredCount = restored, skipped = skipped)
     }
 
-    private fun pruneEmptyParents(start: File?) {
-        val rootPath = canonicalRoot.path
-        var cur = start?.canonicalFile
-        while (cur != null && cur.path != rootPath && cur.path.startsWith(rootPath + File.separator)) {
-            if (cur.name.equals(TRASH_DIR, ignoreCase = true) && cur.parentFile?.canonicalFile?.path == rootPath) break
-            val children = cur.list()
-            if (children == null || children.isNotEmpty()) break
-            if (!cur.delete()) break
-            cur = cur.parentFile?.canonicalFile
+    private fun pruneCreatedParents(parents: List<File>) {
+        for (parent in parents.asReversed()) {
+            if (parent.name == TRASH_DIR && parent.parentFile == canonicalRoot) continue
+            // File.delete never removes a populated directory. Keep user additions and replaced entries untouched.
+            if (!Files.isSymbolicLink(parent.toPath()) && parent.isDirectory) parent.delete()
         }
     }
 
@@ -434,13 +455,16 @@ class SafTreeHelper(
             id = "fob_${UUID.randomUUID().toString().replace("-", "").take(16)}",
             sessionId = sessionId,
             summary = "Moved SAF file '$cleanFile' -> '$actualSub/$actualDstName'",
-            records = listOf(FileOpRecord(sourcePath = cleanFile, targetPath = "$actualSub/$actualDstName", isSafUri = true)),
+            records = listOf(FileOpRecord(
+                sourcePath = cleanFile, targetPath = "$actualSub/$actualDstName", isSafUri = true,
+                createdParents = if (existingSub == null) listOf(actualSub) else emptyList(),
+            )),
             createdAt = System.currentTimeMillis(),
             safTreeUri = uri.toString(),
         )
     }
 
-    suspend fun undoSafBatch(batch: FileOpBatch): UndoReport {
+    suspend fun undoSafBatch(batch: FileOpBatch, onRestored: (Int) -> Unit = {}): UndoReport {
         val targetUri = batch.safTreeUri?.let { runCatching { Uri.parse(it) }.getOrNull() } ?: getTreeUri()
             ?: return UndoReport(0, listOf("Authorized SAF folder no longer accessible"))
         val currentUri = getTreeUri()
@@ -451,7 +475,9 @@ class SafTreeHelper(
             ?: return UndoReport(0, listOf("Cannot open SAF root"))
         var restored = 0
         val skipped = mutableListOf<String>()
-        for (rec in batch.records.asReversed()) {
+        for (index in batch.records.indices.reversed()) {
+            val rec = batch.records[index]
+            if (rec.restored) continue
             currentCoroutineContext().ensureActive()
             val parts = rec.targetPath.split('/')
             if (parts.size != 2) {
@@ -487,9 +513,9 @@ class SafTreeHelper(
                 false
             }
             if (ok && moved.delete()) {
+                onRestored(index)
                 restored++
-                // Remove now-empty subfolder on undo so directory rollback stays clean.
-                runCatching { if (sub.isDirectory && sub.listFiles().isEmpty()) sub.delete() }
+                if (parts[0] in rec.createdParents && sub.isDirectory && sub.listFiles().isEmpty()) sub.delete()
             } else {
                 // Always clean up `restoredDoc` if copy OR `moved.delete()` failed so retries aren't permanently blocked (P1-35).
                 runCatching { restoredDoc.delete() }
@@ -520,14 +546,14 @@ fun buildFileTools(
         }
 
         override fun describeApproval(arguments: JsonObject) = ToolApprovalHint(
-            summary = "List files in workspace/${arguments["path"]?.jsonPrimitive?.contentOrNull.orEmpty()}",
+            summary = "List files in workspace/${arguments.optionalString("path").orEmpty()}",
             riskLevel = RiskLevel.LOW,
             reason = "Read-only directory listing",
             readOnly = true,
         )
 
         override suspend fun execute(arguments: JsonObject, ctx: ToolExecutionContext) = withContext(Dispatchers.IO) {
-            val rel = arguments["path"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val rel = arguments.optionalString("path").orEmpty()
             val depth = (arguments["maxDepth"]?.jsonPrimitive?.intOrNull ?: 2).coerceIn(1, 4)
             val entries = engine.listFiles(rel, depth)
             ToolExecutionResult(
@@ -547,7 +573,7 @@ fun buildFileTools(
         }
 
         override fun describeApproval(arguments: JsonObject) = ToolApprovalHint(
-            summary = "Read file ${arguments["path"]?.jsonPrimitive?.contentOrNull.orEmpty()}",
+            summary = "Read file ${arguments.optionalString("path").orEmpty()}",
             riskLevel = RiskLevel.LOW,
             reason = "Read-only file read",
             paths = listOfNotNull(arguments["path"]?.jsonPrimitive?.contentOrNull),
@@ -555,7 +581,7 @@ fun buildFileTools(
         )
 
         override suspend fun execute(arguments: JsonObject, ctx: ToolExecutionContext) = withContext(Dispatchers.IO) {
-            val rel = arguments["path"]?.jsonPrimitive?.contentOrNull ?: error("Missing 'path'")
+            val rel = arguments.requireString("path")
             val (text, truncated) = engine.readTextFile(rel)
             ToolExecutionResult(text = text, truncated = truncated)
         }
@@ -577,7 +603,7 @@ fun buildFileTools(
         }
 
         override fun describeApproval(arguments: JsonObject): ToolApprovalHint {
-            val rel = arguments["path"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val rel = arguments.optionalString("path").orEmpty()
             return ToolApprovalHint(
                 summary = "Write file $rel",
                 riskLevel = RiskLevel.MEDIUM,
@@ -587,8 +613,8 @@ fun buildFileTools(
         }
 
         override suspend fun execute(arguments: JsonObject, ctx: ToolExecutionContext) = withContext(Dispatchers.IO) {
-            val rel = arguments["path"]?.jsonPrimitive?.contentOrNull ?: error("Missing 'path'")
-            val content = arguments["content"]?.jsonPrimitive?.contentOrNull ?: ""
+            val rel = arguments.requireString("path")
+            val content = arguments.requireString("content")
             val bytes = engine.writeTextFile(rel, content)
             ToolExecutionResult(text = "Wrote $bytes byte(s) to $rel")
         }
@@ -623,8 +649,8 @@ fun buildFileTools(
         )
 
         override suspend fun execute(arguments: JsonObject, ctx: ToolExecutionContext) = withContext(Dispatchers.IO) {
-            val explicit = parseMoves(arguments["moves"] as? JsonArray)
-            val specs = explicit ?: engine.planOrganizeByCategory(arguments["path"]?.jsonPrimitive?.contentOrNull.orEmpty())
+            val explicit = parseMoves(arguments["moves"])
+            val specs = explicit ?: engine.planOrganizeByCategory(arguments.optionalString("path").orEmpty())
             ToolExecutionResult(text = engine.previewMoves(specs))
         }
     }
@@ -663,9 +689,9 @@ fun buildFileTools(
         }
 
         override fun describeApproval(arguments: JsonObject): ToolApprovalHint {
-            val explicit = parseMoves(arguments["moves"] as? JsonArray)
+            val explicit = parseMoves(arguments["moves"])
             val count = explicit?.size
-            val dir = arguments["path"]?.jsonPrimitive?.contentOrNull.orEmpty().ifEmpty { "." }
+            val dir = arguments.optionalString("path").orEmpty().ifEmpty { "." }
             return ToolApprovalHint(
                 summary = if (count != null) "Move $count file(s) in batch" else "Organize files in '$dir' by type",
                 riskLevel = RiskLevel.MEDIUM,
@@ -675,8 +701,8 @@ fun buildFileTools(
         }
 
         override suspend fun execute(arguments: JsonObject, ctx: ToolExecutionContext) = withContext(Dispatchers.IO) {
-            val explicit = parseMoves(arguments["moves"] as? JsonArray)
-            val dir = arguments["path"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val explicit = parseMoves(arguments["moves"])
+            val dir = arguments.optionalString("path").orEmpty()
             val specs = explicit ?: engine.planOrganizeByCategory(dir)
             if (specs.isEmpty()) {
                 return@withContext ToolExecutionResult(text = "No files to move.")
@@ -686,7 +712,8 @@ fun buildFileTools(
             try {
                 ctx.recordFileBatch(batch)
             } catch (e: Exception) {
-                runCatching { engine.undoBatch(batch) }
+                val rollback = engine.undoBatch(batch)
+                if (rollback.skipped.isNotEmpty()) throw IllegalStateException("Move undo failed: ${rollback.skipped.joinToString()}", e)
                 throw e
             }
             val manifest = batch.records.joinToString("\n") { "  ${it.sourcePath} -> ${it.targetPath}" }
@@ -707,7 +734,7 @@ fun buildFileTools(
         }
 
         override fun describeApproval(arguments: JsonObject): ToolApprovalHint {
-            val rel = arguments["path"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val rel = arguments.optionalString("path").orEmpty()
             return ToolApprovalHint(
                 summary = "Move '$rel' to trash",
                 riskLevel = RiskLevel.HIGH,
@@ -717,12 +744,13 @@ fun buildFileTools(
         }
 
         override suspend fun execute(arguments: JsonObject, ctx: ToolExecutionContext) = withContext(Dispatchers.IO) {
-            val rel = arguments["path"]?.jsonPrimitive?.contentOrNull ?: error("Missing 'path'")
+            val rel = arguments.requireString("path")
             val batch = engine.trashFile(ctx.sessionId, rel)
             try {
                 ctx.recordFileBatch(batch)
             } catch (e: Exception) {
-                runCatching { engine.undoBatch(batch) }
+                val rollback = engine.undoBatch(batch)
+                if (rollback.skipped.isNotEmpty()) throw IllegalStateException("Move undo failed: ${rollback.skipped.joinToString()}", e)
                 throw e
             }
             ToolExecutionResult(
@@ -791,7 +819,8 @@ fun buildFileTools(
                     try {
                         ctx.recordFileBatch(batch)
                     } catch (e: Exception) {
-                        runCatching { safHelper.undoSafBatch(batch) }
+                        val rollback = withContext(NonCancellable) { safHelper.undoSafBatch(batch) }
+                        if (rollback.skipped.isNotEmpty()) throw IllegalStateException("SAF undo failed: ${rollback.skipped.joinToString()}", e)
                         throw e
                     }
                     val actualTarget = batch.records.firstOrNull()?.targetPath ?: "$sub/$fn"
@@ -807,13 +836,20 @@ fun buildFileTools(
     return out
 }
 
-private fun parseMoves(arr: JsonArray?): List<MoveSpec>? {
+private fun JsonObject.requireString(key: String): String =
+    (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        ?: throw IllegalArgumentException("'$key' must be a string")
+
+private fun JsonObject.optionalString(key: String): String? = if (key in this) requireString(key) else null
+
+private fun parseMoves(arr: JsonElement?): List<MoveSpec>? {
     if (arr == null) return null
+    require(arr is JsonArray) { "'moves' must be an array" }
     return arr.mapIndexed { idx, el ->
         val obj = el as? JsonObject ?: throw IllegalArgumentException("moves[$idx] must be an object with 'source' and 'target'")
-        val src = (obj["source"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        val src = (obj["source"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
             ?: throw IllegalArgumentException("moves[$idx].source must be a non-empty string")
-        val dst = (obj["target"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        val dst = (obj["target"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
             ?: throw IllegalArgumentException("moves[$idx].target must be a non-empty string")
         MoveSpec(src, dst)
     }
