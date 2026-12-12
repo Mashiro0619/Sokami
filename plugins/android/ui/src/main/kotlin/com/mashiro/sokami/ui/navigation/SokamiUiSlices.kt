@@ -1,13 +1,19 @@
 package com.mashiro.sokami.ui.navigation
 
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mashiro.sokami.core.BackendKind
 import com.mashiro.sokami.core.BackendUiState
 import com.mashiro.sokami.core.CapabilityInfo
 import com.mashiro.sokami.core.ChatAttachment
 import com.mashiro.sokami.core.CompactionCheckpoint
 import com.mashiro.sokami.core.ConnectionPhase
+import com.mashiro.sokami.core.DraftUpdate
 import com.mashiro.sokami.core.FileOpBatch
 import com.mashiro.sokami.core.McpServerConfig
 import com.mashiro.sokami.core.MemoryDocument
@@ -24,6 +30,7 @@ import com.mashiro.sokami.core.ReasoningLevel
 import com.mashiro.sokami.core.RemoteConnectionSnapshot
 import com.mashiro.sokami.core.SessionContextUsage
 import com.mashiro.sokami.core.SessionAction
+import com.mashiro.sokami.core.SessionBackend
 import com.mashiro.sokami.core.SessionMarker
 import com.mashiro.sokami.core.SessionHistoryCursor
 import com.mashiro.sokami.core.SessionSummary
@@ -34,6 +41,30 @@ import com.mashiro.sokami.core.TurnEntry
 import com.mashiro.sokami.core.VirtualDisplayStatus
 import com.mashiro.sokami.ui.settings.L2BridgeSnapshotUi
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+
+/** Replacing just the flow retains the previous producer's last value for one composition. */
+@Composable
+internal fun <T> SessionBackend.collectUiSlice(select: (BackendUiState) -> T): State<T> = key(this) {
+    val initial = remember { select(state.value) }
+    val updates = remember { state.map { select(it) }.distinctUntilChanged() }
+    updates.collectAsStateWithLifecycle(initialValue = initial)
+}
+
+/** One snapshot supplies both draft identity and the target for session-scoped RPCs. */
+internal data class ShellSelection(
+    val sessionId: String?,
+    val ready: Boolean,
+    val origin: String?,
+    val connected: Boolean,
+    val draftUpdate: DraftUpdate?,
+)
+
+internal fun BackendUiState.toShellSelection() = ShellSelection(
+    activeSessionId, ready, connection?.serverOrigin, connection?.isConnected == true,
+    draftUpdate?.takeIf { it.sessionId == activeSessionId },
+)
 
 /** Narrow UI slice for the navigation drawer — excludes streaming transcript turns so drawer recomposes 0× on delta! */
 @Immutable
@@ -97,6 +128,8 @@ data class ChatBodyUiState(
     val activeSessionId: String? = null,
     val activeSession: SessionSummary? = null,
     val hasSessionContent: Boolean = false,
+    val historyPending: Boolean = false,
+    val historyFailed: Boolean = false,
     val turns: List<TurnEntry> = emptyList(),
     val olderCursor: SessionHistoryCursor? = null,
     val todos: SessionTodoState? = null,
@@ -108,17 +141,7 @@ data class ChatBodyUiState(
     val connection: RemoteConnectionSnapshot? = null,
     val isOfflineCache: Boolean = false,
     val ready: Boolean = true,
-) {
-    fun toLandingState(kind: BackendKind): BackendUiState = BackendUiState(
-        kind = kind,
-        ready = ready,
-        connection = connection,
-        providers = providers,
-        projects = projects,
-        activeSessionId = activeSessionId,
-        isOfflineCache = isOfflineCache,
-    )
-}
+)
 
 internal fun BackendUiState.toDrawerSlice(): DrawerUiState {
     val counts = HashMap<String, Int>()
@@ -188,6 +211,8 @@ internal fun BackendUiState.toChatBodySlice(): ChatBodyUiState {
         activeSession = ses,
         hasSessionContent = ses != null && c != null &&
             (c.turns.isNotEmpty() || c.olderCursor != null || c.compactions.isNotEmpty() || c.markers.isNotEmpty()),
+        historyPending = activeSessionId != null && c == null && sessionLoadError == null,
+        historyFailed = sessionLoadError != null,
         turns = c?.turns.orEmpty(),
         olderCursor = c?.olderCursor,
         todos = c?.todos,

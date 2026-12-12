@@ -30,6 +30,7 @@ import androidx.compose.material3.adaptive.navigation3.rememberListDetailSceneSt
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,8 +76,6 @@ import com.mashiro.sokami.ui.settings.ExpressiveSettingsCallbacks
 import com.mashiro.sokami.ui.settings.SettingsSection
 import com.mashiro.sokami.ui.theme.LocalReducedMotion
 import com.mashiro.sokami.ui.theme.LocalSokamiColors
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -136,16 +135,8 @@ fun SokamiAppShell(
     val snackbarHostState = remember { SnackbarHostState() }
     val composerTextState = rememberTextFieldState()
 
-    // Subscribe ONLY to tiny structural signals at shell root (ZERO streaming text deltas!)
-    val shellMetaFlow = remember(activeBackend) {
-        activeBackend.state.map {
-            it.activeSessionId to it.ready
-        }.distinctUntilChanged()
-    }
-    val shellMeta by shellMetaFlow.collectAsStateWithLifecycle(
-        initialValue = activeBackend.state.value.let { it.activeSessionId to it.ready },
-    )
-    val (activeSessionId, backendReady) = shellMeta
+    val selection = activeBackend.collectUiSlice { it.toShellSelection() }.value
+    val activeSessionId = selection.sessionId
 
     val pendingNewSessionMap by shellController.pendingNewSessionByBackend.collectAsStateWithLifecycle()
     val pendingNewSession = pendingNewSessionMap[prefs.activeBackend] ?: PendingNewSessionDraft()
@@ -250,20 +241,13 @@ fun SokamiAppShell(
         }
     }
 
-    val draftSignal by remember(activeBackend) {
-        activeBackend.state.map {
-            Triple(it.connection?.serverOrigin, it.connection?.isConnected, it.draftUpdate)
-        }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = activeBackend.state.value.let {
-        Triple(it.connection?.serverOrigin, it.connection?.isConnected, it.draftUpdate)
-    })
-    var scrollToHit by remember(activeBackend, draftSignal.first) { mutableStateOf<SearchHit?>(null) }
+    var scrollToHit by remember(activeBackend, selection.origin) { mutableStateOf<SearchHit?>(null) }
     val project = pendingNewSession.projectId.takeIf { activeSessionId == null }
-    LaunchedEffect(prefs.activeBackend, activeSessionId, draftSignal, project) {
-        val targetKind = prefs.activeBackend
+    LaunchedEffect(activeBackend, activeSessionId, selection.origin, selection.connected, selection.draftUpdate, project) {
+        val targetKind = activeBackend.kind
         val targetSid = activeSessionId
         val before = composerTextState.text.toString()
-        val refreshingSession = draftSignal.second == true || (targetSid != null && draftSignal.third?.sessionId == targetSid)
+        val refreshingSession = selection.connected || selection.draftUpdate != null
         var cleared = false
         shellController.transitionDraftTarget(
             nextKind = targetKind,
@@ -305,9 +289,9 @@ fun SokamiAppShell(
         }
     }
 
-    LaunchedEffect(prefs.activeBackend, activeSessionId, backendReady) {
+    LaunchedEffect(activeBackend, activeSessionId, selection.origin, selection.ready) {
         val sid = activeSessionId
-        if (sid != null && backendReady) {
+        if (sid != null && selection.ready && activeBackend.state.value.activeSessionId == sid) {
             activeBackend.loadSessionChanges(sid)
         }
     }
@@ -672,12 +656,9 @@ fun SokamiAppShell(
                         }
 
                         entry<SokamiRoute.Swarm> {
-                            val swarmFlow = remember(activeBackend) {
-                                activeBackend.state.map { it.swarm to (it.activeSession?.isSubagent == true) }.distinctUntilChanged()
+                            val swarmPair by activeBackend.collectUiSlice {
+                                it.swarm to (it.activeSession?.isSubagent == true)
                             }
-                            val swarmPair by swarmFlow.collectAsStateWithLifecycle(
-                                initialValue = activeBackend.state.value.let { it.swarm to (it.activeSession?.isSubagent == true) },
-                            )
                             val (swarm, isSubagent) = swarmPair
                             ExpressiveSwarmBoardScreen(
                                 swarm = swarm,
@@ -727,7 +708,7 @@ fun SokamiAppShell(
 
     // Modal Sheets subscribe to activeBackend.state ONLY while visibly mounted!
     if (showModelSheet) {
-        val snap by activeBackend.state.collectAsStateWithLifecycle()
+        val snap by key(activeBackend) { activeBackend.state.collectAsStateWithLifecycle() }
         val effModel = remember(snap.providers, snap.activeSessionId, snap.activeSession?.modelId, pendingNewSession.modelId) {
             resolveEffectiveModel(snap.providers, snap.activeSessionId, snap.activeSession?.modelId, pendingNewSession.modelId)
         }
@@ -759,7 +740,7 @@ fun SokamiAppShell(
     }
 
     workbenchTab?.let { initialTab ->
-        val snap by activeBackend.state.collectAsStateWithLifecycle()
+        val snap by key(activeBackend) { activeBackend.state.collectAsStateWithLifecycle() }
         val sid = snap.activeSessionId
         SessionWorkbenchBottomSheet(
             initialTab = initialTab,
@@ -790,7 +771,7 @@ fun SokamiAppShell(
     }
 
     if (showRemoteProjectPicker) {
-        val snap by activeBackend.state.collectAsStateWithLifecycle()
+        val snap by key(activeBackend) { activeBackend.state.collectAsStateWithLifecycle() }
         RemoteProjectPickerSheet(
             projects = snap.projects,
             onSelectProject = { projId -> enterNewSessionDraft(projId, forceEnterDraft = true) },
@@ -800,7 +781,7 @@ fun SokamiAppShell(
     }
 
     if (showContextInspector) {
-        val snap by activeBackend.state.collectAsStateWithLifecycle()
+        val snap by key(activeBackend) { activeBackend.state.collectAsStateWithLifecycle() }
         val sid = snap.activeSessionId
         if (sid != null) {
             ContextInspectorBottomSheet(
@@ -858,10 +839,7 @@ private fun DrawerSliceHost(
     onDeleteSession: (com.mashiro.sokami.core.SessionSummary) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
-    val drawerFlow = remember(activeBackend) {
-        activeBackend.state.map { it.toDrawerSlice() }.distinctUntilChanged()
-    }
-    val drawerUiState by drawerFlow.collectAsStateWithLifecycle(initialValue = activeBackend.state.value.toDrawerSlice())
+    val drawerUiState by activeBackend.collectUiSlice { it.toDrawerSlice() }
     val messageSearch by shellController.messageSearch.collectAsStateWithLifecycle()
 
     ExpressiveSessionDrawer(

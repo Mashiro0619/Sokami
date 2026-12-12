@@ -93,8 +93,6 @@ import com.mashiro.sokami.ui.theme.LocalReducedMotion
 import com.mashiro.sokami.ui.theme.LocalSokamiColors
 import com.mashiro.sokami.ui.theme.LocalSokamiHaptics
 import com.mashiro.sokami.ui.theme.tabularNums
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -291,10 +289,7 @@ private fun ChatTopBarSliceSlot(
     onOpenSwarm: () -> Unit,
     onNewSession: () -> Unit,
 ) {
-    val sliceFlow = remember(activeBackend) {
-        activeBackend.state.map { it.toTopBarSlice() }.distinctUntilChanged()
-    }
-    val topBarState by sliceFlow.collectAsStateWithLifecycle(initialValue = activeBackend.state.value.toTopBarSlice())
+    val topBarState by activeBackend.collectUiSlice { it.toTopBarSlice() }
     val effectiveModel = remember(topBarState.providers, topBarState.hasActiveChat, topBarState.activeModelId, pendingNewSession.modelId) {
         resolveEffectiveModel(
             providers = topBarState.providers,
@@ -341,10 +336,7 @@ private fun ChatBannersSliceSlot(
         state.bannerError, state.connection?.phase, state.connection?.retryInSeconds, state.isOfflineCache, state.ready,
         state.activeSessionId?.takeIf { state.sessionLoadError != null },
     )
-    val sliceFlow = remember(activeBackend) { activeBackend.state.map { bannerSlice(it) }.distinctUntilChanged() }
-    val banner by sliceFlow.collectAsStateWithLifecycle(
-        initialValue = bannerSlice(activeBackend.state.value),
-    )
+    val banner by activeBackend.collectUiSlice(::bannerSlice)
     var lastErrorText by remember { mutableStateOf("") }
     LaunchedEffect(banner.bannerError) {
         val err = banner.bannerError
@@ -521,10 +513,7 @@ private fun ChatBodySliceSlot(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val reducedMotion = LocalReducedMotion.current
-    val bodyFlow = remember(activeBackend) {
-        activeBackend.state.map { it.toChatBodySlice() }.distinctUntilChanged()
-    }
-    val body by bodyFlow.collectAsStateWithLifecycle(initialValue = activeBackend.state.value.toChatBodySlice())
+    val body by activeBackend.collectUiSlice { it.toChatBodySlice() }
     val selectedPendingRemoteProject = remember(pendingNewSession.projectId, body.projects) {
         pendingNewSession.projectId?.let { pid -> body.projects.firstOrNull { it.id == pid } }
     }
@@ -559,14 +548,14 @@ private fun ChatBodySliceSlot(
         if (!hasContent) {
             DirectChatEmptyLanding(
                 backendKind = prefs.activeBackend,
-                state = remember(body, prefs.activeBackend) { body.toLandingState(prefs.activeBackend) },
+                state = body,
                 onSelectBackend = onSwitchBackend,
                 onQuickPrompt = onQuickPrompt,
                 onOpenModelSettings = { onNavigateToSettings(SettingsSection.MODELS) },
                 onOpenRemoteSettings = { onNavigateToSettings(SettingsSection.REMOTE) },
                 onOpenQrScanner = onOpenQrScanner,
                 selectedRemoteProjectName = selectedPendingRemoteProject?.let { it.name.ifBlank { it.path } },
-                onPickRemoteProject = if (prefs.activeBackend == BackendKind.REMOTE && body.projects.isNotEmpty()) {
+                onPickRemoteProject = if (prefs.activeBackend == BackendKind.REMOTE && body.activeSessionId == null && body.projects.isNotEmpty()) {
                     onOpenRemoteProjectPicker
                 } else null,
             )
@@ -673,10 +662,7 @@ private fun ChatOverlaysSliceSlot(
     markdownScale: Float,
 ) {
     val scope = rememberCoroutineScope()
-    val sliceFlow = remember(activeBackend) {
-        activeBackend.state.map { it.toOverlayCardsSlice() }.distinctUntilChanged()
-    }
-    val overlays by sliceFlow.collectAsStateWithLifecycle(initialValue = activeBackend.state.value.toOverlayCardsSlice())
+    val overlays by activeBackend.collectUiSlice { it.toOverlayCardsSlice() }
 
     val activeApproval = overlays.activeApproval
     val activeClarification = overlays.activeClarification
@@ -795,16 +781,8 @@ private fun ChatComposerSliceSlot(
     onDraftChanged: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val sliceFlow = remember(activeBackend) {
-        activeBackend.state.map { it.toComposerSlice() }.distinctUntilChanged()
-    }
-    val comp by sliceFlow.collectAsStateWithLifecycle(initialValue = activeBackend.state.value.toComposerSlice())
-    val hasClarificationFlow = remember(activeBackend) {
-        activeBackend.state.map { it.activeClarifications.isNotEmpty() }.distinctUntilChanged()
-    }
-    val hasActiveClarification by hasClarificationFlow.collectAsStateWithLifecycle(
-        initialValue = activeBackend.state.value.activeClarifications.isNotEmpty(),
-    )
+    val comp by activeBackend.collectUiSlice { it.toComposerSlice() }
+    val hasActiveClarification by activeBackend.collectUiSlice { it.activeClarifications.isNotEmpty() }
     val skills by runtimeFlows.skills.collectAsStateWithLifecycle()
     val workspaceFilesCache by shellController.workspaceFilesCache.collectAsStateWithLifecycle()
     val attachmentsMap by runtimeFlows.attachmentsBySession.collectAsStateWithLifecycle()

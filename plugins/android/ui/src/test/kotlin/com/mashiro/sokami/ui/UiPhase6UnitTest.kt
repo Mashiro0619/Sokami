@@ -45,6 +45,7 @@ import com.mashiro.sokami.ui.navigation.computeSokamiBackPopCount
 import com.mashiro.sokami.ui.navigation.toChatBodySlice
 import com.mashiro.sokami.ui.navigation.toComposerSlice
 import com.mashiro.sokami.ui.navigation.toDrawerSlice
+import com.mashiro.sokami.ui.navigation.toShellSelection
 import com.mashiro.sokami.ui.navigation.toOverlayCardsSlice
 import com.mashiro.sokami.ui.navigation.toTopBarSlice
 import com.mashiro.sokami.ui.settings.ExpressiveSettingsCallbacks
@@ -410,11 +411,35 @@ class UiPhase6UnitTest {
     }
 
     @Test
+    fun draftAndChangeRequestsUseOneSessionAndServerSnapshot() {
+        val local = BackendUiState(kind = BackendKind.LOCAL, activeSessionId = "local")
+        val remote = BackendUiState(
+            kind = BackendKind.REMOTE, ready = true, activeSessionId = "remote",
+            connection = com.mashiro.sokami.core.RemoteConnectionSnapshot(
+                phase = com.mashiro.sokami.core.ConnectionPhase.CONNECTED, serverOrigin = "https://example.test",
+            ),
+            draftUpdate = com.mashiro.sokami.core.DraftUpdate("remote", 7L),
+        )
+        assertEquals("local", local.toShellSelection().sessionId)
+        val selected = remote.toShellSelection()
+        assertEquals("remote", selected.sessionId)
+        assertEquals("https://example.test", selected.origin)
+        assertEquals(7L, selected.draftUpdate?.revision)
+        assertTrue(selected.connected)
+        assertNull(remote.copy(activeSessionId = "other").toShellSelection().draftUpdate)
+        assertEquals(selected, remote.copy(content = SessionContent(1, emptyList())).toShellSelection())
+    }
+
+    @Test
     fun pagesWithOnlyAnnotationsOrAnOlderCursorStillShowTheTimeline() {
         val session = SessionSummary(id = "s", title = "Chat", modelId = "m", reasoning = ReasoningLevel.MEDIUM, createdAt = 1L, lastActivityAt = 2L)
         val state = BackendUiState(kind = BackendKind.REMOTE, ready = true, sessions = listOf(session), activeSessionId = "s")
         val empty = SessionContent(15L, emptyList())
         fun visible(content: SessionContent) = state.copy(content = content).toChatBodySlice().hasSessionContent
+        assertTrue(state.toChatBodySlice().historyPending)
+        assertTrue(state.copy(sessionLoadError = "offline").toChatBodySlice().historyFailed)
+        assertFalse(state.copy(content = empty).toChatBodySlice().historyPending)
+        assertEquals("Chat", state.copy(content = empty).toChatBodySlice().activeSession?.title)
         assertFalse(visible(empty))
         assertTrue(visible(empty.copy(compactions = listOf(com.mashiro.sokami.core.CompactionCheckpoint("checkpoint")))))
         assertTrue(visible(empty.copy(markers = listOf(com.mashiro.sokami.core.SessionMarker("model", 4L)))))

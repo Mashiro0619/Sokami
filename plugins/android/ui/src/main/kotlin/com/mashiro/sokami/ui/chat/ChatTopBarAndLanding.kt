@@ -72,11 +72,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.mashiro.sokami.core.BackendKind
-import com.mashiro.sokami.core.BackendUiState
+import com.mashiro.sokami.core.SessionAction
 import com.mashiro.sokami.core.ConnectionPhase
 import com.mashiro.sokami.core.ReasoningLevel
 import com.mashiro.sokami.ui.R
 import com.mashiro.sokami.ui.navigation.TopBarUiState
+import com.mashiro.sokami.ui.navigation.ChatBodyUiState
 import com.mashiro.sokami.ui.kit.SokamiBackendMorphBadge
 import com.mashiro.sokami.ui.kit.SokamiCircularWavyProgress
 import com.mashiro.sokami.ui.kit.SokamiConnectedButtonGroup
@@ -426,7 +427,7 @@ private data class BentoPromptSpec(
 @Composable
 fun DirectChatEmptyLanding(
     backendKind: BackendKind,
-    state: BackendUiState,
+    state: ChatBodyUiState,
     onSelectBackend: (BackendKind) -> Unit,
     onQuickPrompt: (String) -> Unit,
     onOpenModelSettings: () -> Unit,
@@ -439,7 +440,9 @@ fun DirectChatEmptyLanding(
     val cs = MaterialTheme.colorScheme
     val semantic = LocalSokamiColors.current
     val haptics = LocalSokamiHaptics.current
-    val hasLocalModels = state.allModels().isNotEmpty()
+    val hasLocalModels = state.providers.any { it.models.isNotEmpty() }
+    val selected = state.activeSession
+    val project = selected?.projectId?.let { id -> state.projects.firstOrNull { it.id == id } }
     val connPhase = state.connection?.phase
     val remoteConnected = connPhase == ConnectionPhase.CONNECTED
     val remoteConnecting = connPhase == ConnectionPhase.CONNECTING || connPhase == ConnectionPhase.RECONNECTING
@@ -534,23 +537,36 @@ fun DirectChatEmptyLanding(
         val compactWidth = maxWidth < 380.dp
         val landingStateKey = when {
             backendKind == BackendKind.LOCAL && !hasLocalModels -> "local_empty"
+            backendKind == BackendKind.REMOTE && remoteConnecting -> "remote_connecting"
+            backendKind == BackendKind.REMOTE && !remoteConnected -> "remote_disconnected"
+            state.historyFailed -> "history_failed"
+            state.historyPending -> "history_pending"
+            selected?.readOnlyReason != null -> "read_only"
+            selected != null && SessionAction.SEND !in selected.actions -> "external"
+            selected != null -> "session_ready"
             backendKind == BackendKind.LOCAL -> "local_ready"
-            remoteConnecting -> "remote_connecting"
-            !remoteConnected -> "remote_disconnected"
             else -> "remote_ready"
         }
 
         val heroTitle = when {
+            selected != null -> selected.title.ifBlank { stringResource(R.string.drawer_untitled) }
             backendKind == BackendKind.LOCAL -> stringResource(R.string.empty_local_title)
             remoteConnected -> stringResource(R.string.empty_remote_ready_title)
             remoteConnecting -> stringResource(R.string.empty_remote_connecting_title)
             else -> stringResource(R.string.empty_remote_disconnected_title)
         }
-        val heroBody = when {
-            backendKind == BackendKind.LOCAL && !hasLocalModels -> stringResource(R.string.empty_local_no_model)
-            backendKind == BackendKind.LOCAL -> stringResource(R.string.empty_local_ready)
-            remoteConnecting -> stringResource(R.string.empty_remote_connecting_body)
-            !remoteConnected -> stringResource(R.string.empty_remote_disconnected_body)
+        val heroBody = when (landingStateKey) {
+            "local_empty" -> stringResource(R.string.empty_local_no_model)
+            "local_ready" -> stringResource(R.string.empty_local_ready)
+            "remote_connecting" -> stringResource(R.string.empty_remote_connecting_body)
+            "remote_disconnected" -> stringResource(R.string.empty_remote_disconnected_body)
+            "history_failed" -> stringResource(R.string.history_read_failed)
+            "history_pending" -> stringResource(R.string.history_loading)
+            "read_only" -> stringResource(R.string.composer_readonly_banner)
+            "external" -> stringResource(R.string.composer_external_readonly)
+            "session_ready" -> listOfNotNull(
+                project?.name?.ifBlank { project.path }, stringResource(R.string.empty_turn_hint),
+            ).joinToString("\n")
             else -> stringResource(R.string.empty_remote_ready_body)
         }
 
@@ -684,6 +700,8 @@ fun DirectChatEmptyLanding(
                     style = if (compactHeight) MaterialTheme.typography.titleLargeEmphasized else MaterialTheme.typography.headlineMediumEmphasized,
                     color = cs.onSurface,
                     textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
 
                 Spacer(Modifier.height(if (compactHeight) 4.dp else 8.dp))
@@ -725,6 +743,8 @@ fun DirectChatEmptyLanding(
                 label = "landingActionSwap",
             ) { stateKey ->
                 when (stateKey) {
+                    "history_failed", "read_only", "external" -> Unit
+                    "history_pending" -> SokamiCircularWavyProgress(size = 28.dp, color = cs.primary)
                     "local_empty" -> {
                         SokamiPrimaryButton(
                             onClick = onOpenModelSettings,
