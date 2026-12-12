@@ -3178,6 +3178,37 @@ test("turn/queuePromote with mode=steer immediately starts a stranded queued mes
   await flush();
 });
 
+test("checkpoint lock rejects concurrent changes and shares the history transaction with recovery state", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const first = h.send(sessionId, "checkpoint");
+  first.stream.end(TEXT_OUTPUT("first"));
+  await flush();
+  const next = h.send(sessionId, "later work");
+  next.stream.end(TEXT_OUTPUT("second"));
+  await flush();
+  const sessions = h.ctx.sessions;
+  assert.deepEqual(sessions.previewRewind(sessionId, first.turnId), [next.turnId]);
+  await sessions.withCheckpointLock(sessionId, async (commit) => {
+    assert.throws(() => sessions.updateMeta(sessionId, { worktree: null }), code("turn.already_running"));
+    assert.throws(() => sessions.rewind(sessionId, first.turnId), code("turn.already_running"));
+    assert.throws(() => sessions.startTurn(sessionId, { text: "concurrent" }), code("turn.already_running"));
+    await assert.rejects(
+      sessions.withCheckpointLock(sessionId, async () => {}),
+      code("turn.already_running"),
+    );
+    assert.throws(
+      () =>
+        commit(first.turnId, () => {
+          throw new Error("journal update failed");
+        }),
+      /journal update failed/,
+    );
+  });
+  assert.deepEqual(sessions.previewRewind(sessionId, first.turnId), [next.turnId]);
+  await sessions.withCheckpointLock(sessionId, async (commit) => commit(first.turnId, () => {}));
+  assert.equal(h.call("session/subscribe", { sessionId }).turns.length, 1);
+});
+
 test("session/rewind keeps throughTurnId, removes subsequent turns via session.rewound, and validates guards", async (t) => {
   const { h, model, sessionId } = await withSession(t);
   const t1 = h.send(sessionId, "turn one");

@@ -78,7 +78,7 @@ export const zhCN = {
   "sessions.archived.disconnectedHint": "与后台连接已断开，暂无法操作",
   "sessions.archived.restoreFailed": "无法恢复该会话：{message}",
   "sessions.delete.title": "删除会话“{title}”？",
-  "sessions.delete.body": "会话的全部内容将被删除，无法恢复。",
+  "sessions.delete.body": "将永久删除会话内容和检查点保留的文件恢复副本。",
   "sessions.delete.running": "这个会话正在运行，删除前会先停止。",
   "sessions.delete.cancel": "取消",
   "sessions.delete.confirm": "删除会话",

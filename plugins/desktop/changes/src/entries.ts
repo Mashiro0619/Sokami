@@ -7,7 +7,7 @@ import type {} from "@sokami/desktop-conversation";
 import type {} from "@sokami/desktop-panel";
 import type { PanesState } from "@sokami/desktop-sessions";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
-import type { ChangeActionItemResult, ChangeActionResult, FileDiff } from "@sokami/host-changes/protocol";
+import type { ChangeActionResult, FileDiff, RestorePlan } from "@sokami/host-changes/protocol";
 import type { Source } from "@sokami/store";
 import type { DiffSide } from "@sokami/ui-desktop/composed/diff-view";
 import type { DiffModeSetting, FileListSideSetting } from "./settings.ts";
@@ -31,23 +31,20 @@ export type TurnChangesCardProps = SlotComponentProps<
   TurnChangesCardInjected
 >;
 
-export type CheckpointRestoreOutcome =
-  | { readonly kind: "done" }
-  | { readonly kind: "conflict"; readonly items: readonly ChangeActionItemResult[] }
-  | { readonly kind: "failed" };
-
 export interface CheckpointMarkerInjected {
   sources: {
     connection: Source<ConnectionState>;
     panes: Source<PanesState>;
   };
   onFork(sessionId: SessionId, turnId: TurnId): Promise<void>;
+  onPrepareRestore(sessionId: SessionId, throughTurnId: TurnId): Promise<RestorePlan | null>;
   onRestoreFilesAndRewind(
     sessionId: SessionId,
     throughTurnId: TurnId,
-    subsequentTurnIds: readonly TurnId[],
-    force?: boolean,
-  ): Promise<CheckpointRestoreOutcome>;
+    revision: string,
+    force: boolean,
+  ): Promise<boolean>;
+  onRecoverPreviousFiles(sessionId: SessionId, id: string): Promise<boolean>;
   onRewindDialogueOnly(sessionId: SessionId, throughTurnId: TurnId): Promise<boolean>;
   onOpenReview(sessionId: SessionId, turnId: TurnId, filePath?: string): void;
 }

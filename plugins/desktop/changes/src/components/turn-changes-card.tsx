@@ -25,7 +25,7 @@ import { useMemo, useState } from "react";
 import type { TurnChangesCardProps } from "../entries.ts";
 import { buildFileTree, hasNestedFolders } from "../file-tree.ts";
 import { splitFilePath } from "../review-helpers.ts";
-import { findTurnChanges } from "../store.ts";
+import { canBulkUndo, findTurnChanges } from "../store.ts";
 import { ChangesFileTree } from "./changes-file-tree.tsx";
 import { ConflictDialog, type ConflictDialogState } from "./conflict-dialog.tsx";
 
@@ -152,7 +152,7 @@ export function TurnChangesCard({
             <span>{t("changes.card.viewDiff")}</span>
           </Button>
 
-          {turnChanges.canUndo ? (
+          {canBulkUndo(turnChanges) ? (
             <Button
               type="button"
               variant="outline"
@@ -206,6 +206,11 @@ export function TurnChangesCard({
                   </TooltipTrigger>
                   <TooltipContent className="break-all font-mono">{file.display}</TooltipContent>
                 </Tooltip>
+                {file.origin === "unknown" ? (
+                  <Badge variant="outline">{t("changes.card.unknown")}</Badge>
+                ) : file.origin === "command" ? (
+                  <Badge variant="outline">{t("changes.card.command")}</Badge>
+                ) : null}
                 {file.state === "reverted" ? (
                   <Badge variant="secondary">{t("changes.card.revertedBadge")}</Badge>
                 ) : null}
@@ -272,6 +277,11 @@ export function TurnChangesCard({
                 </TooltipTrigger>
                 <TooltipContent className="break-all font-mono">{file.display}</TooltipContent>
               </Tooltip>
+              {file.origin === "unknown" ? (
+                <Badge variant="outline">{t("changes.card.unknown")}</Badge>
+              ) : file.origin === "command" ? (
+                <Badge variant="outline">{t("changes.card.command")}</Badge>
+              ) : null}
               {file.state === "reverted" ? <Badge variant="secondary">{t("changes.card.revertedBadge")}</Badge> : null}
               {file.hasOverrideBackup === true ? (
                 <Badge variant="warning">{t("changes.card.backupBadge")}</Badge>

@@ -22,7 +22,6 @@ import { TurnChangesCard } from "./components/turn-changes-card.tsx";
 import type {
   ChangesSettingsInjected,
   CheckpointMarkerInjected,
-  CheckpointRestoreOutcome,
   ReviewTabActions,
   TurnChangesCardInjected,
 } from "./entries.ts";
@@ -100,8 +99,27 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     turnSeq.clear();
   });
 
+  const restores = new Map<SessionId, symbol>();
+  const loadRecoveries = (sessionId: SessionId) => {
+    const request = Symbol();
+    restores.set(sessionId, request);
+    void host
+      .request("changes/getRestoreStatus", { sessionId })
+      .then(({ operations }) => {
+        if (!disposed && restores.get(sessionId) === request) store.actions.setRecoveries(sessionId, operations);
+      })
+      .catch((error: unknown) => {
+        if (disposed || restores.get(sessionId) !== request) return;
+        restores.delete(sessionId);
+        logger.warn("failed to load checkpoint backups", { sessionId, error });
+        toast.error(i18n.t("changes.checkpoint.statusFailed"));
+      });
+  };
+  host.onNotification("changes/restoreUpdated", ({ sessionId }) => loadRecoveries(sessionId));
+
   const hydrateSession = (sessionId: SessionId): void => {
     if (disposed || host.connection.getSnapshot().state !== "connected") return;
+    if (!restores.has(sessionId)) loadRecoveries(sessionId);
     const seq = bumpSessionSeq(sessionId);
     void host
       .request("changes/listSession", { sessionId })
@@ -227,6 +245,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.effect(() => sessions.panesSource.subscribe(hydrateActive));
   ctx.effect(() => panel.activeTabSource.subscribe(hydrateActive));
   host.onConnected(() => {
+    restores.clear();
     hydrateActive();
   });
 
@@ -283,6 +302,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       () => sessions.list().map((session) => session.id),
       (id) => {
         bumpSessionSeq(id);
+        restores.delete(id);
         for (const comment of store.getSnapshot().comments) {
           if (comment.sessionId === id) {
             composer.removeQuote(comment.id, {
@@ -425,49 +445,59 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     }
   };
 
-  const restoreFilesAndRewind = async (
-    sessionId: SessionId,
-    throughTurnId: TurnId,
-    subsequentTurnIds: readonly TurnId[],
-    force = false,
-  ): Promise<CheckpointRestoreOutcome> => {
-    try {
-      const undoRes = await host.request("changes/undoAfterTurn", {
-        sessionId,
-        turnIds: [...subsequentTurnIds],
-        ...(force ? { force: true } : {}),
-        skipContextNote: true,
-      });
-      if (!force && undoRes.conflictCount > 0) {
-        return { kind: "conflict", items: undoRes.results.filter((item) => item.outcome === "conflict") };
-      }
-      const backupFailed = undoRes.results.filter(
-        (item) => item.outcome === "unavailable" && item.reason?.startsWith("backup failed:"),
-      );
-      if (backupFailed.length > 0) {
-        toast.error(i18n.t("changes.toast.backupAborted", { count: backupFailed.length }));
-        return { kind: "failed" };
-      }
-      const rewindRes = await host.request("session/rewind", { sessionId, throughTurnId });
-      toast(
-        i18n.t("changes.checkpoint.toastRestoredBoth", {
-          turns: rewindRes.removedTurnIds.length,
-          files: undoRes.changedCount,
+  const reportRestoreError = (error: unknown) => {
+    if (isRpcCode(error, "changes.restore_changed")) toast.error(i18n.t("changes.checkpoint.changed"));
+    else if (isRpcCode(error, "changes.restore_unavailable")) toast.error(i18n.t("changes.checkpoint.unavailable"));
+    else if (isRpcCode(error, "changes.backup_failed")) toast.error(i18n.t("changes.checkpoint.backupFailed"));
+    else if (isRpcCode(error, "changes.restore_failed")) toast.error(i18n.t("changes.checkpoint.compensated"));
+    else if (isRpcCode(error, "changes.restore_interrupted")) toast.error(i18n.t("changes.checkpoint.interrupted"));
+    else if (isRpcCode(error, "turn.already_running")) toast.error(i18n.t("changes.toast.turnRunning"));
+    else
+      toast.error(
+        i18n.t("changes.checkpoint.toastRestoreFailed", {
+          reason: error instanceof Error ? error.message : String(error),
         }),
       );
-      const unavailableCount = undoRes.results.filter((item) => item.outcome === "unavailable").length;
-      if (unavailableCount > 0) {
-        toast(i18n.t("changes.toast.partialUnavailable", { count: unavailableCount }));
-      }
-      return { kind: "done" };
-    } catch (error: unknown) {
-      if (isRpcCode(error, "changes.turn_running") || isRpcCode(error, "turn.already_running")) {
-        toast.error(i18n.t("changes.toast.turnRunning"));
-      } else {
-        const reason = error instanceof Error ? error.message : String(error);
-        toast.error(i18n.t("changes.checkpoint.toastRestoreFailed", { reason }));
-      }
-      return { kind: "failed" };
+  };
+
+  const prepareRestore: CheckpointMarkerInjected["onPrepareRestore"] = async (sessionId, throughTurnId) => {
+    try {
+      return await host.request("changes/prepareRestore", { sessionId, throughTurnId });
+    } catch (error) {
+      reportRestoreError(error);
+      return null;
+    }
+  };
+
+  const restoreFilesAndRewind: CheckpointMarkerInjected["onRestoreFilesAndRewind"] = async (
+    sessionId,
+    throughTurnId,
+    revision,
+    force,
+  ) => {
+    try {
+      const result = await host.request("changes/restoreCheckpoint", { sessionId, throughTurnId, revision, force });
+      toast(
+        i18n.t("changes.checkpoint.toastRestoredBoth", {
+          turns: result.removedTurnIds.length,
+          files: result.paths.length,
+        }),
+      );
+      return true;
+    } catch (error) {
+      reportRestoreError(error);
+      return false;
+    }
+  };
+
+  const recoverPreviousFiles: CheckpointMarkerInjected["onRecoverPreviousFiles"] = async (sessionId, id) => {
+    try {
+      const result = await host.request("changes/recoverPreviousFiles", { sessionId, id });
+      toast(i18n.t("changes.checkpoint.recovered", { count: result.paths.length }));
+      return true;
+    } catch (error) {
+      reportRestoreError(error);
+      return false;
     }
   };
 
@@ -483,6 +513,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           panes: sessions.panesSource,
         },
         onFork: forkFromCheckpoint,
+        onPrepareRestore: prepareRestore,
+        onRecoverPreviousFiles: recoverPreviousFiles,
         onRestoreFilesAndRewind: restoreFilesAndRewind,
         onRewindDialogueOnly: rewindDialogueOnly,
         onOpenReview: openReview,

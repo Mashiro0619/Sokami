@@ -10,11 +10,13 @@ import {
   type ChangedFile,
   type ChangedFileStatus,
   type ChangeFileState,
+  type ChangeOrigin,
   ChangesLimits,
   type ChangeTrackSource,
   type TurnChanges,
   type UnstoredReason,
 } from "./protocol.ts";
+import { createRestoreStore } from "./restore-store.ts";
 
 /** Sentinel stored in `override_hash` when forced undo replaced a file that had been externally deleted. */
 export const OVERRIDE_ABSENT_SENTINEL = "__absent__";
@@ -45,6 +47,7 @@ export interface StoredChangeFileRow {
   readonly additions: number | null;
   readonly deletions: number | null;
   readonly source: ChangeTrackSource;
+  readonly origin?: ChangeOrigin;
   readonly state: ChangeFileState;
   readonly updatedAt: number;
 }
@@ -68,6 +71,7 @@ function toChangedFile(row: StoredChangeFileRow): ChangedFile {
     ...(row.binary ? { binary: true } : {}),
     state: row.state,
     source: row.source,
+    origin: row.origin ?? "unknown",
     ...(row.overrideHash !== null ? { hasOverrideBackup: true } : {}),
   };
 }
@@ -90,6 +94,7 @@ function mapFileRow(raw: Record<string, unknown>): StoredChangeFileRow {
     additions: raw.additions === null ? null : Number(raw.additions),
     deletions: raw.deletions === null ? null : Number(raw.deletions),
     source: raw.source as ChangeTrackSource,
+    origin: raw.origin as ChangeOrigin,
     state: raw.state as ChangeFileState,
     updatedAt: Number(raw.updated_at),
   };
@@ -157,12 +162,15 @@ export function createChangesStore(options: ChangesStoreOptions) {
 
   async function readBlob(sessionId: SessionId, hash: string): Promise<Uint8Array | null> {
     try {
-      return await readFile(blobPath(sessionId, hash));
+      if (!/^[a-f0-9]{64}$/.test(hash)) return null;
+      const data = await readFile(blobPath(sessionId, hash));
+      return sha256Hex(data) === hash ? data : null;
     } catch {
       return null;
     }
   }
 
+  const restore = createRestoreStore(storage);
   const upsertTurnStmt = storage.prepare(`
     INSERT INTO changes_turn (session_id, turn_id, cwd, tracked_by_git, shell_calls, updated_at)
     VALUES (?, ?, ?, ?, ?, ?)
@@ -178,8 +186,8 @@ export function createChangesStore(options: ChangesStoreOptions) {
       session_id, turn_id, path, display, status,
       before_hash, after_hash, override_hash,
       before_size, after_size, stored, unstored_reason,
-      binary, additions, deletions, source, state, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      binary, additions, deletions, source, origin, state, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (session_id, turn_id, path) DO UPDATE SET
       display = excluded.display,
       status = excluded.status,
@@ -194,6 +202,7 @@ export function createChangesStore(options: ChangesStoreOptions) {
       additions = excluded.additions,
       deletions = excluded.deletions,
       source = excluded.source,
+      origin = excluded.origin,
       state = excluded.state,
       updated_at = excluded.updated_at
   `);
@@ -257,6 +266,7 @@ export function createChangesStore(options: ChangesStoreOptions) {
           file.additions,
           file.deletions,
           file.source,
+          file.origin ?? "unknown",
           file.state,
           turn.updatedAt,
         );
@@ -382,6 +392,10 @@ export function createChangesStore(options: ChangesStoreOptions) {
     SELECT after_hash AS hash FROM changes_file WHERE session_id = ? AND after_hash IS NOT NULL
     UNION
     SELECT override_hash AS hash FROM changes_file WHERE session_id = ? AND override_hash IS NOT NULL
+    UNION
+    SELECT previous_hash FROM changes_restore_file WHERE restore_id IN (SELECT id FROM changes_restore WHERE session_id = ?)
+    UNION
+    SELECT target_hash FROM changes_restore_file WHERE restore_id IN (SELECT id FROM changes_restore WHERE session_id = ?)
   `);
 
   async function gcUnreferencedBlobs(sessionId: SessionId): Promise<void> {
@@ -394,21 +408,25 @@ export function createChangesStore(options: ChangesStoreOptions) {
       return;
     }
     if (files.length === 0) return;
-    const rows = selectReferencedHashesStmt.all(sessionId, sessionId, sessionId) as Array<{ hash?: unknown }>;
+    const rows = selectReferencedHashesStmt.all(sessionId, sessionId, sessionId, sessionId, sessionId) as Array<{
+      hash?: unknown;
+    }>;
     const referenced = new Set<string>();
     for (const row of rows) {
       if (typeof row.hash === "string" && row.hash !== "") referenced.add(row.hash);
     }
-    const unreferenced = files.filter((name) => !referenced.has(name));
+    const unreferenced = files.filter((name) => /^[a-f0-9]{64}$/.test(name) && !referenced.has(name));
     if (unreferenced.length === 0) return;
     await Promise.allSettled(unreferenced.map((name) => rm(join(dir, name), { force: true })));
+    sessionBytesCache.delete(sessionId);
   }
 
-  async function deleteTurns(sessionId: SessionId, turnIds: readonly TurnId[]): Promise<TurnId[]> {
+  async function deleteTurns(sessionId: SessionId, turnIds: readonly TurnId[], anchorId?: TurnId): Promise<TurnId[]> {
     if (turnIds.length === 0) return [];
     const removed: TurnId[] = [];
     storage.transaction(() => {
       for (const turnId of turnIds) {
+        if (anchorId !== undefined) restore.reanchor(sessionId, turnId, anchorId);
         deleteFilesByTurnStmt.run(sessionId, turnId);
         deleteActionsByTurnStmt.run(sessionId, turnId);
         const res = deleteTurnByIdStmt.run(sessionId, turnId);
@@ -424,6 +442,7 @@ export function createChangesStore(options: ChangesStoreOptions) {
 
   async function deleteSession(sessionId: SessionId): Promise<void> {
     storage.transaction(() => {
+      restore.deleteSession(sessionId);
       deleteFilesBySessionStmt.run(sessionId);
       deleteTurnsBySessionStmt.run(sessionId);
       deleteActionsBySessionStmt.run(sessionId);
@@ -447,6 +466,8 @@ export function createChangesStore(options: ChangesStoreOptions) {
   }
 
   return {
+    restore,
+    gcUnreferencedBlobs,
     writeBlob,
     readBlob,
     saveTurnChanges,

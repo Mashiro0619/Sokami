@@ -24,6 +24,7 @@ export interface ChangedFile {
   readonly binary?: boolean;
   readonly state: ChangeFileState;
   readonly source: ChangeTrackSource;
+  readonly origin?: ChangeOrigin;
   /** True when a forced undo backed up externally modified bytes that Redo can restore. */
   readonly hasOverrideBackup?: boolean;
 }
@@ -95,7 +96,46 @@ export interface ChangeActionResult {
   readonly conflictCount: number;
 }
 
+/** An observation alone is never proof that the agent wrote a file. */
+export type ChangeOrigin = "fileTool" | "command" | "unknown";
+
+export interface CheckpointFile {
+  readonly path: string;
+  readonly display: string;
+  readonly origin: ChangeOrigin;
+  readonly state: "ready" | "conflict" | "unavailable" | "excluded";
+  readonly reason?:
+    | "modified"
+    | "deleted"
+    | "intervening"
+    | "boundary"
+    | "missing"
+    | "oversized"
+    | "incomplete"
+    | "budget";
+  readonly diskHash: string | null;
+}
+
+export interface RestorePlan {
+  readonly revision: string;
+  readonly turnIds: readonly TurnId[];
+  readonly files: readonly CheckpointFile[];
+}
+
+export interface RestoreStatus {
+  readonly id: string;
+  readonly anchorId: TurnId;
+  readonly state: "applying" | "available" | "recovering" | "interrupted";
+  readonly createdAt: number;
+  readonly files: readonly string[];
+}
+
 export const ChangesErrorCode = {
+  changed: "changes.restore_changed",
+  unavailable: "changes.restore_unavailable",
+  backupFailed: "changes.backup_failed",
+  restoreFailed: "changes.restore_failed",
+  interrupted: "changes.restore_interrupted",
   notFound: "changes.not_found",
   turnRunning: "changes.turn_running",
   recordFailed: "changes.record_failed",
@@ -121,14 +161,26 @@ declare module "@sokami/contracts" {
       params: { sessionId: SessionId; turnId: TurnId; paths?: string[]; force?: boolean };
       result: ChangeActionResult;
     };
-    /** Atomically preflights and reverts net file edits across multiple turns in reverse chain order. */
-    "changes/undoAfterTurn": {
-      params: { sessionId: SessionId; turnIds: TurnId[]; force?: boolean; skipContextNote?: boolean };
-      result: ChangeActionResult;
+    "changes/prepareRestore": {
+      params: { sessionId: SessionId; throughTurnId: TurnId };
+      result: RestorePlan;
+    };
+    "changes/restoreCheckpoint": {
+      params: { sessionId: SessionId; throughTurnId: TurnId; revision: string; force?: boolean };
+      result: { id: string; removedTurnIds: readonly TurnId[]; paths: readonly string[] };
+    };
+    "changes/getRestoreStatus": {
+      params: { sessionId: SessionId };
+      result: { operations: readonly RestoreStatus[] };
+    };
+    "changes/recoverPreviousFiles": {
+      params: { sessionId: SessionId; id: string };
+      result: { paths: readonly string[] };
     };
   }
 
   interface Notifications {
+    "changes/restoreUpdated": { sessionId: SessionId };
     "changes/updated": { sessionId: SessionId; turnId: TurnId };
     "changes/pruned": { sessionId: SessionId; turnIds: readonly TurnId[] };
   }

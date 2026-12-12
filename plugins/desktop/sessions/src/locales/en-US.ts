@@ -79,7 +79,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"sessions"> = 
   "sessions.archived.disconnectedHint": "Disconnected from Host",
   "sessions.archived.restoreFailed": "Could not restore session: {message}",
   "sessions.delete.title": "Delete session “{title}”?",
-  "sessions.delete.body": "All messages and events in this session will be permanently deleted.",
+  "sessions.delete.body": "This permanently deletes the conversation and its checkpoint file backups.",
   "sessions.delete.running": "This session is currently running and will be stopped first.",
   "sessions.delete.cancel": "Cancel",
   "sessions.delete.confirm": "Delete Session",

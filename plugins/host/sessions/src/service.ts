@@ -73,6 +73,7 @@ import {
 } from "./protocol.ts";
 import {
   hydrateResourceImages,
+  planRewind,
   type SessionContextSource,
   type StopGateHook,
   sessionTopic,
@@ -189,10 +190,22 @@ interface StartingTurnRecord {
   onQueuedMessageUpdated?: () => void;
 }
 
+function workspaceKey(path: string): string {
+  let root = resolve(path);
+  try {
+    root = realpathSync.native(root);
+  } catch {
+    // The scratch workspace may not have been created yet.
+  }
+  const normalized = root.replaceAll("\\", "/").replace(/\/+$/, "");
+  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
 /** `ctx.sessions`: owns sessions, turns, compactions, queues, audit hooks and drafts. */
 export class SessionService extends Service {
   private readonly parts: SessionServiceParts;
   private readonly inflightDeletes = new Map<SessionId, Promise<void>>();
+  private readonly checkpointLocks = new Map<SessionId, { workspace: string; promise: Promise<void> }>();
   private readonly inflightCompactions = new Map<
     SessionId,
     { controller: AbortController; promise: Promise<CompactionEntry> }
@@ -370,6 +383,7 @@ export class SessionService extends Service {
       ...[...this.abortedStartingTurns].map((item) => item.promise),
       ...activeExternal.map((item) => item.promise),
       ...activeCompactions.map((item) => item.promise),
+      ...Array.from(this.checkpointLocks.values(), (lock) => lock.promise),
     ]);
   }
 
@@ -772,6 +786,7 @@ export class SessionService extends Service {
   /** Switches a session's active `TurnExecutor` (`null` restores Sokami's native Agent loop). */
   async setExecutor(sessionId: SessionId, executor: SessionExecutorRef | null): Promise<SessionSummary> {
     return this.executorSwitchLocks.run(sessionId, async () => {
+      this.assertNotRestoring(sessionId);
       const { store, now } = this.parts;
       if (this.shuttingDown || this.inflightDeletes.has(sessionId)) {
         throw new SokamiError(SessionErrorCode.notFound, "the session is being deleted or host is shutting down", {
@@ -804,6 +819,7 @@ export class SessionService extends Service {
           await impl.validate(executor);
         }
         // Re-check all guards after async validation (turn start, compaction, delete, shutdown, or HMR unload).
+        this.assertNotRestoring(sessionId);
         if (this.shuttingDown || this.inflightDeletes.has(sessionId)) {
           throw new SokamiError(SessionErrorCode.notFound, "the session is being deleted or host is shutting down", {
             details: { sessionId },
@@ -1101,6 +1117,7 @@ export class SessionService extends Service {
     if (existing !== undefined) {
       await existing.catch(() => {});
     }
+    this.assertNotRestoring(sessionId);
     const { store, runner, titles, rpc } = this.parts;
     store.requireSummary(sessionId);
     const run = (async () => {
@@ -1153,19 +1170,9 @@ export class SessionService extends Service {
       const dataDir = this.parts.dataDir?.();
       if (dataDir !== undefined && dataDir !== "") {
         const scratchDir = join(dataDir, "workspaces", sessionId);
-        const canonicalize = (p: string): string => {
-          let resolved = resolve(p);
-          try {
-            resolved = realpathSync.native(resolved);
-          } catch {
-            // Fall back to lexical resolution when the directory does not exist yet.
-          }
-          const normalized = resolved.replaceAll("\\", "/").replace(/\/+$/, "");
-          return process.platform === "win32" ? normalized.toLowerCase() : normalized;
-        };
-        const scratchKey = canonicalize(scratchDir);
+        const scratchKey = workspaceKey(scratchDir);
         const occupiedByProject = (this.parts.listProjectPaths?.() ?? []).some((projectPath) => {
-          const projectKey = canonicalize(projectPath);
+          const projectKey = workspaceKey(projectPath);
           return (
             projectKey === scratchKey ||
             projectKey.startsWith(`${scratchKey}/`) ||
@@ -1338,7 +1345,26 @@ export class SessionService extends Service {
     };
   }
 
+  private checkpointFor(sessionId: SessionId) {
+    if (!this.checkpointLocks.size) return;
+    const own = this.checkpointLocks.get(sessionId);
+    if (own) return own;
+    const workspace = workspaceKey(this.resolveCwd(sessionId));
+    for (const lock of this.checkpointLocks.values()) {
+      if (lock.workspace === workspace) return lock;
+    }
+  }
+
+  private assertNotRestoring(sessionId: SessionId): void {
+    if (this.checkpointFor(sessionId)) {
+      throw new SokamiError(TurnErrorCode.alreadyRunning, "a checkpoint restore is in progress", {
+        details: { sessionId },
+      });
+    }
+  }
+
   private assertSessionWritable(sessionId: SessionId): void {
+    this.assertNotRestoring(sessionId);
     if (this.shuttingDown || this.inflightDeletes.has(sessionId)) {
       throw new SokamiError(SessionErrorCode.notFound, "the session is closing or being deleted", {
         details: { sessionId },
@@ -2388,6 +2414,11 @@ export class SessionService extends Service {
   startQueuedTurn(sessionId: SessionId, queued: QueuedMessage): void {
     const { store, rpc } = this.parts;
     if (this.shuttingDown || this.inflightDeletes.has(sessionId)) return;
+    const checkpoint = this.checkpointFor(sessionId);
+    if (checkpoint) {
+      void checkpoint.promise.then(() => this.advanceQueuedTurnIfIdle(sessionId));
+      return;
+    }
     if (this.beforeUserMessageHooks.length === 0) {
       if (this.isRunning(sessionId) || this.inflightCompactions.has(sessionId)) return;
       const live = store.getQueuedMessage(sessionId, queued.id);
@@ -2638,6 +2669,43 @@ export class SessionService extends Service {
     }
   }
 
+  /** Verify the exact boundary before touching disk. */
+  previewRewind(sessionId: SessionId, throughTurnId: TurnId) {
+    this.assertSessionWritable(sessionId);
+    if (this.isRunning(sessionId) || this.isCompacting(sessionId)) {
+      throw new SokamiError(TurnErrorCode.alreadyRunning, "cannot restore a busy session", { details: { sessionId } });
+    }
+    return planRewind(sessionId, throughTurnId, this.getEvents(sessionId)).removedTurnIds;
+  }
+
+  /** Hold across asynchronous file writes. Only this callback may commit the associated rewind. */
+  async withCheckpointLock<T>(
+    sessionId: SessionId,
+    task: (commit: (throughTurnId: TurnId, onCommit: () => void) => void) => Promise<T>,
+  ): Promise<T> {
+    this.assertSessionWritable(sessionId);
+    this.parts.store.requireSummary(sessionId);
+    if (this.isRunning(sessionId) || this.isCompacting(sessionId)) {
+      throw new SokamiError(TurnErrorCode.alreadyRunning, "cannot restore a busy session", { details: { sessionId } });
+    }
+    const workspace = workspaceKey(this.resolveCwd(sessionId));
+    const busy = this.listRunningSessionIds().find((id) => workspaceKey(this.resolveCwd(id)) === workspace);
+    if (busy)
+      throw new SokamiError(TurnErrorCode.alreadyRunning, "another session is using this workspace", {
+        details: { sessionId, busy },
+      });
+    const lock = Promise.withResolvers<void>();
+    this.checkpointLocks.set(sessionId, { workspace, promise: lock.promise });
+    try {
+      return await task((throughTurnId, onCommit) => {
+        this.commitRewind(sessionId, throughTurnId, "local", onCommit);
+      });
+    } finally {
+      this.checkpointLocks.delete(sessionId);
+      lock.resolve();
+    }
+  }
+
   /** Rewinds the session in-place keeping `throughTurnId` and removing every subsequent turn (append-only `session.rewound`). */
   rewind(
     sessionId: SessionId,
@@ -2645,6 +2713,15 @@ export class SessionService extends Service {
     options?: { origin?: "local" | "remote" },
   ): { removedTurnIds: TurnId[]; seq: number } {
     this.assertSessionWritable(sessionId);
+    return this.commitRewind(sessionId, throughTurnId, options?.origin);
+  }
+
+  private commitRewind(
+    sessionId: SessionId,
+    throughTurnId: TurnId,
+    origin?: "local" | "remote",
+    onCommit?: () => void,
+  ) {
     this.assertNotStarting(sessionId);
     if (this.inflightCompactions.has(sessionId)) {
       throw new SokamiError(SessionErrorCode.compactionRunning, "cannot rewind while a compaction is running", {
@@ -2667,14 +2744,14 @@ export class SessionService extends Service {
       firstRemoved === undefined || firstRemoved === null
         ? new Set<string>()
         : this.collectExternalExecutorKindsFrom(sessionId, firstRemoved);
-    if (options?.origin === "remote" && rewoundExternalKinds.size > 0) {
+    if (origin === "remote" && rewoundExternalKinds.size > 0) {
       throw new SokamiError(
         "permission.forbidden",
         "External executor turns can only be rewound from local connections",
       );
     }
     this.parts.titles.abort(sessionId);
-    const result = this.parts.runner.rewindAfter(sessionId, throughTurnId);
+    const result = this.parts.runner.rewindAfter(sessionId, throughTurnId, onCommit);
     if (rewoundExternalKinds.size > 0) {
       this.forgetExternalExecutors(sessionId, rewoundExternalKinds);
     }

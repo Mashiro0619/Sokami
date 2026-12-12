@@ -233,7 +233,11 @@ export interface TurnRunner {
         },
   ): TurnId;
   /** Rewinds the session in-place keeping `throughTurnId` and removing all subsequent turns via `session.rewound`. */
-  rewindAfter(sessionId: SessionId, throughTurnId: TurnId): { removedTurnIds: TurnId[]; seq: number };
+  rewindAfter(
+    sessionId: SessionId,
+    throughTurnId: TurnId,
+    onCommit?: () => void,
+  ): { removedTurnIds: TurnId[]; seq: number };
   interrupt(sessionId: SessionId, turnId: TurnId): Promise<void>;
   stop(sessionId: SessionId): Promise<void>;
   has(sessionId: SessionId): boolean;
@@ -340,6 +344,55 @@ interface RunningTurn {
   lastSettledPromptTokens?: number | undefined;
   ended: Promise<void>;
   settle: { resolve(): void; reject(error: unknown): void };
+}
+
+/** Shared by checkpoint preflight and commit. The server alone selects the entire active suffix. */
+export function planRewind(sessionId: SessionId, throughTurnId: TurnId, rawEvents: SessionEvent[]) {
+  const activeEvents = projectActiveEvents(rawEvents);
+  const superseded = collectSupersededTurns(activeEvents);
+  const targetStart = activeEvents.find((evt) => evt.type === "turn.started" && evt.turnId === throughTurnId);
+  if (targetStart === undefined) {
+    throw turnError(TurnErrorCode.notFound, "the session has no such turn", {
+      sessionId,
+      turnId: throughTurnId,
+    });
+  }
+  if (superseded.has(throughTurnId)) {
+    throw turnError(TurnErrorCode.notEditable, "cannot rewind to a superseded turn", {
+      sessionId,
+      turnId: throughTurnId,
+    });
+  }
+  const targetEnd = activeEvents.find((evt) => evt.type === "turn.completed" && evt.turnId === throughTurnId);
+  if (targetEnd === undefined) {
+    throw turnError(TurnErrorCode.alreadyRunning, "cannot rewind to an unfinished turn", {
+      sessionId,
+      turnId: throughTurnId,
+    });
+  }
+  const removedTurnIds: TurnId[] = [];
+  let firstRemovedSeq = -1;
+  for (const evt of activeEvents) {
+    if (evt.type === "turn.started" && evt.seq > targetEnd.seq) {
+      if (firstRemovedSeq === -1) firstRemovedSeq = evt.seq;
+      removedTurnIds.push(evt.turnId);
+    }
+  }
+  const firstRemovedTurnId = removedTurnIds[0];
+  if (firstRemovedTurnId === undefined || firstRemovedSeq === -1) {
+    throw turnError(TurnErrorCode.notEditable, "there are no subsequent turns to rewind", {
+      sessionId,
+      turnId: throughTurnId,
+    });
+  }
+  const boundarySeq = activeWindowBoundarySeq(activeEvents);
+  if (firstRemovedSeq <= boundarySeq) {
+    throw turnError(TurnErrorCode.notEditable, "cannot rewind across a compaction or plan reset boundary", {
+      sessionId,
+      turnId: throughTurnId,
+    });
+  }
+  return { removedTurnIds, firstRemovedTurnId, keepThroughSeq: targetEnd.seq };
 }
 
 function stableJson(value: JsonValue): string {
@@ -2865,7 +2918,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     disposeCacheWarmer() {
       cacheWarmer.dispose();
     },
-    rewindAfter(sessionId, throughTurnId) {
+    rewindAfter(sessionId, throughTurnId, onCommit) {
       if (options.isCompacting?.(sessionId) === true) {
         throw new SokamiError(SessionErrorCode.compactionRunning, "cannot rewind while a compaction is running", {
           details: { sessionId, turnId: throughTurnId },
@@ -2879,59 +2932,18 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       }
       store.requireSummary(sessionId);
       const rawEvents = store.events(sessionId);
-      const activeEvents = projectActiveEvents(rawEvents);
-      const superseded = collectSupersededTurns(activeEvents);
-      const targetStart = activeEvents.find((evt) => evt.type === "turn.started" && evt.turnId === throughTurnId);
-      if (targetStart === undefined) {
-        throw turnError(TurnErrorCode.notFound, "the session has no such turn", {
-          sessionId,
-          turnId: throughTurnId,
-        });
-      }
-      if (superseded.has(throughTurnId)) {
-        throw turnError(TurnErrorCode.notEditable, "cannot rewind to a superseded turn", {
-          sessionId,
-          turnId: throughTurnId,
-        });
-      }
-      const targetEnd = activeEvents.find((evt) => evt.type === "turn.completed" && evt.turnId === throughTurnId);
-      if (targetEnd === undefined) {
-        throw turnError(TurnErrorCode.alreadyRunning, "cannot rewind to an unfinished turn", {
-          sessionId,
-          turnId: throughTurnId,
-        });
-      }
-      const removedTurnIds: TurnId[] = [];
-      let firstRemovedSeq = -1;
-      for (const evt of activeEvents) {
-        if (evt.type === "turn.started" && evt.seq > targetEnd.seq) {
-          if (firstRemovedSeq === -1) firstRemovedSeq = evt.seq;
-          removedTurnIds.push(evt.turnId);
-        }
-      }
-      const firstRemovedTurnId = removedTurnIds[0];
-      if (firstRemovedTurnId === undefined || firstRemovedSeq === -1) {
-        throw turnError(TurnErrorCode.notEditable, "there are no subsequent turns to rewind", {
-          sessionId,
-          turnId: throughTurnId,
-        });
-      }
-      const boundarySeq = activeWindowBoundarySeq(activeEvents);
-      if (firstRemovedSeq <= boundarySeq) {
-        throw turnError(TurnErrorCode.notEditable, "cannot rewind across a compaction or plan reset boundary", {
-          sessionId,
-          turnId: throughTurnId,
-        });
-      }
+      const { removedTurnIds, firstRemovedTurnId, keepThroughSeq } = planRewind(sessionId, throughTurnId, rawEvents);
 
       const time = now();
-      const written = store.write(sessionId, time, (append) =>
-        append({
+      const written = store.write(sessionId, time, (append) => {
+        const event = append({
           type: "session.rewound",
           turnId: null,
-          body: { fromTurnId: firstRemovedTurnId, keepThroughSeq: targetEnd.seq },
-        }),
-      );
+          body: { fromTurnId: firstRemovedTurnId, keepThroughSeq },
+        });
+        onCommit?.();
+        return event;
+      });
       const rewindSeq = written.result.seq;
       cacheWarmer.cancel(sessionId);
       cancelPrecompaction(sessionId);

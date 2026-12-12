@@ -1,14 +1,14 @@
 // ChangesService (`ctx.changes`): dual-track turn change tracking, on-demand diffs, and conflict-aware reversible Undo/Redo.
 
-import { lstatSync, realpathSync } from "node:fs";
 import { lstat, readFile, unlink } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { resolve } from "node:path";
 import { type Context, Service } from "@deepseek-ai/cordis";
 import { KeyedMutex, type SessionId, SokamiError, type TurnId } from "@sokami/contracts";
 import type { RpcService } from "@sokami/host-rpc";
 import type { SessionService } from "@sokami/host-sessions";
 import type { ToolExecutionContext, ToolTargetDescriptor } from "@sokami/host-tools";
-import { atomicWriteBytes, sha256Hex } from "@sokami/text-io";
+import { atomicWriteBytes, runWithFileLocks, sha256Hex } from "@sokami/text-io";
+import { Checkpoints, readVersion } from "./checkpoints.ts";
 import { computeBufferDiff } from "./diff.ts";
 import {
   finishGitTurnSnapshot,
@@ -16,6 +16,19 @@ import {
   isGitLfsPointerBytes,
   startGitTurnSnapshot,
 } from "./git-snapshot.ts";
+import {
+  canonicalChangePath,
+  canonicalRepoEntryPath,
+  canonicalWorkspaceRoot,
+  displayRelative,
+  hasSymlinkInRelativePath,
+  isMissingFsError,
+  normalizeRecordedRoot,
+  pathMapKey,
+  relativeInsideRoot,
+  stripWindowsExtendedPrefix,
+  verifyUndoBoundary,
+} from "./paths.ts";
 import {
   type ChangeActionItemResult,
   type ChangeActionResult,
@@ -29,239 +42,7 @@ import {
 } from "./protocol.ts";
 import { type ChangesStore, OVERRIDE_ABSENT_SENTINEL, type StoredChangeFileRow } from "./store.ts";
 
-/**
- * Strips Windows `\\?\<drive>:\` and `\\?\UNC\` extended-length path prefixes (case-insensitive) without turning
- * `\\?\Volume{...}\` or `\\?\GLOBALROOT\...` device paths into fake relative paths.
- */
-function stripWindowsExtendedPrefix(rawPath: string): string {
-  if (process.platform !== "win32") return rawPath;
-  if (/^[\\/]{2}\?[\\/]unc[\\/]/i.test(rawPath)) {
-    return `\\\\${rawPath.slice(8)}`;
-  }
-  if (/^[\\/]{2}\?[\\/][a-z]:(?:[\\/]|$)/i.test(rawPath)) {
-    return rawPath.slice(4);
-  }
-  return rawPath;
-}
-
-/**
- * Canonicalizes a path with forward slashes without dereferencing a symbolic link leaf.
- * Walks up to the nearest existing ancestor so Windows 8.3 short names expand even when 2+ nested subdirs do not exist yet.
- */
-export function canonicalChangePath(rawPath: string): string {
-  const abs = resolve(stripWindowsExtendedPrefix(rawPath));
-  try {
-    if (!lstatSync(abs).isSymbolicLink()) {
-      return stripWindowsExtendedPrefix(realpathSync.native(abs)).replaceAll("\\", "/");
-    }
-  } catch {
-    // Missing or unreadable leaf; walk up to the nearest existing ancestor.
-  }
-  const missingTail: string[] = [];
-  let cursor = abs;
-  while (true) {
-    const parent = dirname(cursor);
-    const leaf = basename(cursor);
-    if (parent === cursor) {
-      return abs.replaceAll("\\", "/");
-    }
-    missingTail.unshift(leaf);
-    cursor = parent;
-    try {
-      const st = lstatSync(cursor);
-      const base = st.isSymbolicLink() ? cursor : stripWindowsExtendedPrefix(realpathSync.native(cursor));
-      return join(base, ...missingTail).replaceAll("\\", "/");
-    } catch {
-      // Keep walking upward until an existing ancestor is found.
-    }
-  }
-}
-
-/** Joins a repo-relative POSIX path onto a canonical root without resolving symlink components inside `relPath`. */
-function canonicalRepoEntryPath(canonicalRepoRoot: string, relPosixPath: string): string {
-  const segments = relPosixPath.split("/").filter((s) => s !== "");
-  return join(canonicalRepoRoot, ...segments).replaceAll("\\", "/");
-}
-
-/** Normalizes a recorded directory path lexically without following any live symlink or junction on disk. */
-function normalizeRecordedRoot(rawCwd: string): string {
-  const normalized = resolve(stripWindowsExtendedPrefix(rawCwd)).replaceAll("\\", "/");
-  if (normalized === "/" || /^[a-zA-Z]:\/$/.test(normalized)) return normalized;
-  if (/^[a-zA-Z]:$/.test(normalized)) return `${normalized}/`;
-  return normalized.replace(/\/+$/, "");
-}
-
-/**
- * Resolves the real canonical directory path of a workspace root at turn capture time.
- * Unlike `canonicalChangePath` (which never dereferences file symlinks), a workspace opened via a pre-existing
- * user junction/symlink alias resolves once to its real directory at capture time, and undo/redo enforces that
- * this recorded real root has not been subsequently redirected.
- */
-function canonicalWorkspaceRoot(rawCwd: string): string {
-  const abs = resolve(stripWindowsExtendedPrefix(rawCwd));
-  try {
-    return normalizeRecordedRoot(realpathSync.native(abs));
-  } catch {
-    return normalizeRecordedRoot(abs);
-  }
-}
-
-/**
- * Returns the normalized POSIX relative path of `targetPath` strictly inside `rootDir`, or `null` if equal or outside.
- * Validates full path segments (`seg === "."` / `seg === ".."`) rather than string prefixes so legitimate workspace
- * filenames starting with two dots (such as `..notes.txt`) are never misclassified as parent traversal.
- */
-function relativeInsideRoot(rootDir: string, targetPath: string): string | null {
-  const rel = relative(stripWindowsExtendedPrefix(rootDir), stripWindowsExtendedPrefix(targetPath)).replaceAll(
-    "\\",
-    "/",
-  );
-  if (rel === "" || isAbsolute(rel) || (process.platform === "win32" && rel.includes(":"))) {
-    return null;
-  }
-  const segments = rel.split("/");
-  if (segments.some((seg) => seg === "" || seg === "." || seg === "..")) return null;
-  return rel;
-}
-
-/** Verifies that `expectedCanonicalRoot` itself exists as a real directory and neither it nor any ancestor is redirected by a symlink/junction. */
-async function verifyRootIsNotRedirected(
-  expectedCanonicalRoot: string,
-): Promise<{ ok: true } | { ok: false; outcome: "conflict"; reason: string }> {
-  try {
-    const rootInfo = await lstat(expectedCanonicalRoot);
-    if (rootInfo.isSymbolicLink()) {
-      return { ok: false, outcome: "conflict", reason: "workspace root is a symbolic link or junction" };
-    }
-    if (!rootInfo.isDirectory()) {
-      return { ok: false, outcome: "conflict", reason: "workspace root is no longer a directory" };
-    }
-    const liveRealRoot = normalizeRecordedRoot(realpathSync.native(expectedCanonicalRoot));
-    if (pathMapKey(liveRealRoot) !== pathMapKey(expectedCanonicalRoot)) {
-      return {
-        ok: false,
-        outcome: "conflict",
-        reason: "workspace root is redirected by a symbolic link or junction",
-      };
-    }
-    return { ok: true };
-  } catch (error) {
-    return {
-      ok: false,
-      outcome: "conflict",
-      reason: isMissingFsError(error) ? "workspace root no longer exists" : "unable to verify workspace root",
-    };
-  }
-}
-
-/** Returns true if `baseDir` itself or any existing segment along `relPosixPath` under `baseDir` is a symbolic link or junction. */
-async function hasSymlinkInRelativePath(baseDir: string, relPosixPath: string): Promise<boolean> {
-  try {
-    const baseInfo = await lstat(baseDir);
-    if (baseInfo.isSymbolicLink()) return true;
-  } catch (error) {
-    if (!isMissingFsError(error)) return true;
-  }
-  const segments = relPosixPath.split("/").filter((s) => s !== "");
-  let current = baseDir;
-  for (const seg of segments) {
-    current = join(current, seg);
-    try {
-      const info = await lstat(current);
-      if (info.isSymbolicLink()) return true;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === "ENOENT" || code === "ENOTDIR") return false;
-      return true;
-    }
-  }
-  return false;
-}
-
-/** Recovers the canonical workspace root prefix for a row whose `display` is workspace-relative. */
-function deriveWorkspaceRoot(row: Pick<StoredChangeFileRow, "path" | "display">): string | null {
-  if (row.display === "" || row.display === row.path || isAbsolute(row.display)) return null;
-  if (process.platform === "win32" && row.display.includes(":")) return null;
-  const parts = row.display.split("/");
-  if (parts.some((seg) => seg === "" || seg === "." || seg === "..")) return null;
-  const suffix = `/${row.display}`;
-  const pathKey = pathMapKey(row.path);
-  const suffixKey = pathMapKey(suffix);
-  if (!pathKey.endsWith(suffixKey)) return null;
-  const rootLen = row.path.length - suffix.length;
-  if (rootLen < 0) return null;
-  const rawRoot = rootLen === 0 ? "/" : row.path.slice(0, rootLen);
-  return /^[a-zA-Z]:$/.test(rawRoot) ? `${rawRoot}/` : rawRoot;
-}
-
-/**
- * Verifies that `row.path` provably lies inside the turn's recorded workspace root, that the workspace root itself
- * (and its ancestors) has not been redirected via a junction or symlink, and that no segment under the root is a
- * symbolic link. Fail-closed against legacy outside-project snapshots (`display === path` outside `turn.cwd`).
- */
-async function verifyUndoBoundary(
-  row: Pick<StoredChangeFileRow, "path" | "display" | "source">,
-  recordedTurnCwd: string | null,
-): Promise<{ ok: true } | { ok: false; outcome: "unavailable" | "conflict"; reason: string }> {
-  const workspaceRoot = deriveWorkspaceRoot(row);
-  let effectiveRoot: string;
-  let effectiveRel: string;
-
-  if (workspaceRoot === null) {
-    if (recordedTurnCwd === null) {
-      return {
-        ok: false,
-        outcome: "unavailable",
-        reason: "snapshot path is outside workspace boundary",
-      };
-    }
-    const rel = relativeInsideRoot(recordedTurnCwd, row.path);
-    if (rel === null) {
-      return {
-        ok: false,
-        outcome: "unavailable",
-        reason: "snapshot path is outside workspace boundary",
-      };
-    }
-    effectiveRoot = recordedTurnCwd;
-    effectiveRel = rel;
-  } else {
-    if (recordedTurnCwd !== null && pathMapKey(workspaceRoot) !== pathMapKey(recordedTurnCwd)) {
-      return {
-        ok: false,
-        outcome: "unavailable",
-        reason: "snapshot path is outside workspace boundary",
-      };
-    }
-    effectiveRoot = workspaceRoot;
-    effectiveRel = row.display;
-  }
-
-  const rootCheck = await verifyRootIsNotRedirected(effectiveRoot);
-  if (!rootCheck.ok) return rootCheck;
-
-  if (await hasSymlinkInRelativePath(effectiveRoot, effectiveRel)) {
-    return {
-      ok: false,
-      outcome: "conflict",
-      reason: "path traverses a symbolic link",
-    };
-  }
-  return { ok: true };
-}
-
-function isMissingFsError(error: unknown): boolean {
-  const code = (error as NodeJS.ErrnoException | null)?.code;
-  return code === "ENOENT" || code === "ENOTDIR";
-}
-
-function pathMapKey(canonicalPath: string): string {
-  return process.platform === "win32" ? canonicalPath.toLowerCase() : canonicalPath;
-}
-
-function displayRelative(canonicalPath: string, canonicalCwd: string): string {
-  return relativeInsideRoot(canonicalCwd, canonicalPath) ?? canonicalPath;
-}
+export { canonicalChangePath } from "./paths.ts";
 
 interface ToolCapturedBefore {
   readonly path: string;
@@ -282,11 +63,15 @@ interface ActiveTurnTrack {
   shellCalls: number;
   gitStartPromise: Promise<GitTurnScratch | null> | null;
   readonly toolBefores: Map<string, ToolCapturedBefore>;
+  readonly writes: Map<string, { origin: "fileTool" | "command"; hash: string }>;
 }
 
 export interface ChangesServiceDeps {
   store: ChangesStore;
-  sessions: Pick<SessionService, "getSummary" | "isRunning" | "appendContextMessage">;
+  sessions: Pick<
+    SessionService,
+    "getSummary" | "isRunning" | "appendContextMessage" | "resolveCwd" | "previewRewind" | "withCheckpointLock"
+  >;
   rpc: Pick<RpcService, "notify">;
   scratchBaseDir: string;
   maxFileBytes?: number;
@@ -297,6 +82,7 @@ export interface ChangesServiceDeps {
 
 export class ChangesService extends Service {
   private readonly deps: ChangesServiceDeps;
+  private readonly checkpoints: Checkpoints;
   private readonly maxFileBytes: number;
   private readonly diffTimeoutMs: number;
   private readonly now: () => number;
@@ -309,6 +95,7 @@ export class ChangesService extends Service {
     this.maxFileBytes = deps.maxFileBytes ?? ChangesLimits.maxFileBytes;
     this.diffTimeoutMs = deps.diffTimeoutMs ?? ChangesLimits.diffTimeoutMs;
     this.now = deps.now ?? Date.now;
+    this.checkpoints = new Checkpoints(deps, this.maxFileBytes, this.now);
   }
 
   private turnKey(sessionId: SessionId, turnId: TurnId): string {
@@ -333,6 +120,7 @@ export class ChangesService extends Service {
       shellCalls: 0,
       gitStartPromise: null,
       toolBefores: new Map(),
+      writes: new Map(),
     });
   }
 
@@ -423,6 +211,16 @@ export class ChangesService extends Service {
         }
       }
     }
+  }
+
+  /** A tool's target or a concurrent Git diff alone cannot prove ownership of the final bytes. */
+  onToolWritten(ctx: ToolExecutionContext, toolName: string, path: string, hash: string) {
+    const track = this.activeTurns.get(this.turnKey(ctx.sessionId, ctx.turnId));
+    if (!track) return;
+    track.writes.set(pathMapKey(canonicalChangePath(resolve(ctx.cwd, path))), {
+      origin: toolName === "write" || toolName === "edit" ? "fileTool" : "command",
+      hash,
+    });
   }
 
   /** Awaited inside `sessions/turnFinishing` before `turn/completed` is broadcast and queued turns auto-start. */
@@ -696,6 +494,7 @@ export class ChangesService extends Service {
       const fileRows: Omit<StoredChangeFileRow, "sessionId" | "turnId" | "updatedAt">[] = [];
       for (const item of merged.values()) {
         const display = displayRelative(item.path, track.canonicalCwd);
+        const write = track.writes.get(pathMapKey(item.path));
         if (item.unstoredReason !== undefined) {
           fileRows.push({
             path: item.path,
@@ -712,6 +511,7 @@ export class ChangesService extends Service {
             additions: null,
             deletions: null,
             source: item.source,
+            origin: write?.origin ?? "unknown",
             state: "applied",
           });
           continue;
@@ -775,6 +575,10 @@ export class ChangesService extends Service {
           additions,
           deletions,
           source: item.source,
+          origin:
+            write && write.hash === (afterHash ?? (item.afterBuf === null ? null : sha256Hex(item.afterBuf)))
+              ? write.origin
+              : "unknown",
           state: "applied",
         });
       }
@@ -867,346 +671,24 @@ export class ChangesService extends Service {
     return this.applyAction(sessionId, turnId, "redo", options);
   }
 
-  /**
-   * Atomically preflights and reverts the net file edits across `turnIds` (used before `session/rewind` so disk
-   * snapshots are restored with zero partial reverts before `session.rewound` prunes those turns).
-   * Detects both live external modifications AND inter-turn manual edits (`prev.afterHash !== next.beforeHash`).
-   */
-  undoAfterTurn(
-    sessionId: SessionId,
-    turnIds: readonly TurnId[],
-    options?: { force?: boolean; skipContextNote?: boolean },
-  ): Promise<ChangeActionResult> {
+  prepareRestore(sessionId: SessionId, throughTurnId: TurnId) {
     this.requireSession(sessionId);
-    const uniqueIds = Array.from(new Set(turnIds));
-    if (uniqueIds.length === 0) {
-      return Promise.resolve({ results: [], changedCount: 0, conflictCount: 0 });
-    }
-    return this.enqueueSession(sessionId, async () => {
-      if (this.deps.sessions.isRunning(sessionId)) {
-        throw new SokamiError(ChangesErrorCode.turnRunning, "cannot undo while a turn is running", {
-          details: { sessionId },
-        });
-      }
-      const force = options?.force === true;
-      const wanted = new Set<TurnId>(uniqueIds);
-      // Order turns strictly chronologically via persisted store ordering so hash chains stay exact regardless of caller ordering.
-      const sessionOrder = this.deps.store
-        .listSessionTurnChanges(sessionId)
-        .map((t) => t.turnId)
-        .filter((id) => wanted.has(id));
-      for (const id of uniqueIds) {
-        if (!sessionOrder.includes(id)) sessionOrder.push(id);
-      }
+    return this.enqueueSession(sessionId, () => this.checkpoints.prepare(sessionId, throughTurnId));
+  }
 
-      interface ChainLink {
-        readonly turnId: TurnId;
-        readonly recordedTurnCwd: string | null;
-        readonly row: StoredChangeFileRow;
-      }
+  restoreCheckpoint(sessionId: SessionId, throughTurnId: TurnId, revision: string, force = false) {
+    this.requireSession(sessionId);
+    return this.enqueueSession(sessionId, () => this.checkpoints.restore(sessionId, throughTurnId, revision, force));
+  }
 
-      const chains = new Map<string, ChainLink[]>();
-      const preflightResults: ChangeActionItemResult[] = [];
-      const unavailablePaths = new Set<string>();
+  getRestoreStatus(sessionId: SessionId) {
+    this.requireSession(sessionId);
+    return this.deps.store.restore.list(sessionId);
+  }
 
-      for (const turnId of sessionOrder) {
-        const turnRow = this.deps.store.getTurnRow(sessionId, turnId);
-        const recordedTurnCwd = turnRow === undefined ? null : normalizeRecordedRoot(turnRow.cwd);
-        const rows = this.deps.store.getFileRows(sessionId, turnId);
-        for (const row of rows) {
-          const key = pathMapKey(row.path);
-          if (!row.stored) {
-            if (!unavailablePaths.has(key)) {
-              unavailablePaths.add(key);
-              preflightResults.push({
-                path: row.path,
-                display: row.display,
-                outcome: "unavailable",
-                reason: row.unstoredReason ?? "incomplete",
-              });
-            }
-            continue;
-          }
-          if (row.state !== "applied") continue;
-          const list = chains.get(key) ?? [];
-          list.push({ turnId, recordedTurnCwd, row });
-          chains.set(key, list);
-        }
-      }
-
-      interface PlannedChain {
-        readonly earliest: ChainLink;
-        readonly latest: ChainLink;
-        readonly chain: readonly ChainLink[];
-        readonly diskBuf: Uint8Array | null;
-        readonly hasConflict: boolean;
-        readonly targetBytes: Uint8Array | null;
-      }
-
-      const plan: PlannedChain[] = [];
-
-      // Phase 1: Preflight every unique canonical file path BEFORE mutating a single byte on disk.
-      for (const [key, chain] of chains) {
-        if (unavailablePaths.has(key)) continue;
-        const earliest = chain[0];
-        const latest = chain.at(-1);
-        if (earliest === undefined || latest === undefined) continue;
-
-        let boundaryFail: { outcome: "unavailable" | "conflict"; reason: string } | null = null;
-        for (const link of chain) {
-          const check = await verifyUndoBoundary(link.row, link.recordedTurnCwd);
-          if (!check.ok) {
-            boundaryFail = { outcome: check.outcome, reason: check.reason };
-            break;
-          }
-        }
-        if (boundaryFail !== null) {
-          preflightResults.push({
-            path: latest.row.path,
-            display: latest.row.display,
-            outcome: boundaryFail.outcome,
-            reason: boundaryFail.reason,
-          });
-          continue;
-        }
-
-        let interTurnModified = false;
-        for (let i = 0; i < chain.length - 1; i += 1) {
-          const prev = chain[i]?.row;
-          const next = chain[i + 1]?.row;
-          if (prev !== undefined && next !== undefined && prev.afterHash !== next.beforeHash) {
-            interTurnModified = true;
-            break;
-          }
-        }
-
-        let diskBuf: Uint8Array | null = null;
-        let readFailed = false;
-        try {
-          const info = await lstat(latest.row.path);
-          if (info.isSymbolicLink() || !info.isFile()) {
-            preflightResults.push({
-              path: latest.row.path,
-              display: latest.row.display,
-              outcome: "conflict",
-              reason: info.isSymbolicLink() ? "path is a symbolic link" : "path is no longer a regular file",
-            });
-            readFailed = true;
-          } else {
-            diskBuf = await readFile(latest.row.path);
-          }
-        } catch (error) {
-          if (!isMissingFsError(error)) {
-            preflightResults.push({
-              path: latest.row.path,
-              display: latest.row.display,
-              outcome: "conflict",
-              reason: "unable to read current file",
-            });
-            readFailed = true;
-          }
-        }
-        if (readFailed) continue;
-
-        const diskHash = diskBuf === null ? null : sha256Hex(diskBuf);
-        const diskMismatch = diskHash !== latest.row.afterHash;
-        const hasConflict = diskMismatch || interTurnModified;
-
-        if (hasConflict && !force) {
-          preflightResults.push({
-            path: latest.row.path,
-            display: latest.row.display,
-            outcome: "conflict",
-            reason: diskMismatch
-              ? diskBuf === null
-                ? "file was deleted externally"
-                : "file was modified externally"
-              : "file was modified externally between turns",
-          });
-          continue;
-        }
-
-        let targetBytes: Uint8Array | null = null;
-        if (earliest.row.beforeHash !== null) {
-          targetBytes = await this.deps.store.readBlob(sessionId, earliest.row.beforeHash);
-          if (targetBytes === null) {
-            preflightResults.push({
-              path: latest.row.path,
-              display: latest.row.display,
-              outcome: "unavailable",
-              reason: "snapshot blob missing",
-            });
-            continue;
-          }
-        }
-
-        plan.push({ earliest, latest, chain, diskBuf, hasConflict, targetBytes });
-      }
-
-      const preflightConflicts = preflightResults.filter((r) => r.outcome === "conflict").length;
-      if (!force && preflightConflicts > 0) {
-        return {
-          results: preflightResults,
-          changedCount: 0,
-          conflictCount: preflightConflicts,
-        };
-      }
-
-      // Phase 2: Re-verify turn state & symlink boundaries and write/unlink net pre-range bytes atomically.
-      if (this.deps.sessions.isRunning(sessionId)) {
-        throw new SokamiError(ChangesErrorCode.turnRunning, "cannot undo while a turn is running", {
-          details: { sessionId },
-        });
-      }
-      const results: ChangeActionItemResult[] = [...preflightResults];
-      const updatesByTurn = new Map<
-        TurnId,
-        { path: string; state: "applied" | "reverted"; overrideHash: string | null }[]
-      >();
-      const changedDisplays: string[] = [];
-      let changedCount = 0;
-
-      try {
-        for (const item of plan) {
-          const { latest, chain, diskBuf, hasConflict, targetBytes } = item;
-          let nextOverrideHash: string | null = null;
-          let hadOverrideBackup = false;
-
-          if (hasConflict && force) {
-            if (diskBuf === null) {
-              nextOverrideHash = OVERRIDE_ABSENT_SENTINEL;
-              hadOverrideBackup = true;
-            } else {
-              try {
-                const saved = await this.deps.store.writeBlob(sessionId, diskBuf);
-                if (!saved.ok) {
-                  results.push({
-                    path: latest.row.path,
-                    display: latest.row.display,
-                    outcome: "unavailable",
-                    reason:
-                      saved.reason === "oversized"
-                        ? "backup failed: current file exceeds single-file snapshot limit"
-                        : "backup failed: session snapshot budget exceeded",
-                  });
-                  continue;
-                }
-                nextOverrideHash = saved.hash;
-                hadOverrideBackup = true;
-              } catch (error) {
-                const msg = error instanceof Error ? error.message : String(error);
-                results.push({
-                  path: latest.row.path,
-                  display: latest.row.display,
-                  outcome: "unavailable",
-                  reason: `backup failed: ${msg}`,
-                });
-                continue;
-              }
-            }
-          }
-
-          const boundary = await verifyUndoBoundary(latest.row, latest.recordedTurnCwd);
-          if (!boundary.ok) {
-            results.push({
-              path: latest.row.path,
-              display: latest.row.display,
-              outcome: boundary.outcome,
-              reason: boundary.reason,
-            });
-            continue;
-          }
-
-          let targetExists = false;
-          try {
-            const liveInfo = await lstat(latest.row.path);
-            if (liveInfo.isSymbolicLink() || !liveInfo.isFile()) {
-              results.push({
-                path: latest.row.path,
-                display: latest.row.display,
-                outcome: "conflict",
-                reason: liveInfo.isSymbolicLink() ? "path is a symbolic link" : "path is no longer a regular file",
-              });
-              continue;
-            }
-            targetExists = true;
-          } catch (error) {
-            if (!isMissingFsError(error)) {
-              results.push({
-                path: latest.row.path,
-                display: latest.row.display,
-                outcome: "conflict",
-                reason: "unable to inspect target path",
-              });
-              continue;
-            }
-          }
-
-          if (this.deps.sessions.isRunning(sessionId)) {
-            throw new SokamiError(ChangesErrorCode.turnRunning, "cannot undo while a turn is running", {
-              details: { sessionId },
-            });
-          }
-
-          try {
-            if (targetBytes === null) {
-              if (targetExists) await unlink(latest.row.path);
-            } else {
-              await atomicWriteBytes(latest.row.path, targetBytes);
-            }
-          } catch (error) {
-            results.push({
-              path: latest.row.path,
-              display: latest.row.display,
-              outcome: "conflict",
-              reason: error instanceof Error ? error.message : String(error),
-            });
-            continue;
-          }
-
-          for (const link of chain) {
-            const list = updatesByTurn.get(link.turnId) ?? [];
-            list.push({
-              path: link.row.path,
-              state: "reverted",
-              overrideHash: link === latest ? nextOverrideHash : null,
-            });
-            updatesByTurn.set(link.turnId, list);
-          }
-          changedCount += 1;
-          changedDisplays.push(latest.row.display);
-          results.push({
-            path: latest.row.path,
-            display: latest.row.display,
-            outcome: "done",
-            ...(hadOverrideBackup ? { hadOverrideBackup: true } : {}),
-          });
-        }
-      } finally {
-        const now = this.now();
-        for (const [turnId, updates] of updatesByTurn) {
-          this.deps.store.recordFileStateUpdates(sessionId, turnId, "undo", force, updates, now);
-          this.deps.rpc.notify("changes/updated", { sessionId, turnId });
-        }
-        if (changedDisplays.length > 0 && options?.skipContextNote !== true) {
-          const fileList = changedDisplays
-            .slice(0, 50)
-            .map((f) => `- ${f}`)
-            .join("\n");
-          const suffix = changedDisplays.length > 50 ? `\n- ... and ${changedDisplays.length - 50} more files` : "";
-          this.deps.sessions.appendContextMessage(sessionId, {
-            source: "workspace-changes",
-            text: `The user restored a checkpoint and reverted the following file(s):\n${fileList}${suffix}\nRe-read these files before making further assumptions or edits.`,
-          });
-        }
-      }
-
-      return {
-        results,
-        changedCount,
-        conflictCount: results.filter((r) => r.outcome === "conflict").length,
-      };
-    });
+  recoverPreviousFiles(sessionId: SessionId, id: string) {
+    this.requireSession(sessionId);
+    return this.enqueueSession(sessionId, () => this.checkpoints.recover(sessionId, id));
   }
 
   private applyAction(
@@ -1234,294 +716,309 @@ export class ChangesService extends Service {
           ? allRows
           : allRows.filter((row) => options.paths?.includes(row.path) || options.paths?.includes(row.display));
 
-      interface PlannedRow {
-        readonly row: StoredChangeFileRow;
-        readonly diskBuf: Uint8Array | null;
-        readonly hasConflict: boolean;
-        readonly targetBytes: Uint8Array | null;
-        readonly hadOverrideBackup: boolean;
-      }
-
-      const preflightResults: ChangeActionItemResult[] = [];
-      const plan: PlannedRow[] = [];
-
-      // Phase 1: Preflight every selected file BEFORE touching disk so `!force` never mutates files prior to confirmation.
-      for (const row of selected) {
-        if (!row.stored) {
-          preflightResults.push({
-            path: row.path,
-            display: row.display,
-            outcome: "unavailable",
-            reason: row.unstoredReason ?? "incomplete",
-          });
-          continue;
-        }
-        const expectedState = action === "undo" ? "applied" : "reverted";
-        if (row.state !== expectedState) {
-          preflightResults.push({ path: row.path, display: row.display, outcome: "skipped" });
-          continue;
-        }
-
-        // Enforce strict workspace containment & reject symbolic links (and legacy outside-project snapshots) before reading!
-        const boundary = await verifyUndoBoundary(row, recordedTurnCwd);
-        if (!boundary.ok) {
-          preflightResults.push({
-            path: row.path,
-            display: row.display,
-            outcome: boundary.outcome,
-            reason: boundary.reason,
-          });
-          continue;
-        }
-
-        // Read current regular-file bytes via `lstat` (never follow symlinks, including dangling symlinks).
-        let diskBuf: Uint8Array | null = null;
-        try {
-          const info = await lstat(row.path);
-          if (info.isSymbolicLink()) {
-            preflightResults.push({
-              path: row.path,
-              display: row.display,
-              outcome: "conflict",
-              reason: "path is a symbolic link",
-            });
-            continue;
+      return runWithFileLocks(
+        selected.map((row) => row.path),
+        async () => {
+          interface PlannedRow {
+            readonly row: StoredChangeFileRow;
+            readonly diskBuf: Uint8Array | null;
+            readonly hasConflict: boolean;
+            readonly targetBytes: Uint8Array | null;
+            readonly hadOverrideBackup: boolean;
           }
-          if (!info.isFile()) {
-            preflightResults.push({
-              path: row.path,
-              display: row.display,
-              outcome: "conflict",
-              reason: "path is no longer a regular file",
-            });
-            continue;
-          }
-          diskBuf = await readFile(row.path);
-        } catch (error) {
-          if (!isMissingFsError(error)) {
-            preflightResults.push({
-              path: row.path,
-              display: row.display,
-              outcome: "conflict",
-              reason: "unable to read current file",
-            });
-            continue;
-          }
-        }
-        const diskHash = diskBuf === null ? null : sha256Hex(diskBuf);
-        const expectedDiskHash = action === "undo" ? row.afterHash : row.beforeHash;
-        const hasConflict = diskHash !== expectedDiskHash;
 
-        if (hasConflict && !force) {
-          preflightResults.push({
-            path: row.path,
-            display: row.display,
-            outcome: "conflict",
-            reason: diskBuf === null ? "file was deleted externally" : "file was modified externally",
-          });
-          continue;
-        }
+          const preflightResults: ChangeActionItemResult[] = [];
+          const plan: PlannedRow[] = [];
 
-        // Determine target bytes to restore onto disk.
-        let targetHash: string | null;
-        let hadOverrideBackup = false;
-        if (action === "undo") {
-          targetHash = row.beforeHash;
-        } else if (row.overrideHash === OVERRIDE_ABSENT_SENTINEL) {
-          targetHash = null;
-          hadOverrideBackup = true;
-        } else if (row.overrideHash !== null) {
-          targetHash = row.overrideHash;
-          hadOverrideBackup = true;
-        } else {
-          targetHash = row.afterHash;
-        }
+          // Phase 1: Preflight every selected file BEFORE touching disk so `!force` never mutates files prior to confirmation.
+          for (const row of selected) {
+            if (!row.stored) {
+              preflightResults.push({
+                path: row.path,
+                display: row.display,
+                outcome: "unavailable",
+                reason: row.unstoredReason ?? "incomplete",
+              });
+              continue;
+            }
+            const expectedState = action === "undo" ? "applied" : "reverted";
+            if (row.state !== expectedState) {
+              preflightResults.push({ path: row.path, display: row.display, outcome: "skipped" });
+              continue;
+            }
 
-        let targetBytes: Uint8Array | null = null;
-        if (targetHash !== null) {
-          targetBytes = await this.deps.store.readBlob(sessionId, targetHash);
-          if (targetBytes === null) {
-            preflightResults.push({
-              path: row.path,
-              display: row.display,
-              outcome: "unavailable",
-              reason: "snapshot blob missing",
-            });
-            continue;
-          }
-        }
+            // Enforce strict workspace containment & reject symbolic links (and legacy outside-project snapshots) before reading!
+            const boundary = await verifyUndoBoundary(row, recordedTurnCwd);
+            if (!boundary.ok) {
+              preflightResults.push({
+                path: row.path,
+                display: row.display,
+                outcome: boundary.outcome,
+                reason: boundary.reason,
+              });
+              continue;
+            }
 
-        plan.push({ row, diskBuf, hasConflict, targetBytes, hadOverrideBackup });
-      }
+            // Read current regular-file bytes via `lstat` (never follow symlinks, including dangling symlinks).
+            let diskBuf: Uint8Array | null = null;
+            try {
+              const info = await lstat(row.path);
+              if (info.isSymbolicLink()) {
+                preflightResults.push({
+                  path: row.path,
+                  display: row.display,
+                  outcome: "conflict",
+                  reason: "path is a symbolic link",
+                });
+                continue;
+              }
+              if (!info.isFile()) {
+                preflightResults.push({
+                  path: row.path,
+                  display: row.display,
+                  outcome: "conflict",
+                  reason: "path is no longer a regular file",
+                });
+                continue;
+              }
+              diskBuf = await readFile(row.path);
+            } catch (error) {
+              if (!isMissingFsError(error)) {
+                preflightResults.push({
+                  path: row.path,
+                  display: row.display,
+                  outcome: "conflict",
+                  reason: "unable to read current file",
+                });
+                continue;
+              }
+            }
+            const diskHash = diskBuf === null ? null : sha256Hex(diskBuf);
+            const expectedDiskHash = action === "undo" ? row.afterHash : row.beforeHash;
+            const hasConflict = diskHash !== expectedDiskHash;
 
-      const preflightConflicts = preflightResults.filter((r) => r.outcome === "conflict").length;
-      if (!force && preflightConflicts > 0) {
-        return {
-          results: preflightResults,
-          changedCount: 0,
-          conflictCount: preflightConflicts,
-        };
-      }
+            if (hasConflict && !force) {
+              preflightResults.push({
+                path: row.path,
+                display: row.display,
+                outcome: "conflict",
+                reason: diskBuf === null ? "file was deleted externally" : "file was modified externally",
+              });
+              continue;
+            }
 
-      // Phase 2: Re-verify turn state before committing backups & disk writes cleanly.
-      if (this.deps.sessions.isRunning(sessionId)) {
-        throw new SokamiError(ChangesErrorCode.turnRunning, "cannot undo or redo while a turn is running", {
-          details: { sessionId, turnId },
-        });
-      }
-      const results: ChangeActionItemResult[] = [...preflightResults];
-      const updates: { path: string; state: "applied" | "reverted"; overrideHash: string | null }[] = [];
-      const changedDisplays: string[] = [];
-
-      try {
-        for (const item of plan) {
-          const { row, diskBuf, hasConflict, targetBytes } = item;
-          let nextOverrideHash: string | null = null;
-          let hadOverrideBackup = item.hadOverrideBackup;
-
-          // Reversible forced-undo protection: snapshot the externally modified disk bytes BEFORE overwriting!
-          // Fail closed: if backup fails (limit, budget, or disk I/O error), abort overwriting this file cleanly.
-          if (action === "undo" && hasConflict && force) {
-            if (diskBuf === null) {
-              nextOverrideHash = OVERRIDE_ABSENT_SENTINEL;
+            // Determine target bytes to restore onto disk.
+            let targetHash: string | null;
+            let hadOverrideBackup = false;
+            if (action === "undo") {
+              targetHash = row.beforeHash;
+            } else if (row.overrideHash === OVERRIDE_ABSENT_SENTINEL) {
+              targetHash = null;
+              hadOverrideBackup = true;
+            } else if (row.overrideHash !== null) {
+              targetHash = row.overrideHash;
               hadOverrideBackup = true;
             } else {
-              let saved: Awaited<ReturnType<ChangesStore["writeBlob"]>>;
-              try {
-                saved = await this.deps.store.writeBlob(sessionId, diskBuf);
-              } catch (error) {
-                const msg = error instanceof Error ? error.message : String(error);
-                this.deps.logWarn?.("failed to persist conflicting disk backup before forced undo", {
-                  path: row.path,
-                  error: msg,
-                });
-                results.push({
+              targetHash = row.afterHash;
+            }
+
+            let targetBytes: Uint8Array | null = null;
+            if (targetHash !== null) {
+              targetBytes = await this.deps.store.readBlob(sessionId, targetHash);
+              if (targetBytes === null) {
+                preflightResults.push({
                   path: row.path,
                   display: row.display,
                   outcome: "unavailable",
-                  reason: `backup failed: ${msg}`,
-                });
-                continue;
-              }
-              if (saved.ok) {
-                nextOverrideHash = saved.hash;
-                hadOverrideBackup = true;
-              } else {
-                this.deps.logWarn?.("failed to backup conflicting disk bytes before forced undo", {
-                  path: row.path,
-                  reason: saved.reason,
-                });
-                results.push({
-                  path: row.path,
-                  display: row.display,
-                  outcome: "unavailable",
-                  reason:
-                    saved.reason === "oversized"
-                      ? "backup failed: current file exceeds single-file snapshot limit"
-                      : "backup failed: session snapshot budget exceeded",
+                  reason: "snapshot blob missing",
                 });
                 continue;
               }
             }
+
+            plan.push({ row, diskBuf, hasConflict, targetBytes, hadOverrideBackup });
           }
 
-          // Re-verify workspace & symlink boundary right before disk write/unlink so neither legacy rows nor late symlink swaps can write outside.
-          const boundary = await verifyUndoBoundary(row, recordedTurnCwd);
-          if (!boundary.ok) {
-            results.push({
-              path: row.path,
-              display: row.display,
-              outcome: boundary.outcome,
-              reason: boundary.reason,
-            });
-            continue;
-          }
-          let targetExists = false;
-          try {
-            const liveInfo = await lstat(row.path);
-            if (liveInfo.isSymbolicLink() || !liveInfo.isFile()) {
-              results.push({
-                path: row.path,
-                display: row.display,
-                outcome: "conflict",
-                reason: liveInfo.isSymbolicLink() ? "path is a symbolic link" : "path is no longer a regular file",
-              });
-              continue;
-            }
-            targetExists = true;
-          } catch (error) {
-            if (!isMissingFsError(error)) {
-              results.push({
-                path: row.path,
-                display: row.display,
-                outcome: "conflict",
-                reason: "unable to inspect target path",
-              });
-              continue;
-            }
+          const preflightConflicts = preflightResults.filter((r) => r.outcome === "conflict").length;
+          if (!force && preflightConflicts > 0) {
+            return {
+              results: preflightResults,
+              changedCount: 0,
+              conflictCount: preflightConflicts,
+            };
           }
 
+          // Phase 2: Re-verify turn state before committing backups & disk writes cleanly.
           if (this.deps.sessions.isRunning(sessionId)) {
             throw new SokamiError(ChangesErrorCode.turnRunning, "cannot undo or redo while a turn is running", {
               details: { sessionId, turnId },
             });
           }
+          const results: ChangeActionItemResult[] = [...preflightResults];
+          const updates: { path: string; state: "applied" | "reverted"; overrideHash: string | null }[] = [];
+          const changedDisplays: string[] = [];
 
           try {
-            if (targetBytes === null) {
-              if (targetExists) await unlink(row.path);
-            } else {
-              await atomicWriteBytes(row.path, targetBytes);
+            for (const item of plan) {
+              const { row, diskBuf, hasConflict, targetBytes } = item;
+              let nextOverrideHash: string | null = null;
+              let hadOverrideBackup = item.hadOverrideBackup;
+
+              // Reversible forced-undo protection: snapshot the externally modified disk bytes BEFORE overwriting!
+              // Fail closed: if backup fails (limit, budget, or disk I/O error), abort overwriting this file cleanly.
+              if (action === "undo" && hasConflict && force) {
+                if (diskBuf === null) {
+                  nextOverrideHash = OVERRIDE_ABSENT_SENTINEL;
+                  hadOverrideBackup = true;
+                } else {
+                  let saved: Awaited<ReturnType<ChangesStore["writeBlob"]>>;
+                  try {
+                    saved = await this.deps.store.writeBlob(sessionId, diskBuf);
+                  } catch (error) {
+                    const msg = error instanceof Error ? error.message : String(error);
+                    this.deps.logWarn?.("failed to persist conflicting disk backup before forced undo", {
+                      path: row.path,
+                      error: msg,
+                    });
+                    results.push({
+                      path: row.path,
+                      display: row.display,
+                      outcome: "unavailable",
+                      reason: `backup failed: ${msg}`,
+                    });
+                    continue;
+                  }
+                  if (saved.ok) {
+                    nextOverrideHash = saved.hash;
+                    hadOverrideBackup = true;
+                  } else {
+                    this.deps.logWarn?.("failed to backup conflicting disk bytes before forced undo", {
+                      path: row.path,
+                      reason: saved.reason,
+                    });
+                    results.push({
+                      path: row.path,
+                      display: row.display,
+                      outcome: "unavailable",
+                      reason:
+                        saved.reason === "oversized"
+                          ? "backup failed: current file exceeds single-file snapshot limit"
+                          : "backup failed: session snapshot budget exceeded",
+                    });
+                    continue;
+                  }
+                }
+              }
+
+              // Re-verify workspace & symlink boundary right before disk write/unlink so neither legacy rows nor late symlink swaps can write outside.
+              const boundary = await verifyUndoBoundary(row, recordedTurnCwd);
+              if (!boundary.ok) {
+                results.push({
+                  path: row.path,
+                  display: row.display,
+                  outcome: boundary.outcome,
+                  reason: boundary.reason,
+                });
+                continue;
+              }
+              let targetExists = false;
+              try {
+                const liveInfo = await lstat(row.path);
+                if (liveInfo.isSymbolicLink() || !liveInfo.isFile()) {
+                  results.push({
+                    path: row.path,
+                    display: row.display,
+                    outcome: "conflict",
+                    reason: liveInfo.isSymbolicLink() ? "path is a symbolic link" : "path is no longer a regular file",
+                  });
+                  continue;
+                }
+                targetExists = true;
+              } catch (error) {
+                if (!isMissingFsError(error)) {
+                  results.push({
+                    path: row.path,
+                    display: row.display,
+                    outcome: "conflict",
+                    reason: "unable to inspect target path",
+                  });
+                  continue;
+                }
+              }
+
+              if (this.deps.sessions.isRunning(sessionId)) {
+                throw new SokamiError(ChangesErrorCode.turnRunning, "cannot undo or redo while a turn is running", {
+                  details: { sessionId, turnId },
+                });
+              }
+
+              try {
+                const disk = await readVersion(row.path, this.maxFileBytes);
+                if (disk.hash !== (diskBuf === null ? null : sha256Hex(diskBuf))) {
+                  results.push({
+                    path: row.path,
+                    display: row.display,
+                    outcome: "conflict",
+                    reason: "file changed before write",
+                  });
+                  continue;
+                }
+                if (targetBytes === null) {
+                  if (targetExists) await unlink(row.path);
+                } else {
+                  await atomicWriteBytes(row.path, targetBytes);
+                }
+              } catch (error) {
+                results.push({
+                  path: row.path,
+                  display: row.display,
+                  outcome: "conflict",
+                  reason: error instanceof Error ? error.message : String(error),
+                });
+                continue;
+              }
+
+              const nextState = action === "undo" ? "reverted" : "applied";
+              updates.push({
+                path: row.path,
+                state: nextState,
+                overrideHash: action === "undo" ? nextOverrideHash : null,
+              });
+              changedDisplays.push(row.display);
+              results.push({
+                path: row.path,
+                display: row.display,
+                outcome: "done",
+                ...(hadOverrideBackup ? { hadOverrideBackup: true } : {}),
+              });
             }
-          } catch (error) {
-            results.push({
-              path: row.path,
-              display: row.display,
-              outcome: "conflict",
-              reason: error instanceof Error ? error.message : String(error),
-            });
-            continue;
-          }
-
-          const nextState = action === "undo" ? "reverted" : "applied";
-          updates.push({
-            path: row.path,
-            state: nextState,
-            overrideHash: action === "undo" ? nextOverrideHash : null,
-          });
-          changedDisplays.push(row.display);
-          results.push({
-            path: row.path,
-            display: row.display,
-            outcome: "done",
-            ...(hadOverrideBackup ? { hadOverrideBackup: true } : {}),
-          });
-        }
-      } finally {
-        if (updates.length > 0) {
-          this.deps.store.recordFileStateUpdates(sessionId, turnId, action, force, updates, this.now());
-          const verb = action === "undo" ? "reverted to their pre-turn state" : "re-applied";
-          const fileList = changedDisplays
-            .slice(0, 50)
-            .map((f) => `- ${f}`)
-            .join("\n");
-          const suffix = changedDisplays.length > 50 ? `\n- ... and ${changedDisplays.length - 50} more files` : "";
-          try {
-            this.deps.sessions.appendContextMessage(sessionId, {
-              source: "workspace-changes",
-              text: `The user manually ${verb} the following file(s) from turn ${turnId}:\n${fileList}${suffix}\nRe-read these files before making further assumptions or edits.`,
-            });
           } finally {
-            this.deps.rpc.notify("changes/updated", { sessionId, turnId });
+            if (updates.length > 0) {
+              this.deps.store.recordFileStateUpdates(sessionId, turnId, action, force, updates, this.now());
+              const verb = action === "undo" ? "reverted to their pre-turn state" : "re-applied";
+              const fileList = changedDisplays
+                .slice(0, 50)
+                .map((f) => `- ${f}`)
+                .join("\n");
+              const suffix = changedDisplays.length > 50 ? `\n- ... and ${changedDisplays.length - 50} more files` : "";
+              try {
+                this.deps.sessions.appendContextMessage(sessionId, {
+                  source: "workspace-changes",
+                  text: `The user manually ${verb} the following file(s) from turn ${turnId}:\n${fileList}${suffix}\nRe-read these files before making further assumptions or edits.`,
+                });
+              } finally {
+                this.deps.rpc.notify("changes/updated", { sessionId, turnId });
+              }
+            }
           }
-        }
-      }
 
-      return {
-        results,
-        changedCount: updates.length,
-        conflictCount: results.filter((r) => r.outcome === "conflict").length,
-      };
+          return {
+            results,
+            changedCount: updates.length,
+            conflictCount: results.filter((r) => r.outcome === "conflict").length,
+          };
+        },
+      );
     });
   }
 
@@ -1533,7 +1030,7 @@ export class ChangesService extends Service {
     }
   }
 
-  deleteTurns(sessionId: SessionId, turnIds: readonly TurnId[]): Promise<readonly TurnId[]> {
+  deleteTurns(sessionId: SessionId, turnIds: readonly TurnId[], anchorId?: TurnId): Promise<readonly TurnId[]> {
     if (turnIds.length === 0) return Promise.resolve([]);
     return this.enqueueSession(sessionId, async () => {
       for (const turnId of turnIds) {
@@ -1544,7 +1041,7 @@ export class ChangesService extends Service {
           await this.cleanupActiveTurn(track);
         }
       }
-      return this.deps.store.deleteTurns(sessionId, turnIds);
+      return this.deps.store.deleteTurns(sessionId, turnIds, anchorId);
     });
   }
 

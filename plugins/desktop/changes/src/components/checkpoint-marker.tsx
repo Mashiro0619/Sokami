@@ -1,7 +1,7 @@
-// Quiet `<Marker variant="separator">` checkpoint divider after non-last changed turns with Fork & Restore actions.
-// Restore preflights and reverts subsequent file edits atomically BEFORE calling `session/rewind` (since `session.rewound` prunes snapshots).
+// The Host owns the active history suffix, confirmation token and retained file backups.
 
 import type { TurnId } from "@sokami/contracts";
+import type { RestorePlan, RestoreStatus } from "@sokami/host-changes/protocol";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -19,7 +19,7 @@ import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { Bookmark, GitFork, History } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { CheckpointMarkerProps } from "../entries.ts";
 import { findTurnChanges } from "../store.ts";
 import { ConflictDialog, type ConflictDialogState } from "./conflict-dialog.tsx";
@@ -34,6 +34,8 @@ export function CheckpointMarker({
   useConnection,
   usePanes,
   onFork,
+  onPrepareRestore,
+  onRecoverPreviousFiles,
   onRestoreFilesAndRewind,
   onRewindDialogueOnly,
   onOpenReview,
@@ -48,7 +50,21 @@ export function CheckpointMarker({
     return null;
   });
 
+  const operations = useStore((state) => state.recoveries[sessionId] ?? EMPTY_TURNS);
+  const recoveries = useMemo(() => operations.filter((op) => op.anchorId === turn.id), [operations, turn.id]);
+  const [recovery, setRecovery] = useState<RestoreStatus | null>(null);
+  const [plan, setPlan] = useState<RestorePlan | null | undefined>(undefined);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  useEffect(() => {
+    if (!confirmOpen) return;
+    let active = true;
+    void onPrepareRestore(sessionId, turn.id).then((result) => {
+      if (active) setPlan(result);
+    });
+    return () => {
+      active = false;
+    };
+  }, [confirmOpen, sessionId, turn.id, onPrepareRestore]);
   const [forkBusy, setForkBusy] = useState(false);
   const [restoreBusy, setRestoreBusy] = useState(false);
   const [conflict, setConflict] = useState<ConflictDialogState | null>(null);
@@ -74,29 +90,16 @@ export function CheckpointMarker({
     return { subsequentTurnIds, visibleSubsequentCount, blockedByCompaction };
   }, [sessionView, turn.id]);
 
-  const appliedSubsequentFileCount = useMemo(() => {
-    if (info.subsequentTurnIds.length === 0) return 0;
-    const afterSet = new Set<TurnId>(info.subsequentTurnIds);
-    const paths = new Set<string>();
-    for (const tc of sessionChanges) {
-      if (!afterSet.has(tc.turnId)) continue;
-      for (const file of tc.files) {
-        if (file.state === "applied" && file.stored) paths.add(file.path);
-      }
-    }
-    return paths.size;
-  }, [info.subsequentTurnIds, sessionChanges]);
-
-  if (
-    turn.last ||
-    turn.superseded ||
-    turn.status === "running" ||
-    turnChanges === undefined ||
-    turnChanges.files.length === 0 ||
-    info.subsequentTurnIds.length === 0
-  ) {
-    return null;
-  }
+  const included = plan?.files.filter((file) => file.state !== "excluded") ?? [];
+  const unavailable = included.some((file) => file.state === "unavailable");
+  const showMarker =
+    !turn.last &&
+    !turn.superseded &&
+    turn.status !== "running" &&
+    turnChanges !== undefined &&
+    turnChanges.files.length > 0 &&
+    info.subsequentTurnIds.length > 0;
+  if (!showMarker && recoveries.length === 0) return null;
 
   const sessionRunning = sessionView?.turns.at(-1)?.status === "running";
   const busy = forkBusy || restoreBusy;
@@ -115,17 +118,37 @@ export function CheckpointMarker({
   };
 
   const handleRestoreBoth = async (force = false): Promise<void> => {
-    if (restoreDisabled) return;
+    if (restoreDisabled || !plan || unavailable) return;
+    const conflicts = plan.files.filter((file) => file.state === "conflict");
+    if (!force && conflicts.length) {
+      setConfirmOpen(false);
+      setConflict({
+        mode: "undo",
+        checkpoint: true,
+        items: conflicts.map((file) => ({
+          path: file.path,
+          display: file.display,
+          outcome: "conflict",
+          ...(file.reason ? { reason: file.reason } : {}),
+        })),
+      });
+      return;
+    }
     setRestoreBusy(true);
     try {
-      const outcome = await onRestoreFilesAndRewind(sessionId, turn.id, info.subsequentTurnIds, force);
-      if (outcome.kind === "conflict") {
-        setConfirmOpen(false);
-        setConflict({ mode: "undo", items: outcome.items });
-      } else if (outcome.kind === "done") {
-        setConfirmOpen(false);
-        setConflict(null);
-      }
+      await onRestoreFilesAndRewind(sessionId, turn.id, plan.revision, force);
+      setConfirmOpen(false);
+      setConflict(null);
+    } finally {
+      setRestoreBusy(false);
+    }
+  };
+
+  const handleRecover = async () => {
+    if (!recovery || busy || sessionRunning || !connected) return;
+    setRestoreBusy(true);
+    try {
+      if (await onRecoverPreviousFiles(sessionId, recovery.id)) setRecovery(null);
     } finally {
       setRestoreBusy(false);
     }
@@ -157,63 +180,120 @@ export function CheckpointMarker({
 
   return (
     <>
-      <div
-        data-slot="checkpoint-marker"
-        data-turn-id={turn.id}
-        className="group/checkpoint relative mt-1.5 flex items-center select-none"
+      {recoveries.map((operation) => (
+        <div
+          key={operation.id}
+          className="my-2 flex flex-wrap items-center justify-center gap-2 text-xs text-muted-foreground"
+        >
+          {operation.state === "interrupted" ? (
+            <span className="text-destructive">{t("changes.checkpoint.interrupted")}</span>
+          ) : null}
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={
+              !connected || sessionRunning || busy || operation.state === "applying" || operation.state === "recovering"
+            }
+            onClick={() => setRecovery(operation)}
+          >
+            <History className="size-3.5" />
+            {t("changes.checkpoint.recover", { count: operation.files.length })}
+          </Button>
+          <time dateTime={new Date(operation.createdAt).toISOString()}>
+            {new Date(operation.createdAt).toLocaleString()}
+          </time>
+        </div>
+      ))}
+      <AlertDialog
+        open={recovery !== null}
+        onOpenChange={(open) => {
+          if (!open && !restoreBusy) setRecovery(null);
+        }}
       >
-        <Marker variant="separator" className="w-full">
-          <MarkerIcon>
-            <Bookmark className="size-3.5" />
-          </MarkerIcon>
-          <MarkerContent className="tabular-nums">
-            {t("changes.checkpoint.label", { count: turnChanges.files.length })}
-          </MarkerContent>
-        </Marker>
-        <span className="pointer-events-none absolute right-0 inline-flex items-center gap-0.5 rounded-md bg-background pl-1.5 opacity-0 transition-opacity duration-150 group-focus-within/checkpoint:pointer-events-auto group-focus-within/checkpoint:opacity-100 group-hover/checkpoint:pointer-events-auto group-hover/checkpoint:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:static pointer-coarse:opacity-100">
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  disabled={forkDisabled}
-                  className="h-5 gap-1 px-1.5 text-xs font-normal text-muted-foreground hover:text-foreground"
-                  onClick={() => void handleFork()}
-                />
-              }
-            >
-              <GitFork className="size-3" aria-hidden="true" />
-              <span>{t("changes.checkpoint.fork")}</span>
-            </TooltipTrigger>
-            <TooltipContent className="text-xs">{t("changes.checkpoint.forkHint")}</TooltipContent>
-          </Tooltip>
+        <AlertDialogContent className="sm:max-w-md">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("changes.checkpoint.recoverTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>{t("changes.checkpoint.recoverDesc")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <ul className="max-h-40 space-y-1 overflow-auto font-mono text-xs">
+            {recovery?.files.map((file) => (
+              <li className="break-all" key={file}>
+                {file}
+              </li>
+            ))}
+          </ul>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={restoreBusy}>{t("changes.checkpoint.cancel")}</AlertDialogCancel>
+            <AlertDialogAction disabled={busy || !connected || sessionRunning} onClick={() => void handleRecover()}>
+              {restoreSlow ? <Spinner className="size-3.5" /> : null}
+              {t("changes.checkpoint.recoverConfirm")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      {showMarker && turnChanges ? (
+        <div
+          data-slot="checkpoint-marker"
+          data-turn-id={turn.id}
+          className="group/checkpoint relative mt-1.5 flex items-center select-none"
+        >
+          <Marker variant="separator" className="w-full">
+            <MarkerIcon>
+              <Bookmark className="size-3.5" />
+            </MarkerIcon>
+            <MarkerContent className="tabular-nums">
+              {t("changes.checkpoint.label", { count: turnChanges.files.length })}
+            </MarkerContent>
+          </Marker>
+          <span className="pointer-events-none absolute right-0 inline-flex items-center gap-0.5 rounded-md bg-background pl-1.5 opacity-0 transition-opacity duration-150 group-focus-within/checkpoint:pointer-events-auto group-focus-within/checkpoint:opacity-100 group-hover/checkpoint:pointer-events-auto group-hover/checkpoint:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:static pointer-coarse:opacity-100">
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={forkDisabled}
+                    className="h-5 gap-1 px-1.5 text-xs font-normal text-muted-foreground hover:text-foreground"
+                    onClick={() => void handleFork()}
+                  />
+                }
+              >
+                <GitFork className="size-3" aria-hidden="true" />
+                <span>{t("changes.checkpoint.fork")}</span>
+              </TooltipTrigger>
+              <TooltipContent className="text-xs">{t("changes.checkpoint.forkHint")}</TooltipContent>
+            </Tooltip>
 
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  disabled={restoreDisabled}
-                  className="h-5 gap-1 px-1.5 text-xs font-normal text-muted-foreground hover:text-foreground"
-                  onClick={() => setConfirmOpen(true)}
-                />
-              }
-            >
-              <History className="size-3" aria-hidden="true" />
-              <span>{t("changes.checkpoint.restore")}</span>
-            </TooltipTrigger>
-            <TooltipContent className="text-xs">
-              {info.blockedByCompaction
-                ? t("changes.checkpoint.restoreBlockedCompaction")
-                : t("changes.checkpoint.restoreHint")}
-            </TooltipContent>
-          </Tooltip>
-        </span>
-      </div>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={restoreDisabled}
+                    className="h-5 gap-1 px-1.5 text-xs font-normal text-muted-foreground hover:text-foreground"
+                    onClick={() => {
+                      setPlan(undefined);
+                      setConfirmOpen(true);
+                    }}
+                  />
+                }
+              >
+                <History className="size-3" aria-hidden="true" />
+                <span>{t("changes.checkpoint.restore")}</span>
+              </TooltipTrigger>
+              <TooltipContent className="text-xs">
+                {info.blockedByCompaction
+                  ? t("changes.checkpoint.restoreBlockedCompaction")
+                  : t("changes.checkpoint.restoreHint")}
+              </TooltipContent>
+            </Tooltip>
+          </span>
+        </div>
+      ) : null}
 
       <AlertDialog
         open={confirmOpen}
@@ -228,43 +308,54 @@ export function CheckpointMarker({
             </AlertDialogMedia>
             <AlertDialogTitle>{t("changes.checkpoint.dialogTitle")}</AlertDialogTitle>
             <AlertDialogDescription>
-              {appliedSubsequentFileCount > 0
+              {included.length > 0
                 ? t("changes.checkpoint.dialogDescWithFiles", {
-                    turns: removedLabelCount,
-                    files: appliedSubsequentFileCount,
+                    turns: plan?.turnIds.length ?? removedLabelCount,
+                    files: included.length,
                   })
-                : t("changes.checkpoint.dialogDescTurnsOnly", { turns: removedLabelCount })}
+                : t("changes.checkpoint.dialogDescTurnsOnly", { turns: plan?.turnIds.length ?? removedLabelCount })}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {plan === undefined ? (
+            <p className="text-sm text-muted-foreground">{t("changes.checkpoint.checking")}</p>
+          ) : null}
+          {plan === null || unavailable ? (
+            <p className="text-sm text-destructive">{t("changes.checkpoint.unavailable")}</p>
+          ) : null}
+          {plan?.files.length ? (
+            <ul className="max-h-40 space-y-1 overflow-auto text-xs">
+              {plan.files.map((file) => (
+                <li key={file.path} className="flex items-baseline justify-between gap-2">
+                  <span className="min-w-0 break-all font-mono">{file.display}</span>
+                  <span className="shrink-0 text-muted-foreground">
+                    {file.state === "excluded"
+                      ? t("changes.checkpoint.excluded")
+                      : file.state === "unavailable"
+                        ? t("changes.checkpoint.missing")
+                        : file.state === "conflict"
+                          ? t("changes.checkpoint.conflict")
+                          : t("changes.checkpoint.ready")}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
           <AlertDialogFooter className="sm:flex-wrap">
             <AlertDialogCancel disabled={restoreBusy}>{t("changes.checkpoint.cancel")}</AlertDialogCancel>
-            {appliedSubsequentFileCount > 0 ? (
-              <>
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={restoreBusy}
-                  onClick={() => void handleDialogueOnly()}
-                >
-                  {t("changes.checkpoint.restoreDialogueOnly")}
-                </Button>
-                <AlertDialogAction
-                  variant="destructive"
-                  disabled={restoreBusy}
-                  onClick={() => void handleRestoreBoth(false)}
-                >
-                  {restoreSlow ? <Spinner className="size-3.5" /> : null}
-                  <span>{restoreBusy ? t("changes.checkpoint.restoring") : t("changes.checkpoint.restoreBoth")}</span>
-                </AlertDialogAction>
-              </>
-            ) : (
-              <AlertDialogAction variant="destructive" disabled={restoreBusy} onClick={() => void handleDialogueOnly()}>
-                {restoreSlow ? <Spinner className="size-3.5" /> : null}
-                <span>
-                  {restoreBusy ? t("changes.checkpoint.restoring") : t("changes.checkpoint.restoreDialogueOnly")}
-                </span>
-              </AlertDialogAction>
-            )}
+            {included.length && !unavailable ? (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={restoreDisabled}
+                onClick={() => void handleRestoreBoth()}
+              >
+                {t("changes.checkpoint.restoreBoth")}
+              </Button>
+            ) : null}
+            <AlertDialogAction disabled={restoreDisabled} onClick={() => void handleDialogueOnly()}>
+              {restoreSlow ? <Spinner className="size-3.5" /> : null}
+              {restoreBusy ? t("changes.checkpoint.restoring") : t("changes.checkpoint.restoreDialogueOnly")}
+            </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

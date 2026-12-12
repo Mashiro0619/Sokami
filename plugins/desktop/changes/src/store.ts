@@ -2,7 +2,7 @@
 
 import type { SessionId, TurnId } from "@sokami/contracts";
 import type { ComposerQuote } from "@sokami/desktop-composer";
-import type { TurnChanges } from "@sokami/host-changes/protocol";
+import type { RestoreStatus, TurnChanges } from "@sokami/host-changes/protocol";
 import { defineStore } from "@sokami/store";
 import type { DiffSide } from "@sokami/ui-desktop/composed/diff-view";
 
@@ -21,6 +21,7 @@ export interface InlineReviewComment {
 }
 
 export interface ChangesViewState {
+  readonly recoveries: Readonly<Partial<Record<SessionId, readonly RestoreStatus[]>>>;
   /** Per-session list of turns that have recorded changes (oldest to newest as returned by Host). */
   readonly bySession: Readonly<Partial<Record<SessionId, readonly TurnChanges[]>>>;
   /** Monotonic revision counter per turn so open DiffViews reload after undo/redo/update. */
@@ -77,10 +78,15 @@ export function createChangesStore() {
   return defineStore({
     init: (): ChangesViewState => ({
       bySession: {},
+      recoveries: {},
       revisions: {},
       comments: [],
     }),
     actions: {
+      setRecoveries: (state, sessionId: SessionId, operations: readonly RestoreStatus[]) => ({
+        ...state,
+        recoveries: { ...state.recoveries, [sessionId]: operations },
+      }),
       setSessionTurns: (state, sessionId: SessionId, turns: readonly TurnChanges[]) => {
         const revisions = { ...state.revisions };
         for (const turn of turns) {
@@ -131,7 +137,8 @@ export function createChangesStore() {
       dropSession: (state, sessionId: SessionId) => {
         const hasSession = sessionId in state.bySession;
         const hasComments = state.comments.some((item) => item.sessionId === sessionId);
-        if (!hasSession && !hasComments) return state;
+        if (!hasSession && !hasComments && !(sessionId in state.recoveries)) return state;
+        const { [sessionId]: _old, ...recoveries } = state.recoveries;
         const { [sessionId]: _removed, ...bySession } = state.bySession;
         const revisions: Record<string, number> = {};
         const prefix = `${sessionId}:`;
@@ -141,6 +148,7 @@ export function createChangesStore() {
         return {
           ...state,
           bySession,
+          recoveries,
           revisions,
           comments: state.comments.filter((item) => item.sessionId !== sessionId),
         };
@@ -188,7 +196,13 @@ export function findLatestUndoableTurn(state: ChangesViewState, sessionId: Sessi
   if (turns === undefined) return undefined;
   for (let i = turns.length - 1; i >= 0; i -= 1) {
     const turn = turns[i];
-    if (turn?.canUndo) return turn;
+    if (turn && canBulkUndo(turn)) return turn;
   }
   return undefined;
+}
+
+export function canBulkUndo(turn: TurnChanges): boolean {
+  return (
+    turn.canUndo && turn.files.some((file) => file.stored && file.state === "applied" && file.origin !== "unknown")
+  );
 }

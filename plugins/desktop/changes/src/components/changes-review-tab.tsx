@@ -68,7 +68,7 @@ import {
   toggleCollapseAll,
 } from "../review-helpers.ts";
 import type { DiffModeSetting, FileListSideSetting } from "../settings.ts";
-import { type ChangesStore, type InlineReviewComment, turnRevisionKey } from "../store.ts";
+import { type ChangesStore, canBulkUndo, type InlineReviewComment, turnRevisionKey } from "../store.ts";
 import { ChangesFileTree } from "./changes-file-tree.tsx";
 import { ConflictDialog, type ConflictDialogState } from "./conflict-dialog.tsx";
 import { type DiffLoadState, FileStatusBadge, ReviewFileCard } from "./review-file-card.tsx";
@@ -1060,7 +1060,7 @@ export function ChangesReviewTab({
             <TooltipContent>{t("changes.review.wrap")}</TooltipContent>
           </Tooltip>
 
-          {scope === "single" && singleTurn !== null && singleTurn.canUndo
+          {scope === "single" && singleTurn !== null && canBulkUndo(singleTurn)
             ? withDisabledTooltip(
                 <Button
                   type="button"
@@ -1202,7 +1202,7 @@ export function ChangesReviewTab({
                           </div>
 
                           <div className="flex items-center gap-1">
-                            {entry.turn.canUndo
+                            {canBulkUndo(entry.turn)
                               ? withDisabledTooltip(
                                   <Button
                                     type="button"

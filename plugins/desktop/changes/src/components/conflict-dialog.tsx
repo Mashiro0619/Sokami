@@ -22,6 +22,7 @@ export interface ConflictDialogState {
   readonly mode: "undo" | "redo";
   readonly items: readonly ChangeActionItemResult[];
   readonly paths?: string[];
+  readonly checkpoint?: boolean;
 }
 
 export interface ConflictDialogProps {
@@ -37,6 +38,7 @@ export interface ConflictDialogProps {
 
 function localizeConflictReason(t: Translate, reason?: string): string {
   if (reason === undefined || reason === "") return t("changes.conflict.reasonChanged");
+  if (reason === "intervening") return t("changes.checkpoint.intervening");
   const lower = reason.toLowerCase();
   if (lower.includes("deleted")) return t("changes.conflict.reasonDeleted");
   if (lower.includes("created") || lower.includes("exists")) return t("changes.conflict.reasonCreated");
@@ -73,7 +75,11 @@ export function ConflictDialog({
             {state?.mode === "redo" ? t("changes.conflict.redoTitle") : t("changes.conflict.undoTitle")}
           </AlertDialogTitle>
           <AlertDialogDescription>
-            {state?.mode === "redo" ? t("changes.conflict.redoDescription") : t("changes.conflict.undoDescription")}
+            {state?.checkpoint
+              ? t("changes.checkpoint.forceDesc")
+              : state?.mode === "redo"
+                ? t("changes.conflict.redoDescription")
+                : t("changes.conflict.undoDescription")}
           </AlertDialogDescription>
         </AlertDialogHeader>
 
@@ -112,7 +118,13 @@ export function ConflictDialog({
           ) : null}
           <AlertDialogAction variant="destructive" disabled={busy} onClick={onForceConfirm}>
             {busySlow ? <Spinner className="size-3.5" /> : null}
-            <span>{state?.mode === "redo" ? t("changes.conflict.forceRedo") : t("changes.conflict.forceUndo")}</span>
+            <span>
+              {state?.checkpoint
+                ? t("changes.checkpoint.force")
+                : state?.mode === "redo"
+                  ? t("changes.conflict.forceRedo")
+                  : t("changes.conflict.forceUndo")}
+            </span>
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

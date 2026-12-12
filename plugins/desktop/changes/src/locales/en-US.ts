@@ -122,8 +122,33 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"changes"> = {
   "changes.checkpoint.restoreHint": "Restore conversation (and optionally files) to this checkpoint",
   "changes.checkpoint.restoreBlockedCompaction": "Before a compaction boundary; fork from here instead",
   "changes.checkpoint.dialogTitle": "Restore to this checkpoint?",
+  "changes.card.unknown": "Unknown origin · undo individually",
+  "changes.card.command": "Command",
+  "changes.checkpoint.checking": "Checking files and snapshots…",
+  "changes.checkpoint.excluded": "Unknown origin, keeping",
+  "changes.checkpoint.ready": "Ready",
+  "changes.checkpoint.missing": "Unavailable",
+  "changes.checkpoint.conflict": "Conflict",
+  "changes.checkpoint.intervening": "Edited between turns",
+  "changes.checkpoint.forceDesc":
+    "These files changed between or after turns. Continuing rewinds the conversation and replaces the files. This checkpoint will retain their current versions.",
+  "changes.checkpoint.force": "Back up and restore",
+  "changes.checkpoint.statusFailed": "Could not load checkpoint backups. Reconnect and try again.",
+  "changes.checkpoint.changed":
+    "The files, workspace or conversation changed. Check the current contents and try again.",
+  "changes.checkpoint.unavailable":
+    "Some files or snapshots could not be verified. Only the conversation can be rewound.",
+  "changes.checkpoint.backupFailed": "Could not back up the current files. Restore cancelled.",
+  "changes.checkpoint.compensated": "Restore failed. File writes were rolled back and the conversation was preserved.",
+  "changes.checkpoint.interrupted": "Operation interrupted. Backups retained. Check the files and retry.",
+  "changes.checkpoint.recover": "Recover previous files ({count})",
+  "changes.checkpoint.recoverTitle": "Recover previous files?",
+  "changes.checkpoint.recoverDesc":
+    "Restore these files to their previous state and keep the conversation unchanged. New edits will stop recovery and keep the backups available.",
+  "changes.checkpoint.recoverConfirm": "Recover files",
+  "changes.checkpoint.recovered": "Recovered the previous state of {count} file(s).",
   "changes.checkpoint.dialogDescWithFiles":
-    "This removes {turns} subsequent turn(s). Those turns modified {files} file(s) still applied on disk. Restore both files and conversation, or rewind conversation only.",
+    "Rewind {turns} subsequent turn(s). Keep files as they are by default, or also restore the {files} file(s) listed below.",
   "changes.checkpoint.dialogDescTurnsOnly":
     "This removes {turns} subsequent turn(s). Files on disk are left untouched.",
   "changes.checkpoint.restoreBoth": "Restore conversation & files",

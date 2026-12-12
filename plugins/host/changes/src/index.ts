@@ -12,6 +12,7 @@ import type {} from "@sokami/host-tools";
 import { z } from "zod";
 import { initial } from "./migrations/0001-initial.ts";
 import { invalidateLegacyAbsoluteGitSnapshots } from "./migrations/0002-invalidate-legacy-absolute-git-snapshots.ts";
+import { checkpointJournal } from "./migrations/0003-checkpoint.ts";
 import { ChangesLimits } from "./protocol.ts";
 import { ChangesService } from "./service.ts";
 import { createChangesStore } from "./store.ts";
@@ -71,12 +72,7 @@ const actionParamsSchema: z.ZodType<ParamsOf<"changes/undo">> = z.strictObject({
   force: z.boolean().exactOptional(),
 });
 
-const undoAfterTurnParamsSchema: z.ZodType<ParamsOf<"changes/undoAfterTurn">> = z.strictObject({
-  sessionId: sessionIdSchema,
-  turnIds: z.array(turnIdSchema).max(500),
-  force: z.boolean().exactOptional(),
-  skipContextNote: z.boolean().exactOptional(),
-});
+const checkpointParamsSchema = z.strictObject({ sessionId: sessionIdSchema, throughTurnId: turnIdSchema });
 
 export function apply(ctx: Context, config: z.output<typeof Config>): void {
   const logger = ctx.logger;
@@ -84,7 +80,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   const changesRootDir = join(dataDir, "changes");
   const scratchBaseDir = join(dataDir, "changes-scratch");
 
-  ctx.storage.migrate("changes", [initial, invalidateLegacyAbsoluteGitSnapshots]);
+  ctx.storage.migrate("changes", [initial, invalidateLegacyAbsoluteGitSnapshots, checkpointJournal]);
   const store = createChangesStore({
     storage: ctx.storage,
     changesRootDir,
@@ -92,6 +88,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     maxSessionBytes: config.maxSessionBytes,
   });
 
+  store.restore.markInterrupted();
   const service = new ChangesService(ctx, {
     store,
     sessions: ctx.sessions,
@@ -129,6 +126,9 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   ctx.on("sessions/eventAppended", ({ sessionId, event }) => {
     if (event.type !== "session.rewound") return;
     const events = ctx.sessions.getEvents(sessionId);
+    const anchorId = events.find(
+      (item) => item.seq === event.body.keepThroughSeq && item.type === "turn.completed",
+    )?.turnId;
     const rewound = new Set<TurnId>([event.body.fromTurnId]);
     for (const item of events) {
       if (item.seq > event.body.keepThroughSeq && item.seq < event.seq && item.turnId !== null) {
@@ -136,11 +136,12 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
       }
     }
     void service
-      .deleteTurns(sessionId, Array.from(rewound))
+      .deleteTurns(sessionId, Array.from(rewound), anchorId ?? undefined)
       .then((removed) => {
         if (removed.length > 0) {
           ctx.rpc.notify("changes/pruned", { sessionId, turnIds: removed });
         }
+        ctx.rpc.notifyOrigin("local", "changes/restoreUpdated", { sessionId });
       })
       .catch((error: unknown) => {
         logger.warn("failed to prune rewound turn changes", { sessionId, error });
@@ -154,6 +155,15 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
       target,
       ctx: execCtx,
     });
+  });
+
+  ctx.tools.addPostExecuteHook(({ tool, result, ctx: execCtx }) => {
+    const hash = result.details?.writtenHash;
+    const modified = result.paths?.modified;
+    if (!result.isError && typeof hash === "string" && modified?.length === 1 && modified[0]) {
+      service.onToolWritten(execCtx, tool.name, modified[0], hash);
+    }
+    return undefined;
   });
 
   // Register RPC methods.
@@ -175,6 +185,12 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   const handleChangeAction =
     (run: typeof service.undo) =>
     async ({ sessionId, turnId, paths, force }: z.output<typeof actionParamsSchema>) => {
+      if (paths === undefined && run === service.undo) {
+        paths = service
+          .list(sessionId, turnId)
+          .files.filter((file) => file.origin !== "unknown")
+          .map((file) => file.path);
+      }
       const result = await run.call(service, sessionId, turnId, {
         ...(paths === undefined ? {} : { paths }),
         ...(force === undefined ? {} : { force }),
@@ -189,20 +205,41 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     };
   ctx.rpc.method("changes/undo", { params: actionParamsSchema, handler: handleChangeAction(service.undo) });
   ctx.rpc.method("changes/redo", { params: actionParamsSchema, handler: handleChangeAction(service.redo) });
-  ctx.rpc.method("changes/undoAfterTurn", {
-    params: undoAfterTurnParamsSchema,
-    handler: async ({ sessionId, turnIds, force, skipContextNote }) => {
-      const result = await service.undoAfterTurn(sessionId, turnIds, {
-        ...(force === undefined ? {} : { force }),
-        ...(skipContextNote === undefined ? {} : { skipContextNote }),
-      });
-      if (result.changedCount > 0) {
-        const applied = result.results.filter((item) => item.outcome === "done").map((item) => item.path);
-        const cwd = ctx.sessions.resolveCwd(sessionId);
-        const projectId = ctx.sessions.getSummary(sessionId)?.projectId ?? null;
-        ctx.parallel("changes/applied", { cwd, paths: applied, projectId }).catch(() => {});
-      }
+  ctx.rpc.method("changes/prepareRestore", {
+    params: checkpointParamsSchema,
+    handler: ({ sessionId, throughTurnId }) => service.prepareRestore(sessionId, throughTurnId),
+  });
+  ctx.rpc.method("changes/getRestoreStatus", {
+    params: listSessionParamsSchema,
+    handler: ({ sessionId }) => ({ operations: service.getRestoreStatus(sessionId) }),
+  });
+  async function withRestoreNotifications<T extends { paths: readonly string[] }>(
+    sessionId: SessionId,
+    run: () => Promise<T>,
+  ) {
+    const cwd = ctx.sessions.resolveCwd(sessionId);
+    const projectId = ctx.sessions.getSummary(sessionId)?.projectId ?? null;
+    try {
+      const result = await run();
+      void ctx
+        .parallel("changes/applied", { cwd, paths: result.paths, projectId })
+        .catch((error) => logger.warn("failed to notify file changes", { sessionId, error }));
       return result;
-    },
+    } finally {
+      ctx.rpc.notifyOrigin("local", "changes/restoreUpdated", { sessionId });
+    }
+  }
+  ctx.rpc.method("changes/restoreCheckpoint", {
+    params: checkpointParamsSchema.extend({
+      revision: z.string().regex(/^[a-f0-9]{64}$/),
+      force: z.boolean().exactOptional(),
+    }),
+    handler: ({ sessionId, throughTurnId, revision, force }) =>
+      withRestoreNotifications(sessionId, () => service.restoreCheckpoint(sessionId, throughTurnId, revision, force)),
+  });
+  ctx.rpc.method("changes/recoverPreviousFiles", {
+    params: z.strictObject({ sessionId: sessionIdSchema, id: z.uuid() }),
+    handler: ({ sessionId, id }) =>
+      withRestoreNotifications(sessionId, () => service.recoverPreviousFiles(sessionId, id)),
   });
 }

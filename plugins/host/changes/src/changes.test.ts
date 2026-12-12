@@ -25,6 +25,7 @@ import { sha256Hex } from "@sokami/text-io";
 import { isGitLfsPointerBytes } from "./git-snapshot.ts";
 import { initial } from "./migrations/0001-initial.ts";
 import { invalidateLegacyAbsoluteGitSnapshots } from "./migrations/0002-invalidate-legacy-absolute-git-snapshots.ts";
+import { checkpointJournal } from "./migrations/0003-checkpoint.ts";
 import { ChangesErrorCode } from "./protocol.ts";
 import { ChangesService, canonicalChangePath } from "./service.ts";
 import { createChangesStore } from "./store.ts";
@@ -33,6 +34,7 @@ function makeHarness(opts?: { maxFileBytes?: number }) {
   const root = mkdtempSync(join(tmpdir(), "sokami-changes-test-"));
   const db = new DatabaseSync(":memory:");
   db.exec(initial.sql);
+  db.exec(checkpointJournal.sql);
 
   const storage = {
     prepare: (sql: string) => db.prepare(sql),
@@ -53,6 +55,7 @@ function makeHarness(opts?: { maxFileBytes?: number }) {
   const contextMessages: { sessionId: SessionId; source: string; text: string }[] = [];
   let runningSession: SessionId | null = null;
   const knownSessions = new Set<SessionId>();
+  const rewind = { cwd: root, turnIds: [] as TurnId[], commits: 0, fail: false };
 
   const store = createChangesStore({
     storage,
@@ -66,6 +69,16 @@ function makeHarness(opts?: { maxFileBytes?: number }) {
     sessions: {
       getSummary: (id) => (knownSessions.has(id) ? ({ id } as never) : undefined),
       isRunning: (id) => runningSession === id,
+      resolveCwd: () => rewind.cwd,
+      previewRewind: () => rewind.turnIds,
+      withCheckpointLock: async (_sid, task) =>
+        task((_anchor, onCommit) => {
+          storage.transaction(() => {
+            onCommit();
+            if (rewind.fail) throw new Error("mock history commit failure");
+            rewind.commits++;
+          });
+        }),
       appendContextMessage: (sessionId, input) => {
         contextMessages.push({ sessionId, source: input.source, text: input.text });
       },
@@ -83,6 +96,7 @@ function makeHarness(opts?: { maxFileBytes?: number }) {
   return {
     root,
     db,
+    rewind,
     store,
     service,
     notifications,
@@ -1642,10 +1656,12 @@ test("deleteTurns clears in-flight activeTurns entry and cleans up Git scratch d
   }
 });
 
-test("undoAfterTurn merges multi-turn edits, aborts atomically on conflict, detects inter-turn edits, and supports force", async () => {
+test("checkpoint restore binds confirmation to file versions, compensates failed history commits and preserves manual edits after GC", async () => {
   const h = makeHarness();
   try {
     const dir = join(h.root, "ws-undo-range");
+    h.rewind.cwd = dir;
+    const anchor = newId("trn");
     mkdirSync(dir, { recursive: true });
     const foo = join(dir, "foo.txt");
     const bar = join(dir, "bar.txt");
@@ -1669,6 +1685,9 @@ test("undoAfterTurn merges multi-turn edits, aborts atomically on conflict, dete
     writeFileSync(foo, "v2\n", "utf8");
     writeFileSync(bar, "b2\n", "utf8");
     writeFileSync(added, "new\n", "utf8");
+    const attest = (turnId: TurnId, path: string) =>
+      h.service.onToolWritten(makeExecCtx(sid, turnId, dir), "write", path, sha256Hex(readFileSync(path)));
+    for (const path of [foo, bar, added]) attest(t2, path);
     await h.service.onTurnFinishing({ sessionId: sid, turnId: t2, cwd: dir });
 
     // Turn 3: foo v2->v3 (same file modified again)
@@ -1680,21 +1699,41 @@ test("undoAfterTurn merges multi-turn edits, aborts atomically on conflict, dete
       ctx: makeExecCtx(sid, t3, dir),
     });
     writeFileSync(foo, "v3\n", "utf8");
+    attest(t3, foo);
     await h.service.onTurnFinishing({ sessionId: sid, turnId: t3, cwd: dir });
 
     // External edit to bar.txt -> atomic preflight MUST abort with ZERO disk mutations (foo.txt stays v3, created.txt stays)!
     writeFileSync(bar, "b-manual\n", "utf8");
-    const blocked = await h.service.undoAfterTurn(sid, [t3, t2], { skipContextNote: true });
-    assert.equal(blocked.conflictCount, 1);
-    assert.equal(blocked.changedCount, 0);
+    h.rewind.turnIds = [t2, t3];
+    const blocked = await h.service.prepareRestore(sid, anchor);
+    assert.equal(blocked.files.filter((f) => f.state === "conflict").length, 1);
+    await assert.rejects(h.service.restoreCheckpoint(sid, anchor, blocked.revision), {
+      code: ChangesErrorCode.changed,
+    });
+    writeFileSync(bar, "b-newer\n");
+    await assert.rejects(h.service.restoreCheckpoint(sid, anchor, blocked.revision, true), {
+      code: ChangesErrorCode.changed,
+    });
+    assert.equal(h.rewind.commits, 0);
     assert.equal(readFileSync(foo, "utf8"), "v3\n");
     assert.equal(existsSync(added), true);
 
     // Restore bar.txt to b2 -> clean net revert across both turns (foo->v1, bar->b1, created.txt unlinked).
     writeFileSync(bar, "b2\n", "utf8");
-    const clean = await h.service.undoAfterTurn(sid, [t3, t2], { skipContextNote: true });
-    assert.equal(clean.conflictCount, 0);
-    assert.equal(clean.changedCount, 3);
+    const clean = await h.service.prepareRestore(sid, anchor);
+    h.rewind.fail = true;
+    await assert.rejects(h.service.restoreCheckpoint(sid, anchor, clean.revision), {
+      code: ChangesErrorCode.restoreFailed,
+    });
+    assert.equal(h.service.getRestoreStatus(sid).length, 0);
+    assert.equal(readFileSync(foo, "utf8"), "v3\n");
+    assert.equal(readFileSync(added, "utf8"), "new\n");
+    assert.equal(readFileSync(bar, "utf8"), "b2\n");
+    h.rewind.fail = false;
+    const restored = await h.service.restoreCheckpoint(sid, anchor, clean.revision);
+    assert.equal(restored.paths.length, 3);
+    assert.equal(h.rewind.commits, 1);
+    await h.service.deleteTurns(sid, restored.removedTurnIds, anchor);
     assert.equal(readFileSync(foo, "utf8"), "v1\n");
     assert.equal(readFileSync(bar, "utf8"), "b1\n");
     assert.equal(existsSync(added), false);
@@ -1711,6 +1750,7 @@ test("undoAfterTurn merges multi-turn edits, aborts atomically on conflict, dete
       ctx: makeExecCtx(sid, t4, dir),
     });
     writeFileSync(foo, "v4\n", "utf8");
+    attest(t4, foo);
     await h.service.onTurnFinishing({ sessionId: sid, turnId: t4, cwd: dir });
 
     // User manually edits foo between turns t4 and t5.
@@ -1723,17 +1763,91 @@ test("undoAfterTurn merges multi-turn edits, aborts atomically on conflict, dete
       ctx: makeExecCtx(sid, t5, dir),
     });
     writeFileSync(foo, "v5\n", "utf8");
+    attest(t5, foo);
     await h.service.onTurnFinishing({ sessionId: sid, turnId: t5, cwd: dir });
 
-    const interConflict = await h.service.undoAfterTurn(sid, [t4, t5], { skipContextNote: true });
-    assert.equal(interConflict.conflictCount, 1);
-    assert.equal(interConflict.changedCount, 0);
-    assert.equal(readFileSync(foo, "utf8"), "v5\n");
-
-    const forced = await h.service.undoAfterTurn(sid, [t4, t5], { force: true, skipContextNote: true });
-    assert.equal(forced.conflictCount, 0);
-    assert.equal(forced.changedCount, 1);
+    h.rewind.turnIds = [t4, t5];
+    const gap = await h.service.prepareRestore(sid, anchor);
+    assert.equal(gap.files[0]?.reason, "intervening");
+    await assert.rejects(h.service.restoreCheckpoint(sid, anchor, gap.revision), { code: ChangesErrorCode.changed });
+    writeFileSync(foo, "hand-edit\n");
+    const forcedPlan = await h.service.prepareRestore(sid, anchor);
+    const save = h.store.writeBlob;
+    h.store.writeBlob = async () => ({ ok: false, reason: "budget" });
+    await assert.rejects(h.service.restoreCheckpoint(sid, anchor, forcedPlan.revision, true), {
+      code: ChangesErrorCode.backupFailed,
+    });
+    h.store.writeBlob = save;
+    assert.equal(readFileSync(foo, "utf8"), "hand-edit\n");
+    const forced = await h.service.restoreCheckpoint(sid, anchor, forcedPlan.revision, true);
     assert.equal(readFileSync(foo, "utf8"), "v1\n");
+    await h.service.deleteTurns(sid, forced.removedTurnIds, anchor);
+    assert.equal(h.service.getRestoreStatus(sid)[0]?.anchorId, anchor);
+    writeFileSync(foo, "later\n");
+    await assert.rejects(h.service.recoverPreviousFiles(sid, forced.id), { code: ChangesErrorCode.changed });
+    assert.equal(readFileSync(foo, "utf8"), "later\n");
+    writeFileSync(foo, "v1\n");
+    await h.service.recoverPreviousFiles(sid, forced.id);
+    assert.equal(readFileSync(foo, "utf8"), "hand-edit\n");
+    assert.equal(h.contextMessages.length, 1);
+    assert.equal(
+      h.service.getRestoreStatus(sid).some((row) => row.id === forced.id),
+      false,
+    );
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("checkpoint preflight keeps unrelated edits and blocks incomplete snapshots and stale roots", async () => {
+  const h = makeHarness();
+  try {
+    const dir = join(h.root, "workspace");
+    mkdirSync(dir);
+    const sid = newId("ses"),
+      anchor = newId("trn"),
+      turnId = newId("trn");
+    h.addSession(sid);
+    h.rewind.cwd = dir;
+    h.rewind.turnIds = [turnId];
+    const tracked = join(dir, "tracked.txt"),
+      external = join(dir, "external.txt");
+    writeFileSync(tracked, "before");
+    const ctx = makeExecCtx(sid, turnId, dir);
+    h.service.onTurnStarted({ sessionId: sid, turnId, cwd: dir });
+    await h.service.onBeforeToolExecute({
+      toolName: "write",
+      category: "write",
+      target: { kind: "write_file", paths: [tracked, external], summary: "capture" },
+      ctx,
+    });
+    for (const path of [tracked, external]) {
+      writeFileSync(path, "tool");
+      h.service.onToolWritten(ctx, "write", path, sha256Hex("tool"));
+    }
+    writeFileSync(external, "user edit during the turn");
+    await h.service.onTurnFinishing({ sessionId: sid, turnId, cwd: dir });
+    const plan = await h.service.prepareRestore(sid, anchor);
+    assert.equal(plan.files.find((file) => file.display === "external.txt")?.state, "excluded");
+    h.rewind.cwd = h.root;
+    await assert.rejects(h.service.restoreCheckpoint(sid, anchor, plan.revision, true), {
+      code: ChangesErrorCode.changed,
+    });
+    h.rewind.cwd = dir;
+    const blob = join(h.root, "changes", sid, sha256Hex("before"));
+    writeFileSync(blob, "damaged");
+    const corrupt = await h.service.prepareRestore(sid, anchor);
+    assert.equal(corrupt.files.find((file) => file.display === "tracked.txt")?.reason, "missing");
+    await assert.rejects(h.service.restoreCheckpoint(sid, anchor, corrupt.revision, true), {
+      code: ChangesErrorCode.unavailable,
+    });
+    assert.equal(h.rewind.commits, 0);
+    assert.equal(readFileSync(tracked, "utf8"), "tool");
+    writeFileSync(blob, "before");
+    const { paths } = await h.service.restoreCheckpoint(sid, anchor, plan.revision);
+    assert.equal(paths.length, 1);
+    assert.equal(readFileSync(tracked, "utf8"), "before");
+    assert.equal(readFileSync(external, "utf8"), "user edit during the turn");
   } finally {
     h.cleanup();
   }

@@ -325,6 +325,11 @@ export const ReviewFileCard = memo(function ReviewFileCard({
           </Badge>
         ) : null}
 
+        {file.origin === "unknown" ? (
+          <Badge variant="outline">{t("changes.card.unknown")}</Badge>
+        ) : file.origin === "command" ? (
+          <Badge variant="outline">{t("changes.card.command")}</Badge>
+        ) : null}
         {file.state === "reverted" ? <Badge variant="secondary">{t("changes.card.revertedBadge")}</Badge> : null}
 
         <div className="flex shrink-0 items-center gap-1">
