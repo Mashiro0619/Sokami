@@ -308,7 +308,7 @@ Windows 上的四件事：
 
   > Unless previously approved, Anthropic does not allow third party developers to offer claude.ai login or rate limits for their products, including agents built on the Claude Agent SDK. Use the API key authentication methods described in the Quickstart instead.
 
-  同一页规定了名称：可以叫“Claude Agent”“Claude”或“{产品名} Powered by Claude”，不可以叫“Claude Code”，也不能用它的视觉元素。适配器 `claude-agent-acp` 建在这个 SDK 上；Sokami 自己不包含这个 SDK，它启动的是用户装的适配器。这种安排下那条说明对 Sokami 是否适用，没有读到答案。所以 Sokami 不提供 Claude 的登录入口，文档和界面不推荐用订阅登录来运行它，也不把经适配器运行说成绕开那条说明的办法；界面上用这个程序自己报告的名称（注册表里它叫“Claude Agent”）。用 API Key 运行是那条说明写明可以用的方式。公开发布时对订阅登录取什么态度，是项目所有者要定的（[当前状态](../../../../docs/STATUS.md#等项目所有者回答)）。
+  同一页规定了名称：可以叫“Claude Agent”“Claude”或“{产品名} Powered by Claude”，不可以叫“Claude Code”，也不能用它的视觉元素。适配器 `claude-agent-acp` 建在这个 SDK 上；Sokami 自己不包含这个 SDK，它启动的是用户装的适配器。这种安排下那条说明对 Sokami 是否适用，没有读到答案。所以 Sokami 不提供 Claude 的登录入口，文档和界面不推荐用订阅登录来运行它，也不把经适配器运行说成绕开那条说明的办法；界面上用这个程序自己报告的名称（注册表里它叫“Claude Agent”）。用 API Key 运行是那条说明写明可以用的方式。公开发布前需重新核对届时的订阅登录条款和适配器行为。
 
 ### 界面与流程
 
