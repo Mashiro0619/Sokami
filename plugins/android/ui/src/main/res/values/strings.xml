@@ -18,6 +18,11 @@
     <string name="drawer_rename_title">Rename session</string>
     <string name="drawer_rename_hint">Session title</string>
     <string name="drawer_delete_title">Delete session?</string>
+    <string name="drawer_delete_checking">Checking the session workspace…</string>
+    <string name="drawer_deleting">Deleting…</string>
+    <string name="drawer_delete_desktop">Manage files on desktop</string>
+    <string name="drawer_delete_contents">“%1$s”\nFiles %2$d · Folders %3$d · Bytes %4$d\n\nOpen Sokami on desktop to keep the session, export its files before deleting, or explicitly delete the files with the session.</string>
+    <string name="drawer_delete_local">Permanently delete “%1$s”, its messages, and its attachments? Files in the shared app workspace and folders you granted access to will be kept.</string>
     <string name="drawer_delete_body">Delete \"%1$s\" permanently? This cannot be undone.</string>
     <string name="action_rename">Rename</string>
     <string name="action_delete">Delete</string>
@@ -206,6 +211,9 @@
     <string name="remote_err_code_rejected">Pairing code is invalid, expired, or already used.</string>
     <string name="remote_err_rate_limited">Too many attempts. Retry in %1$ds.</string>
     <string name="remote_err_workspace_in_use">This session has unsaved files or files awaiting recovery. Resolve them on desktop and try again.</string>
+    <string name="remote_err_workspace_confirmation">This session contains files or folders. Open Sokami on desktop to decide how to keep or remove them.</string>
+    <string name="remote_err_workspace_changed">The session workspace changed. Review its contents again before deleting.</string>
+    <string name="remote_err_workspace_export_failed">The workspace export failed. Check the files on desktop before trying again.</string>
 
     <string name="models_add_provider">Add provider</string>
     <string name="models_empty">No local model providers configured yet.</string>

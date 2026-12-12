@@ -3,7 +3,7 @@
 会话在界面一侧的模型和侧栏里的会话：提供客户端模型 `ctx.sessions`（会话列表、当前位置、订阅、把通知折叠成界面状态），并渲染侧栏的“新会话”入口、各项目下的会话列表和不属于任何项目的“会话”分组。主区的对话记录属于 [conversation](../conversation/README.md)，输入区属于 [composer](../composer/README.md)，它们从 `ctx.sessions` 读状态。
 
 - 依赖的服务：`host`（[connection](../connection/README.md)）、`slots`、`i18n`、`commands`、`settings`、`shell`（[shell](../shell/README.md)：`showView` 与 `sidebarVisible`）、`projects`（[项目的客户端模型](../projects/README.md)）。
-- 消费的 Host 协议：[`@sokami/host-sessions`](../../host/sessions/README.md) 的 `session/list`、`session/rename`、`session/delete`、`session/fork`、`session/subscribe`、`session/readPage`、`session/readItem`、`session/unsubscribe`，以及全部通知：`session/updated`、`session/removed`、`session/compactionUpdated`、`session/markersUpdated`、`session/statsUpdated`、`turn/started`、`turn/completed`、`item/started`、`item/delta`、`item/completed`。只 `import type` 它的 `./protocol`。
+- 通过 [Host 会话协议](../../host/sessions/README.md) 读取列表和历史，执行重命名、分叉、删除预检与确认，接收会话变动、目录保留及轮次和条目通知。只 `import type` 它的 `./protocol`。
 - 会话、轮次、条目的模型，轮次的状态，订阅与通知的时序见[会话](../../../docs/subsystems/sessions.md)；状态用词见[术语表](../../../docs/glossary.md)。
 
 `session/start`、`turn/start`、`turn/interrupt`、`draft/get`、`draft/set` 由 [composer](../composer/README.md) 调用，`turn/retry` 由 [conversation](../conversation/README.md) 调用，`session/setModel` 由 [models](../models/README.md) 调用。它们对会话的影响都以通知的形式回到 `ctx.sessions`，所以这些插件不需要互相知道对方。`session/rename`、`session/delete` 与 `session/fork` 只由本插件调用，别的插件经 `ctx.sessions.rename()`、命令 `sessions.delete` 和 `ctx.sessions.fork()` 使用。
@@ -102,20 +102,22 @@
 
 ### 删除会话
 
-AlertDialog 确认，默认焦点在“取消”。
+侧栏、标题栏、总览和归档页共用删除确认窗口，默认焦点在“取消”。`session/prepareDelete` 返回前禁用确认。预检失败可重试，关闭窗口会取消预检。
 
-| 部分 | 文案 |
+工作区没有独立文件、子目录或未处理的工作副本时，按普通流程确认删除会话和检查点。否则显示文件数量、文件夹数量和大小，并提供三种选择。
+
+| 选择 | 结果 |
 |---|---|
-| 标题 | “删除会话“<标题>”？” |
-| 正文 | “会话的全部内容将被删除，无法恢复。” 会话运行中时加一句：“这个会话正在运行，删除前会先停止。” |
-| 按钮 | “取消”“删除会话”（`destructive`） |
+| 保存并保留会话（默认） | 保存所有窗口内属于该会话的编辑，保留原会话和文件。不会发送删除请求 |
+| 导出后删除 | 先保存编辑，再选择应用数据目录外的空文件夹。Host 核对导出结果后才删除。取消选目录会保留会话 |
+| 删除会话及文件 | 确认后永久删除会话、检查点和独立工作区文件。仍有未保存或待恢复副本时会被拒绝 |
 
-- 删除会话前检查所有桌面窗口中受影响的未保存文件。取消、保存冲突或窗口未确认时 `remove` 返回 `false`，不向 Host 发送删除请求。
-- Host 将未保存、离线窗口或待恢复文件占用的独立目录标记为 `session.workspace_in_use`。删除弹窗保留会话，提示用户处理文件后再试。
-- 确认后调用 `ctx.sessions.remove()`（`session/delete`）。先停止再删除由 Host 在这一个方法里完成；请求期间“删除会话”按钮显示 Spinner，两个按钮都不可点，`Esc` 和点遮罩不关闭弹窗。
+预检后文件发生变化会保留会话并重新核对目录，选择回到默认的保留操作。已开始删除时，等待 Host 的回执。事务与清理条件见[会话删除](../../../docs/subsystems/sessions.md#删除)。
+
+- 删除提交后收到 `session/workspaceRetained` 时，桌面持续显示未清理的工作区位置，可点击“查看位置”在系统文件管理器中定位。
 - 成功：弹窗关闭，行从列表里消失，不另外提示。删除是从会话行发起的（打开弹窗时键盘焦点在这一行：`Delete`、行的菜单）时，键盘焦点移到同一个列表里显示着的下一行，没有就上一行，再没有就“新会话”按钮；从别处发起的（会话标题栏的菜单）不移动焦点。取消时同样：从会话行发起的回到那一行。
 - 删除的是当前会话：当前位置换成“新会话”位置，项目沿用被删会话摘要里的 `projectId`。
-- 失败：弹窗保持打开，正文下方显示“无法删除会话。”加“详情”，按钮恢复可点。`data.code` 是 `session.not_found` 时当作成功：会话已经被删除。
+- 失败时弹窗保持打开，显示具体原因和可用操作。删除请求返回 `session.not_found` 时按会话已删除处理。
 
 ### 列表的状态
 

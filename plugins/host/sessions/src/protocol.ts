@@ -759,7 +759,14 @@ declare module "@sokami/contracts" {
       params: { sessionId: SessionId; throughTurnId: TurnId };
       result: { removedTurnIds: TurnId[]; seq: number };
     };
-    "session/delete": { params: { sessionId: SessionId }; result: Record<string, never> };
+    "session/prepareDelete": {
+      params: { sessionId: SessionId };
+      result: { workspace: SessionDeletionPreview | null };
+    };
+    "session/delete": {
+      params: { sessionId: SessionId; workspace?: SessionDeletionChoice };
+      result: Record<string, never>;
+    };
     "session/subscribe": { params: { sessionId: SessionId; afterSeq?: number }; result: SessionContent };
     "session/readPage": { params: { sessionId: SessionId; cursor: SessionHistoryCursor }; result: SessionContent };
     "session/readCompaction": {
@@ -842,6 +849,8 @@ declare module "@sokami/contracts" {
     /** A summary was created or changed: insert or replace by `session.id`. Goes to every connection. */
     "session/updated": { session: SessionSummary };
     "session/removed": { sessionId: SessionId };
+    /** Local windows only. Never expose device paths to remote subscribers. */
+    "session/workspaceRetained": { sessionId: SessionId; path: string };
     /** Pending steer/queue items changed for a session. */
     "session/queueUpdated": { sessionId: SessionId; messages: QueuedMessage[] };
     /** The hook rejected a message. It remains paused in the queue, separate from any draft. */
@@ -889,11 +898,27 @@ declare module "@sokami/contracts" {
   }
 }
 
+/** Opaque revision of the session-owned scratch folder. No desktop paths are exposed to remote clients. */
+export interface SessionDeletionPreview {
+  version: string;
+  files: number;
+  directories: number;
+  bytes: number;
+}
+
+/** Only a local confirmation against this exact snapshot authorizes deleting a populated workspace. */
+export type SessionDeletionChoice =
+  | { action: "discard"; version: string }
+  | { action: "export"; version: string; targetPath: string };
+
 /** `code` values of the `SokamiError` about a session. */
 export const SessionErrorCode = {
   notFound: "session.not_found",
   historyStale: "session.history_stale",
   workspaceInUse: "session.workspace_in_use",
+  workspaceConfirmationRequired: "session.workspace_confirmation_required",
+  workspaceChanged: "session.workspace_changed",
+  workspaceExportFailed: "session.workspace_export_failed",
   stopUnconfirmed: "session.stop_unconfirmed",
   compactionEmpty: "session.compaction_empty",
   compactionRunning: "session.compaction_running",

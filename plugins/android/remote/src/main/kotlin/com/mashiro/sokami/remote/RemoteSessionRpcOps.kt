@@ -3,6 +3,7 @@ package com.mashiro.sokami.remote
 import com.mashiro.sokami.core.AssistantBlock
 import com.mashiro.sokami.core.ConversationItem
 import com.mashiro.sokami.core.MessageSearchResult
+import com.mashiro.sokami.core.DeletionWorkspace
 import com.mashiro.sokami.core.PermissionMode
 import com.mashiro.sokami.core.QueueMode
 import com.mashiro.sokami.core.ReasoningLevel
@@ -26,6 +27,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 internal suspend fun RemoteDesktopBackend.selectSessionImpl(sessionId: String) {
@@ -193,6 +195,21 @@ internal suspend fun RemoteDesktopBackend.createSessionImpl(
         selectSession(summary.id)
     }
     summary
+}
+
+internal fun parseDeletionWorkspace(result: JsonObject): DeletionWorkspace? {
+    val value = result.getValue("workspace")
+    if (value is JsonNull) return null
+    val workspace = value.jsonObject
+    val version = requireNotNull((workspace["version"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull)
+    require(version.isNotBlank())
+    fun count(key: String) = requireNotNull((workspace[key] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull)
+        .also { require(it >= 0L) }
+    return DeletionWorkspace(version, count("files"), count("directories"), count("bytes"))
+}
+
+internal suspend fun RemoteDesktopBackend.prepareDeleteSessionImpl(sessionId: String): Result<DeletionWorkspace?> = runRpc {
+    parseDeletionWorkspace(requireConnected().request("session/prepareDelete", buildJsonObject { put("sessionId", sessionId) }))
 }
 
 internal suspend fun RemoteDesktopBackend.deleteSessionImpl(sessionId: String): Result<Unit> = runRpc {

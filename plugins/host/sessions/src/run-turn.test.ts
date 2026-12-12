@@ -3,7 +3,18 @@
 // end runs on the real `models` with the real adapter on pi-ai's faux entry.
 
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { release, tmpdir, version } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -616,6 +627,7 @@ test("session, turn, receipt and draft methods are registered", async (t) => {
     "session/getSendReceipt",
     "session/inspectContext",
     "session/list",
+    "session/prepareDelete",
     "session/readCompaction",
     "session/readItem",
     "session/readPage",
@@ -2468,7 +2480,10 @@ test("scratch deletion checks desktop claims before stopping a turn and again be
   );
   assert.equal(stream.signal.aborted, false);
   claimed = join(`${root}-other`, "draft.ts");
-  const deleting = h.callAsync("session/delete", { sessionId });
+  const preview = await h.callAsync("session/prepareDelete", { sessionId });
+  assert.ok(preview.workspace);
+  const workspace = { action: "discard", version: preview.workspace.version };
+  const deleting = h.callAsync("session/delete", { sessionId, workspace });
   assert.equal(stream.signal.aborted, true);
   claimed = file;
   stream.end({ blocks: [], outcome: "interrupted" });
@@ -2476,7 +2491,7 @@ test("scratch deletion checks desktop claims before stopping a turn and again be
   assert.ok(existsSync(file));
   assert.ok(h.ctx.sessions.getSummary(sessionId));
   unregister();
-  await h.callAsync("session/delete", { sessionId });
+  await h.callAsync("session/delete", { sessionId, workspace });
   assert.equal(existsSync(file), false);
 });
 
@@ -2491,9 +2506,159 @@ test("a claim arriving after the session transaction retains the scratch files d
   h.ctx.on("sessions/deleted", () => {
     occupied = true;
   });
-  await h.callAsync("session/delete", { sessionId });
+  const preview = await h.callAsync("session/prepareDelete", { sessionId });
+  assert.ok(preview.workspace);
+  await h.callAsync("session/delete", {
+    sessionId,
+    workspace: { action: "discard", version: preview.workspace.version },
+  });
   assert.equal(h.ctx.sessions.getSummary(sessionId), undefined);
   assert.ok(existsSync(file));
+  assert.deepEqual(h.last("session/workspaceRetained"), { sessionId, path: root });
+});
+
+test("saved files and empty directories require an explicit local decision against their current contents", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const root = h.ctx.sessions.resolveCwd(sessionId);
+  assert.deepEqual(await h.callAsync("session/prepareDelete", { sessionId }), { workspace: null });
+  const drop = h.ctx.sessions.registerWorkspaceClaimCheck((contains) => contains(join(root, "not-on-disk.ts")));
+  const claimed = await h.callAsync("session/prepareDelete", { sessionId }, "con_r", "remote");
+  assert.equal(claimed.workspace?.files, 0);
+  await assert.rejects(h.callAsync("session/delete", { sessionId }), code("session.workspace_in_use"));
+  drop();
+  mkdirSync(join(root, "empty"), { recursive: true });
+  const first = (await h.callAsync("session/prepareDelete", { sessionId }, "con_r", "remote")).workspace;
+  assert.ok(first);
+  assert.equal(first.directories, 1);
+  assert.equal(first.files, 0);
+  await assert.rejects(h.ctx.sessions.delete(sessionId), code("session.workspace_confirmation_required"));
+  await assert.rejects(
+    h.callAsync(
+      "session/delete",
+      { sessionId, workspace: { action: "discard", version: first.version } },
+      "con_r",
+      "remote",
+    ),
+    code("session.workspace_confirmation_required"),
+  );
+  const file = join(root, "saved.txt");
+  writeFileSync(file, "abc");
+  const second = (await h.callAsync("session/prepareDelete", { sessionId })).workspace;
+  assert.ok(second);
+  assert.equal(second.bytes, 3);
+  writeFileSync(file, "xyz");
+  await assert.rejects(
+    h.callAsync("session/delete", { sessionId, workspace: { action: "discard", version: second.version } }),
+    code("session.workspace_changed"),
+  );
+  assert.equal(readFileSync(file, "utf8"), "xyz");
+  assert.ok(h.ctx.sessions.getSummary(sessionId));
+  const current = (await h.callAsync("session/prepareDelete", { sessionId })).workspace;
+  assert.ok(current);
+  await h.callAsync("session/delete", { sessionId, workspace: { action: "discard", version: current.version } });
+  assert.equal(existsSync(root), false);
+});
+
+test("export must match all source bytes and directories, and source changes cancel deletion", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const root = h.ctx.sessions.resolveCwd(sessionId);
+  mkdirSync(join(root, "empty"), { recursive: true });
+  const file = join(root, "saved.bin");
+  writeFileSync(file, Buffer.from([0, 128, 255]));
+  let attempts = 0;
+  h.ctx.sessions.registerWorkspaceExporter(async (id, path) => {
+    assert.equal(id, sessionId);
+    cpSync(file, join(path, "saved.bin"), { errorOnExist: true, force: false });
+    mkdirSync(join(path, "empty"));
+    if (++attempts === 1) writeFileSync(join(path, "saved.bin"), Buffer.from([0, 128, 254]));
+    if (attempts === 2) writeFileSync(file, "new");
+    return { path };
+  });
+  const exportTo = async (targetPath: string) => {
+    const preview = (await h.callAsync("session/prepareDelete", { sessionId })).workspace;
+    assert.ok(preview);
+    return h.callAsync("session/delete", {
+      sessionId,
+      workspace: { action: "export", targetPath, version: preview.version },
+    });
+  };
+  await assert.rejects(exportTo(join(root, "empty")), code("session.workspace_export_failed"));
+  const alias = join(h.root, "alias");
+  symlinkSync(root, alias, process.platform === "win32" ? "junction" : "dir");
+  await assert.rejects(exportTo(join(alias, "empty")), code("session.workspace_export_failed"));
+  const nonEmpty = join(h.root, "non-empty");
+  mkdirSync(nonEmpty);
+  writeFileSync(join(nonEmpty, "user.bin"), "user file");
+  await assert.rejects(exportTo(nonEmpty), code("session.workspace_export_failed"));
+  assert.equal(readFileSync(join(nonEmpty, "user.bin"), "utf8"), "user file");
+  assert.equal(attempts, 0);
+  const targets = ["bad-copy", "changed-source", "good-copy"].map((name) => join(h.root, name));
+  for (const target of targets) mkdirSync(target);
+  const [bad, changed, good] = targets as [string, string, string];
+  await assert.rejects(exportTo(bad), code("session.workspace_export_failed"));
+  assert.equal(attempts, 1);
+  assert.ok(h.ctx.sessions.getSummary(sessionId));
+  assert.equal(existsSync(file), true);
+  await assert.rejects(exportTo(changed), code("session.workspace_changed"));
+  assert.equal(readFileSync(file, "utf8"), "new");
+  await exportTo(good);
+  assert.equal(existsSync(root), false);
+  assert.equal(readFileSync(join(good, "saved.bin"), "utf8"), "new");
+  assert.ok(existsSync(join(good, "empty")));
+});
+
+test("files added after the session transaction prevent cleanup and report the retained folder to desktop", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const root = h.ctx.sessions.resolveCwd(sessionId);
+  mkdirSync(root, { recursive: true });
+  h.ctx.on("sessions/deleted", () => {
+    writeFileSync(join(root, "late.txt"), "keep this");
+  });
+  await h.callAsync("session/delete", { sessionId });
+  assert.equal(readFileSync(join(root, "late.txt"), "utf8"), "keep this");
+  assert.deepEqual(h.last("session/workspaceRetained"), { sessionId, path: root });
+});
+
+test("export changes after the transaction keep the original workspace and identify its location", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const root = h.ctx.sessions.resolveCwd(sessionId);
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(root, "file.txt"), "original");
+  const targetPath = join(h.root, "target");
+  mkdirSync(targetPath);
+  h.ctx.sessions.registerWorkspaceExporter(async (_id, path) => {
+    copyFileSync(join(root, "file.txt"), join(path, "file.txt"));
+    return { path };
+  });
+  h.ctx.on("sessions/deleted", () => {
+    writeFileSync(join(targetPath, "file.txt"), "modified");
+  });
+  const { workspace } = await h.callAsync("session/prepareDelete", { sessionId });
+  assert.ok(workspace);
+  await h.callAsync("session/delete", {
+    sessionId,
+    workspace: { action: "export", version: workspace.version, targetPath },
+  });
+  assert.equal(readFileSync(join(root, "file.txt"), "utf8"), "original");
+  assert.equal(readFileSync(join(targetPath, "file.txt"), "utf8"), "modified");
+  assert.deepEqual(h.last("session/workspaceRetained"), { sessionId, path: root });
+});
+
+test("session removal never follows directory links into another workspace", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const root = h.ctx.sessions.resolveCwd(sessionId);
+  mkdirSync(root, { recursive: true });
+  const external = join(h.root, "external");
+  mkdirSync(external);
+  writeFileSync(join(external, "outside.txt"), "outside");
+  symlinkSync(external, join(root, "link"), process.platform === "win32" ? "junction" : "dir");
+  const preview = (await h.callAsync("session/prepareDelete", { sessionId })).workspace;
+  assert.ok(preview);
+  assert.equal(preview.directories, 0);
+  assert.equal(preview.files, 1);
+  await h.callAsync("session/delete", { sessionId, workspace: { action: "discard", version: preview.version } });
+  assert.equal(existsSync(root), false);
+  assert.equal(readFileSync(join(external, "outside.txt"), "utf8"), "outside");
 });
 
 test("deleting a session with a running turn ends the turn first, then removes it", async (t) => {

@@ -29,6 +29,23 @@ internal const val REMOTE_TEST_ACTIONS = """{"native":["session/rename","session
 
 class RemoteSyncUnitTest {
     @Test
+    fun onlyConfirmedEmptyOrUnownedWorkspacesCanBeDeletedRemotely() {
+        fun parse(raw: String) = parseDeletionWorkspace(Json.parseToJsonElement(raw).jsonObject)
+        assertEquals(null, parse("""{"workspace":null}"""))
+        val empty = """{"workspace":{"version":"v","files":0,"directories":0,"bytes":0}}"""
+        assertFalse(parse(empty)!!.requiresDesktop)
+        for (field in listOf("files", "directories", "bytes")) {
+            fun replace(value: String) = empty.replace("\"$field\":0", "\"$field\":$value")
+            assertEquals(true, parse(replace("1"))!!.requiresDesktop)
+            for (value in listOf("-1", "null", "\"0\"")) {
+                assertEquals(true, runCatching { parse(replace(value)) }.isFailure)
+            }
+        }
+        assertEquals(true, runCatching { parse("{}") }.isFailure)
+        assertEquals(true, runCatching { parse("""{"workspace":{}}""") }.isFailure)
+    }
+
+    @Test
     fun executorChangesRebindTheActionListWithoutGrantingUnconfirmedChoices() {
         val policy = RemoteSessionActions(Json.parseToJsonElement(REMOTE_TEST_ACTIONS).jsonObject)
         val native = Json.parseToJsonElement("""{"id":"s"}""").jsonObject
@@ -112,7 +129,13 @@ class RemoteSyncUnitTest {
                 val result = when (req["method"]?.jsonPrimitive?.content) {
                     "initialize" -> """{"protocolVersion":1,"hostVersion":"0.1.0","capabilities":{"swarm":false}}"""
                     "session/list" -> """{"actions":$REMOTE_TEST_ACTIONS,"sessions":[{"id":"a","title":"A","modelId":"m","createdAt":1,"lastActivityAt":3},{"id":"b","title":"B","modelId":"m","createdAt":1,"lastActivityAt":2}]}"""
+                    "session/prepareDelete" -> {
+                        assertEquals(setOf("sessionId"), req["params"]!!.jsonObject.keys)
+                        if (sid == "a") """{"workspace":{"version":"v2","files":2,"directories":1,"bytes":312}}"""
+                        else """{"workspace":null}"""
+                    }
                     "session/delete" -> {
+                        assertEquals(setOf("sessionId"), req["params"]!!.jsonObject.keys)
                         webSocket.send("""{"jsonrpc":"2.0","id":$id,"error":{"code":-32000,"message":"busy","data":{"code":"session.workspace_in_use"}}}""")
                         return
                     }
@@ -162,6 +185,10 @@ class RemoteSyncUnitTest {
             assertEquals(PermissionMode.ASK, backend.state.value.remotePlanMode)
             assertEquals(true, backend.setPermissionMode(PermissionMode.AUTO_REVIEW).isFailure)
             assertEquals(2, subscriptions.get())
+            val inspected = backend.prepareDeleteSession("a").getOrThrow()!!
+            assertEquals(312L, inspected.bytes)
+            assertEquals(true, inspected.requiresDesktop)
+            assertEquals(null, backend.prepareDeleteSession("b").getOrThrow())
             assertEquals("Recover files on desktop", backend.deleteSession("b").exceptionOrNull()?.message)
             assertEquals("Recover files on desktop", backend.state.value.bannerError)
             assertEquals("b", backend.state.value.activeSessionId)

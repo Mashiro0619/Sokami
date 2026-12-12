@@ -15,6 +15,7 @@ import type {
   ForkCut,
   Item,
   SessionContent,
+  SessionDeletionChoice,
   SessionSummary,
   SessionTodoItem,
   SessionTodoState,
@@ -96,7 +97,7 @@ export interface SessionsModel {
   readItem(sessionId: SessionId, turnId: TurnId, itemId: ItemId): Promise<void>;
   followOwnTurn(sessionId: SessionId, turnId: TurnId): void;
   rename(id: SessionId, title: string): Promise<void>;
-  remove(id: SessionId): Promise<boolean>;
+  remove(id: SessionId, workspace?: SessionDeletionChoice): Promise<boolean>;
   updateMeta(id: SessionId, patch: SessionMetaPatch): Promise<void>;
   exportMarkdown(id: SessionId, includeToolOutputs?: boolean): Promise<{ markdown: string; suggestedFilename: string }>;
   /** Resolves with the id of the new session, which is in the list by then. The place does not change. */
@@ -1084,9 +1085,10 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
       upsert((await request("session/rename", { sessionId: id, title })).session);
     },
 
-    async remove(id) {
-      if (options.prepareRemoval && !(await options.prepareRemoval(id))) return false;
-      await request("session/delete", { sessionId: id });
+    async remove(id, workspace) {
+      // Populated scratch folders have a separate explicit decision. Never turn a save into permission to delete.
+      if (!workspace && options.prepareRemoval && !(await options.prepareRemoval(id))) return false;
+      await request("session/delete", { sessionId: id, ...(workspace ? { workspace } : {}) });
       forget(id);
       return true;
     },

@@ -6,6 +6,7 @@ import com.mashiro.sokami.core.AuthMode
 import com.mashiro.sokami.core.BackendKind
 import com.mashiro.sokami.core.BackendUiState
 import com.mashiro.sokami.core.ChatAttachment
+import com.mashiro.sokami.core.DeletionWorkspace
 import com.mashiro.sokami.core.ChatAutomationConfig
 import com.mashiro.sokami.core.ClarificationAnswer
 import com.mashiro.sokami.core.ClarificationOption
@@ -544,6 +545,8 @@ class LocalAndroidBackend(
         }
     }
 
+    // Local sessions share the app workspace and SAF tree. Neither is owned or deleted by a session.
+    override suspend fun prepareDeleteSession(sessionId: String): Result<DeletionWorkspace?> = Result.success(null)
     override suspend fun deleteSession(sessionId: String): Result<Unit> = deleteSessionImpl(sessionId)
 
     override suspend fun renameSession(sessionId: String, title: String): Result<Unit> = suspendRunCatching {

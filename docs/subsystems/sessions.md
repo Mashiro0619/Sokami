@@ -13,7 +13,7 @@
 |---|---|---|
 | `session/list` | 取全部会话的摘要 | [会话摘要](#会话摘要) |
 | `session/start`、`session/getSendReceipt`、`session/create`、`session/rename`、`session/setModel` | 新建、改名、切换模型或思考强度 | [新建与修改](#新建与修改) |
-| `session/delete` | 删除会话 | [删除](#删除) |
+| `session/prepareDelete`、`session/delete` | 核对独立工作区并删除会话 | [删除](#删除) |
 | `session/subscribe`、`session/readPage`、`session/readItem`、`session/readCompaction`、`session/unsubscribe` | 订阅会话和回读历史 | [订阅](#订阅) |
 | `turn/start` | 发送一条消息 | [发送](#发送) |
 | `turn/interrupt` | 停止运行中的轮次 | [停止](#停止) |
@@ -674,12 +674,19 @@ interface SessionContent {
 
 ## 删除
 
-`session/delete` 的参数是 `sessionId`。它不可恢复，界面先确认。Host 对本地和远程请求采用同一项文件保护。
+`session/prepareDelete({ sessionId })` 返回 `{ workspace }`。没有独立文件、子目录或登记中的工作副本时，`workspace` 为 `null`。否则返回 `{ version, files, directories, bytes }`。链接计入文件数，字节数只计算常规文件。桌面和远程都能预检，预检不返回路径，也不授予删除权限。
+
+普通删除发送 `session/delete({ sessionId })`。独立目录有内容时，只有桌面能在同一请求中显式提供 `workspace`。选择保留会话不会发起删除。
+
+| 桌面选择 | 请求中的 `workspace` |
+|---|---|
+| 导出后删除 | `{ action: "export", version, targetPath }` |
+| 删除会话及文件 | `{ action: "discard", version }` |
 
 1. 检查会话的独立目录是否有未保存或待恢复的工作副本，包括已断线窗口上报的占用。遇到占用返回 `session.workspace_in_use`，保留会话。错误响应不包含文件路径。
-2. 有运行中的轮次时，按[停止](#停止)结束它，中断原因是 `user`。停止期间新增的占用也会阻止删除。
-3. 核对占用后中止标题请求，在同一数据库事务中删除会话事件、摘要和草稿。
-4. 等待相关进程和资源释放。清理独立目录前再次检查注册项目与工作副本，保留仍被使用的目录。此时数据库删除已经提交。
+2. 缺少必要选择或远程提交了工作区选择，返回 `session.workspace_confirmation_required`。有运行中的轮次时，按[停止](#停止)结束它，中断原因是 `user`。停止期间新增的占用也会阻止删除。
+3. 核对文件版本，执行用户选择的导出并逐项复核。工作区变动返回 `session.workspace_changed`，导出或验证失败返回 `session.workspace_export_failed`。两种情况均保留原会话和工作区。核对通过后中止标题请求，在同一数据库事务中删除会话事件、摘要和草稿。
+4. 等待相关进程和资源释放。数据库提交后，再次核对注册项目、工作副本、独立目录与导出内容。只清理批准清单内的文件，只移除空目录。出现新增内容、修改或清理失败时，保留剩余文件，并通过 `session/workspaceRetained` 向本地窗口提供位置。
 5. 发 `session/removed` 给所有完成握手的连接，清掉所有连接对它的订阅，然后返回 `{}`。
 
 - 第 2 步照常发出 `item/completed`、`turn/completed`，随后才是 `session/removed`。

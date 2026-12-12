@@ -144,6 +144,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     apply(inner: Context) {
       sessions = inner.sessions;
       inner.sessions.registerWorkspaceClaimCheck((contains) => claims.blocks(contains));
+      inner.sessions.registerWorkspaceExporter((id, target, signal) => service.exportSession(id, target, signal));
       inner.on("sessions/workspaceMutated", (projectId, sessionId) => {
         if (projectId) service.invalidateFiles({ project: projectId });
         else if (sessionId) service.invalidateFiles({ session: sessionId });

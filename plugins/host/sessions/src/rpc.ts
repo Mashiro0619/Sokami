@@ -23,6 +23,7 @@ import {
   SESSION_ACTIONS,
   type SessionAction,
   type SessionActionPolicy,
+  SessionErrorCode,
   SessionLimits,
 } from "./protocol.ts";
 import { createSendReceipts } from "./send-receipts.ts";
@@ -95,7 +96,20 @@ export const sessionForkSchema: z.ZodType<ParamsOf<"session/fork">> = z.strictOb
   workspace: z.union([z.literal("project"), sessionId]).exactOptional(),
 });
 
-export const sessionDeleteSchema: z.ZodType<ParamsOf<"session/delete">> = z.strictObject({ sessionId });
+const workspaceVersion = z.string().regex(/^[a-f0-9]{64}$/);
+export const sessionDeleteSchema: z.ZodType<ParamsOf<"session/delete">> = z.strictObject({
+  sessionId,
+  workspace: z
+    .discriminatedUnion("action", [
+      z.strictObject({ action: z.literal("discard"), version: workspaceVersion }),
+      z.strictObject({
+        action: z.literal("export"),
+        version: workspaceVersion,
+        targetPath: z.string().min(1).max(32767),
+      }),
+    ])
+    .exactOptional(),
+});
 
 export const sessionSubscribeSchema: z.ZodType<ParamsOf<"session/subscribe">> = z.strictObject({
   sessionId,
@@ -388,12 +402,26 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
       return sessions.rewind(id, throughTurnId, { origin: call.origin });
     },
   });
-  rpc.method("session/delete", {
-    params: sessionDeleteSchema,
+  rpc.method("session/prepareDelete", {
+    params: z.strictObject({ sessionId }),
     allowRemote: true,
     handler: async ({ sessionId: id }, call) => {
       assertRemoteAction(call, sessions, id, "session/delete");
-      await sessions.delete(id);
+      return { workspace: await sessions.prepareDelete(id, call.signal) };
+    },
+  });
+  rpc.method("session/delete", {
+    params: sessionDeleteSchema,
+    allowRemote: true,
+    handler: async ({ sessionId: id, workspace }, call) => {
+      assertRemoteAction(call, sessions, id, "session/delete");
+      if (workspace && call.origin !== "local") {
+        throw new SokamiError(
+          SessionErrorCode.workspaceConfirmationRequired,
+          "Confirm workspace deletion on the desktop",
+        );
+      }
+      await sessions.delete(id, workspace, call.signal);
       return {};
     },
   });

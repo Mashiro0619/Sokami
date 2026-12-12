@@ -40,5 +40,8 @@ export function removeError(error: unknown): ShownError | null {
   const code = businessCode(error);
   if (code === NOT_FOUND) return null;
   if (code === "session.workspace_in_use") return { message: "sessions.delete.occupied", details: null };
+  if (code === "session.workspace_changed" || code === "session.workspace_confirmation_required")
+    return { message: "sessions.delete.changed", details: null };
+  if (code === "session.workspace_export_failed") return { message: "sessions.delete.exportFailed", details: null };
   return { message: "sessions.delete.failed", details: errorText(error) };
 }

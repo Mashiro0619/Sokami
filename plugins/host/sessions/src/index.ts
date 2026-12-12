@@ -385,6 +385,8 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     getSettings: () => settings,
     dataDir: () => dataDir,
     os: osString,
+    onWorkspaceRetained: (sessionId, path) =>
+      rpc.notifyOrigin("local", "session/workspaceRetained", { sessionId, path }),
     onSessionCreated: (sessionId, meta) => {
       ctx.emit("sessions/created", sessionId, meta);
     },

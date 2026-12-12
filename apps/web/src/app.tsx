@@ -24,7 +24,13 @@ import type {
   PlanDecision,
 } from "@sokami/host-permissions/protocol";
 import type { Project } from "@sokami/host-projects/protocol";
-import type { QueuedMessage, SessionAction, SessionActionPolicy, SessionSummary } from "@sokami/host-sessions/protocol";
+import type {
+  QueuedMessage,
+  SessionAction,
+  SessionActionPolicy,
+  SessionDeletionPreview,
+  SessionSummary,
+} from "@sokami/host-sessions/protocol";
 import type { SwarmSnapshot, SwarmTaskStatus } from "@sokami/host-swarm/protocol";
 import { businessCode } from "@sokami/rpc";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@sokami/ui-desktop/components/dialog";
@@ -230,6 +236,7 @@ export function App() {
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [showArchive, setShowArchive] = useState(false);
+  const [deleteCheck, setDeleteCheck] = useState<"checking" | "ready" | "failed" | SessionDeletionPreview>("checking");
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const deleteTrigger = useRef<HTMLButtonElement | null>(null);
   const deleteCancel = useRef<HTMLButtonElement>(null);
@@ -267,6 +274,33 @@ export function App() {
 
   const t = useMemo(() => createTranslator(locale), [locale]);
   tRef.current = t;
+
+  useEffect(() => {
+    const peer = clientRef.current;
+    setDeleteCheck("checking");
+    setDeleteError(null);
+    if (!deleteTarget || !peer || connState.phase !== "connected") return;
+    const controller = new AbortController();
+    void peer
+      .request("session/prepareDelete", { sessionId: deleteTarget.id }, controller.signal)
+      .then(({ workspace }) => {
+        if (controller.signal.aborted || clientRef.current !== peer) return;
+        if (workspace === null) setDeleteCheck("ready");
+        else if (
+          workspace &&
+          [workspace.files, workspace.directories, workspace.bytes].every((n) => Number.isSafeInteger(n) && n >= 0)
+        )
+          setDeleteCheck(workspace);
+        else setDeleteCheck("failed");
+      })
+      .catch((error) => {
+        if (controller.signal.aborted || clientRef.current !== peer) return;
+        setDeleteCheck("failed");
+        if (businessCode(error) === "session.workspace_in_use")
+          setDeleteError(tRef.current("sidebar.workspaceOccupied"));
+      });
+    return () => controller.abort();
+  }, [deleteTarget, connState.phase]);
 
   const boardDrafts = useMemo(
     () =>
@@ -1144,22 +1178,38 @@ export function App() {
   const handleDeleteSession = async (target: SessionSummary): Promise<void> => {
     const client = clientRef.current;
     const latest = sessionsRef.current.find((s) => s.id === target.id);
-    if (client === null || deleting || !connected || !latest || !permits(latest, "session/delete")) return;
+    if (
+      client === null ||
+      deleteCheck !== "ready" ||
+      target !== deleteTarget ||
+      deleting ||
+      !connected ||
+      !latest ||
+      !permits(latest, "session/delete")
+    )
+      return;
     setDeleteError(null);
     setDeleting(true);
     try {
       await client.request("session/delete", { sessionId: target.id });
-      setDeleteTarget(null);
+      if (clientRef.current === client) setDeleteTarget((current) => (current === target ? null : current));
     } catch (error) {
+      if (clientRef.current !== client) return;
+      const code = businessCode(error);
+      setDeleteCheck("failed");
       setDeleteError(
-        businessCode(error) === "session.workspace_in_use"
+        code === "session.workspace_in_use"
           ? t("sidebar.workspaceOccupied")
-          : error instanceof Error
-            ? error.message
-            : String(error),
+          : code === "session.workspace_changed" ||
+              code === "session.workspace_confirmation_required" ||
+              code === "session.workspace_export_failed"
+            ? t("sidebar.workspaceChanged")
+            : error instanceof Error
+              ? error.message
+              : String(error),
       );
     } finally {
-      setDeleting(false);
+      if (clientRef.current === client) setDeleting(false);
     }
   };
 
@@ -1319,6 +1369,7 @@ export function App() {
         onDelete={(session, trigger) => {
           deleteTrigger.current = trigger;
           setDeleteError(null);
+          setDeleteCheck("checking");
           setDeleteTarget(session);
         }}
       />
@@ -1911,7 +1962,20 @@ export function App() {
           >
             <DialogTitle>{t("sidebar.deleteSession")}</DialogTitle>
             <DialogDescription className="break-words text-sm text-muted">
-              {t("sidebar.deleteConfirm", { title: deleteTarget?.title.trim() || t("sidebar.untitled") })}
+              {!connected
+                ? t("conn.disconnected")
+                : deleteCheck === "checking"
+                  ? t("sidebar.checkingFiles")
+                  : deleteCheck === "failed"
+                    ? t("sidebar.checkAgain")
+                    : deleteCheck === "ready"
+                      ? t("sidebar.deleteConfirm", { title: deleteTarget?.title.trim() || t("sidebar.untitled") })
+                      : t("sidebar.hasFiles", {
+                          title: deleteTarget?.title.trim() || t("sidebar.untitled"),
+                          files: deleteCheck.files.toLocaleString(locale),
+                          directories: deleteCheck.directories.toLocaleString(locale),
+                          bytes: deleteCheck.bytes.toLocaleString(locale),
+                        })}
             </DialogDescription>
             {deleteError && (
               <p role="alert" className="break-words text-sm text-danger">
@@ -1928,16 +1992,31 @@ export function App() {
               >
                 {t("sidebar.cancel")}
               </button>
-              <button
-                type="button"
-                disabled={deleting || !connected}
-                onClick={() => {
-                  if (deleteTarget) void handleDeleteSession(deleteTarget);
-                }}
-                className="min-h-11 rounded-xl bg-danger-solid px-4 text-white hover:opacity-90 disabled:opacity-50"
-              >
-                {t("sidebar.confirmDelete")}
-              </button>
+              {connected && deleteCheck === "failed" && (
+                <button
+                  type="button"
+                  className="min-h-11 rounded-xl border border-border px-4 text-fg hover:bg-surface-2"
+                  onClick={() => {
+                    setDeleteError(null);
+                    // A fresh target reruns preflight and invalidates the previous request.
+                    setDeleteTarget((current) => current && { ...current });
+                  }}
+                >
+                  {t("chat.retry")}
+                </button>
+              )}
+              {connected && deleteCheck === "ready" && (
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => {
+                    if (deleteTarget) void handleDeleteSession(deleteTarget);
+                  }}
+                  className="min-h-11 rounded-xl bg-danger-solid px-4 text-white hover:opacity-90 disabled:opacity-50"
+                >
+                  {t("sidebar.confirmDelete")}
+                </button>
+              )}
             </div>
           </DialogContent>
         </Dialog>

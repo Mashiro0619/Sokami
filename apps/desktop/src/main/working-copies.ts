@@ -68,7 +68,8 @@ export class DocumentCloseCoordinator {
       };
       const paths = await askAll("inspect");
       if (paths.length) {
-        const decision = await this.options.choose(paths, windowId);
+        const decision =
+          scope && "saveOnly" in scope && scope.saveOnly ? "save" : await this.options.choose(paths, windowId);
         if (decision === "cancel") return false;
         const remaining = await askAll(decision);
         if (remaining.length) throw new Error("Unresolved documents");

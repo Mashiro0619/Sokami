@@ -4,6 +4,7 @@ import com.mashiro.sokami.core.ApprovalDecision
 import com.mashiro.sokami.core.BackendKind
 import com.mashiro.sokami.core.BackendUiState
 import com.mashiro.sokami.core.ChatAttachment
+import com.mashiro.sokami.core.DeletionWorkspace
 import com.mashiro.sokami.core.ConnectionPhase
 import com.mashiro.sokami.core.DraftConflict
 import com.mashiro.sokami.core.DraftQuote
@@ -114,6 +115,7 @@ class AppPhase6UnitTest {
             return Result.success(s)
         }
 
+        override suspend fun prepareDeleteSession(sessionId: String): Result<DeletionWorkspace?> = Result.success(null)
         override suspend fun deleteSession(sessionId: String): Result<Unit> {
             deletedSessions.add(sessionId)
             return Result.success(Unit)

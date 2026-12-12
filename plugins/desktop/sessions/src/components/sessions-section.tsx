@@ -124,11 +124,13 @@ export function SessionsSection(props: SectionProps) {
       {removing === null || target === undefined ? null : (
         <DeleteDialog
           key={target.id}
+          sessionId={target.id}
+          onPrepare={props.onPrepareDelete}
           title={target.title === "" ? t("sessions.row.untitled") : target.title}
           running={target.lastTurn?.status === "running"}
           connected={connected}
           t={t}
-          onConfirm={() => onConfirmDelete(target.id)}
+          onConfirm={(decision) => onConfirmDelete(target.id, decision)}
           onClose={() => {
             actions.closeRemove();
             // Cancelled: back to the row the dialog was asked for from.

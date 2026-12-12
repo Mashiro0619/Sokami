@@ -483,6 +483,7 @@ class RemoteDesktopBackend(
     override suspend fun forgetDraftSend(target: RemoteSendTarget, draft: SessionDraft) = sends.forget(target, draft)
     override suspend fun createSession(projectId: String?, modelId: String, reasoning: ReasoningLevel, permissionMode: PermissionMode?): Result<SessionSummary> =
         createSessionImpl(projectId, modelId, reasoning, permissionMode)
+    override suspend fun prepareDeleteSession(sessionId: String) = prepareDeleteSessionImpl(sessionId)
     override suspend fun deleteSession(sessionId: String): Result<Unit> = deleteSessionImpl(sessionId)
     override suspend fun renameSession(sessionId: String, title: String): Result<Unit> = renameSessionImpl(sessionId, title)
     override suspend fun pinSession(sessionId: String, pinned: Boolean): Result<Unit> = pinSessionImpl(sessionId, pinned)

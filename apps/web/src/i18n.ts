@@ -59,6 +59,11 @@ export const zhCN = {
   "sidebar.running": "运行中",
   "sidebar.pendingCount": "{count} 待处理",
   "sidebar.deleteSession": "删除会话",
+  "sidebar.checkingFiles": "正在检查独立会话目录…",
+  "sidebar.checkAgain": "请重新检查会话目录后再确认删除。",
+  "sidebar.hasFiles":
+    "「{title}」的独立目录有 {files} 个文件、{directories} 个子目录，共 {bytes} 字节。请在桌面端选择保留会话、导出后删除或连同文件删除。",
+  "sidebar.workspaceChanged": "目录已变化或需要在桌面端确认。文件未被远程删除。",
   "sidebar.workspaceOccupied": "此会话仍有未保存或待恢复的文件。请先在桌面处理，再重试删除。",
   "sidebar.deleteConfirm": "确认删除会话「{title}」？此操作不可撤销。",
   "sidebar.cancel": "取消",
@@ -345,6 +350,11 @@ export const enUS: Record<WebMessageKey, string> = {
   "sidebar.running": "Running",
   "sidebar.pendingCount": "{count} pending",
   "sidebar.deleteSession": "Delete session",
+  "sidebar.checkingFiles": "Checking the session folder…",
+  "sidebar.checkAgain": "Check the session folder again before confirming deletion.",
+  "sidebar.hasFiles":
+    "“{title}” has a dedicated folder. Files: {files}. Subfolders: {directories}. Size: {bytes} bytes. Use the desktop app to keep the session, export before deleting, or delete it with its files.",
+  "sidebar.workspaceChanged": "The folder changed or needs confirmation on desktop. No files were deleted remotely.",
   "sidebar.workspaceOccupied": "Resolve unsaved or recoverable files in the desktop app before deleting this session.",
   "sidebar.deleteConfirm": 'Delete session "{title}"? This cannot be undone.',
   "sidebar.cancel": "Cancel",

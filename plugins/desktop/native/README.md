@@ -272,6 +272,8 @@ preload 与主进程一侧（来源的核对、参数的校验、对话框与窗
 
 `window.updateDirtyDocuments` 通知主进程本窗口是否有未保存代码。`onDocumentClose` 与 `replyDocumentClose` 处理按窗口、项目或会话限定范围的关闭检查。主进程只接收文件路径及处理结果。每次询问和确认分别使用请求 ID，并按检查批次复核文档修订。`prepareDocumentRemoval` 返回 `false` 时禁止继续移除。
 
+已在[会话删除窗口](../sessions/README.md#删除会话)选择保存时，`prepareDocumentRemoval({ sessionId, saveOnly: true })` 仅保存该会话的工作副本，不再询问是否放弃。返回成功只表示保存检查通过，删除权限仍由 Host 单独核对。
+
 `storage.inspectTarget` 的成功结果使用 `empty` 或 `has_sokami_data` 分类。`dedicatedSubdirectory` 表示目标是为所选普通目录准备的新子目录，确认与提交都应使用返回的 `target`。`canRemoveOld` 为真且用户明确选择时，迁移请求才能设置 `removeOld`。详见[迁移和清理](../../../apps/desktop/README.md#迁移和清理)。
 
 更新状态区分 NSIS、便携版、绿色版、macOS、Linux 和开发环境。`unsupported` 或 `error` 带 `downloadPageUrl` 时可打开配置的发布页，只有 `available.canAutoInstall` 为真时展示应用内下载。详见[发布与更新](../../../docs/releases.md)。

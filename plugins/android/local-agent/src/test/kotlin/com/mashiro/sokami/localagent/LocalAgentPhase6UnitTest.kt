@@ -337,7 +337,10 @@ class LocalAgentPhase6UnitTest {
             backend.archiveSession(s1.id, false).getOrThrow()
             assertNull("Unarchived session must clear archivedAt", backend.state.value.sessions.first { it.id == s1.id }.archivedAt)
 
+            val sharedFile = File(wsDir, "user-code.kt").apply { writeText("retained") }
+            assertNull(backend.prepareDeleteSession(forked.id).getOrThrow())
             backend.deleteSession(forked.id).getOrThrow()
+            assertEquals("retained", sharedFile.readText())
             assertFalse(backend.state.value.sessions.any { it.id == forked.id })
         } finally {
             scope.cancel()

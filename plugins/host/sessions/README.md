@@ -92,7 +92,8 @@ interface SessionService {
 | `rename(sessionId, title)` | `session/rename` | 改标题。`title` 是 schema 去掉首尾空白之后的值；与当前标题相同时不写库，原样返回摘要 | `session.not_found` | 标题变了时：追加 `session.renamed`（`source` 为 `user`），更新摘要的 `title`，通知 `session/updated`。此后这个会话不再自动生成标题 |
 | `setModel(sessionId, modelId, reasoning, protocol?)` | `session/setModel` | 改会话选定的模型、思考强度与显式线协议（`protocol` 省略时视为 `null`，即跟随模型默认）。三项都没变时不写库，原样返回摘要。轮次运行中可以调用，进行中的请求不受影响 | `session.not_found`；`model.not_found`；`-32602`（同 `create`） | 有变化时：追加 `session.model_changed`，更新摘要，通知 `session/updated` |
 | `fork(sessionId, turnId, cut, options?)` | `session/fork` | 在一个轮次处分叉出一个新会话，返回新会话的摘要。过程见[分叉](#分叉) | `session.not_found`；`turn.not_found`；`turn.not_ended`：`cut` 为 `after` 而这个轮次还没有结束 | 一个事务：把来源的事件复制到新会话名下，追加 `session.forked` 以及带过来的标题与选择，插入摘要行，`cut` 为 `before` 时写入草稿；发出 `sessions/created(targetId, { origin, sourceSessionId })` 供 `permissions` 夹紧分叉与远端模式。通知 `session/updated`（新会话）。来源的行不变 |
-| `delete(sessionId)` | `session/delete` | 删除会话，目录清理条件见[删除](#删除) | `session.not_found`、`session.workspace_in_use` 或事务错误 | 停止运行中的轮次与标题请求，在同一事务删除事件、摘要、草稿，通知 `session/removed` 并清掉订阅 |
+| `prepareDelete(sessionId, signal?)` | `session/prepareDelete` | 返回独立目录摘要或 `null` | 见[删除](#删除) | 只读 |
+| `delete(sessionId, workspace?, signal?)` | `session/delete` | 删除会话，目录清理条件见[删除](#删除) | 见[删除](#删除) | 停止运行中的轮次与标题请求，在同一事务删除事件、摘要、草稿，通知 `session/removed` 并清掉订阅 |
 | `subscribe(connection, sessionId, afterSeq?)` | `session/subscribe` | 让这条连接订阅 `topic` `session:<会话 ID>`，返回[会话内容](#会话内容的读出) | `session.not_found`；`-32602`：`afterSeq` 大于这个会话最后一条事件的 `seq`。失败时不登记订阅 | `ctx.rpc.subscribe(connection, topic)`。旧库可能补建投影，不发通知 |
 | `unsubscribe(connection, sessionId)` | `session/unsubscribe` | 取消订阅。连接没有订阅它、会话已经不存在时也成功 | 不失败 | `ctx.rpc.unsubscribe(connection, topic)` |
 | `startTurn(sessionId, input)` | `turn/start` | 发送一条消息，返回新轮次的 ID。过程见[发送与重试](#发送与重试) | `session.not_found`、`turn.already_running`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported` | 发送事务；通知；开始模型请求 |
@@ -207,9 +208,11 @@ interface RunningTurn {
 
 ### 删除
 
-`delete(sessionId)` 的事务顺序和目录清理条件见[会话删除](../../../docs/subsystems/sessions.md#删除)。同一会话的并发删除等待先到请求完成，再重新查找摘要。
+删除的事务顺序、保护条件和业务错误见[会话删除](../../../docs/subsystems/sessions.md#删除)。同一会话的并发删除等待先到请求完成，再重新查找摘要。插件或工具直接调用 `delete(sessionId)` 也不能清理有内容的独立工作区。
 
 `ctx.sessions.registerWorkspaceClaimCheck(check)` 注册同步占用检查，返回解除函数。检查器将编辑文件路径传给 `contains`，只要有一项属于目标独立目录便返回 `true`。匹配使用规范路径和完整目录边界，前缀相同的另一目录不受影响。
+
+`ctx.sessions.registerWorkspaceExporter(exporter)` 由 [workspace](../workspace/README.md) 注册。会话服务在调用前核对目标目录和源清单，导出后重新读取两端。清单按路径排序，计入空目录、链接目标和常规文件的 SHA-256，源版本还包括文件身份与修改时间。检查或清理时不跟随目录链接，导出后会改变指向的链接会阻止删除。
 
 ### 分叉
 
@@ -271,7 +274,7 @@ interface RunningTurn {
 
 ### 方法
 
-下表只列业务错误（`-32000`）的 `data.code`。除 `session/delete`、`session/compact`、`session/setExecutor` 与 `turn/interrupt` 外均为同步处理，均不响应取消。
+下表列出业务错误（`-32000`）的 `data.code`。删除流程的取消信号只在提交会话删除事务前生效。
 
 | 方法 | 调用方 | 参数 | 返回 | `data.code` | 引发的通知 | 响应取消 |
 |---|---|---|---|---|---|---|
@@ -289,7 +292,8 @@ interface RunningTurn {
 | `session/inspectContext` | 桌面 `context` / 远程 | `{ sessionId }` | `ContextInspection`（远端调用自动脱敏宿主绝对路径） | `session.not_found`、`permission.forbidden`（远端外部执行器） | 无 | 否 |
 | `session/compact` | 桌面 `context` / 远程 | `{ sessionId, instructions? }` | `{ compaction: CompactionEntry }` | `session.not_found`、`turn.already_running`、`session.compaction_running`、`permission.forbidden`（远端外部执行器） | `session/compactionUpdated`、`session/contextUsage`、`session/statsUpdated` | 否 |
 | `session/refreshPrompt` | 桌面 `context` / 远程 | `{ sessionId }` | `{ revision, updated }` | `session.not_found`、`turn.already_running`、`session.compaction_running`、`permission.forbidden`（远端外部执行器） | 有变化时追加 `system.snapshot`/`tools.declared` 并推 `session/contextUsage` | 否 |
-| `session/delete` | 桌面 `sessions` / 远程 | `{ sessionId }` | `{}` | `session.not_found`、`session.workspace_in_use` | 有运行中的轮次时先是它的 `item/completed`、`turn/completed`、`session/updated`，最后 `session/removed` | 否 |
+| `session/prepareDelete` | 桌面 `sessions` / 远程 | `{ sessionId }` | `{ workspace: SessionDeletionPreview \| null }` | 见[删除](#删除) | 无 | 是 |
+| `session/delete` | 桌面 `sessions` / 远程 | `{ sessionId, workspace? }` | `{}` | 见[删除](#删除) | 停止通知、可选的本地目录保留通知，最后是 `session/removed` | 提交前 |
 | `session/subscribe` | 桌面及远程 | `{ sessionId, afterSeq? }` | `SessionContent`，含订阅水位、最近一页或有变化的轮次 | `session.not_found`、`session.history_stale`、越界 `-32602` | 无 | 否 |
 | `session/readPage` | 桌面及远程 | `{ sessionId, cursor }` | 更早一页，可能与当前页共享一轮 | `session.not_found`、`session.history_stale` | 无 | 否 |
 | `session/readCompaction` | 桌面及远程 | `{ sessionId, itemId, version, offset }` | `{ chunk, nextOffset }`，按 [时间线规则](../../../docs/subsystems/sessions.md#订阅) 读取延后加载的摘要 | `session.not_found`、`session.history_stale` | 无 | 否 |
@@ -386,6 +390,7 @@ export type TurnErrorCode = (typeof TurnErrorCode)[keyof typeof TurnErrorCode];
 |---|---|---|
 | `session/updated` | `ctx.rpc.notify` | `{ session: SessionSummary }` |
 | `session/removed` | `ctx.rpc.notify` | `{ sessionId }` |
+| `session/workspaceRetained` | `ctx.rpc.notifyOrigin("local", …)` | `{ sessionId, path }` |
 | `turn/started` | `ctx.rpc.notifyTopic` | `{ sessionId, seq, turn: Turn }` |
 | `item/started` | `ctx.rpc.notifyTopic` | `{ sessionId, seq, turnId, item: Item }` |
 | `item/delta` | `ctx.rpc.notifyTopic` | `{ sessionId, turnId, itemId, delta }`，`delta` 是模型流增量（`text.delta`、`thinking.delta`、`toolcall.start`、`toolcall.delta`、`block.end`、`retrying`）、工具实时输出/前置阶段（`tool.delta`、`tool.phase`）或外部执行器流增量（`executor.*`） |

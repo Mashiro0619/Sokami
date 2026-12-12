@@ -524,7 +524,6 @@ fun SokamiAppShell(
                         }
                     },
                     onExportMarkdown = { exportActiveSessionToClipboard() },
-                    onDeleteSession = { target -> scope.launch { activeBackend.deleteSession(target.id) } },
                     onOpenSettings = {
                         scope.launch { drawerState.close() }
                         navigateToSettings(if (isTwoPane) SettingsSection.APPEARANCE else null)
@@ -836,7 +835,6 @@ private fun DrawerSliceHost(
     onForkSession: (String) -> Unit,
     onCompactSession: (String) -> Unit,
     onExportMarkdown: () -> Unit,
-    onDeleteSession: (com.mashiro.sokami.core.SessionSummary) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val drawerUiState by activeBackend.collectUiSlice { it.toDrawerSlice() }
@@ -860,7 +858,8 @@ private fun DrawerSliceHost(
         onForkSession = onForkSession,
         onCompactSession = onCompactSession,
         onExportMarkdown = onExportMarkdown,
-        onDeleteSession = onDeleteSession,
+        onPrepareDelete = activeBackend::prepareDeleteSession,
+        onDeleteSession = activeBackend::deleteSession,
         onOpenSettings = onOpenSettings,
     )
 }

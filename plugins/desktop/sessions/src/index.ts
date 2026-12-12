@@ -132,6 +132,20 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   // Notifications first, then the read: nothing that happens in between is missed.
   host.onNotification("session/updated", (payload) => model.applySessionUpdated(payload));
   host.onNotification("session/removed", (payload) => model.applySessionRemoved(payload));
+  host.onNotification("session/workspaceRetained", ({ path }) => {
+    toast.warning(i18n.t("sessions.delete.retained"), {
+      description: path,
+      duration: Number.POSITIVE_INFINITY,
+      action: {
+        label: i18n.t("sessions.delete.reveal"),
+        onClick: () => {
+          void native?.shell.showItemInFolder(path).catch(() => {
+            toast.error(i18n.t("sessions.delete.revealFailed"), { description: path });
+          });
+        },
+      },
+    });
+  });
   host.onNotification("turn/started", (payload) => model.applyTurnStarted(payload));
   host.onNotification("turn/completed", (payload) => model.applyTurnCompleted(payload));
   host.onNotification("item/started", (payload) => model.applyItemStarted(payload));
@@ -363,6 +377,28 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   );
   const renameCommand = ctx.commands.state("sessions.rename", undefined);
   const deleteCommand = ctx.commands.state("sessions.delete", undefined);
+  const onPrepareDelete: ListInjected["onPrepareDelete"] = async (sessionId, signal) =>
+    (await host.request("session/prepareDelete", { sessionId }, { signal })).workspace;
+  const onConfirmDelete: ListInjected["onConfirmDelete"] = async (sessionId, decision) => {
+    if (!decision) return commands.confirmRemove(sessionId);
+    const { action, version } = decision;
+    if (action === "discard") return commands.confirmRemove(sessionId, { action, version });
+    const bridge = native;
+    if (!bridge || !(await bridge.window.prepareDocumentRemoval({ sessionId, saveOnly: true }))) {
+      return { message: "sessions.delete.saveFailed", details: null };
+    }
+    if (action === "keep") {
+      store.actions.closeRemove();
+      toast(i18n.t("sessions.delete.kept"));
+      return null;
+    }
+    const targetPath = await bridge.dialog.pickFolder({ title: i18n.t("sessions.delete.exportFolder") });
+    if (targetPath === null) {
+      store.actions.closeRemove();
+      return null;
+    }
+    return commands.confirmRemove(sessionId, { action, version, targetPath });
+  };
   const listInjected = (): ListInjected => ({
     sources: {
       sessions: model.listSource,
@@ -400,7 +436,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     onRename: (sessionId) => void ctx.commands.run("sessions.rename", { sessionId }),
     onDelete: (sessionId) => void ctx.commands.run("sessions.delete", { sessionId }),
     onSubmitRename: commands.submitRename,
-    onConfirmDelete: commands.confirmRemove,
+    onPrepareDelete,
+    onConfirmDelete,
     onRetry: () => void model.reload(),
   });
   ctx.slots.register(
@@ -433,7 +470,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           await model.updateMeta(sessionId, { archived: false });
           toast(i18n.t("sessions.archive.restoredToast"));
         },
-        onConfirmDelete: commands.confirmRemove,
+        onPrepareDelete,
+        onConfirmDelete,
         onRetry: () => void model.reload(),
       }),
     },

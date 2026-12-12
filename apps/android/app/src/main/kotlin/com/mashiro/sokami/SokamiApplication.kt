@@ -330,6 +330,9 @@ class AppContainer(private val appContext: Context) {
             formatRpcError = { code ->
                 when (code) {
                     "session.workspace_in_use" -> localizedContext().getString(UiR.string.remote_err_workspace_in_use)
+                    "session.workspace_confirmation_required" -> localizedContext().getString(UiR.string.remote_err_workspace_confirmation)
+                    "session.workspace_changed" -> localizedContext().getString(UiR.string.remote_err_workspace_changed)
+                    "session.workspace_export_failed" -> localizedContext().getString(UiR.string.remote_err_workspace_export_failed)
                     else -> null
                 }
             },

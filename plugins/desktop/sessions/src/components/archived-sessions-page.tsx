@@ -46,6 +46,7 @@ export function ArchivedSessionsPage({
   useConnection,
   onOpen,
   onUnarchive,
+  onPrepareDelete,
   onConfirmDelete,
   onRetry,
 }: ArchivedPageProps) {
@@ -282,12 +283,14 @@ export function ArchivedSessionsPage({
       {deleting === null ? null : (
         <DeleteDialog
           key={deleting.id}
+          sessionId={deleting.id}
+          onPrepare={onPrepareDelete}
           title={deleting.title === "" ? t("sessions.row.untitled") : deleting.title}
           running={deleting.lastTurn?.status === "running"}
           connected={connected}
           t={t}
-          onConfirm={async () => {
-            const outcome = await onConfirmDelete(deleting.id);
+          onConfirm={async (decision) => {
+            const outcome = await onConfirmDelete(deleting.id, decision);
             if (outcome === null) setDeleting(null);
             return outcome;
           }}

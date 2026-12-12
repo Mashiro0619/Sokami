@@ -81,6 +81,8 @@ interface SessionBackend {
         permissionMode: PermissionMode? = null,
     ): Result<SessionSummary>
 
+    /** A null workspace is affirmative. Failure never grants permission to delete. */
+    suspend fun prepareDeleteSession(sessionId: String): Result<DeletionWorkspace?>
     suspend fun deleteSession(sessionId: String): Result<Unit>
     suspend fun renameSession(sessionId: String, title: String): Result<Unit>
     suspend fun pinSession(sessionId: String, pinned: Boolean): Result<Unit> =
@@ -183,6 +185,10 @@ interface SessionBackend {
     suspend fun updateSwarmTask(taskId: String, status: SwarmTaskStatus, note: String? = null): Result<Unit>
 
     fun clearBannerError()
+}
+
+data class DeletionWorkspace(val version: String, val files: Long, val directories: Long, val bytes: Long) {
+    val requiresDesktop: Boolean get() = files > 0L || directories > 0L || bytes > 0L
 }
 
 class HistoryEntryTooLarge : IllegalStateException("History entry exceeds the Android memory limit")

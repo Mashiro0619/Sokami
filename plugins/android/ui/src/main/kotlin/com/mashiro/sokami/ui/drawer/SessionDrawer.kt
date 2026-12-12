@@ -63,6 +63,7 @@ import androidx.compose.material3.TextButton
 import com.mashiro.sokami.ui.navigation.MessageSearchUiState
 import com.mashiro.sokami.core.SearchHit
 import com.mashiro.sokami.core.SessionSummary
+import com.mashiro.sokami.core.DeletionWorkspace
 import com.mashiro.sokami.core.SessionAction
 import com.mashiro.sokami.core.TurnStatus
 import com.mashiro.sokami.ui.R
@@ -138,7 +139,8 @@ fun ExpressiveSessionDrawer(
     onForkSession: (String) -> Unit,
     onCompactSession: (String) -> Unit,
     onExportMarkdown: () -> Unit,
-    onDeleteSession: (SessionSummary) -> Unit,
+    onPrepareDelete: suspend (String) -> Result<DeletionWorkspace?>,
+    onDeleteSession: suspend (String) -> Result<Unit>,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -149,7 +151,7 @@ fun ExpressiveSessionDrawer(
     val searchState = rememberTextFieldState()
     val query = searchState.text.toString().trim()
     var renameTarget by remember { mutableStateOf<SessionSummary?>(null) }
-    var deleteTarget by remember { mutableStateOf<SessionSummary?>(null) }
+    var deleteTarget by remember(activeBackend, uiState.connection?.serverOrigin) { mutableStateOf<SessionSummary?>(null) }
 
     val searchHits = messageSearch.result.hits.takeIf { query == messageSearch.query }.orEmpty()
     val loading = query.isNotBlank() && (query != messageSearch.query || messageSearch.loading)
@@ -578,20 +580,65 @@ fun ExpressiveSessionDrawer(
     }
 
     deleteTarget?.let { target ->
-        SokamiExpressiveDialog(
-            onDismissRequest = { deleteTarget = null },
-            title = stringResource(R.string.drawer_delete_title),
-            body = stringResource(R.string.drawer_delete_body, target.title.ifBlank { stringResource(R.string.drawer_untitled) }),
-            icon = SokamiIcons.Delete,
-            destructive = true,
-            confirmLabel = stringResource(R.string.action_delete),
-            dismissLabel = stringResource(R.string.action_cancel),
-            onConfirm = {
-                deleteTarget = null
-                onDeleteSession(target)
-            },
-        )
+        SessionDeletionDialog(target, activeBackend, onPrepareDelete, onDeleteSession) { deleteTarget = null }
     }
+}
+
+@Composable
+private fun SessionDeletionDialog(
+    target: SessionSummary,
+    backend: BackendKind,
+    prepare: suspend (String) -> Result<DeletionWorkspace?>,
+    delete: suspend (String) -> Result<Unit>,
+    close: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var attempt by remember(target.id) { mutableStateOf(0) }
+    var check by remember(target.id, attempt) { mutableStateOf<Result<DeletionWorkspace?>?>(null) }
+    var deleting by remember(target.id) { mutableStateOf(false) }
+    LaunchedEffect(target.id, attempt) { check = prepare(target.id) }
+    val workspace = check?.getOrNull()?.takeIf { it.requiresDesktop }
+    val title = target.title.ifBlank { stringResource(R.string.drawer_untitled) }
+    val ready = check?.isSuccess == true && workspace == null
+    val failed = check?.isFailure == true
+    SokamiExpressiveDialog(
+        onDismissRequest = { if (!deleting) close() },
+        title = stringResource(if (workspace == null) R.string.drawer_delete_title else R.string.drawer_delete_desktop),
+        body = when {
+            check == null -> stringResource(R.string.drawer_delete_checking)
+            failed -> check?.exceptionOrNull()?.message ?: stringResource(R.string.err_generic_failed)
+            workspace != null -> stringResource(
+                R.string.drawer_delete_contents, title, workspace.files, workspace.directories, workspace.bytes,
+            )
+            backend == BackendKind.LOCAL -> stringResource(R.string.drawer_delete_local, title)
+            else -> stringResource(R.string.drawer_delete_body, title)
+        },
+        icon = if (workspace == null) SokamiIcons.Delete else SokamiIcons.Desktop,
+        destructive = ready,
+        confirmEnabled = check != null && !deleting,
+        confirmLabel = stringResource(when {
+            workspace != null -> R.string.action_close
+            failed -> R.string.action_retry
+            deleting -> R.string.drawer_deleting
+            else -> R.string.action_delete
+        }),
+        dismissLabel = if (workspace != null || deleting) null else stringResource(R.string.action_cancel),
+        onConfirm = {
+            when {
+                workspace != null -> close()
+                failed -> attempt++
+                ready && !deleting -> {
+                    deleting = true
+                    scope.launch {
+                        delete(target.id).fold(
+                            onSuccess = { close() },
+                            onFailure = { check = Result.failure(it); deleting = false },
+                        )
+                    }
+                }
+            }
+        },
+    )
 }
 
 @Composable

@@ -1,6 +1,7 @@
 // The four commands of the desktop plugin `sessions`: their argument types, their conditions and their handlers.
 
 import type { ProjectId, SessionId } from "@sokami/contracts";
+import type { SessionDeletionChoice } from "@sokami/host-sessions/protocol";
 import { isDisconnected, type Outcome, removeError, renameError } from "./errors.ts";
 import type { SessionsModel } from "./model.ts";
 import { filterActiveSessions, focusAfterRemoval, listKey } from "./rows.ts";
@@ -47,7 +48,7 @@ export interface SessionsCommands {
   /** Sends the rename the row confirmed. The row keeps the request's state itself. */
   submitRename(id: SessionId, title: string): Promise<Outcome>;
   /** Sends the deletion the dialog confirmed. On success the dialog is closed and the focus moves on. */
-  confirmRemove(id: SessionId): Promise<Outcome>;
+  confirmRemove(id: SessionId, workspace?: SessionDeletionChoice): Promise<Outcome>;
 }
 
 /** Creates the handlers. What they want the interface to do goes through the view store. */
@@ -113,7 +114,7 @@ export function createSessionsCommands(options: SessionsCommandsOptions): Sessio
       return null;
     },
 
-    async confirmRemove(id) {
+    async confirmRemove(id, workspace) {
       // Where the focus goes afterwards is decided while the session is still in its list.
       const view = store.getSnapshot();
       const refocus = view.removing?.id === id && view.removing.refocus;
@@ -128,7 +129,7 @@ export function createSessionsCommands(options: SessionsCommandsOptions): Sessio
               [currentSessionId(), view.renamingId],
             );
       try {
-        if (!(await model.remove(id))) {
+        if (!(await model.remove(id, workspace))) {
           actions.closeRemove();
           return null;
         }

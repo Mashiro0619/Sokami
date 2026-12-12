@@ -73,6 +73,23 @@ test("a wrong-window reply, stale id or concurrent close never grants permission
   guard.remove(1);
   assert.equal(await guard.prepare(), true);
 });
+test("Save and keep does not ask again or offer to discard documents", async () => {
+  const actions: string[] = [];
+  const guard: DocumentCloseCoordinator = new DocumentCloseCoordinator({
+    send: (id, request) => {
+      assert.deepEqual(request.scope, { sessionId: "s", saveOnly: true });
+      actions.push(request.action);
+      guard.acknowledge(id, { id: request.id, ok: true, paths: request.action === "inspect" ? ["draft.ts"] : [] });
+    },
+    choose: async () => assert.fail("a save-only request must never choose discard"),
+    failed: () => assert.fail("unexpected close failure"),
+  });
+  guard.setDirty(1, true);
+  guard.setDirty(2, true);
+  assert.equal(await guard.prepare(undefined, { sessionId: "s", saveOnly: true }), true);
+  assert.deepEqual(actions, ["inspect", "inspect", "save", "save"]);
+});
+
 test("scoped removal leaves unrelated documents dirty", async () => {
   const scope = { projectId: "p" };
   const guard: DocumentCloseCoordinator = new DocumentCloseCoordinator({

@@ -128,7 +128,7 @@ export const ipcSchemas = {
   "sokami:documents:remove": z.tuple([
     z.union([
       z.strictObject({ projectId: z.string().min(1).max(256) }),
-      z.strictObject({ sessionId: z.string().min(1).max(256) }),
+      z.strictObject({ sessionId: z.string().min(1).max(256), saveOnly: z.literal(true).exactOptional() }),
     ]),
   ]),
   "sokami:window:is-focused": none,

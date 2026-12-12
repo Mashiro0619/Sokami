@@ -247,7 +247,9 @@ export interface NativeActivityCounts {
 }
 
 /** Main never receives document contents. Each renderer validates its inspected revisions before acting. */
-export type DocumentCloseScope = { readonly projectId: string } | { readonly sessionId: string };
+export type DocumentCloseScope =
+  | { readonly projectId: string }
+  | { readonly sessionId: string; readonly saveOnly?: true };
 export interface DocumentCloseRequest {
   readonly id: string;
   readonly ticket: string;

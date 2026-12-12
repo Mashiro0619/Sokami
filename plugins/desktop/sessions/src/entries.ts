@@ -7,7 +7,7 @@ import type { ConnectionState } from "@sokami/desktop-connection";
 import type { ProjectsClient } from "@sokami/desktop-projects";
 import type {} from "@sokami/desktop-settings";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
-import type { SessionLimits, SessionSummary } from "@sokami/host-sessions/protocol";
+import type { SessionDeletionPreview, SessionLimits, SessionSummary } from "@sokami/host-sessions/protocol";
 import type { Source } from "@sokami/store";
 import type { Outcome } from "./errors.ts";
 import type { CurrentState, ListState, PanesState, WorkbenchViewMode } from "./types.ts";
@@ -15,6 +15,8 @@ import type { SessionsViewStore } from "./view-store.ts";
 
 /** The longest session title, as the Host limits it; the two ends disagreeing is a type error. */
 export const TITLE_MAX_LENGTH: SessionLimits["titleMaxLength"] = 100;
+
+export type WorkspaceDecision = { action: "keep" | "export" | "discard"; version: string };
 
 /** What the "new session" button is given. */
 export interface NewSessionInjected {
@@ -67,7 +69,8 @@ export interface ListInjected {
   /** Sends the rename the row confirmed. */
   onSubmitRename(id: SessionId, title: string): Promise<Outcome>;
   /** Sends the deletion the dialog confirmed. */
-  onConfirmDelete(id: SessionId): Promise<Outcome>;
+  onPrepareDelete(id: SessionId, signal: AbortSignal): Promise<SessionDeletionPreview | null>;
+  onConfirmDelete(id: SessionId, decision?: WorkspaceDecision): Promise<Outcome>;
   /** Reads the list again. */
   onRetry(): void;
 }
@@ -111,7 +114,8 @@ export interface ArchivedPageInjected {
   /** Restores the archived session back to the sidebar. */
   onUnarchive(id: SessionId): Promise<void>;
   /** Permanently deletes the archived session after confirmation. */
-  onConfirmDelete(id: SessionId): Promise<Outcome>;
+  onPrepareDelete(id: SessionId, signal: AbortSignal): Promise<SessionDeletionPreview | null>;
+  onConfirmDelete(id: SessionId, decision?: WorkspaceDecision): Promise<Outcome>;
   /** Retries loading the session list after an error. */
   onRetry(): void;
 }

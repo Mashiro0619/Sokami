@@ -2,7 +2,6 @@
 
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { type Context, Service } from "@deepseek-ai/cordis";
@@ -66,6 +65,7 @@ import {
   type QueuedMessage,
   type QueueMode,
   type SessionContent,
+  type SessionDeletionChoice,
   SessionErrorCode,
   type SessionExecutorRef,
   type SessionHistoryCursor,
@@ -87,6 +87,13 @@ import {
   sessionTopic,
   type TurnRunner,
 } from "./run-turn.ts";
+import {
+  checkSessionFileChoice,
+  previewSessionFiles,
+  removeSessionFiles,
+  verifySessionFileChoice,
+  type WorkspaceExporter,
+} from "./session-files.ts";
 import type { StopJournal } from "./stop-journal.ts";
 import { type DraftKind, queuedMessageMatchesVersion, type SessionStore } from "./store.ts";
 import { type ProjectLookup, readSummary, registeredProject } from "./summary.ts";
@@ -151,6 +158,7 @@ export interface SessionServiceParts {
     | undefined;
   getSettings?: () => Pick<SettingsService, "get"> | undefined;
   dataDir?: () => string | undefined;
+  onWorkspaceRetained?: (sessionId: SessionId, path: string) => void;
   os?: () => string;
   onSessionCreated?: (
     sessionId: SessionId,
@@ -256,6 +264,7 @@ export class SessionService extends Service {
   private readonly beforeUserMessageHooks: BeforeUserMessageHook[] = [];
   private readonly stopGates: StopGateHook[] = [];
   private readonly workspaceClaims: WorkspaceClaimCheck[] = [];
+  private readonly workspaceExporters: WorkspaceExporter[] = [];
   private initializeMode?: (id: SessionId, mode: PermissionMode | undefined, origin: "local" | "remote") => void;
   private permissionModeReader: ((sessionId: SessionId) => string | undefined) | undefined;
 
@@ -293,6 +302,10 @@ export class SessionService extends Service {
   /** The workspace plugin tracks open, disconnected and recoverable editors across all desktop windows. */
   registerWorkspaceClaimCheck(check: WorkspaceClaimCheck): () => void {
     return this.registerInList(this.workspaceClaims, check);
+  }
+
+  registerWorkspaceExporter(exporter: WorkspaceExporter): () => void {
+    return this.registerInList(this.workspaceExporters, exporter);
   }
 
   /**
@@ -1290,21 +1303,33 @@ export class SessionService extends Service {
     return this.publish(summary);
   }
 
-  async delete(sessionId: SessionId): Promise<void> {
-    const existing = this.inflightDeletes.get(sessionId);
-    if (existing !== undefined) {
+  private scratchFolder(sessionId: SessionId) {
+    const dataDir = this.parts.dataDir?.();
+    const path = dataDir ? join(dataDir, "workspaces", sessionId) : undefined;
+    const hasClaims = () => {
+      if (!path) return false;
+      const prefix = `${workspaceKey(path)}/`;
+      return this.workspaceClaims.some((claimed) => claimed((file) => workspaceKey(file).startsWith(prefix)));
+    };
+    return { path, hasClaims };
+  }
+
+  prepareDelete(sessionId: SessionId, signal?: AbortSignal) {
+    this.parts.store.requireSummary(sessionId);
+    const { path, hasClaims } = this.scratchFolder(sessionId);
+    return previewSessionFiles(path, hasClaims(), signal);
+  }
+
+  async delete(sessionId: SessionId, workspace?: SessionDeletionChoice, signal?: AbortSignal): Promise<void> {
+    for (;;) {
+      const existing = this.inflightDeletes.get(sessionId);
+      if (!existing) break;
       await existing.catch(() => {});
     }
     this.assertNotRestoring(sessionId);
     const { store, runner, titles, rpc } = this.parts;
     store.requireSummary(sessionId);
-    const dataDir = this.parts.dataDir?.();
-    const scratchDir = dataDir ? join(dataDir, "workspaces", sessionId) : undefined;
-    const hasClaims = () => {
-      if (!scratchDir) return false;
-      const prefix = `${workspaceKey(scratchDir)}/`;
-      return this.workspaceClaims.some((claimed) => claimed((path) => workspaceKey(path).startsWith(prefix)));
-    };
+    const { path: scratchDir, hasClaims } = this.scratchFolder(sessionId);
     const checkClaims = () => {
       if (hasClaims()) {
         throw new SokamiError(
@@ -1314,6 +1339,8 @@ export class SessionService extends Service {
       }
     };
     checkClaims();
+    checkSessionFileChoice(scratchDir, workspace);
+    signal?.throwIfAborted();
     const run = (async () => {
       for (;;) {
         store.requireSummary(sessionId);
@@ -1348,6 +1375,13 @@ export class SessionService extends Service {
       }
       // A previously clean editor may become dirty while a running turn is stopping.
       checkClaims();
+      checkSessionFileChoice(scratchDir, workspace);
+      const approved =
+        scratchDir && workspace
+          ? await verifySessionFileChoice(sessionId, scratchDir, workspace, this.workspaceExporters.at(-1), signal)
+          : undefined;
+      checkClaims();
+      signal?.throwIfAborted();
       titles.abort(sessionId);
       const deletedSummary = this.read(store.requireSummary(sessionId));
       store.remove(sessionId);
@@ -1375,9 +1409,12 @@ export class SessionService extends Service {
           );
         });
         // Resource and process teardown can deliver a late renderer claim after the database commit.
-        if (!occupiedByProject && !hasClaims()) {
-          await rm(scratchDir, { recursive: true, force: true }).catch(() => {});
-        }
+        if (occupiedByProject || hasClaims()) this.parts.onWorkspaceRetained?.(sessionId, scratchDir);
+        else
+          await removeSessionFiles(scratchDir, approved).catch((error) => {
+            this.ctx.logger.warn("Session files retained during cleanup", { sessionId, error });
+            this.parts.onWorkspaceRetained?.(sessionId, scratchDir);
+          });
       }
       rpc.notify("session/removed", { sessionId });
       rpc.clearTopic(sessionTopic(sessionId));
