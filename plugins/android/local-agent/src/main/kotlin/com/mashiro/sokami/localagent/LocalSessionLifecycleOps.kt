@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -238,43 +239,44 @@ internal suspend fun LocalAndroidBackend.compactSessionInternal(
         try {
             withContext(Dispatchers.IO) {
                 val session = store.listSessions().firstOrNull { it.id == sessionId } ?: error("Session not found")
-                val content = hydrateSessionContent(sessionId, store.loadSessionContent(sessionId, secrets))
+                val content = store.loadSessionContent(sessionId, secrets)
                 if (session.readOnlyReason != null || content.readOnlyUnreadable) {
                     error("This session is read-only and cannot be compacted.")
                 }
                 if (content.seq <= 0L || content.turns.isEmpty()) error("No conversation turns to compact")
-                val resetSeq = store.getContextResetAfterSeq(sessionId) ?: 0L
+                val boundary = store.getContextBoundary(sessionId)
+                val resetSeq = boundary.afterSeq ?: 0L
                 val seqMap = store.getItemSeqMap(sessionId)
-                val newTurnsSinceReset = content.turns.count { entry ->
-                    entry.items.any { (seqMap[it.id] ?: Long.MAX_VALUE) > resetSeq }
+                val active = content.turns.filter { entry ->
+                    entry.items.any { seqMap.getValue(it.id) > resetSeq }
                 }
-                if (newTurnsSinceReset == 0) {
-                    error("No new conversation turns since last compaction")
-                }
-                val tokensBefore = buildContextInspectionSync(sessionId, content)?.usage?.usedTokens
-                val history = rebuildMessagesFromStore(sessionId)
+                check(active.isNotEmpty()) { "No new conversation turns since last compaction" }
+                // Retain the latest turn verbatim unless the user explicitly compacts a single turn.
+                val lastIncluded = if (active.size > 1) active[active.lastIndex - 1] else active.single()
+                val throughSeq = lastIncluded.items.maxOf { seqMap.getValue(it.id) }
+                val prefix = content.copy(turns = content.turns.take(content.turns.indexOf(lastIncluded) + 1))
+                val tokensBefore = buildContextInspectionSync(sessionId, content, boundary, seqMap)?.usage?.usedTokens
+                val history = rebuildMessagesFromStoreImpl(sessionId, prefix, boundary, seqMap, forCompaction = true)
                     ?: error("Session history cannot be decrypted")
                 val startedAt = System.currentTimeMillis()
-                val clampedInstructions = instructions?.trim()?.take(4_000)?.takeIf { it.isNotEmpty() }
-                val summary = summarizeHistoryForCompaction(sessionId, history, clampedInstructions)
+                val summary = summarizeHistoryForCompaction(sessionId, history, instructions?.trim())
                 val completedAt = System.currentTimeMillis()
-                if (sessionId in deletingSessions || !store.sessionExists(sessionId)) return@withContext
-                if (!summary.isNullOrBlank()) {
-                    store.setCompactionSummary(sessionId, summary)
-                }
-                store.setContextResetAfterSeq(sessionId, content.seq)
-                val refreshed = hydrateSessionContent(sessionId, store.loadSessionContent(sessionId, secrets))
-                val tokensAfter = buildContextInspectionSync(sessionId, refreshed)?.usage?.usedTokens
+                val nextBoundary = LocalAgentStore.ContextBoundary(throughSeq, summary)
+                val tokensAfter = buildContextInspectionSync(
+                    sessionId, content, nextBoundary, seqMap, newCheckpoint = true,
+                )?.usage?.usedTokens
+                currentCoroutineContext().ensureActive()
+                check(sessionId !in deletingSessions) { "Session is being deleted" }
                 store.saveCompaction(
                     sessionId,
                     CompactionCheckpoint(
                         id = LocalAndroidBackend.newId("cmp"),
                         afterTurnId = content.turns.lastOrNull()?.turn?.id,
                         afterSeq = content.seq,
-                        resetAfterSeq = content.seq,
+                        resetAfterSeq = throughSeq,
                         status = "completed",
                         trigger = trigger,
-                        summary = summary.orEmpty(),
+                        summary = summary,
                         tokensBefore = tokensBefore,
                         tokensAfter = tokensAfter,
                         createdAt = startedAt,

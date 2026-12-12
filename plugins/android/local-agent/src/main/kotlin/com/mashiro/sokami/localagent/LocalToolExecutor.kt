@@ -516,8 +516,7 @@ internal suspend fun LocalAndroidBackend.handleProposePlan(sessionId: String, tu
         // Item-level creation seq anchor so step 2 immediately drops pre-approval exploration
         // while subsequent turns preserve the approved plan and all execution results (P1-25)!
         // Also clear any prior compaction summary so stale compacted history is never carried into fresh context.
-        store.setCompactionSummary(sessionId, null)
-        store.setContextResetAfterSeq(sessionId, s1)
+        store.resetContextForPlan(sessionId, s1)
     }
     return when (decision) {
         PlanDecision.EXECUTE_KEEP_CONTEXT -> if (switchedToAuto) {

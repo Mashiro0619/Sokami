@@ -347,21 +347,18 @@ class InMemoryLocalAgentStore : LocalAgentStore {
         if (text.isEmpty()) drafts.remove(sessionKey) else drafts[sessionKey] = text
     }
 
-    @Synchronized override fun getCompactionSummary(sessionId: String): String? = compactionSummaries[sessionId]
-
-    @Synchronized override fun setCompactionSummary(sessionId: String, summary: String?) {
-        if (summary.isNullOrBlank()) compactionSummaries.remove(sessionId) else compactionSummaries[sessionId] = summary
-    }
-
     @Synchronized
     override fun sessionExists(sessionId: String): Boolean = sessionId in sessions
 
     @Synchronized
-    override fun getContextResetAfterSeq(sessionId: String): Long? = contextResetSeqs[sessionId]
+    override fun getContextBoundary(sessionId: String) =
+        LocalAgentStore.ContextBoundary(contextResetSeqs[sessionId], compactionSummaries[sessionId])
 
     @Synchronized
-    override fun setContextResetAfterSeq(sessionId: String, seq: Long?) {
-        if (seq == null) contextResetSeqs.remove(sessionId) else contextResetSeqs[sessionId] = seq
+    override fun resetContextForPlan(sessionId: String, afterSeq: Long) {
+        check(sessionId in sessions)
+        contextResetSeqs[sessionId] = afterSeq
+        compactionSummaries.remove(sessionId)
     }
 
     @Synchronized
@@ -469,7 +466,12 @@ class InMemoryLocalAgentStore : LocalAgentStore {
         compactionsBySession[sessionId]?.toList().orEmpty()
 
     @Synchronized override fun saveCompaction(sessionId: String, checkpoint: CompactionCheckpoint) {
-        if (sessionId !in sessions) return
+        check(sessionId in sessions)
+        if (checkpoint.status == "completed") {
+            require(checkpoint.summary.isNotBlank())
+            contextResetSeqs[sessionId] = requireNotNull(checkpoint.resetAfterSeq)
+            compactionSummaries[sessionId] = checkpoint.summary
+        }
         val list = compactionsBySession.getOrPut(sessionId) { mutableListOf() }
         list.removeAll { it.id == checkpoint.id }
         list.add(checkpoint)

@@ -307,6 +307,15 @@ class LocalAgentUnitTest {
     }
 
     @Test
+    fun compactionPreservesLongMessagesAndUnicodeAcrossChunks() {
+        val text = "👋".repeat(100) + "LAST_MESSAGE"
+        val messages = (1..44).map { LlmMessage.User("turn-$it") } + LlmMessage.User(text)
+        val chunks = compactionChunks(messages, 19).toList()
+        assertTrue(chunks.all { it.length <= 19 && !it.last().isHighSurrogate() })
+        assertEquals(messages.joinToString("") { "User: ${it.text}\n" }, chunks.joinToString(""))
+    }
+
+    @Test
     fun contextCompactorKeepsUserBoundary() {
         val msgs = (1..20).flatMap { i ->
             listOf(
@@ -1169,6 +1178,20 @@ class LocalAgentUnitTest {
             assertTrue("SessionStats must be populated", stats != null && stats.turns == 1 && stats.steps >= 2)
             assertTrue("Cache read tokens must aggregate", (stats?.usage?.cacheReadTokens ?: 0) >= 480)
 
+            // Partial, empty and tool-bearing summaries cannot change the active context.
+            val priorHistory = backend.rebuildMessagesFromStore(ses.id)
+            for (payload in listOf(
+                """{"choices":[{"delta":{"content":"partial"},"finish_reason":"length"}]}""",
+                """{"choices":[{"delta":{"content":"  "},"finish_reason":"stop"}]}""",
+                """{"choices":[{"delta":{"content":"unsafe","tool_calls":[{"index":0,"id":"c","function":{"name":"task","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}""",
+            )) {
+                server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: $payload\n\n"))
+                assertTrue(backend.compactSession(ses.id).isFailure)
+                server.takeRequest()
+                assertEquals(LocalAgentStore.ContextBoundary(), store.getContextBoundary(ses.id))
+                assertEquals(priorHistory, backend.rebuildMessagesFromStore(ses.id))
+                assertTrue(store.listCompactions(ses.id).isEmpty())
+            }
             // 6. Custom-instruction Compaction creates CompactionCheckpoint
             server.enqueue(
                 MockResponse()
@@ -1393,6 +1416,10 @@ class LocalAgentUnitTest {
             val autoCmp = backend.state.value.content?.compactions?.singleOrNull()
             assertTrue("Threshold auto-compaction must complete without racing runningJobs", autoCmp != null && autoCmp.trigger == "threshold")
             assertTrue(autoCmp!!.summary.contains("Auto compacted summary"))
+            val rebuilt = backend.rebuildMessagesFromStore(ses.id)!!
+            assertTrue((rebuilt.first() as LlmMessage.User).text.contains("Auto compacted summary"))
+            assertEquals("Do turn 2", (rebuilt[1] as LlmMessage.User).text)
+            assertFalse(backend.inspectContext(ses.id).getOrThrow().usage.anchored)
 
             // Fork copies compaction checkpoints with remapped afterTurnId!
             val forked = backend.forkSession(ses.id).getOrThrow()
@@ -1413,13 +1440,13 @@ class LocalAgentUnitTest {
             val turn2Id = backend.state.value.content!!.turns[1].turn.id
             assertEquals(1, backend.rewindToTurn(turn2Id).getOrThrow())
             assertEquals("Rewinding Turn 3 must preserve earlier Turn 2 compaction", 1, backend.state.value.content?.compactions?.size)
-            assertTrue("Rewinding Turn 3 must preserve compaction summary", store.getCompactionSummary(ses.id)?.contains("Auto compacted") == true)
+            assertTrue("Rewinding Turn 3 must preserve compaction summary", store.getContextBoundary(ses.id).summary?.contains("Auto compacted") == true)
 
             // Rewinding to Turn 1 removes Turn 2's compaction & clears compaction summary!
             val turn1Id = backend.state.value.content!!.turns[0].turn.id
             assertEquals(1, backend.rewindToTurn(turn1Id).getOrThrow())
             assertTrue("Rewinding before compaction must delete orphaned checkpoint", backend.state.value.content?.compactions?.isEmpty() == true)
-            assertNull("Rewinding before compaction must clear compactionSummary", store.getCompactionSummary(ses.id))
+            assertNull("Rewinding before compaction must clear compactionSummary", store.getContextBoundary(ses.id).summary)
 
             // Memory tool approval in ASK mode
             backend.setPermissionMode(PermissionMode.ASK).getOrThrow()

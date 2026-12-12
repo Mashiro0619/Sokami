@@ -63,10 +63,9 @@ interface LocalAgentStore {
     fun nextSeq(sessionId: String): Long
 
     fun sessionExists(sessionId: String): Boolean
-    fun getContextResetAfterSeq(sessionId: String): Long?
-    fun setContextResetAfterSeq(sessionId: String, seq: Long?)
-    fun getCompactionSummary(sessionId: String): String?
-    fun setCompactionSummary(sessionId: String, summary: String?)
+    data class ContextBoundary(val afterSeq: Long? = null, val summary: String? = null)
+    fun getContextBoundary(sessionId: String): ContextBoundary
+    fun resetContextForPlan(sessionId: String, afterSeq: Long)
     fun getItemSeqMap(sessionId: String): Map<String, Long>
 
     fun listFileBatches(limit: Int = 50): List<FileOpBatch>
@@ -88,6 +87,7 @@ interface LocalAgentStore {
 
     // Schema v5: Compaction checkpoints, Transparent Memories & Prompt/Automation KV
     fun listCompactions(sessionId: String): List<CompactionCheckpoint>
+    /** A completed checkpoint and its new active boundary become visible together. */
     fun saveCompaction(sessionId: String, checkpoint: CompactionCheckpoint)
     fun listMemories(): List<MemoryDocument>
     fun saveMemory(doc: MemoryDocument)

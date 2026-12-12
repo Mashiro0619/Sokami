@@ -132,7 +132,13 @@ internal fun LocalAndroidBackend.computeSessionStats(content: SessionContent?): 
     )
 }
 
-internal fun LocalAndroidBackend.buildContextInspectionSync(sessionId: String, contentOverride: SessionContent? = null): ContextInspection? {
+internal fun LocalAndroidBackend.buildContextInspectionSync(
+    sessionId: String,
+    contentOverride: SessionContent? = null,
+    boundary: LocalAgentStore.ContextBoundary = store.getContextBoundary(sessionId),
+    itemSeqMap: Map<String, Long> = store.getItemSeqMap(sessionId),
+    newCheckpoint: Boolean = false,
+): ContextInspection? {
     val session = store.listSessions().firstOrNull { it.id == sessionId } ?: return null
     val allModels = store.listProviders().flatMap { it.models }
     val model = allModels.firstOrNull { it.id == session.modelId }
@@ -174,8 +180,7 @@ internal fun LocalAndroidBackend.buildContextInspectionSync(sessionId: String, c
     val toolDefChars = toolsJson.length
     val toolDefTok = if (activeTools.isNotEmpty()) estimateTextTokens(toolsJson) + activeTools.size * 8 else 0
 
-    val resetSeq = store.getContextResetAfterSeq(sessionId) ?: 0L
-    val itemSeqMap = store.getItemSeqMap(sessionId)
+    val resetSeq = boundary.afterSeq ?: 0L
 
     var convChars = 0
     var convTok = 0
@@ -189,11 +194,11 @@ internal fun LocalAndroidBackend.buildContextInspectionSync(sessionId: String, c
     var anchorUsage: com.mashiro.sokami.core.ModelUsage? = null
     var tailTok = 0
 
-    val compactionSummary = store.getCompactionSummary(sessionId)
+    val compactionSummary = boundary.summary
     val previews = mutableListOf<ContextMessagePreview>()
     if (resetSeq > 0L) {
         if (!compactionSummary.isNullOrBlank()) {
-            val sumText = "[Compacted Summary]\n$compactionSummary"
+            val sumText = compactedSummaryMessage(compactionSummary)
             val st = estimateTextTokens(sumText) + 4
             convChars += sumText.length
             convTok += st
@@ -217,8 +222,15 @@ internal fun LocalAndroidBackend.buildContextInspectionSync(sessionId: String, c
         }
     }
 
-    // First pass: find latest provider usage strictly after `resetSeq`
-    for (entry in content.turns) {
+    // The retained raw turn was sent before compaction. Its usage includes the old, longer prefix.
+    val lastCompactedTurn = content.compactions.lastOrNull { it.status == "completed" }?.afterTurnId
+    val anchorAfter = when {
+        newCheckpoint -> content.turns.lastIndex
+        lastCompactedTurn == null -> -1
+        else -> content.turns.indexOfLast { it.turn.id == lastCompactedTurn }
+    }
+    for (index in anchorAfter + 1..content.turns.lastIndex) {
+        val entry = content.turns[index]
         for (item in entry.items) {
             val seq = itemSeqMap[item.id] ?: Long.MAX_VALUE
             if (seq <= resetSeq) continue

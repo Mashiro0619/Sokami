@@ -260,11 +260,9 @@ class SqliteLocalAgentStore(
     override fun forkSessionCopy(sourceSessionId: String, newSummary: SessionSummary): Map<String, String> = sessionOps.forkSessionCopy(sourceSessionId, newSummary)
     override fun getDraft(sessionKey: String): String = sessionOps.getDraft(sessionKey)
     override fun setDraft(sessionKey: String, text: String) = sessionOps.setDraft(sessionKey, text)
-    override fun getCompactionSummary(sessionId: String): String? = sessionOps.getCompactionSummary(sessionId)
-    override fun setCompactionSummary(sessionId: String, summary: String?) = sessionOps.setCompactionSummary(sessionId, summary)
+    override fun getContextBoundary(sessionId: String) = sessionOps.getContextBoundary(sessionId)
+    override fun resetContextForPlan(sessionId: String, afterSeq: Long) = sessionOps.resetContextForPlan(sessionId, afterSeq)
     override fun sessionExists(sessionId: String): Boolean = sessionOps.sessionExists(sessionId)
-    override fun getContextResetAfterSeq(sessionId: String): Long? = sessionOps.getContextResetAfterSeq(sessionId)
-    override fun setContextResetAfterSeq(sessionId: String, seq: Long?) = sessionOps.setContextResetAfterSeq(sessionId, seq)
     override fun getItemSeqMap(sessionId: String): Map<String, Long> = sessionOps.getItemSeqMap(sessionId)
     override fun getPermissionMode(sessionId: String): PermissionMode = sessionOps.getPermissionMode(sessionId)
     override fun setPermissionMode(sessionId: String, mode: PermissionMode) = sessionOps.setPermissionMode(sessionId, mode)
@@ -504,31 +502,36 @@ class SqliteLocalAgentStore(
 
     override fun saveCompaction(sessionId: String, checkpoint: CompactionCheckpoint) {
         synchronized(writeLock) {
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            if (!turnItemOps.sessionExistsInDb(db, sessionId)) {
+            val db = writableDatabase
+            db.beginTransaction()
+            try {
+                check(turnItemOps.sessionExistsInDb(db, sessionId))
+                val cv = ContentValues().apply {
+                    put("id", checkpoint.id)
+                    put("session_id", sessionId)
+                    if (checkpoint.afterTurnId == null) putNull("after_turn_id") else put("after_turn_id", checkpoint.afterTurnId)
+                    if (checkpoint.resetAfterSeq == null) putNull("reset_after_seq") else put("reset_after_seq", checkpoint.resetAfterSeq)
+                    put("status", checkpoint.status)
+                    put("trigger_kind", checkpoint.trigger)
+                    put("summary", checkpoint.summary)
+                    if (checkpoint.tokensBefore == null) putNull("tokens_before") else put("tokens_before", checkpoint.tokensBefore)
+                    if (checkpoint.tokensAfter == null) putNull("tokens_after") else put("tokens_after", checkpoint.tokensAfter)
+                    put("created_at", checkpoint.createdAt)
+                    if (checkpoint.completedAt == null) putNull("completed_at") else put("completed_at", checkpoint.completedAt)
+                }
+                db.insertOrThrow("session_compactions", null, cv)
+                if (checkpoint.status == "completed") {
+                    require(checkpoint.summary.isNotBlank())
+                    val boundary = ContentValues().apply {
+                        put("compaction_summary", checkpoint.summary)
+                        put("context_reset_item_seq", requireNotNull(checkpoint.resetAfterSeq))
+                    }
+                    check(db.update("sessions", boundary, "id = ?", arrayOf(sessionId)) == 1)
+                }
                 db.setTransactionSuccessful()
-                return
+            } finally {
+                db.endTransaction()
             }
-            val cv = ContentValues().apply {
-                put("id", checkpoint.id)
-                put("session_id", sessionId)
-                if (checkpoint.afterTurnId == null) putNull("after_turn_id") else put("after_turn_id", checkpoint.afterTurnId)
-                if (checkpoint.resetAfterSeq == null) putNull("reset_after_seq") else put("reset_after_seq", checkpoint.resetAfterSeq)
-                put("status", checkpoint.status)
-                put("trigger_kind", checkpoint.trigger)
-                put("summary", checkpoint.summary)
-                if (checkpoint.tokensBefore == null) putNull("tokens_before") else put("tokens_before", checkpoint.tokensBefore)
-                if (checkpoint.tokensAfter == null) putNull("tokens_after") else put("tokens_after", checkpoint.tokensAfter)
-                put("created_at", checkpoint.createdAt)
-                if (checkpoint.completedAt == null) putNull("completed_at") else put("completed_at", checkpoint.completedAt)
-            }
-            db.insertWithOnConflict("session_compactions", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-        }
         }
     }
 

@@ -610,18 +610,14 @@ internal class SqliteSessionStoreOps(
         Unit
     }
 
-    fun getCompactionSummary(sessionId: String): String? {
-        helper.readableDatabase.rawQuery("SELECT compaction_summary FROM sessions WHERE id = ?", arrayOf(sessionId)).use { c ->
-            return if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null
+    fun getContextBoundary(sessionId: String): LocalAgentStore.ContextBoundary {
+        helper.readableDatabase.rawQuery(
+            "SELECT context_reset_item_seq, compaction_summary FROM sessions WHERE id = ?",
+            arrayOf(sessionId),
+        ).use { c ->
+            if (!c.moveToFirst()) return LocalAgentStore.ContextBoundary()
+            return LocalAgentStore.ContextBoundary(if (c.isNull(0)) null else c.getLong(0), c.getString(1))
         }
-    }
-
-    fun setCompactionSummary(sessionId: String, summary: String?) = synchronized(writeLock) {
-        val cv = ContentValues().apply {
-            if (summary.isNullOrBlank()) putNull("compaction_summary") else put("compaction_summary", summary)
-        }
-        helper.writableDatabase.update("sessions", cv, "id = ?", arrayOf(sessionId))
-        Unit
     }
 
     fun sessionExists(sessionId: String): Boolean {
@@ -630,18 +626,12 @@ internal class SqliteSessionStoreOps(
         }
     }
 
-    fun getContextResetAfterSeq(sessionId: String): Long? {
-        helper.readableDatabase.rawQuery("SELECT context_reset_item_seq FROM sessions WHERE id = ?", arrayOf(sessionId)).use { c ->
-            return if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null
-        }
-    }
-
-    fun setContextResetAfterSeq(sessionId: String, seq: Long?) = synchronized(writeLock) {
+    fun resetContextForPlan(sessionId: String, afterSeq: Long) = synchronized(writeLock) {
         val cv = ContentValues().apply {
-            if (seq == null) putNull("context_reset_item_seq") else put("context_reset_item_seq", seq)
+            put("context_reset_item_seq", afterSeq)
+            putNull("compaction_summary")
         }
-        helper.writableDatabase.update("sessions", cv, "id = ?", arrayOf(sessionId))
-        Unit
+        check(helper.writableDatabase.update("sessions", cv, "id = ?", arrayOf(sessionId)) == 1)
     }
 
     fun getItemSeqMap(sessionId: String): Map<String, Long> {

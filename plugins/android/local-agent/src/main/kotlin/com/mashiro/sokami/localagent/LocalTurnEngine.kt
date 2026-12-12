@@ -9,7 +9,6 @@ import com.mashiro.sokami.core.KeyLostException
 import com.mashiro.sokami.core.LastTurnSummary
 import com.mashiro.sokami.core.ModelError
 import com.mashiro.sokami.core.PlanProposalStatus
-import com.mashiro.sokami.core.PromptSlot
 import com.mashiro.sokami.core.ReasoningLevel
 import com.mashiro.sokami.core.SecretRedactor
 import com.mashiro.sokami.core.SessionContent
@@ -29,85 +28,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import java.util.concurrent.atomic.AtomicBoolean
-
-internal suspend fun LocalAndroidBackend.summarizeHistoryForCompaction(
-    sessionId: String,
-    history: List<LlmMessage>,
-    instructions: String? = null,
-): String? {
-    if (history.isEmpty()) return null
-    val transcript = buildString {
-        for (msg in history.takeLast(40)) {
-            when (msg) {
-                is LlmMessage.User -> appendLine("User: ${msg.text.take(800)}")
-                is LlmMessage.Assistant -> {
-                    val txt = msg.blocks.filterIsInstance<AssistantBlock.Text>().joinToString("\n") { it.text }
-                    if (txt.isNotBlank()) appendLine("Assistant: ${txt.take(800)}")
-                }
-                is LlmMessage.ToolResult -> appendLine("Tool[${msg.toolName}]: ${msg.text.take(300)}")
-            }
-        }
-    }.take(16_000)
-    val resolved = resolveSessionModel(sessionId)
-    if (resolved is LocalAndroidBackend.ResolvedModel.Ok) {
-        val sb = StringBuilder()
-        var endOut: LlmOutput? = null
-        val basePrompt = resolveCustomPrompt(PromptSlot.COMPACTION)
-        val fullCompactionPrompt = buildString {
-            append(basePrompt)
-            val focus = instructions?.trim()
-            if (!focus.isNullOrEmpty()) {
-                append("\n\nAdditional user preservation focus:\n")
-                append(focus)
-            }
-        }
-        val succeeded = try {
-            modelClient.stream(
-                LlmRequest(
-                    provider = resolved.provider,
-                    model = resolved.model,
-                    apiKey = resolved.apiKey,
-                    systemPrompt = fullCompactionPrompt,
-                    messages = listOf(LlmMessage.User(transcript)),
-                    reasoning = ReasoningLevel.OFF,
-                    maxOutputTokens = 768,
-                ),
-            ).collect { ev ->
-                when (ev) {
-                    is LlmStreamEvent.TextDelta -> sb.append(ev.text)
-                    is LlmStreamEvent.End -> endOut = ev.output
-                    else -> Unit
-                }
-            }
-            endOut?.outcome == "completed" || endOut?.outcome == "truncated"
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Exception) {
-            false
-        }
-        val generated = sb.toString().trim()
-        if (succeeded && generated.isNotEmpty()) return generated
-    }
-    // Heuristic fallback when no model is reachable.
-    return buildString {
-        appendLine("Previous conversation summary (heuristic):")
-        if (!instructions.isNullOrBlank()) {
-            appendLine("- Focus: ${instructions.trim()}")
-        }
-        for (msg in history.takeLast(8)) {
-            when (msg) {
-                is LlmMessage.User -> appendLine("- User: ${msg.text.replace('\n', ' ').take(220)}")
-                is LlmMessage.Assistant -> {
-                    val txt = msg.blocks.filterIsInstance<AssistantBlock.Text>().joinToString(" ") { it.text }
-                        .replace('\n', ' ').take(220)
-                    if (txt.isNotBlank()) appendLine("- Assistant: $txt")
-                }
-                else -> Unit
-            }
-        }
-    }.trim()
-}
-
 
 internal fun LocalAndroidBackend.createTurnJobLocked(
     sessionId: String,
@@ -529,7 +449,7 @@ internal suspend fun LocalAndroidBackend.runTurnLoop(
                     val automation = _promptSettings.value.automation
                     if (automation.autoCompactionEnabled && sessionId !in deletingSessions && store.sessionExists(sessionId)) {
                         val contentSnap = store.loadSessionContent(sessionId, secrets)
-                        val resetSeq = store.getContextResetAfterSeq(sessionId) ?: 0L
+                        val resetSeq = store.getContextBoundary(sessionId).afterSeq ?: 0L
                         val seqMap = store.getItemSeqMap(sessionId)
                         val turnsSinceReset = contentSnap.turns.count { entry ->
                             entry.items.any { (seqMap[it.id] ?: Long.MAX_VALUE) > resetSeq }
@@ -542,14 +462,17 @@ internal suspend fun LocalAndroidBackend.runTurnLoop(
                                     instructions = null,
                                     trigger = "threshold",
                                     insideActiveTurn = true,
-                                )
+                                ).getOrThrow()
                             }
                         }
                     }
                 } catch (ce: CancellationException) {
                     throw ce
-                } catch (_: Exception) {
-                    // Best-effort auto-compaction must never mark a completed turn failed.
+                } catch (error: Exception) {
+                    val detail = SecretRedactor.redact(error.message ?: "Auto-compaction failed")
+                    _state.update { current ->
+                        if (current.activeSessionId == sessionId) current.copy(bannerError = detail) else current
+                    }
                 }
                 return
             }

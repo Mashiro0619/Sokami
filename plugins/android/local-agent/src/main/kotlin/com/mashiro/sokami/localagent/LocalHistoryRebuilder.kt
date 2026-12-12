@@ -16,19 +16,23 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 
-internal fun LocalAndroidBackend.rebuildMessagesFromStoreImpl(sessionId: String): List<LlmMessage>? {
-    val content = store.loadSessionContent(sessionId, secrets)
+internal fun LocalAndroidBackend.rebuildMessagesFromStoreImpl(
+    sessionId: String,
+    content: SessionContent = store.loadSessionContent(sessionId, secrets),
+    boundary: LocalAgentStore.ContextBoundary = store.getContextBoundary(sessionId),
+    seqMap: Map<String, Long> = if (boundary.afterSeq != null) store.getItemSeqMap(sessionId) else emptyMap(),
+    forCompaction: Boolean = false,
+): List<LlmMessage>? {
     if (content.readOnlyUnreadable) return null
-    val resetAfterSeq = store.getContextResetAfterSeq(sessionId)
-    val seqMap = if (resetAfterSeq != null) store.getItemSeqMap(sessionId) else emptyMap()
+    val resetAfterSeq = boundary.afterSeq
     val out = mutableListOf<LlmMessage>()
 
     if (resetAfterSeq != null) {
-        val compactionSummary = store.getCompactionSummary(sessionId)
+        val compactionSummary = boundary.summary
         if (!compactionSummary.isNullOrBlank()) {
             out.add(
                 LlmMessage.User(
-                    "[Compacted conversation summary from earlier turns]\n\n$compactionSummary",
+                    compactedSummaryMessage(compactionSummary),
                 ),
             )
         }
@@ -84,6 +88,11 @@ internal fun LocalAndroidBackend.rebuildMessagesFromStoreImpl(sessionId: String)
                 is ConversationItem.UserMessage -> {
                     flushOrphanToolCalls()
                     val expectedCount = maxOf(item.attachmentCount, item.attachments.size, item.attachmentRefs.size)
+                    if (forCompaction && expectedCount > 0) {
+                        val details = item.attachmentRefs.joinToString { "${it.filename} (${it.mimeType})" }
+                        out.add(LlmMessage.User("${item.text}\n[$expectedCount attachments, metadata only: $details]"))
+                        continue
+                    }
                     val loaded = item.attachments.takeIf { list -> list.isNotEmpty() && list.all { it.base64Data.isNotEmpty() } }
                         ?: attachmentStorage.loadItemAttachments(sessionId, item.id, expectedCount)
                     out.add(LlmMessage.User(item.text, loaded))
