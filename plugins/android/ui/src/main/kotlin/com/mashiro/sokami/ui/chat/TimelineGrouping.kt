@@ -18,6 +18,12 @@ import java.util.Locale
 
 internal val lenientJson = Json { ignoreUnknownKeys = true }
 
+/** A retry can only be appended to the current last turn, so its predecessor is adjacent. */
+internal fun List<TurnEntry>.canReplayAt(index: Int): Boolean {
+    val turn = getOrNull(index)?.turn ?: return false
+    return turn.executorName == null && getOrNull(index + 1)?.turn?.retryOf != turn.id
+}
+
 // ---- Desktop-Parity Two-Level Trace Grouping (zero UI dependencies; unit-tested) ----
 
 internal enum class TraceToolGroupKind { READ, SHELL, EDIT, OTHER }

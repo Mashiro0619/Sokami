@@ -458,6 +458,36 @@ class LocalAgentPhase6UnitTest {
     }
 
     @Test
+    fun editingOrReplayingARetryForksBeforeItsFirstAttempt() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val store = InMemoryLocalAgentStore()
+        val (backend, wsDir, skDir) = makeBackend(store = store, scope = scope)
+        try {
+            val source = backend.createSession(modelId = "m1").getOrThrow()
+            for (i in 0..4) {
+                val start = i * 10L
+                val retryOf = if (i in 2..3) "t${i - 1}" else null
+                store.upsertTurnWithSeq(source.id, Turn("t$i", TurnStatus.COMPLETED, startedAt = start, completedAt = start + 2, retryOf = retryOf))
+                store.upsertItemWithSeq(source.id, "t$i", ConversationItem.UserMessage("u$i", start + 1, start + 1, "prompt$i"))
+            }
+            fun prompts(id: String) = backend.rebuildMessagesFromStore(id)!!.filterIsInstance<LlmMessage.User>().map { it.text }
+            for (edit in listOf("edited", null)) {
+                backend.selectSession(source.id)
+                if (edit == null) backend.retryTurn("t3", "u3").getOrThrow()
+                else backend.editTurn("t3", "u3", edit).getOrThrow()
+                kotlinx.coroutines.withTimeout(3_000L) { while (backend.activeRunningCount() > 0) kotlinx.coroutines.delay(20) }
+                assertEquals(listOf("prompt0", edit ?: "prompt3"), prompts(backend.state.value.activeSessionId!!))
+                assertEquals(listOf("prompt0", "prompt3", "prompt4"), prompts(source.id))
+                assertEquals(5, store.loadSessionContent(source.id, InMemorySecretStore()).turns.size)
+            }
+        } finally {
+            scope.cancel()
+            wsDir.deleteRecursively()
+            skDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun editingSteerForksAtTheExactMessageAndKeepsTheWholeSource() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val store = InMemoryLocalAgentStore()

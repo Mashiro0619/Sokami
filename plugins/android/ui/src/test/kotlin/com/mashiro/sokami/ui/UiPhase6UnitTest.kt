@@ -28,6 +28,7 @@ import com.mashiro.sokami.ui.chat.extractHumanToolArgHint
 import com.mashiro.sokami.ui.chat.flattenTraceSteps
 import com.mashiro.sokami.ui.chat.groupTurnSegments
 import com.mashiro.sokami.ui.chat.TimelineProjection
+import com.mashiro.sokami.ui.chat.canReplayAt
 import com.mashiro.sokami.ui.chat.ReadingAnchor
 import com.mashiro.sokami.ui.chat.SessionViewports
 import com.mashiro.sokami.ui.chat.indexOfSearchHit
@@ -331,6 +332,9 @@ class UiPhase6UnitTest {
         )
         val cache = TimelineProjection()
         val firstSnapshot = cache.project(listOf(turn1, turn2a))
+        val retried = listOf(turn1, turn2a.copy(turn = turn2a.turn.copy(retryOf = turn1.turn.id)))
+        assertFalse(retried.canReplayAt(0))
+        assertTrue(retried.canReplayAt(1))
         val first = firstSnapshot.segments
 
         // Streaming delta updates turn2 ONLY — turn1 segments MUST remain referentially identical!

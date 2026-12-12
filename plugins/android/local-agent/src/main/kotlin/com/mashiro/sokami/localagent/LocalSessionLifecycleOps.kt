@@ -371,10 +371,18 @@ private suspend fun LocalAndroidBackend.copyHistory(
         archivedAt = null,
         lastTurn = null,
     )
-    val index = if (before == null) content.turns.size else content.turns.indexOfFirst { entry ->
+    var index = if (before == null) content.turns.size else content.turns.indexOfFirst { entry ->
         entry.items.any { it.id == before.id }
     }
     check(index >= 0) { "Message not found" }
+    if (before != null && before.delivery != UserMessageDelivery.STEER) {
+        // Dropping only the last attempt would reactivate its superseded predecessor in the child.
+        while (true) {
+            val retryOf = content.turns[index].turn.retryOf ?: break
+            do { index-- } while (index >= 0 && content.turns[index].turn.id != retryOf)
+            check(index >= 0) { "Original attempt not found" }
+        }
+    }
     val complete = content.turns.take(index)
     val prefix = complete.toMutableList()
     if (before?.delivery == UserMessageDelivery.STEER) {

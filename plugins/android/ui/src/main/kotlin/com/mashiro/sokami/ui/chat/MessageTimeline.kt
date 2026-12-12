@@ -464,13 +464,14 @@ fun ExpressiveMessageTimeline(
                             when (val item = seg.item) {
                                 is ConversationItem.UserMessage -> {
                                     val tIdx = turnIndexById[seg.turnId] ?: -1
+                                    val canReplay = !isAnyTurnRunning && turns.canReplayAt(tIdx)
                                     val laterTurns = if (tIdx >= 0) (turns.lastIndex - tIdx).coerceAtLeast(0) else 0
                                     UserMessageCard(
                                         turnId = seg.turnId,
                                         item = item,
                                         showToolbar = activeToolbarKey == item.id,
-                                        canEdit = SessionAction.EDIT in sessionActions && turns.getOrNull(tIdx)?.turn?.executorName == null,
-                                        canRetry = SessionAction.RETRY in sessionActions && turns.getOrNull(tIdx)?.turn?.executorName == null,
+                                        canEdit = SessionAction.EDIT in sessionActions && canReplay,
+                                        canRetry = SessionAction.RETRY in sessionActions && canReplay,
                                         canRewind = SessionAction.REWIND in sessionActions && onRewindTurn != null && !isAnyTurnRunning && laterTurns > 0,
                                         remoteBitmapCache = remoteBitmapCache,
                                         onLoadRemoteImage = onLoadRemoteImageDataUrl,
@@ -506,7 +507,7 @@ fun ExpressiveMessageTimeline(
                                         renderMode = seg.renderMode,
                                         markdownScale = markdownScale,
                                         canFork = SessionAction.FORK in sessionActions,
-                                        canRetry = SessionAction.RETRY in sessionActions && turns.getOrNull(tIdx)?.turn?.executorName == null,
+                                        canRetry = SessionAction.RETRY in sessionActions && !isAnyTurnRunning && turns.canReplayAt(tIdx),
                                         canRewind = SessionAction.REWIND in sessionActions && onRewindTurn != null && !isAnyTurnRunning && laterTurns > 0,
                                         onInspectThinking = { blockIndex ->
                                             traceInspectorTarget = TraceInspectorTarget.SingleThinking(item.id, blockIndex)
