@@ -5,6 +5,7 @@ import type { ConnectionState } from "@sokami/desktop-connection";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { PanelTabComponentProps } from "@sokami/desktop-panel";
 import type {
+  GeneratedCommitMessage,
   GitBranchesResult,
   GitDiffResult,
   GitFileEntry,
@@ -69,6 +70,7 @@ import {
   Upload,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { CommitDraft } from "../commit-drafts.ts";
 import {
   combineUnstagedEntries,
   countGitChanges,
@@ -93,8 +95,13 @@ export interface GitPanelActions {
   unstageHunk(projectId: ProjectId, path: string, hunkIndex: number, hunkHash: string): Promise<void>;
   discardHunk(projectId: ProjectId, path: string, hunkIndex: number, hunkHash: string): Promise<void>;
   discard(projectId: ProjectId, paths: string[]): Promise<void>;
-  generateCommitMessage(projectId: ProjectId): Promise<string>;
-  commit(projectId: ProjectId, message: string): Promise<{ sha: string; summary: string }>;
+  generateCommitMessage(projectId: ProjectId, root: string): Promise<GeneratedCommitMessage>;
+  commit(
+    projectId: ProjectId,
+    root: string,
+    message: string,
+    expectedSnapshot?: string,
+  ): Promise<{ sha: string; summary: string }>;
   branches(projectId: ProjectId): Promise<GitBranchesResult>;
   checkout(projectId: ProjectId, branch: string): Promise<void>;
   createBranch(projectId: ProjectId, name: string, checkout?: boolean): Promise<void>;
@@ -114,6 +121,7 @@ export interface GitPanelActions {
 export interface GitPanelTabDeps {
   readonly connectionSource: Source<ConnectionState>;
   readonly refreshVersionsSource: Source<Readonly<Record<string, number>>>;
+  draftFor(projectPath: string | null, workspacePath: string | null): CommitDraft;
   readonly t: Translate;
   readonly actions: GitPanelActions;
 }
@@ -247,7 +255,9 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
   const loadingStatusSlow = useLasting(loadingStatus);
   const commitSlow = useLasting(busyAction === "commit");
 
-  const [commitMessage, setCommitMessage] = useState("");
+  const draft = deps.draftFor(scope.projectPath, scope.workspacePath);
+  const { message: commitMessage, generated, suggestion } = useSource(draft.source);
+  const coverage = suggestion ?? generated;
   const [generatingMessage, setGeneratingMessage] = useState(false);
   const [newBranchName, setNewBranchName] = useState("");
   const [discardTarget, setDiscardTarget] = useState<string | null>(null);
@@ -323,7 +333,6 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
     setWorktreesList([]);
     setSelectedFile(null);
     setDiffResult(null);
-    setCommitMessage("");
     setGeneratingMessage(false);
     setNewBranchName("");
     setDiscardTarget(null);
@@ -403,18 +412,14 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
   };
 
   const handleGenerateMessage = async (): Promise<void> => {
-    if (projectId === null || !connected || generatingMessage) return;
+    if (projectId === null || !connected || generatingMessage || !status?.repoRoot) return;
     const seq = ++genSeqRef.current;
+    const { revision } = draft.source.getSnapshot();
     setGeneratingMessage(true);
     try {
-      const msg = (await actions.generateCommitMessage(projectId)).trim();
+      const result = await actions.generateCommitMessage(projectId, status.repoRoot);
       if (seq !== genSeqRef.current) return;
-      if (msg === "") {
-        toast.error(t("git.error.emptyCommitMessage"));
-        return;
-      }
-      setCommitMessage(msg);
-      toast(t("git.toast.generated"));
+      if (draft.receive(revision, result)) toast(t("git.toast.generated"));
     } catch (error) {
       if (seq === genSeqRef.current) toast.error(formatGitError(t, error));
     } finally {
@@ -423,10 +428,14 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
   };
 
   const handleCommit = async (): Promise<void> => {
-    if (projectId === null || !connected || commitMessage.trim() === "") return;
+    const root = status?.repoRoot;
+    if (projectId === null || !connected || commitMessage.trim() === "" || !root) return;
     await runAction("commit", async () => {
-      const result = await actions.commit(projectId, commitMessage.trim());
-      setCommitMessage("");
+      const submitted = draft.source.getSnapshot();
+      genSeqRef.current++;
+      setGeneratingMessage(false);
+      const result = await actions.commit(projectId, root, submitted.message.trim(), submitted.generated?.snapshot);
+      draft.committed(submitted.revision);
       toast(t("git.toast.committed", { summary: `${result.sha} ${result.summary}` }));
     });
   };
@@ -685,12 +694,12 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
       {subView === "changes" ? (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {/* Commit composer — hidden when working tree is clean */}
-          {status === null || totalChanges > 0 ? (
+          {status === null || totalChanges > 0 || commitMessage !== "" || suggestion ? (
             <div className="shrink-0 space-y-2 border-b border-border px-3 py-2.5">
               <Textarea
                 aria-label={t("git.commit.placeholder")}
                 value={commitMessage}
-                onChange={(event) => setCommitMessage(event.target.value)}
+                onChange={(event) => draft.edit(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                   if (
@@ -707,6 +716,29 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
                 rows={2}
                 className="min-h-14 resize-none text-xs"
               />
+              {suggestion ? (
+                <div className="space-y-1 border-l-2 border-primary pl-2">
+                  <p className="text-xs text-muted-foreground">{t("git.commit.suggestion")}</p>
+                  <p className="max-h-24 overflow-auto whitespace-pre-wrap break-words text-xs">{suggestion.message}</p>
+                  <div className="flex flex-wrap gap-1">
+                    <Button size="xs" variant="outline" onClick={() => draft.resolveSuggestion(true)}>
+                      {t("git.commit.accept")}
+                    </Button>
+                    <Button size="xs" variant="ghost" onClick={() => draft.resolveSuggestion(false)}>
+                      {t("git.commit.keep")}
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+              {coverage ? (
+                <p className="text-xs text-muted-foreground">
+                  {t("git.commit.coverage", {
+                    files: coverage.files,
+                    listed: coverage.listedFiles,
+                    excerpted: coverage.excerptedFiles,
+                  })}
+                </p>
+              ) : null}
               <div className="flex items-center justify-between gap-2">
                 <Button
                   type="button"

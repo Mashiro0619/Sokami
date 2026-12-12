@@ -13,6 +13,8 @@ export interface GitRunOptions {
   readonly stdin?: string | Uint8Array;
   readonly timeoutMs?: number;
   readonly maxBytes?: number;
+  /** Consume stdout incrementally. The caller owns its output budget, stderr remains bounded. */
+  readonly onStdout?: (chunk: Buffer) => void;
   readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
@@ -103,6 +105,7 @@ export function runGit(args: readonly string[], options: GitRunOptions): Promise
     const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
     let totalBytes = 0;
     let truncated = false;
+    let consumerError: Error | undefined;
     let timedOut = false;
 
     const guard = attachProcessTreeGuard(child.pid, {
@@ -116,7 +119,16 @@ export function runGit(args: readonly string[], options: GitRunOptions): Promise
     timer.unref?.();
 
     child.stdout.on("data", (chunk: Buffer) => {
-      if (truncated) return;
+      if (truncated || consumerError) return;
+      if (options.onStdout) {
+        try {
+          options.onStdout(chunk);
+        } catch (error) {
+          consumerError = error instanceof Error ? error : new Error(String(error));
+          guard.terminate();
+        }
+        return;
+      }
       totalBytes += chunk.byteLength;
       if (totalBytes > maxBytes) {
         truncated = true;
@@ -145,6 +157,10 @@ export function runGit(args: readonly string[], options: GitRunOptions): Promise
     child.once("close", (code) => {
       clearTimeout(timer);
       guard.close();
+      if (consumerError) {
+        reject(consumerError);
+        return;
+      }
       if (timedOut) {
         reject(new Error(`git ${args[0] ?? ""} timed out`));
         return;

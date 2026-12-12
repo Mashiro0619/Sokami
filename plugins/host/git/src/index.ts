@@ -81,6 +81,10 @@ const genMsgSchema: z.ZodType<ParamsOf<"git/generateCommitMessage">> = z.strictO
 const commitSchema: z.ZodType<ParamsOf<"git/commit">> = z.strictObject({
   projectId: projectIdSchema,
   message: z.string().min(1).max(65_536),
+  expectedSnapshot: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .exactOptional(),
   amend: z.boolean().exactOptional(),
   cwd: optionalCwd,
 });
@@ -237,13 +241,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
   ctx.rpc.method("git/generateCommitMessage", {
     params: genMsgSchema,
-    handler: async ({ projectId, modelId, cwd }) => ({
-      message: await service.generateCommitMessage(projectId, modelId, cwd),
-    }),
+    handler: ({ projectId, modelId, cwd }) => service.generateCommitMessage(projectId, modelId, cwd),
   });
   ctx.rpc.method("git/commit", {
     params: commitSchema,
-    handler: ({ projectId, message, amend, cwd }) => service.commit(projectId, message, amend, cwd),
+    handler: ({ projectId, message, amend, cwd, expectedSnapshot }) =>
+      service.commit(projectId, message, amend, cwd, expectedSnapshot),
   });
   ctx.rpc.method("git/branches", {
     params: projectOnlySchema,

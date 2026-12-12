@@ -13,6 +13,7 @@ import type {} from "@sokami/host-git/protocol";
 import type {} from "@sokami/host-workspace/protocol";
 import { createStore } from "@sokami/store";
 import { z } from "zod";
+import { createCommitDrafts } from "./commit-drafts.ts";
 import { type GitPanelActions, GitPanelTab, type GitPanelTabDeps } from "./components/git-panel-tab.tsx";
 import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
@@ -133,17 +134,23 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     discard: async (projectId, paths) => {
       await host.request("git/discard", { projectId, paths, ...cwdOf(projectId) });
     },
-    generateCommitMessage: async (projectId) => {
+    generateCommitMessage: async (projectId, cwd) => {
       const current = sessions.currentSource.getSnapshot().current;
       const activeModelId = current?.kind === "session" ? sessions.get(current.sessionId)?.modelId : undefined;
       const res = await host.request("git/generateCommitMessage", {
         projectId,
         ...(activeModelId !== undefined && activeModelId !== null ? { modelId: activeModelId } : {}),
-        ...cwdOf(projectId),
+        cwd,
       });
-      return res.message;
+      return res;
     },
-    commit: (projectId, message) => host.request("git/commit", { projectId, message, ...cwdOf(projectId) }),
+    commit: (projectId, cwd, message, expectedSnapshot) =>
+      host.request("git/commit", {
+        projectId,
+        message,
+        ...(expectedSnapshot !== undefined ? { expectedSnapshot } : {}),
+        cwd,
+      }),
     branches: (projectId) => host.request("git/branches", { projectId, ...cwdOf(projectId) }),
     checkout: async (projectId, branch) => {
       await host.request("git/checkout", { projectId, branch, ...cwdOf(projectId) });
@@ -175,6 +182,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const deps: GitPanelTabDeps = {
     connectionSource: host.connection,
     refreshVersionsSource: refreshStore,
+    draftFor: createCommitDrafts(),
     t: i18n.t,
     actions,
   };

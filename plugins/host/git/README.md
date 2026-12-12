@@ -1,5 +1,7 @@
 # @sokami/host-git
 
+`git/generateCommitMessage` 先记录仓库路径、基线提交与暂存树的指纹，再从固定的 Git 对象提取文件统计和差异片段。每个文本文件平分剩余字符预算，模型请求会注明列出的文件数与节选数。只有收到 `completed` 终态并复查指纹一致后，才返回提交说明、`snapshot` 和覆盖范围。直接使用生成稿时，`git/commit` 带回 `expectedSnapshot`，提交前发现暂存内容变化则拒绝并要求重新核对。
+
 `git/diff` 返回 `text`、`empty`、`binary` 或 `too_large`。未暂存补丁为空时，通过 `git ls-files --others --exclude-standard -z` 核对指定路径。只有实际未跟踪文件才生成整份新增预览。超过 2 MiB 时返回大小、预览上限和经工作树边界验证的绝对路径，供本地外部编辑器打开。
 
 清理工作树时，`git/prepareWorktreeRemoval` 的 `onCheck` 检查在预检和实际移除前执行。检查期间新增的未保存文件和后台任务也会阻止清理。

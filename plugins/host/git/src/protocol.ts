@@ -47,6 +47,15 @@ export type GitDiffResult = {
   | { readonly kind: "too_large"; readonly size: number; readonly limit: number; readonly absolutePath: string }
 );
 
+export interface GeneratedCommitMessage {
+  readonly message: string;
+  /** Fingerprint of repository root, base commit and immutable staged tree. */
+  readonly snapshot: string;
+  readonly files: number;
+  readonly listedFiles: number;
+  readonly excerptedFiles: number;
+}
+
 export interface GitBranchInfo {
   readonly name: string;
   readonly current: boolean;
@@ -118,6 +127,8 @@ export const GitErrorCode = {
   noModel: "git.no_model",
   commandFailed: "git.command_failed",
   dirtyWorktree: "git.dirty_worktree",
+  staleIndex: "git.stale_index",
+  incompleteMessage: "git.incomplete_message",
   worktreeBusy: "git.worktree_busy",
   staleHunk: "git.stale_hunk",
 } as const;
@@ -153,10 +164,10 @@ declare module "@sokami/contracts" {
     "git/discard": { params: { projectId: ProjectId; paths: string[]; cwd?: string }; result: { ok: true } };
     "git/generateCommitMessage": {
       params: { projectId: ProjectId; modelId?: ModelId; cwd?: string };
-      result: { message: string };
+      result: GeneratedCommitMessage;
     };
     "git/commit": {
-      params: { projectId: ProjectId; message: string; amend?: boolean; cwd?: string };
+      params: { projectId: ProjectId; message: string; amend?: boolean; cwd?: string; expectedSnapshot?: string };
       result: { sha: string; summary: string };
     };
     "git/branches": { params: { projectId: ProjectId; cwd?: string }; result: GitBranchesResult };

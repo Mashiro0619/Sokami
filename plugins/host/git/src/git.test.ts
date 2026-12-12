@@ -8,10 +8,12 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { Context } from "@deepseek-ai/cordis";
 import { newId, type ProjectId } from "@sokami/contracts";
+import type { AssistantOutcome } from "@sokami/host-models/protocol";
 import { GitErrorCode } from "./protocol.ts";
 import { GitService } from "./service.ts";
+import { stagedMessageContext, stagedSnapshot } from "./staged-message.ts";
 
-function makeRepoHarness() {
+function makeRepoHarness(options?: { outcome?: AssistantOutcome | "eof"; onRequest?: () => void }) {
   const root = mkdtempSync(join(tmpdir(), "sokami-git-test-"));
   const repoDir = join(root, "repo");
   const dataDir = join(root, "data");
@@ -47,8 +49,10 @@ function makeRepoHarness() {
       listProviders: () => [],
       getModel: () => undefined,
       stream: async function* () {
+        options?.onRequest?.();
         yield { type: "text.delta", index: 0, text: "feat(sample): update first hunk" };
-        yield { type: "end", output: { blocks: [], outcome: "completed" } };
+        if (options?.outcome !== "eof")
+          yield { type: "end", output: { blocks: [], outcome: options?.outcome ?? "completed" } };
       },
     },
     getDefaultModelId: () => newId("mdl"),
@@ -66,6 +70,59 @@ function makeRepoHarness() {
     },
   };
 }
+
+test("generated messages are bound to a staged tree and cover each file even after a large first patch", async () => {
+  const h = makeRepoHarness();
+  try {
+    writeFileSync(join(h.repoDir, "a.txt"), "a".repeat(17 * 1024 * 1024));
+    writeFileSync(join(h.repoDir, "z.txt"), "last file matters\n");
+    await h.service.stage(h.projectId, { all: true });
+    const snapshot = await stagedSnapshot(h.repoDir);
+    const context = await stagedMessageContext(h.repoDir, snapshot);
+    assert.equal(context.files, 2);
+    assert.equal(context.excerptedFiles, 2);
+    assert.match(context.text, /last file matters/);
+    assert.ok(context.text.length <= 16_000);
+    const generated = await h.service.generateCommitMessage(h.projectId);
+    writeFileSync(join(h.repoDir, "z.txt"), "changed after generation\n");
+    await h.service.stage(h.projectId, { paths: ["z.txt"] });
+    await assert.rejects(h.service.commit(h.projectId, generated.message, false, undefined, generated.snapshot), {
+      code: GitErrorCode.staleIndex,
+    });
+    assert.equal((await h.service.status(h.projectId)).staged.length, 2);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("changed index during generation and incomplete model responses never produce an accepted suggestion", async () => {
+  let mutate = () => {};
+  const h = makeRepoHarness({ onRequest: () => mutate() });
+  try {
+    const path = join(h.repoDir, "sample.txt");
+    writeFileSync(path, "first\n");
+    await h.service.stage(h.projectId, { all: true });
+    mutate = () => {
+      writeFileSync(path, "edited mid-request\n");
+      execFileSync("git", ["add", "sample.txt"], { cwd: h.repoDir });
+    };
+    await assert.rejects(h.service.generateCommitMessage(h.projectId), { code: GitErrorCode.staleIndex });
+  } finally {
+    h.cleanup();
+  }
+  for (const outcome of ["interrupted", "truncated", "failed", "eof"] as const) {
+    const repo = makeRepoHarness({ outcome });
+    try {
+      writeFileSync(join(repo.repoDir, "sample.txt"), "staged\n");
+      await repo.service.stage(repo.projectId, { all: true });
+      await assert.rejects(repo.service.generateCommitMessage(repo.projectId), {
+        code: outcome === "failed" ? GitErrorCode.commandFailed : GitErrorCode.incompleteMessage,
+      });
+    } finally {
+      repo.cleanup();
+    }
+  }
+});
 
 test("empty Git patches do not synthesize additions for clean, staged-only or ignored files", async () => {
   const h = makeRepoHarness();
@@ -124,8 +181,8 @@ test("host-git supports hunk-level stage/unstage, AI commit generation, commit, 
 
     // Generate AI commit message from staged diff and commit!
     const generated = await h.service.generateCommitMessage(h.projectId);
-    assert.equal(generated, "feat(sample): update first hunk");
-    const committed = await h.service.commit(h.projectId, generated);
+    assert.equal(generated.message, "feat(sample): update first hunk");
+    const committed = await h.service.commit(h.projectId, generated.message, false, undefined, generated.snapshot);
     assert.ok(committed.sha.length >= 6);
 
     // Stage hunk #0 of remaining change, then unstage it via unstageHunk with exact hash!

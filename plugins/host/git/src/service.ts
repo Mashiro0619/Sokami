@@ -7,6 +7,7 @@ import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } fr
 import { type Context, Service } from "@deepseek-ai/cordis";
 import { KeyedMutex, type ModelId, newId, type ProjectId, type SessionId, SokamiError } from "@sokami/contracts";
 import type { ModelService } from "@sokami/host-models";
+import type { AssistantOutcome } from "@sokami/host-models/protocol";
 import type { ProjectService } from "@sokami/host-projects";
 import { chunkArgvPaths as chunkGitPaths } from "@sokami/process-tree";
 import {
@@ -18,6 +19,7 @@ import {
   parseWorktreeListPorcelain,
 } from "./parsers.ts";
 import {
+  type GeneratedCommitMessage,
   type GitBranchesResult,
   type GitDiffResult,
   GitErrorCode,
@@ -29,6 +31,7 @@ import {
   type ManagedWorktreeIntegrateResult,
 } from "./protocol.ts";
 import { runGit } from "./runner.ts";
+import { stagedMessageContext, stagedSnapshot, verifyStagedSnapshot } from "./staged-message.ts";
 import {
   backupWorktreeRef,
   checkBranchIntegrated,
@@ -40,7 +43,6 @@ import {
   stopFsmonitorDaemon,
 } from "./worktree-extras.ts";
 
-const MAX_COMMIT_DIFF_CHARS = 16_000;
 const MAX_UNTRACKED_DIFF_BYTES = 2 * 1024 * 1024;
 
 // Rejects flag injection (`-...`), whitespace, control characters, and illegal Git ref syntax.
@@ -783,13 +785,15 @@ export class GitService extends Service {
     });
   }
 
-  async generateCommitMessage(projectId: ProjectId, explicitModelId?: ModelId, cwd?: string): Promise<string> {
+  async generateCommitMessage(
+    projectId: ProjectId,
+    explicitModelId?: ModelId,
+    cwd?: string,
+  ): Promise<GeneratedCommitMessage> {
     const root = await this.requireRepoRoot(projectId, cwd);
-    const diffRes = await runGit(["diff", "--cached", "--no-color", "--no-ext-diff"], { cwd: root, readOnly: true });
-    const stagedDiff = diffRes.stdout.trim();
-    if (stagedDiff === "") {
-      throw new SokamiError(GitErrorCode.nothingToCommit, "No staged changes to describe");
-    }
+    const lease = await this.resolveLeaseKey(root);
+    const snapshot = await this.withRepoLease(lease, () => stagedSnapshot(root));
+    const { text: stagedDiff, ...coverage } = await stagedMessageContext(root, snapshot);
 
     const chosenModelId =
       explicitModelId ??
@@ -799,12 +803,15 @@ export class GitService extends Service {
       throw new SokamiError(GitErrorCode.noModel, "No model is configured for generating commit messages");
     }
 
-    const logRes = await runGit(["log", "-n", "5", "--pretty=format:%s"], { cwd: root, readOnly: true });
-    const recentCommits = logRes.code === 0 ? logRes.stdout.trim() : "";
-    const truncatedDiff =
-      stagedDiff.length > MAX_COMMIT_DIFF_CHARS
-        ? `${stagedDiff.slice(0, MAX_COMMIT_DIFF_CHARS)}\n\n[...diff truncated...]`
-        : stagedDiff;
+    let recentCommits = "";
+    if (snapshot.hasHead) {
+      const log = await runGit(["log", "-n", "5", "--pretty=format:%s", snapshot.base, "--"], {
+        cwd: root,
+        readOnly: true,
+      });
+      if (log.code !== 0) throw new SokamiError(GitErrorCode.commandFailed, cleanGitErr(log.stderr, "git log failed"));
+      recentCommits = log.stdout.trim().slice(0, 2048);
+    }
 
     const systemPrompt = [
       "You write concise, accurate Git commit messages matching the repository's existing commit style (Conventional Commits such as `feat(scope): ...`, `fix: ...`).",
@@ -814,7 +821,7 @@ export class GitService extends Service {
 
     const userPrompt = [
       recentCommits !== "" ? `Recent commit subjects:\n${recentCommits}\n` : "",
-      `Staged diff:\n${truncatedDiff}`,
+      `Staged diff:\n${stagedDiff}`,
     ]
       .filter(Boolean)
       .join("\n");
@@ -825,7 +832,7 @@ export class GitService extends Service {
 
     let text = "";
     let streamError: string | null = null;
-    let streamOutcome: string | null = null;
+    let streamOutcome: AssistantOutcome | null = null;
     try {
       for await (const event of this.deps.models.stream(
         {
@@ -861,8 +868,12 @@ export class GitService extends Service {
     if (streamError !== null) {
       throw new SokamiError(GitErrorCode.commandFailed, streamError);
     }
-    if (streamOutcome === "aborted") {
-      throw new SokamiError(GitErrorCode.commandFailed, "commit message generation was aborted");
+    if (streamOutcome !== "completed") {
+      throw new SokamiError(
+        GitErrorCode.incompleteMessage,
+        "Commit message generation ended without a complete response",
+        { details: { outcome: streamOutcome } },
+      );
     }
     if (cleaned === "") {
       throw new SokamiError(
@@ -870,7 +881,8 @@ export class GitService extends Service {
         "model returned an empty commit message (output may have been exhausted by reasoning tokens)",
       );
     }
-    return cleaned;
+    await this.withRepoLease(lease, () => verifyStagedSnapshot(root, snapshot.id));
+    return { message: cleaned, snapshot: snapshot.id, ...coverage };
   }
 
   async commit(
@@ -878,6 +890,7 @@ export class GitService extends Service {
     message: string,
     amend = false,
     cwd?: string,
+    expectedSnapshot?: string,
   ): Promise<{ sha: string; summary: string }> {
     const trimmed = message.trim();
     if (trimmed === "") {
@@ -886,6 +899,7 @@ export class GitService extends Service {
     const root = await this.requireRepoRoot(projectId, cwd);
     const leaseKey = await this.resolveLeaseKey(root);
     return this.withRepoLease(leaseKey, async () => {
+      if (expectedSnapshot !== undefined) await verifyStagedSnapshot(root, expectedSnapshot);
       const args = amend ? ["commit", "--amend", "-m", trimmed] : ["commit", "-m", trimmed];
       const res = await runGit(args, { cwd: root });
       if (res.code !== 0) {

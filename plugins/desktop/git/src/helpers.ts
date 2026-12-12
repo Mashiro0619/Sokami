@@ -97,6 +97,8 @@ export function formatGitError(t: Translate, error: unknown): string {
     if (data?.code === "git.no_model") return t("git.error.noModel");
     if (data?.code === "git.nothing_to_commit") return t("git.error.nothingToCommit");
     if (data?.code === "git.stale_hunk") return t("git.error.staleHunk");
+    if (data?.code === "git.stale_index") return t("git.error.staleIndex");
+    if (data?.code === "git.incomplete_message") return t("git.error.incompleteMessage");
   }
   const reason = error instanceof Error ? error.message : String(error);
   return t("git.error.failed", { reason });

@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { GitBranchInfo, GitStatusResult } from "@sokami/host-git/protocol";
+import { createCommitDrafts } from "./commit-drafts.ts";
 import {
   combineUnstagedEntries,
   countGitChanges,
@@ -10,6 +11,30 @@ import {
   sortBranches,
   statusLetter,
 } from "./helpers.ts";
+
+it("worktrees keep independent commit drafts; delayed suggestions and commit replies preserve newer edits", () => {
+  const drafts = createCommitDrafts();
+  const first = drafts("F:/project", "F:/worktree-a");
+  const second = drafts("F:/project", "F:/worktree-b");
+  const generated = { message: "generated", snapshot: "identity", files: 2, listedFiles: 2, excerptedFiles: 1 };
+  first.edit("handwritten");
+  assert.equal(first.receive(0, generated), false);
+  assert.equal(first.source.getSnapshot().message, "handwritten");
+  assert.equal(first.source.getSnapshot().suggestion?.message, "generated");
+  first.resolveSuggestion(false);
+  assert.equal(first.source.getSnapshot().suggestion, undefined);
+  first.receive(first.source.getSnapshot().revision, generated);
+  first.resolveSuggestion(true);
+  assert.equal(first.source.getSnapshot().generated?.snapshot, "identity");
+  const submitted = first.source.getSnapshot();
+  first.edit("next commit");
+  first.committed(submitted.revision);
+  assert.equal(drafts("F:/project", "F:/worktree-a").source.getSnapshot().message, "next commit");
+  assert.equal(second.source.getSnapshot().message, "");
+  assert.equal(second.receive(0, generated), true);
+  second.committed(second.source.getSnapshot().revision);
+  assert.equal(second.source.getSnapshot().message, "");
+});
 
 const sampleStatus: GitStatusResult = {
   isRepo: true,
