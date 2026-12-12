@@ -27,6 +27,7 @@ import type {
 } from "./entries.ts";
 import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
+import { ReviewDrafts } from "./review-drafts.ts";
 import { FILE_LIST_WIDTH } from "./review-helpers.ts";
 import {
   AUTO_OPEN_REVIEW_SETTING,
@@ -78,6 +79,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const fileListSideSetting = settings.source(FILE_LIST_SIDE_SETTING);
 
   const store = createChangesStore();
+  const drafts = new ReviewDrafts((error) => {
+    logger.warn("Local review draft storage failed", { error });
+    toast.error(i18n.t("changes.review.draftFailed"), { id: "changes.review.draftFailed" });
+  });
+  ctx.effect(() => () => drafts.dispose());
   let disposed = false;
   const sessionSeq = new Map<SessionId, number>();
   const turnSeq = new Map<string, number>();
@@ -290,6 +296,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     bumpSessionSeq(sessionId);
     for (const tid of turnIds) bumpTurnSeq(sessionId, tid);
     const prunedSet = new Set(turnIds);
+    drafts.remove(sessionId, prunedSet);
     for (const comment of store.getSnapshot().comments) {
       if (comment.sessionId === sessionId && prunedSet.has(comment.turnId)) {
         composer.removeQuote(comment.id, {
@@ -322,6 +329,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
             });
           }
         }
+        drafts.remove(id);
         store.actions.dropSession(id);
       },
     ),
@@ -564,8 +572,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     },
     addComment: (input) => {
       const id = `diff-comment:${crypto.randomUUID()}`;
-      const sideLabel = input.side === "old" ? i18n.t("changes.review.sideOld") : i18n.t("changes.review.sideNew");
-      const quote = buildReviewCommentQuote({ ...input, id, sideLabel });
+      const quote = buildReviewCommentQuote({ ...input, id, t: i18n.t });
       const composerSessionId = resolveComposerSessionForReview(input.sessionId);
       composer.addQuote(quote, { kind: "session", sessionId: composerSessionId });
       store.actions.addComment({
@@ -595,6 +602,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   const reviewDeps: ChangesReviewTabDeps = {
     store,
+    drafts,
     currentSource: sessions.currentSource,
     connectionSource: host.connection,
     diffModeSource: diffModeSetting,

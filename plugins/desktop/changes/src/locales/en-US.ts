@@ -70,7 +70,14 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"changes"> = {
   "changes.review.commentTitle": "Comment on {location}",
   "changes.review.commentPlaceholder": "Enter review feedback; it will attach as a quote in the composer…",
   "changes.review.commentSubmit": "Add to Composer",
-  "changes.review.commentCancel": "Cancel",
+  "changes.review.commentCancel": "Discard comment",
+  "changes.review.drafts": "Draft comments ({count})",
+  "changes.review.draftFailed": "Local comment drafts are unavailable. Copy your notes before closing.",
+  "changes.review.quoteTitle": "Review comment on `{location}` ({side})",
+  "changes.review.excerpt":
+    "Only lines {start}–{end} and a file reference are included. The file on disk may differ from the reviewed version.",
+  "changes.review.pathOnly":
+    "The line is too long to include. Only a file reference is attached. The file on disk may differ from the reviewed version.",
   "changes.review.commentRemove": "Remove comment",
   "changes.review.pendingComments": "{count} comment(s) pending",
   "changes.review.focusComposer": "Go to Composer",

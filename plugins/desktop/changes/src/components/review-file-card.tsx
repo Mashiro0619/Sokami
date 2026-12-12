@@ -43,7 +43,7 @@ import {
 import { memo } from "react";
 import type { DiffLoadState } from "../review-diffs.ts";
 import { type ReviewFileEntry, splitFilePath } from "../review-helpers.ts";
-import { formatLineRangeLabel, type InlineReviewComment } from "../store.ts";
+import { formatLineRangeLabel, type InlineReviewComment, rangeNotice } from "../store.ts";
 
 export function FileStatusBadge({ status }: { readonly status: ChangedFile["status"] }) {
   if (status === "added") return <FilePlus className="size-3.5 shrink-0 text-success" aria-hidden="true" />;
@@ -165,8 +165,12 @@ export const ReviewFileCard = memo(function ReviewFileCard({
               </span>
               <span>{draftComment.side === "old" ? t("changes.review.sideOld") : t("changes.review.sideNew")}</span>
             </div>
+            {rangeNotice(draftComment, t) ? (
+              <p className="text-xs text-muted-foreground">{rangeNotice(draftComment, t)}</p>
+            ) : null}
             <Textarea
               autoFocus
+              aria-label={t("changes.review.commentPlaceholder")}
               rows={2}
               value={commentText}
               placeholder={t("changes.review.commentPlaceholder")}
@@ -184,7 +188,15 @@ export const ReviewFileCard = memo(function ReviewFileCard({
               }}
             />
             <div className="flex items-center justify-end gap-1.5">
-              <Button type="button" variant="ghost" size="xs" onClick={onCancelComment}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={() => {
+                  onCommentTextChange("");
+                  onCancelComment();
+                }}
+              >
                 {t("changes.review.commentCancel")}
               </Button>
               <Button

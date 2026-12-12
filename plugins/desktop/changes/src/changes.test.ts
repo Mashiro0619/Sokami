@@ -3,8 +3,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { newId, type SessionId, type TurnId } from "@sokami/contracts";
+import type { Translate } from "@sokami/desktop-i18n";
 import type { FileDiff, TurnChanges } from "@sokami/host-changes/protocol";
+import { zhCN } from "./locales/zh-CN.ts";
 import { type DiffRequest, ReviewDiffs } from "./review-diffs.ts";
+import { draftKey } from "./review-drafts.ts";
 import {
   ALL_TURNS_VALUE,
   areAllFilesCollapsed,
@@ -74,6 +77,50 @@ test("changes store upserts turns, increments revisions, and resolves latest und
   assert.equal(store.getSnapshot().bySession[sessionId], undefined);
 });
 
+const translate: Translate = (key, params = {}) =>
+  Object.entries(params).reduce(
+    (s, [name, value]) => s.replaceAll(`{${name}}`, String(value)),
+    String(zhCN[key as keyof typeof zhCN]),
+  );
+test("review drafts distinguish sessions, turns, paths, sides and ranges", () => {
+  const input = {
+    sessionId: newId("ses"),
+    turnId: newId("trn"),
+    path: "a",
+    side: "old" as const,
+    startLine: 1,
+    endLine: 2,
+  };
+  const keys = [
+    draftKey(input),
+    draftKey({ ...input, sessionId: newId("ses") }),
+    draftKey({ ...input, turnId: newId("trn") }),
+    draftKey({ ...input, path: "b" }),
+    draftKey({ ...input, side: "new" }),
+    draftKey({ ...input, startLine: 2 }),
+    draftKey({ ...input, endLine: 3 }),
+  ];
+  assert.equal(new Set(keys).size, keys.length);
+});
+test("review quote includes more than twenty lines and names the precise limit for oversized selections", () => {
+  const input = {
+    id: "quote",
+    path: "F:/repo/long name",
+    display: "long name",
+    side: "old" as const,
+    startLine: 4,
+    endLine: 33,
+    lines: Array.from({ length: 30 }, (_, i) => `line ${i + 4}`),
+    comment: "fix",
+    t: translate,
+  };
+  const quote = buildReviewCommentQuote(input);
+  assert.match(quote.markdown, /line 33/);
+  const large = buildReviewCommentQuote({ ...input, lines: ["first", "x".repeat(32768), ...input.lines.slice(2)] });
+  assert.match(large.markdown, /仅附第 4 至 4 行/);
+  assert.match(large.markdown, /@"long name"/);
+  assert.ok(!large.markdown.includes("x".repeat(32768)));
+});
 test("buildReviewCommentQuote formats single and multi-line quotes with safe code fence", () => {
   assert.equal(formatLineRangeLabel("src/app.ts", 12, 12), "src/app.ts:12");
   assert.equal(formatLineRangeLabel("src/app.ts", 12, 18), "src/app.ts:12-18");
@@ -87,7 +134,7 @@ test("buildReviewCommentQuote formats single and multi-line quotes with safe cod
     endLine: 11,
     lines: ["const x = ```raw```;", "return x;"],
     comment: "避免直接拼接模板字符串\n请拆成 helper",
-    sideLabel: "新版",
+    t: translate,
   });
   assert.equal(quote.kind, "diff-comment");
   assert.equal(quote.label, "src/app.ts:10-11");

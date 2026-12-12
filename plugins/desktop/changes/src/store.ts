@@ -2,6 +2,7 @@
 
 import type { SessionId, TurnId } from "@sokami/contracts";
 import type { ComposerQuote } from "@sokami/desktop-composer";
+import type { Translate } from "@sokami/desktop-i18n";
 import type { RestoreStatus, TurnChanges } from "@sokami/host-changes/protocol";
 import { defineStore } from "@sokami/store";
 import type { DiffSide } from "@sokami/ui-desktop/composed/diff-view";
@@ -47,7 +48,24 @@ export interface ReviewCommentQuoteInput {
   readonly endLine: number;
   readonly lines: readonly string[];
   readonly comment: string;
-  readonly sideLabel: string;
+  readonly t: Translate;
+}
+
+/** Keep complete source lines. When the selection is larger, provide the actual excerpt and a path reference. */
+export function reviewLines(lines: readonly string[]) {
+  let size = 0;
+  for (let i = 0; i < lines.length; i++) {
+    size += (lines[i]?.length ?? 0) + (i ? 1 : 0);
+    if (size > 32768) return lines.slice(0, i);
+  }
+  return lines;
+}
+
+export function rangeNotice(input: Pick<ReviewCommentQuoteInput, "startLine" | "endLine" | "lines">, t: Translate) {
+  if (input.lines.length === input.endLine - input.startLine + 1) return null;
+  return input.lines.length
+    ? t("changes.review.excerpt", { start: input.startLine, end: input.startLine + input.lines.length - 1 })
+    : t("changes.review.pathOnly");
 }
 
 /** Builds a self-contained `ComposerQuote` from a diff line selection and user comment. */
@@ -55,17 +73,25 @@ export function buildReviewCommentQuote(input: ReviewCommentQuoteInput): Compose
   const location = formatLineRangeLabel(input.display, input.startLine, input.endLine);
   const trimmedComment = input.comment.trim();
   const preview = trimmedComment.split(/\r?\n/, 1)[0] ?? "";
-  const snippet = input.lines.slice(0, 20).join("\n");
-  const fence = snippet.includes("```") ? "~~~~" : "```";
-  const header = `> 改动审查批注 \`${location}\`（${input.sideLabel}）`;
-  const codeSection = snippet.trim() !== "" ? `\n${fence}\n${snippet}\n${fence}` : "";
+  const lines = reviewLines(input.lines);
+  const snippet = lines.join("\n");
+  const marker = snippet.includes("```") ? "~" : "`";
+  let width = marker === "~" ? 4 : 3;
+  for (const match of snippet.matchAll(marker === "~" ? /~+/g : /`+/g)) width = Math.max(width, match[0].length + 1);
+  const fence = marker.repeat(width);
+  const notice = rangeNotice({ ...input, lines }, input.t);
+  const side = input.t(input.side === "old" ? "changes.review.sideOld" : "changes.review.sideNew");
+  const title = input.t("changes.review.quoteTitle", { location, side });
+  const reference = notice ? `\n> ${notice} @${JSON.stringify(input.display)}` : "";
+  const header = `> ${title}${reference}`;
+  const codeSection = lines.length > 0 ? `\n${fence}\n${snippet}\n${fence}` : "";
   const markdown = `${header}${codeSection}\n\n${trimmedComment}`;
 
   return {
     id: input.id,
     kind: "diff-comment",
     label: location,
-    ...(preview !== "" ? { detail: preview } : {}),
+    ...(notice ? { detail: notice } : preview !== "" ? { detail: preview } : {}),
     markdown,
     filePath: input.path,
     startLine: input.startLine,

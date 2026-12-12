@@ -47,6 +47,7 @@ import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useStat
 import type { ReviewTabActions } from "../entries.ts";
 import { hasNestedFolders } from "../file-tree.ts";
 import { type DiffLoadState, ReviewDiffs } from "../review-diffs.ts";
+import { draftKey, type ReviewDrafts } from "../review-drafts.ts";
 import {
   ALL_TURNS_VALUE,
   areAllFilesCollapsed,
@@ -62,13 +63,21 @@ import {
   toggleCollapseAll,
 } from "../review-helpers.ts";
 import type { DiffModeSetting, FileListSideSetting } from "../settings.ts";
-import { type ChangesStore, canBulkUndo, type InlineReviewComment, turnRevisionKey } from "../store.ts";
+import {
+  type ChangesStore,
+  canBulkUndo,
+  formatLineRangeLabel,
+  type InlineReviewComment,
+  reviewLines,
+  turnRevisionKey,
+} from "../store.ts";
 import { ConflictDialog, type ConflictDialogState } from "./conflict-dialog.tsx";
 import { ReviewFileCard } from "./review-file-card.tsx";
 import { ReviewOutline } from "./review-outline.tsx";
 
 export interface ChangesReviewTabDeps {
   readonly store: ChangesStore;
+  readonly drafts: ReviewDrafts;
   readonly currentSource: Source<CurrentState>;
   readonly connectionSource: Source<ConnectionState>;
   readonly diffModeSource: Source<DiffModeSetting | undefined>;
@@ -111,6 +120,8 @@ export function ChangesReviewTab({
   const { store, currentSource, connectionSource, diffModeSource, fileListWidthSource, fileListSideSource, actions } =
     deps;
   const changesState = useSource(store);
+  const { drafts } = deps;
+  const draftMap = useSource(drafts.source);
   const currentState = useSource(currentSource);
   const connection = useSource(connectionSource);
   const diffMode = useSource(diffModeSource) ?? "unified";
@@ -168,7 +179,31 @@ export function ChangesReviewTab({
     readonly entry: ReviewFileEntry;
     readonly range: DiffLineSelection;
   } | null>(null);
-  const [commentText, setCommentText] = useState("");
+  useEffect(() => {
+    if (activeSessionId) drafts.load(activeSessionId);
+  }, [activeSessionId, drafts]);
+  const sessionDrafts = useMemo(
+    () => [...draftMap].filter(([, draft]) => draft.sessionId === activeSessionId),
+    [draftMap, activeSessionId],
+  );
+  const activeDraft = useMemo(() => {
+    if (!draftComment) return null;
+    const { entry, range } = draftComment;
+    return {
+      ...range,
+      sessionId: entry.turn.sessionId,
+      turnId: entry.turn.turnId,
+      path: entry.file.path,
+      display: entry.file.display,
+    };
+  }, [draftComment]);
+  const commentText = activeDraft ? (draftMap.get(draftKey(activeDraft))?.text ?? "") : "";
+  const setCommentText = useCallback(
+    (text: string) => {
+      if (activeDraft) drafts.set({ ...activeDraft, text });
+    },
+    [drafts, activeDraft],
+  );
   const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
   const [activeConflict, setActiveConflict] = useState<ActiveConflictState | null>(null);
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null);
@@ -221,7 +256,6 @@ export function ChangesReviewTab({
     setCollapsedKeys(new Set());
     setSelectedLine(null);
     setDraftComment(null);
-    setCommentText("");
     setActiveConflict(null);
     if (isDetached || paramTurnId === undefined) setSelectedTurnId(null);
     if (isDetached || paramPath === undefined) {
@@ -250,7 +284,6 @@ export function ChangesReviewTab({
       setActiveFileKey(null);
       setSelectedLine(null);
       setDraftComment(null);
-      setCommentText("");
       scrollRoot?.scrollTo({ top: 0 });
     }
   }, [tab.params, paramTurnId, paramPath, activateTargetKey]);
@@ -442,13 +475,19 @@ export function ChangesReviewTab({
 
   const handleStartComment = useCallback((entry: ReviewFileEntry, selection: DiffLineSelection) => {
     setSelectedLine({ key: entry.key, range: selection });
-    setDraftComment({ entry, range: selection });
-    setCommentText("");
+    setDraftComment({
+      entry,
+      range: {
+        side: selection.side,
+        startLine: selection.startLine,
+        endLine: selection.endLine,
+        lines: reviewLines(selection.lines),
+      },
+    });
   }, []);
 
   const handleCancelComment = useCallback(() => {
     setDraftComment(null);
-    setCommentText("");
   }, []);
 
   const handleSubmitComment = useCallback(() => {
@@ -469,7 +508,7 @@ export function ChangesReviewTab({
     });
     setDraftComment(null);
     setCommentText("");
-  }, [actions, commentText, draftComment]);
+  }, [actions, commentText, draftComment, setCommentText]);
 
   const handleRemoveComment = useCallback(
     (sessionId: SessionId, commentId: string) => {
@@ -589,7 +628,6 @@ export function ChangesReviewTab({
                 setActiveFileKey(null);
                 setSelectedLine(null);
                 setDraftComment(null);
-                setCommentText("");
                 scrollRoot?.scrollTo({ top: 0 });
               }
             }}
@@ -613,6 +651,42 @@ export function ChangesReviewTab({
             {t("changes.review.filesCount", { count: entries.length })}
           </span>
         )}
+
+        {sessionDrafts.length ? (
+          <Select<string>
+            value={null}
+            onValueChange={(key) => {
+              const saved = key ? draftMap.get(key) : undefined;
+              if (!saved) return;
+              const entry = buildReviewEntries(sessionTurns, saved.turnId).entries.find(
+                (e) => e.turn.turnId === saved.turnId && e.file.path === saved.path,
+              );
+              if (!entry) return;
+              setSelectedTurnId(saved.turnId);
+              activateTargetKey(entry.key);
+              handleStartComment(entry, saved);
+            }}
+          >
+            <SelectTrigger
+              size="sm"
+              className="h-7 w-auto text-xs"
+              aria-label={t("changes.review.drafts", { count: sessionDrafts.length })}
+            >
+              <SelectValue>{t("changes.review.drafts", { count: sessionDrafts.length })}</SelectValue>
+            </SelectTrigger>
+            <SelectContent align="start">
+              {sessionDrafts.map(([key, draft]) => (
+                <SelectItem key={key} value={key}>
+                  {t("changes.review.turnLabel", {
+                    index: sessionTurns.findIndex((item) => item.turnId === draft.turnId) + 1,
+                  })}{" "}
+                  · {formatLineRangeLabel(draft.display, draft.startLine, draft.endLine)} ·{" "}
+                  {t(draft.side === "old" ? "changes.review.sideOld" : "changes.review.sideNew")}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        ) : null}
 
         <span className="inline-flex items-center gap-1 font-mono text-xs tabular-nums">
           {totalAdditions > 0 ? <span className="text-success">+{totalAdditions}</span> : null}
