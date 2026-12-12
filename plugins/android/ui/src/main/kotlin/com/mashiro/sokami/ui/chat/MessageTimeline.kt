@@ -136,7 +136,6 @@ import com.mashiro.sokami.ui.kit.SokamiTonalIconButton
 import com.mashiro.sokami.ui.kit.SokamiTonalTextField
 import com.mashiro.sokami.ui.kit.SokamiTracePill
 import com.mashiro.sokami.ui.markdown.JsonTreeView
-import com.mashiro.sokami.ui.markdown.SokamiMarkdown
 import com.mashiro.sokami.ui.markdown.UnifiedDiffView
 import com.mashiro.sokami.ui.markdown.copyToClipboard
 import com.mashiro.sokami.ui.theme.LocalSokamiColors
@@ -862,31 +861,7 @@ fun ExpressiveMessageTimeline(
                         SokamiOutlinedButton(onClick = { attempt++ }) { Text(stringResource(R.string.action_retry)) }
                     }
                 }
-                if (!cmp.error.isNullOrBlank()) {
-                    Text(
-                        text = cmp.error!!,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = LocalSokamiColors.current.danger,
-                    )
-                }
-                if (cmp.summary.isNotBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = sheetBodyMaxHeight)
-                            .verticalScroll(rememberScrollState()),
-                    ) {
-                        if (cmp.deferred) {
-                            Text(cmp.summary, style = MaterialTheme.typography.bodyMedium)
-                        } else {
-                            SokamiMarkdown(
-                                text = cmp.summary,
-                                scale = markdownScale,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
-                }
+                CheckpointBody(cmp, markdownScale, sheetBodyMaxHeight)
                 Spacer(Modifier.height(10.dp))
             }
         }

@@ -29,6 +29,7 @@ import com.mashiro.sokami.ui.chat.flattenTraceSteps
 import com.mashiro.sokami.ui.chat.groupTurnSegments
 import com.mashiro.sokami.ui.chat.TimelineProjection
 import com.mashiro.sokami.ui.chat.canReplayAt
+import com.mashiro.sokami.ui.chat.checkpointRanges
 import com.mashiro.sokami.ui.chat.ReadingAnchor
 import com.mashiro.sokami.ui.chat.SessionViewports
 import com.mashiro.sokami.ui.chat.indexOfSearchHit
@@ -393,6 +394,19 @@ class UiPhase6UnitTest {
         val trace = segs.filterIsInstance<TimelineSegment.Trace>().single()
         val flat = flattenTraceSteps(trace.entries, turnRunning = false, batchById = emptyMap())
         assertEquals(3, flat.size)
+    }
+
+    @Test
+    fun longCheckpointRenderingKeepsTheExactTextAcrossBoundedRows() {
+        val short = "## Markdown\n\nA short summary"
+        assertEquals(listOf(short.indices), checkpointRanges(short))
+        for (text in listOf("中文测试🙂abc".repeat(25_000), ("x".repeat(1023) + "\r\n").repeat(5), "line\n".repeat(1000))) {
+            val rows = checkpointRanges(text).map { text.substring(it) }
+            assertTrue(rows.size > 1)
+            assertTrue(rows.all { it.length <= 1024 && it.count { c -> c == '\n' } <= 48 })
+            assertTrue(rows.none { it.first().isLowSurrogate() || it.last().isHighSurrogate() || it.endsWith('\r') })
+            assertEquals(text, rows.joinToString(""))
+        }
     }
 
     @Test
