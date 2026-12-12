@@ -28,7 +28,8 @@ export interface TerminalServiceDeps {
   isRemoving?(cwd: string): boolean;
   getDefaultShell(): TerminalShellPreference;
   now(): number;
-  onData(terminalId: TerminalId, data: string): void;
+  onData(terminalId: TerminalId, data: string, seq: number): void;
+  onRemoved(terminalId: TerminalId): void;
   onExit(terminalId: TerminalId, exitCode: number | null): void;
   onUpdated(terminal: TerminalInfo): void;
   logWarn(message: string, fields?: Record<string, unknown>): void;
@@ -163,7 +164,7 @@ export class TerminalService extends Service {
         cols,
         rows,
         now: this.deps.now,
-        onData: (terminalId, data) => this.deps.onData(terminalId, data),
+        onData: (terminalId, data, seq) => this.deps.onData(terminalId, data, seq),
         onExit: (terminalId, info) => {
           this.deps.onExit(terminalId, info.exitCode);
           this.deps.onUpdated(info);
@@ -186,26 +187,26 @@ export class TerminalService extends Service {
     terminalId: TerminalId,
     cols?: number,
     rows?: number,
-  ): Promise<{ readonly terminal: TerminalInfo; readonly snapshot: string }> {
+    subscribe?: () => void,
+  ): Promise<{ readonly terminal: TerminalInfo; readonly snapshot: string; readonly seq: number }> {
     const session = this.requireSession(terminalId);
+    subscribe?.();
     if (cols !== undefined && rows !== undefined) {
-      session.resize(
+      await session.resize(
         clamp(cols, TerminalLimits.minCols, TerminalLimits.maxCols, TerminalLimits.defaultCols),
         clamp(rows, TerminalLimits.minRows, TerminalLimits.maxRows, TerminalLimits.defaultRows),
       );
     }
-    const snapshot = await session.serializeSnapshot();
-    return { terminal: session.getInfo(), snapshot };
+    const { snapshot, seq } = await session.serializeSnapshot();
+    return { terminal: session.getInfo(), snapshot, seq };
   }
 
-  write(terminalId: TerminalId, data: string): void {
-    const session = this.requireSession(terminalId);
-    session.write(data);
+  write(terminalId: TerminalId, data: string): Promise<void> {
+    return this.requireSession(terminalId).write(data);
   }
 
-  resize(terminalId: TerminalId, cols: number, rows: number): void {
-    const session = this.requireSession(terminalId);
-    session.resize(
+  resize(terminalId: TerminalId, cols: number, rows: number): Promise<void> {
+    return this.requireSession(terminalId).resize(
       clamp(cols, TerminalLimits.minCols, TerminalLimits.maxCols, TerminalLimits.defaultCols),
       clamp(rows, TerminalLimits.minRows, TerminalLimits.maxRows, TerminalLimits.defaultRows),
     );
@@ -219,37 +220,33 @@ export class TerminalService extends Service {
   async close(terminalId: TerminalId): Promise<boolean> {
     const session = this.sessions.get(terminalId);
     if (session === undefined) return false;
-    this.sessions.delete(terminalId);
     await session.close();
+    if (this.sessions.delete(terminalId)) this.deps.onRemoved(terminalId);
     return true;
   }
 
   async closeProject(projectId: ProjectId): Promise<void> {
-    const victims: ManagedPtySession[] = [];
-    for (const [id, session] of this.sessions) {
-      if (session.projectId === projectId) {
-        this.sessions.delete(id);
-        victims.push(session);
-      }
-    }
-    await Promise.all(victims.map((session) => session.close()));
+    await this.closeMatching((session) => session.projectId === projectId);
   }
 
   async closeSession(sessionId: SessionId): Promise<void> {
-    const victims: ManagedPtySession[] = [];
-    for (const [id, session] of this.sessions) {
-      if (session.sessionId === sessionId) {
-        this.sessions.delete(id);
-        victims.push(session);
-      }
-    }
-    await Promise.all(victims.map((session) => session.close()));
+    await this.closeMatching((session) => session.sessionId === sessionId);
   }
 
   async disposeAll(): Promise<void> {
-    const all = Array.from(this.sessions.values());
-    this.sessions.clear();
-    await Promise.all(all.map((session) => session.close()));
+    await this.closeMatching(() => true);
+  }
+
+  private async closeMatching(matches: (session: ManagedPtySession) => boolean): Promise<void> {
+    const victims = [...this.sessions.values()].filter(matches);
+    const results = await Promise.allSettled(victims.map((session) => this.close(session.id)));
+    const failures = results.filter((result) => result.status === "rejected");
+    if (failures.length > 0) {
+      throw new AggregateError(
+        failures.map((result) => result.reason),
+        "Failed to close all terminals",
+      );
+    }
   }
 
   private requireSession(terminalId: TerminalId): ManagedPtySession {

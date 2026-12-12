@@ -5,11 +5,11 @@ import { execFile } from "node:child_process";
 import { chmodSync, existsSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import type { ProjectId, SessionId, TerminalId } from "@sokami/contracts";
+import { type ProjectId, type SessionId, SokamiError, type TerminalId } from "@sokami/contracts";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import xtermHeadless, { type Terminal as HeadlessTerminalType } from "@xterm/headless";
 import * as pty from "node-pty";
-import type { TerminalInfo, TerminalShellKind } from "./protocol.ts";
+import { TerminalErrorCode, type TerminalInfo, type TerminalShellKind } from "./protocol.ts";
 import { buildCleanPtyEnv, type ResolvedTerminalShell } from "./shells.ts";
 
 const HeadlessTerminal = xtermHeadless.Terminal;
@@ -32,7 +32,7 @@ export interface ManagedPtyOptions {
   readonly cols: number;
   readonly rows: number;
   readonly now: () => number;
-  onData(terminalId: TerminalId, data: string): void;
+  onData(terminalId: TerminalId, data: string, seq: number): void;
   onExit(terminalId: TerminalId, info: TerminalInfo): void;
   logWarn(message: string, fields?: Record<string, unknown>): void;
 }
@@ -55,7 +55,7 @@ function isProcessAlive(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException)?.code === "EPERM";
+    return (error as NodeJS.ErrnoException)?.code !== "ESRCH";
   }
 }
 
@@ -115,16 +115,15 @@ export class ManagedPtySession {
   private readonly serializer: SerializeAddon;
   private readonly options: ManagedPtyOptions;
 
-  private dataPipeReady = false;
-  private pendingInput: string[] = [];
-  private pendingResize: { cols: number; rows: number } | null = null;
+  private readonly ready = Promise.withResolvers<void>();
+  private readonly exited = Promise.withResolvers<void>();
+  private readonly pendingSnapshots = new Set<(error: Error) => void>();
+  private seq = 0;
   private emitQueue = "";
   private emitTimer: ReturnType<typeof setTimeout> | null = null;
   private paused = false;
-  private killRequested = false;
-  private exitResolvers: (() => void)[] = [];
+  private stopping: Promise<boolean> | null = null;
   private disposed = false;
-  private dataGen = 0;
 
   constructor(options: ManagedPtyOptions) {
     this.options = options;
@@ -167,38 +166,20 @@ export class ManagedPtySession {
     this.ptyProcess = pty.spawn(options.shell.executable, [...options.shell.args], spawnOpts);
 
     // Windows ConPTY datapipe startup guard: queue early writes/resizes until ready_datapipe fires (or 150ms fallback).
-    const markReady = (): void => {
-      if (this.dataPipeReady) return;
-      this.dataPipeReady = true;
-      if (this.status !== "running") return;
-      if (this.pendingResize !== null) {
-        const next = this.pendingResize;
-        this.pendingResize = null;
-        this.applyResizeNow(next.cols, next.rows);
-      }
-      if (this.pendingInput.length > 0) {
-        const queued = this.pendingInput.splice(0, this.pendingInput.length);
-        for (const chunk of queued) {
-          this.writeNow(chunk);
-        }
-      }
-    };
-
     const internalSocket = (this.ptyProcess as unknown as InternalWindowsPty)._socket;
     if (process.platform === "win32" && typeof internalSocket?.once === "function") {
-      const fallback = setTimeout(markReady, READY_DATAPIPE_FALLBACK_MS);
+      const fallback = setTimeout(this.ready.resolve, READY_DATAPIPE_FALLBACK_MS);
       fallback.unref?.();
       internalSocket.once("ready_datapipe", () => {
         clearTimeout(fallback);
-        markReady();
+        this.ready.resolve();
       });
     } else {
-      markReady();
+      this.ready.resolve();
     }
 
     this.ptyProcess.onData((chunk) => {
       if (this.disposed) return;
-      this.dataGen += 1;
       this.headless.write(chunk);
       this.enqueueOutput(chunk);
     });
@@ -227,154 +208,94 @@ export class ManagedPtySession {
     };
   }
 
-  write(data: string): void {
-    if (this.status !== "running" || data === "") return;
-    if (!this.dataPipeReady) {
-      this.pendingInput.push(data);
-      return;
+  async write(data: string): Promise<void> {
+    await this.ready.promise;
+    if (this.status !== "running" || this.stopping !== null) {
+      throw new SokamiError(TerminalErrorCode.stopped, "The terminal is no longer accepting input");
     }
-    this.writeNow(data);
+    if (data !== "") this.ptyProcess.write(data);
   }
 
-  resize(cols: number, rows: number): void {
+  async resize(cols: number, rows: number): Promise<void> {
+    await this.ready.promise;
+    if (this.disposed) throw new SokamiError(TerminalErrorCode.notFound, "Terminal was closed");
     if (cols === this.cols && rows === this.rows) return;
+    if (this.status === "running") this.ptyProcess.resize(cols, rows);
+    this.headless.resize(cols, rows);
     this.cols = cols;
     this.rows = rows;
-    if (!this.disposed) {
-      try {
-        this.headless.resize(cols, rows);
-      } catch {
-        // Ignore resize on closing terminal.
-      }
-    }
-    if (this.status !== "running") return;
-    if (!this.dataPipeReady) {
-      this.pendingResize = { cols, rows };
-      return;
-    }
-    this.applyResizeNow(cols, rows);
   }
 
-  /**
-   * Synchronizes headless screen state with pending output and flushes all already-captured frames onto the ordered
-   * RPC stream BEFORE returning the serialized snapshot — eliminating attach-time duplicate or dropped frames.
-   */
-  async serializeSnapshot(): Promise<string> {
-    if (this.disposed) return "";
-    let temporarilyPaused = false;
+  /** Flush exactly the frames before this parser barrier. Later frames have a higher sequence
+   * even if the renderer receives them before the attach response. */
+  async serializeSnapshot(): Promise<{ snapshot: string; seq: number }> {
+    if (this.disposed) throw new SokamiError(TerminalErrorCode.notFound, "Terminal was closed");
+    this.drainEmitQueueNow();
+    const seq = this.seq;
+    const result = Promise.withResolvers<{ snapshot: string; seq: number }>();
+    this.pendingSnapshots.add(result.reject);
     try {
-      for (let attempt = 0; attempt < 6; attempt += 1) {
-        if (attempt === 5 && !this.paused && this.status === "running") {
-          temporarilyPaused = true;
-          try {
-            this.ptyProcess.pause();
-          } catch {
-            // ignore
-          }
-        }
-        const gen = this.dataGen;
-        await new Promise<void>((resolve) => {
-          try {
-            this.headless.write("", () => resolve());
-          } catch {
-            resolve();
-          }
-        });
-        if (this.disposed) return "";
-        if (this.dataGen === gen || attempt === 5) {
-          this.drainEmitQueueNow();
-          try {
-            return this.serializer.serialize({ scrollback: 1000 });
-          } catch {
-            return "";
-          }
-        }
-      }
-      return "";
-    } finally {
-      if (temporarilyPaused && !this.paused && this.status === "running") {
+      this.headless.write("", () => {
+        if (this.disposed) return;
         try {
-          this.ptyProcess.resume();
-        } catch {
-          // ignore
+          result.resolve({ snapshot: this.serializer.serialize({ scrollback: 2000 }), seq });
+        } catch (error) {
+          result.reject(error);
         }
-      }
+      });
+      return await result.promise;
+    } finally {
+      this.pendingSnapshots.delete(result.reject);
     }
   }
 
-  /** Gracefully terminates the PTY process tree on Windows, escalating to `/F` and releasing ConPTY worker handles. */
   async kill(): Promise<boolean> {
-    if (this.status === "exited") {
-      this.releaseWindowsHandles();
-      return false;
+    if (this.status === "exited") return false;
+    if (this.stopping === null) {
+      this.stopping = this.stopAndWait().finally(() => {
+        this.stopping = null;
+      });
     }
+    return this.stopping;
+  }
+
+  private async stopAndWait(): Promise<boolean> {
     const pid = this.ptyProcess.pid;
-    if (!this.killRequested) {
-      this.killRequested = true;
-      if (process.platform === "win32" && pid > 0) {
-        void runTaskkill(pid, false).then(() => {
-          if (this.status === "running" && isProcessAlive(pid)) {
-            const escalate = setTimeout(() => {
-              if (this.status === "running") {
-                void runTaskkill(pid, true).finally(() => {
-                  this.safePtyKill();
-                  this.settleExitIfGone();
-                });
-              }
-            }, KILL_ESCALATE_MS);
-            escalate.unref?.();
-          } else {
-            this.safePtyKill();
-            this.settleExitIfGone();
-          }
-        });
-      } else {
-        this.safePtyKill();
+    const windows = process.platform === "win32" && pid > 0;
+    const poll = setInterval(() => this.settleExitIfGone(), EXIT_SETTLE_POLL_MS);
+    try {
+      if (windows) await Promise.race([runTaskkill(pid, false), this.exited.promise]);
+      else this.safePtyKill();
+      await this.waitForExit(KILL_ESCALATE_MS);
+      if (this.status === "running") {
+        if (windows) await Promise.race([runTaskkill(pid, true), this.exited.promise]);
+        if (this.status === "running") this.safePtyKill(windows ? undefined : "SIGKILL");
+        await this.waitForExit(1000);
       }
-
-      // Poll settleExitIfGone in case Windows ConPTY drops the final exit event during abrupt teardown.
-      const poll = setInterval(() => {
-        if (this.status === "exited") {
-          clearInterval(poll);
-          return;
-        }
-        this.settleExitIfGone();
-      }, EXIT_SETTLE_POLL_MS);
-      poll.unref?.();
-      this.waitForExit().finally(() => clearInterval(poll));
+      if (this.status === "running") {
+        throw new SokamiError(TerminalErrorCode.stopUnconfirmed, "Terminal process exit was not confirmed", {
+          details: { terminalId: this.id, pid },
+        });
+      }
+      return true;
+    } finally {
+      clearInterval(poll);
     }
-
-    await Promise.race([
-      this.waitForExit(),
-      new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, KILL_ESCALATE_MS + 1000);
-        timer.unref?.();
-      }),
-    ]);
-    if (this.status === "running") {
-      this.safePtyKill();
-      this.finishExit(null);
-    }
-    this.releaseWindowsHandles();
-    return true;
   }
 
   /** Kills the process if still running and releases headless terminal memory and Windows ConPTY worker threads. */
   async close(): Promise<void> {
     if (this.status === "running") {
       await this.kill();
-    } else {
-      this.safePtyKill();
-      this.releaseWindowsHandles();
     }
     this.disposeHeadless();
   }
 
-  private safePtyKill(): void {
+  private safePtyKill(signal?: string): void {
     try {
-      this.ptyProcess.kill();
-    } catch {
-      // Ignore already-closed socket/handle.
+      this.ptyProcess.kill(signal);
+    } catch (error) {
+      if (this.status === "running") this.options.logWarn("PTY kill failed", { terminalId: this.id, error });
     }
   }
 
@@ -409,11 +330,16 @@ export class ManagedPtySession {
     }
   }
 
-  private waitForExit(): Promise<void> {
-    if (this.status === "exited") return Promise.resolve();
-    return new Promise((resolve) => {
-      this.exitResolvers.push(resolve);
-    });
+  private async waitForExit(timeoutMs: number): Promise<void> {
+    if (this.status === "exited") return;
+    const deadline = Promise.withResolvers<void>();
+    const timer = setTimeout(deadline.resolve, timeoutMs);
+    try {
+      await Promise.race([this.exited.promise, deadline.promise]);
+      this.settleExitIfGone();
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private settleExitIfGone(): void {
@@ -423,20 +349,12 @@ export class ManagedPtySession {
     }
   }
 
-  private writeNow(data: string): void {
-    try {
-      this.ptyProcess.write(data);
-    } catch (error) {
-      this.options.logWarn("pty write failed", { terminalId: this.id, error });
-    }
-  }
-
-  private applyResizeNow(cols: number, rows: number): void {
-    try {
-      this.ptyProcess.resize(cols, rows);
-    } catch (error) {
-      this.options.logWarn("pty resize failed", { terminalId: this.id, cols, rows, error });
-    }
+  private emitFrame(): void {
+    let end = Math.min(this.emitQueue.length, MAX_EMIT_CHUNK_CHARS);
+    if (end < this.emitQueue.length && /[\uD800-\uDBFF]/u.test(this.emitQueue.charAt(end - 1))) end--;
+    const data = this.emitQueue.slice(0, end);
+    this.emitQueue = this.emitQueue.slice(end);
+    this.options.onData(this.id, data, ++this.seq);
   }
 
   private enqueueOutput(chunk: string): void {
@@ -461,9 +379,7 @@ export class ManagedPtySession {
       this.emitTimer = null;
     }
     while (this.emitQueue.length > 0) {
-      const slice = this.emitQueue.slice(0, MAX_EMIT_CHUNK_CHARS);
-      this.emitQueue = this.emitQueue.slice(slice.length);
-      this.options.onData(this.id, slice);
+      this.emitFrame();
     }
     if (this.paused && this.status === "running") {
       this.paused = false;
@@ -479,10 +395,7 @@ export class ManagedPtySession {
     this.emitTimer = null;
     if (this.emitQueue.length === 0) return;
 
-    const slice =
-      this.emitQueue.length > MAX_EMIT_CHUNK_CHARS ? this.emitQueue.slice(0, MAX_EMIT_CHUNK_CHARS) : this.emitQueue;
-    this.emitQueue = this.emitQueue.slice(slice.length);
-    this.options.onData(this.id, slice);
+    this.emitFrame();
 
     if (this.paused && this.emitQueue.length <= LOW_WATER_CHARS) {
       this.paused = false;
@@ -505,10 +418,8 @@ export class ManagedPtySession {
     this.exitedAt = this.options.now();
     // Drain any buffered output BEFORE notifying exit so the client receives the final prompt/error lines.
     this.drainEmitQueueNow();
-    this.pendingInput.length = 0;
-
-    const resolvers = this.exitResolvers.splice(0, this.exitResolvers.length);
-    for (const resolve of resolvers) resolve();
+    this.ready.resolve();
+    this.exited.resolve();
     this.releaseWindowsHandles();
     this.options.onExit(this.id, this.getInfo());
   }
@@ -516,6 +427,8 @@ export class ManagedPtySession {
   private disposeHeadless(): void {
     if (this.disposed) return;
     this.disposed = true;
+    for (const reject of this.pendingSnapshots)
+      reject(new SokamiError(TerminalErrorCode.notFound, "Terminal was closed"));
     if (this.emitTimer !== null) {
       clearTimeout(this.emitTimer);
       this.emitTimer = null;

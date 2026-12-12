@@ -39,7 +39,7 @@ export const TerminalLimits = {
   maxCols: 400,
   minRows: 5,
   maxRows: 120,
-  maxWriteChars: 64 * 1024,
+  maxWriteChars: 65_536,
 } as const;
 
 export const TerminalErrorCode = {
@@ -48,6 +48,8 @@ export const TerminalErrorCode = {
   limitReached: "terminal.limit_reached",
   shellUnavailable: "terminal.shell_unavailable",
   spawnFailed: "terminal.spawn_failed",
+  stopped: "terminal.stopped",
+  stopUnconfirmed: "terminal.stop_unconfirmed",
 } as const;
 export type TerminalErrorCode = (typeof TerminalErrorCode)[keyof typeof TerminalErrorCode];
 
@@ -70,7 +72,11 @@ declare module "@sokami/contracts" {
     };
     "terminal/attach": {
       params: { terminalId: TerminalId; cols?: number; rows?: number };
-      result: { terminal: TerminalInfo; snapshot: string };
+      result: { terminal: TerminalInfo; snapshot: string; seq: number };
+    };
+    "terminal/detach": {
+      params: { terminalId: TerminalId };
+      result: { detached: boolean };
     };
     "terminal/write": {
       params: { terminalId: TerminalId; data: string };
@@ -96,7 +102,8 @@ declare module "@sokami/contracts" {
   }
 
   interface Notifications {
-    "terminal/data": { terminalId: TerminalId; data: string };
+    "terminal/data": { terminalId: TerminalId; data: string; seq: number };
+    "terminal/removed": { terminalId: TerminalId };
     "terminal/exit": { terminalId: TerminalId; exitCode: number | null };
     "terminal/updated": { terminal: TerminalInfo };
   }

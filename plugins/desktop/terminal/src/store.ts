@@ -12,6 +12,7 @@ export type ActiveTerminalEntry =
 
 export interface TerminalViewState {
   readonly terminals: readonly TerminalInfo[];
+  readonly terminalsReady: boolean;
   readonly shells: readonly AvailableTerminalShell[];
   readonly jobs: readonly BackgroundJobInfo[];
   /** Active selected tab per scope key (`projectId` or `"global"`). */
@@ -54,12 +55,14 @@ export function createTerminalStore() {
   return defineStore({
     init: (): TerminalViewState => ({
       terminals: [],
+      terminalsReady: false,
       shells: [],
       jobs: [],
       activeByScope: {},
     }),
     actions: {
-      setTerminals: (state, terminals: readonly TerminalInfo[]) => ({ ...state, terminals }),
+      loadingTerminals: (state) => ({ ...state, terminalsReady: false }),
+      setTerminals: (state, terminals: readonly TerminalInfo[]) => ({ ...state, terminals, terminalsReady: true }),
       upsertTerminal: (state, terminal: TerminalInfo) => {
         const idx = state.terminals.findIndex((item) => item.id === terminal.id);
         const terminals =
@@ -76,13 +79,6 @@ export function createTerminalStore() {
             activeByScope[scopeKey] = replacement === undefined ? null : { kind: "pty", id: replacement.id };
           }
         }
-        return { ...state, terminals, activeByScope };
-      },
-      removeSessionTerminals: (state, sessionId: SessionId) => {
-        const scopeKey = terminalScopeKey(null, sessionId);
-        const terminals = state.terminals.filter((item) => item.sessionId !== sessionId);
-        if (terminals.length === state.terminals.length && !(scopeKey in state.activeByScope)) return state;
-        const { [scopeKey]: _removed, ...activeByScope } = state.activeByScope;
         return { ...state, terminals, activeByScope };
       },
       setShells: (state, shells: readonly AvailableTerminalShell[]) => ({ ...state, shells }),
@@ -116,15 +112,15 @@ export type TerminalStore = ReturnType<typeof createTerminalStore>;
 
 /** Direct per-terminal pub/sub bus so high-throughput PTY output writes straight into xterm.js without React renders. */
 export function createTerminalDataBus() {
-  const listeners = new Map<TerminalId, Set<(data: string) => void>>();
+  const listeners = new Map<TerminalId, Set<(data: string, seq: number) => void>>();
 
   return {
-    emit(terminalId: TerminalId, data: string): void {
+    emit(terminalId: TerminalId, data: string, seq: number): void {
       const set = listeners.get(terminalId);
       if (set === undefined) return;
-      for (const listener of set) listener(data);
+      for (const listener of set) listener(data, seq);
     },
-    subscribe(terminalId: TerminalId, listener: (data: string) => void): () => void {
+    subscribe(terminalId: TerminalId, listener: (data: string, seq: number) => void): () => void {
       let set = listeners.get(terminalId);
       if (set === undefined) {
         set = new Set();

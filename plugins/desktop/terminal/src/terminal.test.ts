@@ -12,6 +12,7 @@ import {
   isJobInProject,
   terminalScopeKey,
 } from "./store.ts";
+import { createTerminalStream, createTerminalWriter, terminalSize } from "./stream.ts";
 
 function makeTerm(id: TerminalId, projectId: ProjectId | null): TerminalInfo {
   return {
@@ -54,13 +55,67 @@ test("terminal data bus delivers live chunks strictly to subscribed terminal id 
   const received: string[] = [];
 
   const off = bus.subscribe(t1, (chunk) => received.push(chunk));
-  bus.emit(t1, "hello ");
-  bus.emit(t2, "ignored");
-  bus.emit(t1, "world");
+  bus.emit(t1, "hello ", 1);
+  bus.emit(t2, "ignored", 1);
+  bus.emit(t1, "world", 2);
   off();
-  bus.emit(t1, "after-unsub");
+  bus.emit(t1, "after-unsub", 3);
 
   assert.deepEqual(received, ["hello ", "world"]);
+});
+
+test("attach ignores frames covered by the snapshot and stops at gaps or buffer overflow", () => {
+  const text: string[] = [];
+  const stream = createTerminalStream(
+    (data) => text.push(data),
+    () => text.push("gap"),
+  );
+  stream.receive("duplicate", 3);
+  stream.receive("b", 4);
+  stream.start("a", 3);
+  stream.receive("c", 5);
+  stream.receive("lost", 7);
+  stream.receive("after", 8);
+  assert.deepEqual(text, ["a", "b", "c", "gap"]);
+  const overflow = createTerminalStream(
+    (data) => text.push(data),
+    () => text.push("overflow"),
+  );
+  overflow.receive("a".repeat(256 * 1024 + 1), 1);
+  overflow.start("ignore", 0);
+  assert.equal(text.at(-1), "overflow");
+});
+
+test("large paste is Unicode-safe, ordered before Enter, and bounded to Host limits", async () => {
+  assert.deepEqual(terminalSize(500, 4), { cols: 400, rows: 5 });
+  assert.deepEqual(terminalSize(5, 200), { cols: 20, rows: 120 });
+  const id = newId("trm");
+  const received: string[] = [];
+  const write = createTerminalWriter(async (_, chunk) => {
+    assert.ok(chunk.length <= 65536);
+    assert.ok(chunk.isWellFormed());
+    received.push(chunk);
+  });
+  const paste = "a".repeat(65535) + "😀终端".repeat(50000);
+  await Promise.all([write(id, paste), write(id, "\r")]);
+  assert.equal(received.join(""), `${paste}\r`);
+  assert.equal(received.at(-1), "\r");
+});
+
+test("a failed paste cancels queued Enter instead of executing a partial command", async () => {
+  const id = newId("trm");
+  const received: string[] = [];
+  const write = createTerminalWriter(async (_, chunk) => {
+    if (chunk === "x") throw new Error("write failed");
+    received.push(chunk);
+  });
+  const results = await Promise.allSettled([write(id, "x".repeat(65_537)), write(id, "\r")]);
+  assert.deepEqual(
+    results.map(({ status }) => status),
+    ["rejected", "rejected"],
+  );
+  await write(id, "after");
+  assert.deepEqual(received, ["x".repeat(65536), "after"]);
 });
 
 test("isJobInProject handles Windows drive roots, trailing slashes, and rejects sibling prefix collisions", () => {

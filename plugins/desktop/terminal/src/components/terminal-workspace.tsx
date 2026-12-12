@@ -55,15 +55,17 @@ export interface TerminalWorkspaceDeps {
   readonly connectionSource: Source<ConnectionState>;
   readonly terminalDockSource: Source<TerminalDock>;
   readonly bottomOpenSource: Source<boolean>;
+  readonly asideOpenSource: Source<boolean>;
   readonly t: Translate;
   createTerminal(
     projectId: ProjectId | null,
     shell?: TerminalShellPreference,
     sessionId?: SessionId | null,
   ): Promise<void>;
-  attachTerminal(terminalId: TerminalId, cols?: number, rows?: number): Promise<{ snapshot: string }>;
-  writeTerminal(terminalId: TerminalId, data: string): void;
-  resizeTerminal(terminalId: TerminalId, cols: number, rows: number): void;
+  attachTerminal(terminalId: TerminalId, cols?: number, rows?: number): Promise<{ snapshot: string; seq: number }>;
+  detachTerminal(terminalId: TerminalId): void;
+  writeTerminal(terminalId: TerminalId, data: string): Promise<void>;
+  resizeTerminal(terminalId: TerminalId, cols: number, rows: number): Promise<void>;
   killTerminal(terminalId: TerminalId): Promise<void>;
   closeTerminal(terminalId: TerminalId): Promise<void>;
   killJob(jobId: BackgroundJobId): Promise<void>;
@@ -254,14 +256,15 @@ export function TerminalWorkspace({
 
   // Auto-create the first PTY tab once per scope across dock switches when opening an empty terminal view.
   useEffect(() => {
-    if (!activeInThisHost || !connected || creating) return;
-    if (scopeTerminals.length > 0 || scopeJobs.length > 0) return;
+    if (!activeInThisHost || !connected || !state.terminalsReady || creating) return;
     if (deps.autoSpawnedScopes.has(scopeKey)) return;
     deps.autoSpawnedScopes.add(scopeKey);
+    if (scopeTerminals.length > 0 || scopeJobs.length > 0) return;
     setCreating(true);
     void deps.createTerminal(projectId, undefined, isolatedSessionId).finally(() => setCreating(false));
   }, [
     activeInThisHost,
+    state.terminalsReady,
     connected,
     creating,
     scopeTerminals.length,
@@ -520,29 +523,28 @@ export function TerminalWorkspace({
           </div>
         ) : (
           <>
-            {scopeTerminals.map((term) => {
-              const isSelected = activeEntry?.kind === "pty" && activeEntry.id === term.id;
-              return (
-                <div
-                  key={term.id}
-                  hidden={!isSelected}
-                  className={cn("flex size-full flex-col overflow-hidden", !isSelected && "hidden")}
-                >
-                  {term.status === "exited" ? (
-                    <Alert className="rounded-none border-x-0 border-t-0 py-1.5 has-data-[slot=alert-action]:pr-24">
-                      <AlertDescription className="text-xs">
-                        {term.exitCode !== null
-                          ? t("terminal.exited", { code: term.exitCode })
-                          : t("terminal.exitedUnknown")}
-                      </AlertDescription>
-                      <AlertAction className="top-1 right-2">
-                        <Button type="button" variant="outline" size="xs" onClick={() => handleCreate()}>
-                          {t("terminal.relaunch")}
-                        </Button>
-                      </AlertAction>
+            {activePty !== null && activeInThisHost ? (
+              <div key={activePty.id} className="flex size-full flex-col overflow-hidden">
+                {activePty.status === "exited" ? (
+                  <Alert className="rounded-none border-x-0 border-t-0 py-1.5 has-data-[slot=alert-action]:pr-24">
+                    <AlertDescription className="text-xs">
+                      {activePty.exitCode !== null
+                        ? t("terminal.exited", { code: activePty.exitCode })
+                        : t("terminal.exitedUnknown")}
+                    </AlertDescription>
+                    <AlertAction className="top-1 right-2">
+                      <Button type="button" variant="outline" size="xs" onClick={() => handleCreate()}>
+                        {t("terminal.relaunch")}
+                      </Button>
+                    </AlertAction>
+                  </Alert>
+                ) : null}
+                <div className="min-h-0 flex-1 overflow-hidden">
+                  {!connected ? (
+                    <Alert>
+                      <AlertDescription>{t("terminal.disconnected")}</AlertDescription>
                     </Alert>
-                  ) : null}
-                  <div className="min-h-0 flex-1 overflow-hidden">
+                  ) : (
                     <Suspense
                       fallback={
                         <div className="flex size-full items-center justify-center gap-2 text-xs text-muted-foreground">
@@ -552,19 +554,26 @@ export function TerminalWorkspace({
                       }
                     >
                       <LazyXtermSurface
-                        terminalId={term.id}
-                        active={isSelected && visible}
+                        terminalId={activePty.id}
+                        running={activePty.status === "running"}
                         dataBus={dataBus}
+                        t={t}
                         attach={deps.attachTerminal}
+                        detach={deps.detachTerminal}
                         write={deps.writeTerminal}
                         resize={deps.resizeTerminal}
+                        onClose={() => {
+                          if (activePty.status === "running")
+                            setConfirmAction({ kind: "closePty", id: activePty.id, title: activePty.title });
+                          else void deps.closeTerminal(activePty.id);
+                        }}
                         openExternal={deps.openExternal}
                       />
                     </Suspense>
-                  </div>
+                  )}
                 </div>
-              );
-            })}
+              </div>
+            ) : null}
 
             {activeJob !== null ? (
               <JobOutputView

@@ -29,6 +29,7 @@ test("detectAvailableShells finds at least one Windows shell and PTY executes UT
   const projectDir = mkdtempSync(join(tmpdir(), "sokami-pty-test-"));
   const projectId: ProjectId = newId("prj");
   const chunks: string[] = [];
+  const events: string[] = [];
   const exits: { terminalId: TerminalId; exitCode: number | null }[] = [];
 
   const ctx = new Context();
@@ -41,9 +42,10 @@ test("detectAvailableShells finds at least one Windows shell and PTY executes UT
     },
     getDefaultShell: () => "auto",
     now: Date.now,
-    onData: (_id, data) => chunks.push(data),
+    onData: (_id, data, seq) => assert.equal(seq, chunks.push(data)),
+    onRemoved: (id) => events.push(`removed:${id}`),
     onExit: (terminalId, exitCode) => exits.push({ terminalId, exitCode }),
-    onUpdated: () => {},
+    onUpdated: (terminal) => events.push(`${terminal.status}:${terminal.id}`),
     logWarn: () => {},
   });
 
@@ -59,7 +61,7 @@ test("detectAvailableShells finds at least one Windows shell and PTY executes UT
 
     // Wait briefly for prompt, write UTF-8 echo + marker, verify live output and serialized reattach snapshot!
     await new Promise((r) => setTimeout(r, 300));
-    service.write(created.id, "echo SOKAMI_PTY_OK_你好世界\r\n");
+    await service.write(created.id, "echo SOKAMI_PTY_OK_你好世界\r\n");
 
     const deadline = Date.now() + 8000;
     while (Date.now() < deadline && !chunks.join("").includes("SOKAMI_PTY_OK_你好世界")) {
@@ -69,6 +71,7 @@ test("detectAvailableShells finds at least one Windows shell and PTY executes UT
 
     // Resize + attach snapshot must contain our marker!
     const attached = await service.attach(created.id, 110, 28);
+    assert.ok(attached.seq > 0 && attached.seq <= chunks.length);
     assert.equal(attached.terminal.cols, 110);
     assert.equal(attached.terminal.rows, 28);
     assert.ok(
@@ -77,8 +80,11 @@ test("detectAvailableShells finds at least one Windows shell and PTY executes UT
     );
 
     // Clean close kills process cleanly with zero hang.
-    const closed = await service.close(created.id);
-    assert.equal(closed, true);
+    const [closed, duplicate] = await Promise.all([service.close(created.id), service.close(created.id)]);
+    assert.equal(closed && duplicate, true);
+    assert.deepEqual(events, [`running:${created.id}`, `exited:${created.id}`, `removed:${created.id}`]);
+    assert.equal(await service.close(created.id), false);
+    assert.equal(exits.length, 1);
     assert.equal(service.list(projectId).length, 0);
   } finally {
     await service.disposeAll();

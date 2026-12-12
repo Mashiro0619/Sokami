@@ -7,6 +7,10 @@
 - 依赖服务：`projects`、`settings`、`rpc`（可选接入 `sessions`，当 `terminal/create` 携带 `sessionId` 时优先使用会话 Git Worktree 或自动创建 `<dataDir>/workspaces/<sessionId>` 作为初始 `cwd`）。
 - Windows 加固策略：
   - 启用 `useConpty: true`、`useConptyDll: true`，等待 `_socket.once("ready_datapipe")` 后再发送输入或调整尺寸，自动清除 `ELECTRON_RUN_AS_NODE`。
-  - 输出按 16ms 合并批量推送 `terminal/data`，并设背压水位（`pty.pause()` / `pty.resume()`），避免高速输出阻塞 RPC；进程退出时广播 `terminal/exit`（同时供桌面端与远程客户端订阅）。
-  - 前端刷新、重连或切换底栏/侧栏停靠位时，经 `terminal/attach` 取回 `@xterm/headless` 序列化的实时屏幕快照，不丢状态。
-  - 关闭或 Host 卸载时使用 `taskkill /PID /T` -> 超时 `/F` + `settleExitIfGone()` 兜底退出，不遗留孤儿进程。
+  - 使用 `taskkill /PID /T` 请求退出，必要时再用 `/F`。收到退出事件或确认 PID 已消失才报告退出。超时仍无法确认时，保留终端及工作树占用并返回 `terminal.stop_unconfirmed`，可重试。
+
+## 本地窗口协议
+
+仅本地窗口可调用终端 RPC。可见标签通过 `terminal/attach` 订阅该终端并取得屏幕、至多 2,000 行回滚记录及输出序号 `seq`。快照在解析器处理完对应数据时生成。输出按 16 ms 合并，设置高低水位控制背压。只有订阅窗口收到 `terminal/data`，每帧带终端内递增的 `seq`。隐藏时调用 `terminal/detach`，断开连接自动取消订阅，重新显示时重新附着。
+
+`terminal/kill` 停止进程并保留可读快照。`terminal/exit` 通知进程退出，退出码未知时为 `null`。`terminal/close` 还会释放终端，完成后向各本地窗口广播一次 `terminal/removed`。项目或会话移除也走同一关闭流程。

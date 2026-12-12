@@ -96,7 +96,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     },
     getDefaultShell: () => ctx.settings.get("terminals.defaultShell"),
     now: Date.now,
-    onData: (terminalId, data) => ctx.rpc.notifyOrigin("local", "terminal/data", { terminalId, data }),
+    onData: (terminalId, data, seq) =>
+      ctx.rpc.notifyTopic(`terminal:${terminalId}`, "terminal/data", { terminalId, data, seq }),
+    onRemoved: (terminalId) => {
+      ctx.rpc.clearTopic(`terminal:${terminalId}`);
+      ctx.rpc.notifyOrigin("local", "terminal/removed", { terminalId });
+      notifyActivity();
+    },
     onExit: (terminalId, exitCode) => {
       ctx.rpc.notifyOrigin("local", "terminal/exit", { terminalId, exitCode });
       notifyActivity();
@@ -141,9 +147,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     },
   });
 
-  ctx.effect(() => () => {
-    void service.disposeAll();
-  });
+  ctx.effect(() => () => service.disposeAll());
 
   ctx.on("git/prepareWorktreeRemoval", ({ contains, block, onRelease }) => {
     for (const terminal of service.list()) {
@@ -153,9 +157,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     onRelease(() => removals.delete(contains));
   });
 
-  ctx.on("projects/removed", (projectId) => {
-    void service.closeProject(projectId);
-  });
+  ctx.on("projects/removed", (projectId) => service.closeProject(projectId));
 
   ctx.rpc.method("terminal/create", {
     params: createSchema,
@@ -171,19 +173,26 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
   ctx.rpc.method("terminal/attach", {
     params: attachSchema,
-    handler: ({ terminalId, cols, rows }) => service.attach(terminalId, cols, rows),
+    handler: ({ terminalId, cols, rows }, { connection }) =>
+      service.attach(terminalId, cols, rows, () => ctx.rpc.subscribe(connection, `terminal:${terminalId}`)),
+  });
+  ctx.rpc.method("terminal/detach", {
+    params: idOnlySchema,
+    handler: ({ terminalId }, { connection }) => ({
+      detached: ctx.rpc.unsubscribe(connection, `terminal:${terminalId}`),
+    }),
   });
   ctx.rpc.method("terminal/write", {
     params: writeSchema,
-    handler: ({ terminalId, data }) => {
-      service.write(terminalId, data);
+    handler: async ({ terminalId, data }) => {
+      await service.write(terminalId, data);
       return { ok: true as const };
     },
   });
   ctx.rpc.method("terminal/resize", {
     params: resizeSchema,
-    handler: ({ terminalId, cols, rows }) => {
-      service.resize(terminalId, cols, rows);
+    handler: async ({ terminalId, cols, rows }) => {
+      await service.resize(terminalId, cols, rows);
       return { ok: true as const };
     },
   });

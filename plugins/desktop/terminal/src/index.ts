@@ -1,7 +1,7 @@
 // Desktop plugin `terminal`: lazy xterm.js multi-tab PTY terminal (bottom drawer + aside panel) and background jobs view.
 
 import type { Context } from "@deepseek-ai/cordis";
-import type { BackgroundJobId } from "@sokami/contracts";
+import type { BackgroundJobId, TerminalId } from "@sokami/contracts";
 // Type only: brings in `ctx.native`, `ctx.panel`, `ctx.shell`, `composer.notice`, `terminal/*`, and `shell/*` contracts.
 import type {} from "@sokami/desktop-composer";
 import type {} from "@sokami/desktop-native";
@@ -27,6 +27,7 @@ import type {
 import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createTerminalDataBus, createTerminalStore, terminalScopeKey } from "./store.ts";
+import { createTerminalWriter } from "./stream.ts";
 
 export const name = "terminal";
 export const inject = ["host", "shell", "panel", "native", "settings", "slots", "i18n"];
@@ -71,9 +72,10 @@ function RegisteredAsideTerminal({
   const scope = useSource(deps.scopeSource);
   const connection = useSource(deps.connectionSource);
   const dock = useSource(deps.terminalDockSource);
+  const asideOpen = useSource(deps.asideOpenSource);
   return createElement(TerminalWorkspace, {
     hostLocation: "aside",
-    visible: active,
+    visible: active && asideOpen,
     state,
     scope,
     connection,
@@ -96,6 +98,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const store = createTerminalStore();
   const dataBus = createTerminalDataBus();
   const autoSpawnedScopes = new Set<string>();
+  let terminalRevision = 0;
+  let latestTerminalSync = 0;
   let jobEventSeq = 0;
   let latestJobsSyncId = 0;
   const liveJobOverrides = new Map<BackgroundJobId, { seq: number; job: BackgroundJobInfo }>();
@@ -105,16 +109,31 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     disposed = true;
   });
 
+  const describe = (error: unknown) => (error instanceof Error ? error.message : String(error));
+  const refreshTerminals = async (): Promise<void> => {
+    const sync = ++latestTerminalSync;
+    store.actions.loadingTerminals();
+    try {
+      while (!disposed && sync === latestTerminalSync) {
+        const revision = terminalRevision;
+        const { terminals } = await host.request("terminal/list", {});
+        if (disposed || sync !== latestTerminalSync) return;
+        if (revision !== terminalRevision) continue;
+        store.actions.setTerminals(terminals);
+        return;
+      }
+    } catch (error) {
+      if (disposed || sync !== latestTerminalSync) return;
+      logger.warn("terminal/list failed", { error });
+      toast.error(i18n.t("terminal.failed", { reason: describe(error) }), {
+        action: { label: i18n.t("terminal.retry"), onClick: () => void refreshTerminals() },
+      });
+    }
+  };
+
   const refreshAll = (): void => {
     if (host.connection.getSnapshot().state !== "connected") return;
-    void host
-      .request("terminal/list", {})
-      .then(({ terminals }) => {
-        if (!disposed) store.actions.setTerminals(terminals);
-      })
-      .catch((error: unknown) => {
-        if (!disposed) logger.warn("terminal/list failed", { error });
-      });
+    void refreshTerminals();
     void host
       .request("terminal/shells", {})
       .then(({ shells }) => {
@@ -145,11 +164,16 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   host.onConnected(() => refreshAll());
 
-  host.onNotification("terminal/data", ({ terminalId, data }) => {
-    dataBus.emit(terminalId, data);
+  host.onNotification("terminal/data", ({ terminalId, data, seq }) => {
+    dataBus.emit(terminalId, data, seq);
   });
   host.onNotification("terminal/updated", ({ terminal }) => {
+    terminalRevision++;
     store.actions.upsertTerminal(terminal);
+  });
+  host.onNotification("terminal/removed", ({ terminalId }) => {
+    terminalRevision++;
+    store.actions.removeTerminal(terminalId);
   });
   host.onNotification("shell/jobUpdated", ({ job }) => {
     jobEventSeq += 1;
@@ -202,7 +226,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           inner.sessions.listSource,
           () => inner.sessions.list().map((s) => s.id),
           (id) => {
-            store.actions.removeSessionTerminals(id);
             autoSpawnedScopes.delete(terminalScopeKey(null, id));
           },
         ),
@@ -265,6 +288,19 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     }),
   );
 
+  const stop = async (terminalId: TerminalId, close: boolean) => {
+    try {
+      if (close) {
+        await host.request("terminal/close", { terminalId });
+        // Also reconcile a tab whose terminal had already been removed while disconnected.
+        store.actions.removeTerminal(terminalId);
+      } else {
+        await host.request("terminal/kill", { terminalId });
+      }
+    } catch (error) {
+      toast.error(i18n.t("terminal.stopFailed", { reason: describe(error) }));
+    }
+  };
   const deps: TerminalWorkspaceDeps = {
     store,
     dataBus,
@@ -273,6 +309,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     connectionSource: host.connection,
     terminalDockSource: shell.terminalDock,
     bottomOpenSource: shell.bottomOpen,
+    asideOpenSource: shell.asideOpen,
     t: i18n.t,
     createTerminal: async (projectId, preferredShell, sessionId) => {
       try {
@@ -281,7 +318,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           ...(sessionId !== undefined && sessionId !== null ? { sessionId } : {}),
           ...(preferredShell !== undefined ? { shell: preferredShell } : {}),
         });
-        store.actions.upsertTerminal(terminal);
+        if (!store.getSnapshot().terminals.some((entry) => entry.id === terminal.id)) return;
         store.actions.setActive(terminalScopeKey(terminal.projectId, terminal.sessionId), {
           kind: "pty",
           id: terminal.id,
@@ -296,22 +333,22 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         terminalId,
         ...(cols !== undefined && rows !== undefined ? { cols, rows } : {}),
       });
-      store.actions.upsertTerminal(res.terminal);
-      return { snapshot: res.snapshot };
+      return res;
     },
-    writeTerminal: (terminalId, data) => {
-      void host.request("terminal/write", { terminalId, data }).catch(() => {});
+    detachTerminal: (terminalId) => {
+      if (host.connection.getSnapshot().state !== "connected") return;
+      void host.request("terminal/detach", { terminalId }).catch((error) => {
+        logger.warn("terminal/detach failed", { terminalId, error });
+      });
     },
-    resizeTerminal: (terminalId, cols, rows) => {
-      void host.request("terminal/resize", { terminalId, cols, rows }).catch(() => {});
+    writeTerminal: createTerminalWriter(async (terminalId, data) => {
+      await host.request("terminal/write", { terminalId, data });
+    }),
+    resizeTerminal: async (terminalId, cols, rows) => {
+      await host.request("terminal/resize", { terminalId, cols, rows });
     },
-    killTerminal: async (terminalId) => {
-      await host.request("terminal/kill", { terminalId }).catch(() => {});
-    },
-    closeTerminal: async (terminalId) => {
-      store.actions.removeTerminal(terminalId);
-      await host.request("terminal/close", { terminalId }).catch(() => {});
-    },
+    killTerminal: (id) => stop(id, false),
+    closeTerminal: (id) => stop(id, true),
     killJob: async (jobId) => {
       try {
         const res = await host.request("shell/killJob", { jobId });

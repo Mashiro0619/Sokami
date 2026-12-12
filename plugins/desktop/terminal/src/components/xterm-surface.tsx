@@ -2,21 +2,29 @@
 // debounced deduplicated FitAddon ResizeObserver, CJK font fallback, snapshot reattach, and clickable URLs.
 
 import type { TerminalId } from "@sokami/contracts";
+import type { Translate } from "@sokami/desktop-i18n";
+import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
+import { Button } from "@sokami/ui-desktop/components/button";
+import { toast } from "@sokami/ui-desktop/components/sonner";
 import { prefersReducedMotion } from "@sokami/ui-desktop/lib/motion";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { type ITheme, Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { TerminalDataBus } from "../store.ts";
+import { createTerminalStream, terminalSize } from "../stream.ts";
 
 export interface XtermSurfaceProps {
   readonly terminalId: TerminalId;
-  readonly active: boolean;
+  readonly running: boolean;
+  readonly t: Translate;
+  onClose(): void;
   readonly dataBus: TerminalDataBus;
-  attach(terminalId: TerminalId, cols?: number, rows?: number): Promise<{ snapshot: string }>;
-  write(terminalId: TerminalId, data: string): void;
-  resize(terminalId: TerminalId, cols: number, rows: number): void;
+  attach(terminalId: TerminalId, cols?: number, rows?: number): Promise<{ snapshot: string; seq: number }>;
+  detach(terminalId: TerminalId): void;
+  write(terminalId: TerminalId, data: string): Promise<void>;
+  resize(terminalId: TerminalId, cols: number, rows: number): Promise<void>;
   openExternal(url: string): void;
 }
 
@@ -103,9 +111,17 @@ function readMonoFontFamily(): string {
   return `${value}, "Cascadia Code", "Microsoft YaHei UI", "Microsoft YaHei", monospace`;
 }
 
+function watchVisibility(onChange: () => void) {
+  document.addEventListener("visibilitychange", onChange);
+  return () => document.removeEventListener("visibilitychange", onChange);
+}
+
 export default function XtermSurface({
   terminalId,
-  active,
+  running,
+  onClose,
+  t,
+  detach,
   dataBus,
   attach,
   write,
@@ -114,16 +130,21 @@ export default function XtermSurface({
 }: XtermSurfaceProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
-  const fitRef = useRef<FitAddon | null>(null);
-  const lastSizeRef = useRef<{ cols: number; rows: number }>({ cols: 0, rows: 0 });
-  const callbacksRef = useRef({ attach, write, resize, openExternal });
-  callbacksRef.current = { attach, write, resize, openExternal };
+  const visible = useSyncExternalStore(watchVisibility, () => !document.hidden);
+  const [failure, setFailure] = useState<string | null>(null);
+  const callbacksRef = useRef({ attach, detach, write, resize, openExternal, t, running });
+  callbacksRef.current = { attach, detach, write, resize, openExternal, t, running };
+
+  useEffect(() => {
+    if (!running && termRef.current !== null) termRef.current.options.disableStdin = true;
+  }, [running]);
 
   useEffect(() => {
     const container = containerRef.current;
-    if (container === null) return;
+    if (container === null || !visible || failure !== null) return;
 
     const term = new Terminal({
+      disableStdin: true,
       fontFamily: readMonoFontFamily(),
       fontSize: 13,
       lineHeight: 1.35,
@@ -141,9 +162,23 @@ export default function XtermSurface({
     term.loadAddon(webLinksAddon);
     term.open(container);
     termRef.current = term;
-    fitRef.current = fitAddon;
-    lastSizeRef.current = { cols: 0, rows: 0 };
     let disposed = false;
+    let attached = false;
+    let lastSize: { cols: number; rows: number } | null = null;
+    function fail(error: unknown) {
+      if (disposed) return;
+      attached = false;
+      term.options.disableStdin = true;
+      setFailure(error instanceof Error ? error.message : String(error));
+    }
+    function clipboardFailed() {
+      toast.error(callbacksRef.current.t("terminal.clipboardFailed"));
+    }
+    const copy = (text: string) => {
+      void navigator.clipboard.writeText(text).then(() => {
+        if (!disposed && term.getSelection() === text) term.clearSelection();
+      }, clipboardFailed);
+    };
 
     // Synchronize cursorBlink when OS reduced-motion setting changes live.
     const reducedMq =
@@ -167,8 +202,7 @@ export default function XtermSurface({
           const sel = term.getSelection();
           if (sel !== "") {
             event.preventDefault();
-            void navigator.clipboard.writeText(sel).catch(() => {});
-            term.clearSelection();
+            copy(sel);
             return false;
           }
         }
@@ -178,8 +212,7 @@ export default function XtermSurface({
         const sel = term.getSelection();
         if (sel !== "") {
           event.preventDefault();
-          void navigator.clipboard.writeText(sel).catch(() => {});
-          term.clearSelection();
+          copy(sel);
           return false;
         }
       }
@@ -190,7 +223,7 @@ export default function XtermSurface({
           .then((text) => {
             if (!disposed && text !== "") term.paste(text);
           })
-          .catch(() => {});
+          .catch(clipboardFailed);
         return false;
       }
       return true;
@@ -202,8 +235,7 @@ export default function XtermSurface({
       if (term.hasSelection()) {
         const sel = term.getSelection();
         if (sel !== "") {
-          void navigator.clipboard.writeText(sel).catch(() => {});
-          term.clearSelection();
+          copy(sel);
         }
         return;
       }
@@ -212,57 +244,60 @@ export default function XtermSurface({
         .then((text) => {
           if (!disposed && text !== "") term.paste(text);
         })
-        .catch(() => {});
+        .catch(clipboardFailed);
     };
     container.addEventListener("contextmenu", onContextMenu);
 
     const onDataDisposable = term.onData((data) => {
-      callbacksRef.current.write(terminalId, data);
+      if (!attached || !callbacksRef.current.running) return;
+      void callbacksRef.current.write(terminalId, data).catch((error: unknown) => {
+        const reason = error instanceof Error ? error.message : String(error);
+        const message = callbacksRef.current.t("terminal.writeFailed", { reason });
+        if (disposed) toast.error(message);
+        else fail(message);
+      });
     });
 
-    // Safe fit helper: returns `null` when hidden (`0x0`) so background PTYs are never squashed to `80x24`.
-    const syncSize = (notifyHost: boolean): { cols: number; rows: number } | null => {
-      if (container.clientWidth === 0 || container.clientHeight === 0) return null;
-      try {
-        fitAddon.fit();
-      } catch {
-        return null;
-      }
-      const cols = Math.max(20, term.cols);
-      const rows = Math.max(5, term.rows);
-      if (notifyHost && (cols !== lastSizeRef.current.cols || rows !== lastSizeRef.current.rows)) {
-        lastSizeRef.current = { cols, rows };
-        callbacksRef.current.resize(terminalId, cols, rows);
-      }
-      return { cols, rows };
+    const syncSize = (notify: boolean) => {
+      if (container.clientWidth === 0 || container.clientHeight === 0) return;
+      const dimensions = fitAddon.proposeDimensions();
+      if (!dimensions || !Number.isFinite(dimensions.cols) || !Number.isFinite(dimensions.rows)) return;
+      const { cols, rows } = terminalSize(dimensions.cols, dimensions.rows);
+      if (cols === lastSize?.cols && rows === lastSize.rows) return;
+      term.resize(cols, rows);
+      lastSize = { cols, rows };
+      if (notify) void callbacksRef.current.resize(terminalId, cols, rows).catch(fail);
     };
 
-    // Host `terminal/attach` flushes all already-captured `emitQueue` frames onto the ordered MessagePort BEFORE
-    // returning `snapshot`, so discard pre-attach frames and stream only post-snapshot frames.
-    let attached = false;
-    const unsubscribeData = dataBus.subscribe(terminalId, (chunk) => {
-      if (disposed || !attached) return;
-      term.write(chunk);
-    });
-
-    const initialSize = syncSize(false);
-    if (initialSize !== null) {
-      lastSizeRef.current = initialSize;
-    }
-
-    void callbacksRef.current
-      .attach(terminalId, initialSize?.cols, initialSize?.rows)
-      .then(({ snapshot }) => {
-        if (disposed) return;
-        if (snapshot !== "") term.write(snapshot);
-        attached = true;
-      })
-      .catch((error: unknown) => {
-        if (disposed) return;
-        attached = true;
-        const message = error instanceof Error && error.message !== "" ? error.message : String(error);
-        term.writeln(`\r\n\x1b[31m[attach failed] ${message}\x1b[0m`);
-      });
+    const stream = createTerminalStream(
+      (chunk) => term.write(chunk),
+      () => fail(callbacksRef.current.t("terminal.gap")),
+    );
+    const unsubscribeData = dataBus.subscribe(terminalId, stream.receive);
+    const start = async () => {
+      syncSize(false);
+      const { snapshot, seq } = await callbacksRef.current.attach(terminalId, lastSize?.cols, lastSize?.rows);
+      if (disposed) return;
+      attached = true;
+      stream.start(snapshot, seq);
+      if (!attached) return;
+      syncSize(true);
+      term.options.disableStdin = !callbacksRef.current.running;
+      // A restored dock or a late PTY attachment can coincide with a draft edit.
+      const current = document.activeElement;
+      if (
+        container.clientWidth > 0 &&
+        container.clientHeight > 0 &&
+        !(
+          current instanceof HTMLInputElement ||
+          current instanceof HTMLTextAreaElement ||
+          (current instanceof HTMLElement && current.isContentEditable)
+        )
+      ) {
+        term.focus();
+      }
+    };
+    void start().catch(fail);
 
     // Debounce ResizeObserver past 150ms drawer transitions to prevent repeated ConPTY/pwsh redraw flicker.
     let resizeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -270,7 +305,13 @@ export default function XtermSurface({
       if (resizeTimer !== null) clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
         resizeTimer = null;
-        if (!disposed) syncSize(true);
+        if (!disposed && attached) {
+          try {
+            syncSize(true);
+          } catch (error) {
+            fail(error);
+          }
+        }
       }, delayMs);
     };
     const resizeObserver = new ResizeObserver(() => scheduleSync(180));
@@ -300,50 +341,32 @@ export default function XtermSurface({
       resizeObserver.disconnect();
       themeObserver.disconnect();
       unsubscribeData();
+      callbacksRef.current.detach(terminalId);
       onDataDisposable.dispose();
       term.dispose();
       termRef.current = null;
-      fitRef.current = null;
     };
-  }, [terminalId, dataBus]);
+  }, [terminalId, dataBus, visible, failure]);
 
-  // Refit (deduplicated against lastCols/lastRows) & focus cleanly whenever tab becomes visible.
-  useEffect(() => {
-    if (!active) return;
-    const container = containerRef.current;
-    const term = termRef.current;
-    const fit = fitRef.current;
-    if (container === null || term === null || fit === null) return;
-    const id = requestAnimationFrame(() => {
-      if (container.clientWidth > 0 && container.clientHeight > 0) {
-        try {
-          fit.fit();
-          const cols = Math.max(20, term.cols);
-          const rows = Math.max(5, term.rows);
-          if (cols !== lastSizeRef.current.cols || rows !== lastSizeRef.current.rows) {
-            lastSizeRef.current = { cols, rows };
-            callbacksRef.current.resize(terminalId, cols, rows);
-          }
-        } catch {
-          // Ignore transient layout error.
-        }
-      }
-      // A restored dock or a late PTY attachment can coincide with a draft edit.
-      const current = document.activeElement;
-      if (
-        container.clientWidth > 0 &&
-        container.clientHeight > 0 &&
-        !(
-          current instanceof HTMLInputElement ||
-          current instanceof HTMLTextAreaElement ||
-          (current instanceof HTMLElement && current.isContentEditable)
-        )
-      ) {
-        term.focus();
-      }
-    });
-    return () => cancelAnimationFrame(id);
-  }, [active, terminalId]);
+  if (failure !== null) {
+    return (
+      <div className="h-full overflow-y-auto p-2">
+        <Alert variant="destructive">
+          <AlertDescription className="break-words whitespace-pre-wrap select-text">
+            {t("terminal.failed", { reason: failure })}
+          </AlertDescription>
+          <div className="col-start-2 flex flex-wrap gap-2">
+            <Button size="xs" onClick={() => setFailure(null)}>
+              {t("terminal.retry")}
+            </Button>
+            <Button size="xs" variant="outline" onClick={onClose}>
+              {t("terminal.closeTab")}
+            </Button>
+          </div>
+        </Alert>
+      </div>
+    );
+  }
 
   return (
     <div

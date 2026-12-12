@@ -7,5 +7,9 @@
 - 注册内容：
   - `composer.notice`（`id: "background-jobs"`, `order: 20`）：运行中的后台持续任务常驻条，固定显示在输入框上方，展示实时耗时并支持一键打开输出或终止任务。
   - `workbench.bottom`：底部可拖拽高度终端抽屉（`Ctrl+\`` 开关），支持一键切换停靠到右侧面板。高度不够时，点击终端打开临时浮层，可通过“返回对话”回到输入区。恢复停靠或异步附着不会抢走正在编辑的输入框焦点。
-  - `ctx.panel` 标签类型 `"terminal.dock"`（图标 `SquareTerminal`，快速启动器 `order: 30`）：停靠在右侧工作台面板中的同一套终端实例，切换停靠位经 `terminal/attach` 零丢失重连。
+  - `ctx.panel` 标签类型 `"terminal.dock"`（图标 `SquareTerminal`，快速启动器 `order: 30`）：停靠在右侧工作台面板中的同一套终端实例，切换停靠位经 `terminal/attach` 恢复当前屏幕及有界历史。
   - `settings.workbench.section`（`id: "terminal-prefs"`, `order: 20`）：默认终端 Shell 与默认停靠位置设置。
+
+只为可见窗口的当前标签挂载 xterm。附着期间缓存最多 256 帧、256 Ki 个 UTF-16 码元，丢弃快照已包含的帧，按序重放其余帧。断档、缓存超限或附着出错时停止输入和追加，显示原因，允许重新连接或关闭。退出后的标签只读，关闭后依据 Host 的 `terminal/removed` 通知同步移除。
+
+粘贴按 65,536 个 UTF-16 码元分片，保留代理对边界。每个终端独立顺序发送，失败时阻断排队的后续输入，避免回车执行半条命令。窗口和 Host 统一限制为 20–400 列、5–120 行。
