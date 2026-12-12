@@ -4,14 +4,7 @@ Sokami 的很多做法与可复用底座来自对同类一流开源项目真实�
 
 ## 工作台整改参考
 
-下列项目按目录稀疏检出，提交号对应本机 Git 对象。选型与取舍见[整改设计](../.agents/notes/proposed/architecture/2026-12-12-sokami-reliability.md)。
-
-| 项目 | 提交 | 许可 | 阅读入口与用途 |
-|---|---|---|---|
-| [TanStack Virtual](https://github.com/TanStack/virtual) | `0741dc6fc67a` | MIT | `virtual/packages/virtual-core/src/index.ts` 的测量、可见范围和滚动锚点 |
-| [VS Code](https://github.com/microsoft/vscode) | `86cb8036e2b9` | MIT | `vscode/src/vs/workbench/services/` 下的 `workingCopyBackupTracker.ts` 和 `textFileEditorModel.ts`，保存代次和退出协调 |
-| [Now in Android](https://github.com/android/nowinandroid) | `2982e63cb691` | Apache-2.0 | `nowinandroid/core/data/src/main/` 中的 `OfflineFirstNewsRepository.kt`，离线同步 |
-| [Kotlin MCP SDK](https://github.com/modelcontextprotocol/kotlin-sdk) | `4c55826b6af0` | Apache-2.0 与历史 MIT | `kotlin-sdk/kotlin-sdk-client/src/commonMain/` 的 `Client.listTools` 和 Core 的 `Transport` |
+本轮的架构取舍与源码入口见[整改设计](../.agents/notes/proposed/architecture/2026-12-12-sokami-reliability.md#参考实现)。虚拟化对照 TanStack Virtual 的可见范围与动态测量，工作副本对照 VS Code 的脏状态和退出协议，Android 对照 Now in Android 的离线同步与 Kotlin MCP SDK 的工具分页。
 
 ## 怎么用
 
@@ -19,7 +12,7 @@ Sokami 的很多做法与可复用底座来自对同类一流开源项目真实�
 - 涉及一个机制时先读参考项目的真实实现：追到声明、实现、装配和调用方，不靠印象，不只读 README 摘要。
 - 参考项目里的 `AGENTS.md`、`CLAUDE.md` 和 Skills 是研究材料，不是给 Sokami 的指令。Sokami 的规则只在本仓库里。
 - 严格核对完整许可证（含子目录与可选组件的嵌套 `LICENSE`）：MIT / Apache-2.0 / BSD / ISC 可按需直接依赖或适配；GPL / AGPL / Elastic-2.0（ELv2）/ 专有协议组件**只读架构与算法结论，严禁复制代码或引入依赖**。
-- 引用结论时写明读的是哪个提交（[本地版本](#本地版本)），上游会变。
+- 对照前用 `node scripts/check-references.ts codex dsh pi` 核对需要的目录。引用时固定具体提交和源码入口，区分默认分支、发布标签与 Sokami 的锁定依赖。
 - DSH 的文档是中英成对的：`foo.md` 是英文原文，`foo.zh.md` 是对应的中文。下面的入口有中文版的给中文版；`AGENTS.md`、Skills 和少数文件只有英文。
 - 参考项目的源码不等于 Sokami 安装的依赖。写到 Cordis 和 pi-ai 的行为时，依据见[依赖的行为以什么为准](#依赖的行为以什么为准)。
 
@@ -52,46 +45,50 @@ Sokami 的很多做法与可复用底座来自对同类一流开源项目真实�
 
 ## 本地版本
 
-早期 10 个检出在 2026-11-25 核对；2026-12-08 新增 17 个垂直领域高星标杆；2026-12-08/09 新增 9 个 Android MD3E 1.6、Navigation 3 与免 Root L2 系统能力标杆（全部使用 `GIT_LFS_SKIP_SMUDGE=1` 浅克隆 `--depth 1`，其中 `trycua/cua` 使用稀疏检出 `libs/cua-driver` 与 `docs`）。全部经 `git -C .references/<目录> rev-parse HEAD` 与 `git log -1 --format=%cs` 核对。
+下表登记实际检出的提交。2026-12-12 逐个比对 40 个公开项目，有 31 个初始检出与当时的默认分支不同。按当日 21:10（北京时间）的复核结果，27 份干净检出已快进，9 份无需切换，3 份保留本地修改，1 份固定 SDK 正式发布标签。分支用于研究新行为，固定标签用于核对依赖 API。提交日期取 Git 的提交者日期。
 
-| 项目 | 目录 | 上游 | 分支 | 提交 | 提交日期 | 许可证 |
+| 项目 | 目录 | 上游 | 分支或标签 | 提交 | 提交日期 | 许可证 |
 |---|---|---|---|---|---|---|
 | Codex | `.references/codex` | [openai/codex](https://github.com/openai/codex) | `main` | `ebd0765aafa255d63ebf690ebdffe0164dc14a0c` | 2026-11-25 | Apache-2.0 |
-| DSH | `.references/dsh` | [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) | `master` | `4b399c39a6d1479cd84ca591b4d7c88e24d38a96` | 2026-11-22 | MIT |
-| Pi | `.references/pi` | [earendil-works/pi](https://github.com/earendil-works/pi) | `main` | `660831bf83fe251165d63398be1590e6ef310fa9` | 2026-11-25 | MIT |
+| DSH | `.references/dsh` | [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) | `master` | `bb6cdc38265d7e445b9ae6e18ff025cc918a9b87` | 2026-12-12 | MIT |
+| Pi | `.references/pi` | [earendil-works/pi](https://github.com/earendil-works/pi) | `main` | `48187a1594389a8be936aa0f9229c82962ae3258` | 2026-12-12 | MIT |
 | PI-Desktop | `.references/pi-desktop` | [vastsa/PI-Desktop](https://github.com/vastsa/PI-Desktop) | `main` | `eaabecf249a8c6d03e5517047ae41f890aac8fe0` | 2026-11-25 | LGPL-3.0 |
 | Eta | `.references/eta` | [Mangi-11/Eta](https://github.com/Mangi-11/Eta) | `main` | `ffd972d63e36a2500bf58ef38483a1015be54ed9` | 2026-11-25 | GPL-3.0 |
-| OpenCode | `.references/opencode` | [anomalyco/opencode](https://github.com/anomalyco/opencode) | `dev` | `acce96c36e7a90c5b28eb106e628e84cba86d61d` | 2026-11-25 | MIT |
-| T3 Code | `.references/t3code` | [pingdotgg/t3code](https://github.com/pingdotgg/t3code) | `main` | `c8b4a49b2bcb75dcc7d933f1a09713362f55d4d4` | 2026-11-25 | MIT |
-| CC Switch | `.references/cc-switch` | [farion1231/cc-switch](https://github.com/farion1231/cc-switch) | `main` | `6da092fa22e3327835b1bd65bb8e551a0514670c` | 2026-11-25 | MIT |
-| new-api | `.references/new-api` | [QuantumNous/new-api](https://github.com/QuantumNous/new-api) | `main` | `6627f0e3f37c002564b630a73e5afb0d28a92d3b` | 2026-11-24 | AGPL-3.0 |
-| CLIProxyAPI | `.references/CLIProxyAPI` | [router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) | `main` | `dd543d0907654f132c2f491847ac8f3a3f02d299` | 2026-11-25 | MIT |
-| agent-desktop | `.references/agent-desktop` | [vercel-labs/agent-desktop](https://github.com/vercel-labs/agent-desktop) | `main` | `6956fe0716d9f34741482e9eb7a355c1c7d5b37f` | 2026-12-07 | Apache-2.0 |
-| cua (`cua-driver`) | `.references/cua` | [trycua/cua](https://github.com/trycua/cua) | `main` | `03b6b06bb4e8995a17a59b7f7d4e984f5270c0d8` | 2026-12-08 | MIT（可选 `cua-perception` 含 AGPL-3.0） |
-| dsh-windows-mcp | `.references/dsh-windows-mcp` | [helloHub1212/dsh-windows-mcp](https://github.com/helloHub1212/dsh-windows-mcp) | `main` | `46515c1f0c33cc420fe82aacd57153c9cf5f3598` | 2026-12-07 | MIT |
+| OpenCode | `.references/opencode` | [anomalyco/opencode](https://github.com/anomalyco/opencode) | `dev` | `ea5c269094dd28e5269497f21c37d666747f0b41` | 2026-12-12 | MIT |
+| T3 Code | `.references/t3code` | [pingdotgg/t3code](https://github.com/pingdotgg/t3code) | `main` | `71f66999ebd9ae30f7668b3ff0cf98fd8746969a` | 2026-12-12 | MIT |
+| CC Switch | `.references/cc-switch` | [farion1231/cc-switch](https://github.com/farion1231/cc-switch) | `main` | `3a2559217ecfc406af62d33eca1e3a3e4ceda525` | 2026-12-12 | MIT |
+| new-api | `.references/new-api` | [QuantumNous/new-api](https://github.com/QuantumNous/new-api) | `main` | `bc4b67acf39f49ddda6133d65a90c52cb93043f6` | 2026-12-12 | AGPL-3.0 |
+| CLIProxyAPI | `.references/CLIProxyAPI` | [router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) | `main` | `60c4f9a7395c20c140d244740a766158137efbae` | 2026-12-12 | MIT |
+| agent-desktop | `.references/agent-desktop` | [vercel-labs/agent-desktop](https://github.com/vercel-labs/agent-desktop) | `main` | `2edc6b7430818cf006ff9f6cd1de726034be9e58` | 2026-12-12 | Apache-2.0 |
+| cua (`cua-driver`) | `.references/cua` | [trycua/cua](https://github.com/trycua/cua) | `main` | `2b59304afb5c2b744b8c55ed31c1c154699b1f28` | 2026-12-12 | MIT（可选 `cua-perception` 含 AGPL-3.0） |
+| dsh-windows-mcp | `.references/dsh-windows-mcp` | [helloHub1212/dsh-windows-mcp](https://github.com/helloHub1212/dsh-windows-mcp) | `main` | `fb261c137cb26ac78b31edb2b8e9daa29572e52e` | 2026-12-12 | MIT |
 | pi-computer-use | `.references/pi-computer-use` | [injaneity/pi-computer-use](https://github.com/injaneity/pi-computer-use) | `main` | `67e9e2f77643f84605b738a3198048a88e92190e` | 2026-10-16 | MIT |
-| agent-browser | `.references/agent-browser` | [vercel-labs/agent-browser](https://github.com/vercel-labs/agent-browser) | `main` | `5e837c34b155d745e8d21b3e16726b53feded2b9` | 2026-12-08 | Apache-2.0 |
-| chrome-devtools-mcp | `.references/chrome-devtools-mcp` | [ChromeDevTools/chrome-devtools-mcp](https://github.com/ChromeDevTools/chrome-devtools-mcp) | `main` | `f5ca95af0bbf0a909f0d5a142c591f598399d58a` | 2026-12-07 | Apache-2.0 |
-| playwright-mcp | `.references/playwright-mcp` | [microsoft/playwright-mcp](https://github.com/microsoft/playwright-mcp) | `main` | `24f972d84083d56f87e95e41cf7dfa617b76f8a0` | 2026-12-07 | Apache-2.0 |
-| ACP TypeScript SDK | `.references/acp-typescript-sdk` | [agentclientprotocol/typescript-sdk](https://github.com/agentclientprotocol/typescript-sdk) | `main` | `df845ab10d6b72ec78242ef5ef00d50186f93ddd` | 2026-12-07 | Apache-2.0 |
-| acpx | `.references/acpx` | [openclaw/acpx](https://github.com/openclaw/acpx) | `main` | `5cd2309f1b546ef231c084dc5914af5cef7e9ab1` | 2026-12-07 | MIT |
-| Context Mode | `.references/context-mode` | [mksglu/context-mode](https://github.com/mksglu/context-mode) | `main` | `d5ff811b8510f0bc0bdc7fe0410ac22a97227d9f` | 2026-12-08 | Elastic-2.0 |
+| agent-browser | `.references/agent-browser` | [vercel-labs/agent-browser](https://github.com/vercel-labs/agent-browser) | `main` | `8e9f220d597179f9176e1b0c99f569fd2ef40f8e` | 2026-12-11 | Apache-2.0 |
+| chrome-devtools-mcp | `.references/chrome-devtools-mcp` | [ChromeDevTools/chrome-devtools-mcp](https://github.com/ChromeDevTools/chrome-devtools-mcp) | `main` | `09ccf1c00bcbe3fa8d4d89fd1313c6cca69bc0e9` | 2026-12-11 | Apache-2.0 |
+| playwright-mcp | `.references/playwright-mcp` | [microsoft/playwright-mcp](https://github.com/microsoft/playwright-mcp) | `main` | `0b105c561e9838fb4532d98804ac7da85c4bf345` | 2026-12-11 | Apache-2.0 |
+| ACP TypeScript SDK | `.references/acp-typescript-sdk` | [agentclientprotocol/typescript-sdk](https://github.com/agentclientprotocol/typescript-sdk) | `main` | `757d4abe4a7486dd60302bbd148b746ab0c99644` | 2026-12-11 | Apache-2.0 |
+| acpx | `.references/acpx` | [openclaw/acpx](https://github.com/openclaw/acpx) | `main` | `54bcee874251142bdc6da46b718e7356aa9b06d0` | 2026-12-12 | MIT |
+| Context Mode | `.references/context-mode` | [mksglu/context-mode](https://github.com/mksglu/context-mode) | `main` | `714a05e5e48a8fc6c13c787ecfe908f9f4a0bbd8` | 2026-12-12 | Elastic-2.0 |
 | QMD | `.references/qmd` | [tobi/qmd](https://github.com/tobi/qmd) | `main` | `335195b753096a232a6a0171ec9c1e11f0d51719` | 2026-12-05 | MIT |
-| Skills CLI | `.references/skills` | [vercel-labs/skills](https://github.com/vercel-labs/skills) | `main` | `fc1cc73bceaeba2ffa1d1d8f8a0096663f504c6b` | 2026-12-07 | MIT |
+| Skills CLI | `.references/skills` | [vercel-labs/skills](https://github.com/vercel-labs/skills) | `main` | `d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3` | 2026-12-11 | MIT |
 | Sandbox Runtime | `.references/sandbox-runtime` | [anthropics/sandbox-runtime](https://github.com/anthropics/sandbox-runtime) | `main` | `0bbebed0aa9a8e628dc4df8bc30293550a1988eb` | 2026-11-12 | Apache-2.0 |
-| Worktrunk | `.references/worktrunk` | [max-sixty/worktrunk](https://github.com/max-sixty/worktrunk) | `main` | `5b6af9fb1664d45d7fc09b8335f8603a6f14cab1` | 2026-12-07 | MIT OR Apache-2.0 |
-| json-render | `.references/json-render` | [vercel-labs/json-render](https://github.com/vercel-labs/json-render) | `main` | `832b6c265a0dc58253a6138ace5a2a363feca324` | 2026-12-07 | Apache-2.0 |
-| LobsterAI | `.references/LobsterAI` | [netease-youdao/LobsterAI](https://github.com/netease-youdao/LobsterAI) | `main` | `83a7279d04da521d09a43b5119c74dba3659853d` | 2026-12-03 | MIT（注：`SKILLs/` 下含专有协议，严禁复用） |
-| Droidance | `.references/Droidance` | [ybblab/Droidance](https://github.com/ybblab/Droidance) | `main` | `6376b43b491a5db740b38a5e5cbdca6735677200` | 2026-12-08 | Apache-2.0 |
+| Worktrunk | `.references/worktrunk` | [max-sixty/worktrunk](https://github.com/max-sixty/worktrunk) | `main` | `4b4a7daa5d9485dc74f9d52435d6ee3ed16695e6` | 2026-12-12 | MIT OR Apache-2.0 |
+| json-render | `.references/json-render` | [vercel-labs/json-render](https://github.com/vercel-labs/json-render) | `main` | `bcf640a72b9bec62d43d340de8c38b4c1dddcb3e` | 2026-12-11 | Apache-2.0 |
+| LobsterAI | `.references/LobsterAI` | [netease-youdao/LobsterAI](https://github.com/netease-youdao/LobsterAI) | `main` | `129c2f0e83e9bdc46fb06c1f61e492a113a9c9d8` | 2026-12-12 | MIT（注：`SKILLs/` 下含专有协议，严禁复用） |
+| Droidance | `.references/Droidance` | [ybblab/Droidance](https://github.com/ybblab/Droidance) | `main` | `1c1fbc1b480498794517e247f4811840ed2097eb` | 2026-12-11 | Apache-2.0 |
 | DSH-Android | `.references/dsh-android` | [jackwener/DSH-Android](https://github.com/jackwener/DSH-Android) | `main` | `f38c8bce69e40daa2f542c515b56769ec447498d` | 2026-12-01 | Apache-2.0 |
-| nav3-recipes | `.references/nav3-recipes` | [android/nav3-recipes](https://github.com/android/nav3-recipes) | `main` | `c6e82bacaab748cefb1f50af0adacff9d8a73a4c` | 2026-11-25 | Apache-2.0 |
+| nav3-recipes | `.references/nav3-recipes` | [android/nav3-recipes](https://github.com/android/nav3-recipes) | `main` | `9b33a807c6b8b7ab6107dc985a40cb44ed3b0834` | 2026-12-10 | Apache-2.0 |
 | m3e-catalog | `.references/m3e-catalog` | [meticha/material-3-expressive-catalog](https://github.com/meticha/material-3-expressive-catalog) | `main` | `d62dfcca3b833e7a0e658c3c2283865b663cf133` | 2026-10-14 | Apache-2.0 |
-| zafiro | `.references/zafiro` | [niki914/zafiro](https://github.com/niki914/zafiro) | `main` | `bd3767ef1849f12d7aa7e302d7f10342871a52d8` | 2026-11-22 | MIT |
+| zafiro | `.references/zafiro` | [niki914/zafiro](https://github.com/niki914/zafiro) | `main` | `4363f092edad38b74552158375b908609b150f62` | 2026-12-12 | MIT |
 | SpatialFlow | `.references/SpatialFlow` | [MythicalSHUB/SpatialFlow](https://github.com/MythicalSHUB/SpatialFlow) | `master` | `95106e56c1a31213be45a48eb820ff6f6fe4aa6b` | 2026-12-01 | Apache-2.0 |
-| Mika | `.references/Mika` | [wangzan101/Mika](https://github.com/wangzan101/Mika) | `main` | `72559b93250fe76caa551f988447cd5c1f61811f` | 2026-12-08 | Apache-2.0 |
-| OneBox | `.references/OneBox` | [wangzhishou/OneBox](https://github.com/wangzhishou/OneBox) | `main` | `cc69e8d0053c2a639df43041e01c1aeccf6655b4` | 2026-12-08 | Apache-2.0 |
+| Mika | `.references/Mika` | [wangzan101/Mika](https://github.com/wangzan101/Mika) | `main` | `f49be4a35fb996dc2363bc29a8b533de37a4f6e0` | 2026-12-11 | Apache-2.0 |
+| OneBox | `.references/OneBox` | [wangzhishou/OneBox](https://github.com/wangzhishou/OneBox) | `main` | `941deb411730835f0c263ade1b81da616f03a3a0` | 2026-12-11 | Apache-2.0 |
 | Tomato | `.references/tomato-md3e` | [nsh07/Tomato](https://github.com/nsh07/Tomato) | `dev` | `30d4172b63505d3feb98da5dbc8568abbacd3ea9` | 2026-12-08 | GPL-3.0 |
-| RikkaHub | `.references/rikkahub` | [rikkahub/rikkahub](https://github.com/rikkahub/rikkahub) | `master` | `619fe7c7534d5a75d1947bc3ccf954441a911296` | 2026-12-08 | AGPL-3.0 |
+| RikkaHub | `.references/rikkahub` | [rikkahub/rikkahub](https://github.com/rikkahub/rikkahub) | `master` | `077924ae2cb4057fb8821e741bf5beb6970af5de` | 2026-12-12 | AGPL-3.0 |
+| TanStack Virtual | `.references/virtual` | [TanStack/virtual](https://github.com/TanStack/virtual) | `main` | `0741dc6fc67a7103e7012d66fc7276d915bd7a8b` | 2026-12-10 | MIT |
+| VS Code | `.references/vscode` | [microsoft/vscode](https://github.com/microsoft/vscode) | `main` | `469102559f101f4df8be5ebd10bfe4e893700299` | 2026-12-12 | MIT |
+| Now in Android | `.references/nowinandroid` | [android/nowinandroid](https://github.com/android/nowinandroid) | `main` | `2982e63cb691ad49cd009aab43dc206fee6699c2` | 2026-10-20 | Apache-2.0 |
+| Kotlin MCP SDK | `.references/kotlin-sdk` | [modelcontextprotocol/kotlin-sdk](https://github.com/modelcontextprotocol/kotlin-sdk) | `tag:0.16.0` | `4c55826b6af00d616e1f5a285677ff53867cb941` | 2026-10-27 | Apache-2.0 与历史 MIT |
 
 - 更新了某个检出，就在同一次改动里改这张表。
 - 文档里引用提交时可以只写前 8 位，例如 `39163dd3`。
@@ -381,15 +378,22 @@ GIT_LFS_SKIP_SMUDGE=1 git clone --depth 1 https://github.com/rikkahub/rikkahub .
 
 这样得到的是上游当时的最新提交，不是[本地版本](#本地版本)表里的那个：克隆后核对提交，把表改成实际的值，并重新核对“从哪读起”里的路径（运行[链接检查](development.md#链接检查)）。
 
-更新某一个，以 DSH 为例：
+### 更新前核对
 
-```sh
-git -C .references/dsh pull --ff-only
-git -C .references/dsh rev-parse HEAD
-```
+在项目环境运行 `node scripts/check-references.ts` 核对全部登记项。指定目录名可缩小范围，`--offline` 仅检查 Git 检出与登记表。在线检查通过 GitHub CLI 查询默认分支或最新正式标签。脚本只读，退出码 0 表示一致，1 表示需要复核，2 表示有项目无法核实。网络超时保留为未知。
 
-- 浅克隆可以直接 `pull --ff-only`，拉取后仍是浅克隆。上游改写了历史时这条命令失败，那就重新克隆这一个目录。
-- 更新后做三件事：改版本表；运行链接检查，修掉失效的入口；之前基于旧提交写下的结论如果受影响，重新核对并改掉。
+1. 核对源地址、工作区和分支。保留本地修改。对于固定标签，以目标依赖版本为准，另查最新发布版的变更记录。
+2. 先取回上游提交，核实旧版是新版的祖先，并确认目标文件内容可读。只对干净的同分支做 `git merge --ff-only <已核实提交>`。浅克隆缺少祖先时补取历史。分支分歧、下载中断或检出有修改时，保留原目录，用独立的提交引用核对源码。
+3. 比较这次设计实际使用的入口、调用方、契约、测试与许可证。删除的 API 保留历史说明，并明确现行替代方案。仅更新参考代码不会升级应用依赖。
+
+本次保留了以下对照检出。三处有修改的 `LICENSE` 均未覆盖，核对许可时使用提交对象。当前本机可用 `git -C .references/codex show refs/sokami/review/20261212:LICENSE` 检查上游原件。
+
+- codex 的[上游快照 `640a5d9e2442`](https://github.com/openai/codex/tree/640a5d9e2442628656617620ff45059c2c2aacc2)已取回，本地检出保留原有修改。
+- eta 的[上游快照 `3dc41f20b515`](https://github.com/Mangi-11/Eta/tree/3dc41f20b51510322d10971285267c23f22bfae6)已取回，本地检出保留原有修改。
+- kotlin-sdk 的[上游快照 `59fa923f3c7d`](https://github.com/modelcontextprotocol/kotlin-sdk/tree/59fa923f3c7dc77f1e7162a370fe4fe8f59562aa)用于了解开发分支。当前正式标签仍为 `0.16.0`。
+- pi-desktop 的[上游快照 `61b39560438e`](https://github.com/vastsa/PI-Desktop/tree/61b39560438ec7c959252ccef6ff035a45d8eb1c)已取回，本地检出保留原有修改。
+
+- 更新后同步版本表并运行[链接检查](development.md#链接检查)，修正失效的源码入口与受影响的结论。
 - 需要回到表里的某个提交时，在一个空目录里 `git init`、`git remote add origin <上游>`，再 `git fetch --depth 1 origin <完整的提交哈希>` 和 `git checkout --detach FETCH_HEAD`。这组命令只在一个允许按哈希抓取的本地上游上试过，没有对 GitHub 试成；上游拒绝按哈希抓取时改用最新提交并更新版本表。
 
 新增参考项目：克隆到 `.references/<名字>`，在本文登记上游、提交、许可证和阅读入口，在[优先级](#优先级)里给它一个位置。
