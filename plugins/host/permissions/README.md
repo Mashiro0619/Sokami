@@ -24,14 +24,14 @@ Host 插件：提供五档统一权限体系（`plan` / `ask` / `workspace_auto`
 | `permission/removeRule` | 删除指定规则 |
 | `approval/listPending` | 查询挂起的审批、澄清问答与 Plan 审阅 |
 | `approval/respond` | 响应工具审批（内置：`allow_once` / `allow_session` / `allow_always` / `deny`；外部 `TurnExecutor` 审批通过可选 `choiceId` 回传自定义选项） |
-| `clarification/respond` | 提交或跳过 `ask_user` 回答 |
+| `clarification/respond` | 按待答问题 ID 校验答案。每题恰好一条，选项须属于该题且不重复，单选最多一项。可附自定义文本的题目允许同时填写补充说明。跳过的题目不能携带答案，必须回答的题目仅能通过“全部跳过”放弃。关联错误返回 `permission.invalid_clarification`，请求保持待答 |
 | `plan/respond` | 批准时提交已展示的执行模式 `nextMode`。建议值取 `PermissionCapabilities.planMode`，优先当前或进入计划前的模式，受连接来源和祖先上限约束。值为 `null` 时只能退回修改。权限变化导致原选择不可用时，拒绝执行并保留待审计划 |
 
 ### 通知
 
 - `permission/modeChanged`
 - `approval/requested` / `approval/resolved`
-- `clarification/requested` / `clarification/resolved`
+- `clarification/requested` / `clarification/resolved`。`ask_user` 在发起前检查问题 ID 唯一且可用、同题选项值唯一。禁止自定义回答时必须提供选项。结果按提问顺序交付。
 - `plan/proposed` / `plan/resolved`
 
 ### 设置键

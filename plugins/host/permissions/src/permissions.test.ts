@@ -24,7 +24,7 @@ import {
 import type { AssistantOutput, Model, ModelProvider, ModelStreamEvent } from "@sokami/host-models/protocol";
 import * as storagePlugin from "@sokami/host-storage";
 import * as toolsPlugin from "@sokami/host-tools";
-import { createAskUserTool } from "./ask-user.ts";
+import { askUserArgsSchema, createAskUserTool } from "./ask-user.ts";
 import { analyzeCommand, extractCommandPathArgs, isBannedPrefix } from "./command-parser.ts";
 import {
   createGuardianReviewer,
@@ -836,6 +836,83 @@ test("5-mode ToolGuard enforces shell path/PSDrive/UNC/cwd guards, opaque deny r
     ctx: execCtx,
   });
   assert.equal(wsWrite.decision, "allow");
+});
+
+test("ask_user rejects ambiguous questions before requesting input", () => {
+  const option = { label: "Use this", value: "same" };
+  const question = { id: "choice", title: "Which one?", options: [option] };
+  for (const questions of [
+    [question, question],
+    [{ ...question, id: "  " }],
+    [{ ...question, id: "constructor" }],
+    [{ ...question, title: "  " }],
+    [{ ...question, options: [option, { ...option, label: "Duplicate" }] }],
+    [{ ...question, options: [{ ...option, value: "  " }] }],
+    [{ id: "text", title: "Missing options", allowCustom: false }],
+  ])
+    assert.equal(askUserArgsSchema.safeParse({ questions }).success, false);
+  assert.equal(askUserArgsSchema.safeParse({ questions: [question, { ...question, id: "another" }] }).success, true);
+});
+
+test("clarification replies must match pending question identities, choices and required answers", async (t) => {
+  const env = await mountTestEnv(t);
+  const sessionId = newId("ses");
+  env.knownSessions.add(sessionId);
+  const ask = () =>
+    env.service.requestClarification({
+      sessionId,
+      turnId: newId("trn"),
+      signal: new AbortController().signal,
+      questions: [
+        {
+          id: "choice",
+          title: "Choose one",
+          required: true,
+          allowCustom: false,
+          options: [
+            { value: "a", label: "A" },
+            { value: "b", label: "B" },
+          ],
+        },
+        { id: "text", title: "Comment" },
+      ],
+    });
+  const result = ask();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const pending = env.service.listPending(sessionId).clarifications[0];
+  assert.ok(pending);
+  const choice = { questionId: "choice", selected: ["a"] };
+  const text = { questionId: "text", selected: [], customText: "note" };
+  for (const answers of [
+    [choice],
+    [choice, choice],
+    [choice, { ...text, questionId: "unknown" }],
+    [choice, { ...text, selected: ["a"] }],
+    [{ ...choice, selected: ["z"] }, text],
+    [{ ...choice, selected: ["a", "b"] }, text],
+    [{ ...choice, selected: ["a", "a"] }, text],
+    [{ ...choice, customText: "other" }, text],
+    [{ ...choice, selected: [], skipped: true }, text],
+    [{ ...choice, selected: [] }, text],
+    [choice, { ...text, skipped: true }],
+  ]) {
+    assert.throws(() => env.service.respondClarification({ clarificationId: pending.id, answers }), {
+      code: PermissionErrorCode.invalidClarification,
+    });
+    assert.equal(env.service.listPending(sessionId).clarifications[0]?.id, pending.id);
+  }
+  assert.throws(
+    () => env.service.respondClarification({ clarificationId: pending.id, skippedAll: true, answers: [text, choice] }),
+    { code: PermissionErrorCode.invalidClarification },
+  );
+  env.service.respondClarification({ clarificationId: pending.id, answers: [text, choice] });
+  assert.deepEqual((await result).answers, [choice, text]);
+  const skipping = ask();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const next = env.service.listPending(sessionId).clarifications[0];
+  assert.ok(next);
+  env.service.respondClarification({ clarificationId: next.id, answers: [], skippedAll: true });
+  assert.equal((await skipping).skippedAll, true);
 });
 
 test("ask_user and propose_plan suspend, preserve previous non-plan mode, and abort queued waiters immediately", async (t) => {

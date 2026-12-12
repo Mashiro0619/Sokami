@@ -6,23 +6,51 @@ import { z } from "zod";
 import type { ClarificationAnswer, ClarificationQuestion } from "./protocol.ts";
 
 const optionSchema = z.object({
-  value: z.string().min(1).max(200),
-  label: z.string().min(1).max(300),
+  value: z
+    .string()
+    .min(1)
+    .max(200)
+    .refine((value) => value.trim() === value, "Option values cannot start or end with whitespace."),
+  label: z.string().trim().min(1).max(300),
   description: z.string().max(600).optional(),
 });
 
-const questionSchema = z.object({
-  id: z.string().min(1).max(64),
-  title: z.string().min(1).max(400),
-  description: z.string().max(1000).optional(),
-  multiple: z.boolean().optional(),
-  required: z.boolean().optional(),
-  allowCustom: z.boolean().optional(),
-  options: z.array(optionSchema).min(1).max(12).optional(),
-});
+const questionSchema = z
+  .object({
+    id: z
+      .string()
+      .min(1)
+      .max(64)
+      .refine(
+        (id) => id.trim() === id && !Object.hasOwn(Object.prototype, id),
+        "Question IDs must be non-blank and cannot be reserved object keys.",
+      ),
+    title: z.string().trim().min(1).max(400),
+    description: z.string().max(1000).optional(),
+    multiple: z.boolean().optional(),
+    required: z.boolean().optional(),
+    allowCustom: z.boolean().optional(),
+    options: z
+      .array(optionSchema)
+      .min(1)
+      .max(12)
+      .refine(
+        (options) => new Set(options.map((o) => o.value)).size === options.length,
+        "Option values must be unique within each question.",
+      )
+      .optional(),
+  })
+  .refine((q) => q.options !== undefined || q.allowCustom !== false, "Provide options or allow a free-text answer.");
 
-const askUserArgsSchema = z.object({
-  questions: z.array(questionSchema).min(1).max(8),
+export const askUserArgsSchema = z.object({
+  questions: z
+    .array(questionSchema)
+    .min(1)
+    .max(8)
+    .refine(
+      (questions) => new Set(questions.map((q) => q.id)).size === questions.length,
+      "Question IDs must be unique.",
+    ),
 });
 
 export interface AskUserToolDeps {
@@ -59,7 +87,12 @@ export function createAskUserTool(deps: AskUserToolDeps): ToolDefinition {
           items: {
             type: "object",
             properties: {
-              id: { type: "string", description: "Stable short identifier for this question." },
+              id: {
+                type: "string",
+                minLength: 1,
+                maxLength: 64,
+                description: "Stable non-blank identifier, unique among these questions.",
+              },
               title: { type: "string", description: "Clear question shown to the user." },
               description: { type: "string", description: "Optional brief context." },
               multiple: { type: "boolean", description: "True to allow choosing multiple options." },
@@ -67,10 +100,17 @@ export function createAskUserTool(deps: AskUserToolDeps): ToolDefinition {
               allowCustom: { type: "boolean", description: "True to show a free-text custom answer box." },
               options: {
                 type: "array",
+                minItems: 1,
+                maxItems: 12,
                 items: {
                   type: "object",
                   properties: {
-                    value: { type: "string" },
+                    value: {
+                      type: "string",
+                      minLength: 1,
+                      maxLength: 200,
+                      description: "Unique within this question.",
+                    },
                     label: { type: "string" },
                     description: { type: "string" },
                   },

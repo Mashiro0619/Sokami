@@ -53,6 +53,41 @@ import {
 } from "./protocol.ts";
 import { isRootPathPrefix, type PermissionStore } from "./rules.ts";
 
+/** Match an RPC response against the still-pending questions before recording or resolving it. */
+function clarificationAnswers(
+  questions: readonly ClarificationQuestion[],
+  answers: readonly ClarificationAnswer[],
+  skipAll: boolean,
+): ClarificationAnswer[] {
+  const invalid = (reason: string): never => {
+    throw new SokamiError(PermissionErrorCode.invalidClarification, reason);
+  };
+  if (skipAll && !answers.length) return questions.map((q) => ({ questionId: q.id, selected: [], skipped: true }));
+  const byId = new Map(answers.map((answer) => [answer.questionId, answer]));
+  if (byId.size !== answers.length || answers.length !== questions.length)
+    return invalid("Provide one answer per question.");
+  return questions.map((question) => {
+    const answer = byId.get(question.id);
+    if (!answer) return invalid("The answer does not match a pending question.");
+    const selected = answer.selected;
+    const custom = answer.customText?.trim();
+    if (answer.skipped || skipAll) {
+      if (selected.length || custom) return invalid("A skipped question cannot contain an answer.");
+      if (!skipAll && question.required) return invalid("A required question was skipped.");
+    }
+    if (!selected.length && !custom) {
+      if (!skipAll && question.required) return invalid("A required question has no answer.");
+      return { questionId: question.id, selected: [], skipped: true };
+    }
+    if (custom && question.allowCustom === false) return invalid("This question does not accept a custom answer.");
+    if (!question.multiple && selected.length > 1) return invalid("This question allows one selection.");
+    const allowed = new Set(question.options?.map((option) => option.value));
+    if (new Set(selected).size !== selected.length || selected.some((value) => !allowed.has(value)))
+      return invalid("Selections must be distinct options of this question.");
+    return { questionId: question.id, selected, ...(custom ? { customText: custom } : {}) };
+  });
+}
+
 function combineAbortSignals(signal: AbortSignal, steerSignal?: AbortSignal): AbortSignal {
   if (steerSignal === undefined) return signal;
   return AbortSignal.any([signal, steerSignal]);
@@ -734,11 +769,12 @@ export class PermissionService extends Service {
         details: { clarificationId: input.clarificationId },
       });
     }
+    const answers = clarificationAnswers(waiter.pending.questions, input.answers, input.skippedAll === true);
     this.deps.getSessions()?.recordClarificationResolved?.(waiter.pending.sessionId, waiter.pending.turnId, {
       clarificationId: input.clarificationId,
       cancelled: false,
       skippedAll: input.skippedAll === true,
-      answerCount: input.answers.length,
+      answerCount: answers.length,
     });
     this.pendingClarifications.delete(input.clarificationId);
     this.deps.rpc.notify("clarification/resolved", {
@@ -749,7 +785,7 @@ export class PermissionService extends Service {
     waiter.resolve({
       cancelled: false,
       skippedAll: input.skippedAll === true,
-      answers: input.answers,
+      answers,
     });
   }
 

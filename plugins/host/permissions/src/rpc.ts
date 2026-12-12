@@ -69,12 +69,12 @@ const respondClarificationSchema: z.ZodType<ParamsOf<"clarification/respond">> =
     .array(
       z.strictObject({
         questionId: z.string().min(1).max(64),
-        selected: z.array(z.string().max(500)).max(32),
+        selected: z.array(z.string().min(1).max(200)).max(12),
         customText: z.string().max(4000).exactOptional(),
         skipped: z.boolean().exactOptional(),
       }),
     )
-    .max(32),
+    .max(8),
   skippedAll: z.boolean().exactOptional(),
 });
 
