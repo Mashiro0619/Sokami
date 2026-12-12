@@ -211,17 +211,22 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
 
   const pinningSessions = new Set<SessionId>();
-  const stopSessionRun = async (sessionId: SessionId, runningViaSubagent: boolean): Promise<Outcome> => {
-    const turn = sessions.get(sessionId)?.lastTurn;
+  const stopSessionRun = async (sessionId: SessionId): Promise<Outcome> => {
     try {
-      if (turn?.status === "running") {
-        await host.request("turn/interrupt", { sessionId, turnId: turn.id });
-      } else if (runningViaSubagent) {
-        await host.request("subagents/stopAll", { parentSessionId: sessionId });
-      }
+      const { results } = await host.request("execution/stop", {
+        scope: "session",
+        sessionId,
+        includeDescendants: true,
+      });
+      const failed = results.filter((r) => r.state === "failed" || r.state === "unconfirmed");
+      if (failed.length)
+        return {
+          message: "conversation.overview.stopFailed",
+          details: failed.map((r) => [r.id, r.reason].join(" · ")).join("\n"),
+        };
       return null;
     } catch (error) {
-      if (isDisconnected(error)) return "disconnected";
+      if (isDisconnected(error)) return { message: "conversation.overview.stopDisconnected", details: null };
       return { message: "conversation.overview.stopFailed", details: errorText(error) };
     }
   };
@@ -301,18 +306,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onToggleArchive: (sessionId, archived) =>
           void ctx.commands.run("sessions.toggleArchive", { sessionId, archived }),
         onStopTurn: stopSessionRun,
-        onStopAllTurns: async (targets) => {
-          const results = await Promise.all(
-            targets.map((target) => stopSessionRun(target.sessionId, target.runningViaSubagent)),
-          );
-          let stopped = 0;
-          let failed = 0;
-          for (const outcome of results) {
-            if (outcome === null) stopped += 1;
-            else if (outcome !== "disconnected") failed += 1;
-          }
-          return { stopped, failed };
-        },
+        onStopAllTurns: () => host.request("execution/stop", { scope: "all" }),
         onCopy: copy,
         onInsertSuggestion: (projectId, text) => {
           if (composerService === undefined) return;
@@ -441,7 +435,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onStopAll: async (parentSessionId) => {
           const res = await innerHost.request("subagents/stopAll", { parentSessionId });
           await innerSubagents.reload();
-          return res.stoppedCount;
+          return res;
         },
         onReadOlder: (sessionId) => sessions.readOlder(sessionId),
         onReadItem: (sessionId, turnId, itemId) => sessions.readItem(sessionId, turnId, itemId),

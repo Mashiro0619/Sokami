@@ -152,7 +152,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onStopAll: async (parentSessionId: SessionId) => {
           const res = await host.request("subagents/stopAll", { parentSessionId });
           await reloadSubagents();
-          return res.stoppedCount;
+          return res;
         },
         onInspectWorktree: (projectId: ProjectId, path: string, baseBranch?: string) =>
           host.request("git/inspectWorktree", {

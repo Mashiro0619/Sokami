@@ -220,6 +220,13 @@ function assertLocalIfExternalExecutor(
 
 export function registerRpc(ctx: Context, sessions: SessionService): void {
   const rpc = ctx.rpc;
+  rpc.method("execution/stop", {
+    params: z.discriminatedUnion("scope", [
+      z.strictObject({ scope: z.literal("all") }),
+      z.strictObject({ scope: z.literal("session"), sessionId, includeDescendants: z.boolean() }),
+    ]),
+    handler: (params) => sessions.stopExecutions(params),
+  });
   rpc.method("session/list", {
     params: sessionListSchema,
     allowRemote: true,

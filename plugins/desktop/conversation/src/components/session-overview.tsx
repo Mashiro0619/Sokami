@@ -255,20 +255,22 @@ export function SessionOverview({ main }: { main: MainProps }) {
   };
 
   const handleConfirmStopAll = async (): Promise<void> => {
-    if (!connected || stoppingAll || runningSessions.length === 0) return;
+    if (!connected || stoppingAll) return;
     setStoppingAll(true);
     try {
-      const targets = runningSessions.map((session) => ({
-        sessionId: session.id,
-        runningViaSubagent: statuses.get(session.id)?.runningViaSubagent === true,
-      }));
-      const { stopped, failed } = await main.onStopAllTurns(targets);
+      const { results } = await main.onStopAllTurns();
       setConfirmStopAll(false);
-      if (failed > 0) {
-        toast.warning(t("conversation.overview.stoppedAllPartial", { stopped, failed }));
-      } else if (stopped > 0) {
+      const stopped = results.filter((r) => r.state === "stopped").length;
+      const failed = results.filter((r) => r.state === "failed" || r.state === "unconfirmed");
+      if (failed.length) {
+        toast.warning(t("conversation.overview.stoppedAllPartial", { stopped, failed: failed.length }), {
+          description: failed.map((r) => [r.id, r.reason].join(" · ")).join("\n"),
+        });
+      } else if (stopped) {
         toast(t("conversation.overview.stoppedAllDone", { count: stopped }));
-      }
+      } else toast(t("conversation.overview.noRunning"));
+    } catch {
+      toast.error(t("conversation.overview.stopDisconnected"));
     } finally {
       setStoppingAll(false);
     }
@@ -550,41 +552,37 @@ export function SessionOverview({ main }: { main: MainProps }) {
               <FolderKanban className="size-3.5" />
             </IconActionButton>
 
-            {unreadCount > 0 || runningSessions.length > 0 ? (
-              <div className="ml-auto flex shrink-0 items-center gap-1.5">
-                {unreadCount > 0 ? (
+            <div className="ml-auto flex shrink-0 items-center gap-1.5">
+              {unreadCount > 0 ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 text-xs text-muted-foreground hover:text-foreground"
+                  onClick={main.onMarkAllRead}
+                >
+                  <CheckCheck className="size-3.5" />
+                  <span>{t("conversation.overview.markAllRead")}</span>
+                </Button>
+              ) : null}
+              <Tooltip disabled={connected}>
+                <TooltipTrigger render={<span className="inline-flex" />}>
                   <Button
                     type="button"
-                    variant="ghost"
+                    variant={runningSessions.length ? "destructive" : "outline"}
                     size="sm"
-                    className="h-7 text-xs text-muted-foreground hover:text-foreground"
-                    onClick={main.onMarkAllRead}
+                    disabled={!connected || stoppingAll}
+                    focusableWhenDisabled={!connected}
+                    className="h-7 text-xs"
+                    onClick={() => setConfirmStopAll(true)}
                   >
-                    <CheckCheck className="size-3.5" />
-                    <span>{t("conversation.overview.markAllRead")}</span>
+                    <Square className="size-3" />
+                    <span>{t("conversation.overview.stopAll")}</span>
                   </Button>
-                ) : null}
-                {runningSessions.length > 0 ? (
-                  <Tooltip disabled={connected}>
-                    <TooltipTrigger render={<span className="inline-flex" />}>
-                      <Button
-                        type="button"
-                        variant="destructive"
-                        size="sm"
-                        disabled={!connected || stoppingAll}
-                        focusableWhenDisabled={!connected}
-                        className="h-7 text-xs"
-                        onClick={() => setConfirmStopAll(true)}
-                      >
-                        <Square className="size-3" />
-                        <span>{t("conversation.overview.stopAll", { count: runningSessions.length })}</span>
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>{t("conversation.header.disconnected")}</TooltipContent>
-                  </Tooltip>
-                ) : null}
-              </div>
-            ) : null}
+                </TooltipTrigger>
+                <TooltipContent>{t("conversation.header.disconnected")}</TooltipContent>
+              </Tooltip>
+            </div>
           </div>
 
           {allTags.length > 0 ? (
@@ -736,9 +734,7 @@ export function SessionOverview({ main }: { main: MainProps }) {
       >
         <AlertDialogContent initialFocus={stopAllCancelRef}>
           <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t("conversation.overview.stopAllTitle", { count: runningSessions.length })}
-            </AlertDialogTitle>
+            <AlertDialogTitle>{t("conversation.overview.stopAllTitle")}</AlertDialogTitle>
             <AlertDialogDescription>{t("conversation.overview.stopAllDescription")}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

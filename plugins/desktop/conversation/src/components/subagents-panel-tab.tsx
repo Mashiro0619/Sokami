@@ -9,7 +9,7 @@ import type { PanelTabComponentProps, PanelUseSource } from "@sokami/desktop-pan
 import type { PanesState, SessionView as SessionContent } from "@sokami/desktop-sessions";
 import type { KeyedSourceHook, RenderSlot } from "@sokami/desktop-slots";
 import type { ModelProvider } from "@sokami/host-models/protocol";
-import type { SessionSummary } from "@sokami/host-sessions/protocol";
+import type { ExecutionStopReceipt, SessionSummary } from "@sokami/host-sessions/protocol";
 import type { SubagentInfo } from "@sokami/host-subagents/protocol";
 import type { Source } from "@sokami/store";
 import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
@@ -61,7 +61,7 @@ export interface SubagentsPanelTabDeps {
   formatDuration(ms: number): string;
   formatRelativeTime(timestamp: number): string;
   onSetAsideSession(sessionId: SessionId | null): void;
-  onStopAll(parentSessionId: SessionId): Promise<number>;
+  onStopAll(parentSessionId: SessionId): Promise<ExecutionStopReceipt>;
   onReadOlder(sessionId: SessionId): void;
   onReadItem(sessionId: SessionId, turnId: TurnId, itemId: ItemId): Promise<void>;
   onResubscribe(sessionId: SessionId): void;
@@ -482,8 +482,14 @@ export function SubagentsPanelTab({ tab, active, updateTab, useSource, deps }: S
             disabled={!connected}
             onClick={() => {
               void deps.onStopAll(rootSessionId).then(
-                (count) => {
-                  toast(t("conversation.subagentsPanel.stoppedAll", { count }));
+                ({ results }) => {
+                  const count = results.filter((r) => r.state === "stopped").length;
+                  const failed = results.filter((r) => r.state === "failed" || r.state === "unconfirmed");
+                  if (failed.length)
+                    toast.warning(t("conversation.subagentsPanel.stopPartial", { count, failed: failed.length }), {
+                      description: failed.map((r) => [r.id, r.reason].join(" · ")).join("\n"),
+                    });
+                  else toast(t("conversation.subagentsPanel.stoppedAll", { count }));
                 },
                 (error) => {
                   toast.error(

@@ -437,13 +437,12 @@ export class SubagentService extends Service {
     }
   }
 
-  async stopAllSubagents(parentSessionId: SessionId): Promise<number> {
-    const descendants = this.collectDescendantSubagents(parentSessionId);
-    const active = descendants.filter((s) => {
-      const info = this.toSubagentInfo(s);
-      return info !== null && (info.status === "running" || info.status === "awaiting_approval");
-    });
-    await Promise.allSettled(active.map((s) => this.deps.sessions.stopTurn(s.id)));
+  async stopAllSubagents(
+    parentSessionId: SessionId,
+    stop: (scope: ReadonlySet<SessionId>) => ReturnType<SessionService["stopExecutionSet"]>,
+  ) {
+    const active = this.collectDescendantSubagents(parentSessionId);
+    const receipt = await stop(new Set(active.map((s) => s.id)));
     const affectedParents = new Set<SessionId>([parentSessionId]);
     for (const s of active) {
       if (s.parentSessionId !== undefined) affectedParents.add(s.parentSessionId);
@@ -451,7 +450,7 @@ export class SubagentService extends Service {
     for (const pid of affectedParents) {
       this.deps.getRpc()?.notifyOrigin("local", "subagents/updated", { parentSessionId: pid });
     }
-    return active.length;
+    return receipt;
   }
 
   /** Creates a root session isolated inside a freshly allocated managed Git worktree. */

@@ -10,7 +10,12 @@ import type {} from "@sokami/desktop-shell";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type { ModelProvider } from "@sokami/host-models/protocol";
 import type { Project } from "@sokami/host-projects/protocol";
-import type { SessionLimits, SessionSummary, UserAttachment } from "@sokami/host-sessions/protocol";
+import type {
+  ExecutionStopReceipt,
+  SessionLimits,
+  SessionSummary,
+  UserAttachment,
+} from "@sokami/host-sessions/protocol";
 import type { Source } from "@sokami/store";
 import type { ArtifactDescriptor } from "@sokami/ui-desktop/composed/markdown";
 import type { ReadTextPage } from "@sokami/ui-desktop/lib/text-pages";
@@ -96,11 +101,9 @@ export interface MainInjected {
   /** Archives or restores a session (with undo toast handled by `desktop-sessions`). */
   onToggleArchive(sessionId: SessionId, archived: boolean): void;
   /** Stops a running turn (or running descendant subagents) from the Overview card. */
-  onStopTurn(sessionId: SessionId, runningViaSubagent: boolean): Promise<Outcome>;
+  onStopTurn(sessionId: SessionId): Promise<Outcome>;
   /** Batch-stops all currently running sessions from the Overview toolbar. */
-  onStopAllTurns(
-    targets: readonly { readonly sessionId: SessionId; readonly runningViaSubagent: boolean }[],
-  ): Promise<{ stopped: number; failed: number }>;
+  onStopAllTurns(): Promise<ExecutionStopReceipt>;
   /** Writes to the clipboard; `false` when it failed, which the user has been told. */
   onCopy(text: string): Promise<boolean>;
   /** Inserts a starter suggestion prompt into the new-session composer and focuses it. */

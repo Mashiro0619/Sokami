@@ -209,6 +209,19 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     name: "tool-shell-context",
     inject: ["sessions"],
     apply(inner: Context) {
+      inner.effect(() =>
+        inner.sessions.registerExecutionProvider(() =>
+          jobs
+            .list()
+            .filter((job) => job.status === "running")
+            .map(({ sessionId, id }) => ({
+              sessionId,
+              id,
+              kind: "job" as const,
+              stop: () => jobs.kill(id),
+            })),
+        ),
+      );
       inner.sessions.registerContextSource({
         id: "environment-shell",
         order: 42,

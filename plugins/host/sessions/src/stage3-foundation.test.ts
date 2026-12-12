@@ -645,10 +645,13 @@ test("SessionService drains steer enqueued during onTurnFinishing, allows enqueu
     const enqDuringHook = sessions.enqueueTurn(s.id, { text: "queued-during-hook", mode: "queue" });
     assert.equal(enqDuringHook.text, "queued-during-hook");
 
-    await sessions.stopTurn(s.id);
-    assert.equal(sessions.isRunning(s.id), false, "stopTurn must immediately clear pending startingTurns");
+    const rejected = assert.rejects(startP);
+    const stopping = sessions.stopTurn(s.id);
+    await Promise.resolve();
+    assert.equal(sessions.isRunning(s.id), true, "a cancelling hook still owns its execution");
     releaseHook1?.();
-    await assert.rejects(() => startP);
+    await Promise.all([stopping, rejected]);
+    assert.equal(sessions.isRunning(s.id), false);
     await new Promise((r) => setTimeout(r, 80));
     assert.equal(startedUserTexts.includes("aborted-hooked-turn"), false, "aborted hooked turn must never start");
     // Remove paused queued message before testing promoteQueue ordering.

@@ -75,7 +75,7 @@ export interface SessionOverviewCardProps {
   onExportMarkdown(sessionId: SessionId): void;
   onToggleArchive(sessionId: SessionId, archived: boolean): void;
   onDelete(sessionId: SessionId): void;
-  onStopTurn(sessionId: SessionId, runningViaSubagent: boolean): Promise<Outcome>;
+  onStopTurn(sessionId: SessionId): Promise<Outcome>;
   onSelectTag(tag: string): void;
 }
 
@@ -153,7 +153,7 @@ export function SessionOverviewCard({
     setStopping(true);
     setStopFailure(null);
     try {
-      const outcome = await onStopTurn(session.id, status.runningViaSubagent);
+      const outcome = await onStopTurn(session.id);
       if (outcome !== null && outcome !== "disconnected") {
         setStopFailure(outcome);
       }

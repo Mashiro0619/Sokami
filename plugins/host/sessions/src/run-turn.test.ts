@@ -700,6 +700,70 @@ test("the params schemas hold the documented limits", async (t) => {
   );
 });
 
+test("execution stop freezes the full session tree, reports individual failures and excludes other roots", async (t) => {
+  const h = await mount(t);
+  const model = h.addModel();
+  const root = h.create(model);
+  const other = h.create(model);
+  const sessions = h.ctx.sessions;
+  const createChild = (parentSessionId: SessionId, role: string) =>
+    sessions.create({
+      projectId: null,
+      kind: "subagent",
+      parentSessionId,
+      modelId: model.id,
+      reasoning: "off",
+      agentRole: role,
+    });
+  const child = createChild(root.id, "worker");
+  const nested = createChild(child.id, "swarm:helper");
+  for (const s of [root, child, nested, other]) {
+    const { stream } = h.send(s.id, "active");
+    stream.signal.addEventListener("abort", () => stream.close(), { once: true });
+  }
+  const gate = Promise.withResolvers<void>();
+  const off = sessions.registerExecutionProvider(() => [
+    {
+      sessionId: child.id,
+      id: "bad",
+      kind: "job",
+      stop: async () => {
+        throw new Error("job failed");
+      },
+    },
+    {
+      sessionId: root.id,
+      id: "bg",
+      kind: "job",
+      stop: async () => {
+        await gate.promise;
+        return true;
+      },
+    },
+    { sessionId: other.id, id: "not-in-tree", kind: "job", stop: async () => false },
+  ]);
+  const stopping = h.callAsync("execution/stop", { scope: "session", sessionId: root.id, includeDescendants: true });
+  assert.throws(() => createChild(child.id, "late"), { code: "turn.already_running" });
+  gate.resolve();
+  const result = await stopping;
+  assert.equal(result.results.filter((r) => r.state === "stopped").length, 4);
+  assert.deepEqual(
+    result.results.filter((r) => r.state === "failed").map((r) => r.id),
+    ["bad"],
+  );
+  assert.deepEqual(sessions.listRunningSessionIds(), [other.id]);
+  off();
+  const all = await h.callAsync("execution/stop", { scope: "all" });
+  assert.notEqual(result.operationId, all.operationId);
+  assert.deepEqual(
+    all.results.map((r) => r.sessionId),
+    [other.id],
+  );
+  assert.equal(sessions.isRunning(other.id), false);
+  assert.equal(h.accepts("execution/stop", {}), false);
+  assert.notEqual(h.rpc.methods.get("execution/stop")?.allowRemote, true);
+});
+
 test("fork borrows the live worktree, owners cannot remove while shared and borrowers cannot take ownership", async (t) => {
   const h = await mount(t);
   const project = await h.project("tree"),

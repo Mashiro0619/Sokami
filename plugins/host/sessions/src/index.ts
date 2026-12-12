@@ -39,6 +39,7 @@ import { createSessionStore } from "./store.ts";
 import { type ProjectLookup, readSummary, registeredProject } from "./summary.ts";
 
 export type { SessionEvent } from "./events.ts";
+export type { ExecutionTarget } from "./execution.ts";
 export type {
   TurnExecutor,
   TurnExecutorActivityHandle,

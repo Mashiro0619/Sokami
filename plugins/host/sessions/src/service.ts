@@ -34,6 +34,7 @@ import { extractPortableTranscript, lastDeclaredTools, latestSystemSnapshot } fr
 import { runSessionCompaction } from "./compaction.ts";
 import { inspectSessionContext } from "./context-inspector.ts";
 import type { EventOf, SessionEvent } from "./events.ts";
+import { ExecutionCoordinator, type ExecutionTarget, executionTree } from "./execution.ts";
 import type { TurnExecutor, TurnExecutorActivityHandle, TurnExecutorMessageHandle } from "./executor.ts";
 import { type ExportMarkdownOptions, exportSessionToMarkdown } from "./export-markdown.ts";
 import {
@@ -53,6 +54,7 @@ import {
   type DraftQuote,
   type DraftRecord,
   type DraftTarget,
+  type ExecutionStopRequest,
   type ExecutorActivityItem,
   type ExecutorActivityStatus,
   type ExecutorMessageItem,
@@ -219,6 +221,7 @@ function workspaceKey(path: string): string {
 /** `ctx.sessions`: owns sessions, turns, compactions, queues, audit hooks and drafts. */
 export class SessionService extends Service {
   private readonly parts: SessionServiceParts;
+  private readonly executions = new ExecutionCoordinator();
   private readonly inflightDeletes = new Map<SessionId, Promise<void>>();
   private readonly checkpointLocks = new Map<SessionId, { workspace: string; promise: Promise<void> }>();
   private readonly removingWorktrees = new Map<string, Promise<void>>();
@@ -230,7 +233,11 @@ export class SessionService extends Service {
   private readonly activeExternalTurns = new Map<SessionId, ActiveExternalTurn>();
   private readonly executorSwitchLocks = new KeyedMutex();
   private readonly turnExecutors = new Map<string, TurnExecutor>();
-  private readonly abortedStartingTurns = new Set<{ sessionId: SessionId; promise: Promise<unknown> }>();
+  private readonly abortedStartingTurns = new Set<{
+    sessionId: SessionId;
+    stopping: boolean;
+    promise: Promise<unknown>;
+  }>();
   private shuttingDown = false;
   private readonly contextSources: SessionContextSource[] = [];
   private readonly beforeUserMessageHooks: BeforeUserMessageHook[] = [];
@@ -369,7 +376,10 @@ export class SessionService extends Service {
   /** True when a turn is currently running (native or external executor) or starting on `sessionId`. */
   isRunning(sessionId: SessionId): boolean {
     return (
-      this.parts.runner.has(sessionId) || this.activeExternalTurns.has(sessionId) || this.startingTurns.has(sessionId)
+      this.parts.runner.has(sessionId) ||
+      this.activeExternalTurns.has(sessionId) ||
+      this.startingTurns.has(sessionId) ||
+      [...this.abortedStartingTurns].some((entry) => entry.stopping && entry.sessionId === sessionId)
     );
   }
 
@@ -378,6 +388,7 @@ export class SessionService extends Service {
     const ids = new Set<SessionId>(this.parts.runner.runningIds());
     for (const id of this.activeExternalTurns.keys()) ids.add(id);
     for (const id of this.startingTurns.keys()) ids.add(id);
+    for (const entry of this.abortedStartingTurns) if (entry.stopping) ids.add(entry.sessionId);
     return [...ids];
   }
 
@@ -741,6 +752,7 @@ export class SessionService extends Service {
     if (this.shuttingDown) {
       throw new SokamiError(SessionErrorCode.notFound, "host is shutting down");
     }
+    if (input.parentSessionId !== undefined) this.assertSessionWritable(input.parentSessionId);
     const { projectId, modelId, reasoning } = input;
     const protocol = input.protocol ?? null;
     this.requireProject(projectId);
@@ -1478,8 +1490,10 @@ export class SessionService extends Service {
     }
   }
 
-  private assertSessionWritable(sessionId: SessionId): void {
+  private assertSessionWritable(sessionId: SessionId, writingDraft = false): void {
     this.assertNotRestoring(sessionId);
+    if (!writingDraft && this.executions.stopping(sessionId))
+      throw new SokamiError(TurnErrorCode.alreadyRunning, "Session is stopping", { details: { sessionId } });
     if (this.shuttingDown || this.inflightDeletes.has(sessionId)) {
       throw new SokamiError(SessionErrorCode.notFound, "the session is closing or being deleted", {
         details: { sessionId },
@@ -1689,8 +1703,9 @@ export class SessionService extends Service {
     const starting = this.startingTurns.get(sessionId);
     if (starting === undefined) return false;
     this.startingTurns.delete(sessionId);
-    const entry: { sessionId: SessionId; promise: Promise<unknown> } = {
+    const entry: { sessionId: SessionId; stopping: boolean; promise: Promise<unknown> } = {
       sessionId,
+      stopping: false,
       promise: Promise.resolve(),
     };
     entry.promise = starting.promise
@@ -2505,6 +2520,7 @@ export class SessionService extends Service {
   startQueuedTurn(sessionId: SessionId, queued: QueuedMessage): void {
     const { store, rpc } = this.parts;
     if (this.shuttingDown || this.inflightDeletes.has(sessionId)) return;
+    if (this.executions.stopping(sessionId)) return;
     const checkpoint = this.checkpointFor(sessionId);
     if (checkpoint) {
       void checkpoint.promise.then(() => this.advanceQueuedTurnIfIdle(sessionId));
@@ -2956,10 +2972,64 @@ export class SessionService extends Service {
     await this.parts.runner.interrupt(sessionId, turnId);
   }
 
+  /** Plugins register only executions owned by the agent, never independent interactive terminals. */
+  registerExecutionProvider(provider: () => readonly ExecutionTarget[]) {
+    return this.executions.register(provider);
+  }
+
+  stopExecutions(request: ExecutionStopRequest) {
+    let scope: Set<SessionId> | undefined;
+    if (request.scope === "session") {
+      this.parts.store.requireSummary(request.sessionId);
+      scope = request.includeDescendants
+        ? executionTree(request.sessionId, this.parts.store.summaries())
+        : new Set([request.sessionId]);
+    }
+    return this.stopExecutionSet(scope);
+  }
+
+  stopExecutionSet(scope?: ReadonlySet<SessionId>) {
+    const targets: ExecutionTarget[] = [];
+    for (const sessionId of this.listRunningSessionIds()) {
+      if (scope && !scope.has(sessionId)) continue;
+      const current = this.parts.store.summary(sessionId)?.lastTurn;
+      const id = current?.status === "running" ? current.id : sessionId;
+      targets.push({
+        sessionId,
+        kind: "turn",
+        id,
+        stop: async () => {
+          if (!this.isRunning(sessionId)) return false;
+          await this.stopTurn(sessionId);
+          if (this.isRunning(sessionId) || this.parts.store.summary(sessionId)?.lastTurn?.status === "running") {
+            throw new SokamiError(SessionErrorCode.stopUnconfirmed, "Turn has not settled", { details: { sessionId } });
+          }
+          return true;
+        },
+      });
+    }
+    for (const [sessionId, entry] of this.inflightCompactions) {
+      targets.push({
+        sessionId,
+        id: sessionId,
+        kind: "compaction",
+        stop: async () => {
+          if (this.inflightCompactions.get(sessionId) !== entry) return false;
+          entry.controller.abort();
+          await entry.promise;
+          return true;
+        },
+      });
+    }
+    return this.executions.stop(targets, scope);
+  }
+
   /** Stops the currently running or starting (UserPromptSubmit hook) turn on `sessionId`, if any. */
   async stopTurn(sessionId: SessionId): Promise<void> {
-    const abortedStarting = this.abortStartingTurn(sessionId);
-    if (abortedStarting && this.parts.store.pauseQueue(sessionId)) {
+    this.abortStartingTurn(sessionId);
+    const starting = [...this.abortedStartingTurns].filter((item) => item.sessionId === sessionId);
+    for (const entry of starting) entry.stopping = true;
+    if ((starting.length || this.isRunning(sessionId)) && this.parts.store.pauseQueue(sessionId)) {
       this.parts.rpc.notify("session/queueUpdated", {
         sessionId,
         messages: this.parts.store.listQueue(sessionId),
@@ -2972,6 +3042,7 @@ export class SessionService extends Service {
       await activeExternal.promise;
     }
     await this.parts.runner.stop(sessionId);
+    await Promise.all(starting.map((item) => item.promise));
   }
 
   enqueueTurn(
@@ -3119,7 +3190,7 @@ export class SessionService extends Service {
     attachments: UserAttachment[] = [],
     quotes: DraftQuote[] = [],
   ): number {
-    if (target.kind === "session") this.assertSessionWritable(target.sessionId);
+    if (target.kind === "session") this.assertSessionWritable(target.sessionId, true);
     const [kind, id] = this.draftKey(target);
     const revision = this.parts.store.setDraft(
       kind,

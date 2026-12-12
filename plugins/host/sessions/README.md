@@ -10,6 +10,12 @@
 
 会话、轮次、条目的模型，会话事件的类型与不变量，发送、停止、重试、分叉、退出与重开的语义都在[会话](../../../docs/subsystems/sessions.md)，本页不重复。本页是这些语义落到这个插件上的契约：服务与 RPC 方法的签名、参数的限制、错误码、通知的载荷与先后、表结构、配置和提示词模板。
 
+## 执行协调
+
+桌面本地调用 `execution/stop`。传 `{ scope: "session", sessionId, includeDescendants }` 停止指定范围，传 `{ scope: "all" }` 停止 Host 当前的所有 Agent 任务。Host 先固定目标，在该范围内阻止启动新轮次和派生子会话，再中止启动钩子、模型、外部执行器、手动压缩与插件登记的后台命令。用户自行打开的交互终端独立管理。未派发消息暂停并保留。
+
+响应携带 `operationId` 和逐项 `results`。每项记录会话、任务类型、任务 ID 与 `stopped`、`alreadyEnded`、`failed` 或 `unconfirmed`。五秒内未确认的任务单独列出。连接断开无回执时需重连核对，不能由请求发出推断停止成功。操作标识当前仅供本次回执关联。
+
 ## 服务
 
 `getMessageItemId(sessionId, turnId, seq)` 只供 Host 内的会话检索定位消息。按会话和事件序号查主键，核对轮次，仅对用户消息和助手消息返回条目 ID，不加载完整历史。

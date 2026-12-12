@@ -11,7 +11,7 @@ import type {
   ManagedWorktreeInspectResult,
   ManagedWorktreeIntegrateResult,
 } from "@sokami/host-git/protocol";
-import type { SessionSummary } from "@sokami/host-sessions/protocol";
+import type { ExecutionStopReceipt, SessionSummary } from "@sokami/host-sessions/protocol";
 import type { SubagentInfo } from "@sokami/host-subagents/protocol";
 import { Alert, AlertTitle } from "@sokami/ui-desktop/components/alert";
 import { Badge } from "@sokami/ui-desktop/components/badge";
@@ -90,7 +90,7 @@ export interface SubagentHeaderProps extends ComposerHeaderProps {
   onOpenSession(sessionId: SessionId): void;
   onBackToParent(parentSessionId: SessionId, childSessionId: SessionId): void;
   onStopOne(sessionId: SessionId): Promise<void>;
-  onStopAll(parentSessionId: SessionId): Promise<number>;
+  onStopAll(parentSessionId: SessionId): Promise<ExecutionStopReceipt>;
   onInspectWorktree(projectId: ProjectId, path: string, baseBranch?: string): Promise<ManagedWorktreeInspectResult>;
   onIntegrateWorktree(
     projectId: ProjectId,
@@ -445,8 +445,14 @@ export function SubagentHeader({
                 setStoppingAll(true);
                 void onStopAll(session.id)
                   .then(
-                    (count) => {
-                      toast(t("subagents.bar.stoppedAll", { count }));
+                    ({ results }) => {
+                      const count = results.filter((r) => r.state === "stopped").length;
+                      const failed = results.filter((r) => r.state === "failed" || r.state === "unconfirmed");
+                      if (failed.length)
+                        toast.warning(t("subagents.bar.stopPartial", { count, failed: failed.length }), {
+                          description: failed.map((r) => [r.id, r.reason].join(" · ")).join("\n"),
+                        });
+                      else toast(t("subagents.bar.stoppedAll", { count }));
                     },
                     (error) => {
                       toast.error(

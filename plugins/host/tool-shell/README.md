@@ -2,6 +2,8 @@
 
 处理 `git/prepareWorktreeRemoval` 时，工作目录位于目标树内的运行中后台任务会返回任务和会话标识，任务结束前禁止移除。
 
+后台命令通过 `registerExecutionProvider` 向 [Host 执行协调](../sessions/README.md#执行协调)登记。总览停止会等待对应命令退出，保留已结束任务的输出供查看。
+
 Windows 优先的命令执行与后台任务管理插件。往 `ctx.tools` 注册 `shell`、`shell_status`、`shell_wait`、`shell_kill`，并声明 `shell/listJobs`、`shell/killJob`、`shell/readJobOutput`、`shell/dismissJob`、`shell/promoteCall`、`shell/killCall` RPC 与 `shell/jobUpdated`、`shell/jobRemoved` 通知。
 
 - **智能 Shell 探测与无噪声执行**：Windows 下默认自动选择 `pwsh.exe`（PowerShell 7+）→ `powershell.exe`（Windows PowerShell 5.1），同时支持在设置 `tool-shell.preference` 中切换为 `git-bash` 或 `wsl`，并通过 `tool-shell.loadProfile`（默认 `false`，即 `-NoProfile`）控制是否加载 PowerShell `$PROFILE`；`shell` 工具描述使用静态常量 `STATIC_SHELL_TOOL_DESCRIPTION` 以保护 Prompt Cache 前缀，当前生效 Shell 与语法约束通过可选 `sessions` 上下文源 `environment-shell`（`refreshWhenChanged: true`）按需注入。PowerShell 命令统一通过双文件 UTF-8 BOM `-File` 包装执行，彻底消除 PS 5.1 `#< CLIXML` 与中文乱码、避免 `Write-Error` 泄漏包装脚本源码，并在管道（如 `2>&1 | Select-Object` / `Out-String`）和后续语句之后仍无条件透传非零原生 `$LASTEXITCODE`。

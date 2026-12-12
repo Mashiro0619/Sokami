@@ -3,7 +3,12 @@
 
 import type { ModelId, ProjectId, SessionId } from "@sokami/contracts";
 import type { ModelProtocol, ReasoningLevel } from "@sokami/host-models/protocol";
-import type { InterruptReason, SessionSummary, SessionWorktreeInfo } from "@sokami/host-sessions/protocol";
+import type {
+  ExecutionStopReceipt,
+  InterruptReason,
+  SessionSummary,
+  SessionWorktreeInfo,
+} from "@sokami/host-sessions/protocol";
 
 export type SubagentStatus = "running" | "awaiting_approval" | "completed" | "failed" | "interrupted";
 
@@ -60,7 +65,7 @@ declare module "@sokami/contracts" {
     };
     "subagents/stopAll": {
       params: { parentSessionId: SessionId };
-      result: { stoppedCount: number };
+      result: ExecutionStopReceipt;
     };
     "subagents/createWorktreeSession": {
       params: {

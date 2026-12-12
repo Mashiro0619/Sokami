@@ -598,6 +598,21 @@ export type ItemDelta =
       status?: ExecutorActivityStatus;
     };
 
+export type ExecutionStopRequest =
+  | { scope: "all" }
+  | { scope: "session"; sessionId: SessionId; includeDescendants: boolean };
+export interface ExecutionStopResult {
+  sessionId: SessionId;
+  kind: "turn" | "compaction" | "job";
+  id: string;
+  state: "stopped" | "alreadyEnded" | "failed" | "unconfirmed";
+  reason?: string;
+}
+export interface ExecutionStopReceipt {
+  operationId: string;
+  results: ExecutionStopResult[];
+}
+
 declare module "@sokami/contracts" {
   interface SettingValues {
     "sessions.autoTitle": boolean;
@@ -611,6 +626,7 @@ declare module "@sokami/contracts" {
   }
 
   interface Methods {
+    "execution/stop": { params: ExecutionStopRequest; result: ExecutionStopReceipt };
     "session/list": { params: Record<string, never>; result: { sessions: SessionSummary[] } };
     "session/create": {
       params: {
@@ -779,6 +795,7 @@ declare module "@sokami/contracts" {
 export const SessionErrorCode = {
   notFound: "session.not_found",
   historyStale: "session.history_stale",
+  stopUnconfirmed: "session.stop_unconfirmed",
   compactionEmpty: "session.compaction_empty",
   compactionRunning: "session.compaction_running",
 } as const;
