@@ -344,7 +344,9 @@
     <string name="chat_model_picker_title">选择模型</string>
     <string name="chat_model_search_hint">搜索模型…</string>
     <string name="chat_select_copy_title">自由划选复制</string>
-    <string name="chat_edit_turn_title">编辑并重发消息</string>
+    <string name="chat_edit_turn_title">在新分叉中编辑消息</string>
+    <string name="chat_edit_turn_hint">发送时从这条消息前分叉，保留原会话，不回退文件。</string>
+    <string name="chat_edit_steer_hint">新分叉会保留这条插话前的执行结果，从这里开始在同一工作区重新执行。</string>
     <string name="chat_show_more">展开全文</string>
     <string name="chat_show_less">收起</string>
     <string name="chat_scroll_bottom">回到底部</string>

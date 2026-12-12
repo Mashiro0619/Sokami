@@ -1,6 +1,6 @@
 // The props of the registrations of the desktop plugin `conversation`, derived from the slot map and what they inject.
 
-import type { ModelProviderId, ProjectId, ResourceId, SessionId, TurnId } from "@sokami/contracts";
+import type { ItemId, ModelProviderId, ProjectId, ResourceId, SessionId, TurnId } from "@sokami/contracts";
 import type { CommandState } from "@sokami/desktop-commands";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { ProjectsState } from "@sokami/desktop-projects";
@@ -112,7 +112,13 @@ export interface UserItemInjected {
   formatRelativeTime(timestamp: number): string;
   onCopy(text: string): Promise<boolean>;
   /** Edits this turn's message in-place via `turn/edit` (rewinds subsequent turns and starts a fresh reply). */
-  onEdit(sessionId: SessionId, turnId: TurnId, text: string, attachments?: readonly UserAttachment[]): Promise<Outcome>;
+  onEdit(
+    sessionId: SessionId,
+    turnId: TurnId,
+    itemId: ItemId,
+    text: string,
+    attachments?: readonly UserAttachment[],
+  ): Promise<Outcome>;
   /**
    * Forks the session before the message of the turn: the new session is opened once it is made, with the
    * text of the message in its input area.

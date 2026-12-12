@@ -33,10 +33,11 @@ import type { AutoTitle } from "./auto-title.ts";
 import { extractPortableTranscript, lastDeclaredTools, latestSystemSnapshot } from "./build-request.ts";
 import { runSessionCompaction } from "./compaction.ts";
 import { inspectSessionContext } from "./context-inspector.ts";
-import type { SessionEvent } from "./events.ts";
+import type { EventOf, SessionEvent } from "./events.ts";
 import type { TurnExecutor, TurnExecutorActivityHandle, TurnExecutorMessageHandle } from "./executor.ts";
 import { type ExportMarkdownOptions, exportSessionToMarkdown } from "./export-markdown.ts";
 import {
+  collectSupersededTurns,
   completedTurn,
   foldContent,
   foldMarkers,
@@ -97,6 +98,17 @@ export type BeforeUserMessageHook = (info: {
   text: string;
   signal?: AbortSignal;
 }) => Promise<BeforeUserMessageDecision | undefined> | BeforeUserMessageDecision | undefined;
+
+interface MessageInput {
+  text: string;
+  attachments?: UserAttachment[];
+  extraContexts?: ReadonlyArray<{ source: string; text: string }>;
+}
+
+interface MessageSelection {
+  itemId?: ItemId;
+  origin?: "local" | "remote";
+}
 
 /** What the service is made of. All of it is created in `apply`. */
 export interface SessionServiceParts {
@@ -1006,7 +1018,7 @@ export class SessionService extends Service {
     sessionId: SessionId,
     turnId: TurnId,
     cut: ForkCut,
-    options?: { origin?: "local" | "remote"; workspace?: "project" | SessionId },
+    options?: { origin?: "local" | "remote"; workspace?: "project" | SessionId; replayItemId?: ItemId },
   ): SessionSummary {
     this.assertSessionWritable(sessionId);
     const { store, now } = this.parts;
@@ -1028,7 +1040,7 @@ export class SessionService extends Service {
       }
     }
     this.assertWorktreeAvailable(worktree);
-    const plan = planFork(store.events(sessionId), turnId, cut);
+    const plan = planFork(store.events(sessionId), turnId, cut, options?.replayItemId);
     if (plan === "not_found") {
       throw new SokamiError(TurnErrorCode.notFound, "the session has no such turn", { details: { sessionId, turnId } });
     }
@@ -1049,10 +1061,19 @@ export class SessionService extends Service {
         targetId,
         throughSeq: plan.throughSeq,
         now: time,
-        draft: plan.draft ?? "",
-        ...(plan.draftAttachments === undefined ? {} : { draftAttachments: plan.draftAttachments }),
+        draft: options?.replayItemId === undefined ? (plan.draft ?? "") : "",
+        ...(plan.draftAttachments === undefined || options?.replayItemId !== undefined
+          ? {}
+          : { draftAttachments: plan.draftAttachments }),
       },
       (append, inherited) => {
+        if (plan.partialTurnId !== undefined) {
+          append({
+            type: "turn.completed",
+            turnId: plan.partialTurnId,
+            body: { status: "interrupted", interruptReason: "user" },
+          });
+        }
         append({ type: "session.forked", turnId: null, body: { from: { sessionId, turnId, cut } } });
         // Snapshot the CURRENT binding, never the one copied from the selected historical prefix.
         if (worktree !== null) {
@@ -2393,8 +2414,7 @@ export class SessionService extends Service {
       attachments?: UserAttachment[];
       extraContexts?: ReadonlyArray<{ source: string; text: string }>;
     },
-    editOf?: TurnId,
-    options?: { origin?: "local" | "remote" },
+    startReplay?: (input: MessageInput) => TurnId,
   ): Promise<TurnId> {
     this.assertSessionWritable(sessionId);
     this.parts.store.requireSummary(sessionId);
@@ -2419,11 +2439,7 @@ export class SessionService extends Service {
       try {
         const evaluated = await this.evaluateBeforeUserMessage(sessionId, input.text, controller.signal);
         if (controller.signal.aborted || this.startingTurns.get(sessionId) !== record) {
-          throw new SokamiError(
-            TurnErrorCode.notRunning,
-            editOf === undefined ? "turn start was aborted" : "turn edit was aborted",
-            { details: { sessionId } },
-          );
+          throw new SokamiError(TurnErrorCode.notRunning, "turn start was aborted", { details: { sessionId } });
         }
         if (evaluated.blockReason !== undefined) {
           throw new SokamiError(TurnErrorCode.blockedByHook, evaluated.blockReason, { details: { sessionId } });
@@ -2434,36 +2450,17 @@ export class SessionService extends Service {
           throw new SokamiError(SessionErrorCode.notFound, "the session does not exist", { details: { sessionId } });
         }
         const collectedContexts = [...(input.extraContexts ?? []), ...evaluated.extraContexts];
-        let nextTurnId: TurnId;
-        if (editOf === undefined && liveSummary.executor !== null) {
-          nextTurnId = this.startExternalTurn(sessionId, {
-            text: input.text,
-            ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
-            ...(collectedContexts.length > 0 ? { extraContexts: collectedContexts } : {}),
-          });
-        } else {
-          let rewoundExternalKinds: Set<string> | undefined;
-          if (editOf !== undefined) {
-            this.assertTurnEditableForExecutor(sessionId, editOf, liveSummary);
-            rewoundExternalKinds = this.collectExternalExecutorKindsFrom(sessionId, editOf);
-            if (options?.origin === "remote" && rewoundExternalKinds.size > 0) {
-              throw new SokamiError(
-                "permission.forbidden",
-                "External executor turns can only be rewound from local connections",
-              );
-            }
-            this.parts.titles.abort(sessionId);
-          }
-          nextTurnId = this.parts.runner.start(sessionId, {
-            ...(editOf === undefined ? {} : { editOf }),
-            text: input.text,
-            ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
-            ...(collectedContexts.length > 0 ? { extraContexts: collectedContexts } : {}),
-          });
-          if (rewoundExternalKinds !== undefined) {
-            this.forgetExternalExecutors(sessionId, rewoundExternalKinds);
-          }
-        }
+        const evaluatedInput = {
+          text: input.text,
+          ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
+          ...(collectedContexts.length > 0 ? { extraContexts: collectedContexts } : {}),
+        };
+        const nextTurnId =
+          startReplay !== undefined
+            ? startReplay(evaluatedInput)
+            : liveSummary.executor !== null
+              ? this.startExternalTurn(sessionId, evaluatedInput)
+              : this.parts.runner.start(sessionId, evaluatedInput);
         started = true;
         return nextTurnId;
       } catch (error) {
@@ -2712,18 +2709,92 @@ export class SessionService extends Service {
     }
   }
 
-  retryTurn(sessionId: SessionId, turnId: TurnId): TurnId {
+  /** Resolve the message against the active branch before hooks or any child creation. */
+  private prepareReplay(sessionId: SessionId, turnId: TurnId, selection: MessageSelection, edit?: MessageInput) {
     this.assertSessionWritable(sessionId);
     this.assertNotStarting(sessionId);
     const summary = this.parts.store.requireSummary(sessionId);
-    if (summary.executor !== null || this.isExternalTurn(sessionId, turnId)) {
-      throw new SokamiError(
-        TurnErrorCode.retryUnsupported,
-        "Turns executed by an external agent cannot be retried directly.",
+    if (this.isRunning(sessionId)) {
+      throw new SokamiError(TurnErrorCode.alreadyRunning, "the session has a running turn", {
+        details: { sessionId, turnId: summary.lastTurn?.id ?? turnId },
+      });
+    }
+    if (this.isCompacting(sessionId)) {
+      throw new SokamiError(SessionErrorCode.compactionRunning, "cannot replay during compaction", {
+        details: { sessionId },
+      });
+    }
+    if (edit !== undefined) this.assertTurnEditableForExecutor(sessionId, turnId, summary);
+    else if (summary.executor !== null || this.isExternalTurn(sessionId, turnId)) {
+      throw new SokamiError(TurnErrorCode.retryUnsupported, "External executor turns cannot be retried", {
+        details: { sessionId, turnId },
+      });
+    }
+    const events = projectActiveEvents(this.parts.store.events(sessionId));
+    const missing = () =>
+      new SokamiError(TurnErrorCode.notFound, "No matching message in the selected turn", {
+        details: { sessionId, turnId },
+      });
+    const invalid = () =>
+      new SokamiError(
+        edit === undefined ? TurnErrorCode.notRetryable : TurnErrorCode.notEditable,
+        "Cannot replay a superseded or system-initiated turn",
         { details: { sessionId, turnId } },
       );
+    if (!events.some((e) => e.type === "turn.started" && e.turnId === turnId)) throw missing();
+    if (collectSupersededTurns(events).has(turnId)) throw invalid();
+    const user = events.find(
+      (event): event is EventOf<"user.message"> =>
+        event.type === "user.message" &&
+        event.turnId === turnId &&
+        (selection.itemId === undefined ? event.body.delivery !== "steer" : event.body.itemId === selection.itemId),
+    );
+    if (user === undefined) throw selection.itemId === undefined ? invalid() : missing();
+    const attachments = edit?.attachments ?? user.body.attachments;
+    const text = edit?.text ?? user.body.text;
+    if (text.trim() === "" && !attachments?.length) throw invalid();
+    // Preserve explicit contexts on retry. Session mentions and active hooks are evaluated again.
+    const extras = [...(edit?.extraContexts ?? [])];
+    if (edit === undefined) {
+      for (let i = events.indexOf(user) - 1; i >= 0; i--) {
+        const context = events[i];
+        if (context?.turnId !== turnId || context.type !== "context.message") break;
+        const { source, text: body } = context.body;
+        if (source !== "session-reference" && !(this.hasBeforeUserMessageHooks() && source.startsWith("hook:"))) {
+          extras.unshift({ source, text: body });
+        }
+      }
     }
-    return this.parts.runner.start(sessionId, { retryOf: turnId });
+    const input: MessageInput = {
+      text,
+      ...(attachments === undefined ? {} : { attachments }),
+      extraContexts: extras,
+    };
+    const lastAttempt = edit === undefined && summary.lastTurn?.id === turnId;
+    const start = (message: MessageInput) => {
+      this.assertSessionWritable(sessionId);
+      const live = this.parts.store.requireSummary(sessionId);
+      if (live.executor !== null || live.lastTurn?.id !== summary.lastTurn?.id) throw invalid();
+      if (lastAttempt) {
+        const next =
+          user.body.delivery === "steer"
+            ? this.parts.runner.start(sessionId, message)
+            : this.parts.runner.start(sessionId, { retryOf: turnId, extraContexts: message.extraContexts ?? [] });
+        return { sessionId, turnId: next };
+      }
+      this.parts.runner.validateReplay(sessionId, message.attachments);
+      const child = this.fork(sessionId, turnId, "before", {
+        replayItemId: user.body.itemId,
+        ...(selection.origin === undefined ? {} : { origin: selection.origin }),
+      });
+      return { sessionId: child.id, turnId: this.startTurn(child.id, message) };
+    };
+    return { input, start };
+  }
+
+  retryTurn(sessionId: SessionId, turnId: TurnId, selection: MessageSelection = {}) {
+    const replay = this.prepareReplay(sessionId, turnId, selection);
+    return replay.start(replay.input);
   }
 
   private collectExternalExecutorKindsFrom(sessionId: SessionId, fromTurnId: TurnId): Set<string> {
@@ -2843,51 +2914,21 @@ export class SessionService extends Service {
     return result;
   }
 
-  /** Edits an existing turn's user message in-place by rewinding the session tail from `turnId` and starting a new turn. */
-  editTurn(
-    sessionId: SessionId,
-    turnId: TurnId,
-    input: {
-      text: string;
-      attachments?: UserAttachment[];
-      extraContexts?: ReadonlyArray<{ source: string; text: string }>;
-    },
-    options?: { origin?: "local" | "remote" },
-  ): TurnId {
-    this.assertSessionWritable(sessionId);
-    this.assertNotStarting(sessionId);
-    const summary = this.parts.store.requireSummary(sessionId);
-    this.assertTurnEditableForExecutor(sessionId, turnId, summary);
-    const rewoundExternalKinds = this.collectExternalExecutorKindsFrom(sessionId, turnId);
-    if (options?.origin === "remote" && rewoundExternalKinds.size > 0) {
-      throw new SokamiError(
-        "permission.forbidden",
-        "External executor turns can only be rewound from local connections",
-      );
-    }
-    this.parts.titles.abort(sessionId);
-    const nextTurnId = this.parts.runner.start(sessionId, {
-      editOf: turnId,
-      text: input.text,
-      ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
-      ...(input.extraContexts === undefined ? {} : { extraContexts: input.extraContexts }),
-    });
-    this.forgetExternalExecutors(sessionId, rewoundExternalKinds);
-    return nextTurnId;
+  editTurn(sessionId: SessionId, turnId: TurnId, input: MessageInput, selection: MessageSelection = {}) {
+    const replay = this.prepareReplay(sessionId, turnId, selection, input);
+    return replay.start(replay.input);
   }
 
-  /** Evaluates registered `UserPromptSubmit` hooks before rewinding and restarting an edited turn in-place. */
-  editTurnAsync(
-    sessionId: SessionId,
-    turnId: TurnId,
-    input: {
-      text: string;
-      attachments?: UserAttachment[];
-      extraContexts?: ReadonlyArray<{ source: string; text: string }>;
-    },
-    options?: { origin?: "local" | "remote" },
-  ): Promise<TurnId> {
-    return this.runUserTurnAsync(sessionId, input, turnId, options);
+  /** Hook rejection or cancellation leaves both the source and the session list unchanged. */
+  async replayTurnAsync(sessionId: SessionId, turnId: TurnId, selection: MessageSelection, edit?: MessageInput) {
+    const replay = this.prepareReplay(sessionId, turnId, selection, edit);
+    let destination = sessionId;
+    const started = await this.runUserTurnAsync(sessionId, replay.input, (message) => {
+      const result = replay.start(message);
+      destination = result.sessionId;
+      return result.turnId;
+    });
+    return { sessionId: destination, turnId: started };
   }
 
   async interruptTurn(sessionId: SessionId, turnId: TurnId): Promise<void> {

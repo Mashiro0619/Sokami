@@ -5,5 +5,5 @@
     "types": ["node"],
     "jsx": "react-jsx"
   },
-  "include": ["extensions/*/src/**/*.ts", "extensions/*/src/**/*.tsx"]
+  "include": ["extensions/*/src/**/*.ts", "extensions/*/src/**/*.tsx", "plugins/host/git/src/index.ts"]
 }

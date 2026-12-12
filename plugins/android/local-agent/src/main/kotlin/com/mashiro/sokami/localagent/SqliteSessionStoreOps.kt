@@ -408,58 +408,47 @@ internal class SqliteSessionStoreOps(
         }
     }
 
-    fun forkSessionCopy(sourceSessionId: String, newSummary: SessionSummary, attachmentItemIds: Map<String, String>) {
+    fun forkSessionCopy(sourceSessionId: String, newSummary: SessionSummary, history: LocalAgentStore.ForkHistory) {
         return synchronized(writeLock) {
         val db = helper.writableDatabase
         db.beginTransaction()
         try {
             var permMode = PermissionMode.WORKSPACE_AUTO.wireValue
             var sourceSeq = 0L
-            var resetSeq: Long? = null
-            var compactSummary: String? = null
+            val resetSeq = history.boundary.afterSeq
+            val compactSummary = history.boundary.summary
             var exists = false
             db.rawQuery(
-                "SELECT permission_mode, seq, context_reset_item_seq, compaction_summary FROM sessions WHERE id = ?",
+                "SELECT permission_mode, seq FROM sessions WHERE id = ?",
                 arrayOf(sourceSessionId),
             ).use { c ->
                 if (c.moveToFirst()) {
                     exists = true
                     permMode = c.getString(0)
                     sourceSeq = c.getLong(1)
-                    resetSeq = if (c.isNull(2)) null else c.getLong(2)
-                    compactSummary = if (c.isNull(3)) null else c.getString(3)
                 }
             }
             check(exists) { "Session not found" }
             val turnIdMap = linkedMapOf<String, String>()
             val turnsToCopy = mutableListOf<ContentValues>()
-            var lastTurnId: String? = null
-            var lastTurnStatus: String? = null
-            var lastTurnInterrupt: String? = null
-            db.rawQuery(
-                "SELECT id, status, interrupt_reason, error, started_at, completed_at FROM turns WHERE session_id = ? ORDER BY started_at ASC, rowid ASC",
-                arrayOf(sourceSessionId),
-            ).use { c ->
-                while (c.moveToNext()) {
-                    val oldTid = c.getString(0)
-                    val newTid = "trn_${UUID.randomUUID().toString().replace("-", "").take(16)}"
-                    turnIdMap[oldTid] = newTid
-                    lastTurnId = newTid
-                    lastTurnStatus = c.getString(1)
-                    lastTurnInterrupt = if (c.isNull(2)) null else c.getString(2)
-                    turnsToCopy.add(
-                        ContentValues().apply {
-                            put("id", newTid)
-                            put("session_id", newSummary.id)
-                            put("status", c.getString(1))
-                            if (c.isNull(2)) putNull("interrupt_reason") else put("interrupt_reason", c.getString(2))
-                            if (c.isNull(3)) putNull("error") else put("error", c.getString(3))
-                            put("started_at", c.getLong(4))
-                            if (c.isNull(5)) putNull("completed_at") else put("completed_at", c.getLong(5))
-                        },
-                    )
-                }
+            for (turn in history.turns) {
+                val newTid = LocalAndroidBackend.newId("trn")
+                turnIdMap[turn.id] = newTid
+                turnsToCopy.add(ContentValues().apply {
+                    put("id", newTid)
+                    put("session_id", newSummary.id)
+                    put("status", turn.status.wireValue)
+                    put("interrupt_reason", turn.interruptReason?.wireValue)
+                    put("retry_of", turn.retryOf?.let { turnIdMap[it] })
+                    put("error", turn.error)
+                    put("started_at", turn.startedAt)
+                    put("completed_at", turn.completedAt)
+                })
             }
+            val last = history.turns.lastOrNull()
+            val lastTurnId = last?.let { turnIdMap[it.id] }
+            val lastTurnStatus = last?.status?.wireValue
+            val lastTurnInterrupt = last?.interruptReason?.wireValue
             val scv = ContentValues().apply {
                 put("id", newSummary.id)
                 put("title", newSummary.title.take(100))
@@ -493,7 +482,7 @@ internal class SqliteSessionStoreOps(
                 while (c.moveToNext()) {
                     val oldIid = c.getString(0)
                     val newTid = turnIdMap[c.getString(1)] ?: continue
-                    val newIid = attachmentItemIds[oldIid] ?: LocalAndroidBackend.newId("itm")
+                    val newIid = history.itemIds[oldIid] ?: continue
                     val icv = ContentValues().apply {
                         put("id", newIid)
                         put("session_id", newSummary.id)
@@ -523,7 +512,7 @@ internal class SqliteSessionStoreOps(
             // Copy compaction checkpoints with remapped `after_turn_id` and fresh checkpoint IDs.
             db.rawQuery(
                 """
-                SELECT after_turn_id, reset_after_seq, status, trigger_kind, summary, tokens_before, tokens_after, created_at, completed_at
+                SELECT after_turn_id, reset_after_seq, status, trigger_kind, summary, tokens_before, tokens_after, created_at, completed_at, id
                 FROM session_compactions
                 WHERE session_id = ?
                 ORDER BY created_at ASC, rowid ASC
@@ -531,6 +520,7 @@ internal class SqliteSessionStoreOps(
                 arrayOf(sourceSessionId),
             ).use { c ->
                 while (c.moveToNext()) {
+                    if (c.getString(9) !in history.checkpointIds) continue
                     val oldAfter = if (c.isNull(0)) null else c.getString(0)
                     val mappedAfter = oldAfter?.let { turnIdMap[it] }
                     if (oldAfter != null && mappedAfter == null) continue

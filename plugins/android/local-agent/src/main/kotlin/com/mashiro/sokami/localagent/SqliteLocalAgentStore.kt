@@ -61,6 +61,7 @@ class SqliteLocalAgentStore(
             put("session_id", input.sessionId)
             put("text", input.text)
             put("mode", input.mode.wireValue)
+            put("retry_of", input.retryOf)
             put("attachments_json", storeJson.encodeToString(input.attachments))
         }
         writableDatabase.insertOrThrow("pending_inputs", null, row)
@@ -69,7 +70,7 @@ class SqliteLocalAgentStore(
 
     override fun pendingInputs(): List<LocalAgentStore.PendingInput> = buildList {
         readableDatabase.rawQuery(
-            "SELECT id, session_id, text, mode, attachments_json FROM pending_inputs ORDER BY rowid",
+            "SELECT id, session_id, text, mode, attachments_json, retry_of FROM pending_inputs ORDER BY rowid",
             null,
         ).use { rows ->
             while (rows.moveToNext()) {
@@ -77,6 +78,7 @@ class SqliteLocalAgentStore(
                     rows.getString(0), rows.getString(1), rows.getString(2),
                     QueueMode.entries.first { it.wireValue == rows.getString(3) },
                     storeJson.decodeFromString(rows.getString(4)),
+                    if (rows.isNull(5)) null else rows.getString(5),
                 ))
             }
         }
@@ -294,8 +296,8 @@ class SqliteLocalAgentStore(
     override fun markSessionReadOnly(sessionId: String, reason: String) = sessionOps.markSessionReadOnly(sessionId, reason)
     override fun deleteSession(sessionId: String) = sessionOps.deleteSession(sessionId)
     override fun deleteTurnsFrom(sessionId: String, fromTurnId: String): List<String> = sessionOps.deleteTurnsFrom(sessionId, fromTurnId)
-    override fun forkSessionCopy(sourceSessionId: String, newSummary: SessionSummary, attachmentItemIds: Map<String, String>) =
-        sessionOps.forkSessionCopy(sourceSessionId, newSummary, attachmentItemIds)
+    override fun forkSessionCopy(sourceSessionId: String, newSummary: SessionSummary, history: LocalAgentStore.ForkHistory) =
+        sessionOps.forkSessionCopy(sourceSessionId, newSummary, history)
     override fun getDraft(sessionKey: String): String = sessionOps.getDraft(sessionKey)
     override fun setDraft(sessionKey: String, text: String) = sessionOps.setDraft(sessionKey, text)
     override fun getContextBoundary(sessionId: String) = sessionOps.getContextBoundary(sessionId)
@@ -636,7 +638,7 @@ class SqliteLocalAgentStore(
     }
 
     companion object {
-        const val SCHEMA_VERSION = 8
+        const val SCHEMA_VERSION = 9
         internal val SESSION_KV_PREFIXES = listOf(
             "session_prompt_snapshot:",
             "session_prompt_rev:",

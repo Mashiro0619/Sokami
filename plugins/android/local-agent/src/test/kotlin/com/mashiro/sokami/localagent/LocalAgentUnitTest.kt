@@ -943,7 +943,9 @@ class LocalAgentUnitTest {
                     .setHeader("Content-Type", "text/event-stream")
                     .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"Edited response\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"),
             )
-            backend.editTurn(firstTurnId, "Updated question").getOrThrow()
+            val originalUser = backend.state.value.content!!.turns[0].items.filterIsInstance<ConversationItem.UserMessage>().single()
+            assertTrue(backend.editTurn(firstTurnId, "wrong", "must not send").isFailure)
+            backend.editTurn(firstTurnId, originalUser.id, "Updated question").getOrThrow()
             tries = 0
             while ((backend.state.value.content?.turns?.isEmpty() != false ||
                     backend.state.value.content?.turns?.lastOrNull()?.turn?.status == TurnStatus.RUNNING) &&
@@ -954,6 +956,21 @@ class LocalAgentUnitTest {
                 "Updated question",
                 backend.state.value.content!!.turns[0].items.filterIsInstance<ConversationItem.UserMessage>().single().text,
             )
+            val child = backend.state.value.activeSessionId!!
+            assertTrue(child != ses.id)
+            assertEquals(originalUser.text, (backend.rebuildMessagesFromStore(ses.id)!!.first() as LlmMessage.User).text)
+            val editedTurn = backend.state.value.content!!.turns.single().turn.id
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"retry\"},\"finish_reason\":\"stop\"}]}\n\n",
+            ))
+            backend.retryTurn(editedTurn).getOrThrow()
+            kotlinx.coroutines.withTimeout(3_000L) {
+                while (backend.activeRunningCount() > 0) delay(20L)
+            }
+            assertEquals(child, backend.state.value.activeSessionId)
+            assertEquals(2, backend.state.value.content!!.turns.size)
+            assertEquals(editedTurn, backend.state.value.content!!.turns.last().turn.retryOf)
+            assertEquals(1, backend.rebuildMessagesFromStore(child)!!.filterIsInstance<LlmMessage.User>().size)
 
             // Archive & unarchive
             backend.archiveSession(ses.id, true).getOrThrow()

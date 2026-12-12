@@ -91,9 +91,9 @@ interface SessionBackend {
         expectedSessionId: String? = null,
     ): Result<Unit>
     suspend fun interruptTurn(): Result<Unit>
-    suspend fun retryTurn(turnId: String): Result<Unit> =
+    suspend fun retryTurn(turnId: String, itemId: String? = null): Result<Unit> =
         Result.failure(UnsupportedOperationException("Retry turn is not supported on this backend"))
-    suspend fun editTurn(turnId: String, newText: String): Result<Unit> =
+    suspend fun editTurn(turnId: String, itemId: String, newText: String): Result<Unit> =
         Result.failure(UnsupportedOperationException("Edit turn is not supported on this backend"))
     suspend fun removeQueuedMessage(messageId: String): Result<Unit> =
         Result.failure(UnsupportedOperationException("Queue editing is not supported on this backend"))

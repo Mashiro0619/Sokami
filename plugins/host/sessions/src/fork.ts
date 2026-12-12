@@ -1,6 +1,6 @@
 // Where a fork cuts the event log of its source, and the draft (text + attachments) the cut leaves the new session with.
 
-import type { StepId, TurnId } from "@sokami/contracts";
+import type { ItemId, StepId, TurnId } from "@sokami/contracts";
 import type { EventOf, SessionEvent } from "./events.ts";
 import { collectSupersededTurns, projectActiveEvents } from "./fold-events.ts";
 import type { ForkCut, UserAttachment } from "./protocol.ts";
@@ -13,6 +13,8 @@ export interface ForkPlan {
   draft?: string;
   /** With `before`: any attachments carried by that user message, preserved in the new session's draft. */
   draftAttachments?: UserAttachment[];
+  /** A steer edit keeps the balanced prefix of its original turn, ending it only in the child. */
+  partialTurnId?: TurnId;
 }
 
 /** Why a session cannot be forked at a turn: missing, still running, or behind a compaction boundary. */
@@ -22,7 +24,12 @@ export type ForkRefusal = "not_found" | "not_ended" | "not_forkable";
  * The cut of a fork of `events` at `turnId`.
  * Forking `before` a turn whose events have been compacted away is refused with `not_forkable`.
  */
-export function planFork(events: readonly SessionEvent[], turnId: TurnId, cut: ForkCut): ForkPlan | ForkRefusal {
+export function planFork(
+  events: readonly SessionEvent[],
+  turnId: TurnId,
+  cut: ForkCut,
+  itemId?: ItemId,
+): ForkPlan | ForkRefusal {
   const activeEvents = projectActiveEvents(events);
   const started = new Map<TurnId, EventOf<"turn.started">>();
   let completedSeq: number | undefined;
@@ -35,11 +42,31 @@ export function planFork(events: readonly SessionEvent[], turnId: TurnId, cut: F
     }
     if (event.turnId !== turnId) continue;
     if (event.type === "turn.completed") completedSeq = event.seq;
-    if (event.type === "user.message" && firstUserMsg === undefined) firstUserMsg = event;
+    if (
+      event.type === "user.message" &&
+      firstUserMsg === undefined &&
+      (itemId === undefined || event.body.itemId === itemId)
+    )
+      firstUserMsg = event;
   }
   const own = started.get(turnId);
   if (own === undefined) return "not_found";
   if (cut === "after") return completedSeq === undefined ? "not_ended" : { throughSeq: completedSeq };
+  if (itemId !== undefined && firstUserMsg === undefined) return "not_found";
+  if (firstUserMsg?.body.delivery === "steer") {
+    // Session mentions and hook context directly preceding a steer belong to the replaced message.
+    let end = activeEvents.indexOf(firstUserMsg);
+    while (end > 0 && activeEvents[end - 1]?.type === "context.message" && activeEvents[end - 1]?.turnId === turnId)
+      end--;
+    const prefix = findLatestBalancedPrefixSeq(activeEvents.slice(0, end));
+    if (prefix.openTurnId !== turnId) return "not_forkable";
+    return {
+      throughSeq: prefix.throughSeq,
+      partialTurnId: turnId,
+      draft: firstUserMsg.body.text,
+      ...(firstUserMsg.body.attachments === undefined ? {} : { draftAttachments: firstUserMsg.body.attachments }),
+    };
+  }
   let first: EventOf<"turn.started"> = own;
   while (first.body.retryOf !== undefined) {
     const earlier = started.get(first.body.retryOf);

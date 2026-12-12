@@ -688,9 +688,10 @@ class LocalAndroidBackend(
 
     override suspend fun rewindToTurn(turnId: String): Result<Int> = rewindToTurnImpl(turnId)
 
-    override suspend fun retryTurn(turnId: String): Result<Unit> = retryTurnImpl(turnId)
+    override suspend fun retryTurn(turnId: String, itemId: String?): Result<Unit> = replayMessage(turnId, itemId)
 
-    override suspend fun editTurn(turnId: String, newText: String): Result<Unit> = editTurnImpl(turnId, newText)
+    override suspend fun editTurn(turnId: String, itemId: String, newText: String): Result<Unit> =
+        replayMessage(turnId, itemId, newText)
 
     override suspend fun interruptTurn(): Result<Unit> = suspendRunCatching {
         val sid = _state.value.activeSessionId ?: return@suspendRunCatching

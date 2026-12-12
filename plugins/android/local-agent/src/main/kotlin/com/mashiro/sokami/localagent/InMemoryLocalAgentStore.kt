@@ -317,25 +317,25 @@ class InMemoryLocalAgentStore : LocalAgentStore {
     }
 
     @Synchronized
-    override fun forkSessionCopy(sourceSessionId: String, newSummary: SessionSummary, attachmentItemIds: Map<String, String>) {
+    override fun forkSessionCopy(sourceSessionId: String, newSummary: SessionSummary, history: LocalAgentStore.ForkHistory) {
         check(sourceSessionId in sessions)
         val turnIdMap = linkedMapOf<String, String>()
-        val srcTurns = turns.values.filter { it.first == sourceSessionId }.map { it.second }.sortedBy { it.startedAt }
         var lastTurn: LastTurnSummary? = null
-        for (t in srcTurns) {
+        for (t in history.turns) {
             val newTid = "trn_${UUID.randomUUID().toString().replace("-", "").take(16)}"
             turnIdMap[t.id] = newTid
-            val copied = t.copy(id = newTid)
+            val copied = t.copy(id = newTid, retryOf = t.retryOf?.let { turnIdMap[it] })
             turns[newTid] = newSummary.id to copied
             lastTurn = LastTurnSummary(newTid, copied.status, copied.interruptReason)
         }
         sessions[newSummary.id] = newSummary.copy(lastTurn = lastTurn)
         modes[newSummary.id] = modes[sourceSessionId] ?: PermissionMode.WORKSPACE_AUTO
         seqs[newSummary.id] = seqs[sourceSessionId] ?: 0L
-        contextResetSeqs[sourceSessionId]?.let { contextResetSeqs[newSummary.id] = it }
-        compactionSummaries[sourceSessionId]?.let { compactionSummaries[newSummary.id] = it }
+        history.boundary.afterSeq?.let { contextResetSeqs[newSummary.id] = it }
+        history.boundary.summary?.let { compactionSummaries[newSummary.id] = it }
         compactionsBySession[sourceSessionId]?.let { srcComps ->
             val copied = srcComps.mapNotNull { c ->
+                if (c.id !in history.checkpointIds) return@mapNotNull null
                 val mappedAfter = c.afterTurnId?.let { turnIdMap[it] }
                 if (c.afterTurnId != null && mappedAfter == null) return@mapNotNull null
                 c.copy(
@@ -354,7 +354,7 @@ class InMemoryLocalAgentStore : LocalAgentStore {
         val srcItems = rawItems.values.filter { it.sessionId == sourceSessionId }.sortedBy { it.seq }
         for (r in srcItems) {
             val newTid = turnIdMap[r.turnId] ?: continue
-            val newIid = attachmentItemIds[r.id] ?: LocalAndroidBackend.newId("itm")
+            val newIid = history.itemIds[r.id] ?: continue
             rawItems[newIid] = r.copy(id = newIid, sessionId = newSummary.id, turnId = newTid)
         }
     }

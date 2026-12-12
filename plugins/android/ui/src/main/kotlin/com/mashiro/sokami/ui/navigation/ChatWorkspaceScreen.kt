@@ -559,8 +559,20 @@ private fun ChatBodySliceSlot(
                     }
                 },
                 onLoadRemoteImageDataUrl = { resId -> activeBackend.loadRemoteImageDataUrl(resId) },
-                onRetryTurn = { tid -> scope.launch { activeBackend.retryTurn(tid) } },
-                onEditTurn = { tid, newTxt -> scope.launch { activeBackend.editTurn(tid, newTxt) } },
+                onRetryTurn = { tid, itemId ->
+                    scope.launch {
+                        activeBackend.retryTurn(tid, itemId).onFailure {
+                            showChatSnack(it.message ?: context.getString(R.string.err_generic_failed))
+                        }
+                    }
+                },
+                onEditTurn = { tid, itemId, newTxt ->
+                    scope.launch {
+                        activeBackend.editTurn(tid, itemId, newTxt).onFailure {
+                            showChatSnack(it.message ?: context.getString(R.string.err_generic_failed))
+                        }
+                    }
+                },
                 onForkSession = {
                     val sid = body.activeSessionId ?: return@ExpressiveMessageTimeline
                     scope.launch {

@@ -643,10 +643,18 @@ declare module "@sokami/contracts" {
       result: { turnId: TurnId };
     };
     "turn/interrupt": { params: { sessionId: SessionId; turnId: TurnId }; result: Record<string, never> };
-    "turn/retry": { params: { sessionId: SessionId; turnId: TurnId }; result: { turnId: TurnId } };
+    "turn/retry": {
+      params: { sessionId: SessionId; turnId: TurnId; itemId?: ItemId };
+      result: { sessionId: SessionId; turnId: TurnId };
+    };
     "turn/edit": {
-      params: { sessionId: SessionId; turnId: TurnId; input: { text: string; attachments?: UserAttachment[] } };
-      result: { turnId: TurnId };
+      params: {
+        sessionId: SessionId;
+        turnId: TurnId;
+        itemId: ItemId;
+        input: { text: string; attachments?: UserAttachment[] };
+      };
+      result: { sessionId: SessionId; turnId: TurnId };
     };
     "turn/enqueue": {
       params: { sessionId: SessionId; text: string; attachments?: UserAttachment[]; mode: QueueMode };

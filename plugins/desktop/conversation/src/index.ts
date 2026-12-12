@@ -291,7 +291,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         sources: { connection: host.connection, sessions: sessions.listSource, editMessageMode },
         formatRelativeTime: (timestamp) => i18n.formatRelativeTime(timestamp),
         onCopy: copy,
-        onEdit: (sessionId, turnId, text, attachments) => actions.edit(sessionId, turnId, text, attachments),
+        onEdit: (sessionId, turnId, itemId, text, attachments) =>
+          actions.edit(sessionId, turnId, itemId, text, attachments),
         onRewrite: (sessionId, turnId) => void actions.fork(sessionId, turnId, "before"),
         onReadImageDataUrl: (resourceId, maxDimension) =>
           host

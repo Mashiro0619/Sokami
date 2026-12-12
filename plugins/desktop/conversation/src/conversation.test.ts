@@ -204,9 +204,9 @@ test("an ended turn: its line, copy, retry, fork and the model with the time tak
     fork: "enabled",
     info: { item: answer, durationMs: 12_000 },
   });
-  // Retry is only on the last turn, and needs the connection. Fork is on every ended turn, and needs it too.
+  // A historical retry forks and needs a live connection.
   const earlier = turnFooter({ turn: turnView(), items: [question, answer], last: false, connected: true, now: 0 });
-  assert.equal(earlier.retry, "hidden");
+  assert.equal(earlier.retry, "enabled");
   assert.equal(earlier.fork, "enabled");
   assert.equal(earlier.copy, true);
   const offline = turnFooter({ turn: turnView(), items: [question, answer], last: true, connected: false, now: 0 });
@@ -686,7 +686,7 @@ test("a retry is pending until the Host answers; a failure stays until the next 
   await h.actions.retry(sessionId, turnId);
   assert.equal(h.pending.length, 1);
   assert.deepEqual(h.pending[0]?.params, { sessionId, turnId });
-  h.take().resolve({ turnId: newId("trn") });
+  h.take().resolve({ sessionId, turnId: newId("trn") });
   await first;
   assert.equal(retry(), null);
 
@@ -1691,18 +1691,22 @@ test("in-place message editing maps turn/edit errors and handles success, busine
   const sessionId = newId("ses");
   const turnId = newId("trn");
 
-  const okRun = h.actions.edit(sessionId, turnId, "revised prompt");
+  h.env.current = { current: { kind: "session", sessionId }, view: sessionView(sessionId) };
+  const itemId = newId("itm");
+  const child = newId("ses");
+  const okRun = h.actions.edit(sessionId, turnId, itemId, "revised prompt");
   const req1 = h.take();
   assert.equal(req1.method, "turn/edit");
-  assert.deepEqual(req1.params, { sessionId, turnId, input: { text: "revised prompt" } });
-  req1.resolve({ turnId: newId("trn") });
+  assert.deepEqual(req1.params, { sessionId, turnId, itemId, input: { text: "revised prompt" } });
+  req1.resolve({ sessionId: child, turnId: newId("trn") });
   assert.equal(await okRun, null);
+  assert.ok(h.calls.includes(`open ${child}`));
 
-  const errRun = h.actions.edit(sessionId, turnId, "blocked");
+  const errRun = h.actions.edit(sessionId, turnId, itemId, "blocked");
   h.take().reject(failure("turn.not_editable"));
   assert.deepEqual(await errRun, { message: "conversation.edit.notEditable", details: null });
 
-  const discRun = h.actions.edit(sessionId, turnId, "offline");
+  const discRun = h.actions.edit(sessionId, turnId, itemId, "offline");
   h.take().reject(failure(CONNECTION_CLOSED));
   assert.equal(await discRun, "disconnected");
 });

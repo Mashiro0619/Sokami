@@ -302,31 +302,23 @@ internal suspend fun RemoteDesktopBackend.searchMessagesImpl(query: String): Lis
     return hits.sortedByDescending { it.lastActivityAt }
 }
 
-internal suspend fun RemoteDesktopBackend.retryTurnImpl(turnId: String): Result<Unit> = runRpc {
+internal suspend fun RemoteDesktopBackend.replayMessage(turnId: String, itemId: String?, newText: String? = null): Result<Unit> = runRpc {
     val sock = requireConnected()
     val sid = _state.value.activeSessionId ?: error("No active session")
-    sock.request(
-        "turn/retry",
+    val initialSelection = subSeq.get()
+    val result = sock.request(
+        if (newText == null) "turn/retry" else "turn/edit",
         buildJsonObject {
             put("sessionId", sid)
             put("turnId", turnId)
+            if (itemId != null) put("itemId", itemId)
+            if (newText != null) put("input", buildJsonObject { put("text", newText.trim()) })
         },
     )
-    Unit
-}
-
-internal suspend fun RemoteDesktopBackend.editTurnImpl(turnId: String, newText: String): Result<Unit> = runRpc {
-    val sock = requireConnected()
-    val sid = _state.value.activeSessionId ?: error("No active session")
-    sock.request(
-        "turn/edit",
-        buildJsonObject {
-            put("sessionId", sid)
-            put("turnId", turnId)
-            put("input", buildJsonObject { put("text", newText.trim()) })
-        },
-    )
-    Unit
+    val destination = (result["sessionId"] as? JsonPrimitive)?.contentOrNull ?: error("Missing destination session")
+    if (destination != sid && client === sock && initialSelection == subSeq.get() && _state.value.activeSessionId == sid) {
+        selectSession(destination)
+    }
 }
 
 internal suspend fun RemoteDesktopBackend.removeQueuedMessageImpl(messageId: String): Result<Unit> = runRpc {

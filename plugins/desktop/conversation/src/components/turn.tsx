@@ -500,7 +500,7 @@ export function Turn(props: TurnProps) {
           ) : null}
           {footer.retry === "hidden" ? null : (
             <ContextMenuItem disabled={retryDisabled} onClick={() => props.onRetry(turn.id)}>
-              {t("conversation.status.retry")}
+              {t(last ? "conversation.status.retry" : "conversation.status.retryFork")}
             </ContextMenuItem>
           )}
           {footer.fork === "hidden" ? null : (

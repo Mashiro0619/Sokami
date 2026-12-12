@@ -17,7 +17,8 @@
 | `session/subscribe`、`session/unsubscribe` | 订阅一个会话的内容 | [订阅](#订阅) |
 | `turn/start` | 发送一条消息 | [发送](#发送) |
 | `turn/interrupt` | 停止运行中的轮次 | [停止](#停止) |
-| `turn/retry` | 重试最后一个轮次 | [失败与重试](#失败与重试) |
+| `turn/edit` | 按消息 ID 从选中消息前分叉并重发 | [失败与重试](#失败与重试) |
+| `turn/retry` | 末轮追加尝试，历史轮次分叉重试 | [失败与重试](#失败与重试) |
 | `session/fork` | 在一个轮次处分叉出一个新会话 | [分叉](#分叉) |
 | `draft/get`、`draft/set` | 读写草稿 | [草稿](#草稿) |
 
@@ -362,14 +363,12 @@ turn/start、turn/retry ─→ running ─┬─ 模型说完（outcome 为 comp
 
 模型请求失败时，`assistant.message` 的 `output.outcome` 是 `failed`，`output.error` 带[错误分类](models.md#错误)，`output.blocks` 是出错前已收到的内容；轮次状态 `failed`。界面在该轮次的位置显示原因和“重试”，文案与下一步按分类码取（[conversation](../../plugins/desktop/conversation/README.md#错误提示)）。
 
-`turn/retry` 的参数是 `sessionId` 和 `turnId`，返回 `{ turnId }`，值是新轮次的 ID。
+`turn/edit` 接受 `sessionId`、`turnId`、`itemId` 和 `input`。Host 在活动历史中核对具体用户消息，分叉并在新会话中发送修改后的内容。未指定附件时沿用原附件，显式空列表会移除附件。编辑插话时，新会话保留插话前工具请求和结果已配对的步骤，将截取的原轮次标为中断。编辑不会在原会话追加回退事件，也不改动磁盘文件。
 
-1. 校验。会话不存在返回 `session.not_found`；轮次不属于这个会话返回 `turn.not_found`；会话有运行中的轮次返回 `turn.already_running`；目标不是最后一个轮次返回 `turn.not_last`；模型、协议与思考强度的校验与发送相同（`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported`）。
-2. 之后与[发送](#发送)的第 2 步起完全相同，只有两处不同：`turn.started` 带 `retryOf`，值是目标轮次的 ID；`user.message` 是目标轮次那条文本的副本，条目 ID 是新的。
+`turn/retry` 接受 `sessionId`、`turnId` 和可选的 `itemId`。较早的轮次通过分叉重试。末轮的普通消息在原会话追加一次尝试，`retryOf` 关联旧轮次，模型回放跳过已被取代的尝试。重发末轮中的插话会在现有上下文后追加该条内容。已执行工具或越过活动上下文边界的轮次不能直接重试。
 
-- 最后一个轮次只要已经结束就可以重试，不论它是 `completed`、`interrupted` 还是 `failed`：对已完成的轮次重试就是让模型重新回答一次。
-- 重试开始一个新的轮次，原轮次的事件不动。原轮次从此[已被取代](#轮次)：它不再进入模型上下文，界面把它折叠成一行“已重试”，可以展开查看当时的内容和错误。
-- 只能重试最后一个轮次。更早的轮次后面已经有了建立在它之上的对话；要从那里另走一条路，用[分叉](#分叉)开一个新会话，原会话不动。
+两项命令均返回 `{ sessionId, turnId }`。提交前先检查会话状态、消息归属与发送 Hook。用户切走时，客户端保留其当前视图。工作树沿用来源会话的当前绑定。
+
 - 对一个本身就是重试的轮次再重试，新轮次的 `retryOf` 指向它，不指向链上更早的轮次。链上的每一个都已被取代，都不进入上下文。
 - 重试使用会话当前选定的模型与思考强度，所以用户可以先换模型再重试。换模型之后，历史里其他模型留下的 `replay` 怎么处理见[历史与换模型](models.md#历史与换模型)。
 - 瞬时错误自动重试归 Host `models` 管理（[超时与重试](models.md#超时与重试)）：仅在尚未产出任何内容块之前、命中限流/服务端错误/网络/超时且 `models.retryMaxAttempts > 0` 时按退避策略自动重试，并通过 `item/delta` 的 `retrying` 实时告知界面倒计时（不落库）；已输出内容或非瞬时错误不自动重试，交由用户手动重试。

@@ -166,8 +166,8 @@ fun ExpressiveMessageTimeline(
     onDecryptSensitive: (String) -> String?,
     onUndoFileBatch: (String) -> Unit,
     onLoadRemoteImageDataUrl: suspend (String) -> Result<String>,
-    onRetryTurn: (turnId: String) -> Unit,
-    onEditTurn: (turnId: String, newText: String) -> Unit,
+    onRetryTurn: (turnId: String, itemId: String?) -> Unit,
+    onEditTurn: (turnId: String, itemId: String, newText: String) -> Unit,
     onForkSession: () -> Unit,
     modifier: Modifier = Modifier,
     sessionId: String? = null,
@@ -186,7 +186,7 @@ fun ExpressiveMessageTimeline(
 
     var activeToolbarKey by remember(sessionId) { mutableStateOf<String?>(null) }
     var selectCopyText by remember(sessionId) { mutableStateOf<String?>(null) }
-    var editingTurn by remember(sessionId) { mutableStateOf<Pair<String, String>?>(null) }
+    var editingTurn by remember(sessionId) { mutableStateOf<Pair<String, ConversationItem.UserMessage>?>(null) }
     var lightboxImage by remember(sessionId) { mutableStateOf<ImageBitmap?>(null) }
     var traceInspectorTarget by remember(sessionId) { mutableStateOf<TraceInspectorTarget?>(null) }
     var inspectedCompaction by remember(sessionId) { mutableStateOf<CompactionCheckpoint?>(null) }
@@ -396,11 +396,11 @@ fun ExpressiveMessageTimeline(
                                         onOpenLightbox = { lightboxImage = it },
                                         onEdit = {
                                             activeToolbarKey = null
-                                            editingTurn = seg.turnId to item.text
+                                            editingTurn = seg.turnId to item
                                         },
                                         onRetry = {
                                             activeToolbarKey = null
-                                            onRetryTurn(seg.turnId)
+                                            onRetryTurn(seg.turnId, item.id)
                                         },
                                         onRewind = {
                                             activeToolbarKey = null
@@ -427,7 +427,7 @@ fun ExpressiveMessageTimeline(
                                         },
                                         onRetry = {
                                             activeToolbarKey = null
-                                            onRetryTurn(seg.turnId)
+                                            onRetryTurn(seg.turnId, null)
                                         },
                                         onFork = {
                                             activeToolbarKey = null
@@ -601,8 +601,8 @@ fun ExpressiveMessageTimeline(
     }
 
     // Edit & Resend User Turn Modal Sheet
-    editingTurn?.let { (turnId, originalText) ->
-        val editState = rememberTextFieldState(originalText)
+    editingTurn?.let { (turnId, message) ->
+        val editState = rememberTextFieldState(message.text)
         val editFocusRequester = remember(turnId) { FocusRequester() }
         LaunchedEffect(turnId) {
             try {
@@ -619,6 +619,11 @@ fun ExpressiveMessageTimeline(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(stringResource(R.string.chat_edit_turn_title), style = MaterialTheme.typography.titleMedium)
+                Text(
+                    stringResource(if (message.delivery == com.mashiro.sokami.core.UserMessageDelivery.STEER)
+                        R.string.chat_edit_steer_hint else R.string.chat_edit_turn_hint),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
                 SokamiTonalTextField(
                     state = editState,
                     singleLine = false,
@@ -639,7 +644,7 @@ fun ExpressiveMessageTimeline(
                         onClick = {
                             val updated = editState.text.toString().trim()
                             editingTurn = null
-                            if (updated.isNotEmpty()) onEditTurn(turnId, updated)
+                            if (updated.isNotEmpty()) onEditTurn(turnId, message.id, updated)
                         },
                     ) {
                         Text(stringResource(R.string.composer_send))

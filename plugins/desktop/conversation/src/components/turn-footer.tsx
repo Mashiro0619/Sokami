@@ -381,7 +381,7 @@ export function TurnFooter({
                       variant="ghost"
                       size="icon-sm"
                       className="rounded-full text-muted-foreground hover:text-foreground [&_svg]:size-3.5"
-                      aria-label={t("conversation.status.retry")}
+                      aria-label={t(last ? "conversation.status.retry" : "conversation.status.retryFork")}
                       disabled={footer.retry === "disabled" || retryPending}
                       focusableWhenDisabled
                       onClick={onRetry}
@@ -389,7 +389,9 @@ export function TurnFooter({
                       {retrySlow ? <Spinner className="size-3.5" /> : <RefreshCcw />}
                     </Button>
                   </TooltipTrigger>
-                  <TooltipContent>{t("conversation.status.retry")}</TooltipContent>
+                  <TooltipContent>
+                    {t(last ? "conversation.status.retry" : "conversation.status.retryFork")}
+                  </TooltipContent>
                 </Tooltip>
               )}
               {footer.fork === "hidden" ? null : (

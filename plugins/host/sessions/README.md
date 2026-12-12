@@ -65,7 +65,7 @@ interface SessionService {
 | `subscribe(connection, sessionId, afterSeq?)` | `session/subscribe` | 让这条连接订阅 `topic` `session:<会话 ID>`，返回[会话内容](#会话内容的读出) | `session.not_found`；`-32602`：`afterSeq` 大于这个会话最后一条事件的 `seq`。失败时不登记订阅 | `ctx.rpc.subscribe(connection, topic)`。不写库，不发通知 |
 | `unsubscribe(connection, sessionId)` | `session/unsubscribe` | 取消订阅。连接没有订阅它、会话已经不存在时也成功 | 不失败 | `ctx.rpc.unsubscribe(connection, topic)` |
 | `startTurn(sessionId, input)` | `turn/start` | 发送一条消息，返回新轮次的 ID。过程见[发送与重试](#发送与重试) | `session.not_found`、`turn.already_running`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported` | 发送事务；通知；开始模型请求 |
-| `retryTurn(sessionId, turnId)` | `turn/retry` | 重试最后一个轮次，返回新轮次的 ID | `session.not_found`、`turn.not_found`、`turn.already_running`、`turn.not_last`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported` | 同 `startTurn` |
+| `retryTurn(sessionId, turnId, selection?)` | `turn/retry` | 末轮追加新尝试，历史轮次自动分叉，返回目标会话和轮次 ID | `session.not_found`、`turn.not_found`、`turn.already_running`、`turn.not_retryable`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported` | 同 `startTurn` |
 | `interruptTurn(sessionId, turnId)` | `turn/interrupt` | 停止运行中的轮次，过程见[停止](#停止)。兑现时轮次已经结束、落库，通知已经发出 | `session.not_found`、`turn.not_found`、`turn.not_running`；结束事务失败时以那个错误拒绝 | 中止模型请求；结束事务；通知 |
 | `getDraftRecord(target)` | `draft/get` | 这个位置的草稿文本与附件；没有时返回 `{ text: "", revision: 0 }` | `session.not_found`：会话位置的会话不存在。`project.not_found`：“新会话”位置的 `projectId` 不为 `null`，而项目不在册 | 无 |
 | `setDraft(target, text, expectedRevision, attachments?)` | `draft/set` | 同步完整文本、修订和附件引用 | 同 `getDraftRecord`，另有 `draft.conflict` | 比对修订后在事务中关联资源并写入，提交后发 `draft/updated` |
@@ -266,8 +266,8 @@ interface RunningTurn {
 | `session/unsubscribe` | 桌面 `sessions` / 远程 | `{ sessionId }` | `{}` | — | 无 | 否 |
 | `turn/start` | 桌面 `composer` / 远程 | `{ sessionId, input: { text, attachments? } }` | `{ turnId }` | `session.not_found`、`turn.already_running`、`turn.executor_unavailable`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported`、`permission.forbidden`（远端外部执行器） | [时序表](#一个轮次的时序)的全部通知（外部执行器轮次发射 `executor.*` 增量与条目），前五条先于响应 | 否 |
 | `turn/interrupt` | 桌面 `composer` / 远程 | `{ sessionId, turnId }` | `{}` | `session.not_found`、`turn.not_found`、`turn.not_running` | 时序表的后三条，先于响应 | 否 |
-| `turn/retry` | 桌面 `conversation` / 远程 | `{ sessionId, turnId }` | `{ turnId }`，新轮次的 ID | `session.not_found`、`turn.not_found`、`turn.already_running`、`turn.not_last`、`turn.retry_unsupported`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported`、`permission.forbidden` | 同 `turn/start` | 否 |
-| `turn/edit` | 桌面 `conversation` / 远程 | `{ sessionId, turnId, input: { text, attachments? } }` | `{ turnId }`，新轮次的 ID | `session.not_found`、`turn.not_found`、`turn.already_running`、`session.compaction_running`、`turn.not_editable`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported`、`turn.images_unsupported`、`turn.blocked_by_hook`、`permission.forbidden` | 先 `session/rewound`（只追加 `session.rewound` 事务事件，保留会话级元信息与累计用量统计），再同 `turn/start` | 否 |
+| `turn/retry` | 桌面 `conversation` / 远程 | `{ sessionId, turnId, itemId? }` | `{ sessionId, turnId }`，历史重试返回新会话 | `session.not_found`、`turn.not_found`、`turn.already_running`、`turn.not_retryable`、`turn.retry_unsupported`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported`、`permission.forbidden` | 同 `turn/start` | 否 |
+| `turn/edit` | 桌面 `conversation` / 远程 | `{ sessionId, turnId, itemId, input: { text, attachments? } }` | `{ sessionId, turnId }`，新分叉和新轮次 | `session.not_found`、`turn.not_found`、`turn.already_running`、`session.compaction_running`、`turn.not_editable`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported`、`turn.images_unsupported`、`turn.blocked_by_hook`、`permission.forbidden` | 先分叉，再在新会话中按 `turn/start` 发送 | 否 |
 | `turn/enqueue` / `queueList` / `queueUpdate` / `queueRemove` / `queuePromote` | 桌面 `composer` / 远程（`queueUpdate` 仅本地） | 队列增删查改与提权参数 | `{ message }` / `{ messages }` / `{}` | `session.not_found`、`permission.forbidden`（远端外部执行器） | `session/queueUpdated`、`session/queueBlocked` | 否 |
 | `draft/get` | 桌面 `composer` / 远程 | `{ target }` | `DraftRecord` | `session.not_found`、`project.not_found`、`permission.forbidden` | 无 | 否 |
 | `draft/set` | 桌面 `composer` / 远程 | `{ target, text, expectedRevision, attachments? }` | `{ revision }` | 同上及 `draft.conflict` | 已建会话发 `draft/updated` | 否 |
@@ -363,7 +363,7 @@ export type TurnErrorCode = (typeof TurnErrorCode)[keyof typeof TurnErrorCode];
 | `session/contextUsage` | `ctx.rpc.notifyTopic` | `{ sessionId, usage: ContextUsageSummary }`（六维上下文占用与 `promptOutdated` 状态更新） |
 | `session/compactionUpdated` | `ctx.rpc.notifyTopic` | `{ sessionId, compaction: CompactionEntry }`（手动/阈值/溢出压缩开始、完成或失败时推送） |
 | `session/markersUpdated` | `ctx.rpc.notifyTopic` | `{ sessionId, seq, markers: SessionMarker[] }`（模型或权限模式切换标记更新） |
-| `session/rewound` | `ctx.rpc.notifyTopic` | `{ sessionId, seq, fromTurnId, removedTurnIds, compactions?, markers?, inheritedTurns?, todos? }`（`turn/edit` 与 `session/rewind` 写库后发出，通知客户端裁剪回退的轮次与条目并同步最新 `todos` 投影） |
+| `session/rewound` | `ctx.rpc.notifyTopic` | `{ sessionId, seq, fromTurnId, removedTurnIds, compactions?, markers?, inheritedTurns?, todos? }`（`session/rewind` 写库后发出，通知客户端裁剪回退的轮次与条目并同步最新 `todos` 投影） |
 
 - `topic` 是 `session:<会话 ID>`。`notify` 发给所有完成握手的连接，`notifyTopic` 发给订阅了这个 `topic` 的连接。
 - `seq` 是这条通知对应的那条事件的序号（[通知与事件的对应](../../../docs/subsystems/sessions.md#通知与事件的对应)）。
@@ -598,7 +598,7 @@ You write titles for conversations in Sokami, a desktop AI assistant app. The us
 - 每次发送、重试、订阅都读出并折叠这个会话的全部事件，内存里不缓存已落库的内容。会话很长时这几个操作的耗时随之增长：一万条事件、17.7 MB 正文的会话每次约 0.12 到 0.15 秒（[会话事件存 SQLite](../../../.agents/notes/implemented/architecture/2026-11-16-session-events-in-sqlite.md#验证)）。订阅的响应不分页。
 - 不合并 `item/delta`：模型每给出一段增量，每个订阅的连接收到一条通知。
 - 不压缩上下文，不估算长度；输入超过模型容量时轮次以 `model.context_overflow` 失败。
-- 轮次运行期间不能发送第二条消息；只能重试最后一个轮次。改写更早的消息、从中间另走一条路，都经[分叉](#分叉)成一个新会话来做：会话之内没有分支。
+- 编辑通过 `itemId` 锁定原消息，从它之前的历史[分叉](#分叉)，沿用当前工作区。插话分叉只继承该条插话前工具调用和结果已配对的部分。重试较早的轮次同样分叉；末轮重试保留旧尝试。客户端根据返回的会话 ID 定位结果。
 - 分叉复制事件：新会话与来源各存一份，分叉一个很长的会话要复制它的全部正文；一次分叉把来源的事件读一遍、把复制来的再读一遍。
 - `forkedFrom.sessionId` 不随来源被删除而变：来源删除之后它指向一个不存在的会话。
 - 会话创建后不能改属另一个项目。

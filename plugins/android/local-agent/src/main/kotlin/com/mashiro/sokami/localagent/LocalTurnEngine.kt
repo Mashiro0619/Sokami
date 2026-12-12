@@ -179,7 +179,7 @@ internal suspend fun LocalAndroidBackend.runTurnLoop(
     val attachments = input.attachments
     val now = System.currentTimeMillis()
     val turnId = LocalAndroidBackend.newId("trn")
-    val turn = Turn(id = turnId, status = TurnStatus.RUNNING, startedAt = now)
+    val turn = Turn(id = turnId, status = TurnStatus.RUNNING, startedAt = now, retryOf = input.retryOf)
     val seqTurn = store.upsertTurnWithSeq(sessionId, turn)
     if (seqTurn == 0L) return
     store.touchSession(sessionId, now, LastTurnSummary(turnId, TurnStatus.RUNNING))

@@ -213,6 +213,8 @@ export interface TurnRunnerOptions {
 
 /** The turns that are running, one per session at most. */
 export interface TurnRunner {
+  /** Reject invalid model or attachment selections before a replay creates a child session. */
+  validateReplay(sessionId: SessionId, attachments?: readonly UserAttachment[]): void;
   start(
     sessionId: SessionId,
     input:
@@ -224,13 +226,7 @@ export interface TurnRunner {
           consumeQueued?: QueuedMessage;
         }
       | { systemContexts: ReadonlyArray<{ source: string; text: string }> }
-      | { retryOf: TurnId }
-      | {
-          editOf: TurnId;
-          text: string;
-          attachments?: UserAttachment[];
-          extraContexts?: ReadonlyArray<{ source: string; text: string }>;
-        },
+      | { retryOf: TurnId; extraContexts?: ReadonlyArray<{ source: string; text: string }> },
   ): TurnId;
   /** Rewinds the session in-place keeping `throughTurnId` and removing all subsequent turns via `session.rewound`. */
   rewindAfter(
@@ -967,17 +963,10 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
           consumeQueued?: QueuedMessage;
         }
       | { systemContexts: ReadonlyArray<{ source: string; text: string }> }
-      | { retryOf: TurnId }
-      | {
-          editOf: TurnId;
-          text: string;
-          attachments?: UserAttachment[];
-          extraContexts?: ReadonlyArray<{ source: string; text: string }>;
-        },
+      | { retryOf: TurnId; extraContexts?: ReadonlyArray<{ source: string; text: string }> },
   ): TurnId {
     const summary = store.requireSummary(sessionId);
     const retryOf = "retryOf" in input ? input.retryOf : undefined;
-    const editOf = "editOf" in input ? input.editOf : undefined;
     const consumeQueued = "consumeQueued" in input ? input.consumeQueued : undefined;
     if (retryOf !== undefined && !store.hasTurn(sessionId, retryOf)) {
       throw turnError(TurnErrorCode.notFound, "the session has no such turn", { sessionId, turnId: retryOf });
@@ -1039,74 +1028,6 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       }
     }
 
-    let editPlan:
-      | {
-          fromTurnId: TurnId;
-          keepThroughSeq: number;
-          removedTurnIds: TurnId[];
-          inheritedAttachments?: UserAttachment[];
-        }
-      | undefined;
-
-    if (editOf !== undefined) {
-      const startedByTurn = new Map<TurnId, EventOf<"turn.started">>();
-      const supersededByRetry = new Set<TurnId>();
-      let primaryUserMsg: EventOf<"user.message"> | undefined;
-      for (const evt of activeEvents) {
-        if (evt.type === "turn.started") {
-          startedByTurn.set(evt.turnId, evt);
-          if (evt.body.retryOf !== undefined) supersededByRetry.add(evt.body.retryOf);
-        } else if (
-          evt.type === "user.message" &&
-          evt.turnId === editOf &&
-          evt.body.delivery !== "steer" &&
-          primaryUserMsg === undefined
-        ) {
-          primaryUserMsg = evt;
-        }
-      }
-      const targetStart = startedByTurn.get(editOf);
-      if (targetStart === undefined) {
-        throw turnError(TurnErrorCode.notFound, "the session has no such turn", { sessionId, turnId: editOf });
-      }
-      if (supersededByRetry.has(editOf)) {
-        throw turnError(TurnErrorCode.notEditable, "cannot edit a superseded turn", { sessionId, turnId: editOf });
-      }
-      if (primaryUserMsg === undefined) {
-        throw turnError(TurnErrorCode.notEditable, "cannot edit a system-initiated turn", {
-          sessionId,
-          turnId: editOf,
-        });
-      }
-      let first = targetStart;
-      while (first.body.retryOf !== undefined) {
-        const earlier = startedByTurn.get(first.body.retryOf);
-        if (earlier === undefined) break;
-        first = earlier;
-      }
-      const boundarySeq = activeWindowBoundarySeq(activeEvents);
-      if (first.seq <= boundarySeq) {
-        throw turnError(TurnErrorCode.notEditable, "cannot edit a turn before a compaction or plan reset boundary", {
-          sessionId,
-          turnId: editOf,
-        });
-      }
-      const removedTurnIds: TurnId[] = [];
-      for (const evt of activeEvents) {
-        if (evt.type === "turn.started" && evt.seq >= first.seq) {
-          removedTurnIds.push(evt.turnId);
-        }
-      }
-      editPlan = {
-        fromTurnId: editOf,
-        keepThroughSeq: Math.max(1, first.seq - 1),
-        removedTurnIds,
-        ...(primaryUserMsg.body.attachments !== undefined && primaryUserMsg.body.attachments.length > 0
-          ? { inheritedAttachments: primaryUserMsg.body.attachments }
-          : {}),
-      };
-    }
-
     const isSystemTurn = "systemContexts" in input;
     const text = isSystemTurn
       ? undefined
@@ -1115,24 +1036,15 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
         : retriedText(sessionId, activeEvents, input.retryOf);
     const attachments = isSystemTurn
       ? undefined
-      : "editOf" in input
-        ? (input.attachments ?? editPlan?.inheritedAttachments)
-        : "text" in input
-          ? input.attachments
-          : retriedAttachments(sessionId, activeEvents, input.retryOf);
-    const delivery = "text" in input && !("editOf" in input) ? input.delivery : undefined;
+      : "text" in input
+        ? input.attachments
+        : retriedAttachments(sessionId, activeEvents, input.retryOf);
+    const delivery = "text" in input ? input.delivery : undefined;
     const extraContexts = isSystemTurn
       ? input.systemContexts
       : "text" in input
         ? (input.extraContexts ?? [])
-        : retriedExtraContexts(activeEvents, input.retryOf);
-
-    if (editPlan !== undefined && (text === undefined || text.trim() === "") && (attachments?.length ?? 0) === 0) {
-      throw turnError(TurnErrorCode.notEditable, "edited message must not be blank when no attachments are present", {
-        sessionId,
-        turnId: editPlan.fromTurnId,
-      });
-    }
+        : (input.extraContexts ?? retriedExtraContexts(activeEvents, input.retryOf));
 
     // Non-vision guard: reject image attachments before writing any turn events if the model lacks image input!
     const hasInputImages = attachments?.some((a) => a.kind === "image") ?? false;
@@ -1143,22 +1055,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       });
     }
 
-    // Preview the post-rewind event stream so tool declarations, rules, context sources, and step 1 history
-    // strictly reflect the rewound branch.
-    const events =
-      editPlan === undefined
-        ? activeEvents
-        : projectActiveEvents([
-            ...rawEvents,
-            {
-              type: "session.rewound",
-              turnId: null,
-              seq: (rawEvents.at(-1)?.seq ?? 0) + 1,
-              createdAt: time,
-              body: { fromTurnId: editPlan.fromTurnId, keepThroughSeq: editPlan.keepThroughSeq },
-            },
-          ]);
-
+    const events = activeEvents;
     const prompts = options.getPrompts?.();
     const resources = options.getResources?.();
     // Attach any unattached resources (e.g. uploaded on the New Session screen) to this session for lifecycle GC.
@@ -1238,14 +1135,6 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     const appendTurnStart = (
       append: Parameters<SessionStore["write"]>[2] extends (a: infer A) => unknown ? A : never,
     ) => {
-      const rewound =
-        editPlan === undefined
-          ? undefined
-          : append({
-              type: "session.rewound",
-              turnId: null,
-              body: { fromTurnId: editPlan.fromTurnId, keepThroughSeq: editPlan.keepThroughSeq },
-            });
       if (initialSnapshot !== undefined) {
         append({ type: "system.snapshot", turnId: null, body: initialSnapshot });
       }
@@ -1288,7 +1177,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
         append({ type: "tools.declared", turnId, body: { tools: declaredTools } });
       }
       const stepEvt = append({ type: "step.started", turnId, body: step });
-      return { rewound, started, user, step: stepEvt };
+      return { started, user, step: stepEvt };
     };
     const written =
       consumeQueued === undefined
@@ -1333,30 +1222,13 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     };
     turns.set(sessionId, entry);
     cacheWarmer.cancel(sessionId);
-    if (editPlan !== undefined || retryOf !== undefined) {
+    if (retryOf !== undefined) {
       cancelPrecompaction(sessionId);
       lastStepFingerprints.delete(sessionId);
     }
     options.onTurnStarted?.({ sessionId, turnId, cwd, projectId: summary.projectId });
 
     const topic = sessionTopic(sessionId);
-    if (saved.rewound !== undefined && editPlan !== undefined) {
-      const rewindSeq = saved.rewound.seq;
-      const preTurnEvents = store.events(sessionId).filter((e) => e.seq <= rewindSeq);
-      const foldedRewind = foldContent(sessionId, preTurnEvents, undefined, {
-        resolveModelName: (id) => models.getModel(id)?.name,
-      });
-      rpc.notifyTopic(topic, "session/rewound", {
-        sessionId,
-        seq: rewindSeq,
-        fromTurnId: editPlan.fromTurnId,
-        removedTurnIds: editPlan.removedTurnIds,
-        ...(foldedRewind.compactions === undefined ? {} : { compactions: foldedRewind.compactions }),
-        ...(foldedRewind.markers === undefined ? {} : { markers: foldedRewind.markers }),
-        ...(foldedRewind.forkedFrom === undefined ? {} : { inheritedTurns: foldedRewind.forkedFrom.inheritedTurns }),
-        todos: foldedRewind.todos ?? null,
-      });
-    }
     rpc.notifyTopic(topic, "turn/started", { sessionId, seq: saved.started.seq, turn });
     if (saved.user !== undefined) {
       const userItem = userMessageItem(saved.user);
@@ -1365,11 +1237,8 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     }
     rpc.notifyTopic(topic, "item/started", { sessionId, seq: saved.step.seq, turnId, item });
     rpc.notify("session/updated", { session: summaryOf(written.summary) });
-    if (retryOf !== undefined || editPlan !== undefined) {
+    if (retryOf !== undefined) {
       emitSessionStats(sessionId);
-    }
-    if (editPlan !== undefined) {
-      emitContextUsageIfActive(sessionId, written.summary);
     }
 
     const cacheKey = resolveSessionCacheKey(sessionId, store);
@@ -2866,6 +2735,17 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
 
   return {
     start,
+    validateReplay(sessionId, attachments) {
+      const summary = store.requireSummary(sessionId);
+      const { model } = resolveStepConfig(sessionId, summary);
+      if (attachments?.some((file) => file.kind === "image") && !model.input.includes("image")) {
+        throw turnError(TurnErrorCode.imagesUnsupported, "the selected model does not support image inputs", {
+          sessionId,
+          modelId: model.id,
+        });
+      }
+      resolveWorkspaceDir(sessionId, summary);
+    },
     async interrupt(sessionId, turnId) {
       store.requireSummary(sessionId);
       const entry = turns.get(sessionId);

@@ -1525,7 +1525,7 @@ test("a retry starts a turn that points at the old one and sends its text again 
   assert.equal(third.turnId === turnId, false);
 });
 
-test("a retry is refused, in order, for an unknown turn, a running turn and a turn that is not the last", async (t) => {
+test("retry rejects missing or busy targets and branches for earlier turns", async (t) => {
   const h = await mount(t);
   const model = h.addModel();
   const session = h.create(model);
@@ -1565,10 +1565,14 @@ test("a retry is refused, in order, for an unknown turn, a running turn and a tu
   );
   second.stream.end(TEXT_OUTPUT("2"));
   await flush();
-  assert.throws(
-    () => h.call("turn/retry", { sessionId, turnId: first.turnId }),
-    code("turn.not_last", { sessionId, turnId: first.turnId, lastTurnId: second.turnId }),
-  );
+  const beforeRetry = h.events(sessionId);
+  const branch = h.call("turn/retry", { sessionId, turnId: first.turnId });
+  assert.notEqual(branch.sessionId, sessionId);
+  assert.deepEqual(h.events(sessionId), beforeRetry);
+  const retryStream = h.stream();
+  assert.equal(retryStream.request.messages.at(-1)?.role, "user");
+  retryStream.end(TEXT_OUTPUT("new attempt"));
+  await flush();
 
   h.fake.models.delete(model.id);
   const before = h.events(sessionId).length;
@@ -3120,7 +3124,7 @@ test("item/completed strips stale retrying metadata when a turn fails or is inte
   }
 });
 
-test("turn/edit rewinds the tail via append-only session.rewound, preserves metadata & attachments, and validates guards", async (t) => {
+test("turn/edit branches at the exact message, preserves source history and attachments, and validates guards", async (t) => {
   const { h, sessionId } = await withSession(t);
   const store = createSessionStore(h.ctx.storage);
 
@@ -3157,22 +3161,21 @@ test("turn/edit rewinds the tail via append-only session.rewound, preserves meta
   third.stream.end(TEXT_OUTPUT("third answer"));
   await flush();
 
-  // Edit turn 2 in-place while omitting attachments -> inherits original attachment and rewinds turns 2 & 3.
+  const original = h.events(sessionId);
+  const itemId = original.find((event) => event.turnId === secondStart.turnId && event.type === "user.message")?.body
+    .itemId;
+  assert.ok(itemId);
   h.trace.length = 0;
   const edited = h.call("turn/edit", {
     sessionId,
     turnId: secondStart.turnId,
+    itemId,
     input: { text: "second revised" },
   });
-  const names = h.names();
-  const rewoundIdx = names.indexOf("session/rewound");
-  const startedIdx = names.indexOf("turn/started");
-  assert.ok(
-    rewoundIdx !== -1 && startedIdx !== -1 && rewoundIdx < startedIdx,
-    `expected session/rewound before turn/started: ${names}`,
-  );
-  assert.deepEqual(h.last("session/rewound").fromTurnId, secondStart.turnId);
-  assert.deepEqual(h.last("session/rewound").removedTurnIds, [secondStart.turnId, third.turnId]);
+  assert.notEqual(edited.sessionId, sessionId);
+  assert.deepEqual(h.events(sessionId), original);
+  assert.ok(!h.names().includes("session/rewound"));
+  assert.equal(h.call("draft/get", { target: { kind: "session", sessionId: edited.sessionId } }).text, "");
 
   // Model request only sees turn 1 + the revised prompt (including inherited file attachment, no rewound turns!).
   const editedStream = h.stream();
@@ -3186,7 +3189,7 @@ test("turn/edit rewinds the tail via append-only session.rewound, preserves meta
 
   // While the edited turn is running, another edit is rejected with turn.already_running.
   assert.throws(
-    () => h.call("turn/edit", { sessionId, turnId: first.turnId, input: { text: "busy" } }),
+    () => h.call("turn/edit", { sessionId: edited.sessionId, turnId: edited.turnId, itemId, input: { text: "busy" } }),
     code("turn.already_running"),
   );
 
@@ -3199,12 +3202,12 @@ test("turn/edit rewinds the tail via append-only session.rewound, preserves meta
 
   // Event log stays append-only and foldSummary matches the persisted summary row!
   const allEvents = store.events(sessionId);
-  assert.ok(allEvents.some((e) => e.type === "session.rewound"));
+  assert.deepEqual(allEvents, original);
   assert.deepEqual(store.summary(sessionId), foldSummary(sessionId, allEvents));
   assert.equal(h.summaryRow(sessionId)?.title, "Kept Title");
 
-  // Subscribed view shows only turn 1 + edited turn (with inherited attachment), while cumulative spend stays honest.
-  const sub = h.call("session/subscribe", { sessionId });
+  assert.equal(h.call("session/subscribe", { sessionId }).turns.length, 3);
+  const sub = h.call("session/subscribe", { sessionId: edited.sessionId });
   assert.deepEqual(
     sub.turns.map((entry) => entry.turn.id),
     [first.turnId, edited.turnId],
@@ -3216,30 +3219,99 @@ test("turn/edit rewinds the tail via append-only session.rewound, preserves meta
     assert.deepEqual(editedUser.attachments, [attachment]);
   }
   assert.equal(sub.stats?.turns, 2);
-  assert.equal(sub.stats?.steps, 4);
+  assert.equal(sub.stats?.steps, 2);
 
-  // Forking after a rewound session reproduces only active turns cleanly.
-  const forked = h.call("session/fork", { sessionId, turnId: edited.turnId, cut: "after" }).session;
+  const forked = h.call("session/fork", { sessionId: edited.sessionId, turnId: edited.turnId, cut: "after" }).session;
   const forkedSub = h.call("session/subscribe", { sessionId: forked.id });
   assert.equal(forkedSub.turns.length, 2);
 
   // Guard checks: unknown or already-rewound turn -> turn.not_found; superseded turn -> turn.not_editable.
   assert.throws(
-    () => h.call("turn/edit", { sessionId, turnId: newId("trn"), input: { text: "missing" } }),
+    () => h.call("turn/edit", { sessionId, turnId: newId("trn"), itemId, input: { text: "missing" } }),
     code("turn.not_found"),
   );
   assert.throws(
-    () => h.call("turn/edit", { sessionId, turnId: secondStart.turnId, input: { text: "gone" } }),
+    () => h.call("turn/edit", { sessionId, turnId: secondStart.turnId, itemId: newId("itm"), input: { text: "gone" } }),
     code("turn.not_found"),
   );
-  const retried = h.call("turn/retry", { sessionId, turnId: edited.turnId });
+  const retried = h.call("turn/retry", { sessionId: edited.sessionId, turnId: edited.turnId });
+  assert.equal(retried.sessionId, edited.sessionId);
   h.stream().end(TEXT_OUTPUT("retried ok"));
   await flush();
   assert.throws(
-    () => h.call("turn/edit", { sessionId, turnId: edited.turnId, input: { text: "superseded" } }),
+    () =>
+      h.call("turn/edit", {
+        sessionId: edited.sessionId,
+        turnId: edited.turnId,
+        itemId: editedUser?.id,
+        input: { text: "superseded" },
+      }),
     code("turn.not_editable"),
   );
   assert.ok(retried.turnId);
+});
+
+test("editing a steer preserves earlier messages in the turn and excludes the replaced steer and its context", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const store = createSessionStore(h.ctx.storage);
+  const turnId = newId("trn");
+  const itemId = newId("itm");
+  store.write(sessionId, Date.now(), (append) => {
+    append({ type: "turn.started", turnId, body: {} });
+    append({ type: "user.message", turnId, body: { itemId: newId("itm"), text: "original request" } });
+    append({
+      type: "user.message",
+      turnId,
+      body: { itemId: newId("itm"), text: "earlier correction", delivery: "steer" },
+    });
+    append({
+      type: "context.message",
+      turnId,
+      body: { itemId: newId("itm"), source: "hook:before", text: "stale hook input" },
+    });
+    append({ type: "user.message", turnId, body: { itemId, text: "old correction", delivery: "steer" } });
+    append({ type: "turn.completed", turnId, body: { status: "completed" } });
+  });
+  const prior = store.events(sessionId);
+  const edited = h.call("turn/edit", { sessionId, turnId, itemId, input: { text: "new correction" } });
+  assert.notEqual(edited.sessionId, sessionId);
+  const stream = h.stream();
+  const body = JSON.stringify(stream.request.messages);
+  for (const text of ["original request", "earlier correction", "new correction"]) assert.ok(body.includes(text));
+  assert.ok(!body.includes("old correction"));
+  assert.ok(!body.includes("stale hook input"));
+  stream.end(TEXT_OUTPUT("updated"));
+  await flush();
+  assert.deepEqual(store.events(sessionId), prior);
+  const sub = h.call("session/subscribe", { sessionId: edited.sessionId });
+  assert.deepEqual(
+    sub.turns.map(({ turn }) => turn.status),
+    ["interrupted", "completed"],
+  );
+});
+
+test("replay checks hooks before creating a branch and uses fresh hook context on retry", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const first = h.send(sessionId, "first message");
+  first.stream.end(TEXT_OUTPUT("done"));
+  await flush();
+  const itemId = h.events(sessionId).find((event) => event.type === "user.message")?.body.itemId;
+  assert.ok(itemId);
+  const before = h.call("session/list", {});
+  h.ctx.sessions.addBeforeUserMessageHook(({ text }) =>
+    text === "blocked" ? { block: true, reason: "Blocked" } : { additionalContext: "fresh retry context" },
+  );
+  await assert.rejects(
+    h.callAsync("turn/edit", { sessionId, turnId: first.turnId, itemId, input: { text: "blocked" } }),
+    code("turn.blocked_by_hook"),
+  );
+  assert.deepEqual(h.call("session/list", {}), before);
+  const retry = await h.callAsync("turn/retry", { sessionId, turnId: first.turnId, itemId });
+  assert.equal(retry.sessionId, sessionId);
+  const stream = h.stream();
+  assert.ok(JSON.stringify(stream.request.messages).includes("fresh retry context"));
+  stream.end(TEXT_OUTPUT("done"));
+  await flush();
 });
 
 test("turn/queuePromote with mode=steer immediately starts a stranded queued message when session is idle", async (t) => {

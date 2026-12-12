@@ -160,11 +160,11 @@ export function UserMessage({
   const editLabel = t("conversation.user.edit");
   const rewriteLabel = t("conversation.user.rewrite");
   const attachments = item.attachments ?? [];
-  const canEditInPlace = !turn.superseded && item.delivery !== "steer" && turn.executor === undefined;
+  const canEditInPlace = !turn.superseded && turn.executor === undefined;
   const inlineEditDisabled = !connected || sessionRunning || rewrite.pending;
-  const primaryUsesInPlace = editMessageMode === "in_place" && canEditInPlace;
+  const primaryUsesInPlace = (editMessageMode === "in_place" || item.delivery === "steer") && canEditInPlace;
   const primaryActionLabel = primaryUsesInPlace ? editLabel : rewriteLabel;
-  const primaryActionDisabled = primaryUsesInPlace ? inlineEditDisabled : rewrite.disabled;
+  const primaryActionDisabled = primaryUsesInPlace ? inlineEditDisabled : rewrite.disabled || item.delivery === "steer";
 
   const startInlineEdit = (): void => {
     if (!canEditInPlace || inlineEditDisabled) return;
@@ -191,7 +191,13 @@ export function UserMessage({
     if (!canSubmitEdit) return;
     setEditSubmitting(true);
     setEditError(null);
-    const outcome = await onEdit(sessionId, turn.id, normalizedDraft, attachmentsChanged ? editAttachments : undefined);
+    const outcome = await onEdit(
+      sessionId,
+      turn.id,
+      item.id,
+      normalizedDraft,
+      attachmentsChanged ? editAttachments : undefined,
+    );
     setEditSubmitting(false);
     if (outcome === null) {
       setEditing(false);
@@ -231,15 +237,19 @@ export function UserMessage({
           <ContextMenuItem disabled={inlineEditDisabled} onClick={startInlineEdit}>
             {editLabel}
           </ContextMenuItem>
-          <ContextMenuItem disabled={rewrite.disabled} onClick={() => onRewrite(sessionId, turn.id)}>
-            {rewriteLabel}
-          </ContextMenuItem>
+          {item.delivery === "steer" ? null : (
+            <ContextMenuItem disabled={rewrite.disabled} onClick={() => onRewrite(sessionId, turn.id)}>
+              {rewriteLabel}
+            </ContextMenuItem>
+          )}
         </>
       ) : (
         <>
-          <ContextMenuItem disabled={rewrite.disabled} onClick={() => onRewrite(sessionId, turn.id)}>
-            {rewriteLabel}
-          </ContextMenuItem>
+          {item.delivery === "steer" ? null : (
+            <ContextMenuItem disabled={rewrite.disabled} onClick={() => onRewrite(sessionId, turn.id)}>
+              {rewriteLabel}
+            </ContextMenuItem>
+          )}
           {canEditInPlace ? (
             <ContextMenuItem disabled={inlineEditDisabled} onClick={startInlineEdit}>
               {editLabel}
@@ -416,9 +426,9 @@ export function UserMessage({
               }}
             />
             <InputGroupAddon align="block-end" className="flex-col items-stretch gap-2 pt-0">
-              {!turn.last ? (
-                <p className="text-xs font-normal text-muted-foreground">{t("conversation.user.editRewindHint")}</p>
-              ) : null}
+              <p className="text-xs font-normal text-muted-foreground">
+                {t(item.delivery === "steer" ? "conversation.user.editSteerHint" : "conversation.user.editForkHint")}
+              </p>
               {editError !== null ? (
                 <div className="flex flex-col items-start font-normal">
                   <RowError className="mt-0">{t(editError.message)}</RowError>

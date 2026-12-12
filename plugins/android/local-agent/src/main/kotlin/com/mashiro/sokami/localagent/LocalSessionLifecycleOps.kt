@@ -8,6 +8,9 @@ import com.mashiro.sokami.core.PermissionMode
 import com.mashiro.sokami.core.QueueMode
 import com.mashiro.sokami.core.ReasoningLevel
 import com.mashiro.sokami.core.SessionSummary
+import com.mashiro.sokami.core.SessionContent
+import com.mashiro.sokami.core.PlanProposalStatus
+import com.mashiro.sokami.core.InterruptReason
 import com.mashiro.sokami.core.TurnStatus
 import com.mashiro.sokami.core.UserMessageDelivery
 import kotlinx.coroutines.Dispatchers
@@ -94,6 +97,7 @@ internal suspend fun LocalAndroidBackend.sendMessageWithMutexHeld(
     queueMode: QueueMode?,
     attachments: List<ChatAttachment>,
     expectedSessionId: String?,
+    retryOf: String? = null,
 ) {
     if (expectedSessionId != null && _state.value.activeSessionId != expectedSessionId) {
         error("Active session changed before send completed")
@@ -119,6 +123,7 @@ internal suspend fun LocalAndroidBackend.sendMessageWithMutexHeld(
     val input = LocalAgentStore.PendingInput(
         LocalAndroidBackend.newId("itm"), sid, effectiveText, queueMode ?: QueueMode.STEER,
         attachments.map { it.copy(base64Data = "") },
+        retryOf,
     )
     withContext(Dispatchers.IO) {
         attachmentStorage.persistItemAttachments(sid, input.id, attachments)
@@ -192,40 +197,7 @@ internal suspend fun LocalAndroidBackend.forkSessionImpl(sessionId: String): Res
             if (sourceContent.turns.none { it.turn.status != TurnStatus.RUNNING }) {
                 error("Cannot fork a session without any completed turns")
             }
-            val now = System.currentTimeMillis()
-            val forkTitle = if (source.title.isBlank()) "Fork" else "${source.title} (Fork)".take(100)
-            val forked = SessionSummary(
-                id = LocalAndroidBackend.newId("ses"),
-                title = forkTitle,
-                modelId = source.modelId,
-                reasoning = source.reasoning,
-                createdAt = now,
-                lastActivityAt = now,
-                parentSessionId = source.id,
-                tags = source.tags,
-            )
-            val copiedIds = mutableMapOf<String, String>()
-            try {
-                for (entry in sourceContent.turns) {
-                    for (item in entry.items.filterIsInstance<ConversationItem.UserMessage>()) {
-                        currentCoroutineContext().ensureActive()
-                        val files = attachmentStorage.loadUserAttachments(sessionId, item, fromDisk = true)
-                        if (files.isEmpty()) continue
-                        val newId = LocalAndroidBackend.newId("itm")
-                        attachmentStorage.persistItemAttachments(forked.id, newId, files)
-                        copiedIds[item.id] = newId
-                    }
-                }
-                currentCoroutineContext().ensureActive()
-                store.forkSessionCopy(sessionId, forked, copiedIds)
-            } catch (failure: Exception) {
-                try {
-                    attachmentStorage.deleteSessionAttachments(forked.id)
-                } catch (cleanup: Exception) {
-                    failure.addSuppressed(cleanup)
-                }
-                throw failure
-            }
+            val forked = copyHistory(source, sourceContent)
             reloadMetadataSync()
             loadSessionSync(forked.id, expectedSeq = seq)
             store.listSessions().firstOrNull { it.id == forked.id } ?: forked
@@ -391,84 +363,124 @@ internal suspend fun LocalAndroidBackend.rewindToTurnImpl(turnId: String): Resul
     }
 }
 
-internal suspend fun LocalAndroidBackend.retryTurnImpl(turnId: String): Result<Unit> = suspendRunCatching {
-    val sid = _state.value.activeSessionId ?: error("No active session")
-    val retrySeq = selectionSeq.get()
-    sessionMutex(sid).withLock {
-        if (_state.value.activeSessionId != sid || selectionSeq.get() != retrySeq) {
-            error("Active session changed before retry completed")
-        }
-        synchronized(turnLock) {
-            if (sid in deletingSessions) error("Session is being deleted")
-            val activeJob = runningJobs[sid]
-            if (activeJob != null && !activeJob.isCompleted) error("Cannot retry while a turn is running")
-            if (sid in compactingSessions) error("Cannot retry while compaction is running")
-        }
-        val (promptText, promptAttachments) = withContext(Dispatchers.IO) {
-            val session = store.listSessions().firstOrNull { it.id == sid } ?: error("Session not found")
-            val content = store.loadSessionContent(sid, secrets)
-            if (session.readOnlyReason != null || content.readOnlyUnreadable) {
-                error("This session is read-only and cannot be retried.")
-            }
-            val targetTurn = content.turns.firstOrNull { it.turn.id == turnId } ?: error("Turn not found")
-            val userMsg = targetTurn.items.firstOrNull { it is ConversationItem.UserMessage } as? ConversationItem.UserMessage
-                ?: error("Turn has no user message to retry")
-            val atts = attachmentStorage.loadUserAttachments(sid, userMsg, fromDisk = true)
-            // Re-check active session right before destructive delete.
-            if (_state.value.activeSessionId != sid || selectionSeq.get() != retrySeq) {
-                error("Active session changed before retry completed")
-            }
-            val removedIds = store.deleteTurnsFrom(sid, turnId)
-            for (iid in removedIds) {
-                attachmentStorage.removeCachedAttachments(sid, iid)
-                runCatching { attachmentStorage.attachmentFile(sid, iid).delete() }.getOrNull()
-            }
-            loadSessionSync(sid, expectedSeq = retrySeq, onlyIfActive = true)
-            userMsg.text to atts
-        }
-        sendMessageWithMutexHeld(sid, promptText, queueMode = null, attachments = promptAttachments, expectedSessionId = sid)
+/** Copy the exact prefix, including any earlier messages in the same turn, without mutating the source. */
+private suspend fun LocalAndroidBackend.copyHistory(
+    source: SessionSummary,
+    content: SessionContent,
+    before: ConversationItem.UserMessage? = null,
+): SessionSummary {
+    val now = System.currentTimeMillis()
+    val forked = source.copy(
+        id = LocalAndroidBackend.newId("ses"),
+        title = if (source.title.isBlank()) "Fork" else "${source.title} (Fork)".take(100),
+        createdAt = now,
+        lastActivityAt = now,
+        parentSessionId = source.id,
+        pinned = false,
+        archivedAt = null,
+        lastTurn = null,
+    )
+    val index = if (before == null) content.turns.size else content.turns.indexOfFirst { entry ->
+        entry.items.any { it.id == before.id }
     }
+    check(index >= 0) { "Message not found" }
+    val complete = content.turns.take(index)
+    val prefix = complete.toMutableList()
+    if (before?.delivery == UserMessageDelivery.STEER) {
+        val entry = content.turns[index]
+        val items = entry.items.takeWhile { it.id != before.id }
+        if (items.isNotEmpty()) {
+            prefix.add(entry.copy(
+                turn = entry.turn.copy(
+                    status = TurnStatus.INTERRUPTED,
+                    interruptReason = InterruptReason.USER,
+                    completedAt = before.startedAt,
+                    error = null,
+                ),
+                items = items,
+            ))
+        }
+    }
+    val completedIds = complete.mapTo(hashSetOf()) { it.turn.id }
+    val checkpoints = content.compactions.filter { it.afterTurnId in completedIds }
+    val boundary = if (before == null) store.getContextBoundary(source.id) else {
+        val seqs = store.getItemSeqMap(source.id)
+        val checkpoint = checkpoints.lastOrNull { it.status == "completed" }
+        val plan = prefix.asSequence().flatMap { it.items }.filterIsInstance<ConversationItem.PlanProposal>()
+            .filter { it.status == PlanProposalStatus.APPROVED_CLEAR }.maxOfOrNull { seqs.getValue(it.id) }
+        if (plan != null && plan > (checkpoint?.resetAfterSeq ?: 0)) LocalAgentStore.ContextBoundary(plan)
+        else LocalAgentStore.ContextBoundary(checkpoint?.resetAfterSeq, checkpoint?.summary)
+    }
+    val copiedIds = mutableMapOf<String, String>()
+    try {
+        for (entry in prefix) {
+            for (item in entry.items) {
+                currentCoroutineContext().ensureActive()
+                val newId = LocalAndroidBackend.newId("itm")
+                copiedIds[item.id] = newId
+                if (item !is ConversationItem.UserMessage) continue
+                val files = attachmentStorage.loadUserAttachments(source.id, item, fromDisk = true)
+                if (files.isNotEmpty()) attachmentStorage.persistItemAttachments(forked.id, newId, files)
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        store.forkSessionCopy(source.id, forked, LocalAgentStore.ForkHistory(
+            prefix.map { it.turn }, copiedIds, checkpoints.mapTo(hashSetOf()) { it.id }, boundary,
+        ))
+    } catch (failure: Exception) {
+        try {
+            attachmentStorage.deleteSessionAttachments(forked.id)
+        } catch (cleanup: Exception) {
+            failure.addSuppressed(cleanup)
+        }
+        throw failure
+    }
+    return forked
 }
 
-internal suspend fun LocalAndroidBackend.editTurnImpl(turnId: String, newText: String): Result<Unit> = suspendRunCatching {
-    val clean = newText.trim()
-    require(clean.isNotEmpty()) { "Edited message cannot be empty" }
+internal suspend fun LocalAndroidBackend.replayMessage(
+    turnId: String,
+    itemId: String?,
+    edit: String? = null,
+): Result<Unit> = suspendRunCatching {
     val sid = _state.value.activeSessionId ?: error("No active session")
-    val editSeq = selectionSeq.get()
+    val selection = selectionSeq.get()
     sessionMutex(sid).withLock {
-        if (_state.value.activeSessionId != sid || selectionSeq.get() != editSeq) {
-            error("Active session changed before edit completed")
-        }
         synchronized(turnLock) {
-            if (sid in deletingSessions) error("Session is being deleted")
-            val activeJob = runningJobs[sid]
-            if (activeJob != null && !activeJob.isCompleted) error("Cannot edit while a turn is running")
-            if (sid in compactingSessions) error("Cannot edit while compaction is running")
+            check(sid !in deletingSessions && sid !in compactingSessions && runningJobs[sid]?.isCompleted != false) {
+                "Session is busy"
+            }
         }
-        val promptAttachments = withContext(Dispatchers.IO) {
-            val session = store.listSessions().firstOrNull { it.id == sid } ?: error("Session not found")
+        withContext(Dispatchers.IO) {
+            val source = store.listSessions().firstOrNull { it.id == sid } ?: error("Session not found")
             val content = store.loadSessionContent(sid, secrets)
-            if (session.readOnlyReason != null || content.readOnlyUnreadable) {
-                error("This session is read-only and cannot be edited.")
+            check(source.readOnlyReason == null && !content.readOnlyUnreadable) { "Session is read-only" }
+            val target = content.turns.firstOrNull { it.turn.id == turnId } ?: error("Turn not found")
+            check(content.turns.none { it.turn.retryOf == turnId }) { "This attempt has been superseded" }
+            val user = target.items.filterIsInstance<ConversationItem.UserMessage>().firstOrNull {
+                if (itemId == null) it.delivery != UserMessageDelivery.STEER else it.id == itemId
+            } ?: error("Message not found in this turn")
+            val attachments = attachmentStorage.loadUserAttachments(sid, user, fromDisk = true)
+            val text = edit?.trim() ?: user.text
+            check(text.isNotBlank() || attachments.isNotEmpty()) { "The message is empty" }
+            check(_state.value.activeSessionId == sid && selectionSeq.get() == selection) { "Session selection changed" }
+            if (edit == null && target.turn.id == content.turns.last().turn.id) {
+                val retryId = if (user.delivery == UserMessageDelivery.STEER) null else turnId
+                if (retryId != null) {
+                    check(target.items.none { it is ConversationItem.ToolCall }) { "Cannot retry a turn with tool side effects" }
+                    val reset = store.getContextBoundary(sid).afterSeq
+                    check(reset == null || store.getItemSeqMap(sid).getValue(user.id) > reset) { "Turn precedes the context boundary" }
+                }
+                sendMessageWithMutexHeld(sid, text, null, attachments, sid, retryId)
+            } else {
+                val child = copyHistory(source, content, user)
+                sessionMutex(child.id).withLock {
+                    reloadMetadataSync()
+                    loadSessionSync(child.id, expectedSeq = selection)
+                    sendMessageWithMutexHeld(child.id, text, null, attachments, child.id)
+                }
             }
-            val targetTurn = content.turns.firstOrNull { it.turn.id == turnId } ?: error("Turn not found")
-            val userMsg = targetTurn.items.firstOrNull { it is ConversationItem.UserMessage } as? ConversationItem.UserMessage
-            val atts = if (userMsg != null) {
-                attachmentStorage.loadUserAttachments(sid, userMsg, fromDisk = true)
-            } else emptyList()
-            // Re-check active session right before destructive delete.
-            if (_state.value.activeSessionId != sid || selectionSeq.get() != editSeq) {
-                error("Active session changed before edit completed")
-            }
-            val removedIds = store.deleteTurnsFrom(sid, turnId)
-            for (iid in removedIds) {
-                attachmentStorage.removeCachedAttachments(sid, iid)
-                runCatching { attachmentStorage.attachmentFile(sid, iid).delete() }.getOrNull()
-            }
-            loadSessionSync(sid, expectedSeq = editSeq, onlyIfActive = true)
-            atts
         }
-        sendMessageWithMutexHeld(sid, clean, queueMode = null, attachments = promptAttachments, expectedSessionId = sid)
     }
 }
 

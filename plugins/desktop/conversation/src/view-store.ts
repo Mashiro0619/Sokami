@@ -16,7 +16,7 @@ export interface ScrollState {
 /** The retry of a session's last turn, from the click to its outcome. */
 export type RetryState =
   | { readonly turnId: TurnId; readonly phase: "pending" }
-  | { readonly turnId: TurnId; readonly phase: "failed"; readonly error: ShownError };
+  | { readonly turnId: TurnId; readonly phase: "failed"; readonly error: ShownError; readonly tailAtFailure?: TurnId };
 
 /** A fork of a session at one of its turns, from the click to its outcome. Making the new session ends it. */
 export type ForkState =

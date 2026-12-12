@@ -344,7 +344,9 @@
     <string name="chat_model_picker_title">Choose model</string>
     <string name="chat_model_search_hint">Search models…</string>
     <string name="chat_select_copy_title">Select text to copy</string>
-    <string name="chat_edit_turn_title">Edit &amp; resend message</string>
+    <string name="chat_edit_turn_title">Edit in a new branch</string>
+    <string name="chat_edit_turn_hint">Sending creates a branch before this message. The original conversation is preserved. Files are not rewound.</string>
+    <string name="chat_edit_steer_hint">The branch keeps the steps before this follow-up and runs again from here in the same workspace.</string>
     <string name="chat_show_more">Show more</string>
     <string name="chat_show_less">Show less</string>
     <string name="chat_scroll_bottom">Jump to latest</string>

@@ -338,6 +338,40 @@ class LocalAgentPhase6UnitTest {
     }
 
     @Test
+    fun editingSteerForksAtTheExactMessageAndKeepsTheWholeSource() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val store = InMemoryLocalAgentStore()
+        val (backend, wsDir, skDir) = makeBackend(store = store, scope = scope)
+        try {
+            val source = backend.createSession(modelId = "m1").getOrThrow()
+            store.upsertTurnWithSeq(source.id, Turn("t1", TurnStatus.COMPLETED, startedAt = 10, completedAt = 15))
+            store.upsertItemWithSeq(source.id, "t1", ConversationItem.UserMessage("u1", 11, 11, "start"))
+            store.upsertItemWithSeq(source.id, "t1", ConversationItem.UserMessage(
+                "u2", 12, 12, "steer", com.mashiro.sokami.core.UserMessageDelivery.STEER,
+            ))
+            store.upsertTurnWithSeq(source.id, Turn("t2", TurnStatus.COMPLETED, startedAt = 16, completedAt = 19))
+            store.upsertItemWithSeq(source.id, "t2", ConversationItem.UserMessage("u3", 17, 17, "next turn"))
+            backend.selectSession(source.id)
+            backend.editTurn("t1", "u2", "revised steer").getOrThrow()
+            kotlinx.coroutines.withTimeout(3_000L) { while (backend.activeRunningCount() > 0) kotlinx.coroutines.delay(20) }
+            val child = backend.state.value.activeSessionId!!
+            assertTrue(child != source.id)
+            fun prompts(id: String) = backend.rebuildMessagesFromStore(id)!!.filterIsInstance<LlmMessage.User>().map { it.text }
+            assertEquals(listOf("start", "steer", "next turn"), prompts(source.id))
+            assertEquals(listOf("start", "revised steer"), prompts(child))
+            backend.selectSession(source.id)
+            backend.retryTurn("t1").getOrThrow()
+            kotlinx.coroutines.withTimeout(3_000L) { while (backend.activeRunningCount() > 0) kotlinx.coroutines.delay(20) }
+            assertEquals(listOf("start"), prompts(backend.state.value.activeSessionId!!))
+            assertEquals(listOf("start", "steer", "next turn"), prompts(source.id))
+        } finally {
+            scope.cancel()
+            wsDir.deleteRecursively()
+            skDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun attachmentWriteFailureDoesNotPublishMetadataOrCacheAndBrokenForkDoesNotCreateSession() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val store = InMemoryLocalAgentStore()

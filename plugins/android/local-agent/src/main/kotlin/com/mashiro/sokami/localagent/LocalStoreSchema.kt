@@ -71,6 +71,7 @@ internal object LocalStoreSchema {
             CREATE TABLE turns (
                 id TEXT PRIMARY KEY NOT NULL,
                 session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                retry_of TEXT,
                 status TEXT NOT NULL,
                 interrupt_reason TEXT,
                 error TEXT,
@@ -152,6 +153,7 @@ internal object LocalStoreSchema {
             CREATE TABLE IF NOT EXISTS pending_inputs (
                 id TEXT PRIMARY KEY NOT NULL,
                 session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                retry_of TEXT,
                 text TEXT NOT NULL,
                 mode TEXT NOT NULL,
                 attachments_json TEXT NOT NULL
@@ -277,5 +279,9 @@ internal object LocalStoreSchema {
             }
         }
         if (oldVersion < 8) createPendingInputs(db)
+        if (oldVersion < 9) {
+            if (!hasColumn(db, "turns", "retry_of")) db.execSQL("ALTER TABLE turns ADD COLUMN retry_of TEXT")
+            if (!hasColumn(db, "pending_inputs", "retry_of")) db.execSQL("ALTER TABLE pending_inputs ADD COLUMN retry_of TEXT")
+        }
     }
 }

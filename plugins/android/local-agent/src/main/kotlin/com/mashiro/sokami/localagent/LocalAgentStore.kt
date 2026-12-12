@@ -27,6 +27,14 @@ interface LocalAgentStore {
         val text: String,
         val mode: QueueMode,
         val attachments: List<ChatAttachment>,
+        val retryOf: String? = null,
+    )
+
+    data class ForkHistory(
+        val turns: List<Turn>,
+        val itemIds: Map<String, String>,
+        val checkpointIds: Set<String>,
+        val boundary: ContextBoundary,
     )
 
     /** Persist before accepting a send. Writing a UserMessage consumes the matching input in the same transaction. */
@@ -65,7 +73,7 @@ interface LocalAgentStore {
     fun markSessionReadOnly(sessionId: String, reason: String)
     fun deleteSession(sessionId: String)
     fun deleteTurnsFrom(sessionId: String, fromTurnId: String): List<String>
-    fun forkSessionCopy(sourceSessionId: String, newSummary: SessionSummary, attachmentItemIds: Map<String, String>)
+    fun forkSessionCopy(sourceSessionId: String, newSummary: SessionSummary, history: ForkHistory)
     fun getPermissionMode(sessionId: String): PermissionMode
     fun setPermissionMode(sessionId: String, mode: PermissionMode)
     fun getDraft(sessionKey: String): String

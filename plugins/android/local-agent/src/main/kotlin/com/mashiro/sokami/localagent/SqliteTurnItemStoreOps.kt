@@ -40,7 +40,7 @@ internal class SqliteTurnItemStoreOps(
                 if (c.moveToFirst()) seq = c.getLong(0)
             }
             db.rawQuery(
-                "SELECT id, status, interrupt_reason, error, started_at, completed_at FROM turns WHERE session_id = ? ORDER BY started_at ASC, rowid ASC",
+                "SELECT id, status, interrupt_reason, error, started_at, completed_at, retry_of FROM turns WHERE session_id = ? ORDER BY started_at ASC, rowid ASC",
                 arrayOf(sessionId),
             ).use { c ->
                 while (c.moveToNext()) {
@@ -52,6 +52,7 @@ internal class SqliteTurnItemStoreOps(
                             error = if (c.isNull(3)) null else c.getString(3),
                             startedAt = c.getLong(4),
                             completedAt = if (c.isNull(5)) null else c.getLong(5),
+                            retryOf = if (c.isNull(6)) null else c.getString(6),
                         ),
                     )
                 }
@@ -144,6 +145,7 @@ internal class SqliteTurnItemStoreOps(
                 put("status", turn.status.wireValue)
                 val ir = turn.interruptReason
                 if (ir == null) putNull("interrupt_reason") else put("interrupt_reason", ir.wireValue)
+                put("retry_of", turn.retryOf)
                 if (turn.error == null) putNull("error") else put("error", turn.error)
                 put("started_at", turn.startedAt)
                 if (turn.completedAt == null) putNull("completed_at") else put("completed_at", turn.completedAt)
@@ -235,6 +237,7 @@ internal class SqliteTurnItemStoreOps(
                 put("status", turn.status.wireValue)
                 val ir = turn.interruptReason
                 if (ir == null) putNull("interrupt_reason") else put("interrupt_reason", ir.wireValue)
+                put("retry_of", turn.retryOf)
                 if (turn.error == null) putNull("error") else put("error", turn.error)
                 put("started_at", turn.startedAt)
                 if (turn.completedAt == null) putNull("completed_at") else put("completed_at", turn.completedAt)

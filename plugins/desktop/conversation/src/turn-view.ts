@@ -184,8 +184,7 @@ export function turnFooter(input: TurnFooterInput): TurnFooter {
         : turn.interruptReason === "user"
           ? { kind: "stopped" }
           : { kind: "interrupted" };
-  const retry =
-    !input.last || turn.superseded || turn.executor !== undefined ? "hidden" : input.connected ? "enabled" : "disabled";
+  const retry = turn.superseded || turn.executor !== undefined ? "hidden" : input.connected ? "enabled" : "disabled";
   const info =
     turn.status === "completed" && item !== undefined && turn.completedAt !== undefined
       ? { item, durationMs: turn.completedAt - turn.startedAt }

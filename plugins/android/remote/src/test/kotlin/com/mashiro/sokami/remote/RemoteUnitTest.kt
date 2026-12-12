@@ -701,7 +701,7 @@ class RemoteUnitTest {
                                 "session/subscribe" -> """{"seq":1,"turns":[{"turn":{"id":"trn_1","status":"completed","startedAt":1},"items":[{"id":"u1","type":"userMessage","startedAt":1,"completedAt":1,"text":"Hello"}]}]}"""
                                 "turn/queueList" -> """{"messages":[{"id":"que_1","text":"Wait","mode":"queue"}]}"""
                                 "session/updateMeta" -> """{"session":{"id":"ses_1","title":"Main","modelId":"m1","createdAt":1,"lastActivityAt":10,"pinned":true}}"""
-                                "turn/retry", "turn/edit" -> """{"turnId":"trn_2"}"""
+                                "turn/retry", "turn/edit" -> """{"sessionId":"ses_1","turnId":"trn_2"}"""
                                 "turn/queuePromote" -> """{"messages":[{"id":"que_1","text":"Wait","mode":"steer"}]}"""
                                 "draft/get" -> """{"text":"saved host draft","revision":8,"attachments":[{"resourceId":"paste_1","mimeType":"text/plain","filename":null,"kind":"paste","sizeBytes":3,"inlineText":"abc","lineCount":1}]}"""
                                 "draft/set" -> {
@@ -762,7 +762,7 @@ class RemoteUnitTest {
             assertEquals(com.mashiro.sokami.core.QueueMode.STEER, backend.state.value.queuedMessages.single().mode)
             backend.removeQueuedMessage("que_1").getOrThrow()
             backend.retryTurn("trn_1").getOrThrow()
-            backend.editTurn("trn_1", "New prompt").getOrThrow()
+            backend.editTurn("trn_1", "u1", "New prompt").getOrThrow()
             val draft = backend.readSessionDraft(origin, "ses_1")
             assertEquals("saved host draft", draft.text)
             val committed = backend.writeSessionDraft(origin, "ses_1", draft.copy(text = "updated draft"))

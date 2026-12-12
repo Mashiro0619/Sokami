@@ -2,6 +2,7 @@
 
 import type { Context } from "@deepseek-ai/cordis";
 import {
+  type ItemId,
   isId,
   type ModelId,
   type ParamsOf,
@@ -19,6 +20,7 @@ import type { SessionService } from "./service.ts";
 
 const sessionId = z.custom<SessionId>((value) => isId("ses", value));
 const turnId = z.custom<TurnId>((value) => isId("trn", value));
+const itemId = z.custom<ItemId>((value) => isId("itm", value));
 const projectId = z.custom<ProjectId>((value) => isId("prj", value));
 const modelId = z.custom<ModelId>((value) => isId("mdl", value));
 const queuedMessageId = z.custom<QueuedMessageId>((value) => isId("que", value));
@@ -121,11 +123,16 @@ export const turnStartSchema: z.ZodType<ParamsOf<"turn/start">> = z.strictObject
 
 export const turnInterruptSchema: z.ZodType<ParamsOf<"turn/interrupt">> = z.strictObject({ sessionId, turnId });
 
-export const turnRetrySchema: z.ZodType<ParamsOf<"turn/retry">> = z.strictObject({ sessionId, turnId });
+export const turnRetrySchema: z.ZodType<ParamsOf<"turn/retry">> = z.strictObject({
+  sessionId,
+  turnId,
+  itemId: itemId.exactOptional(),
+});
 
 export const turnEditSchema: z.ZodType<ParamsOf<"turn/edit">> = z.strictObject({
   sessionId,
   turnId,
+  itemId,
   input: z.strictObject({
     text: z.string().max(SessionLimits.inputTextMaxLength),
     attachments: z.array(userAttachmentSchema).max(20).exactOptional(),
@@ -350,20 +357,23 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   rpc.method("turn/retry", {
     params: turnRetrySchema,
     allowRemote: true,
-    handler: ({ sessionId: id, turnId: turn }, call) => {
+    handler: ({ sessionId: id, turnId: turn, itemId: item }, call) => {
       assertLocalIfExternalExecutor(call, sessions, id);
-      return { turnId: sessions.retryTurn(id, turn) };
+      const options = { origin: call.origin, ...(item === undefined ? {} : { itemId: item }) };
+      return sessions.hasBeforeUserMessageHooks()
+        ? sessions.replayTurnAsync(id, turn, options)
+        : sessions.retryTurn(id, turn, options);
     },
   });
   rpc.method("turn/edit", {
     params: turnEditSchema,
     allowRemote: true,
-    handler: ({ sessionId: id, turnId: turn, input }, call) => {
+    handler: ({ sessionId: id, turnId: turn, itemId: item, input }, call) => {
       assertLocalIfExternalExecutor(call, sessions, id);
-      const opts = { origin: call.origin } as const;
+      const opts = { origin: call.origin, itemId: item } as const;
       return sessions.hasBeforeUserMessageHooks()
-        ? sessions.editTurnAsync(id, turn, input, opts).then((turnId) => ({ turnId }))
-        : { turnId: sessions.editTurn(id, turn, input, opts) };
+        ? sessions.replayTurnAsync(id, turn, opts, input)
+        : sessions.editTurn(id, turn, input, opts);
     },
   });
   rpc.method("turn/enqueue", {

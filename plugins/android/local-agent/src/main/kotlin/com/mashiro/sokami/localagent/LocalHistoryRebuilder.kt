@@ -63,6 +63,7 @@ internal fun LocalAndroidBackend.rebuildMessagesFromStoreImpl(
     }
 
     val pendingCalls = LinkedHashMap<String, AssistantBlock.ToolCallRef>()
+    val superseded = content.turns.mapNotNullTo(hashSetOf()) { it.turn.retryOf }
 
     fun flushOrphanToolCalls() {
         if (pendingCalls.isEmpty()) return
@@ -80,6 +81,7 @@ internal fun LocalAndroidBackend.rebuildMessagesFromStoreImpl(
     }
 
     for (entry in content.turns) {
+        if (entry.turn.id in superseded) continue
         for (item in entry.items) {
             if (resetAfterSeq != null) {
                 val itemSeq = seqMap[item.id] ?: Long.MAX_VALUE

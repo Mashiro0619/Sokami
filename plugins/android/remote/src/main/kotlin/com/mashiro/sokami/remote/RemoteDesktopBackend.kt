@@ -440,8 +440,9 @@ class RemoteDesktopBackend(
     override suspend fun archiveSession(sessionId: String, archived: Boolean): Result<Unit> = archiveSessionImpl(sessionId, archived)
     override suspend fun searchSessions(query: String): List<SessionSummary> = searchSessionsImpl(query)
     override suspend fun searchMessages(query: String): List<SearchHit> = searchMessagesImpl(query)
-    override suspend fun retryTurn(turnId: String): Result<Unit> = retryTurnImpl(turnId)
-    override suspend fun editTurn(turnId: String, newText: String): Result<Unit> = editTurnImpl(turnId, newText)
+    override suspend fun retryTurn(turnId: String, itemId: String?): Result<Unit> = replayMessage(turnId, itemId)
+    override suspend fun editTurn(turnId: String, itemId: String, newText: String): Result<Unit> =
+        replayMessage(turnId, itemId, newText)
     override suspend fun removeQueuedMessage(messageId: String): Result<Unit> = removeQueuedMessageImpl(messageId)
     override suspend fun promoteQueuedMessage(messageId: String, mode: QueueMode): Result<Unit> = promoteQueuedMessageImpl(messageId, mode)
     override suspend fun readSessionDraft(origin: String, sessionId: String) = readSessionDraftImpl(origin, sessionId)

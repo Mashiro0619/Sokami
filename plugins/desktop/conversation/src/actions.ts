@@ -48,10 +48,16 @@ export interface ConversationActionsOptions {
 }
 
 export interface ConversationActions {
-  /** Sends `turn/retry` for the session's last turn. Its state and failure live in the view store. */
+  /** Retries an eligible turn, opening a branch when the Host creates one. */
   retry(sessionId: SessionId, turnId: TurnId): Promise<void>;
-  /** Edits a turn's user message in-place via `turn/edit`, rewinding the tail and starting a fresh reply. */
-  edit(sessionId: SessionId, turnId: TurnId, text: string, attachments?: readonly UserAttachment[]): Promise<Outcome>;
+  /** Edits a specific user message in a new branch, preserving the complete source. */
+  edit(
+    sessionId: SessionId,
+    turnId: TurnId,
+    itemId: Item["id"],
+    text: string,
+    attachments?: readonly UserAttachment[],
+  ): Promise<Outcome>;
   /** The session got a new turn: a failed retry has nothing left to say. */
   turnsChanged(): void;
   /**
@@ -77,6 +83,24 @@ export function createConversationActions(options: ConversationActionsOptions): 
   const { request, store } = options;
   const actions = store.actions;
 
+  function openBranch(sessionId: SessionId, forked: SessionId): void {
+    if (forked === sessionId) return;
+    // Only while the session it was asked in is still open in any visible pane: the user may have gone elsewhere.
+    const isStillOpen = (): boolean => {
+      if (options.panes !== undefined) {
+        const panes = options.panes();
+        return (
+          (panes.primary.target?.kind === "session" && panes.primary.target.sessionId === sessionId) ||
+          (panes.secondary?.target?.kind === "session" && panes.secondary.target.sessionId === sessionId) ||
+          (panes.aside?.target?.kind === "session" && panes.aside.target.sessionId === sessionId)
+        );
+      }
+      const { current } = options.current();
+      return current?.kind === "session" && current.sessionId === sessionId;
+    };
+    if (isStillOpen()) options.open(forked);
+  }
+
   const lastReply = (): string | null => {
     const { view } = options.current();
     return view === null ? null : lastReplyText(view.turns, (id) => options.getItem(view.sessionId, id));
@@ -98,25 +122,39 @@ export function createConversationActions(options: ConversationActionsOptions): 
       if (store.getSnapshot().sessions[sessionId]?.retry?.phase === "pending") return;
       actions.setRetry(sessionId, { turnId, phase: "pending" });
       try {
-        await request("turn/retry", { sessionId, turnId });
+        const started = await request("turn/retry", { sessionId, turnId });
+        openBranch(sessionId, started.sessionId);
       } catch (error) {
         // The connection ended: the button comes back, disabled with the connection. Whether the retry was
         // accepted shows after the next subscription.
         if (isDisconnected(error)) actions.setRetry(sessionId, null);
-        else actions.setRetry(sessionId, { turnId, phase: "failed", error: retryError(error) });
+        else {
+          const panes = options.panes?.();
+          const tail = [panes?.primary.view, panes?.secondary?.view, panes?.aside?.view, options.current().view]
+            .find((view) => view?.sessionId === sessionId)
+            ?.turns.at(-1)?.id;
+          actions.setRetry(sessionId, {
+            turnId,
+            phase: "failed",
+            error: retryError(error),
+            ...(tail === undefined || tail === turnId ? {} : { tailAtFailure: tail }),
+          });
+        }
         return;
       }
       // The new turn arrived before the response.
       actions.setRetry(sessionId, null);
     },
 
-    async edit(sessionId, turnId, text, attachments) {
+    async edit(sessionId, turnId, itemId, text, attachments) {
       try {
-        await request("turn/edit", {
+        const started = await request("turn/edit", {
           sessionId,
           turnId,
+          itemId,
           input: { text, ...(attachments === undefined ? {} : { attachments: [...attachments] }) },
         });
+        openBranch(sessionId, started.sessionId);
       } catch (error) {
         return isDisconnected(error) ? "disconnected" : editError(error);
       }
@@ -138,7 +176,8 @@ export function createConversationActions(options: ConversationActionsOptions): 
       for (const view of views) {
         const retry = sessionsState[view.sessionId]?.retry;
         // The error stays until the next retry or until the session has a turn after the one it is about.
-        if (retry?.phase === "failed" && view.turns.at(-1)?.id !== retry.turnId) actions.setRetry(view.sessionId, null);
+        if (retry?.phase === "failed" && view.turns.at(-1)?.id !== (retry.tailAtFailure ?? retry.turnId))
+          actions.setRetry(view.sessionId, null);
       }
     },
 
@@ -157,20 +196,7 @@ export function createConversationActions(options: ConversationActionsOptions): 
       }
       actions.setFork(sessionId, null);
       if (forked === null) return;
-      // Only while the session it was asked in is still open in any visible pane: the user may have gone elsewhere.
-      const isStillOpen = (): boolean => {
-        if (options.panes !== undefined) {
-          const panes = options.panes();
-          return (
-            (panes.primary.target?.kind === "session" && panes.primary.target.sessionId === sessionId) ||
-            (panes.secondary?.target?.kind === "session" && panes.secondary.target.sessionId === sessionId) ||
-            (panes.aside?.target?.kind === "session" && panes.aside.target.sessionId === sessionId)
-          );
-        }
-        const { current } = options.current();
-        return current?.kind === "session" && current.sessionId === sessionId;
-      };
-      if (isStillOpen()) options.open(forked);
+      openBranch(sessionId, forked);
     },
 
     async submitRename(sessionId, title) {
