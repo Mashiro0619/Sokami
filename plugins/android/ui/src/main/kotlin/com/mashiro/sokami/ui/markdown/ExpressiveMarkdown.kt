@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -1147,6 +1148,7 @@ fun UnifiedDiffView(
     val cs = MaterialTheme.colorScheme
     val haptics = LocalSokamiHaptics.current
     val lines = remember(diff) { diff.lines() }
+    val kinds = remember(lines) { classifyDiffLines(lines) }
     var softWrap by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) {
@@ -1168,8 +1170,8 @@ fun UnifiedDiffView(
         border = BorderStroke(1.dp, semantic.border),
     ) {
         val reducedMotion = LocalReducedMotion.current
-        val addedCount = remember(lines) { lines.count { it.startsWith("+") && !it.startsWith("+++") } }
-        val removedCount = remember(lines) { lines.count { it.startsWith("-") && !it.startsWith("---") } }
+        val addedCount = remember(kinds) { kinds.count { it == DiffLineKind.ADDED } }
+        val removedCount = remember(kinds) { kinds.count { it == DiffLineKind.REMOVED } }
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
@@ -1252,42 +1254,34 @@ fun UnifiedDiffView(
                 Box(modifier = Modifier.fillMaxWidth()) {
                     SelectionContainer {
                         val colMod = if (softWrap) {
-                            Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                            Modifier.fillMaxWidth()
                         } else {
-                            Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(diffScrollState)
-                                .width(IntrinsicSize.Max)
-                                .widthIn(min = minCardWidth)
-                                .padding(vertical = 6.dp)
-                        }
-                        Column(modifier = colMod) {
-                            lines.forEach { raw ->
-                                val (bg, fg) = when {
-                                    raw.startsWith("+++") || raw.startsWith("---") ->
-                                        Color.Transparent to cs.onSurfaceVariant
-                                    raw.startsWith("@@") ->
-                                        cs.primaryContainer.copy(alpha = 0.45f) to cs.onPrimaryContainer
-                                    raw.startsWith("+") ->
-                                        semantic.diffAddedBg to semantic.diffAddedText
-                                    raw.startsWith("-") ->
-                                        semantic.diffRemovedBg to semantic.diffRemovedText
-                                    else ->
-                                        Color.Transparent to cs.onSurface.copy(alpha = 0.86f)
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(bg)
-                                        .padding(horizontal = 12.dp, vertical = 1.5.dp),
-                                ) {
-                                    Text(
-                                        text = raw.ifEmpty { " " },
-                                        style = mono.copy(color = fg),
-                                        softWrap = softWrap,
-                                    )
-                                }
+                            Modifier.fillMaxWidth().horizontalScroll(diffScrollState).widthIn(min = minCardWidth)
+                        }.padding(vertical = 6.dp)
+                        val renderLine: @Composable (Int) -> Unit = { index ->
+                            val raw = lines[index]
+                            val (bg, fg) = when (kinds[index]) {
+                                DiffLineKind.HEADER -> Color.Transparent to cs.onSurfaceVariant
+                                DiffLineKind.HUNK -> cs.primaryContainer.copy(alpha = 0.45f) to cs.onPrimaryContainer
+                                DiffLineKind.ADDED -> semantic.diffAddedBg to semantic.diffAddedText
+                                DiffLineKind.REMOVED -> semantic.diffRemovedBg to semantic.diffRemovedText
+                                DiffLineKind.CONTEXT -> Color.Transparent to cs.onSurface.copy(alpha = 0.86f)
                             }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(bg)
+                                    .padding(horizontal = 12.dp, vertical = 1.5.dp),
+                            ) {
+                                Text(text = raw.ifEmpty { " " }, style = mono.copy(color = fg), softWrap = softWrap)
+                            }
+                        }
+                        if (lines.size > 120) {
+                            LazyColumn(modifier = colMod.heightIn(max = 460.dp)) {
+                                items(lines.size, key = { it }) { renderLine(it) }
+                            }
+                        } else {
+                            Column(modifier = colMod) { lines.indices.forEach { renderLine(it) } }
                         }
                     }
                     if (!softWrap && diffScrollState.canScrollBackward) {

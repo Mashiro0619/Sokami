@@ -60,6 +60,17 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class UiPhase6UnitTest {
+    @Test
+    fun unifiedDiffOnlyTreatsPairedPathsOutsideTheHunkAsHeaders() {
+        val kinds = com.mashiro.sokami.ui.markdown.classifyDiffLines(
+            listOf("--- a/x", "+++ b/x", "@@ -1,2 +1,2 @@", "--- code", "+++ code  ", " same", "--- a/y", "+++ b/y"),
+        )
+        assertEquals(
+            listOf("HEADER", "HEADER", "HUNK", "REMOVED", "ADDED", "CONTEXT", "HEADER", "HEADER"),
+            kinds.map { it.name },
+        )
+    }
+
     private val testDispatcher = StandardTestDispatcher()
 
     @Before

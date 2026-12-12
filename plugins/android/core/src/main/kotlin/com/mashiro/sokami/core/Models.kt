@@ -518,19 +518,53 @@ data class SessionChangeFile(
     val path: String,
     val display: String = path,
     val kind: String = "modified",
-    val added: Int = 0,
-    val removed: Int = 0,
+    val added: Int? = null,
+    val removed: Int? = null,
     val turnId: String,
+    val reverted: Boolean = false,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val hasOverrideBackup: Boolean = false,
+    val binary: Boolean = false,
+    val stored: Boolean = true,
+    val unstoredReason: String? = null,
+    val source: String? = null,
+    val origin: String? = null,
+) {
+    val key: String get() = "file:${turnId.length}:$turnId:$path"
+}
+
+data class SessionDiffHunk(
+    val oldStart: Int,
+    val oldLines: Int,
+    val newStart: Int,
+    val newLines: Int,
+    val lines: List<String>,
 )
 
 /** Detailed diff payload for one modified file (from Host `changes/diff`). */
 data class SessionChangeDiff(
     val path: String,
     val turnId: String,
-    val oldText: String? = null,
-    val newText: String? = null,
-    val patch: String? = null,
-)
+    val display: String,
+    val kind: String,
+    val coarse: Boolean = false,
+    val reason: String? = null,
+    val before: Boolean = true,
+    val after: Boolean = true,
+    val hunks: List<SessionDiffHunk> = emptyList(),
+) {
+    val patch: String? by lazy {
+        if (kind != "text") null else buildString {
+            append("--- ").append(if (before) "a/$display" else "/dev/null")
+            append("\n+++ ").append(if (after) "b/$display" else "/dev/null")
+            for (hunk in hunks) {
+                append("\n@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@")
+                hunk.lines.forEach { append('\n').append(it) }
+            }
+        }
+    }
+}
 
 sealed interface ConversationItem {
     val id: String

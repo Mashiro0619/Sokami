@@ -34,6 +34,7 @@ import com.mashiro.sokami.core.RetryNotice
 import com.mashiro.sokami.core.RiskLevel
 import com.mashiro.sokami.core.SessionChangeDiff
 import com.mashiro.sokami.core.SessionChangeFile
+import com.mashiro.sokami.core.SessionDiffHunk
 import com.mashiro.sokami.core.SessionContent
 import com.mashiro.sokami.core.SessionContextUsage
 import com.mashiro.sokami.core.SessionMarker
@@ -768,9 +769,18 @@ object RemoteProtocolCodec {
                         path = path,
                         display = f.str("display") ?: path,
                         kind = f.str("status") ?: "modified",
-                        added = f.int("additions") ?: 0,
-                        removed = f.int("deletions") ?: 0,
+                        added = f.int("additions"),
+                        removed = f.int("deletions"),
                         turnId = turnId,
+                        reverted = f.str("state") == "reverted",
+                        canUndo = turnObj.bool("canUndo") == true,
+                        canRedo = turnObj.bool("canRedo") == true,
+                        binary = f.bool("binary") == true,
+                        stored = f.bool("stored") != false,
+                        hasOverrideBackup = f.bool("hasOverrideBackup") == true,
+                        unstoredReason = f.str("unstoredReason"),
+                        source = f.str("source"),
+                        origin = f.str("origin"),
                     ),
                 )
             }
@@ -779,36 +789,29 @@ object RemoteProtocolCodec {
     }
 
     fun parseFileDiff(turnId: String, obj: JsonObject): SessionChangeDiff {
-        val path = obj.str("display") ?: obj.str("path").orEmpty()
-        val kind = obj.str("kind") ?: "text"
-        val patch = when (kind) {
-            "text" -> {
-                val hunks = obj.arr("hunks")
-                buildString {
-                    appendLine("--- a/$path")
-                    appendLine("+++ b/$path")
-                    if (hunks != null) {
-                        for (hEl in hunks) {
-                            val h = hEl as? JsonObject ?: continue
-                            val oldStart = h.int("oldStart") ?: 1
-                            val oldLines = h.int("oldLines") ?: 0
-                            val newStart = h.int("newStart") ?: 1
-                            val newLines = h.int("newLines") ?: 0
-                            appendLine("@@ -$oldStart,$oldLines +$newStart,$newLines @@")
-                            h.arr("lines")?.forEach { lEl ->
-                                (lEl as? JsonPrimitive)?.contentOrNull?.let { appendLine(it) }
-                            }
-                        }
-                    }
-                }.trimEnd()
-            }
-            "binary" -> "Binary file ($path)"
-            else -> "Diff unavailable (${obj.str("reason") ?: "unknown"})"
+        val path = requireNotNull(obj.str("path")) { "Missing diff path" }
+        val kind = obj.str("kind")
+        require(kind == "text" || kind == "binary" || kind == "unavailable") { "Invalid diff type" }
+        val hunks = if (kind != "text") emptyList() else requireNotNull(obj.arr("hunks")).map { value ->
+            val h = value as JsonObject
+            SessionDiffHunk(
+                oldStart = requireNotNull(h.int("oldStart")),
+                oldLines = requireNotNull(h.int("oldLines")),
+                newStart = requireNotNull(h.int("newStart")),
+                newLines = requireNotNull(h.int("newLines")),
+                lines = requireNotNull(h.arr("lines")).map { requireNotNull((it as JsonPrimitive).contentOrNull) },
+            )
         }
         return SessionChangeDiff(
             path = path,
+            display = obj.str("display") ?: path,
             turnId = turnId,
-            patch = patch,
+            kind = kind,
+            coarse = obj.bool("coarse") == true,
+            reason = obj.str("reason"),
+            before = obj.bool("before") != false,
+            after = obj.bool("after") != false,
+            hunks = hunks,
         )
     }
 }

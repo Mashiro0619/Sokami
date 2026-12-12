@@ -658,19 +658,24 @@ class RemoteUnitTest {
 
         val changes = RemoteProtocolCodec.parseSessionChanges(
             Json.parseToJsonElement(
-                """{"turns":[{"turnId":"trn_1","files":[{"path":"/repo/a.kt","display":"a.kt","status":"modified","additions":12,"deletions":3}]}]}""",
+                """{"turns":[{"turnId":"trn_1","files":[{"path":"/repo/a.kt","display":"a.kt","status":"modified","additions":12,"deletions":3}]},{"turnId":"trn_2","canRedo":true,"files":[{"path":"/repo/a.kt","state":"reverted","binary":true,"hasOverrideBackup":true,"additions":null,"deletions":null}]}]}""",
             ).jsonObject,
         )
-        assertEquals(1, changes.size)
+        assertEquals(2, changes.size)
+        assertTrue(changes[0].key != changes[1].key)
+        assertTrue(changes[1].reverted && changes[1].canRedo && changes[1].binary && changes[1].hasOverrideBackup)
+        assertNull(changes[1].added)
         assertEquals("/repo/a.kt", changes[0].path)
         assertEquals("a.kt", changes[0].display)
         val diff = RemoteProtocolCodec.parseFileDiff(
             "trn_1",
             Json.parseToJsonElement(
-                """{"kind":"text","path":"/repo/a.kt","display":"a.kt","status":"modified","hunks":[{"oldStart":1,"oldLines":1,"newStart":1,"newLines":2,"lines":["-old","+new1","+new2"]}]}""",
+                """{"kind":"text","path":"/repo/a.kt","display":"a.kt","status":"modified","coarse":true,"hunks":[{"oldStart":1,"oldLines":1,"newStart":1,"newLines":2,"lines":["-old","+new1","+new2  "]}]}""",
             ).jsonObject,
         )
         assertTrue(diff.patch!!.contains("+new1"))
+        assertTrue(diff.coarse && diff.patch!!.endsWith("+new2  "))
+        assertEquals("+new2  ", diff.hunks.single().lines.last())
 
         // 2. End-to-end backend: contextUsage, statsUpdated, live cache writes, pin/archive, retry/edit, queue edit, drafts, image & changes RPCs
         val server = MockWebServer()

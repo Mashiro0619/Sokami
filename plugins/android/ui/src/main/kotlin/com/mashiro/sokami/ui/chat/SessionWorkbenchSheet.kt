@@ -94,6 +94,7 @@ import com.mashiro.sokami.ui.theme.LocalSokamiHaptics
 import com.mashiro.sokami.ui.theme.SokamiMonoFontFamily
 import com.mashiro.sokami.ui.theme.SokamiMotion
 import com.mashiro.sokami.ui.theme.tabularNums
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -130,7 +131,7 @@ fun SessionWorkbenchBottomSheet(
     onOpenContextInspector: () -> Unit,
     onDismiss: () -> Unit,
     sessionId: String? = null,
-    onRefreshChanges: (suspend () -> Unit)? = null,
+    onRefreshChanges: (suspend () -> Result<List<SessionChangeFile>>)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     val semantic = LocalSokamiColors.current
@@ -902,12 +903,36 @@ private fun WorkbenchFilesTab(
 }
 
 @Composable
+private fun unavailableDiffReason(reason: String?) = stringResource(when (reason) {
+    "oversized" -> R.string.diff_oversized
+    "budget" -> R.string.diff_budget
+    else -> R.string.diff_incomplete
+})
+
+@Composable
+private fun changeSummary(file: SessionChangeFile): String {
+    val state = stringResource(when (file.kind) {
+        "added" -> R.string.diff_added
+        "deleted" -> R.string.diff_deleted
+        else -> R.string.diff_modified
+    })
+    val details = mutableListOf(state)
+    if (file.reverted) details.add(stringResource(R.string.diff_reverted))
+    if (file.hasOverrideBackup) details.add(stringResource(R.string.diff_has_backup))
+    if (file.reverted && file.canRedo) details.add(stringResource(R.string.diff_can_redo))
+    if (!file.reverted && file.canUndo) details.add(stringResource(R.string.diff_can_undo))
+    if (file.binary) details.add(stringResource(R.string.diff_binary))
+    if (!file.stored) details.add(unavailableDiffReason(file.unstoredReason))
+    return details.joinToString(" · ")
+}
+
+@Composable
 private fun WorkbenchDiffTab(
     sessionId: String?,
     isLocalBackend: Boolean,
     changes: List<SessionChangeFile>,
     onLoadDiff: suspend (SessionChangeFile) -> Result<SessionChangeDiff>,
-    onRefreshChanges: (suspend () -> Unit)? = null,
+    onRefreshChanges: (suspend () -> Result<List<SessionChangeFile>>)? = null,
 ) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
@@ -921,16 +946,24 @@ private fun WorkbenchDiffTab(
     var diffJob by remember(sessionId) { mutableStateOf<Job?>(null) }
     var refreshing by remember(sessionId) { mutableStateOf(false) }
 
-    LaunchedEffect(sessionId, isLocalBackend) {
-        if (!isLocalBackend && onRefreshChanges != null) {
-            refreshing = true
-            try {
-                onRefreshChanges()
-            } catch (_: Throwable) {
-            }
+    var refreshError by remember(sessionId) { mutableStateOf<String?>(null) }
+    val groups = remember(changes) { changes.groupBy { it.turnId } }
+    suspend fun refresh() {
+        if (isLocalBackend || onRefreshChanges == null) return
+        refreshing = true
+        try {
+            val error = onRefreshChanges().exceptionOrNull()
+            refreshError = error?.let { it.message ?: context.getString(R.string.err_generic_failed) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            refreshError = error.message ?: context.getString(R.string.err_generic_failed)
+        } finally {
             refreshing = false
         }
     }
+
+    LaunchedEffect(sessionId, isLocalBackend) { refresh() }
 
     BackHandler(enabled = selectedFile != null) {
         diffJob?.cancel()
@@ -989,17 +1022,16 @@ private fun WorkbenchDiffTab(
                     }
                     diffError != null -> Text(diffError!!, color = cs.error, style = MaterialTheme.typography.bodySmall)
                     diffContent != null -> {
-                        val patch = diffContent!!.patch?.takeIf { it.isNotBlank() } ?: buildString {
-                            diffContent!!.oldText?.lines()?.forEach { appendLine("-$it") }
-                            diffContent!!.newText?.lines()?.forEach { appendLine("+$it") }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f)
-                                .verticalScroll(rememberScrollState()),
-                        ) {
-                            UnifiedDiffView(diff = patch)
+                        val result = requireNotNull(diffContent)
+                        when (result.kind) {
+                            "binary" -> Text(stringResource(R.string.diff_binary))
+                            "unavailable" -> Text(unavailableDiffReason(result.reason))
+                            else -> {
+                                if (result.coarse) Text(stringResource(R.string.diff_coarse), style = MaterialTheme.typography.bodySmall)
+                                Box(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
+                                    UnifiedDiffView(diff = requireNotNull(result.patch))
+                                }
+                            }
                         }
                     }
                 }
@@ -1023,12 +1055,7 @@ private fun WorkbenchDiffTab(
                         SokamiIconButton(
                             onClick = {
                                 scope.launch {
-                                    refreshing = true
-                                    try {
-                                        onRefreshChanges()
-                                    } catch (_: Throwable) {
-                                    }
-                                    refreshing = false
+                                    refresh()
                                 }
                             },
                             enabled = !refreshing,
@@ -1042,7 +1069,10 @@ private fun WorkbenchDiffTab(
                     }
                 }
 
-                if (changes.isEmpty()) {
+                refreshError?.let { Text(it, color = cs.error, style = MaterialTheme.typography.bodySmall) }
+                if (changes.isEmpty() && (refreshing || refreshError != null)) {
+                    if (refreshing) SokamiLoadingIndicator()
+                } else if (changes.isEmpty()) {
                     WorkbenchEmptyCard(
                         icon = SokamiIcons.Diff,
                         message = stringResource(if (isLocalBackend) R.string.workbench_diff_local_hint else R.string.chat_diff_empty),
@@ -1054,48 +1084,58 @@ private fun WorkbenchDiffTab(
                             .weight(1f),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        itemsIndexed(changes, key = { _, file -> file.path }) { idx, file ->
-                            SokamiSegmentedRow(
-                                index = idx,
-                                count = changes.size,
-                                headline = file.display,
-                                supporting = file.kind,
-                                leadingIcon = SokamiIcons.Diff,
-                                trailing = {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        if (file.added > 0) {
-                                            Text(
-                                                "+${file.added}",
-                                                style = MaterialTheme.typography.labelMedium.tabularNums(),
-                                                color = semantic.success,
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
+                        for ((turnId, files) in groups) {
+                            item(key = "turn:$turnId") {
+                                Text(
+                                    stringResource(R.string.diff_turn, turnId.takeLast(8)),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = cs.onSurfaceVariant,
+                                    modifier = Modifier.padding(vertical = 6.dp),
+                                )
+                            }
+                            itemsIndexed(files, key = { _, file -> file.key }) { idx, file ->
+                                SokamiSegmentedRow(
+                                    index = idx,
+                                    count = files.size,
+                                    headline = file.display,
+                                    supporting = changeSummary(file),
+                                    leadingIcon = SokamiIcons.Diff,
+                                    trailing = {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            if ((file.added ?: 0) > 0) {
+                                                Text(
+                                                    "+${file.added}",
+                                                    style = MaterialTheme.typography.labelMedium.tabularNums(),
+                                                    color = semantic.success,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            }
+                                            if ((file.removed ?: 0) > 0) {
+                                                Text(
+                                                    "-${file.removed}",
+                                                    style = MaterialTheme.typography.labelMedium.tabularNums(),
+                                                    color = semantic.danger,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            }
                                         }
-                                        if (file.removed > 0) {
-                                            Text(
-                                                "-${file.removed}",
-                                                style = MaterialTheme.typography.labelMedium.tabularNums(),
-                                                color = semantic.danger,
-                                                fontWeight = FontWeight.SemiBold,
+                                    },
+                                    onClick = {
+                                        diffJob?.cancel()
+                                        selectedFile = file
+                                        loadingDiff = true
+                                        diffError = null
+                                        diffContent = null
+                                        diffJob = scope.launch {
+                                            onLoadDiff(file).fold(
+                                                onSuccess = { if (selectedFile == file) diffContent = it },
+                                                onFailure = { if (selectedFile == file) diffError = it.message ?: context.getString(R.string.err_generic_failed) },
                                             )
+                                            if (selectedFile == file) loadingDiff = false
                                         }
-                                    }
-                                },
-                                onClick = {
-                                    diffJob?.cancel()
-                                    selectedFile = file
-                                    loadingDiff = true
-                                    diffError = null
-                                    diffContent = null
-                                    diffJob = scope.launch {
-                                        onLoadDiff(file).fold(
-                                            onSuccess = { diffContent = it },
-                                            onFailure = { diffError = it.message ?: context.getString(R.string.err_generic_failed) },
-                                        )
-                                        loadingDiff = false
-                                    }
-                                },
-                            )
+                                    },
+                                )
+                            }
                         }
                     }
                 }
