@@ -2,7 +2,7 @@
 
 import { isUtf8 } from "node:buffer";
 import { constants as fsConstants, mkdirSync } from "node:fs";
-import { cp, lstat, open, readdir, realpath, stat } from "node:fs/promises";
+import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative } from "node:path";
 import { type Context, Service } from "@deepseek-ai/cordis";
 import { type ProjectId, type SessionId, SokamiError } from "@sokami/contracts";
@@ -697,19 +697,8 @@ export class WorkspaceService extends Service {
       const entries = await readdir(realRoot);
       await publishWorkspace(
         destination,
-        async (stage) => {
-          for (const entry of entries) {
-            await cp(join(realRoot, entry), join(stage, entry), {
-              recursive: true,
-              force: false,
-              errorOnExist: true,
-              verbatimSymlinks: true,
-              filter: () => {
-                signal?.throwIfAborted();
-                return true;
-              },
-            });
-          }
+        async (_stage, copy) => {
+          for (const entry of entries) await copy(join(realRoot, entry));
           signal?.throwIfAborted();
         },
         (message, fields) => this.ctx.logger.warn(message, fields),

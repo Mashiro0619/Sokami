@@ -2,7 +2,7 @@
 
 import type { MessageKey } from "@sokami/desktop-i18n";
 import type { SessionErrorCode } from "@sokami/host-sessions/protocol";
-import { businessCode, isDisconnectedError, rpcErrorText } from "@sokami/rpc";
+import { businessCode, isDisconnectedError, isRpcError, rpcErrorText } from "@sokami/rpc";
 import type {} from "./locales/zh-CN.ts";
 
 /** The Host's error code. A plain constant: the Host plugin's constants cannot be imported as values. */
@@ -42,6 +42,9 @@ export function removeError(error: unknown): ShownError | null {
   if (code === "session.workspace_in_use") return { message: "sessions.delete.occupied", details: null };
   if (code === "session.workspace_changed" || code === "session.workspace_confirmation_required")
     return { message: "sessions.delete.changed", details: null };
-  if (code === "session.workspace_export_failed") return { message: "sessions.delete.exportFailed", details: null };
+  if (code === "session.workspace_export_failed") {
+    const path = isRpcError(error) ? error.data?.details?.retainedPath : undefined;
+    return { message: "sessions.delete.exportFailed", details: typeof path === "string" ? path : null };
+  }
   return { message: "sessions.delete.failed", details: errorText(error) };
 }

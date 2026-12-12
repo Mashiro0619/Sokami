@@ -11,7 +11,8 @@
 - `workspace/watch` 用按优先级排列的完整目录集替换当前连接在该工作区的请求，每个连接每个工作区最多 64 项。返回 `watched` 只含已收到 Chokidar 就绪信号的目录。`workspace/unwatch` 按连接释放指定路径，连接关闭时自动释放。其他窗口仍在使用时保留底层监听。`workspace/watchFailed` 使已确认的目录失效。
 - 监听策略：仅对前端已展开目录与当前打开编辑器的父目录建立 `chokidar` 浅层监听（`depth: 0`），按完整路径段过滤越界路径（兼容 `..*` 文件名），绝不递归全量监听 `node_modules` 等大目录；按 120ms 防抖批量推送 `workspace/changed` 通知（携带 `projectId` 与可选 `sessionId`）。
 - 独立会话使用 `workspace/exportSession` 导出到已有空目录。先在目标旁创建临时目录并逐项复制，保留符号链接，拒绝源与目标重叠。复制错误或取消不写入选定目录。发布前重新核对目标目录身份及空状态。POSIX 通过重命名整体替换，Windows 先移开原空目录再切换，失败时尝试恢复原目录。回移受阻时错误中列出原目录的保留位置。
-- `ctx.sessions.registerWorkspaceExporter` 复用同一导出流程处理[导出后删除](../../../docs/subsystems/sessions.md#删除)。单独调用导出不会删除原工作区。
+- `ctx.sessions.registerWorkspaceExporter` 复用同一导出流程处理[导出后删除](../../../docs/subsystems/sessions.md#删除)。单独调用导出不会删除原工作区。会话服务在导出后和清理源目录前两次核对用户选择的目标、实际路径、根目录身份、完整目录版本与内容。文件不能与原件共用同一个文件实体。链接逐跳核实，外部引用不能依赖会话临时数据。无法证明副本独立时保留源目录。
+- 暂存阶段逐项登记独占创建的文件和目录。失败清理只移除身份仍匹配的文件和已空目录。发现被替换的目录、被改写的文件或其他程序新增的内容时，保留暂存目录并通过 `details.retainedPath` 提供位置。
 
 `workspace/readFile` 在合法工作区内区分 `text`、`binary`、`too_large` 和 `missing`。文件消失时返回原相对路径和规范绝对目标，工作区不可访问与实际读取失败仍返回错误。
 

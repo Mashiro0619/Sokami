@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { Context } from "@deepseek-ai/cordis";
 import { newId, type ProjectId, type SessionId } from "@sokami/contracts";
@@ -500,14 +500,16 @@ test("scoreFileMatch rejects noisy matches while preserving boundary abbreviatio
 test("workspace export leaves the selected folder untouched on partial copy and restores it after a failed swap", async () => {
   const root = mkdtempSync(join(tmpdir(), "sokami-export-"));
   const target = join(root, "selected");
+  const source = join(root, "copied");
+  writeFileSync(source, "partial");
   mkdirSync(target);
   const warn = (message: string) => assert.fail(message);
   try {
     await assert.rejects(
       publishWorkspace(
         target,
-        async (stage) => {
-          writeFileSync(join(stage, "copied"), "partial");
+        async (_stage, copy) => {
+          await copy(source);
           assert.deepEqual(readdirSync(target), []);
           throw new Error("ENOSPC");
         },
@@ -516,16 +518,17 @@ test("workspace export leaves the selected folder untouched on partial copy and 
       /ENOSPC/,
     );
     assert.deepEqual(readdirSync(target), []);
-    assert.deepEqual(readdirSync(root), ["selected"]);
+    assert.deepEqual(readdirSync(root).sort(), ["copied", "selected"]);
     await assert.rejects(
       publishWorkspace(target, async (stage) => rmdirSync(stage), warn),
-      { code: "ENOENT" },
+      { code: WorkspaceErrorCode.targetChanged },
     );
     assert.deepEqual(readdirSync(target), []);
-    assert.deepEqual(readdirSync(root), ["selected"]);
-    await publishWorkspace(target, async (stage) => writeFileSync(join(stage, "copied"), "complete"), warn);
+    assert.deepEqual(readdirSync(root).sort(), ["copied", "selected"]);
+    writeFileSync(source, "complete");
+    await publishWorkspace(target, async (_stage, copy) => copy(source), warn);
     assert.equal(readFileSync(join(target, "copied"), "utf8"), "complete");
-    assert.deepEqual(readdirSync(root), ["selected"]);
+    assert.deepEqual(readdirSync(root).sort(), ["copied", "selected"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -534,14 +537,16 @@ test("workspace export leaves the selected folder untouched on partial copy and 
 test("workspace export detects replacement and concurrent writes to the original directory", async () => {
   const root = mkdtempSync(join(tmpdir(), "sokami-export-race-"));
   const target = join(root, "selected");
+  const source = join(root, "sokami");
+  writeFileSync(source, "copy");
   mkdirSync(target);
   const warn = (message: string) => assert.fail(message);
   try {
     await assert.rejects(
       publishWorkspace(
         target,
-        async (stage) => {
-          writeFileSync(join(stage, "sokami"), "copy");
+        async (_stage, copy) => {
+          await copy(source);
           renameSync(target, join(root, "prior"));
           mkdirSync(target);
         },
@@ -553,8 +558,8 @@ test("workspace export detects replacement and concurrent writes to the original
     await assert.rejects(
       publishWorkspace(
         target,
-        async (stage) => {
-          writeFileSync(join(stage, "sokami"), "copy");
+        async (_stage, copy) => {
+          await copy(source);
           writeFileSync(join(target, "user"), "keep");
         },
         warn,
@@ -563,8 +568,49 @@ test("workspace export detects replacement and concurrent writes to the original
     );
     assert.deepEqual(readdirSync(target), ["user"]);
     assert.equal(readFileSync(join(target, "user"), "utf8"), "keep");
-    assert.deepEqual(readdirSync(root).sort(), ["prior", "selected"]);
+    assert.deepEqual(readdirSync(root).sort(), ["prior", "selected", "sokami"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("workspace export never removes foreign, edited or replaced staging contents", async (t) => {
+  for (const change of ["foreign", "edit", "replace"] as const) {
+    const root = mkdtempSync(join(tmpdir(), "sokami-export-staging-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const target = join(root, "selected");
+    const source = join(root, "docs");
+    mkdirSync(source);
+    mkdirSync(target);
+    writeFileSync(join(source, "note"), "copy");
+    let staging = "",
+      personal = "";
+    const warnings: unknown[] = [];
+    await assert.rejects(
+      publishWorkspace(
+        target,
+        async (stage, copy) => {
+          await copy(source);
+          staging = dirname(stage);
+          if (change === "replace") {
+            renameSync(stage, join(root, "moved"));
+            mkdirSync(join(stage, "docs"), { recursive: true });
+          }
+          personal = join(stage, "docs", change === "foreign" ? "personal" : "note");
+          writeFileSync(personal, "user content");
+          if (change === "foreign") throw new Error("copy interrupted");
+        },
+        (_, fields) => warnings.push(fields.path),
+      ),
+      (error: unknown) => {
+        assert.ok(error instanceof Error && "details" in error);
+        assert.deepEqual(error.details, { retainedPath: staging });
+        return true;
+      },
+    );
+    assert.deepEqual(warnings, [staging]);
+    assert.deepEqual(readdirSync(target), []);
+    assert.equal(readFileSync(personal, "utf8"), "user content");
+    if (change === "foreign") assert.equal(existsSync(join(staging, "content", "docs", "note")), false);
   }
 });

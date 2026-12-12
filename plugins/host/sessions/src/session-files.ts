@@ -2,8 +2,8 @@
 import { createHash } from "node:crypto";
 import { type BigIntStats, lstatSync, opendirSync } from "node:fs";
 import { lstat, open, readdir, readlink, realpath, rmdir, unlink } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { type SessionId, SokamiError } from "@sokami/contracts";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isSokamiError, type SessionId, SokamiError } from "@sokami/contracts";
 import { type SessionDeletionChoice, type SessionDeletionPreview, SessionErrorCode } from "./protocol.ts";
 
 export type WorkspaceExporter = (id: SessionId, target: string, signal?: AbortSignal) => Promise<{ path: string }>;
@@ -12,13 +12,20 @@ interface Entry {
   path: string;
   directory: boolean;
   stamp: string;
+  fileId?: string;
   link?: string;
+  exportTarget?: string;
+}
+interface ExportLocation {
+  selected: string;
+  path: string;
+  data: string;
 }
 interface Snapshot {
   summary: SessionDeletionPreview;
   digest: string;
   entries: Entry[];
-  exportedTo?: string;
+  exportedTo?: ExportLocation & { version: string };
 }
 
 function changed(): never {
@@ -81,6 +88,7 @@ async function snapshot(root: string, signal?: AbortSignal): Promise<Snapshot> {
       entry.link = await readlink(absolute);
       digest.update(JSON.stringify(["link", path, entry.link]));
     } else if (info.isFile()) {
+      entry.fileId = `${info.dev}:${info.ino}`;
       const handle = await open(absolute, "r");
       try {
         if (identity(await handle.stat({ bigint: true })) !== stamp) changed();
@@ -137,18 +145,72 @@ export function checkSessionFileChoice(path: string | undefined, choice?: Sessio
   if (choice && !path) changed();
 }
 
-/** Retain absolute external links and relative internal links only when their meaning survives relocation. */
-function checkLinks(root: string, destination: string, files: Snapshot) {
+async function exportLocation(root: string, selected: string): Promise<ExportLocation> {
+  if (!(await lstat(selected)).isDirectory()) changed();
+  const path = await realpath(selected);
+  const data = await realpath(dirname(dirname(root)));
+  if (inside(data, path) || inside(path, data)) changed();
+  return { selected, path, data };
+}
+
+// An external alias may pass through a workspace junction and end outside it again.
+// Check each link in the chain, including aliases in parent components, once per inspection.
+async function checkExternalReference(path: string, data: string, checked: Set<string>) {
+  const pending = [path];
+  for (;;) {
+    let current = pending.pop();
+    if (current === undefined) return;
+    while (dirname(current) !== current && !checked.has(current)) {
+      checked.add(current);
+      const parent = await realpath(dirname(current));
+      const entry = join(parent, basename(current));
+      if (inside(data, entry)) changed();
+      if ((await lstat(entry)).isSymbolicLink()) pending.push(resolve(parent, await readlink(entry)));
+      current = dirname(current);
+    }
+  }
+}
+
+/** Relative internal links must move with the workspace. Absolute references must outlive its cleanup. */
+async function checkLinks(root: string, destination: ExportLocation, files: Snapshot, published: boolean) {
+  const source = await realpath(root);
+  if (!inside(destination.data, source)) changed();
+  const checked = new Set<string>();
   for (const entry of files.entries) {
     if (!entry.link) continue;
     const sourceTarget = resolve(root, dirname(entry.path), entry.link);
-    const copiedTarget = resolve(destination, dirname(entry.path), entry.link);
+    const copiedTarget = resolve(destination.path, dirname(entry.path), entry.link);
+    const resolved = await realpath(join(root, entry.path));
     if (isAbsolute(entry.link)) {
-      if (inside(root, sourceTarget)) throw new Error("Absolute link would lose its target after export");
-    } else if (!inside(root, sourceTarget) || relative(root, sourceTarget) !== relative(destination, copiedTarget)) {
-      throw new Error("Relative link would change its target after export");
+      if (inside(dirname(dirname(root)), sourceTarget) || inside(destination.data, resolved)) changed();
+      await checkExternalReference(sourceTarget, destination.data, checked);
+    } else if (
+      !inside(root, sourceTarget) ||
+      relative(root, sourceTarget) !== relative(destination.path, copiedTarget)
+    ) {
+      changed();
+    }
+    const internal = inside(source, resolved);
+    if (!internal && inside(destination.data, resolved)) changed();
+    const expected = internal ? join(destination.path, relative(source, resolved)) : resolved;
+    if (!published) entry.exportTarget = expected;
+    else if (entry.exportTarget !== expected || (await realpath(join(destination.path, entry.path))) !== expected) {
+      changed();
     }
   }
+}
+
+async function verifyCopy(root: string, target: ExportLocation, approved: Snapshot, signal?: AbortSignal) {
+  const location = await exportLocation(root, target.selected);
+  if (location.path !== target.path || location.data !== target.data) changed();
+  const copy = await snapshot(target.path, signal);
+  if (copy.digest !== approved.digest) changed();
+  // Hard links can share the original inode even after the copied bytes pass verification.
+  const originalFiles = new Set(approved.entries.map((e) => e.fileId));
+  if (copy.entries.some((e) => e.fileId && originalFiles.has(e.fileId))) changed();
+  await checkLinks(root, location, approved, true);
+  // Includes the published root and every descendant's dev, ino, times and content.
+  return copy.summary.version;
 }
 
 export async function verifySessionFileChoice(
@@ -164,24 +226,20 @@ export async function verifySessionFileChoice(
   if (choice.action === "export") {
     try {
       if (!exporter || !isAbsolute(choice.targetPath)) throw new Error("No workspace exporter or invalid destination");
-      if (!(await lstat(choice.targetPath)).isDirectory()) throw new Error("Choose an existing directory");
-      const destination = await realpath(choice.targetPath);
-      const data = await realpath(dirname(dirname(root)));
-      if (inside(data, destination) || inside(destination, data))
-        throw new Error("Choose a folder outside application data");
-      if ((await readdir(destination)).length) throw new Error("Choose an empty destination");
-      checkLinks(root, destination, approved);
-      const result = await exporter(sessionId, destination, signal);
-      if (result.path !== destination || (await realpath(choice.targetPath)) !== destination)
-        throw new Error("Destination changed");
-      if ((await snapshot(destination, signal)).digest !== approved.digest)
-        throw new Error("Export did not match the workspace");
-      approved.exportedTo = destination;
-    } catch {
+      const destination = await exportLocation(root, choice.targetPath);
+      if ((await readdir(destination.path)).length) throw new Error("Choose an empty destination");
+      await checkLinks(root, destination, approved, false);
+      const result = await exporter(sessionId, destination.path, signal);
+      if (result.path !== destination.path) changed();
+      const version = await verifyCopy(root, destination, approved, signal);
+      approved.exportedTo = { ...destination, version };
+    } catch (error) {
       signal?.throwIfAborted();
+      const retainedPath = isSokamiError(error) ? error.details?.retainedPath : undefined;
       throw new SokamiError(
         SessionErrorCode.workspaceExportFailed,
         "Export failed. Keep the session and choose an empty folder outside application data.",
+        { cause: error, ...(typeof retainedPath === "string" ? { details: { retainedPath } } : {}) },
       );
     }
     if ((await snapshot(root, signal)).summary.version !== choice.version) changed();
@@ -200,8 +258,9 @@ export async function removeSessionFiles(path: string, approved: Snapshot | unde
     return;
   }
   if (!approved) changed();
-  if (approved.exportedTo && (await snapshot(approved.exportedTo)).digest !== approved.digest) changed();
   if ((await snapshot(path)).summary.version !== approved.summary.version) changed();
+  if (approved.exportedTo && (await verifyCopy(path, approved.exportedTo, approved)) !== approved.exportedTo.version)
+    changed();
   for (const entry of approved.entries.toReversed()) {
     const absolute = join(path, entry.path);
     if (entry.directory) await rmdir(absolute);
