@@ -1,6 +1,15 @@
 // A selected path alone is never authority to delete a directory. Bind a fresh home to its separate runtime.
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
@@ -69,7 +78,12 @@ export function registerHome(root: string, electron: string, createdByMigration 
   const runtimeMarker = join(electron, HOME_MARKER);
   if (existsSync(runtimeMarker)) return undefined;
   writeFileSync(runtimeMarker, text, { flag: "wx", mode: 0o600 });
-  writeFileSync(marker, text, { flag: "wx", mode: 0o600 });
+  try {
+    writeFileSync(marker, text, { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    if (readOwner(electron)?.id === owner.id) unlinkSync(runtimeMarker);
+    throw error;
+  }
   return owner;
 }
 

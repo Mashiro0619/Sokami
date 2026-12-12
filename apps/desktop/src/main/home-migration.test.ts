@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  rmdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -145,4 +146,17 @@ test("a pending key handoff never reads another directory", async (t) => {
   writeFileSync(join(base, "Local State"), "other");
   assert.throws(() => completePendingLocalState(paths, base), /Invalid migration runtime source/);
   assert.notEqual(readFileSync(join(paths.electron, "Local State"), "utf8"), "other");
+});
+
+test("failed bootstrap publication withdraws only the new copy and permits a retry at the same target", async (t) => {
+  const { options, boot } = setup(t);
+  mkdirSync(options.bootstrapPath, { recursive: true });
+  mkdirSync(options.targetHome);
+  await assert.rejects(migrateHomeDirectory(options));
+  assert.equal(existsSync(join(options.targetHome, "data", "sokami.db")), false);
+  assert.equal(existsSync(join(options.targetElectron, "Local State")), false);
+  assert.equal(existsSync(join(options.sourceHome, "data", "sokami.db")), true);
+  rmdirSync(options.bootstrapPath);
+  await migrateHomeDirectory(options);
+  assert.equal(boot().root, options.targetHome);
 });

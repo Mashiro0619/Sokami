@@ -171,6 +171,7 @@ export function inspectTargetHome(
 }
 
 interface CopyContext {
+  destinationHash: ReturnType<typeof createHash>;
   source: string;
   staging: string;
   target: string;
@@ -221,16 +222,22 @@ async function fingerprint(
       const dest = copy ? join(copy.staging, path) : undefined;
       let sourceDigest: string | undefined;
       hash.update(JSON.stringify(path));
+      copy?.destinationHash.update(JSON.stringify(path));
       if (entry.isSymbolicLink()) {
         const link = await readlink(from);
         hash.update(JSON.stringify(["link", link]));
-        if (copy && dest) await copyLink(from, dest, link, copy);
+        if (copy && dest) {
+          await copyLink(from, dest, link, copy);
+          copy.destinationHash.update(JSON.stringify(["link", await readlink(dest)]));
+        }
       } else if (entry.isDirectory()) {
         hash.update("dir");
+        copy?.destinationHash.update("dir");
         await visit(path);
       } else if (entry.isFile()) {
         sourceDigest = await digest(from);
         hash.update(sourceDigest);
+        copy?.destinationHash.update(sourceDigest);
         if (dest) {
           await copyFile(from, dest);
           if ((await digest(dest)) !== sourceDigest) throw homeChangeError("verify_failed", path);
@@ -405,9 +412,15 @@ export async function migrateHomeDirectory(options: MigrateHomeOptions): Promise
   const targetExisted = existsSync(inspection.target);
   const staging = join(targetParent, `.sokami-migrating-${randomUUID()}`);
   let targetRemoved = false;
+  let published = false;
+  const destinationHash = createHash("sha256");
+  const targetLocalState = join(options.targetElectron, "Local State");
+  let copiedStateHash: string | undefined;
+  let rootIdentity: { dev: bigint; ino: bigint } | undefined;
 
   try {
     transfer.fingerprint = await fingerprint(options.sourceHome, {
+      destinationHash,
       source: options.sourceHome,
       staging,
       target: inspection.target,
@@ -422,7 +435,9 @@ export async function migrateHomeDirectory(options: MigrateHomeOptions): Promise
       await rmdir(inspection.target);
       targetRemoved = true;
     }
+    rootIdentity = lstatSync(staging, { bigint: true });
     await rename(staging, inspection.target);
+    published = true;
     const targetOwner = registerHome(inspection.target, options.targetElectron, true);
     if (!targetOwner) throw homeChangeError("verify_failed", "ownership");
     transfer.targetId = targetOwner.id;
@@ -430,13 +445,13 @@ export async function migrateHomeDirectory(options: MigrateHomeOptions): Promise
     const sourceLocalState = join(options.sourceElectron, "Local State");
     if (existsSync(sourceLocalState)) {
       await mkdir(options.targetElectron, { recursive: true });
-      const targetLocalState = join(options.targetElectron, "Local State");
       const tempLocalState = `${targetLocalState}.${process.pid}.${randomUUID()}.tmp`;
       try {
         await copyFile(sourceLocalState, tempLocalState);
-        if ((await digest(tempLocalState)) !== (await digest(sourceLocalState)))
-          throw homeChangeError("verify_failed", "Local State");
+        const expected = await digest(sourceLocalState);
+        if ((await digest(tempLocalState)) !== expected) throw homeChangeError("verify_failed", "Local State");
         await rename(tempLocalState, targetLocalState);
+        copiedStateHash = expected;
       } catch (error) {
         await rm(tempLocalState, { force: true }).catch(() => {});
         throw error;
@@ -450,7 +465,27 @@ export async function migrateHomeDirectory(options: MigrateHomeOptions): Promise
       pendingLocalStateFrom: options.sourceElectron,
     });
   } catch (error) {
-    await rm(staging, { recursive: true, force: true }).catch(() => {});
+    // If publishing the bootstrap pointer failed, withdraw only the directory we just published.
+    // An independently replaced target or modified candidate must survive; never recursively remove the public path.
+    let mayRemoveStaging = !published;
+    if (published && rootIdentity) {
+      const current = lstatSync(inspection.target, { bigint: true, throwIfNoEntry: false });
+      const sameOwner =
+        transfer.targetId === null || verifiedHome(inspection.target, options.targetElectron)?.id === transfer.targetId;
+      if (current?.isDirectory() && current.dev === rootIdentity.dev && current.ino === rootIdentity.ino && sameOwner) {
+        await rename(inspection.target, staging);
+        if (copiedStateHash && (await digest(targetLocalState)) === copiedStateHash) await unlink(targetLocalState);
+        if (transfer.targetId) await unlink(join(options.targetElectron, HOME_MARKER));
+        mayRemoveStaging = (await fingerprint(staging)) === destinationHash.digest("hex");
+        await recordTransfer(options.targetElectron, {
+          ...transfer,
+          phase: "verified",
+          targetId: null,
+          removeOld: false,
+        });
+      }
+    }
+    if (mayRemoveStaging) await rm(staging, { recursive: true, force: true }).catch(() => {});
     if (targetRemoved && !existsSync(inspection.target)) {
       await mkdir(inspection.target, { recursive: true }).catch(() => {});
     }
