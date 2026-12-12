@@ -2,6 +2,8 @@
 
 内置文件读写与代码检索工具插件，往 `ctx.tools` 注册 6 个结构化编程工具：
 
+`write` 和 `edit` 与桌面保存、检查点恢复共用 [Host 的文件写入队列](../../../packages/text-io/README.md)。排队后重新确认目标路径，取消或路径改变会中止写入。
+
 | 工具 | 并发 | 说明 |
 |---|---|---|
 | `read` | `shared` | 1-based 分页读取文本文件（带行号）；自动识别 PNG/JPEG/GIF/WebP 图像并在模型支持视觉时按上限经 `ctx.resources` 缩放返回 |

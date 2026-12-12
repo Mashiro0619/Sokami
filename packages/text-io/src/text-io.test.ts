@@ -1,19 +1,21 @@
 // Tests for @sokami/text-io: binary detection, BOM/EOL formatting, SHA-256, and atomic file writes.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
   atomicWriteBytes,
   atomicWriteUtf8,
+  atomicWriteUtf8Sync,
   canonicalPathKey,
   detectTextFormat,
   encodeTextWithFormat,
   isLikelyBinary,
   isWithinPath,
   pathKey,
+  runWithFileLocks,
   sha256Hex,
   slicePrefixSafe,
   sliceSuffixSafe,
@@ -61,6 +63,53 @@ test("atomicWriteBytes and atomicWriteUtf8 create parent dirs, overwrite cleanly
     await atomicWriteBytes(target, raw);
     assert.deepEqual(new Uint8Array(readFileSync(target)), raw);
     assert.deepEqual(readdirSync(join(dir, "nested")), ["sample.txt"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("atomic replacement preserves POSIX access and execute bits even under umask", {
+  skip: process.platform === "win32",
+}, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sokami-mode-"));
+  try {
+    const file = join(dir, "build.sh");
+    await atomicWriteUtf8(file, "first");
+    chmodSync(file, 0o750);
+    await atomicWriteUtf8(file, "second");
+    assert.equal(statSync(file).mode & 0o777, 0o750);
+    atomicWriteUtf8Sync(file, "third");
+    assert.equal(statSync(file).mode & 0o777, 0o750);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("overlapping writes reserve every path and release the queue on failure", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sokami-lock-"));
+  try {
+    const a = join(dir, "a");
+    const b = join(dir, "b");
+    const gate = Promise.withResolvers<void>();
+    const order: string[] = [];
+    const failed = assert.rejects(
+      runWithFileLocks([b, a, b], async () => {
+        order.push("first");
+        await gate.promise;
+        throw new Error("write failed");
+      }),
+      /write failed/,
+    );
+    const queued = runWithFileLocks([a, b], async () => {
+      order.push("second");
+    });
+    await runWithFileLocks([join(dir, "c")], async () => {
+      order.push("independent");
+    });
+    assert.deepEqual(order, ["first", "independent"]);
+    gate.resolve();
+    await Promise.all([failed, queued]);
+    assert.equal(order.at(-1), "second");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

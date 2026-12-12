@@ -6,7 +6,7 @@ import { dirname, join, relative } from "node:path";
 import { isId, type JsonObject, type SessionId } from "@sokami/contracts";
 import type { ResourceService } from "@sokami/host-resources";
 import type { ToolDefinition, ToolExecutionContext, ToolResult, ToolService } from "@sokami/host-tools";
-import { atomicWriteUtf8, isLikelyBinary } from "@sokami/text-io";
+import { atomicWriteUtf8, isLikelyBinary, runWithFileLocks } from "@sokami/text-io";
 import { z } from "zod";
 import { applyEditsToText } from "./edit-engine.ts";
 import { parseRipgrepJson, runRipgrep } from "./ripgrep.ts";
@@ -187,6 +187,23 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
 
   const getReadSnapshot = (sessionId: SessionId, realPath: string): ReadSnapshot | undefined =>
     readSnapshots.get(sessionId)?.get(snapshotKey(realPath));
+
+  const writeLocked = async (
+    path: string,
+    ctx: ToolExecutionContext,
+    apply: (target: Extract<ReturnType<typeof resolveTarget>, { ok: true }>) => Promise<ToolResult>,
+  ): Promise<ToolResult> => {
+    const before = resolveTarget(path, ctx);
+    if (!before.ok) return errResult(before.message);
+    return runWithFileLocks([before.realPath], async () => {
+      ctx.signal.throwIfAborted();
+      const current = resolveTarget(path, ctx);
+      if (!current.ok) return errResult(current.message);
+      if (current.realPath !== before.realPath)
+        return errResult(`Target "${path}" changed while waiting to write. Read it again.`);
+      return apply(current);
+    });
+  };
 
   const isProtectedEntry = (absPath: string, ctx: ToolExecutionContext): boolean =>
     deps.tools.classifyProtectedPath(absPath, absPath, {
@@ -669,30 +686,29 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
       const parsed = writeParamsSchema.safeParse(args);
       if (!parsed.success)
         return errResult(`Invalid arguments for write: ${parsed.error.issues[0]?.message ?? "invalid"}`);
-      const validated = resolveTarget(parsed.data.path, ctx);
-      if (!validated.ok) return errResult(validated.message);
+      return writeLocked(parsed.data.path, ctx, async (validated) => {
+        if (validated.exists) {
+          const info = await stat(validated.realPath);
+          if (info.isDirectory()) return errResult(`Cannot overwrite directory "${parsed.data.path}".`);
+        }
 
-      if (validated.exists) {
-        const info = await stat(validated.realPath);
-        if (info.isDirectory()) return errResult(`Cannot overwrite directory "${parsed.data.path}".`);
-      }
+        await atomicWriteUtf8(validated.realPath, parsed.data.content);
+        const afterInfo = await stat(validated.realPath).catch(() => undefined);
+        if (afterInfo !== undefined) {
+          recordReadSnapshot(ctx.sessionId, validated.realPath, { mtimeMs: afterInfo.mtimeMs, size: afterInfo.size });
+        }
 
-      await atomicWriteUtf8(validated.realPath, parsed.data.content);
-      const afterInfo = await stat(validated.realPath).catch(() => undefined);
-      if (afterInfo !== undefined) {
-        recordReadSnapshot(ctx.sessionId, validated.realPath, { mtimeMs: afterInfo.mtimeMs, size: afterInfo.size });
-      }
-
-      const rel = displayRel(validated.lexicalPath, ctx.cwd);
-      const lineCount = parsed.data.content === "" ? 0 : parsed.data.content.split(/\r?\n/).length;
-      const byteCount = Buffer.byteLength(parsed.data.content, "utf8");
-      const action = validated.exists ? "Overwrote" : "Created";
-      return {
-        content: [{ type: "text", text: `${action} "${rel}" (${lineCount} lines, ${byteCount} bytes).` }],
-        isError: false,
-        paths: { modified: [validated.realPath] },
-        details: { path: rel, created: !validated.exists, lines: lineCount, bytes: byteCount },
-      };
+        const rel = displayRel(validated.lexicalPath, ctx.cwd);
+        const lineCount = parsed.data.content === "" ? 0 : parsed.data.content.split(/\r?\n/).length;
+        const byteCount = Buffer.byteLength(parsed.data.content, "utf8");
+        const action = validated.exists ? "Overwrote" : "Created";
+        return {
+          content: [{ type: "text", text: `${action} "${rel}" (${lineCount} lines, ${byteCount} bytes).` }],
+          isError: false,
+          paths: { modified: [validated.realPath] },
+          details: { path: rel, created: !validated.exists, lines: lineCount, bytes: byteCount },
+        };
+      });
     },
   };
 
@@ -724,64 +740,64 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
       const parsed = editParamsSchema.safeParse(args);
       if (!parsed.success)
         return errResult(`Invalid arguments for edit: ${parsed.error.issues[0]?.message ?? "invalid"}`);
-      const validated = resolveTarget(parsed.data.path, ctx);
-      if (!validated.ok) return errResult(validated.message);
-      if (!validated.exists) return errResult(`File does not exist: ${parsed.data.path}`);
+      return writeLocked(parsed.data.path, ctx, async (validated) => {
+        if (!validated.exists) return errResult(`File does not exist: ${parsed.data.path}`);
 
-      const info = await stat(validated.realPath);
-      if (info.isDirectory()) return errResult(`Cannot edit directory "${parsed.data.path}".`);
-      if (info.size > MAX_TEXT_FILE_BYTES)
-        return errResult(`File "${parsed.data.path}" is too large to edit (${info.size} bytes).`);
+        const info = await stat(validated.realPath);
+        if (info.isDirectory()) return errResult(`Cannot edit directory "${parsed.data.path}".`);
+        if (info.size > MAX_TEXT_FILE_BYTES)
+          return errResult(`File "${parsed.data.path}" is too large to edit (${info.size} bytes).`);
 
-      // Reject stale edits if the file changed externally after this session previously read it!
-      const prevSnap = getReadSnapshot(ctx.sessionId, validated.realPath);
-      if (prevSnap !== undefined && (prevSnap.mtimeMs !== info.mtimeMs || prevSnap.size !== info.size)) {
-        return errResult(
-          `File "${parsed.data.path}" was modified on disk since it was last read in this session. Call read first to inspect the latest contents before editing.`,
-        );
-      }
+        // Reject stale edits if the file changed externally after this session previously read it!
+        const prevSnap = getReadSnapshot(ctx.sessionId, validated.realPath);
+        if (prevSnap !== undefined && (prevSnap.mtimeMs !== info.mtimeMs || prevSnap.size !== info.size)) {
+          return errResult(
+            `File "${parsed.data.path}" was modified on disk since it was last read in this session. Call read first to inspect the latest contents before editing.`,
+          );
+        }
 
-      const rawBuf = await readFile(validated.realPath);
-      if (isLikelyBinary(rawBuf)) return errResult(`"${parsed.data.path}" appears to be a binary file.`);
-      const originalRaw = rawBuf.toString("utf8");
-      const rel = displayRel(validated.lexicalPath, ctx.cwd);
+        const rawBuf = await readFile(validated.realPath);
+        if (isLikelyBinary(rawBuf)) return errResult(`"${parsed.data.path}" appears to be a binary file.`);
+        const originalRaw = rawBuf.toString("utf8");
+        const rel = displayRel(validated.lexicalPath, ctx.cwd);
 
-      const hunks = [
-        {
-          oldText: parsed.data.oldText,
-          newText: parsed.data.newText,
-          ...(parsed.data.replaceAll === undefined ? {} : { replaceAll: parsed.data.replaceAll }),
-        },
-      ];
-
-      const applied = applyEditsToText(originalRaw, hunks, rel);
-      if (!applied.ok) return errResult(applied.error);
-
-      await atomicWriteUtf8(validated.realPath, applied.updated);
-      const afterInfo = await stat(validated.realPath).catch(() => undefined);
-      if (afterInfo !== undefined) {
-        recordReadSnapshot(ctx.sessionId, validated.realPath, { mtimeMs: afterInfo.mtimeMs, size: afterInfo.size });
-      }
-
-      const details: JsonObject = {
-        path: rel,
-        replacements: applied.replacements,
-        fuzzyUsed: applied.fuzzyUsed,
-        addedLines: applied.addedLines,
-        removedLines: applied.removedLines,
-        diff: applied.diff,
-      };
-      return {
-        content: [
+        const hunks = [
           {
-            type: "text",
-            text: `Edited "${rel}" (${applied.replacements} replacement(s), +${applied.addedLines} -${applied.removedLines}).\n\n${applied.diff}`,
+            oldText: parsed.data.oldText,
+            newText: parsed.data.newText,
+            ...(parsed.data.replaceAll === undefined ? {} : { replaceAll: parsed.data.replaceAll }),
           },
-        ],
-        isError: false,
-        paths: { modified: [validated.realPath] },
-        details,
-      };
+        ];
+
+        const applied = applyEditsToText(originalRaw, hunks, rel);
+        if (!applied.ok) return errResult(applied.error);
+
+        await atomicWriteUtf8(validated.realPath, applied.updated);
+        const afterInfo = await stat(validated.realPath).catch(() => undefined);
+        if (afterInfo !== undefined) {
+          recordReadSnapshot(ctx.sessionId, validated.realPath, { mtimeMs: afterInfo.mtimeMs, size: afterInfo.size });
+        }
+
+        const details: JsonObject = {
+          path: rel,
+          replacements: applied.replacements,
+          fuzzyUsed: applied.fuzzyUsed,
+          addedLines: applied.addedLines,
+          removedLines: applied.removedLines,
+          diff: applied.diff,
+        };
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Edited "${rel}" (${applied.replacements} replacement(s), +${applied.addedLines} -${applied.removedLines}).\n\n${applied.diff}`,
+            },
+          ],
+          isError: false,
+          paths: { modified: [validated.realPath] },
+          details,
+        };
+      });
     },
   };
 

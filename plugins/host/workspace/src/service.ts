@@ -4,10 +4,17 @@ import { constants as fsConstants, mkdirSync } from "node:fs";
 import { cp, lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative } from "node:path";
 import { type Context, Service } from "@deepseek-ai/cordis";
-import { KeyedMutex, type ProjectId, type SessionId, SokamiError } from "@sokami/contracts";
+import { type ProjectId, type SessionId, SokamiError } from "@sokami/contracts";
 import type { ProjectService } from "@sokami/host-projects";
 import type { ToolService } from "@sokami/host-tools";
-import { atomicWriteBytes, detectTextFormat, encodeTextWithFormat, isLikelyBinary, sha256Hex } from "@sokami/text-io";
+import {
+  atomicWriteBytes,
+  detectTextFormat,
+  encodeTextWithFormat,
+  isLikelyBinary,
+  runWithFileLocks,
+  sha256Hex,
+} from "@sokami/text-io";
 import { findProjectFiles } from "./find-files.ts";
 import {
   type WorkspaceEntry,
@@ -128,19 +135,11 @@ function compareEntries(a: WorkspaceEntry, b: WorkspaceEntry): number {
 export class WorkspaceService extends Service {
   private readonly deps: WorkspaceServiceDeps;
   private readonly maxReadBytes: number;
-  private readonly writeLocks = new KeyedMutex();
 
   constructor(ctx: Context, deps: WorkspaceServiceDeps) {
     super(ctx, "workspace");
     this.deps = deps;
     this.maxReadBytes = deps.maxReadBytes ?? WorkspaceLimits.maxReadBytes;
-  }
-
-  /** Serializes optimistic-lock read-check-write sequences per canonical path so concurrent saves never race. */
-  private withPathWriteLock<T>(canonicalPath: string, task: () => Promise<T>): Promise<T> {
-    const key =
-      process.platform === "win32" || process.platform === "darwin" ? canonicalPath.toLowerCase() : canonicalPath;
-    return this.writeLocks.run(key, task);
   }
 
   private resolveWorkspaceRoot(
@@ -376,7 +375,7 @@ export class WorkspaceService extends Service {
 
     for (let attempt = 0; attempt < MAX_LOCK_RETRIES; attempt += 1) {
       let nextLockPath: string | null = null;
-      const result = await this.withPathWriteLock<WorkspaceWriteFileResult | null>(lockPath, async () => {
+      const result = await runWithFileLocks<WorkspaceWriteFileResult | null>([lockPath], async () => {
         // Re-resolve inside the per-path critical section so `exists` reflects any preceding serialized write
         // and symlink target changes re-acquire the lock for the true destination path.
         const target = this.resolveInsideProject(projectId, relPath, sessionId, { allowCreate: true });

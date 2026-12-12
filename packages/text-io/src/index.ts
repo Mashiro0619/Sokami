@@ -2,8 +2,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import {
-  type BigIntStats,
-  constants as fsConstants,
+  chmodSync,
   lstatSync,
   mkdirSync,
   readlinkSync,
@@ -12,7 +11,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { lstat, mkdir, open, rename, unlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 
 const SYNC_RETRY_WAIT_BUF = new Int32Array(new SharedArrayBuffer(4));
@@ -59,56 +58,61 @@ export function sha256Hex(data: Uint8Array | string): string {
   return createHash("sha256").update(data).digest("hex");
 }
 
-/** Atomically writes raw bytes via a sibling temp file + rename, retrying transient Windows `EPERM`/`EBUSY` locks. */
+// The editor, file tools and checkpoint restore share one queue per physical file in this Host.
+const pendingWrites = new Map<string, Promise<void>>();
+
+/** Reserve the whole set before awaiting any previous writer. Never re-enter a held path. */
+export async function runWithFileLocks<T>(paths: readonly string[], task: () => Promise<T>): Promise<T> {
+  const keys = [
+    ...new Set(
+      paths.map((path) => {
+        const key = canonicalPathKey(path);
+        if (!key) throw new Error(`Cannot identify write target "${path}"`);
+        return process.platform === "darwin" ? key.toLowerCase() : key;
+      }),
+    ),
+  ].sort();
+  const predecessors = new Set(keys.map((key) => pendingWrites.get(key)));
+  const { promise, resolve: release } = Promise.withResolvers<void>();
+  for (const key of keys) pendingWrites.set(key, promise);
+  try {
+    await Promise.all(predecessors);
+    return await task();
+  } finally {
+    for (const key of keys) {
+      if (pendingWrites.get(key) === promise) pendingWrites.delete(key);
+    }
+    release();
+  }
+}
+
+/** Replace only by rename. A locked file must stay intact, even if disk space runs out during a retry. */
 export async function atomicWriteBytes(targetPath: string, data: Uint8Array): Promise<void> {
   const dir = dirname(targetPath);
   await mkdir(dir, { recursive: true });
   const tempPath = join(dir, `.sokami-tmp-${randomBytes(8).toString("hex")}`);
   try {
-    await writeFile(tempPath, data);
-    let lastError: unknown;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    const existing =
+      process.platform === "win32"
+        ? undefined
+        : await lstat(targetPath).catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== "ENOENT") throw error;
+            return undefined;
+          });
+    const mode = existing?.isFile() ? existing.mode & 0o777 : undefined;
+    await writeFile(tempPath, data, { flag: "wx", mode });
+    if (mode !== undefined) await chmod(tempPath, mode);
+    for (let attempt = 1; ; attempt++) {
       try {
         await rename(tempPath, targetPath);
         return;
       } catch (error) {
-        lastError = error;
         const code = (error as NodeJS.ErrnoException)?.code;
-        if (code !== "EPERM" && code !== "EBUSY") throw error;
-        await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
+        if (process.platform !== "win32" || attempt >= 4 || (code !== "EPERM" && code !== "EBUSY" && code !== "EACCES"))
+          throw error;
+        await new Promise((resolve) => setTimeout(resolve, 25 * attempt));
       }
     }
-    // Fail-closed re-check before non-atomic Windows EPERM/EBUSY fallback: only `ENOENT` maps to `null`.
-    let existing: BigIntStats | null;
-    try {
-      existing = await lstat(targetPath, { bigint: true });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
-        existing = null;
-      } else {
-        throw lastError ?? error;
-      }
-    }
-    if (existing === null) {
-      await rename(tempPath, targetPath);
-      return;
-    }
-    if (existing.isSymbolicLink() || !existing.isFile() || existing.nlink > 1n) {
-      throw lastError ?? new Error(`Refusing non-atomic fallback write to unsafe target "${targetPath}"`);
-    }
-    const noFollow = (fsConstants as { O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0;
-    const handle = await open(targetPath, fsConstants.O_WRONLY | noFollow);
-    try {
-      const fdStat = await handle.stat({ bigint: true });
-      if (!fdStat.isFile() || fdStat.nlink > 1n || fdStat.dev !== existing.dev || fdStat.ino !== existing.ino) {
-        throw lastError ?? new Error(`Refusing non-atomic fallback write to unsafe target "${targetPath}"`);
-      }
-      await handle.truncate(0);
-      await handle.writeFile(data);
-    } finally {
-      await handle.close();
-    }
-    await unlink(tempPath).catch(() => {});
   } catch (error) {
     await unlink(tempPath).catch(() => {});
     throw error;
@@ -125,7 +129,10 @@ export function atomicWriteUtf8Sync(filePath: string, content: string): void {
   mkdirSync(dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
   try {
-    writeFileSync(tmp, content, "utf8");
+    const existing = process.platform === "win32" ? undefined : lstatSync(filePath, { throwIfNoEntry: false });
+    const mode = existing?.isFile() ? existing.mode & 0o777 : undefined;
+    writeFileSync(tmp, content, { flag: "wx", mode });
+    if (mode !== undefined) chmodSync(tmp, mode);
     const maxAttempts = process.platform === "win32" ? 6 : 2;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
