@@ -2,7 +2,7 @@ package com.mashiro.sokami.localagent
 
 import android.database.sqlite.SQLiteDatabase
 
-/** SQLite DDL & idempotent schema v1..v7 migrations for [SqliteLocalAgentStore]. */
+/** SQLite DDL & idempotent migrations for [SqliteLocalAgentStore]. */
 internal object LocalStoreSchema {
     const val SCHEMA_VERSION = 7
 
@@ -143,6 +143,22 @@ internal object LocalStoreSchema {
             """.trimIndent(),
         )
         createSchemaV5Tables(db)
+        createPendingInputs(db)
+    }
+
+    private fun createPendingInputs(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS pending_inputs (
+                id TEXT PRIMARY KEY NOT NULL,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                text TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                attachments_json TEXT NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_pending_session ON pending_inputs(session_id)")
     }
 
     private fun createSchemaV5Tables(db: SQLiteDatabase) {
@@ -260,5 +276,6 @@ internal object LocalStoreSchema {
                 db.execSQL("ALTER TABLE sessions ADD COLUMN parent_session_id TEXT")
             }
         }
+        if (oldVersion < 8) createPendingInputs(db)
     }
 }

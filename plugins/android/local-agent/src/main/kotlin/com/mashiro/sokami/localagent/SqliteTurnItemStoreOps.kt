@@ -292,6 +292,9 @@ internal class SqliteTurnItemStoreOps(
                 cv.put("seq", seq)
                 db.insertOrThrow("items", null, cv)
             }
+            if (item is ConversationItem.UserMessage) {
+                db.delete("pending_inputs", "session_id = ? AND id = ?", arrayOf(sessionId, item.id))
+            }
             db.delete("items_fts", "item_id = ?", arrayOf(item.id))
             if (ftsText.isNotBlank()) {
                 val fcv = ContentValues().apply {

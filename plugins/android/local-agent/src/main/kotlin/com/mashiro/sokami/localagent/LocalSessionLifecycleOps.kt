@@ -32,6 +32,7 @@ internal suspend fun LocalAndroidBackend.deleteSessionImpl(sessionId: String): R
     try {
         steerQueues.remove(sessionId)
         nextTurnQueues.remove(sessionId)
+        pausedInputs.remove(sessionId)
         sessionAllowedTools.remove(sessionId)
         cancelPendingForSession(sessionId)
         job?.cancelAndJoin()
@@ -42,13 +43,12 @@ internal suspend fun LocalAndroidBackend.deleteSessionImpl(sessionId: String): R
         var seq: Long? = null
         sessionMutex(sessionId).withLock {
             val remaining = withContext(Dispatchers.IO) {
-                attachmentStorage.deleteSessionAttachments(sessionId)
+                store.deleteSession(sessionId)
                 store.setKv("session_prompt_snapshot:$sessionId", null)
                 store.setKv("session_prompt_rev:$sessionId", null)
                 store.setKv("session_prompt_body:$sessionId", null)
                 store.setKv("session_renamed:$sessionId", null)
                 store.setKv("session_autotitled:$sessionId", null)
-                store.deleteSession(sessionId)
                 store.listSessions()
             }
             _state.update { cur ->
@@ -77,6 +77,7 @@ internal suspend fun LocalAndroidBackend.deleteSessionImpl(sessionId: String): R
             loadSessionIo(loadId, expectedSeq = seq)
         }
         notifyRunningCount()
+        withContext(Dispatchers.IO) { attachmentStorage.deleteSessionAttachments(sessionId) }
     } finally {
         synchronized(turnLock) {
             deletingSessions.remove(sessionId)
@@ -115,29 +116,39 @@ internal suspend fun LocalAndroidBackend.sendMessageWithMutexHeld(
         error("This session contains encrypted items whose Keystore key was lost and is read-only.")
     }
 
-    val jobToStart: Job? = synchronized(turnLock) {
-        if (sid in deletingSessions) error("Session is being deleted")
-        val cur = runningJobs[sid]
-        // Use `!cur.isCompleted` instead of `isActive` so CoroutineStart.LAZY `New` jobs prevent concurrent double turns (P0-6)!
-        if (cur != null && !cur.isCompleted) {
-            val effectiveMode = queueMode ?: QueueMode.STEER
-            val queued = LocalAndroidBackend.QueuedTurnInput(text = effectiveText, mode = effectiveMode, attachments = attachments)
-            when (effectiveMode) {
-                QueueMode.STEER -> steerQueues.getOrPut(sid) { ConcurrentLinkedQueue() }.add(queued)
-                QueueMode.QUEUE -> nextTurnQueues.getOrPut(sid) { ConcurrentLinkedQueue() }.add(queued)
+    val input = LocalAgentStore.PendingInput(
+        LocalAndroidBackend.newId("itm"), sid, effectiveText, queueMode ?: QueueMode.STEER,
+        attachments.map { it.copy(base64Data = "") },
+    )
+    withContext(Dispatchers.IO) {
+        attachmentStorage.persistItemAttachments(sid, input.id, attachments)
+        val jobToStart = try {
+            synchronized(turnLock) {
+                check(sid !in deletingSessions) { "Session is being deleted" }
+                val running = runningJobs[sid]?.isCompleted == false
+                check(running || sid !in compactingSessions) { "Cannot start a turn during compaction" }
+                store.enqueueInput(input)
+                if (running) {
+                    val queue = if (input.mode == QueueMode.STEER) steerQueues else nextTurnQueues
+                    queue.getOrPut(sid) { ConcurrentLinkedQueue() }.add(input)
+                    null
+                } else {
+                    createTurnJobLocked(sid, input, UserMessageDelivery.NORMAL)
+                }
             }
-            syncQueuedCount(sid)
-            null
-        } else if (sid in compactingSessions) {
-            error("Cannot start a turn while context compaction is running")
-        } else {
-            createTurnJobLocked(sid, effectiveText, UserMessageDelivery.NORMAL, attachments)
+        } catch (failure: Exception) {
+            if (attachments.isNotEmpty() && store.pendingInputs().none { it.id == input.id }) {
+                attachmentStorage.removeCachedAttachments(sid, input.id)
+                java.nio.file.Files.deleteIfExists(attachmentStorage.attachmentFile(sid, input.id).toPath())
+            }
+            throw failure
         }
-    }
-    if (jobToStart != null) {
-        // Start BEFORE calling `notifyRunningCount()` so foreground service sees live job immediately (P0-6)!
-        jobToStart.start()
-        notifyRunningCount()
+        if (jobToStart == null) {
+            syncQueuedCount(sid)
+        } else {
+            jobToStart.start()
+            notifyRunningCount()
+        }
     }
 }
 
@@ -193,15 +204,27 @@ internal suspend fun LocalAndroidBackend.forkSessionImpl(sessionId: String): Res
                 parentSessionId = source.id,
                 tags = source.tags,
             )
-            val itemMap = store.forkSessionCopy(sessionId, forked)
-            // Copy persisted user attachment blobs to the forked session directory.
-            for ((oldItemId, newItemId) in itemMap) {
-                val srcFile = attachmentStorage.attachmentFile(sessionId, oldItemId)
-                if (srcFile.isFile) {
-                    val dstFile = attachmentStorage.attachmentFile(forked.id, newItemId)
-                    dstFile.parentFile?.mkdirs()
-                    runCatching { srcFile.copyTo(dstFile, overwrite = true) }.getOrNull()
+            val copiedIds = mutableMapOf<String, String>()
+            try {
+                for (entry in sourceContent.turns) {
+                    for (item in entry.items.filterIsInstance<ConversationItem.UserMessage>()) {
+                        currentCoroutineContext().ensureActive()
+                        val files = attachmentStorage.loadUserAttachments(sessionId, item, fromDisk = true)
+                        if (files.isEmpty()) continue
+                        val newId = LocalAndroidBackend.newId("itm")
+                        attachmentStorage.persistItemAttachments(forked.id, newId, files)
+                        copiedIds[item.id] = newId
+                    }
                 }
+                currentCoroutineContext().ensureActive()
+                store.forkSessionCopy(sessionId, forked, copiedIds)
+            } catch (failure: Exception) {
+                try {
+                    attachmentStorage.deleteSessionAttachments(forked.id)
+                } catch (cleanup: Exception) {
+                    failure.addSuppressed(cleanup)
+                }
+                throw failure
             }
             reloadMetadataSync()
             loadSessionSync(forked.id, expectedSeq = seq)
@@ -390,7 +413,7 @@ internal suspend fun LocalAndroidBackend.retryTurnImpl(turnId: String): Result<U
             val targetTurn = content.turns.firstOrNull { it.turn.id == turnId } ?: error("Turn not found")
             val userMsg = targetTurn.items.firstOrNull { it is ConversationItem.UserMessage } as? ConversationItem.UserMessage
                 ?: error("Turn has no user message to retry")
-            val atts = attachmentStorage.loadItemAttachments(sid, userMsg.id, maxOf(userMsg.attachmentCount, userMsg.attachmentRefs.size))
+            val atts = attachmentStorage.loadUserAttachments(sid, userMsg, fromDisk = true)
             // Re-check active session right before destructive delete.
             if (_state.value.activeSessionId != sid || selectionSeq.get() != retrySeq) {
                 error("Active session changed before retry completed")
@@ -431,7 +454,7 @@ internal suspend fun LocalAndroidBackend.editTurnImpl(turnId: String, newText: S
             val targetTurn = content.turns.firstOrNull { it.turn.id == turnId } ?: error("Turn not found")
             val userMsg = targetTurn.items.firstOrNull { it is ConversationItem.UserMessage } as? ConversationItem.UserMessage
             val atts = if (userMsg != null) {
-                attachmentStorage.loadItemAttachments(sid, userMsg.id, maxOf(userMsg.attachmentCount, userMsg.attachmentRefs.size))
+                attachmentStorage.loadUserAttachments(sid, userMsg, fromDisk = true)
             } else emptyList()
             // Re-check active session right before destructive delete.
             if (_state.value.activeSessionId != sid || selectionSeq.get() != editSeq) {

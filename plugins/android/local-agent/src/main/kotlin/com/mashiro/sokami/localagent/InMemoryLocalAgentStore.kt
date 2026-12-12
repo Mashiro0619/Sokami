@@ -11,6 +11,7 @@ import com.mashiro.sokami.core.MemoryDocument
 import com.mashiro.sokami.core.ModelConfig
 import com.mashiro.sokami.core.ModelProviderConfig
 import com.mashiro.sokami.core.PermissionMode
+import com.mashiro.sokami.core.QueueMode
 import com.mashiro.sokami.core.PlanProposalStatus
 import com.mashiro.sokami.core.ReasoningLevel
 import com.mashiro.sokami.core.SearchHit
@@ -42,6 +43,25 @@ class InMemoryLocalAgentStore : LocalAgentStore {
     private val mcpCachedTools = mutableMapOf<String, List<McpToolSpec>>()
     private val contextResetSeqs = mutableMapOf<String, Long>()
     private val compactionSummaries = mutableMapOf<String, String>()
+    private val pending = linkedMapOf<String, LocalAgentStore.PendingInput>()
+
+    @Synchronized override fun enqueueInput(input: LocalAgentStore.PendingInput) {
+        check(input.sessionId in sessions && input.id !in pending)
+        pending[input.id] = input
+    }
+
+    @Synchronized override fun pendingInputs(): List<LocalAgentStore.PendingInput> = pending.values.toList()
+
+    @Synchronized override fun removeInput(sessionId: String, id: String) {
+        check(pending[id]?.sessionId == sessionId)
+        pending.remove(id)
+    }
+
+    @Synchronized override fun moveInput(sessionId: String, id: String, mode: QueueMode) {
+        val current = pending.getValue(id)
+        check(current.sessionId == sessionId)
+        pending[id] = current.copy(mode = mode)
+    }
     private val drafts = mutableMapOf<String, String>()
     private val compactionsBySession = mutableMapOf<String, MutableList<CompactionCheckpoint>>()
     private val memories = linkedMapOf<String, MemoryDocument>()
@@ -231,6 +251,7 @@ class InMemoryLocalAgentStore : LocalAgentStore {
         seqs.remove(sessionId)
         contextResetSeqs.remove(sessionId)
         compactionSummaries.remove(sessionId)
+        pending.entries.removeIf { it.value.sessionId == sessionId }
         compactionsBySession.remove(sessionId)
         drafts.remove(sessionId)
         drafts.remove("local:$sessionId")
@@ -296,9 +317,8 @@ class InMemoryLocalAgentStore : LocalAgentStore {
     }
 
     @Synchronized
-    override fun forkSessionCopy(sourceSessionId: String, newSummary: SessionSummary): Map<String, String> {
-        if (sourceSessionId !in sessions) return emptyMap()
-        val itemIdMap = linkedMapOf<String, String>()
+    override fun forkSessionCopy(sourceSessionId: String, newSummary: SessionSummary, attachmentItemIds: Map<String, String>) {
+        check(sourceSessionId in sessions)
         val turnIdMap = linkedMapOf<String, String>()
         val srcTurns = turns.values.filter { it.first == sourceSessionId }.map { it.second }.sortedBy { it.startedAt }
         var lastTurn: LastTurnSummary? = null
@@ -334,11 +354,9 @@ class InMemoryLocalAgentStore : LocalAgentStore {
         val srcItems = rawItems.values.filter { it.sessionId == sourceSessionId }.sortedBy { it.seq }
         for (r in srcItems) {
             val newTid = turnIdMap[r.turnId] ?: continue
-            val newIid = "itm_${UUID.randomUUID().toString().replace("-", "").take(16)}"
-            itemIdMap[r.id] = newIid
+            val newIid = attachmentItemIds[r.id] ?: LocalAndroidBackend.newId("itm")
             rawItems[newIid] = r.copy(id = newIid, sessionId = newSummary.id, turnId = newTid)
         }
-        return itemIdMap
     }
 
     @Synchronized override fun getDraft(sessionKey: String): String = drafts[sessionKey].orEmpty()
@@ -423,6 +441,7 @@ class InMemoryLocalAgentStore : LocalAgentStore {
         if (sessionId !in sessions) return 0L
         val seq = nextSeq(sessionId)
         upsertItem(sessionId, turnId, item, seq)
+        if (item is ConversationItem.UserMessage) pending.remove(item.id)
         return seq
     }
 

@@ -382,6 +382,7 @@
     <string name="chat_tokens_fmt">输入 %1$d · 输出 %2$d</string>
     <string name="chat_cache_hit_fmt">缓存命中 %1$d%%</string>
     <string name="chat_queue_promote">插话发送</string>
+    <string name="chat_queue_resume">立即发送</string>
     <string name="chat_queue_remove">移除</string>
     <string name="chat_diff_title">本次会话文件变更</string>
     <string name="chat_diff_empty">本次会话尚未产生文件修改。</string>

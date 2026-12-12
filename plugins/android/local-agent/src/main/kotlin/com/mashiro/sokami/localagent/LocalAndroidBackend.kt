@@ -186,13 +186,6 @@ class LocalAndroidBackend(
     )
     val promptSettings: StateFlow<PromptSettingsSnapshot> = _promptSettings.asStateFlow()
 
-    internal data class QueuedTurnInput(
-        val id: String = newId("que"),
-        val text: String,
-        val mode: QueueMode = QueueMode.STEER,
-        val attachments: List<ChatAttachment> = emptyList(),
-    )
-
     private val attachmentsRootDir: File = File(skillsDir.parentFile ?: skillsDir, "attachments")
     internal val turnLock = Any()
     internal val sessionMutexes = ConcurrentHashMap<String, Mutex>()
@@ -205,8 +198,9 @@ class LocalAndroidBackend(
     internal val autoTitleJobs = ConcurrentHashMap<String, Job>()
     internal val deletingSessions = ConcurrentHashMap.newKeySet<String>()
     internal val sessionAllowedTools = ConcurrentHashMap<String, MutableSet<String>>()
-    internal val steerQueues = ConcurrentHashMap<String, ConcurrentLinkedQueue<QueuedTurnInput>>()
-    internal val nextTurnQueues = ConcurrentHashMap<String, ConcurrentLinkedQueue<QueuedTurnInput>>()
+    internal val steerQueues = ConcurrentHashMap<String, ConcurrentLinkedQueue<LocalAgentStore.PendingInput>>()
+    internal val nextTurnQueues = ConcurrentHashMap<String, ConcurrentLinkedQueue<LocalAgentStore.PendingInput>>()
+    internal val pausedInputs = ConcurrentHashMap<String, ConcurrentLinkedQueue<LocalAgentStore.PendingInput>>()
     internal val selectionSeq = AtomicLong(0L)
     internal val attachmentStorage = LocalAttachmentStorage(attachmentsRootDir, json)
     internal val workspaceReader = LocalWorkspaceReader(workspaceEngine)
@@ -245,6 +239,9 @@ class LocalAndroidBackend(
         skillsDir.mkdirs()
         // Crash recovery: mark any leftover `running` turn interrupted WITHOUT replaying device actions!
         store.recoverInterruptedTurns(System.currentTimeMillis(), interruptedBgMessage)
+        for (input in store.pendingInputs()) {
+            pausedInputs.getOrPut(input.sessionId) { ConcurrentLinkedQueue() }.add(input)
+        }
         reloadMetadataSync()
         val firstId = _state.value.sessions.firstOrNull { it.archivedAt == null }?.id
         if (firstId != null && selectionSeq.get() == initSeq) {
@@ -342,7 +339,19 @@ class LocalAndroidBackend(
         nextTurnQueues[sessionId]?.forEach { q ->
             out.add(QueuedMessageItem(q.id, q.text, QueueMode.QUEUE, q.attachments.size))
         }
+        pausedInputs[sessionId]?.forEach { q ->
+            out.add(QueuedMessageItem(q.id, q.text, q.mode, q.attachments.size, paused = true))
+        }
         return out
+    }
+
+    internal fun pausePendingInputs(sessionId: String) {
+        synchronized(turnLock) {
+            val paused = pausedInputs.getOrPut(sessionId) { ConcurrentLinkedQueue() }
+            steerQueues.remove(sessionId)?.let { paused.addAll(it) }
+            nextTurnQueues.remove(sessionId)?.let { paused.addAll(it) }
+        }
+        syncQueuedCount(sessionId)
     }
 
     internal fun syncQueuedCount(sessionId: String) {
@@ -603,30 +612,48 @@ class LocalAndroidBackend(
         withContext(Dispatchers.IO) { store.setDraft("local:${sessionId ?: "__new__"}", text) }
     }
 
+    private fun pendingQueue(sessionId: String, id: String) =
+        listOfNotNull(steerQueues[sessionId], nextTurnQueues[sessionId], pausedInputs[sessionId])
+            .firstOrNull { queue -> queue.any { it.id == id } } ?: error("Queued message not found")
+
     override suspend fun removeQueuedMessage(messageId: String): Result<Unit> = suspendRunCatching {
         val sid = _state.value.activeSessionId ?: error("No active session")
-        synchronized(turnLock) {
-            steerQueues[sid]?.removeIf { it.id == messageId }
-            nextTurnQueues[sid]?.removeIf { it.id == messageId }
+        withContext(Dispatchers.IO) {
+            synchronized(turnLock) {
+                val queue = pendingQueue(sid, messageId)
+                store.removeInput(sid, messageId)
+                queue.removeIf { it.id == messageId }
+            }
+            syncQueuedCount(sid)
+            attachmentStorage.removeCachedAttachments(sid, messageId)
+            java.nio.file.Files.deleteIfExists(attachmentStorage.attachmentFile(sid, messageId).toPath())
         }
-        syncQueuedCount(sid)
     }
 
     override suspend fun promoteQueuedMessage(messageId: String, mode: QueueMode): Result<Unit> = suspendRunCatching {
         val sid = _state.value.activeSessionId ?: error("No active session")
-        synchronized(turnLock) {
-            val fromSteer = steerQueues[sid]?.firstOrNull { it.id == messageId }
-            val fromNext = nextTurnQueues[sid]?.firstOrNull { it.id == messageId }
-            val found = fromSteer ?: fromNext ?: error("Queued message not found")
-            if (fromSteer != null) steerQueues[sid]?.remove(fromSteer)
-            if (fromNext != null) nextTurnQueues[sid]?.remove(fromNext)
-            val moved = found.copy(mode = mode)
-            when (mode) {
-                QueueMode.STEER -> steerQueues.getOrPut(sid) { ConcurrentLinkedQueue() }.add(moved)
-                QueueMode.QUEUE -> nextTurnQueues.getOrPut(sid) { ConcurrentLinkedQueue() }.add(moved)
+        sessionMutex(sid).withLock {
+            withContext(Dispatchers.IO) {
+                val job = synchronized(turnLock) {
+                    check(sid !in deletingSessions && sid !in compactingSessions) { "Session is busy" }
+                    val queue = pendingQueue(sid, messageId)
+                    val input = queue.first { it.id == messageId }
+                    store.moveInput(sid, messageId, mode)
+                    queue.remove(input)
+                    val moved = input.copy(mode = mode)
+                    if (runningJobs[sid]?.isCompleted != false) {
+                        createTurnJobLocked(sid, moved, UserMessageDelivery.QUEUE)
+                    } else {
+                        val target = if (mode == QueueMode.STEER) steerQueues else nextTurnQueues
+                        target.getOrPut(sid) { ConcurrentLinkedQueue() }.add(moved)
+                        null
+                    }
+                }
+                job?.start()
+                syncQueuedCount(sid)
+                notifyRunningCount()
             }
         }
-        syncQueuedCount(sid)
     }
 
     override suspend fun sendMessage(
@@ -637,7 +664,7 @@ class LocalAndroidBackend(
     ): Result<Unit> = suspendRunCatching {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return@suspendRunCatching
-        val effectiveText = trimmed.ifEmpty { "[Image attachment]" }
+        val effectiveText = trimmed.ifEmpty { if (attachments.all { it.isImage }) "[Image attachment]" else "[File attachment]" }
         val sid = _state.value.activeSessionId ?: error("No active session")
         if (expectedSessionId != null && sid != expectedSessionId) {
             error("Active session changed before send completed")
@@ -677,10 +704,7 @@ class LocalAndroidBackend(
     }
 
     private fun interruptSession(sessionId: String) {
-        // Clear pending steer / next-turn queues so stale drafts never ambush later messages (P2-34).
-        steerQueues.remove(sessionId)
-        nextTurnQueues.remove(sessionId)
-        syncQueuedCount(sessionId)
+        pausePendingInputs(sessionId)
         cancelPendingForSession(sessionId)
         runningJobs[sessionId]?.cancel(CancellationException("Interrupted by user"))
     }

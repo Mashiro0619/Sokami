@@ -408,10 +408,9 @@ internal class SqliteSessionStoreOps(
         }
     }
 
-    fun forkSessionCopy(sourceSessionId: String, newSummary: SessionSummary): Map<String, String> {
+    fun forkSessionCopy(sourceSessionId: String, newSummary: SessionSummary, attachmentItemIds: Map<String, String>) {
         return synchronized(writeLock) {
         val db = helper.writableDatabase
-        val itemIdMap = linkedMapOf<String, String>()
         db.beginTransaction()
         try {
             var permMode = PermissionMode.WORKSPACE_AUTO.wireValue
@@ -431,10 +430,7 @@ internal class SqliteSessionStoreOps(
                     compactSummary = if (c.isNull(3)) null else c.getString(3)
                 }
             }
-            if (!exists) {
-                db.setTransactionSuccessful()
-                return emptyMap()
-            }
+            check(exists) { "Session not found" }
             val turnIdMap = linkedMapOf<String, String>()
             val turnsToCopy = mutableListOf<ContentValues>()
             var lastTurnId: String? = null
@@ -497,8 +493,7 @@ internal class SqliteSessionStoreOps(
                 while (c.moveToNext()) {
                     val oldIid = c.getString(0)
                     val newTid = turnIdMap[c.getString(1)] ?: continue
-                    val newIid = "itm_${UUID.randomUUID().toString().replace("-", "").take(16)}"
-                    itemIdMap[oldIid] = newIid
+                    val newIid = attachmentItemIds[oldIid] ?: LocalAndroidBackend.newId("itm")
                     val icv = ContentValues().apply {
                         put("id", newIid)
                         put("session_id", newSummary.id)
@@ -583,7 +578,6 @@ internal class SqliteSessionStoreOps(
                 )
             }
             db.setTransactionSuccessful()
-            itemIdMap
         } finally {
             db.endTransaction()
         }

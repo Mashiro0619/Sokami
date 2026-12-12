@@ -5,16 +5,10 @@ import com.mashiro.sokami.core.ConversationItem
 import com.mashiro.sokami.core.SessionContent
 import com.mashiro.sokami.core.UserAttachmentRef
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.put
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.Base64
 
 /** Bounded LRU cache and private disk storage for local session user attachments. */
 internal class LocalAttachmentStorage(
@@ -65,69 +59,81 @@ internal class LocalAttachmentStorage(
         return File(File(attachmentsRootDir, safeSid), "$safeIid.json")
     }
 
+    private fun validate(attachments: List<ChatAttachment>) {
+        require(attachments.distinctBy { it.id }.size == attachments.size) { "Duplicate attachment id" }
+        for (item in attachments) {
+            require(item.remote == null && item.id.isNotBlank() && item.mimeType.isNotBlank()) { "Invalid local attachment" }
+            require(Base64.getDecoder().decode(item.base64Data).size == item.sizeBytes) {
+                "Incomplete attachment: ${item.filename}"
+            }
+        }
+    }
+
     fun persistItemAttachments(sessionId: String, itemId: String, attachments: List<ChatAttachment>) {
         if (attachments.isEmpty()) return
-        putCachedAttachments(sessionId, itemId, attachments)
-        runCatching {
-            val f = attachmentFile(sessionId, itemId)
-            f.parentFile?.mkdirs()
-            val arr = buildJsonArray {
-                for (a in attachments) {
-                    add(
-                        buildJsonObject {
-                            put("id", a.id)
-                            put("filename", a.filename)
-                            put("mimeType", a.mimeType)
-                            put("base64Data", a.base64Data)
-                            put("sizeBytes", a.sizeBytes)
-                            put("isImage", a.isImage)
-                        },
-                    )
-                }
+        validate(attachments)
+        val file = attachmentFile(sessionId, itemId)
+        val folder = requireNotNull(file.parentFile)
+        Files.createDirectories(folder.toPath())
+        val temporary = File.createTempFile(".attachment-", ".tmp", folder)
+        try {
+            temporary.outputStream().use { stream ->
+                stream.write(json.encodeToString(attachments).toByteArray())
+                stream.fd.sync()
             }
-            f.writeText(arr.toString(), Charsets.UTF_8)
+            Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            putCachedAttachments(sessionId, itemId, attachments)
+        } finally {
+            Files.deleteIfExists(temporary.toPath())
         }
     }
 
-    fun loadItemAttachments(sessionId: String, itemId: String, expectedCount: Int): List<ChatAttachment> {
-        getCachedAttachments(sessionId, itemId)?.let { return it }
-        if (expectedCount <= 0) return emptyList()
-        val f = attachmentFile(sessionId, itemId)
-        if (!f.isFile) return emptyList()
-        val parsed = runCatching {
-            val arr = json.parseToJsonElement(f.readText(Charsets.UTF_8)) as? JsonArray ?: return@runCatching emptyList()
-            arr.mapNotNull { el ->
-                val obj = el as? JsonObject ?: return@mapNotNull null
-                val id = (obj["id"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
-                val filename = (obj["filename"] as? JsonPrimitive)?.contentOrNull ?: "image.jpg"
-                val mimeType = (obj["mimeType"] as? JsonPrimitive)?.contentOrNull ?: "image/jpeg"
-                val base64 = (obj["base64Data"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
-                val sizeBytes = (obj["sizeBytes"] as? JsonPrimitive)?.intOrNull ?: base64.length
-                val isImage = (obj["isImage"] as? JsonPrimitive)?.booleanOrNull ?: true
-                ChatAttachment(id, filename, mimeType, base64, sizeBytes, isImage)
-            }
-        }.getOrDefault(emptyList())
-        if (parsed.isNotEmpty()) {
-            putCachedAttachments(sessionId, itemId, parsed)
+    fun loadItemAttachments(
+        sessionId: String,
+        itemId: String,
+        expectedCount: Int? = null,
+        references: List<UserAttachmentRef> = emptyList(),
+        fromDisk: Boolean = false,
+    ): List<ChatAttachment> {
+        if (expectedCount == 0 && references.isEmpty()) return emptyList()
+        val cached = if (fromDisk) null else getCachedAttachments(sessionId, itemId)
+        val attachments = cached ?: run {
+            val file = attachmentFile(sessionId, itemId)
+            check(file.isFile) { "Missing attachment data for message $itemId" }
+            json.decodeFromString<List<ChatAttachment>>(file.readText()).also(::validate)
         }
-        return parsed
+        check(expectedCount == null || attachments.size == expectedCount) { "Incomplete attachments for message $itemId" }
+        if (references.isNotEmpty()) {
+            check(references.size == attachments.size && references.indices.all { i ->
+                val ref = references[i]
+                val file = attachments[i]
+                ref.id == file.id && ref.filename == file.filename && ref.mimeType == file.mimeType &&
+                    ref.sizeBytes == file.sizeBytes && ref.isImage == file.isImage
+            }) { "Attachment metadata mismatch for message $itemId" }
+        }
+        if (cached == null) putCachedAttachments(sessionId, itemId, attachments)
+        return attachments
     }
+
+    fun loadUserAttachments(sessionId: String, item: ConversationItem.UserMessage, fromDisk: Boolean = false) =
+        loadItemAttachments(
+            sessionId, item.id, maxOf(item.attachmentCount, item.attachmentRefs.size, item.attachments.size),
+            item.attachmentRefs, fromDisk,
+        )
 
     fun deleteSessionAttachments(sessionId: String) {
+        require(sessionId.isNotBlank())
         val safeSid = sessionId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
         val dir = File(attachmentsRootDir, safeSid)
-        runCatching {
-            dir.listFiles()?.forEach { f ->
-                val itemId = f.nameWithoutExtension
-                removeCachedAttachments(sessionId, itemId)
-            }
-            dir.deleteRecursively()
+        synchronized(attachmentsLock) {
+            turnAttachments.keys.filter { it.first == sessionId }.forEach { removeCachedAttachments(sessionId, it.second) }
         }
+        check(!dir.exists() || dir.deleteRecursively()) { "Failed to remove session attachments" }
     }
 
 
     fun loadSingleAttachmentDataUrl(sessionId: String, itemId: String, attachmentId: String): String? {
-        val list = loadItemAttachments(sessionId, itemId, expectedCount = 1)
+        val list = loadItemAttachments(sessionId, itemId)
         val match = list.firstOrNull { it.id == attachmentId } ?: return null
         if (match.base64Data.isBlank()) return null
         return "data:${match.mimeType};base64,${match.base64Data}"
@@ -146,7 +152,13 @@ internal class LocalAttachmentStorage(
                     (item.attachmentCount > 0 || item.attachmentRefs.isNotEmpty() || item.attachments.any { it.base64Data.isNotEmpty() })
                 ) {
                     val expected = maxOf(item.attachmentCount, item.attachmentRefs.size, item.attachments.size)
-                    val loaded = item.attachments.ifEmpty { loadItemAttachments(sessionId, item.id, expected) }
+                    val loaded = when {
+                        item.attachmentRefs.size == expected -> item.attachmentRefs.map {
+                            ChatAttachment(it.id, it.filename, it.mimeType, "", it.sizeBytes, it.isImage)
+                        }
+                        item.attachments.size == expected -> item.attachments
+                        else -> loadUserAttachments(sessionId, item)
+                    }
                     if (loaded.isNotEmpty()) {
                         changed = true
                         val lightweightAttachments = loaded.map { att ->

@@ -1,6 +1,8 @@
 package com.mashiro.sokami.localagent
 
 import com.mashiro.sokami.core.CompactionCheckpoint
+import com.mashiro.sokami.core.ChatAttachment
+import com.mashiro.sokami.core.QueueMode
 import com.mashiro.sokami.core.ConversationItem
 import com.mashiro.sokami.core.FileOpBatch
 import com.mashiro.sokami.core.LastTurnSummary
@@ -19,6 +21,20 @@ import com.mashiro.sokami.core.Turn
 
 /** Persistence contract for `LocalAndroidBackend` (SQLite + FTS5 on Android; in-memory for JVM tests). */
 interface LocalAgentStore {
+    data class PendingInput(
+        val id: String,
+        val sessionId: String,
+        val text: String,
+        val mode: QueueMode,
+        val attachments: List<ChatAttachment>,
+    )
+
+    /** Persist before accepting a send. Writing a UserMessage consumes the matching input in the same transaction. */
+    fun enqueueInput(input: PendingInput)
+    fun pendingInputs(): List<PendingInput>
+    fun removeInput(sessionId: String, id: String)
+    fun moveInput(sessionId: String, id: String, mode: QueueMode)
+
     /** Marks any leftover `running` turns from a killed process as `interrupted` (`HOST_RESTARTED`). */
     fun recoverInterruptedTurns(nowMs: Long, message: String): Int
 
@@ -49,7 +65,7 @@ interface LocalAgentStore {
     fun markSessionReadOnly(sessionId: String, reason: String)
     fun deleteSession(sessionId: String)
     fun deleteTurnsFrom(sessionId: String, fromTurnId: String): List<String>
-    fun forkSessionCopy(sourceSessionId: String, newSummary: SessionSummary): Map<String, String>
+    fun forkSessionCopy(sourceSessionId: String, newSummary: SessionSummary, attachmentItemIds: Map<String, String>)
     fun getPermissionMode(sessionId: String): PermissionMode
     fun setPermissionMode(sessionId: String, mode: PermissionMode)
     fun getDraft(sessionKey: String): String

@@ -95,7 +95,7 @@ internal fun LocalAndroidBackend.rebuildMessagesFromStoreImpl(
                         continue
                     }
                     val loaded = item.attachments.takeIf { list -> list.isNotEmpty() && list.all { it.base64Data.isNotEmpty() } }
-                        ?: attachmentStorage.loadItemAttachments(sessionId, item.id, expectedCount)
+                        ?: attachmentStorage.loadUserAttachments(sessionId, item)
                     out.add(LlmMessage.User(item.text, loaded, startsTurn = item.delivery != UserMessageDelivery.STEER))
                 }
                 is ConversationItem.AssistantMessage -> {
@@ -162,9 +162,7 @@ internal fun LocalAndroidBackend.resolveSessionModel(sessionId: String): LocalAn
 
 internal fun LocalAndroidBackend.finishTurn(sessionId: String, doneTurn: Turn) {
     if (doneTurn.status != TurnStatus.COMPLETED) {
-        // Clear pending steer / next-turn queues on fail or interrupt (P2-34).
-        steerQueues.remove(sessionId)
-        nextTurnQueues.remove(sessionId)
+        pausePendingInputs(sessionId)
     }
     if (!store.sessionExists(sessionId)) return
     val seq = store.upsertTurnWithSeq(sessionId, doneTurn)

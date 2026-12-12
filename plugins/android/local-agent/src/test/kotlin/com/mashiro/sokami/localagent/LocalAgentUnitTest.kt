@@ -751,13 +751,42 @@ class LocalAgentUnitTest {
             val reqBody = server.takeRequest().body.readUtf8()
             assertTrue("ask_user schema must expose structured questions[]", reqBody.contains("\"questions\"") && reqBody.contains("\"allowCustom\"") && reqBody.contains("\"options\""))
 
-            // Queue follow-ups while turn is running and verify queuedCount reflects them and resets on interrupt
+            // Interrupt pauses durable messages. Re-opening never dispatches them without consent.
             backend.sendMessage("steer msg", com.mashiro.sokami.core.QueueMode.STEER).getOrThrow()
             backend.sendMessage("next msg", com.mashiro.sokami.core.QueueMode.QUEUE).getOrThrow()
             assertEquals(2, backend.state.value.queuedCount)
 
             backend.interruptTurn().getOrThrow()
-            assertEquals(0, backend.state.value.queuedCount)
+            assertEquals(2, backend.state.value.queuedCount)
+            assertTrue(backend.state.value.queuedMessages.all { it.paused })
+            assertEquals(listOf("steer msg", "next msg"), store.pendingInputs().map { it.text })
+            kotlinx.coroutines.withTimeout(3_000L) {
+                while (backend.activeRunningCount() > 0) delay(20L)
+            }
+            val restarted = LocalAndroidBackend(
+                store, secrets, client,
+                toolRegistry = LocalToolRegistry(emptyList()) { true },
+                workspaceEngine = WorkspaceFileEngine(wsDir),
+                safHelper = null, skillsDir = skDir, mcpClient = null, scope = scope,
+                defaultAutoTitleEnabled = false,
+            )
+            assertEquals(0, restarted.activeRunningCount())
+            val paused = restarted.state.value.queuedMessages
+            assertEquals(2, paused.size)
+            restarted.removeQueuedMessage(paused.first().id).getOrThrow()
+            assertTrue(restarted.removeQueuedMessage(paused.first().id).isFailure)
+            assertEquals("next msg", store.pendingInputs().single().text)
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+            ))
+            restarted.promoteQueuedMessage(paused.last().id, com.mashiro.sokami.core.QueueMode.STEER).getOrThrow()
+            kotlinx.coroutines.withTimeout(3_000L) {
+                while (restarted.activeRunningCount() > 0) delay(20L)
+            }
+            assertTrue(store.pendingInputs().isEmpty())
+            assertTrue(restarted.state.value.content!!.turns.last().items.any {
+                it is ConversationItem.UserMessage && it.text == "next msg"
+            })
         } finally {
             scope.cancel()
             server.shutdown()

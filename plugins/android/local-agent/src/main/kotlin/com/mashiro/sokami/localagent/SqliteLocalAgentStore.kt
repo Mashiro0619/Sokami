@@ -21,6 +21,7 @@ import com.mashiro.sokami.core.ModelProviderConfig
 import com.mashiro.sokami.core.PermissionMode
 import com.mashiro.sokami.core.PlanProposalStatus
 import com.mashiro.sokami.core.ReasoningLevel
+import com.mashiro.sokami.core.QueueMode
 import com.mashiro.sokami.core.SearchHit
 import com.mashiro.sokami.core.SecretStore
 import com.mashiro.sokami.core.SessionContent
@@ -53,6 +54,42 @@ class SqliteLocalAgentStore(
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) =
         LocalStoreSchema.onUpgrade(db, oldVersion, newVersion)
+
+    override fun enqueueInput(input: LocalAgentStore.PendingInput) = synchronized(writeLock) {
+        val row = ContentValues().apply {
+            put("id", input.id)
+            put("session_id", input.sessionId)
+            put("text", input.text)
+            put("mode", input.mode.wireValue)
+            put("attachments_json", storeJson.encodeToString(input.attachments))
+        }
+        writableDatabase.insertOrThrow("pending_inputs", null, row)
+        Unit
+    }
+
+    override fun pendingInputs(): List<LocalAgentStore.PendingInput> = buildList {
+        readableDatabase.rawQuery(
+            "SELECT id, session_id, text, mode, attachments_json FROM pending_inputs ORDER BY rowid",
+            null,
+        ).use { rows ->
+            while (rows.moveToNext()) {
+                add(LocalAgentStore.PendingInput(
+                    rows.getString(0), rows.getString(1), rows.getString(2),
+                    QueueMode.entries.first { it.wireValue == rows.getString(3) },
+                    storeJson.decodeFromString(rows.getString(4)),
+                ))
+            }
+        }
+    }
+
+    override fun removeInput(sessionId: String, id: String) = synchronized(writeLock) {
+        check(writableDatabase.delete("pending_inputs", "session_id = ? AND id = ?", arrayOf(sessionId, id)) == 1)
+    }
+
+    override fun moveInput(sessionId: String, id: String, mode: QueueMode) = synchronized(writeLock) {
+        val row = ContentValues().apply { put("mode", mode.wireValue) }
+        check(writableDatabase.update("pending_inputs", row, "session_id = ? AND id = ?", arrayOf(sessionId, id)) == 1)
+    }
 
     override fun recoverInterruptedTurns(nowMs: Long, message: String): Int {
         return synchronized(writeLock) {
@@ -257,7 +294,8 @@ class SqliteLocalAgentStore(
     override fun markSessionReadOnly(sessionId: String, reason: String) = sessionOps.markSessionReadOnly(sessionId, reason)
     override fun deleteSession(sessionId: String) = sessionOps.deleteSession(sessionId)
     override fun deleteTurnsFrom(sessionId: String, fromTurnId: String): List<String> = sessionOps.deleteTurnsFrom(sessionId, fromTurnId)
-    override fun forkSessionCopy(sourceSessionId: String, newSummary: SessionSummary): Map<String, String> = sessionOps.forkSessionCopy(sourceSessionId, newSummary)
+    override fun forkSessionCopy(sourceSessionId: String, newSummary: SessionSummary, attachmentItemIds: Map<String, String>) =
+        sessionOps.forkSessionCopy(sourceSessionId, newSummary, attachmentItemIds)
     override fun getDraft(sessionKey: String): String = sessionOps.getDraft(sessionKey)
     override fun setDraft(sessionKey: String, text: String) = sessionOps.setDraft(sessionKey, text)
     override fun getContextBoundary(sessionId: String) = sessionOps.getContextBoundary(sessionId)
@@ -598,7 +636,7 @@ class SqliteLocalAgentStore(
     }
 
     companion object {
-        const val SCHEMA_VERSION = 7
+        const val SCHEMA_VERSION = 8
         internal val SESSION_KV_PREFIXES = listOf(
             "session_prompt_snapshot:",
             "session_prompt_rev:",

@@ -523,7 +523,7 @@ fun FloatingPillComposer(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
-                                if (q.mode == QueueMode.QUEUE) {
+                                if (q.mode == QueueMode.QUEUE || q.paused) {
                                     TextButton(
                                         onClick = {
                                             haptics.click()
@@ -532,7 +532,10 @@ fun FloatingPillComposer(
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                         modifier = Modifier.heightIn(min = 38.dp),
                                     ) {
-                                        Text(stringResource(R.string.chat_queue_promote), style = MaterialTheme.typography.labelSmall)
+                                        Text(
+                                            stringResource(if (q.paused) R.string.chat_queue_resume else R.string.chat_queue_promote),
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
                                     }
                                 }
                                 SokamiIconButton(

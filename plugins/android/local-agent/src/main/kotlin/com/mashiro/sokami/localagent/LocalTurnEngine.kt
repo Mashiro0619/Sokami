@@ -1,7 +1,6 @@
 package com.mashiro.sokami.localagent
 
 import com.mashiro.sokami.core.AssistantBlock
-import com.mashiro.sokami.core.ChatAttachment
 import com.mashiro.sokami.core.ConversationItem
 import com.mashiro.sokami.core.InterruptReason
 import com.mashiro.sokami.core.ItemDelta
@@ -31,13 +30,22 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 internal fun LocalAndroidBackend.createTurnJobLocked(
     sessionId: String,
-    userText: String,
+    input: LocalAgentStore.PendingInput,
     delivery: UserMessageDelivery,
-    attachments: List<ChatAttachment> = emptyList(),
 ): Job {
     val turnSucceeded = AtomicBoolean(false)
     val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
-        runTurnLoop(sessionId, userText, delivery, attachments, turnSucceeded)
+        try {
+            runTurnLoop(sessionId, input, delivery, turnSucceeded)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            pausePendingInputs(sessionId)
+            val detail = SecretRedactor.redact(failure.message ?: "Failed to start turn")
+            _state.update { current ->
+                if (current.activeSessionId == sessionId) current.copy(bannerError = detail) else current
+            }
+        }
     }
     runningJobs[sessionId] = job
     job.invokeOnCompletion { cause ->
@@ -59,11 +67,11 @@ internal fun LocalAndroidBackend.createTurnJobLocked(
                     } else {
                         val lateSteer = steerQueues[sessionId]?.poll()
                         if (lateSteer != null) {
-                            createTurnJobLocked(sessionId, lateSteer.text, UserMessageDelivery.STEER, lateSteer.attachments)
+                            createTurnJobLocked(sessionId, lateSteer, UserMessageDelivery.STEER)
                         } else {
                             val queued = nextTurnQueues[sessionId]?.poll()
                             if (queued != null) {
-                                createTurnJobLocked(sessionId, queued.text, UserMessageDelivery.QUEUE, queued.attachments)
+                                createTurnJobLocked(sessionId, queued, UserMessageDelivery.QUEUE)
                             } else null
                         }
                     }
@@ -76,6 +84,16 @@ internal fun LocalAndroidBackend.createTurnJobLocked(
             }
         } else {
             notifyRunningCount()
+            if (!turnSucceeded.get() && sessionId !in deletingSessions) scope.launch(Dispatchers.IO) {
+                // A crash or cancellation before the first user item was committed leaves a durable input.
+                val pending = store.pendingInputs().firstOrNull { it.id == input.id } ?: return@launch
+                synchronized(turnLock) {
+                    if (sessionId in deletingSessions) return@launch
+                    val queue = pausedInputs.getOrPut(sessionId) { java.util.concurrent.ConcurrentLinkedQueue() }
+                    if (queue.none { it.id == input.id }) queue.add(pending)
+                }
+                syncQueuedCount(sessionId)
+            }
         }
     }
     return job
@@ -152,12 +170,13 @@ internal fun LocalAndroidBackend.materializeStreamBlocks(accMap: Map<Int, Stream
 
 internal suspend fun LocalAndroidBackend.runTurnLoop(
     sessionId: String,
-    userText: String,
+    input: LocalAgentStore.PendingInput,
     delivery: UserMessageDelivery,
-    attachments: List<ChatAttachment>,
     turnSucceeded: AtomicBoolean,
 ) {
     if (!store.sessionExists(sessionId)) return
+    val userText = input.text
+    val attachments = input.attachments
     val now = System.currentTimeMillis()
     val turnId = LocalAndroidBackend.newId("trn")
     val turn = Turn(id = turnId, status = TurnStatus.RUNNING, startedAt = now)
@@ -172,10 +191,7 @@ internal suspend fun LocalAndroidBackend.runTurnLoop(
     updateActiveContent(sessionId) { SessionReducer.applyTurnStarted(it, seqTurn, turn) }
     refreshSessionList()
 
-    val userItemId = LocalAndroidBackend.newId("itm")
-    if (attachments.isNotEmpty()) {
-        attachmentStorage.persistItemAttachments(sessionId, userItemId, attachments)
-    }
+    val userItemId = input.id
     val userItem = ConversationItem.UserMessage(
         id = userItemId,
         startedAt = now,
@@ -532,15 +548,11 @@ internal suspend fun LocalAndroidBackend.runTurnLoop(
 
 
 internal fun LocalAndroidBackend.drainSteerMessages(sessionId: String, turnId: String): Boolean {
-    val q = steerQueues[sessionId] ?: return false
     var drained = false
     while (true) {
-        val queued = q.poll() ?: break
+        val queued = synchronized(turnLock) { steerQueues[sessionId]?.poll() } ?: break
         val now = System.currentTimeMillis()
-        val itemId = LocalAndroidBackend.newId("itm")
-        if (queued.attachments.isNotEmpty()) {
-            attachmentStorage.persistItemAttachments(sessionId, itemId, queued.attachments)
-        }
+        val itemId = queued.id
         val item = ConversationItem.UserMessage(
             id = itemId,
             startedAt = now,

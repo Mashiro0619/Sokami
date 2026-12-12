@@ -338,6 +338,43 @@ class LocalAgentPhase6UnitTest {
     }
 
     @Test
+    fun attachmentWriteFailureDoesNotPublishMetadataOrCacheAndBrokenForkDoesNotCreateSession() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val store = InMemoryLocalAgentStore()
+        val (backend, wsDir, skDir) = makeBackend(store = store, scope = scope)
+        val attachment = ChatAttachment("id", "test.png", "image/png", "AQID", 3)
+        try {
+            val session = backend.createSession(modelId = "m1").getOrThrow()
+            val storage = backend.attachmentStorage
+            val file = storage.attachmentFile(session.id, "u1")
+            val dir = file.parentFile!!
+            dir.parentFile!!.mkdirs()
+            dir.writeText("not a directory")
+            assertTrue(backend.sendMessage("unsafe", attachments = listOf(attachment)).isFailure)
+            assertTrue(store.pendingInputs().isEmpty())
+            assertTrue(backend.state.value.content!!.turns.isEmpty())
+            assertTrue(runCatching { storage.persistItemAttachments(session.id, "u1", listOf(attachment)) }.isFailure)
+            assertNull(storage.getCachedAttachments(session.id, "u1"))
+            assertTrue(dir.delete())
+            storage.persistItemAttachments(session.id, "u1", listOf(attachment))
+            store.upsertTurn(session.id, Turn("t1", TurnStatus.COMPLETED, startedAt = 1, completedAt = 3))
+            store.upsertItem(session.id, "t1", ConversationItem.UserMessage(
+                "u1", 1, 2, "original", attachmentCount = 1,
+            ), 1)
+            file.writeText("[]")
+            assertTrue(backend.forkSession(session.id).isFailure)
+            assertEquals(session.id, store.listSessions().single().id)
+            assertEquals(session.id, backend.state.value.activeSessionId)
+            assertEquals("[]", file.readText())
+        } finally {
+            scope.cancel()
+            backend.state.value.activeSessionId?.let(backend.attachmentStorage::deleteSessionAttachments)
+            wsDir.deleteRecursively()
+            skDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun localBackendLazyImageLoaderServesPersistedLocalAttachmentAndRejectsInvalidIds() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val store = InMemoryLocalAgentStore()
