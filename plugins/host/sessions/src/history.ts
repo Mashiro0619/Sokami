@@ -151,6 +151,12 @@ export function createHistoryProjection(
   const olderTurns = storage.prepare(
     "SELECT * FROM sessions_history_turn WHERE session_id=? AND first_seq<? ORDER BY first_seq DESC LIMIT ?",
   );
+  const ownTurn = storage.prepare(
+    "SELECT ordinal,first_seq,last_seq,turn_json FROM sessions_history_turn WHERE session_id=? AND turn_id=?",
+  );
+  const replies = storage.prepare(
+    "SELECT seq,type,turn_id,created_at,body_json FROM sessions_event WHERE session_id=? AND turn_id=? AND type='assistant.message' AND seq BETWEEN ? AND ? ORDER BY seq DESC",
+  );
   const turnEvents = storage.prepare(
     "SELECT seq,type,turn_id,created_at,body_json FROM sessions_event WHERE session_id=? AND turn_id=? AND seq BETWEEN ? AND ? ORDER BY seq",
   );
@@ -419,7 +425,37 @@ export function createHistoryProjection(
       ? { chunk: points.slice(0, size).join(""), nextOffset: offset + size }
       : { chunk: value, nextOffset: null };
   }
+  /** Only a settled, active turn from this branch can supply a delegated result. */
+  function turnReply(id: SessionId, turnId: TurnId) {
+    const h = current(id);
+    const turn = ownTurn.get(id, turnId);
+    if (
+      !turn ||
+      Number(turn.ordinal) < (h.metadata.forkedFrom?.inheritedTurns ?? 0) ||
+      JSON.parse(String(turn.turn_json)).status === "running"
+    )
+      return;
+    let errorMessage: string | undefined;
+    for (const { seq, type, turn_id, created_at, body_json } of replies.iterate(
+      id,
+      turnId,
+      Number(turn.first_seq),
+      Number(turn.last_seq),
+    )) {
+      const event = decodeEvent(id, { seq, type, turn_id, created_at, body_json });
+      if (event.type !== "assistant.message") continue;
+      const { output } = event.body;
+      if (output.outcome === "failed" && output.error) errorMessage ??= output.error.message || output.error.code;
+      const text = output.blocks
+        .filter((b) => b.type === "text")
+        .map((b) => b.text)
+        .join("\n");
+      if (text.trim()) return { text, errorMessage };
+    }
+    return { text: undefined, errorMessage };
+  }
   return {
+    turnReply,
     commit,
     projectIfMissing,
     release,

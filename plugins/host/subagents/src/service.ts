@@ -72,6 +72,12 @@ const sendMessageArgsSchema = z.strictObject({
   mode: z.enum(["steer", "followup"]).optional(),
 });
 
+const replyArgsSchema = z.strictObject({
+  agentSessionId: z.custom<SessionId>((v) => isId("ses", v)),
+  turnId: z.custom<TurnId>((v) => isId("trn", v)),
+  offset: z.number().int().nonnegative().default(0),
+});
+
 const waitArgsSchema = z.strictObject({
   agentSessionIds: z
     .array(z.custom<SessionId>((v) => isId("ses", v)))
@@ -109,7 +115,13 @@ export interface SubagentServiceDeps {
     Partial<
       Pick<
         SessionService,
-        "isRunning" | "isCompacting" | "startSystemTurn" | "deliverTurnContext" | "updateMeta" | "createSubagentFork"
+        | "getTurnReply"
+        | "isRunning"
+        | "isCompacting"
+        | "startSystemTurn"
+        | "deliverTurnContext"
+        | "updateMeta"
+        | "createSubagentFork"
       >
     >;
   getPermissions: () => Pick<PermissionService, "getMode" | "initSessionMode" | "listPending"> | undefined;
@@ -287,10 +299,17 @@ export class SubagentService extends Service {
   private extractLastAssistantOutcome(
     sessionId: SessionId,
     targetTurnId?: TurnId | null,
+    full = false,
   ): {
     text: string | undefined;
     errorMessage: string | undefined;
   } {
+    const preview = (value: string) =>
+      !full && value.length > MAX_REPLY_PREVIEW_CHARS ? `${value.slice(0, MAX_REPLY_PREVIEW_CHARS)}...` : value;
+    if (targetTurnId && this.deps.sessions.getTurnReply) {
+      const reply = this.deps.sessions.getTurnReply(sessionId, targetTurnId);
+      return { text: reply?.text === undefined ? undefined : preview(reply.text), errorMessage: reply?.errorMessage };
+    }
     let text: string | undefined;
     let errorMessage: string | undefined;
     try {
@@ -313,7 +332,7 @@ export class SubagentService extends Service {
             .join("\n")
             .trim();
           if (joined !== "") {
-            text = joined.length > MAX_REPLY_PREVIEW_CHARS ? `${joined.slice(0, MAX_REPLY_PREVIEW_CHARS)}...` : joined;
+            text = preview(joined);
           }
         }
         if (text !== undefined && errorMessage !== undefined) break;
@@ -377,7 +396,9 @@ export class SubagentService extends Service {
       pendingApprovalCount,
       startedAt: summary.createdAt,
       lastActivityAt: summary.lastActivityAt,
-      ...(outcome?.text === undefined ? {} : { lastReplyPreview: outcome.text }),
+      ...(outcome?.text === undefined || !summary.lastTurn
+        ? {}
+        : { lastReplyPreview: outcome.text, replyTurnId: summary.lastTurn.id }),
     };
   }
 
@@ -1108,6 +1129,7 @@ export class SubagentService extends Service {
             }
             return {
               agentSessionId: a.sessionId,
+              ...(turnId && isTerminal(a) ? { turnId } : {}),
               role: a.role,
               status: a.status,
               ...(a.interruptReason === undefined ? {} : { interruptReason: a.interruptReason }),
@@ -1189,6 +1211,52 @@ export class SubagentService extends Service {
                 ...(a.worktree === undefined ? {} : { branch: a.worktree.branch }),
               })),
             },
+          };
+        },
+      },
+      {
+        name: "read_agent_result",
+        description:
+          "Read a direct child agent's complete final reply in pages. Use agentSessionId and turnId from wait_agents or sessionId and replyTurnId from list_agents. Continue with nextOffset until null.",
+        parameters: {
+          type: "object",
+          additionalProperties: false,
+          required: ["agentSessionId", "turnId"],
+          properties: {
+            agentSessionId: { type: "string" },
+            turnId: { type: "string" },
+            offset: { type: "integer", minimum: 0 },
+          },
+        },
+        category: "read",
+        concurrency: "shared",
+        describeTarget: (args) => ({
+          kind: "subagent",
+          summary: `Read child result ${String(args.agentSessionId ?? "")}`,
+        }),
+        execute: async (raw, ctx) => {
+          const parsed = replyArgsSchema.safeParse(raw);
+          if (!parsed.success) return toolError(parsed.error.message);
+          const { agentSessionId, turnId, offset } = parsed.data;
+          const owned = requireOwnedChild(agentSessionId, ctx.sessionId);
+          if (!owned.ok) return owned.error;
+          const { text } = this.extractLastAssistantOutcome(agentSessionId, turnId, true);
+          if (!text) return toolError("No active child reply for this turn.");
+          if (offset >= text.length || /[\uDC00-\uDFFF]/.test(text.charAt(offset)))
+            return toolError("Invalid result offset.");
+          let end = Math.min(offset + 4096, text.length);
+          if (end < text.length && /[\uD800-\uDBFF]/.test(text.charAt(end - 1))) end--;
+          const details = {
+            agentSessionId,
+            turnId,
+            offset,
+            nextOffset: end < text.length ? end : null,
+            totalChars: text.length,
+          };
+          return {
+            isError: false,
+            content: [{ type: "text", text: JSON.stringify({ ...details, text: text.slice(offset, end) }) }],
+            details,
           };
         },
       },

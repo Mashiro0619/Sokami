@@ -342,6 +342,11 @@ export class SessionService extends Service {
     return raw;
   }
 
+  getTurnReply(sessionId: SessionId, turnId: TurnId) {
+    this.parts.store.requireSummary(sessionId);
+    return this.parts.store.history.turnReply(sessionId, turnId);
+  }
+
   /** Resolve an indexed message without decoding a conversation's full event log. */
   getMessageItemId(sessionId: SessionId, turnId: TurnId, seq: number): ItemId | undefined {
     return this.parts.store.messageItemId(sessionId, turnId, seq);

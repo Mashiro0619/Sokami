@@ -777,6 +777,8 @@ test("fork borrows the live worktree, owners cannot remove while shared and borr
   sessions.updateMeta(base.id, { worktree });
   const { session: fork } = h.call("session/fork", { sessionId: base.id, turnId: first.turnId, cut: "after" });
   assert.deepEqual(fork.worktree, { ...worktree, inherited: true });
+  assert.equal(sessions.getTurnReply(base.id, first.turnId)?.text, "ok");
+  assert.equal(sessions.getTurnReply(fork.id, first.turnId), undefined, "inherited messages are not child results");
   sessions.updateMeta(fork.id, { pinned: true });
   assert.equal(sessions.getSummary(fork.id)?.worktree?.inherited, true);
   assert.equal(sessions.resolveCwd(fork.id), worktree.path);

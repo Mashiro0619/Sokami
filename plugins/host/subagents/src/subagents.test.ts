@@ -261,6 +261,42 @@ describe("host-subagents", () => {
       assert.equal(waitRes.isError, false);
       const waitText = waitRes.content[0]?.type === "text" ? waitRes.content[0].text : "";
       assert.match(waitText, /Auth module uses PKCE/);
+      const { turnId } = JSON.parse(waitText).agents[0];
+      assert.ok(turnId);
+      const reply = `${"a".repeat(4095)}😀${"尾部".repeat(3000)}`;
+      repliesMap.set(childId, reply);
+      let reconstructed = "";
+      let offset: number | null = 0;
+      while (offset !== null) {
+        const result = await ctx.tools.execute(
+          "read_agent_result",
+          { agentSessionId: childId, turnId, offset },
+          execCtx,
+        );
+        assert.equal(result.isError, false);
+        const first = result.content[0];
+        assert.ok(first?.type === "text");
+        const page = JSON.parse(first.text);
+        assert.equal(page.text, Buffer.from(page.text).toString());
+        reconstructed += page.text;
+        offset = page.nextOffset;
+      }
+      assert.equal(reconstructed, reply);
+      assert.equal(
+        (await ctx.tools.execute("read_agent_result", { agentSessionId: childId, turnId: newId("trn") }, execCtx))
+          .isError,
+        true,
+      );
+      assert.equal(
+        (
+          await ctx.tools.execute(
+            "read_agent_result",
+            { agentSessionId: childId, turnId },
+            { ...execCtx, sessionId: newId("ses") },
+          )
+        ).isError,
+        true,
+      );
 
       // Rejects isolation: "worktree" explicitly when parent has no registered project!
       const wtNoProject = await ctx.tools.execute(

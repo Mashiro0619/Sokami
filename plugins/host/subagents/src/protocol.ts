@@ -1,7 +1,7 @@
 // The Host `subagents` plugin contract: async subagent summaries, settings, RPCs, and notifications.
 // Types and constants only — browser-safe for Desktop GUI `import type`.
 
-import type { ModelId, ProjectId, SessionId } from "@sokami/contracts";
+import type { ModelId, ProjectId, SessionId, TurnId } from "@sokami/contracts";
 import type { ModelProtocol, ReasoningLevel } from "@sokami/host-models/protocol";
 import type {
   ExecutionStopReceipt,
@@ -29,6 +29,7 @@ export interface SubagentInfo {
   readonly startedAt: number;
   readonly lastActivityAt: number;
   readonly lastReplyPreview?: string;
+  readonly replyTurnId?: TurnId;
 }
 
 export const SubagentSettingsKey = {

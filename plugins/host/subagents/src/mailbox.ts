@@ -51,6 +51,7 @@ export function formatReceiptsForParent(receipts: readonly SubagentCompletionRec
     const lines = [
       `### Subagent Result — role="${r.role}" (${r.childSessionId})`,
       `- Status: ${r.status}`,
+      `- Full reply: read_agent_result(agentSessionId=${r.childSessionId}, turnId=${r.turnId})`,
       ...(r.interruptReason !== undefined ? [`- Interrupt reason: ${r.interruptReason}`] : []),
       ...(r.errorMessage !== undefined ? [`- Error: ${r.errorMessage}`] : []),
       ...(r.worktreeBranch !== undefined ? [`- Worktree branch: ${r.worktreeBranch}`] : []),

@@ -227,6 +227,14 @@ export function summarizeToolCall(item: ToolCallItem, t: Translate): string {
       if (item.status === "error" || item.isError) return t("tools.subagent.stopFailed", { role });
       return t("tools.subagent.stopped", { role });
     }
+    case "read_agent_result":
+      return t(
+        item.isError
+          ? "tools.subagent.resultFailed"
+          : item.status === "running"
+            ? "tools.subagent.readingResult"
+            : "tools.subagent.readResult",
+      );
     case "list_agents": {
       if (item.status === "running") return t("tools.subagent.listing");
       const count = num(details?.count);
