@@ -2,7 +2,8 @@
 
 import { realpathSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
 import { type Context, Service } from "@deepseek-ai/cordis";
 import {
   type ApprovalId,
@@ -121,7 +122,10 @@ export interface SessionServiceParts {
   getSettings?: () => Pick<SettingsService, "get"> | undefined;
   dataDir?: () => string | undefined;
   os?: () => string;
-  onSessionCreated?: (sessionId: SessionId) => void;
+  onSessionCreated?: (
+    sessionId: SessionId,
+    meta?: { origin?: "local" | "remote"; sourceSessionId?: SessionId },
+  ) => void;
   emitDeleted?: (sessionId: SessionId, deletedSummary?: SessionSummary) => Promise<void> | void;
   onPreCompact?: (info: {
     sessionId: SessionId;
@@ -679,19 +683,25 @@ export class SessionService extends Service {
     return afterSeq === 0 ? items.slice(-24) : items.slice(-48);
   }
 
-  create(input: {
-    projectId: ProjectId | null;
-    modelId: ModelId;
-    protocol?: ModelProtocol | null;
-    reasoning: ReasoningLevel;
-    parentSessionId?: SessionId;
-    kind?: "root" | "subagent";
-    agentRole?: string;
-    delegationDepth?: number;
-    worktree?: SessionWorktreeInfo;
-    executor?: SessionExecutorRef | null;
-  }): SessionSummary {
+  create(
+    input: {
+      projectId: ProjectId | null;
+      modelId: ModelId;
+      protocol?: ModelProtocol | null;
+      reasoning: ReasoningLevel;
+      parentSessionId?: SessionId;
+      kind?: "root" | "subagent";
+      agentRole?: string;
+      delegationDepth?: number;
+      worktree?: SessionWorktreeInfo;
+      executor?: SessionExecutorRef | null;
+    },
+    options?: { origin?: "local" | "remote" },
+  ): SessionSummary {
     const { store, now } = this.parts;
+    if (this.shuttingDown) {
+      throw new SokamiError(SessionErrorCode.notFound, "host is shutting down");
+    }
     const { projectId, modelId, reasoning } = input;
     const protocol = input.protocol ?? null;
     this.requireProject(projectId);
@@ -727,12 +737,15 @@ export class SessionService extends Service {
         },
       }),
     );
-    this.parts.onSessionCreated?.(sessionId);
+    this.parts.onSessionCreated?.(sessionId, options);
     return this.publish(summary);
   }
 
   /** Async variant used by `session/create` RPC so external `TurnExecutor.validate` runs before persisting. */
-  async createAsync(input: Parameters<SessionService["create"]>[0]): Promise<SessionSummary> {
+  async createAsync(
+    input: Parameters<SessionService["create"]>[0],
+    options?: { origin?: "local" | "remote" },
+  ): Promise<SessionSummary> {
     if (input.executor !== undefined && input.executor !== null) {
       const impl = this.turnExecutors.get(input.executor.kind);
       if (impl === undefined) {
@@ -753,7 +766,7 @@ export class SessionService extends Service {
         );
       }
     }
-    return this.create(input);
+    return this.create(input, options);
   }
 
   /** Switches a session's active `TurnExecutor` (`null` restores Sokami's native Agent loop). */
@@ -844,6 +857,7 @@ export class SessionService extends Service {
       worktree?: SessionWorktreeInfo | null;
     },
   ): SessionSummary {
+    this.assertSessionWritable(sessionId);
     const { store, now } = this.parts;
     const current = store.requireSummary(sessionId);
     if (patch.worktree === null && this.isRunning(sessionId)) {
@@ -882,6 +896,7 @@ export class SessionService extends Service {
   }
 
   rename(sessionId: SessionId, title: string): SessionSummary {
+    this.assertSessionWritable(sessionId);
     const { store, now } = this.parts;
     const current = store.requireSummary(sessionId);
     if (current.title === title) return this.read(current);
@@ -897,6 +912,7 @@ export class SessionService extends Service {
     reasoning: ReasoningLevel,
     protocol: ModelProtocol | null = null,
   ): SessionSummary {
+    this.assertSessionWritable(sessionId);
     const { store, now } = this.parts;
     const current = store.requireSummary(sessionId);
     const model = this.requireSelection(modelId, reasoning, protocol);
@@ -962,7 +978,8 @@ export class SessionService extends Service {
     if (refIds.length > 0) resources.cloneForSession(refIds, targetId);
   }
 
-  fork(sessionId: SessionId, turnId: TurnId, cut: ForkCut): SessionSummary {
+  fork(sessionId: SessionId, turnId: TurnId, cut: ForkCut, options?: { origin?: "local" | "remote" }): SessionSummary {
+    this.assertSessionWritable(sessionId);
     const { store, now } = this.parts;
     const source = store.requireSummary(sessionId);
     const plan = planFork(store.events(sessionId), turnId, cut);
@@ -1010,7 +1027,10 @@ export class SessionService extends Service {
     );
     // Register shared resource references so deleting the source session never orphans forked resources.
     this.cloneInheritedResources(targetId, plan.draftAttachments);
-    this.parts.onSessionCreated?.(targetId);
+    this.parts.onSessionCreated?.(targetId, {
+      ...(options?.origin === undefined ? {} : { origin: options.origin }),
+      sourceSessionId: sessionId,
+    });
     return this.publish(summary);
   }
 
@@ -1033,6 +1053,10 @@ export class SessionService extends Service {
   }): SessionSummary {
     const { store, now } = this.parts;
     const historySourceId = input.sourceSessionId ?? input.parentSessionId;
+    this.assertSessionWritable(historySourceId);
+    if (input.parentSessionId !== historySourceId) {
+      this.assertSessionWritable(input.parentSessionId);
+    }
     const source = store.requireSummary(historySourceId);
     if (source.projectId === null && input.worktree !== undefined) {
       throw new SokamiError("session.invalid_worktree", "Cannot bind a worktree to a forked session without a project");
@@ -1171,7 +1195,11 @@ export class SessionService extends Service {
     if (afterSeq !== undefined && afterSeq > store.lastSeq(sessionId)) {
       throw invalid("afterSeq", "must not be greater than the session's seq");
     }
-    const content = foldContent(sessionId, store.events(sessionId), afterSeq, {
+    const rawEvents = store.events(sessionId);
+    if (afterSeq !== undefined && rawEvents.some((evt) => evt.type === "session.rewound" && evt.seq > afterSeq)) {
+      throw invalid("afterSeq", "session was rewound after afterSeq; full resync required");
+    }
+    const content = foldContent(sessionId, rawEvents, afterSeq, {
       resolveModelName: (id) => this.parts.models.getModel(id)?.name,
     });
     const running = runner.running(sessionId);
@@ -1211,7 +1239,7 @@ export class SessionService extends Service {
   }
 
   /** Returns dual-metric context usage, 6-bucket breakdown, loaded AGENTS.md files and live prompt preview. */
-  inspectContext(sessionId: SessionId): ContextInspection {
+  inspectContext(sessionId: SessionId, options?: { remote?: boolean }): ContextInspection {
     const { store, models, now } = this.parts;
     const summary = store.requireSummary(sessionId);
     const events = store.events(sessionId);
@@ -1221,7 +1249,9 @@ export class SessionService extends Service {
     const tools = this.parts.getTools?.();
     const prompts = this.parts.getPrompts?.();
     const resources = this.parts.getResources?.();
-    const resolveBlobPath = resources !== undefined ? (id: ResourceId) => resources.getBlobPath(id) : undefined;
+    const isRemote = options?.remote === true;
+    const resolveBlobPath =
+      !isRemote && resources !== undefined ? (id: ResourceId) => resources.getBlobPath(id) : undefined;
     const toolOverrides = prompts?.resolveToolDescriptionOverrides(summary.projectId);
     const cwd = this.resolveCwd(sessionId);
     const currentTools =
@@ -1247,19 +1277,78 @@ export class SessionService extends Service {
       });
     }
 
-    return inspectSessionContext({
+    const inspection = inspectSessionContext({
       events,
       contextWindow,
       currentSystemPrompt,
       currentSystemRevision,
       currentTools,
-      ruleBaseRoot: cwd,
+      ...(isRemote ? {} : { ruleBaseRoot: cwd }),
       ...(resolveBlobPath === undefined ? {} : { resolveBlobPath }),
     });
+    if (!isRemote) return inspection;
+
+    const stripPathBasename = (entry: string): string => {
+      const normalized = entry.trim();
+      const isWinAbs = /^[A-Za-z]:[\\/]/u.test(normalized) || /^(\\\\|\/\/)[^\\/]/u.test(normalized);
+      if (!isAbsolute(normalized) && !isWinAbs) return normalized;
+      const parts = normalized.split(/[\\/]+/u).filter((s) => s !== "");
+      return parts[parts.length - 1] ?? normalized;
+    };
+
+    const escapeRe = (v: string): string => v.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+    const redactRoots: Array<{ readonly prefix: string; readonly label: string }> = [];
+    if (cwd) redactRoots.push({ prefix: cwd, label: "<workspace>" });
+    const home = homedir();
+    if (home) redactRoots.push({ prefix: home, label: "<home>" });
+    redactRoots.sort((a, b) => b.prefix.length - a.prefix.length);
+
+    const redactHostPaths = (text: string): string => {
+      let out = text;
+      for (const { prefix, label } of redactRoots) {
+        const clean = prefix.replace(/[\\/]+$/u, "");
+        if (clean.length < 3) continue;
+        const slashForm = clean.replaceAll("\\", "/");
+        const variants = clean === slashForm ? [clean] : [clean, slashForm];
+        for (const variant of variants) {
+          out = out.replace(new RegExp(escapeRe(variant), process.platform === "win32" ? "giu" : "gu"), label);
+        }
+      }
+      // Redact any remaining Windows drive/UNC paths (both `\` and `/` separators) or POSIX /Users|/home paths
+      // without mangling URL schemes (`https://...`, `ws://...`) or protocol-relative web URLs (`//cdn.example.com/...`).
+      out = out.replace(
+        /(?:(?<![A-Za-z0-9_+.-])[A-Za-z]:(?:\\|\/(?!\/))|(?<![:/A-Za-z0-9_+.-])\\\\[^\\/\s]+[\\/][^\\/\s]+[\\/]|(?<![:/A-Za-z0-9_+.-])\/\/(?!(?:[A-Za-z0-9-]+\.)+(?:com|org|net|io|dev|gov|edu|ai|app|co|me|cn|uk|de|jp)(?:[:/]|$))[^\\/\s]+[\\/][^\\/\s]+[\\/])[^\s"'`<>)\]]+/gu,
+        (m) => `<host>/${stripPathBasename(m)}`,
+      );
+      out = out.replace(
+        /(?<![A-Za-z0-9_.-])\/(?:Users|home)\/[^/\s"'`<>)\]]+(?:\/[^\s"'`<>)\]]*)?/gu,
+        (m) => `<host>/${stripPathBasename(m)}`,
+      );
+      return out;
+    };
+
+    return {
+      ...inspection,
+      systemPromptPreview: redactHostPaths(inspection.systemPromptPreview),
+      loadedRuleFiles: inspection.loadedRuleFiles.map(stripPathBasename),
+      messagesPreview: inspection.messagesPreview.map((msg) => ({
+        ...msg,
+        preview: redactHostPaths(msg.preview),
+      })),
+    };
+  }
+
+  private assertSessionWritable(sessionId: SessionId): void {
+    if (this.shuttingDown || this.inflightDeletes.has(sessionId)) {
+      throw new SokamiError(SessionErrorCode.notFound, "the session is closing or being deleted", {
+        details: { sessionId },
+      });
+    }
   }
 
   /** Manually triggers context compaction (`prefix_replay` for session model, `serialized_transcript` for auxiliary). */
   async compact(sessionId: SessionId, instructions?: string): Promise<CompactionEntry> {
+    this.assertSessionWritable(sessionId);
     const { store, models, rpc, now } = this.parts;
     const summary = store.requireSummary(sessionId);
     if (this.isRunning(sessionId)) {
@@ -1364,8 +1453,19 @@ export class SessionService extends Service {
 
   /** Appends a fresh `system.snapshot` reflecting current prompt configuration (explicitly opted-in cache reset). */
   refreshPrompt(sessionId: SessionId): { revision: string; updated: boolean } {
+    this.assertSessionWritable(sessionId);
     const { store, now, rpc } = this.parts;
     const summary = store.requireSummary(sessionId);
+    if (this.isRunning(sessionId)) {
+      throw new SokamiError(TurnErrorCode.alreadyRunning, "cannot refresh prompt while a turn is running", {
+        details: { sessionId },
+      });
+    }
+    if (this.inflightCompactions.has(sessionId)) {
+      throw new SokamiError(SessionErrorCode.compactionRunning, "cannot refresh prompt while a compaction is running", {
+        details: { sessionId },
+      });
+    }
     const events = store.events(sessionId);
     const prompts = this.parts.getPrompts?.();
     const tools = this.parts.getTools?.();
@@ -1612,18 +1712,38 @@ export class SessionService extends Service {
 
     const sanitizeUsage = (raw: ExecutorUsage | undefined): ExecutorUsage | undefined => {
       if (raw === undefined) return undefined;
-      const nonNeg = (n: number | undefined): number | undefined =>
+      const nonNegInt = (n: number | undefined): number | undefined =>
         typeof n === "number" && Number.isFinite(n) && n >= 0 ? Math.floor(n) : undefined;
-      const inputTokens = nonNeg(raw.inputTokens);
-      const outputTokens = nonNeg(raw.outputTokens);
-      const cachedTokens = nonNeg(raw.cachedTokens);
-      if (inputTokens === undefined && outputTokens === undefined && cachedTokens === undefined) {
+      const nonNegNum = (n: number | undefined): number | undefined =>
+        typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : undefined;
+      const inputTokens = nonNegInt(raw.inputTokens);
+      const outputTokens = nonNegInt(raw.outputTokens);
+      const cachedTokens = nonNegInt(raw.cachedTokens);
+      const contextUsed = nonNegInt(raw.contextUsed);
+      const contextSize = nonNegInt(raw.contextSize);
+      const costAmount = nonNegNum(raw.costAmount);
+      const costCurrency =
+        typeof raw.costCurrency === "string" && raw.costCurrency.trim() !== ""
+          ? raw.costCurrency.trim().slice(0, 16)
+          : undefined;
+      if (
+        inputTokens === undefined &&
+        outputTokens === undefined &&
+        cachedTokens === undefined &&
+        contextUsed === undefined &&
+        contextSize === undefined &&
+        costAmount === undefined
+      ) {
         return undefined;
       }
       return {
         ...(inputTokens === undefined ? {} : { inputTokens }),
         ...(outputTokens === undefined ? {} : { outputTokens }),
         ...(cachedTokens === undefined ? {} : { cachedTokens }),
+        ...(contextUsed === undefined ? {} : { contextUsed }),
+        ...(contextSize === undefined ? {} : { contextSize }),
+        ...(costAmount === undefined ? {} : { costAmount }),
+        ...(costAmount !== undefined && costCurrency !== undefined ? { costCurrency } : {}),
       };
     };
 
@@ -2078,6 +2198,7 @@ export class SessionService extends Service {
       extraContexts?: ReadonlyArray<{ source: string; text: string }>;
     },
   ): TurnId {
+    this.assertSessionWritable(sessionId);
     this.assertNotStarting(sessionId);
     const summary = this.parts.store.requireSummary(sessionId);
     if (summary.executor !== null) {
@@ -2096,6 +2217,7 @@ export class SessionService extends Service {
 
   /** Starts an internal/system-initiated turn (e.g. async subagent wakeup) without injecting a synthetic `user.message`. */
   startSystemTurn(sessionId: SessionId, contexts: ReadonlyArray<{ source: string; text: string }>): TurnId {
+    this.assertSessionWritable(sessionId);
     this.assertNotStarting(sessionId);
     if (this.isRunning(sessionId)) {
       throw new SokamiError(TurnErrorCode.alreadyRunning, "the session has a running turn", {
@@ -2161,7 +2283,9 @@ export class SessionService extends Service {
       extraContexts?: ReadonlyArray<{ source: string; text: string }>;
     },
     editOf?: TurnId,
+    options?: { origin?: "local" | "remote" },
   ): Promise<TurnId> {
+    this.assertSessionWritable(sessionId);
     this.parts.store.requireSummary(sessionId);
     if (this.isRunning(sessionId)) {
       throw new SokamiError(TurnErrorCode.alreadyRunning, "the session has a running turn", {
@@ -2193,6 +2317,7 @@ export class SessionService extends Service {
         if (evaluated.blockReason !== undefined) {
           throw new SokamiError(TurnErrorCode.blockedByHook, evaluated.blockReason, { details: { sessionId } });
         }
+        this.assertSessionWritable(sessionId);
         const liveSummary = this.parts.store.summary(sessionId);
         if (liveSummary === undefined) {
           throw new SokamiError(SessionErrorCode.notFound, "the session does not exist", { details: { sessionId } });
@@ -2210,6 +2335,13 @@ export class SessionService extends Service {
           if (editOf !== undefined) {
             this.assertTurnEditableForExecutor(sessionId, editOf, liveSummary);
             rewoundExternalKinds = this.collectExternalExecutorKindsFrom(sessionId, editOf);
+            if (options?.origin === "remote" && rewoundExternalKinds.size > 0) {
+              throw new SokamiError(
+                "permission.forbidden",
+                "External executor turns can only be rewound from local connections",
+              );
+            }
+            this.parts.titles.abort(sessionId);
           }
           nextTurnId = this.parts.runner.start(sessionId, {
             ...(editOf === undefined ? {} : { editOf }),
@@ -2465,6 +2597,7 @@ export class SessionService extends Service {
   }
 
   retryTurn(sessionId: SessionId, turnId: TurnId): TurnId {
+    this.assertSessionWritable(sessionId);
     this.assertNotStarting(sessionId);
     const summary = this.parts.store.requireSummary(sessionId);
     if (summary.executor !== null || this.isExternalTurn(sessionId, turnId)) {
@@ -2480,7 +2613,7 @@ export class SessionService extends Service {
   private collectExternalExecutorKindsFrom(sessionId: SessionId, fromTurnId: TurnId): Set<string> {
     const kinds = new Set<string>();
     let after = false;
-    for (const evt of this.parts.store.events(sessionId)) {
+    for (const evt of projectActiveEvents(this.parts.store.events(sessionId))) {
       if (evt.type === "turn.started" && evt.turnId === fromTurnId) {
         after = true;
       }
@@ -2506,7 +2639,12 @@ export class SessionService extends Service {
   }
 
   /** Rewinds the session in-place keeping `throughTurnId` and removing every subsequent turn (append-only `session.rewound`). */
-  rewind(sessionId: SessionId, throughTurnId: TurnId): { removedTurnIds: TurnId[]; seq: number } {
+  rewind(
+    sessionId: SessionId,
+    throughTurnId: TurnId,
+    options?: { origin?: "local" | "remote" },
+  ): { removedTurnIds: TurnId[]; seq: number } {
+    this.assertSessionWritable(sessionId);
     this.assertNotStarting(sessionId);
     if (this.inflightCompactions.has(sessionId)) {
       throw new SokamiError(SessionErrorCode.compactionRunning, "cannot rewind while a compaction is running", {
@@ -2529,6 +2667,12 @@ export class SessionService extends Service {
       firstRemoved === undefined || firstRemoved === null
         ? new Set<string>()
         : this.collectExternalExecutorKindsFrom(sessionId, firstRemoved);
+    if (options?.origin === "remote" && rewoundExternalKinds.size > 0) {
+      throw new SokamiError(
+        "permission.forbidden",
+        "External executor turns can only be rewound from local connections",
+      );
+    }
     this.parts.titles.abort(sessionId);
     const result = this.parts.runner.rewindAfter(sessionId, throughTurnId);
     if (rewoundExternalKinds.size > 0) {
@@ -2546,11 +2690,19 @@ export class SessionService extends Service {
       attachments?: UserAttachment[];
       extraContexts?: ReadonlyArray<{ source: string; text: string }>;
     },
+    options?: { origin?: "local" | "remote" },
   ): TurnId {
+    this.assertSessionWritable(sessionId);
     this.assertNotStarting(sessionId);
     const summary = this.parts.store.requireSummary(sessionId);
     this.assertTurnEditableForExecutor(sessionId, turnId, summary);
     const rewoundExternalKinds = this.collectExternalExecutorKindsFrom(sessionId, turnId);
+    if (options?.origin === "remote" && rewoundExternalKinds.size > 0) {
+      throw new SokamiError(
+        "permission.forbidden",
+        "External executor turns can only be rewound from local connections",
+      );
+    }
     this.parts.titles.abort(sessionId);
     const nextTurnId = this.parts.runner.start(sessionId, {
       editOf: turnId,
@@ -2571,8 +2723,9 @@ export class SessionService extends Service {
       attachments?: UserAttachment[];
       extraContexts?: ReadonlyArray<{ source: string; text: string }>;
     },
+    options?: { origin?: "local" | "remote" },
   ): Promise<TurnId> {
-    return this.runUserTurnAsync(sessionId, input, turnId);
+    return this.runUserTurnAsync(sessionId, input, turnId, options);
   }
 
   async interruptTurn(sessionId: SessionId, turnId: TurnId): Promise<void> {
@@ -2613,6 +2766,7 @@ export class SessionService extends Service {
     sessionId: SessionId,
     input: { text: string; attachments?: UserAttachment[]; mode: QueueMode },
   ): QueuedMessage {
+    this.assertSessionWritable(sessionId);
     const { store, runner, models, now, rpc } = this.parts;
     const summary = store.requireSummary(sessionId);
     if (!this.isRunning(sessionId)) {
@@ -2661,6 +2815,7 @@ export class SessionService extends Service {
     messageId: QueuedMessageId,
     patch: { text?: string; mode?: QueueMode },
   ): QueuedMessage {
+    this.assertSessionWritable(sessionId);
     const { store, runner, now, rpc } = this.parts;
     store.requireSummary(sessionId);
     if (patch.text !== undefined && patch.text.trim() === "") {
@@ -2687,6 +2842,7 @@ export class SessionService extends Service {
   }
 
   removeQueue(sessionId: SessionId, messageId: QueuedMessageId): void {
+    this.assertSessionWritable(sessionId);
     const { store, rpc } = this.parts;
     store.requireSummary(sessionId);
     store.removeQueuedMessage(sessionId, messageId);
@@ -2700,6 +2856,7 @@ export class SessionService extends Service {
   }
 
   promoteQueue(sessionId: SessionId, messageId: QueuedMessageId, mode?: QueueMode): QueuedMessage[] {
+    this.assertSessionWritable(sessionId);
     const { store, runner, models, now, rpc } = this.parts;
     const summary = store.requireSummary(sessionId);
     const existing = store.getQueuedMessage(sessionId, messageId);
@@ -2747,6 +2904,9 @@ export class SessionService extends Service {
   }
 
   setDraft(target: DraftTarget, text: string, attachments?: UserAttachment[]): void {
+    if (target.kind === "session") {
+      this.assertSessionWritable(target.sessionId);
+    }
     const [kind, id] = this.draftKey(target);
     if (target.kind === "session" && attachments !== undefined && attachments.length > 0) {
       this.parts.getResources?.()?.attachToSession(

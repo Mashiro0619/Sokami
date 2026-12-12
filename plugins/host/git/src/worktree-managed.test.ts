@@ -375,4 +375,103 @@ describe("host-git managed worktrees", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("allocates same-volume sibling pool, copies .worktreeinclude with mtime, detects squash integration without force, and saves backup refs on force cleanup", async () => {
+    const root = mkdtempSync(join(tmpdir(), "sokami-wt-worktrunk-"));
+    const repo = join(root, "repo");
+    const dataDir = join(root, "data");
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(dataDir, { recursive: true });
+
+    try {
+      git(repo, "init", "-b", "main");
+      git(repo, "config", "user.email", "test@sokami.local");
+      git(repo, "config", "user.name", "Sokami Test");
+      git(repo, "config", "commit.gpgsign", "false");
+      writeFileSync(join(repo, ".gitignore"), ".env.local\ncache/\nsecret.ignored\n", "utf8");
+      writeFileSync(join(repo, ".worktreeinclude"), ".env.local\ncache/\n", "utf8");
+      writeFileSync(join(repo, "README.md"), "base\n", "utf8");
+      git(repo, "add", "-A");
+      git(repo, "commit", "-m", "init");
+
+      // Gitignored files: `.env.local` & `cache/state.json` should copy; `secret.ignored` must NOT copy.
+      writeFileSync(join(repo, ".env.local"), "API_URL=http://localhost:3000\n", "utf8");
+      mkdirSync(join(repo, "cache"), { recursive: true });
+      writeFileSync(join(repo, "cache", "state.json"), '{"ok":true}\n', "utf8");
+      writeFileSync(join(repo, "secret.ignored"), "do-not-copy\n", "utf8");
+
+      const projectId = newId("prj", Date.now());
+      const service = new GitService(new Context(), {
+        projects: {
+          get: (id) =>
+            id === projectId
+              ? { id: projectId, path: repo, name: "repo", folderStatus: "available", createdAt: 0, updatedAt: 0 }
+              : undefined,
+          add: async () => {
+            throw new Error("unused");
+          },
+        },
+        models: {
+          listProviders: () => [],
+          getModel: () => undefined,
+          stream: async function* () {},
+        },
+        getDefaultModelId: () => null,
+        getDataDir: () => dataDir,
+      });
+
+      const created = await service.createManagedWorktree(projectId, { slug: "wt-plus" });
+      // Same-volume sibling pool under `<root>/.sokami-worktrees/<projectId>/<short>`.
+      assert.ok(created.path.includes(".sokami-worktrees"));
+      assert.ok(created.hashPort !== undefined && created.hashPort >= 10_000 && created.hashPort <= 19_999);
+      assert.equal(created.copiedIgnoredFiles, 2);
+      assert.equal(readFileSync(join(created.path, ".env.local"), "utf8"), "API_URL=http://localhost:3000\n");
+      assert.equal(readFileSync(join(created.path, "cache", "state.json"), "utf8"), '{"ok":true}\n');
+      assert.equal(existsSync(join(created.path, "secret.ignored")), false);
+
+      // Squash-integrate a commit and advance main further, then clean up WITHOUT `force` or `forceDeleteBranch`.
+      writeFileSync(join(created.path, "sq.txt"), "squash payload\n", "utf8");
+      await service.stage(projectId, { all: true, cwd: created.path });
+      await service.commit(projectId, "add sq", false, created.path);
+      const sqRes = await service.integrateWorktree(projectId, {
+        path: created.path,
+        targetBranch: "main",
+        strategy: "squash",
+      });
+      assert.equal(sqRes.ok, true);
+      // Advance main with another unrelated commit so `branch^{tree} != main^{tree}`, exercising `merge_adds_nothing`/`patch_id_match`!
+      writeFileSync(join(repo, "other.txt"), "main moved forward\n", "utf8");
+      git(repo, "add", "other.txt");
+      git(repo, "commit", "-m", "advance main");
+
+      const cleaned = await service.cleanupManagedWorktree(projectId, {
+        path: created.path,
+        deleteBranch: true,
+        force: false,
+      });
+      assert.equal(cleaned.ok, true);
+      assert.equal(cleaned.branchDeleted, true);
+      assert.ok(
+        cleaned.integrationReason === "merge_adds_nothing" || cleaned.integrationReason === "patch_id_match",
+        `unexpected integrationReason: ${String(cleaned.integrationReason)}`,
+      );
+
+      // Force cleanup records recoverable backup ref `refs/sokami-backup/<branch>`.
+      const wtForce = await service.createManagedWorktree(projectId, { slug: "force-backup" });
+      writeFileSync(join(wtForce.path, "unmerged.txt"), "discarded work\n", "utf8");
+      await service.stage(projectId, { all: true, cwd: wtForce.path });
+      await service.commit(projectId, "unmerged commit", false, wtForce.path);
+      const expectedSha = git(wtForce.path, "rev-parse", "HEAD");
+      const forceCleaned = await service.cleanupManagedWorktree(projectId, {
+        path: wtForce.path,
+        deleteBranch: true,
+        force: true,
+      });
+      assert.equal(forceCleaned.branchDeleted, true);
+      assert.equal(forceCleaned.backupRef, `refs/sokami-backup/${wtForce.branch}`);
+      assert.equal(git(repo, "rev-parse", forceCleaned.backupRef), expectedSha);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

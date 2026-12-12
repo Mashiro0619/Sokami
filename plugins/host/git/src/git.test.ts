@@ -849,8 +849,12 @@ test("integrateWorktree squash rollback cleanly reverts case-only file/directory
         assert.equal(porcelain, "", "clean case-only file rename rollback must leave working tree & index clean");
         assert.equal(readFileSync(join(h.repoDir, "Draft.txt"), "utf8").replaceAll("\r\n", "\n"), "Original Draft\n");
       } else {
-        assert.deepEqual(res.conflicts, ["Draft.txt", "draft.txt"]);
+        const caseInsensitiveFs = existsSync(join(h.repoDir, "DRAFT.TXT"));
+        assert.deepEqual(res.conflicts, caseInsensitiveFs ? ["Draft.txt", "draft.txt"] : ["draft.txt"]);
         assert.equal(readFileSync(join(h.repoDir, "draft.txt"), "utf8").replaceAll("\r\n", "\n"), "Formatted draft\n");
+        if (!caseInsensitiveFs) {
+          assert.equal(readFileSync(join(h.repoDir, "Draft.txt"), "utf8").replaceAll("\r\n", "\n"), "Original Draft\n");
+        }
       }
       await h.service.cleanupManagedWorktree(h.projectId, { path: wt.path, deleteBranch: true, force: true });
     } finally {

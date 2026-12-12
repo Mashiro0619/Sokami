@@ -8,6 +8,7 @@ import {
   type HostActivitySummary,
   PlatformErrorCode,
   type PlatformRequests,
+  type PlatformSelfIdentity,
   type SafeModeReason,
 } from "./protocol.ts";
 
@@ -169,6 +170,17 @@ export class PlatformService extends Service {
         }
       }
       throw error;
+    }
+  }
+
+  /** Queries Sokami's own desktop process PIDs and top-level window HWNDs (used for hard anti-self-click). */
+  async getSelfWindowIdentity(): Promise<PlatformSelfIdentity> {
+    try {
+      const res = await this.request("platform/windows/selfIdentity", {}, 3_000);
+      const pids = Array.from(new Set([...res.pids, process.pid]));
+      return { pids, hwnds: res.hwnds };
+    } catch {
+      return { pids: [process.pid], hwnds: [] };
     }
   }
 

@@ -23,11 +23,17 @@ export const EMPTY_HOST_ACTIVITY: HostActivitySummary = {
   items: [],
 };
 
+export interface PlatformSelfIdentity {
+  readonly pids: readonly number[];
+  readonly hwnds: readonly string[];
+}
+
 /** Requests the Host sends to the platform. */
 export interface PlatformRequests {
   "platform/credential/encrypt": { params: { plaintext: string }; result: { ciphertext: string } };
   "platform/credential/decrypt": { params: { ciphertext: string }; result: { plaintext: string; reencrypt: boolean } };
   "platform/browser/call": { params: { action: string; params: Record<string, unknown> }; result: unknown };
+  "platform/windows/selfIdentity": { params: Record<string, never>; result: PlatformSelfIdentity };
 }
 
 /** Requests the platform sends to the Host. */

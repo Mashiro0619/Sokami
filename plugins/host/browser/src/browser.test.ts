@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { Context, Service } from "@deepseek-ai/cordis";
 import { newId, SokamiError } from "@sokami/contracts";
@@ -10,15 +11,19 @@ import { BrowserErrorCode, BrowserSettingsKey } from "./protocol.ts";
 const TINY_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
+const TEST_WORK_DIR = process.platform === "win32" ? "D:\\work" : "/tmp/sokami-work";
+const TEST_DATA_DIR = process.platform === "win32" ? "D:\\data" : "/tmp/sokami-data";
+const TEST_OUTSIDE_FILE = process.platform === "win32" ? "C:\\Users\\victim\\.ssh\\id_rsa" : "/etc/passwd";
+
 function makeExecCtx(overrides: Partial<ToolExecutionContext> = {}): ToolExecutionContext {
   return {
     sessionId: newId("ses"),
     turnId: newId("trn"),
     stepId: newId("stp"),
     callId: "call_1",
-    cwd: "D:\\work",
-    workspaceRoot: "D:\\work",
-    sokamiDataRoot: "D:\\data",
+    cwd: TEST_WORK_DIR,
+    workspaceRoot: TEST_WORK_DIR,
+    sokamiDataRoot: TEST_DATA_DIR,
     modelSupportsImages: true,
     signal: new AbortController().signal,
     onDelta: () => {},
@@ -97,6 +102,22 @@ function setupHarness(options: {
     registerDynamicProvider(provider: DynamicToolProvider) {
       providers.push(provider);
       return () => {};
+    }
+    validatePath(rawPath: string, baseDir: string) {
+      const resolved = resolve(baseDir, rawPath);
+      return { ok: true as const, lexicalPath: resolved, realPath: resolved };
+    }
+    isWithinRoot(targetRealPath: string, rootDir: string) {
+      const a = targetRealPath.toLowerCase();
+      const b = rootDir.toLowerCase().replace(/[\\/]+$/u, "");
+      return a === b || a.startsWith(`${b}\\`) || a.startsWith(`${b}/`);
+    }
+    classifyProtectedPath(lexicalPath: string) {
+      const lower = lexicalPath.toLowerCase();
+      if (lower.endsWith("\\.env") || lower.endsWith("/.env") || lower.includes(".ssh")) {
+        return { protected: true, reason: "protected secret file" };
+      }
+      return { protected: false };
     }
   }
   class FakeResources extends Service {
@@ -345,6 +366,157 @@ describe("@sokami/host-browser", () => {
       assert.equal(actCall?.params.tabId, "brw_bank");
       assert.equal(actCall?.params.expectedOrigin, "https://bank.example");
       assert.equal(actCall?.params.approvedPersistent, true);
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it("enforces forceAsk on browser_act upload, formats delta snapshots, SoM annotations, and redacted request details", async () => {
+    const h = setupHarness({
+      handler: async (action, params) => {
+        if (action === "snapshot") {
+          return {
+            tabId: "brw_01",
+            url: "http://localhost:5173/",
+            title: "App",
+            viewport: { width: 1280, height: 800, scrollX: 0, scrollY: 0 },
+            selectorFound: true,
+            modalScoped: true,
+            revision: 2,
+            delta: { kind: "unchanged", revision: 2, baseRevision: 1 },
+            elements: [],
+            text: "",
+            textTruncated: false,
+          };
+        }
+        if (action === "screenshot") {
+          return {
+            tabId: "brw_01",
+            url: "http://localhost:5173/",
+            title: "App",
+            dataBase64: TINY_PNG_BASE64,
+            mimeType: "image/png",
+            width: 1,
+            height: 1,
+            cached: false,
+            annotations: [
+              { ref: "@e1", number: 1, role: "button", name: "Submit", box: { x: 10, y: 20, width: 80, height: 30 } },
+            ],
+          };
+        }
+        if (action === "diagnostics" && params.requestId === 7) {
+          return {
+            tabId: "brw_01",
+            url: "http://localhost:5173/",
+            consoleLogs: [],
+            networkErrors: [],
+            pageErrors: [],
+            summary: { consoleErrors: 0, consoleWarnings: 0, networkErrors: 0, pageErrors: 0 },
+            requestDetail: {
+              reqId: 7,
+              method: "POST",
+              url: "http://localhost:5173/api/login",
+              resourceType: "Fetch",
+              statusCode: 200,
+              statusText: "OK",
+              mimeType: "application/json",
+              error: null,
+              requestHeaders: { authorization: "<redacted>", "content-type": "application/json" },
+              responseHeaders: { "set-cookie": "<redacted>" },
+              responseBody: '{"ok":true}',
+            },
+          };
+        }
+        if (action === "diagnostics" && params.requestId === 8) {
+          // Simulate minimal requestDetail payload without `summary` (must NEVER throw TypeError).
+          return {
+            tabId: "brw_01",
+            requestDetail: {
+              reqId: 8,
+              method: "GET",
+              url: "http://localhost:5173/api/health",
+              resourceType: "Fetch",
+              statusCode: 204,
+              statusText: "No Content",
+              mimeType: "text/plain",
+              error: null,
+              requestHeaders: {},
+              responseHeaders: {},
+            },
+          };
+        }
+        return { ok: true, kind: params.kind };
+      },
+    });
+    await h.ready;
+    try {
+      const tools = h.resolveTools();
+      const actTool = tools.find((t) => t.name === "browser_act");
+      const snapTool = tools.find((t) => t.name === "browser_snapshot");
+      const shotTool = tools.find((t) => t.name === "browser_screenshot");
+      const diagTool = tools.find((t) => t.name === "browser_diagnostics");
+      assert.ok(actTool && snapTool && shotTool && diagTool);
+
+      // Even on localhost, `upload` must ALWAYS enforce forceAsk.
+      h.emitBrowserEvent("tabsChanged", {
+        activeTabId: "brw_01",
+        tabs: [
+          {
+            id: "brw_01",
+            url: "http://localhost:5173/",
+            title: "Dev",
+            loading: false,
+            canGoBack: false,
+            canGoForward: false,
+            ephemeral: false,
+            lastError: null,
+            errorCount: 0,
+            warningCount: 0,
+            createdAt: 1,
+          },
+        ],
+      });
+      const okUploadFile = join(TEST_WORK_DIR, "a.txt");
+      const envUploadFile = join(TEST_WORK_DIR, ".env");
+      const uploadTarget = actTool.describeTarget?.(
+        { kind: "upload", ref: "@e2", files: [okUploadFile] },
+        TEST_WORK_DIR,
+      );
+      assert.equal(uploadTarget?.forceAsk, true);
+      assert.deepEqual(uploadTarget?.paths, [okUploadFile]);
+      assert.ok((uploadTarget?.summary ?? "").includes(okUploadFile));
+      assert.ok((uploadTarget?.forceAskReason ?? "").includes(okUploadFile));
+
+      // Upload MUST block paths outside workspace and protected paths like .env
+      const outsideUpload = await actTool.execute(
+        { kind: "upload", ref: "@e2", files: [TEST_OUTSIDE_FILE] },
+        makeExecCtx(),
+      );
+      assert.equal(outsideUpload.isError, true);
+      const envUpload = await actTool.execute({ kind: "upload", ref: "@e2", files: [envUploadFile] }, makeExecCtx());
+      assert.equal(envUpload.isError, true);
+      const okUpload = await actTool.execute({ kind: "upload", ref: "@e2", files: [okUploadFile] }, makeExecCtx());
+      assert.equal(okUpload.isError, false);
+
+      const snapRes = await snapTool.execute({}, makeExecCtx());
+      const snapText = snapRes.content[0]?.type === "text" ? snapRes.content[0].text : "";
+      assert.match(snapText, /Active aria-modal dialog/);
+      assert.match(snapText, /No changes since snapshot rev 1/);
+
+      const shotRes = await shotTool.execute({ annotate: true, fullPage: true }, makeExecCtx());
+      const shotText = shotRes.content[0]?.type === "text" ? shotRes.content[0].text : "";
+      assert.match(shotText, /#1 @e1 \[button\] "Submit"/);
+
+      const diagRes = await diagTool.execute({ requestId: 7 }, makeExecCtx());
+      const diagText = diagRes.content[0]?.type === "text" ? diagRes.content[0].text : "";
+      assert.match(diagText, /authorization: <redacted>/);
+      assert.match(diagText, /set-cookie: <redacted>/);
+      assert.match(diagText, /\{"ok":true\}/);
+
+      const minimalDiagRes = await diagTool.execute({ requestId: 8 }, makeExecCtx());
+      assert.equal(minimalDiagRes.isError, false);
+      assert.equal(minimalDiagRes.details?.requestId, 8);
+      assert.equal(minimalDiagRes.details?.statusCode, 204);
     } finally {
       await h.dispose();
     }

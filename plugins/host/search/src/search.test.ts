@@ -174,8 +174,8 @@ describe("host-search", () => {
         // `session_search` model tool: respects toggle & excludes caller's in-flight `turnId`!
         const provider = service.createDynamicToolProvider();
         const toolsOn = provider({ sessionId: ses1, projectId: prjA, cwd: dir });
-        assert.equal(toolsOn.length, 1);
-        const searchTool = toolsOn[0];
+        assert.equal(toolsOn.length, 2);
+        const searchTool = toolsOn.find((t) => t.name === "session_search");
         assert.ok(searchTool !== undefined);
 
         // When called from inside `turn1`, hits from `turn1` MUST be excluded!

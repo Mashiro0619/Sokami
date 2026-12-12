@@ -187,7 +187,7 @@ export function registerPermissionsRpc(ctx: Context, service: PermissionService)
           "Full access permission mode can only be enabled from local connections.",
         );
       }
-      service.respondPlan(params);
+      service.respondPlan(params, { origin: call.origin });
       return {};
     },
   });

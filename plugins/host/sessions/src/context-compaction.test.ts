@@ -570,3 +570,45 @@ test("Context Inspector ignores pre-compaction usage anchors, classifies system 
     `expected post-compaction estimate well below 9700, got ${after.usage.totalTokens}`,
   );
 });
+
+test("remote inspectContext redacts host drive/UNC/POSIX paths while preserving URLs verbatim", async (t) => {
+  const { ctx, models, waitCompleted } = await mountSuite(t);
+  const session = ctx.sessions.create({ projectId: null, modelId: models.mainModelId, reasoning: "off" });
+  models.enqueueOutput(() => ({
+    blocks: [
+      {
+        type: "text",
+        text: [
+          "See https://github.com/org/repo/issues/42 and http://localhost:3000/home/dashboard",
+          "WS ws://127.0.0.1:7420/ws/v1 and CDN //cdn.example.com/assets/app.js",
+          "WinDrive C:\\SecretDir\\alpha\\notes.md and D:/SecretDir/beta/config.json",
+          "UNC \\\\fileserver\\share\\dir\\vault.txt and //10.0.0.5/share/key.pem",
+          "POSIX /Users/alice/private/todo.md and /home/bob/secrets/env.txt",
+        ].join("\n"),
+      },
+    ],
+    outcome: "completed",
+  }));
+  ctx.sessions.startTurn(session.id, { text: "check paths and links" });
+  await waitCompleted(session.id, 1);
+
+  const remoteView = ctx.sessions.inspectContext(session.id, { remote: true });
+  const assistantPreview = remoteView.messagesPreview.find((m) => m.role === "assistant")?.preview ?? "";
+
+  assert.ok(assistantPreview.includes("https://github.com/org/repo/issues/42"), assistantPreview);
+  assert.ok(assistantPreview.includes("http://localhost:3000/home/dashboard"), assistantPreview);
+  assert.ok(assistantPreview.includes("ws://127.0.0.1:7420/ws/v1"), assistantPreview);
+  assert.ok(assistantPreview.includes("//cdn.example.com/assets/app.js"), assistantPreview);
+
+  assert.ok(assistantPreview.includes("<host>/notes.md"), assistantPreview);
+  assert.ok(assistantPreview.includes("<host>/config.json"), assistantPreview);
+  assert.ok(assistantPreview.includes("<host>/vault.txt"), assistantPreview);
+  assert.ok(assistantPreview.includes("<host>/key.pem"), assistantPreview);
+  assert.ok(assistantPreview.includes("<host>/todo.md"), assistantPreview);
+  assert.ok(assistantPreview.includes("<host>/env.txt"), assistantPreview);
+  assert.ok(!assistantPreview.includes("SecretDir"), assistantPreview);
+  assert.ok(!assistantPreview.includes("fileserver"), assistantPreview);
+  assert.ok(!assistantPreview.includes("10.0.0.5"), assistantPreview);
+  assert.ok(!assistantPreview.includes("/Users/alice"), assistantPreview);
+  assert.ok(!assistantPreview.includes("/home/bob"), assistantPreview);
+});

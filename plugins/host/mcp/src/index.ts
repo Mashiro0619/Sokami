@@ -7,6 +7,7 @@ import type {} from "@sokami/host-platform";
 import type { ProjectService } from "@sokami/host-projects";
 import type {} from "@sokami/host-references";
 import type {} from "@sokami/host-rpc";
+import type { SandboxService } from "@sokami/host-sandbox";
 import type { SessionService } from "@sokami/host-sessions";
 import type {} from "@sokami/host-settings";
 import type {} from "@sokami/host-storage";
@@ -127,6 +128,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   let projects: Pick<ProjectService, "get" | "list"> | undefined;
   let credentials: Pick<CredentialsService, "get" | "set" | "delete"> | undefined;
   let sessions: Pick<SessionService, "getEvents"> | undefined;
+  let sandbox: Pick<SandboxService, "getMode" | "getOrCreateEmptyReadOnlyRoot" | "prepareProcessExecution"> | undefined;
 
   ctx.plugin({
     name: "mcp",
@@ -158,6 +160,16 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       });
     },
   });
+  ctx.plugin({
+    name: "mcp-sandbox",
+    inject: ["sandbox"],
+    apply(inner: Context) {
+      sandbox = inner.sandbox;
+      inner.effect(() => () => {
+        sandbox = undefined;
+      });
+    },
+  });
 
   const service = new McpService(ctx, {
     storage: ctx.storage,
@@ -166,6 +178,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     getSettings: () => ctx.settings,
     getCredentials: () => credentials,
     getSessions: () => sessions,
+    getSandbox: () => sandbox,
     getRpc: () => ctx.rpc,
     warn: (message, fields) => ctx.logger.warn(message, fields),
   });

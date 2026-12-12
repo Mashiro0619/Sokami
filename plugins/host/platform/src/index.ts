@@ -19,6 +19,10 @@ declare module "@deepseek-ai/cordis" {
   interface Context {
     platform: PlatformService;
   }
+  interface Events {
+    /** Emitted once by `apps/host` after every Host plugin has mounted and `started` has resolved. */
+    "host/ready"(): void;
+  }
 }
 
 /** The runtime object the Host entry hands over when it mounts this plugin. */

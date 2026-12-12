@@ -112,7 +112,10 @@ export interface SwarmServiceDeps {
     >;
   readonly getPermissions: () => Pick<PermissionService, "getMode" | "initSessionMode" | "listPending"> | undefined;
   readonly getModels: () => Pick<ModelService, "listProviders" | "getModel"> | undefined;
-  readonly getGit: () => Pick<GitService, "createManagedWorktree" | "cleanupManagedWorktree"> | undefined;
+  readonly getGit: () =>
+    | (Pick<GitService, "createManagedWorktree" | "cleanupManagedWorktree"> &
+        Partial<Pick<GitService, "inspectWorktree" | "integrateWorktree">>)
+    | undefined;
   readonly getSettings: () => Pick<SettingsService, "get"> | undefined;
   readonly getRpc: () => Pick<RpcService, "notify"> | undefined;
   readonly onActivityChanged?: () => void;
@@ -120,6 +123,7 @@ export interface SwarmServiceDeps {
   readonly coalesceMs?: number;
   readonly maxCoalesceMs?: number;
   readonly watchdogIntervalMs?: number;
+  readonly deferReplayUntilReady?: boolean;
 }
 
 interface TeamRow {
@@ -163,7 +167,23 @@ interface MessageRow {
   sender_kind: string;
   body: string;
   mentions_json: string;
+  channel: string;
+  thread_id: string | null;
+  request_id: string | null;
+  deleted_at: number | null;
   created_at: number;
+}
+
+interface OutboxRow {
+  session_id: string;
+  swarm_id: string;
+  member_name: string;
+  last_delivered_seq: number;
+  pending_from_seq: number;
+  pending_to_seq: number;
+  intro_header: string | null;
+  retry_count: number;
+  updated_at: number;
 }
 
 interface TaskRow {
@@ -218,7 +238,7 @@ function asTaskStatus(raw: string): SwarmTaskStatus {
 
 const manageToolSchema = z
   .strictObject({
-    action: z.enum(["title", "status", "models", "add", "model", "stop", "kill", "close"]),
+    action: z.enum(["title", "status", "models", "add", "model", "stop", "kill", "close", "integrate"]),
     title: z.string().min(1).max(120).optional(),
     name: z.string().min(1).max(40).optional(),
     brief: z.string().min(1).max(16_000).optional(),
@@ -231,6 +251,8 @@ const manageToolSchema = z
     cleanupWorktree: z.boolean().optional(),
     force: z.boolean().optional(),
     resume: z.boolean().optional(),
+    targetBranch: z.string().min(1).max(160).optional(),
+    strategy: z.enum(["merge", "squash", "cherry_pick", "patch"]).optional(),
   })
   .refine((v) => !(v.n !== undefined && v.tasks !== undefined), {
     message: "Specify either `n` or `tasks`, not both.",
@@ -238,6 +260,9 @@ const manageToolSchema = z
 
 const postToolSchema = z.strictObject({
   body: z.string().min(1).max(MAX_MESSAGE_BODY_CHARS),
+  channel: z.string().min(1).max(64).optional(),
+  threadId: z.string().min(1).max(128).optional(),
+  requestId: z.string().min(1).max(128).optional(),
 });
 
 const readBoardToolSchema = z.strictObject({
@@ -310,12 +335,18 @@ export class SwarmService extends Service {
 
   private readonly stmtNextSeq: StatementSync;
   private readonly stmtInsertMessage: StatementSync;
+  private readonly stmtGetMessageByRequestId: StatementSync;
   private readonly stmtListMessages: StatementSync;
   private readonly stmtListMessagesBefore: StatementSync;
   private readonly stmtListMessagesSince: StatementSync;
   private readonly stmtListMessagesSinceBySender: StatementSync;
+  private readonly stmtListMessagesInRange: StatementSync;
   private readonly stmtCountMessages: StatementSync;
   private readonly stmtLatestMessageMeta: StatementSync;
+
+  private readonly stmtUpsertOutbox: StatementSync;
+  private readonly stmtDeleteOutbox: StatementSync;
+  private readonly stmtListOutbox: StatementSync;
 
   private readonly stmtInsertTask: StatementSync;
   private readonly stmtGetTask: StatementSync;
@@ -416,25 +447,50 @@ export class SwarmService extends Service {
       `SELECT COALESCE(MAX(seq), 0) AS max_seq FROM swarm_message WHERE swarm_id = ?`,
     );
     this.stmtInsertMessage = deps.storage.prepare(
-      `INSERT INTO swarm_message (id, swarm_id, seq, sender_name, sender_kind, body, mentions_json, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO swarm_message (id, swarm_id, seq, sender_name, sender_kind, body, mentions_json, channel, thread_id, request_id, deleted_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+    );
+    this.stmtGetMessageByRequestId = deps.storage.prepare(
+      `SELECT * FROM swarm_message WHERE swarm_id = ? AND request_id = ? LIMIT 1`,
     );
     this.stmtListMessages = deps.storage.prepare(
-      `SELECT * FROM (SELECT * FROM swarm_message WHERE swarm_id = ? ORDER BY seq DESC LIMIT ?) ORDER BY seq ASC`,
+      `SELECT * FROM (SELECT * FROM swarm_message WHERE swarm_id = ? AND deleted_at IS NULL ORDER BY seq DESC LIMIT ?) ORDER BY seq ASC`,
     );
     this.stmtListMessagesBefore = deps.storage.prepare(
-      `SELECT * FROM (SELECT * FROM swarm_message WHERE swarm_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?) ORDER BY seq ASC`,
+      `SELECT * FROM (SELECT * FROM swarm_message WHERE swarm_id = ? AND deleted_at IS NULL AND seq < ? ORDER BY seq DESC LIMIT ?) ORDER BY seq ASC`,
     );
     this.stmtListMessagesSince = deps.storage.prepare(
-      `SELECT * FROM swarm_message WHERE swarm_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`,
+      `SELECT * FROM swarm_message WHERE swarm_id = ? AND deleted_at IS NULL AND seq > ? ORDER BY seq ASC LIMIT ?`,
     );
     this.stmtListMessagesSinceBySender = deps.storage.prepare(
-      `SELECT * FROM swarm_message WHERE swarm_id = ? AND seq > ? AND sender_name = ? ORDER BY seq ASC LIMIT ?`,
+      `SELECT * FROM swarm_message WHERE swarm_id = ? AND deleted_at IS NULL AND seq > ? AND sender_name = ? ORDER BY seq ASC LIMIT ?`,
     );
-    this.stmtCountMessages = deps.storage.prepare(`SELECT COUNT(*) AS cnt FROM swarm_message WHERE swarm_id = ?`);
+    this.stmtListMessagesInRange = deps.storage.prepare(
+      `SELECT * FROM swarm_message WHERE swarm_id = ? AND deleted_at IS NULL AND seq >= ? AND seq <= ? ORDER BY seq ASC`,
+    );
+    this.stmtCountMessages = deps.storage.prepare(
+      `SELECT COUNT(*) AS cnt FROM swarm_message WHERE swarm_id = ? AND deleted_at IS NULL`,
+    );
     this.stmtLatestMessageMeta = deps.storage.prepare(
-      `SELECT COALESCE(MAX(seq), 0) AS max_seq, COALESCE(MAX(created_at), 0) AS max_ts FROM swarm_message WHERE swarm_id = ?`,
+      `SELECT COALESCE(MAX(seq), 0) AS max_seq, COALESCE(MAX(created_at), 0) AS max_ts FROM swarm_message WHERE swarm_id = ? AND deleted_at IS NULL`,
     );
+
+    this.stmtUpsertOutbox = deps.storage.prepare(
+      `INSERT INTO swarm_delivery_outbox
+        (session_id, swarm_id, member_name, last_delivered_seq, pending_from_seq, pending_to_seq, intro_header, retry_count, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(session_id) DO UPDATE SET
+         swarm_id = excluded.swarm_id,
+         member_name = excluded.member_name,
+         last_delivered_seq = MAX(swarm_delivery_outbox.last_delivered_seq, excluded.last_delivered_seq),
+         pending_from_seq = MIN(swarm_delivery_outbox.pending_from_seq, excluded.pending_from_seq),
+         pending_to_seq = MAX(swarm_delivery_outbox.pending_to_seq, excluded.pending_to_seq),
+         intro_header = COALESCE(swarm_delivery_outbox.intro_header, excluded.intro_header),
+         retry_count = excluded.retry_count,
+         updated_at = excluded.updated_at`,
+    );
+    this.stmtDeleteOutbox = deps.storage.prepare(`DELETE FROM swarm_delivery_outbox WHERE session_id = ?`);
+    this.stmtListOutbox = deps.storage.prepare(`SELECT * FROM swarm_delivery_outbox ORDER BY updated_at ASC`);
 
     this.stmtInsertTask = deps.storage.prepare(
       `INSERT INTO swarm_task (id, swarm_id, title, description, slice_target, status, assignee, depends_on_json, note, created_by, created_at, updated_at)
@@ -454,6 +510,9 @@ export class SwarmService extends Service {
 
     // Recover after Host restart: no turn survives a Host exit, so any previously 'working' member starts 'stopped'.
     this.stmtNormalizeStaleWorking.run();
+    if (deps.deferReplayUntilReady !== true) {
+      this.replayPendingOutbox();
+    }
 
     const intervalMs = deps.watchdogIntervalMs ?? WATCHDOG_INTERVAL_MS;
     if (intervalMs > 0) {
@@ -621,8 +680,66 @@ export class SwarmService extends Service {
       senderKind: row.sender_kind === "user" ? "user" : row.sender_kind === "system" ? "system" : "agent",
       body: row.body,
       mentions: safeJsonStringArray(row.mentions_json),
+      ...(row.channel !== undefined && row.channel !== "general" ? { channel: row.channel } : {}),
+      ...(row.thread_id !== null && row.thread_id !== undefined ? { threadId: row.thread_id } : {}),
+      ...(row.request_id !== null && row.request_id !== undefined ? { requestId: row.request_id } : {}),
       createdAt: row.created_at,
     };
+  }
+
+  private outboxHydrated = false;
+
+  /** Replays any board wakeup deliveries persisted in `swarm_delivery_outbox` before a Host restart (idempotent). */
+  replayPendingOutbox(): void {
+    if (this.outboxHydrated || this.disposed) return;
+    this.outboxHydrated = true;
+    this.hydrateDeliveryOutbox();
+  }
+
+  private hydrateDeliveryOutbox(): void {
+    const rows = this.stmtListOutbox.all() as unknown as OutboxRow[];
+    for (const row of rows) {
+      const sessionId = row.session_id as SessionId;
+      const swarmId = row.swarm_id as SwarmId;
+      const tRow = this.stmtGetTeamById.get(swarmId) as unknown as TeamRow | undefined;
+      const mRow = this.stmtGetMember.get(swarmId, row.member_name) as unknown as MemberRow | undefined;
+      if (
+        tRow === undefined ||
+        tRow.status !== "active" ||
+        mRow === undefined ||
+        mRow.state === "killed" ||
+        this.deps.sessions.getSummary(sessionId) === undefined
+      ) {
+        this.stmtDeleteOutbox.run(sessionId);
+        continue;
+      }
+      const msgRows = this.stmtListMessagesInRange.all(
+        swarmId,
+        row.pending_from_seq,
+        row.pending_to_seq,
+      ) as unknown as MessageRow[];
+      const messages = msgRows
+        .map((r) => this.toMessage(r))
+        .filter((m) => {
+          if (m.senderName === row.member_name) return false;
+          if (m.mentions.includes(row.member_name) || m.mentions.includes("all")) return true;
+          return m.senderKind === "user" && m.mentions.length === 0;
+        });
+      if (messages.length === 0) {
+        this.stmtDeleteOutbox.run(sessionId);
+        continue;
+      }
+      this.pendingDeliveries.set(sessionId, {
+        swarmId,
+        memberName: row.member_name,
+        messages,
+        ...(row.intro_header !== null ? { introHeader: row.intro_header } : {}),
+        firstQueuedAt: this.now(),
+        compactionSince: null,
+        retries: row.retry_count,
+      });
+      this.scheduleDeliveryFlush(sessionId, Math.max(10, this.coalesceMs));
+    }
   }
 
   private toTask(row: TaskRow): SwarmTask {
@@ -722,6 +839,13 @@ export class SwarmService extends Service {
   /** Creates a new active Swarm team attached to root `rootSessionId` or returns the currently active one. */
   ensureTeam(rootSessionId: SessionId, title?: string): SwarmSnapshot {
     const root = this.requireRootSession(rootSessionId);
+    if (root.executor !== undefined && root.executor !== null) {
+      throw new SokamiError(
+        SwarmErrorCode.forbidden,
+        "Cannot create a Swarm team on a session using an external executor.",
+        { details: { sessionId: root.id, executorKind: root.executor.kind } },
+      );
+    }
     const existing = this.stmtGetActiveTeamByRoot.get(root.id) as unknown as TeamRow | undefined;
     if (existing !== undefined) {
       if (title !== undefined && title.trim() !== "") {
@@ -1565,12 +1689,84 @@ export class SwarmService extends Service {
     return this.toTeam({ ...teamRow, status: "closed", updated_at: time });
   }
 
+  /** Integrates a worker's isolated Git worktree branch back into the target branch before killing the worker. */
+  async integrateMemberWorktree(input: {
+    readonly swarmId: SwarmId;
+    readonly name: string;
+    readonly targetBranch?: string;
+    readonly strategy?: "merge" | "squash" | "cherry_pick" | "patch";
+    readonly callerName: string;
+  }): Promise<{
+    readonly ok: boolean;
+    readonly strategy: "merge" | "squash" | "cherry_pick" | "patch";
+    readonly targetBranch: string;
+    readonly mergedSha?: string;
+    readonly autoCommitted?: boolean;
+    readonly conflicts?: readonly string[];
+    readonly message: string;
+  }> {
+    if (input.callerName !== "user" && input.callerName !== "coordinator") {
+      throw new SokamiError(
+        SwarmErrorCode.forbidden,
+        `Only the coordinator or user may integrate a worker's worktree branch (caller: @${input.callerName}).`,
+      );
+    }
+    const teamRow = this.requireTeam(input.swarmId);
+    const normalized = normalizeMemberName(input.name);
+    const mRow = this.stmtGetMember.get(input.swarmId, normalized) as unknown as MemberRow | undefined;
+    if (mRow === undefined) {
+      throw new SokamiError(SwarmErrorCode.memberNotFound, `Member "@${normalized}" not found.`);
+    }
+    if (mRow.workspace_mode !== "worktree" || mRow.worktree_path === null) {
+      throw new SokamiError(
+        SwarmErrorCode.worktreeUnavailable,
+        `Member "@${normalized}" does not have an isolated Git worktree to integrate.`,
+      );
+    }
+    if (teamRow.project_id === null) {
+      throw new SokamiError(SwarmErrorCode.worktreeUnavailable, "Swarm team is not bound to a Git project.");
+    }
+    const git = this.deps.getGit();
+    if (git?.integrateWorktree === undefined) {
+      throw new SokamiError(SwarmErrorCode.worktreeUnavailable, "Git integration service is unavailable.");
+    }
+    const strategy = input.strategy ?? "squash";
+    const targetBranch = input.targetBranch ?? mRow.worktree_base_branch ?? undefined;
+    this.inFlightWorktreeOps += 1;
+    this.notifyActivity();
+    try {
+      const res = await git.integrateWorktree(teamRow.project_id as ProjectId, {
+        path: mRow.worktree_path,
+        ...(targetBranch !== undefined ? { targetBranch } : {}),
+        strategy,
+      });
+      if (!this.disposed) {
+        this.postMessageInternal({
+          swarmId: input.swarmId,
+          senderName: "system",
+          senderKind: "system",
+          body: res.ok
+            ? `Integrated @${normalized}'s worktree branch (${mRow.worktree_branch ?? mRow.worktree_path}) into ${res.targetBranch} via ${res.strategy}${res.mergedSha !== undefined ? ` (${res.mergedSha})` : ""}.`
+            : `Integration of @${normalized}'s worktree branch into ${res.targetBranch} via ${res.strategy} failed: ${res.message}`,
+          skipWakeup: true,
+        });
+      }
+      return res;
+    } finally {
+      this.inFlightWorktreeOps = Math.max(0, this.inFlightWorktreeOps - 1);
+      this.notifyActivity();
+    }
+  }
+
   /** Public message post (from UI user interjection or agent `swarm_post`). */
   postMessage(input: {
     readonly swarmId: SwarmId;
     readonly senderName: string;
     readonly senderKind: SwarmSenderKind;
     readonly body: string;
+    readonly channel?: string;
+    readonly threadId?: string;
+    readonly requestId?: string;
   }): { readonly message: SwarmMessage; readonly woken: readonly string[] } {
     const teamRow = this.requireActiveTeam(input.swarmId);
     const cleanBody = input.body.trim();
@@ -1589,11 +1785,23 @@ export class SwarmService extends Service {
         throw new SokamiError(SwarmErrorCode.memberKilled, `Member "@${input.senderName}" cannot post to the board.`);
       }
     }
+    const requestId = input.requestId?.trim();
+    if (requestId !== undefined && requestId !== "") {
+      const existing = this.stmtGetMessageByRequestId.get(input.swarmId, requestId) as unknown as
+        | MessageRow
+        | undefined;
+      if (existing !== undefined) {
+        return { message: this.toMessage(existing), woken: [] };
+      }
+    }
     const res = this.postMessageInternal({
       swarmId: input.swarmId,
       senderName: input.senderName,
       senderKind: input.senderKind,
       body: cleanBody,
+      ...(input.channel !== undefined ? { channel: input.channel } : {}),
+      ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+      ...(requestId !== undefined && requestId !== "" ? { requestId } : {}),
       emit: false,
     });
     this.emitUpdated(input.swarmId, teamRow.root_session_id as SessionId);
@@ -1605,6 +1813,9 @@ export class SwarmService extends Service {
     readonly senderName: string;
     readonly senderKind: SwarmSenderKind;
     readonly body: string;
+    readonly channel?: string;
+    readonly threadId?: string;
+    readonly requestId?: string;
     readonly skipWakeup?: boolean;
     readonly explicitTargets?: readonly string[];
     readonly explicitIntroByMember?: ReadonlyMap<string, string>;
@@ -1614,8 +1825,12 @@ export class SwarmService extends Service {
     const parsedMentions = input.explicitTargets !== undefined ? [...input.explicitTargets] : parseMentions(input.body);
     const time = this.now();
     const id = newId("smb", time);
+    const channel = input.channel?.trim() || "general";
+    const threadId = input.threadId?.trim() || null;
+    const requestId = input.requestId?.trim() || null;
 
-    const inserted = this.deps.storage.transaction(() => {
+    let budgetReachedNotice = false;
+    const txResult = this.deps.storage.transaction(() => {
       const nextRow = this.stmtNextSeq.get(input.swarmId) as { max_seq?: number } | undefined;
       const seq = (typeof nextRow?.max_seq === "number" ? nextRow.max_seq : 0) + 1;
       this.stmtInsertMessage.run(
@@ -1626,6 +1841,9 @@ export class SwarmService extends Service {
         input.senderKind,
         input.body,
         JSON.stringify(parsedMentions),
+        channel,
+        threadId,
+        requestId,
         time,
       );
       if (input.senderKind === "user") {
@@ -1633,7 +1851,7 @@ export class SwarmService extends Service {
       } else {
         this.stmtTouchTeam.run(time, input.swarmId);
       }
-      return {
+      const message = {
         id,
         swarmId: input.swarmId,
         seq,
@@ -1641,62 +1859,89 @@ export class SwarmService extends Service {
         senderKind: input.senderKind,
         body: input.body,
         mentions: parsedMentions,
+        ...(channel !== "general" ? { channel } : {}),
+        ...(threadId !== null ? { threadId } : {}),
+        ...(requestId !== null ? { requestId } : {}),
         createdAt: time,
       } satisfies SwarmMessage;
+
+      const deliveries: Array<{ readonly member: MemberRow; readonly intro?: string }> = [];
+      if (input.skipWakeup !== true && teamRow.status === "active") {
+        const members = this.stmtListMembers.all(input.swarmId) as unknown as MemberRow[];
+        const targetSet = new Set(parsedMentions);
+        // User interjection without explicit `@mention` broadcasts to `@all` living members.
+        const broadcastAll =
+          input.explicitTargets === undefined &&
+          (targetSet.has("all") || (input.senderKind === "user" && targetSet.size === 0));
+
+        const candidates: MemberRow[] = [];
+        for (const m of members) {
+          if (m.state === "killed") continue;
+          if (m.name === input.senderName) continue;
+          if (this.isKilling(m.session_id as SessionId)) continue;
+          if (broadcastAll || targetSet.has(m.name)) {
+            candidates.push(m);
+          }
+        }
+
+        if (input.senderKind === "agent" && candidates.length > 0 && input.explicitIntroByMember === undefined) {
+          const currentBudget = teamRow.consecutive_auto_wakeups;
+          if (currentBudget >= MAX_CONSECUTIVE_AUTO_WAKEUPS) {
+            if (currentBudget === MAX_CONSECUTIVE_AUTO_WAKEUPS) {
+              this.stmtSetTeamAutoWakeups.run(currentBudget + 1, time, input.swarmId);
+              budgetReachedNotice = true;
+            }
+          } else {
+            const remaining = MAX_CONSECUTIVE_AUTO_WAKEUPS - currentBudget;
+            const allowed = candidates.slice(0, remaining);
+            this.stmtSetTeamAutoWakeups.run(currentBudget + allowed.length, time, input.swarmId);
+            for (const m of allowed) {
+              deliveries.push({ member: m });
+            }
+          }
+        } else {
+          for (const m of candidates) {
+            const intro = input.explicitIntroByMember?.get(m.name);
+            deliveries.push(intro === undefined ? { member: m } : { member: m, intro });
+          }
+        }
+      }
+
+      // Persist outbox rows atomically inside the same SQLite transaction as `swarm_message` so no crash loses wakeups.
+      for (const item of deliveries) {
+        const sid = item.member.session_id as SessionId;
+        this.stmtUpsertOutbox.run(
+          sid,
+          input.swarmId,
+          item.member.name,
+          Math.max(0, seq - 1),
+          seq,
+          seq,
+          item.intro ?? null,
+          0,
+          time,
+        );
+      }
+
+      return { message, deliveries };
     });
 
+    const inserted = txResult.message;
+    if (budgetReachedNotice) {
+      this.postMessageInternal({
+        swarmId: input.swarmId,
+        senderName: "system",
+        senderKind: "system",
+        body: `Auto-wakeup rate cap (${MAX_CONSECUTIVE_AUTO_WAKEUPS} consecutive agent wakeups without user input) reached. Post a user message to reset and continue autonomous handoffs.`,
+        skipWakeup: true,
+        emit: false,
+      });
+    }
+
     const woken: string[] = [];
-    if (input.skipWakeup !== true && teamRow.status === "active") {
-      const members = this.stmtListMembers.all(input.swarmId) as unknown as MemberRow[];
-      const targetSet = new Set(parsedMentions);
-      // User interjection without explicit `@mention` broadcasts to `@all` living members.
-      const broadcastAll =
-        input.explicitTargets === undefined &&
-        (targetSet.has("all") || (input.senderKind === "user" && targetSet.size === 0));
-
-      const candidates: MemberRow[] = [];
-      for (const m of members) {
-        if (m.state === "killed") continue;
-        if (m.name === input.senderName) continue;
-        if (this.isKilling(m.session_id as SessionId)) continue;
-        if (broadcastAll || targetSet.has(m.name)) {
-          candidates.push(m);
-        }
-      }
-
-      if (input.senderKind === "agent" && candidates.length > 0 && input.explicitIntroByMember === undefined) {
-        const currentBudget = teamRow.consecutive_auto_wakeups;
-        if (currentBudget >= MAX_CONSECUTIVE_AUTO_WAKEUPS) {
-          if (currentBudget === MAX_CONSECUTIVE_AUTO_WAKEUPS) {
-            this.stmtSetTeamAutoWakeups.run(currentBudget + 1, time, input.swarmId);
-            this.postMessageInternal({
-              swarmId: input.swarmId,
-              senderName: "system",
-              senderKind: "system",
-              body: `Auto-wakeup rate cap (${MAX_CONSECUTIVE_AUTO_WAKEUPS} consecutive agent wakeups without user input) reached. Post a user message to reset and continue autonomous handoffs.`,
-              skipWakeup: true,
-              emit: false,
-            });
-          }
-          if (input.emit !== false) {
-            this.emitUpdated(input.swarmId, teamRow.root_session_id as SessionId);
-          }
-          return { message: inserted, woken: [] };
-        }
-        const remaining = MAX_CONSECUTIVE_AUTO_WAKEUPS - currentBudget;
-        const allowed = candidates.slice(0, remaining);
-        this.stmtSetTeamAutoWakeups.run(currentBudget + allowed.length, time, input.swarmId);
-        for (const m of allowed) {
-          this.enqueueBoardDelivery(input.swarmId, m, inserted, undefined);
-          woken.push(m.name);
-        }
-      } else {
-        for (const m of candidates) {
-          const intro = input.explicitIntroByMember?.get(m.name);
-          this.enqueueBoardDelivery(input.swarmId, m, inserted, intro);
-          woken.push(m.name);
-        }
-      }
+    for (const item of txResult.deliveries) {
+      this.enqueueBoardDelivery(input.swarmId, item.member, inserted, item.intro);
+      woken.push(item.member.name);
     }
 
     if (input.emit !== false) {
@@ -1711,11 +1956,13 @@ export class SwarmService extends Service {
       clearTimeout(timer);
       this.deliveryTimers.delete(sessionId);
     }
+    this.stmtDeleteOutbox.run(sessionId);
     const deleted = this.pendingDeliveries.delete(sessionId);
     if (deleted) this.notifyActivity();
   }
 
   private dropDeliveryWithNotice(sessionId: SessionId, pending: PendingDelivery, reason: string): void {
+    this.stmtDeleteOutbox.run(sessionId);
     this.pendingDeliveries.delete(sessionId);
     this.notifyActivity();
     if (this.disposed) return;
@@ -1745,10 +1992,12 @@ export class SwarmService extends Service {
         const text = this.formatDeliveryBlock(swarmId, member.name, [message]);
         if (this.deps.sessions.deliverTurnContext !== undefined) {
           if (this.deps.sessions.deliverTurnContext(sessionId, { source: "swarm-board", text })) {
+            this.stmtDeleteOutbox.run(sessionId);
             return;
           }
         } else {
           this.deps.sessions.appendContextMessage(sessionId, { source: "swarm-board", text });
+          this.stmtDeleteOutbox.run(sessionId);
           return;
         }
       } catch (error) {
@@ -1784,6 +2033,21 @@ export class SwarmService extends Service {
     }
 
     const entry = this.pendingDeliveries.get(sessionId);
+    if (entry !== undefined && entry.messages.length > 0) {
+      const fromSeq = entry.messages[0]?.seq ?? message.seq;
+      const toSeq = entry.messages[entry.messages.length - 1]?.seq ?? message.seq;
+      this.stmtUpsertOutbox.run(
+        sessionId,
+        swarmId,
+        member.name,
+        Math.max(0, fromSeq - 1),
+        fromSeq,
+        toSeq,
+        entry.introHeader ?? null,
+        entry.retries,
+        nowMs,
+      );
+    }
     const elapsed = entry !== undefined ? Math.max(0, nowMs - entry.firstQueuedAt) : 0;
     const delay = introHeader !== undefined ? 0 : Math.max(0, Math.min(this.coalesceMs, this.maxCoalesceMs - elapsed));
     this.scheduleDeliveryFlush(sessionId, delay);
@@ -1798,7 +2062,8 @@ export class SwarmService extends Service {
         this.flushDelivery(sessionId);
       } catch (error) {
         this.ctx.logger.warn("swarm delivery flush crashed unexpectedly", { sessionId, error });
-        this.pendingDeliveries.delete(sessionId);
+        this.stmtDeleteOutbox.run(sessionId);
+        if (this.pendingDeliveries.delete(sessionId)) this.notifyActivity();
       }
     }, delayMs);
     timer.unref?.();
@@ -1842,11 +2107,13 @@ export class SwarmService extends Service {
     const tRow = this.stmtGetTeamById.get(pending.swarmId) as unknown as TeamRow | undefined;
     const mRow = this.stmtGetMember.get(pending.swarmId, pending.memberName) as unknown as MemberRow | undefined;
     if (tRow === undefined || tRow.status === "closed" || mRow === undefined || mRow.state === "killed") {
+      this.stmtDeleteOutbox.run(sessionId);
       this.pendingDeliveries.delete(sessionId);
       this.notifyActivity();
       return;
     }
     if (this.deps.sessions.getSummary(sessionId) === undefined) {
+      this.stmtDeleteOutbox.run(sessionId);
       this.pendingDeliveries.delete(sessionId);
       this.notifyActivity();
       return;
@@ -1857,16 +2124,34 @@ export class SwarmService extends Service {
 
     const finalizeDelivered = (): void => {
       if (overflow.length > 0) {
+        const nowTs = this.now();
         this.pendingDeliveries.set(sessionId, {
           swarmId: pending.swarmId,
           memberName: pending.memberName,
           messages: overflow,
-          firstQueuedAt: this.now(),
+          firstQueuedAt: nowTs,
           compactionSince: null,
           retries: 0,
         });
+        const fromSeq = overflow[0]?.seq ?? 0;
+        const toSeq = overflow[overflow.length - 1]?.seq ?? fromSeq;
+        this.deps.storage.transaction(() => {
+          this.stmtDeleteOutbox.run(sessionId);
+          this.stmtUpsertOutbox.run(
+            sessionId,
+            pending.swarmId,
+            pending.memberName,
+            Math.max(0, fromSeq - 1),
+            fromSeq,
+            toSeq,
+            null,
+            0,
+            nowTs,
+          );
+        });
         this.scheduleDeliveryFlush(sessionId, this.coalesceMs);
       } else {
+        this.stmtDeleteOutbox.run(sessionId);
         this.pendingDeliveries.delete(sessionId);
         this.notifyActivity();
       }
@@ -1957,6 +2242,19 @@ export class SwarmService extends Service {
       this.dropDeliveryWithNotice(sessionId, pending, `failed after ${pending.retries} attempts`);
       return;
     }
+    const fromSeq = pending.messages[0]?.seq ?? 0;
+    const toSeq = pending.messages[pending.messages.length - 1]?.seq ?? fromSeq;
+    this.stmtUpsertOutbox.run(
+      sessionId,
+      pending.swarmId,
+      pending.memberName,
+      Math.max(0, fromSeq - 1),
+      fromSeq,
+      toSeq,
+      pending.introHeader ?? null,
+      pending.retries,
+      this.now(),
+    );
     const backoff = Math.min(5_000, Math.max(50, this.coalesceMs) * pending.retries);
     this.scheduleDeliveryFlush(sessionId, backoff);
   }
@@ -2562,14 +2860,14 @@ export class SwarmService extends Service {
       description:
         "Manage a persistent multi-agent Swarm team sharing a message board and task board. " +
         "Actions: `title`, `status`, `models`, `add` (supports `workspace: 'inherit'|'share'|'branch'|'worktree'`, `fork`, `n`, `tasks` sharding), " +
-        "`model` (live-switch an idle member's model keeping its history; requires `name`), `stop` (requires `name`, cannot self-stop), `kill`, `close`.",
+        "`model` (live-switch an idle member's model keeping its history; requires `name`), `stop` (requires `name`, cannot self-stop), `integrate` (coordinator merges/squashes a worker's worktree branch before kill), `kill`, `close`.",
       parameters: {
         type: "object",
         required: ["action"],
         properties: {
           action: {
             type: "string",
-            enum: ["title", "status", "models", "add", "model", "stop", "kill", "close"],
+            enum: ["title", "status", "models", "add", "model", "stop", "integrate", "kill", "close"],
           },
           title: { type: "string", description: "Short team title for action='title'." },
           name: { type: "string", description: "Worker roster name (lowercase a-z/0-9/-/_ up to 24 chars)." },
@@ -2594,6 +2892,15 @@ export class SwarmService extends Service {
           cleanupWorktree: { type: "boolean", description: "Delete isolated worktree on kill (default true)." },
           force: { type: "boolean", description: "Force remove dirty worktree and unmerged branch on kill." },
           resume: { type: "boolean", description: "Wake member after switching model (default false)." },
+          targetBranch: {
+            type: "string",
+            description: "Target branch for action='integrate' (default worktree base).",
+          },
+          strategy: {
+            type: "string",
+            enum: ["merge", "squash", "cherry_pick", "patch"],
+            description: "Git integration strategy for action='integrate' (default 'squash').",
+          },
         },
       },
       category: "write",
@@ -2760,6 +3067,30 @@ export class SwarmService extends Service {
               isError: false,
             };
           }
+          if (d.action === "integrate") {
+            if (d.name === undefined) return toolErr("action='integrate' requires `name`.");
+            const caller = resolveCaller(execCtx.sessionId, false, true);
+            if (caller === null) return toolErr("No active Swarm team for this session.");
+            const res = await this.integrateMemberWorktree({
+              swarmId: caller.team.id,
+              name: d.name,
+              callerName: caller.member.name,
+              ...(d.targetBranch !== undefined ? { targetBranch: d.targetBranch } : {}),
+              ...(d.strategy !== undefined ? { strategy: d.strategy } : {}),
+            });
+            return {
+              content: [{ type: "text", text: res.message }],
+              isError: !res.ok,
+              details: {
+                ok: res.ok,
+                strategy: res.strategy,
+                targetBranch: res.targetBranch,
+                ...(res.mergedSha !== undefined ? { mergedSha: res.mergedSha } : {}),
+                ...(res.autoCommitted !== undefined ? { autoCommitted: res.autoCommitted } : {}),
+                ...(res.conflicts !== undefined ? { conflicts: [...res.conflicts] } : {}),
+              },
+            };
+          }
           if (d.action === "kill") {
             if (d.name === undefined) return toolErr("action='kill' requires `name`.");
             const caller = resolveCaller(execCtx.sessionId, false, true);
@@ -2803,6 +3134,9 @@ export class SwarmService extends Service {
             type: "string",
             description: "Public message text containing `@mentions` for whoever should wake up.",
           },
+          channel: { type: "string", description: "Optional topic channel name (default 'general')." },
+          threadId: { type: "string", description: "Optional thread identifier to group replies." },
+          requestId: { type: "string", description: "Optional idempotency key to prevent duplicate posts on retry." },
         },
       },
       // Allowed in Plan mode (`readOnly: true` internal coordination message) so planning workers can report back!
@@ -2822,6 +3156,9 @@ export class SwarmService extends Service {
             senderName: caller.member.name,
             senderKind: "agent",
             body: parsed.data.body,
+            ...(parsed.data.channel !== undefined ? { channel: parsed.data.channel } : {}),
+            ...(parsed.data.threadId !== undefined ? { threadId: parsed.data.threadId } : {}),
+            ...(parsed.data.requestId !== undefined ? { requestId: parsed.data.requestId } : {}),
           });
           const wokenText =
             res.woken.length > 0 ? ` Woken: ${res.woken.map((n) => `@${n}`).join(", ")}.` : " (No teammates woken.)";

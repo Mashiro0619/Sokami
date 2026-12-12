@@ -56,7 +56,7 @@ interface SessionService {
 | `create(input)` | `session/create` | 新建一个没有轮次的会话，返回它的摘要：标题为空串，`lastTurn` 为 `null` | `project.not_found`：`projectId` 不为 `null`，而 `ctx.projects.get()` 返回 `undefined` 或带 `removedAt` 的记录。`model.not_found`：`ctx.models.getModel()` 返回 `undefined`。`-32602`：`protocol` 不为 `null` 且不在该模型支持的协议列表里，或 `reasoning` 不是 `off` 且不在该模型的 `reasoningLevels` 里 | 一个事务：追加 `session.created`（`seq` 为 1），插入摘要行。通知 `session/updated` |
 | `rename(sessionId, title)` | `session/rename` | 改标题。`title` 是 schema 去掉首尾空白之后的值；与当前标题相同时不写库，原样返回摘要 | `session.not_found` | 标题变了时：追加 `session.renamed`（`source` 为 `user`），更新摘要的 `title`，通知 `session/updated`。此后这个会话不再自动生成标题 |
 | `setModel(sessionId, modelId, reasoning, protocol?)` | `session/setModel` | 改会话选定的模型、思考强度与显式线协议（`protocol` 省略时视为 `null`，即跟随模型默认）。三项都没变时不写库，原样返回摘要。轮次运行中可以调用，进行中的请求不受影响 | `session.not_found`；`model.not_found`；`-32602`（同 `create`） | 有变化时：追加 `session.model_changed`，更新摘要，通知 `session/updated` |
-| `fork(sessionId, turnId, cut)` | `session/fork` | 在一个轮次处分叉出一个新会话，返回新会话的摘要。过程见[分叉](#分叉) | `session.not_found`；`turn.not_found`；`turn.not_ended`：`cut` 为 `after` 而这个轮次还没有结束 | 一个事务：把来源的事件复制到新会话名下，追加 `session.forked` 以及带过来的标题与选择，插入摘要行，`cut` 为 `before` 时写入草稿。通知 `session/updated`（新会话）。来源的行不变 |
+| `fork(sessionId, turnId, cut, options?)` | `session/fork` | 在一个轮次处分叉出一个新会话，返回新会话的摘要。过程见[分叉](#分叉) | `session.not_found`；`turn.not_found`；`turn.not_ended`：`cut` 为 `after` 而这个轮次还没有结束 | 一个事务：把来源的事件复制到新会话名下，追加 `session.forked` 以及带过来的标题与选择，插入摘要行，`cut` 为 `before` 时写入草稿；发出 `sessions/created(targetId, { origin, sourceSessionId })` 供 `permissions` 夹紧分叉与远端模式。通知 `session/updated`（新会话）。来源的行不变 |
 | `delete(sessionId)` | `session/delete` | 删除会话的全部数据，过程见[删除](#删除)。兑现时数据已经删除、通知已经发出 | `session.not_found`；结束事务或删除事务失败时以那个错误拒绝 | 停止运行中的轮次与标题请求；一个事务删除事件、摘要、草稿；通知 `session/removed`；清掉这个 `topic` 上的订阅 |
 | `subscribe(connection, sessionId, afterSeq?)` | `session/subscribe` | 让这条连接订阅 `topic` `session:<会话 ID>`，返回[会话内容](#会话内容的读出) | `session.not_found`；`-32602`：`afterSeq` 大于这个会话最后一条事件的 `seq`。失败时不登记订阅 | `ctx.rpc.subscribe(connection, topic)`。不写库，不发通知 |
 | `unsubscribe(connection, sessionId)` | `session/unsubscribe` | 取消订阅。连接没有订阅它、会话已经不存在时也成功 | 不失败 | `ctx.rpc.unsubscribe(connection, topic)` |
@@ -241,26 +241,32 @@ interface RunningTurn {
 
 ### 方法
 
-下表只列业务错误（`-32000`）的 `data.code`。十三个方法都不响应取消。
+下表只列业务错误（`-32000`）的 `data.code`。除 `session/delete`、`session/compact`、`session/setExecutor` 与 `turn/interrupt` 外均为同步处理，均不响应取消。
 
 | 方法 | 调用方 | 参数 | 返回 | `data.code` | 引发的通知 | 响应取消 |
 |---|---|---|---|---|---|---|
-| `session/list` | 桌面 `sessions` | `{}` | `{ sessions: SessionSummary[] }` | — | 无 | 否 |
-| `session/create` | 桌面 `composer` | `{ projectId: ProjectId \| null, modelId, protocol?, reasoning, executor? }` | `{ session: SessionSummary }` | `project.not_found`、`model.not_found` | `session/updated` | 否 |
-| `session/rename` | 桌面 `sessions` | `{ sessionId, title }` | `{ session: SessionSummary }` | `session.not_found` | 标题变了时 `session/updated` | 否 |
-| `session/setModel` | 桌面 `models` | `{ sessionId, modelId, protocol?, reasoning }` | `{ session: SessionSummary }` | `session.not_found`、`model.not_found` | 有变化时 `session/updated` | 否 |
-| `session/setExecutor` | 桌面 `composer` / 外部执行器插件 | `{ sessionId, executor: SessionExecutorRef \| null }` | `{ session: SessionSummary }` | `session.not_found`、`turn.already_running` | 有变化时追加 `session.executor_changed` 并 `session/updated` | 否 |
-| `session/fork` | 桌面 `sessions` | `{ sessionId, turnId, cut }` | `{ session: SessionSummary }`，新会话的摘要 | `session.not_found`、`turn.not_found`、`turn.not_ended` | `session/updated`（新会话） | 否 |
-| `session/rewind` | 桌面 `changes`（仅本地） | `{ sessionId, throughTurnId }` | `{ removedTurnIds, seq }` | `session.not_found`、`turn.not_found`、`turn.already_running`、`session.compaction_running`、`turn.not_ended`、`turn.not_editable` | 只追加 `session.rewound` 保留 `throughTurnId` 并抹除后续轮次（严禁跨越 `activeWindowBoundarySeq` 压缩边界），取消缓存保活/预压缩，清理被回退外部执行器状态，发出 `session/rewound`（含 `todos`）、`session/updated` 与统计更新 | 否 |
-| `session/delete` | 桌面 `sessions` | `{ sessionId }` | `{}` | `session.not_found` | 有运行中的轮次时先是它的 `item/completed`、`turn/completed`、`session/updated`；最后 `session/removed` | 否 |
-| `session/subscribe` | 桌面 `sessions` | `{ sessionId, afterSeq? }` | `SessionContent`，即 `{ seq, turns: [{ turn, items }], forkedFrom?, stats?, todos? }` | `session.not_found` | 无 | 否 |
-| `session/unsubscribe` | 桌面 `sessions` | `{ sessionId }` | `{}` | — | 无 | 否 |
-| `turn/start` | 桌面 `composer` | `{ sessionId, input: { text } }` | `{ turnId }` | `session.not_found`、`turn.already_running`、`turn.executor_unavailable`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported` | [时序表](#一个轮次的时序)的全部通知（外部执行器轮次发射 `executor.*` 增量与条目），前五条先于响应 | 否 |
-| `turn/interrupt` | 桌面 `composer` | `{ sessionId, turnId }` | `{}` | `session.not_found`、`turn.not_found`、`turn.not_running` | 时序表的后三条，先于响应 | 否 |
-| `turn/retry` | 桌面 `conversation` | `{ sessionId, turnId }` | `{ turnId }`，新轮次的 ID | `session.not_found`、`turn.not_found`、`turn.already_running`、`turn.not_last`、`turn.retry_unsupported`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported` | 同 `turn/start` | 否 |
-| `turn/edit` | 桌面 `conversation` | `{ sessionId, turnId, input: { text, attachments? } }` | `{ turnId }`，新轮次的 ID | `session.not_found`、`turn.not_found`、`turn.already_running`、`session.compaction_running`、`turn.not_editable`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported`、`turn.images_unsupported`、`turn.blocked_by_hook` | 先 `session/rewound`（只追加 `session.rewound` 事务事件，保留会话级元信息与累计用量统计），再同 `turn/start` | 否 |
-| `draft/get` | 桌面 `composer` | `{ target }` | `{ text }` | `session.not_found`、`project.not_found` | 无 | 否 |
-| `draft/set` | 桌面 `composer` | `{ target, text }` | `{}` | `session.not_found`、`project.not_found` | 无 | 否 |
+| `session/list` | 桌面 `sessions` / 远程 | `{}` | `{ sessions: SessionSummary[] }` | — | 无 | 否 |
+| `session/create` | 桌面 `composer` / 远程 | `{ projectId: ProjectId \| null, modelId, protocol?, reasoning, executor? }` | `{ session: SessionSummary }` | `project.not_found`、`model.not_found`、`permission.forbidden`（远端附带 `executor`） | `session/updated` | 否 |
+| `session/rename` | 桌面 `sessions` / 远程 | `{ sessionId, title }` | `{ session: SessionSummary }` | `session.not_found` | 标题变了时 `session/updated` | 否 |
+| `session/updateMeta` | 桌面 `sessions` / 远程 | `{ sessionId, archived?, pinned?, tags?, worktree? }` | `{ session: SessionSummary }` | `session.not_found`、`permission.forbidden`（远端改 `worktree`） | 有变化时 `session/updated` | 否 |
+| `session/exportMarkdown` | 桌面 `sessions`（仅本地） | `{ sessionId, includeThinking?, includeToolOutputs? }` | `{ markdown, filename }` | `session.not_found` | 无 | 否 |
+| `session/setModel` | 桌面 `models` / 远程 | `{ sessionId, modelId, protocol?, reasoning }` | `{ session: SessionSummary }` | `session.not_found`、`model.not_found` | 有变化时 `session/updated`、`session/markersUpdated` | 否 |
+| `session/setExecutor` | 桌面 `composer` / 外部执行器插件（仅本地） | `{ sessionId, executor: SessionExecutorRef \| null }` | `{ session: SessionSummary }` | `session.not_found`、`turn.already_running` | 有变化时追加 `session.executor_changed` 并 `session/updated` | 否 |
+| `session/fork` | 桌面 `sessions` / 远程 | `{ sessionId, turnId, cut }` | `{ session: SessionSummary }`，新会话的摘要 | `session.not_found`、`turn.not_found`、`turn.not_ended`、`permission.forbidden`（远端外部执行器） | `session/updated`（新会话） | 否 |
+| `session/rewind` | 桌面 `changes` / 远程 | `{ sessionId, throughTurnId }` | `{ removedTurnIds, seq }` | `session.not_found`、`turn.not_found`、`turn.already_running`、`session.compaction_running`、`turn.not_editable`、`permission.forbidden`（远端外部执行器） | 只追加 `session.rewound` 保留 `throughTurnId` 并抹除后续轮次（严禁跨越 `activeWindowBoundarySeq` 压缩边界），取消缓存保活/预压缩，清理被回退外部执行器状态，发出 `session/rewound`（含 `todos`/`compactions`/`markers`）、`session/updated` 与统计更新 | 否 |
+| `session/inspectContext` | 桌面 `context` / 远程 | `{ sessionId }` | `ContextInspection`（远端调用自动脱敏宿主绝对路径） | `session.not_found`、`permission.forbidden`（远端外部执行器） | 无 | 否 |
+| `session/compact` | 桌面 `context` / 远程 | `{ sessionId, instructions? }` | `{ compaction: CompactionEntry }` | `session.not_found`、`turn.already_running`、`session.compaction_running`、`permission.forbidden`（远端外部执行器） | `session/compactionUpdated`、`session/contextUsage`、`session/statsUpdated` | 否 |
+| `session/refreshPrompt` | 桌面 `context` / 远程 | `{ sessionId }` | `{ revision, updated }` | `session.not_found`、`turn.already_running`、`session.compaction_running`、`permission.forbidden`（远端外部执行器） | 有变化时追加 `system.snapshot`/`tools.declared` 并推 `session/contextUsage` | 否 |
+| `session/delete` | 桌面 `sessions` / 远程 | `{ sessionId }` | `{}` | `session.not_found` | 有运行中的轮次时先是它的 `item/completed`、`turn/completed`、`session/updated`；最后 `session/removed` | 否 |
+| `session/subscribe` | 桌面 `sessions` / 远程 | `{ sessionId, afterSeq? }` | `SessionContent`，即 `{ seq, turns: [{ turn, items }], forkedFrom?, compactions?, markers?, stats?, todos? }` | `session.not_found`（`afterSeq` 越界或跨越 `session.rewound` 时返回 `-32602` 要求全量重同步） | 无 | 否 |
+| `session/unsubscribe` | 桌面 `sessions` / 远程 | `{ sessionId }` | `{}` | — | 无 | 否 |
+| `turn/start` | 桌面 `composer` / 远程 | `{ sessionId, input: { text, attachments? } }` | `{ turnId }` | `session.not_found`、`turn.already_running`、`turn.executor_unavailable`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported`、`permission.forbidden`（远端外部执行器） | [时序表](#一个轮次的时序)的全部通知（外部执行器轮次发射 `executor.*` 增量与条目），前五条先于响应 | 否 |
+| `turn/interrupt` | 桌面 `composer` / 远程 | `{ sessionId, turnId }` | `{}` | `session.not_found`、`turn.not_found`、`turn.not_running` | 时序表的后三条，先于响应 | 否 |
+| `turn/retry` | 桌面 `conversation` / 远程 | `{ sessionId, turnId }` | `{ turnId }`，新轮次的 ID | `session.not_found`、`turn.not_found`、`turn.already_running`、`turn.not_last`、`turn.retry_unsupported`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported`、`permission.forbidden` | 同 `turn/start` | 否 |
+| `turn/edit` | 桌面 `conversation` / 远程 | `{ sessionId, turnId, input: { text, attachments? } }` | `{ turnId }`，新轮次的 ID | `session.not_found`、`turn.not_found`、`turn.already_running`、`session.compaction_running`、`turn.not_editable`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported`、`turn.images_unsupported`、`turn.blocked_by_hook`、`permission.forbidden` | 先 `session/rewound`（只追加 `session.rewound` 事务事件，保留会话级元信息与累计用量统计），再同 `turn/start` | 否 |
+| `turn/enqueue` / `queueList` / `queueUpdate` / `queueRemove` / `queuePromote` | 桌面 `composer` / 远程（`queueUpdate` 仅本地） | 队列增删查改与提权参数 | `{ message }` / `{ messages }` / `{}` | `session.not_found`、`permission.forbidden`（远端外部执行器） | `session/queueUpdated`、`session/queueBlocked` | 否 |
+| `draft/get` | 桌面 `composer` / 远程 | `{ target }` | `{ text, attachments? }` | `session.not_found`、`project.not_found` | 无 | 否 |
+| `draft/set` | 桌面 `composer` / 远程 | `{ target, text, attachments? }` | `{}` | `session.not_found`、`project.not_found` | 无 | 否 |
 
 - `session/list`、`session/subscribe` 以及其余返回值不是 Promise 的方法，处理函数是同步的：读出状态与返回之间不让出事件循环（[`rpc` 的规则](../rpc/README.md#服务)）。只有 `session/delete` 与 `turn/interrupt` 的处理函数是异步的。
 - 一次请求在返回之前引发的通知都先于它的响应发出：通知在服务方法里同步写出，响应在处理函数返回之后才写出。
@@ -294,7 +300,7 @@ export const SessionLimits = {
 export type SessionLimits = typeof SessionLimits;
 ```
 
-- `inputTextMaxLength` 的数值与 Codex 的 [`MAX_USER_INPUT_TEXT_CHARS`](../../../.references/codex/codex-rs/protocol/src/user_input.rs)（`1 << 20`）相同。它是传输与存储上的上限，不是模型容量：输入超过模型容量时请求以 `model.context_overflow` 失败。
+- `inputTextMaxLength` 的数值与 Codex 的 `MAX_USER_INPUT_TEXT_CHARS`（`.references/codex/codex-rs/protocol/src/user_input.rs`，`1 << 20`）相同。它是传输与存储上的上限，不是模型容量：输入超过模型容量时请求以 `model.context_overflow` 失败。
 - `titleMaxLength` 只约束 `session/rename` 提交的标题。默认标题与自动标题按字素截断，不受它约束。
 
 ### 错误码
@@ -350,6 +356,9 @@ export type TurnErrorCode = (typeof TurnErrorCode)[keyof typeof TurnErrorCode];
 | `item/completed` | `ctx.rpc.notifyTopic` | `{ sessionId, seq, turnId, item: Item }` |
 | `turn/completed` | `ctx.rpc.notifyTopic` | `{ sessionId, seq, turn: Turn }` |
 | `session/statsUpdated` | `ctx.rpc.notifyTopic` | `{ sessionId, stats: SessionStats }`（步/工具/轮次/重试/压缩/自动标题/编辑回退落库后紧随主事件推送；启动补记不发送） |
+| `session/contextUsage` | `ctx.rpc.notifyTopic` | `{ sessionId, usage: ContextUsageSummary }`（六维上下文占用与 `promptOutdated` 状态更新） |
+| `session/compactionUpdated` | `ctx.rpc.notifyTopic` | `{ sessionId, compaction: CompactionEntry }`（手动/阈值/溢出压缩开始、完成或失败时推送） |
+| `session/markersUpdated` | `ctx.rpc.notifyTopic` | `{ sessionId, seq, markers: SessionMarker[] }`（模型或权限模式切换标记更新） |
 | `session/rewound` | `ctx.rpc.notifyTopic` | `{ sessionId, seq, fromTurnId, removedTurnIds, compactions?, markers?, inheritedTurns?, todos? }`（`turn/edit` 与 `session/rewind` 写库后发出，通知客户端裁剪回退的轮次与条目并同步最新 `todos` 投影） |
 
 - `topic` 是 `session:<会话 ID>`。`notify` 发给所有完成握手的连接，`notifyTopic` 发给订阅了这个 `topic` 的连接。

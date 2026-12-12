@@ -2,6 +2,7 @@
 
 import * as browser from "@sokami/host-browser";
 import * as changes from "@sokami/host-changes";
+import * as computerUse from "@sokami/host-computer-use";
 import * as credentials from "@sokami/host-credentials";
 import * as diagnostics from "@sokami/host-diagnostics";
 import * as git from "@sokami/host-git";
@@ -18,6 +19,7 @@ import * as prompts from "@sokami/host-prompts";
 import * as references from "@sokami/host-references";
 import * as remote from "@sokami/host-remote";
 import * as resources from "@sokami/host-resources";
+import * as sandbox from "@sokami/host-sandbox";
 import * as search from "@sokami/host-search";
 import * as sessions from "@sokami/host-sessions";
 import * as settings from "@sokami/host-settings";
@@ -47,11 +49,13 @@ export default defineProfile([
   entry({ id: "models", plugin: models }),
   entry({ id: "model-pi-ai", plugin: modelPiAi }),
   entry({ id: "tools", plugin: tools }),
+  entry({ id: "sandbox", plugin: sandbox }),
   entry({ id: "tool-files", plugin: toolFiles }),
   entry({ id: "tool-shell", plugin: toolShell }),
   entry({ id: "tool-todo", plugin: toolTodo }),
   entry({ id: "tool-web", plugin: toolWeb }),
   entry({ id: "browser", plugin: browser }),
+  entry({ id: "computer-use", plugin: computerUse }),
   // `permissions` mounts before `sessions` so on shutdown (reverse order) `sessions` aborts active turns
   // BEFORE `permissions` cancels pending interactive approvals/plans!
   entry({ id: "permissions", plugin: permissions }),

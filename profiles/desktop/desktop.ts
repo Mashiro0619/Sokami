@@ -5,6 +5,7 @@ import * as browser from "@sokami/desktop-browser";
 import * as changes from "@sokami/desktop-changes";
 import * as commands from "@sokami/desktop-commands";
 import * as composer from "@sokami/desktop-composer";
+import * as computerUse from "@sokami/desktop-computer-use";
 import * as context from "@sokami/desktop-context";
 import * as conversation from "@sokami/desktop-conversation";
 import * as diagnostics from "@sokami/desktop-diagnostics";
@@ -49,6 +50,7 @@ export default defineProfile([
   entry({ id: "panel", plugin: panel }),
   entry({ id: "artifacts", plugin: artifacts }),
   entry({ id: "browser", plugin: browser }),
+  entry({ id: "computer-use", plugin: computerUse }),
   entry({ id: "models", plugin: models }),
   entry({ id: "conversation", plugin: conversation }),
   entry({ id: "tools", plugin: tools }),

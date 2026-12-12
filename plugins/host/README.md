@@ -21,11 +21,13 @@
 | [`models`](models/README.md) | `ctx.models` | `storage`、`rpc`、`credentials`、`settings` | 模型服务与模型的配置、模型请求的入口、适配器注册表 |
 | [`model-pi-ai`](model-pi-ai/README.md) | —（向 `ctx.models` 注册适配器） | `models` | 用 pi-ai 实现四种模型协议 |
 | [`tools`](tools/README.md) | `ctx.tools` | `resources`（可选） | 工具注册表、统一执行管线、输出落盘与 Windows 路径安全守卫 |
+| [`sandbox`](sandbox/README.md) | `ctx.sandbox` | `platform`、`rpc`、`settings`（可选挂接 `sessions`） | 零 UAC OS 写隔离沙箱（独立原生 `sokami-win-sandbox.exe` / Seatbelt / `bwrap`）、受保护子路径拒绝写与每会话出口代理 |
 | [`tool-files`](tool-files/README.md) | —（向 `ctx.tools` 注册文件工具） | `tools`、`resources`（可选） | `read`、`list`、`glob`、`grep`、`write`、`edit` 六个文件与代码检索工具 |
-| [`tool-shell`](tool-shell/README.md) | —（向 `ctx.tools` 注册命令工具） | `tools`、`rpc`、`settings`（可选） | Shell 命令执行、Win32 Job Object 进程树管理与自动后台任务 |
+| [`tool-shell`](tool-shell/README.md) | —（向 `ctx.tools` 注册命令工具） | `tools`、`rpc`、`settings`（可选挂接 `sandbox`） | Shell 命令执行、Win32 Job Object 进程树管理与自动后台任务 |
 | [`tool-web`](tool-web/README.md) | —（向 `ctx.tools` 注册动态 `web_fetch`） | `tools`、`settings` | 可开关内置网页抓取工具，含完整防 SSRF 与逐跳重定向校验 |
 | [`tool-todo`](tool-todo/README.md) | —（向 `ctx.tools` 注册 `todo_write`） | `tools` | 无状态、纯事件溯源的会话内任务清单元工具（全量替换快照，零额外 DB 表） |
 | [`browser`](browser/README.md) | —（向 `ctx.rpc` / `ctx.tools` 注册浏览器 RPC 与 7 个工具） | `platform`、`rpc`、`tools`、`settings`（可选挂接 `resources`） | 隔离内置浏览器 Host 桥接（零 Electron 依赖）与 7 个自动化工具 |
+| [`computer-use`](computer-use/README.md) | `ctx.computerUse` | `platform`、`settings`、`tools`、`rpc`（可选挂接 `permissions`、`resources`、`sessions`） | 基于 `agent-desktop` 的原生无障碍桌面操控（纯内存会话授权、防自点击与密码管理器黑名单） |
 | [`permissions`](permissions/README.md) | `ctx.permissions` | `storage`、`tools`、`rpc`、`settings`（可选挂接 `models`、`sessions`、`resources`） | 5 档权限模式、命令语法解析、规则引擎、Guardian 自动审查与 `ask_user` / `propose_plan` |
 | [`prompts`](prompts/README.md) | `ctx.prompts` | `storage`、`rpc` | 三层提示词模板覆写与 `AGENTS.md` / `CLAUDE.md` 规则发现 |
 | [`sessions`](sessions/README.md) | `ctx.sessions` | `storage`、`rpc`、`projects`、`models`（可选挂接 `settings`、`tools`、`prompts`、`resources`） | 会话事件与投影、多步 Agent 循环、Steer/Queue、上下文检查与压缩、附件与草稿 |
@@ -57,8 +59,10 @@
 第 2 层        settings(storage, rpc)        projects(storage, rpc)       resources(platform, storage, rpc)
                prompts(storage, rpc)
 第 3 层        models(storage, rpc, credentials, settings)                tools(resources?)
-第 4 层        model-pi-ai(models)           tool-files(tools)            tool-shell(tools, rpc)
+               sandbox(platform, rpc, settings; 可选 sessions)
+第 4 层        model-pi-ai(models)           tool-files(tools)            tool-shell(tools, rpc; 可选 sandbox)
                tool-web(tools, settings)     tool-todo(tools)             browser(platform, rpc, tools, settings; 可选 resources)
+               computer-use(platform, settings, tools, rpc; 可选 permissions, resources, sessions)
                permissions(storage, tools, rpc, settings)
                sessions(storage, rpc, projects, models)
 第 5 层        references(projects, sessions, rpc)        changes(platform, storage, rpc, sessions, tools)
@@ -75,7 +79,7 @@
                remote(platform, storage, settings, rpc)
 ```
 
-- `platform` 与 `rpc` 是 Host 进程与外界的两个接口，不在组合的清单里，由 [`apps/host`](../../apps/host/README.md) 固定挂载并交给它们各自的连接；其余 32 个在[桌面应用的默认组合](../../profiles/desktop/README.md)里，可以经用户补丁改配置或停用。
+- `platform` 与 `rpc` 是 Host 进程与外界的两个接口，不在组合的清单里，由 [`apps/host`](../../apps/host/README.md) 固定挂载并交给它们各自的连接；其余 34 个在[桌面应用的默认组合](../../profiles/desktop/README.md)里，可以经用户补丁改配置或停用。
 - 同一层的插件之间没有先后。`model-pi-ai` 晚于 `sessions` 就绪也没有关系：适配器是在发请求时按协议查找的，查不到时这次请求以 `model.unavailable` 结束。
 - 退出时入口按挂载的逆序逐个卸载，每个插件在自己的清理函数里收尾：`sessions` 结束运行中的轮次，`storage` 做检查点并关闭数据库。Cordis 保证被依赖的插件在依赖它的插件清理完之后才开始清理（[生命周期](../../docs/subsystems/plugins.md#生命周期)，过程见 [`apps/host`](../../apps/host/README.md)）。
 - 任何一个插件启动失败，Host 的装配就以失败告终，界面显示启动失败视图（[装配的结果](../../docs/subsystems/plugins.md#装配的结果)）。
@@ -107,11 +111,13 @@
 | `models` | `models_provider`、`models_model` | `models.defaultModel`、`models.defaultProtocol`、`models.defaultReasoning`、`models.proxy*`、`models.retry*` | — | `modelProvider/*`、`model/*` |
 | `model-pi-ai` | — | — | — | — |
 | `tools` | — | — | — | — |
+| `sandbox` | — | `sandbox.mode`、`sandbox.networkProxyEnabled`、`sandbox.allowedDomains`、`sandbox.deniedDomains` | `data/sandbox-tmp/<sessionId>/`（会话私有临时目录） | `sandbox/*` |
 | `tool-files` | — | — | — | — |
 | `tool-shell` | — | `tool-shell.*` | — | `shell/*` |
 | `tool-web` | — | `tool-web.enabled`、`tool-web.allowLocalhost`、`tool-web.allowTunFakeIp` | — | — |
 | `tool-todo` | — | — | — | — |
 | `browser` | — | `browser.enabled` | —（转发至桌面主进程隔离分区 `WebContentsView`） | `browser/*`（仅本地连接） |
+| `computer-use` | — | `computer-use.binaryPath` | `data/computer-use/bin/`（按需托管的 `agent-desktop`） | `computerUse/*` |
 | `permissions` | `permissions_rule`、`permissions_session_mode` | `permissions.defaultMode`、`permissions.guardianModel`、`permissions.guardianReasoning`、`permissions.guardianTimeoutMs`、`permissions.fullAccessDangerConfirm` | — | `permission/*`、`approval/*`、`clarification/*`、`plan/*` |
 | `prompts` | `prompts_template`、`prompts_preset` | — | — | `prompt/*` |
 | `sessions` | `sessions_event`、`sessions_summary`、`sessions_draft`、`sessions_queued_message` | `sessions.autoTitle`、`sessions.titleModel`、`sessions.titleReasoning`、`sessions.compactionEnabled`、`sessions.compactionThreshold`、`sessions.compactionModel`、`sessions.compactionReasoning`、`sessions.cacheWarmingEnabled` | `data/workspaces/<sessionId>/`（无项目会话临时工作区） | `session/*`、`turn/*`、`draft/*` |

@@ -66,11 +66,15 @@ export interface ExecutorDiff {
   patch?: string;
 }
 
-/** Lightweight token usage reported by an external executor. */
+/** Lightweight token, context-window, and cost usage reported by an external executor. */
 export interface ExecutorUsage {
   inputTokens?: number;
   outputTokens?: number;
   cachedTokens?: number;
+  contextUsed?: number;
+  contextSize?: number;
+  costAmount?: number;
+  costCurrency?: string;
 }
 
 /** One intact user or assistant text entry returned by `ctx.sessions.transcript(sessionId)`. */
@@ -609,7 +613,7 @@ declare module "@sokami/contracts" {
       params: { sessionId: SessionId; turnId: TurnId; cut: ForkCut };
       result: { session: SessionSummary };
     };
-    /** Appends `session.rewound` keeping `throughTurnId` and removing all subsequent turns (local-only). */
+    /** Appends `session.rewound` keeping `throughTurnId` and removing all subsequent turns. */
     "session/rewind": {
       params: { sessionId: SessionId; throughTurnId: TurnId };
       result: { removedTurnIds: TurnId[]; seq: number };

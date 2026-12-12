@@ -4,7 +4,7 @@
 
 ## 核心机制
 
-- **共享消息板与 `@mention` 同级唤醒**：支持 `@worker`、`@coordinator`、`@all` 公开广播（自动忽略代码块、行内代码与邮箱），支持 Worker 之间直接同级协作与用户随时插话；350ms 防抖合批投递为 `source: "swarm-board"` 上下文（所有模型可见内容完整落库）。
+- **共享消息板与 `@mention` 同级唤醒**：支持 `@worker`、`@coordinator`、`@all` 公开广播（自动忽略代码块、行内代码与邮箱），支持 `channel`/`threadId`/`requestId`（幂等去重）与 Worker 之间直接同级协作和用户随时插话；350ms 防抖合批投递为 `source: "swarm-board"` 上下文，并在 SQLite `swarm_delivery_outbox` 持久化待投递区间，Host 重启后自动重放未达通知不丢失。
 - **共享任务看板与切片分发**：`pending` / `in_progress` / `blocked` / `done` / `failed`、依赖 ID、认领与负责人、`n` 副本或 `tasks: [...]` 分片派工（自动生成 `<name>-1..k`）。
 - **工作区隔离与历史分叉**：`workspace: "inherit"` 共享目录，`"share"` / `"branch"` 自动创建托管 Git Worktree（`sokami/swarm-<name>-*` 分支），支持 `fork` 继承协调者或任意成员的平衡对话前缀。
 - **动态切换模型**：成员处于 `waiting` / `stopped` 时可切换模型并保留完整上下文。
@@ -12,8 +12,8 @@
 
 ## Agent 工具（4 个）
 
-- `swarm_manage`：`title` / `status` / `models` / `add` / `model` / `stop` / `kill` / `close`
-- `swarm_post`：向共享消息板发言并唤醒被 `@mention` 成员
+- `swarm_manage`：`title` / `status` / `models` / `add` / `model` / `stop` / `integrate` / `kill` / `close`
+- `swarm_post`：向共享消息板发言并唤醒被 `@mention` 成员（支持可选 `channel`、`threadId`、`requestId`）
 - `swarm_read_board`：读取消息板增量记录与花名册/任务概览
 - `swarm_task`：`list` / `create` / `claim` / `update` / `delete`
 

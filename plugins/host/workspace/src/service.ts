@@ -138,7 +138,8 @@ export class WorkspaceService extends Service {
 
   /** Serializes optimistic-lock read-check-write sequences per canonical path so concurrent saves never race. */
   private withPathWriteLock<T>(canonicalPath: string, task: () => Promise<T>): Promise<T> {
-    const key = process.platform === "win32" ? canonicalPath.toLowerCase() : canonicalPath;
+    const key =
+      process.platform === "win32" || process.platform === "darwin" ? canonicalPath.toLowerCase() : canonicalPath;
     return this.writeLocks.run(key, task);
   }
 

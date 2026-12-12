@@ -309,9 +309,9 @@ type ReplayBlock =
   | { type: "thinking"; signature?: string; redacted?: true };   // pi-ai 的 thinkingSignature
 ```
 
-- 内容块是权威的记录，`replay` 只补上原生的细节：正文与思考的文本不在 `data` 里重复保存。做法与 DSH 的 [`replay.ts`](../../../.references/dsh/packages/llm/llm-pi-ai/src/replay.ts) 相同。
+- 内容块是权威的记录，`replay` 只补上原生的细节：正文与思考的文本不在 `data` 里重复保存。做法与 DSH 的 `replay.ts`（`.references/dsh/packages/llm/llm-pi-ai/src/replay.ts`，见[参考项目](../../../docs/references.md)）相同。
 - 读取时用 Zod 的 `z.strictObject` 校验一次；它是磁盘上的数据。
-- 前缀指纹是这条助手消息之前的请求内容的 SHA-256（十六进制小写）：对 `JSON.stringify([system, ...之前的消息])` 的 UTF-8 字节计算，其中用户消息写成 `["user", text]`，助手消息写成 `["assistant", [[type, text], …]]`（按 `output.blocks` 的顺序）。产生 `replay` 时按当时的请求计算并保存；构建请求时按当前的 `system` 与更早的消息重新计算并比较。做法取自 DSH 的 [`prefix-binding.ts`](../../../.references/dsh/packages/llm/llm-pi-ai/src/prefix-binding.ts)。
+- 前缀指纹是这条助手消息之前的请求内容的 SHA-256（十六进制小写）：对 `JSON.stringify([system, ...之前的消息])` 的 UTF-8 字节计算，其中用户消息写成 `["user", text]`，助手消息写成 `["assistant", [[type, text], …]]`（按 `output.blocks` 的顺序）。产生 `replay` 时按当时的请求计算并保存；构建请求时按当前的 `system` 与更早的消息重新计算并比较。做法取自 DSH 的 `prefix-binding.ts`（`.references/dsh/packages/llm/llm-pi-ai/src/prefix-binding.ts`）。
 - `version` 只在格式不兼容时加一。适配器只读自己当前的版本；读不了的按[历史消息](#历史消息)退回只用正文。
 
 ### 错误分类
@@ -338,7 +338,7 @@ pi-ai 把底层错误压成一个字符串，所以只能解析文本。带状�
 | 10 | 没有状态码，连接、套接字、域名解析、流提前结束的措辞 | `model.network` |
 | 11 | 其余 | `model.unknown` |
 
-- 模式在 `src/classify.ts`，以 DSH [`stream.ts`](../../../.references/dsh/packages/llm/llm-pi-ai/src/stream.ts) 的 `classifyPiAiError` 为起点。状态码只认文本开头的那一个：正文里出现的数字不算。
+- 模式在 `src/classify.ts`，以 DSH `stream.ts`（`.references/dsh/packages/llm/llm-pi-ai/src/stream.ts`）的 `classifyPiAiError` 为起点。状态码只认文本开头的那一个：正文里出现的数字不算。
 - 有状态码时不再看措辞，只有 429 例外：额度用完常常也以 429 返回，所以 429 加上额度的措辞归为额度。别的状态码的响应体里出现“rate limit”“connection”这类词不改变分类，状态码比措辞可靠。
 - 认不出的状态码（例如 409）按没有状态码处理，看措辞。
 - 第 1、2 行看的是 pi-ai 的结束消息（`isContextOverflow()` 的入参是 `AssistantMessage`，不是字符串），在[助手输出](#助手输出)的判断里完成；第 3 行起是纯函数 `classifyError(text, observedStatus?)`：当文本中读不出前导状态码或数字 `error.code` 时（例如 `@google/genai` 遇到聚合网关返回字符串 `error.code` 的 `401`/`404` JSON 并丢弃 HTTP 状态码），回落到 `observedFetch` 观测到的非 2xx `observedStatus`（`429` 仍优先匹配额度措辞）。样本来源见[测试](#测试)。
@@ -404,7 +404,7 @@ pi-ai 把底层错误压成一个字符串，所以只能解析文本。带状�
 转换与分类是纯逻辑，有针对性测试，全部不联网（[测试](../../../docs/testing.md)）。
 
 - 流事件的转换与助手输出的组装：把 pi-ai 的 faux 入口经 `apis` 交给 `createAdapter()`，从适配器的 `stream()` 进去。`@earendil-works/pi-ai/providers/faux` 的 `createFauxCore()` 给出 `streamSimple` 与 `setResponses()`，它接受任意的模型描述并响应 `signal`（运行确认）。排好的回复覆盖：只有正文、思考加正文、中途出错、中途中止、工具调用、没有正文的正常结束。
-- 请求构造：给 `createAdapter()` 一个假的 `fetch`，断言它收到的地址、请求头和请求体；每种协议、每个思考档位各一例，另有没有 Key 时的占位值、`cacheRetention` 不随环境变量 `PI_CACHE_RETENTION` 变化、OAuth 令牌被拒绝而 `fetch` 没有被调用。假的 `fetch` 返回一份手写的最小流（每种协议一份，一段正文后正常结束，放在 `src/sse-fixtures.ts`，以 DSH [`mock-server.ts`](../../../.references/dsh/packages/llm/llm-pi-ai/tests/mock-server.ts) 里的事件表为起点），够 pi-ai 走完一次请求即可。假的 `fetch` 被调用的次数用来断言“只发一次请求”，包括它返回 500 和抛出网络错误的时候。
+- 请求构造：给 `createAdapter()` 一个假的 `fetch`，断言它收到的地址、请求头和请求体；每种协议、每个思考档位各一例，另有没有 Key 时的占位值、`cacheRetention` 不随环境变量 `PI_CACHE_RETENTION` 变化、OAuth 令牌被拒绝而 `fetch` 没有被调用。假的 `fetch` 返回一份手写的最小流（每种协议一份，一段正文后正常结束，放在 `src/sse-fixtures.ts`，以 DSH `mock-server.ts`（`.references/dsh/packages/llm/llm-pi-ai/tests/mock-server.ts`）里的事件表为起点），够 pi-ai 走完一次请求即可。假的 `fetch` 被调用的次数用来断言“只发一次请求”，包括它返回 500 和抛出网络错误的时候。
 - 错误分类：`classifyError(text)` 的每个分类至少一个样本，认不出的文本归入 `model.unknown`。样本写在测试文件的一张表里，每条注明来源：实际收到的写服务与日期，按服务文档里的错误体构造的写 `constructed`。v0.1.0 W06 里用检查连接能触发的几类（Key 无效、地址的路径不对、主机连不上）用实际收到的文本；之后在真实服务上遇到别的类别时，把收到的文本补进这张表，替换构造的样本。
 - 目录：`findCatalogEntry()` 的三种结果（主机匹配、只有名称匹配、没有条目）；底值表的每一格；`allowedFallbackModels` 不进入模型描述；对已安装的目录，`MODEL_INTRINSIC_COMPAT_KEYS` 里的键在同名条目之间取值一致。
 - `replay` 的编码、校验与历史消息的两种转法。

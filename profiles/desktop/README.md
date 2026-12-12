@@ -1,10 +1,10 @@
 # @sokami/profile-desktop
 
-桌面应用的默认组合：32 个 Host 插件和 34 个桌面 GUI 插件的清单。另有四个插件由入口固定挂载，不在清单里：Host 的 `platform`、`rpc`，桌面的 `native`、`connection`（[组合](../../docs/subsystems/plugins.md#组合)）。[`apps/host`](../../apps/host/README.md) 装配 `./host` 的清单，[`apps/desktop`](../../apps/desktop/README.md) 的渲染入口装配 `./desktop` 的清单。清单的写法、用户补丁 `profile.patch.json` 和 `"."` 导出的接口见[组合](../README.md)。
+桌面应用的默认组合：34 个 Host 插件和 35 个桌面 GUI 插件的清单。另有四个插件由入口固定挂载，不在清单里：Host 的 `platform`、`rpc`，桌面的 `native`、`connection`（[组合](../../docs/subsystems/plugins.md#组合)）。[`apps/host`](../../apps/host/README.md) 装配 `./host` 的清单，[`apps/desktop`](../../apps/desktop/README.md) 的渲染入口装配 `./desktop` 的清单。清单的写法、用户补丁 `profile.patch.json` 和 `"."` 导出的接口见[组合](../README.md)。
 
 - 两份清单里的条目都不带 `config`：每个插件的默认值写在它自己的 `Config` 里，这个组合不覆盖任何一个。字段与默认值见各插件 README 的“配置”一节。
 - 没有停用的条目。
-- 条目的 `id` 与插件的目录同名。两份清单各自是一个命名空间，所以 `logger`、`settings`、`projects`、`sessions`、`models`、`tools`、`browser`、`permissions`、`changes`、`git`、`diagnostics`、`skills`、`mcp`、`hooks`、`subagents`、`swarm`、`memory`、`search`、`plugin-manager`、`remote` 这 20 个插件在两边各出现一次；补丁里用 `host`、`desktop` 两段区分它们。
+- 条目的 `id` 与插件的目录同名。两份清单各自是一个命名空间，所以 `logger`、`settings`、`projects`、`sessions`、`models`、`tools`、`browser`、`computer-use`、`permissions`、`changes`、`git`、`diagnostics`、`skills`、`mcp`、`hooks`、`subagents`、`swarm`、`memory`、`search`、`plugin-manager`、`remote` 这 21 个插件在两边各出现一次；补丁里用 `host`、`desktop` 两段区分它们。
 - 装配顺序只由各插件的 `inject` 决定，与下面两张表的顺序无关。
 
 ## Host 插件（`./host`）
@@ -20,11 +20,13 @@
 | `models` | [`@sokami/host-models`](../../plugins/host/models/README.md) | `ctx.models` |
 | `model-pi-ai` | [`@sokami/host-model-pi-ai`](../../plugins/host/model-pi-ai/README.md) | 向 `ctx.models` 注册四种模型协议的适配器 |
 | `tools` | [`@sokami/host-tools`](../../plugins/host/tools/README.md) | `ctx.tools` |
+| `sandbox` | [`@sokami/host-sandbox`](../../plugins/host/sandbox/README.md) | `ctx.sandbox`；零 UAC OS 写隔离沙箱与每会话出口代理 |
 | `tool-files` | [`@sokami/host-tool-files`](../../plugins/host/tool-files/README.md) | 向 `ctx.tools` 注册文件与检索工具 |
 | `tool-shell` | [`@sokami/host-tool-shell`](../../plugins/host/tool-shell/README.md) | 向 `ctx.tools` 注册命令与后台任务工具 |
 | `tool-web` | [`@sokami/host-tool-web`](../../plugins/host/tool-web/README.md) | 向 `ctx.tools` 注册可开关、防 SSRF 的 `web_fetch` 工具 |
 | `tool-todo` | [`@sokami/host-tool-todo`](../../plugins/host/tool-todo/README.md) | 向 `ctx.tools` 注册纯事件溯源的 `todo_write` 任务清单元工具 |
 | `browser` | [`@sokami/host-browser`](../../plugins/host/browser/README.md) | 隔离内置浏览器 RPC 与 7 个动态自动化工具 |
+| `computer-use` | [`@sokami/host-computer-use`](../../plugins/host/computer-use/README.md) | `ctx.computerUse`；基于 `agent-desktop` 的原生无障碍桌面操控与 5 个会话授权工具 |
 | `permissions` | [`@sokami/host-permissions`](../../plugins/host/permissions/README.md) | `ctx.permissions`；安全守卫、Guardian、`ask_user` / `propose_plan` |
 | `prompts` | [`@sokami/host-prompts`](../../plugins/host/prompts/README.md) | `ctx.prompts`；三层提示词与 `AGENTS.md` 发现 |
 | `sessions` | [`@sokami/host-sessions`](../../plugins/host/sessions/README.md) | `ctx.sessions` |
@@ -64,6 +66,7 @@
 | `panel` | [`@sokami/desktop-panel`](../../plugins/desktop/panel/README.md) | `ctx.panel`；右侧工作台多标签容器、外部 IDE「打开」按钮与工作台设置页 |
 | `artifacts` | [`@sokami/desktop-artifacts`](../../plugins/desktop/artifacts/README.md) | `ctx.artifacts`；无同源沙箱 HTML/SVG Artifacts 工作台预览 |
 | `browser` | [`@sokami/desktop-browser`](../../plugins/desktop/browser/README.md) | `ctx.browser`；独立分区 `WebContentsView` 内置浏览器与诊断面板 |
+| `computer-use` | [`@sokami/desktop-computer-use`](../../plugins/desktop/computer-use/README.md) | 输入区会话级桌面操控开关与设置「桌面操控」诊断安装页 |
 | `models` | [`@sokami/desktop-models`](../../plugins/desktop/models/README.md) | `ctx.models`；模型页；输入区的模型与协议选择器 |
 | `conversation` | [`@sokami/desktop-conversation`](../../plugins/desktop/conversation/README.md) | 主区、对话设置页 |
 | `tools` | [`@sokami/desktop-tools`](../../plugins/desktop/tools/README.md) | 工具调用卡片渲染（含内联诊断错误） |
@@ -102,7 +105,7 @@
 
 改这个包之后：
 
-- Host 清单有针对性测试：`id` 没有重复；每个条目的 `id` 等于它的插件导出的 `name`；`resolveProfile` 在没有补丁时原样返回全部条目。当前默认组合为 32 个 Host 插件与 34 个桌面插件（`apps/host/src/host.test.ts` 另覆盖真实 Host 全清单冷启零报错装配）。
+- Host 清单有针对性测试：`id` 没有重复；每个条目的 `id` 等于它的插件导出的 `name`；`resolveProfile` 在没有补丁时原样返回全部条目。当前默认组合为 34 个 Host 插件与 35 个桌面插件（`apps/host/src/host.test.ts` 另覆盖真实 Host 全清单冷启零报错装配）。
 - 桌面清单没有测试文件：它导入的桌面插件带 `.tsx`，Node 加载不了（[测试](../../docs/testing.md)）。`id` 没有重复、`id` 等于插件导出的 `name` 由 `defineProfile()` 在清单加载时检查，两份清单都一样；桌面清单靠类型检查和启动应用确认。
 - 类型检查能发现写错的 `config` 字段。
 - 启动应用，确认装配成功；调换清单里任意两项再启动一次，结果相同。

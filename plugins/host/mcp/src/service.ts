@@ -15,6 +15,7 @@ import type { CredentialsService } from "@sokami/host-credentials";
 import type { ProjectService } from "@sokami/host-projects";
 import type { ExternalReferenceEntry } from "@sokami/host-references/protocol";
 import type { RpcService } from "@sokami/host-rpc";
+import type { SandboxService } from "@sokami/host-sandbox";
 import type { SessionService } from "@sokami/host-sessions";
 import type { SettingsService } from "@sokami/host-settings";
 import type { StorageService } from "@sokami/host-storage";
@@ -124,6 +125,9 @@ export interface McpServiceDeps {
   getSettings: () => Pick<SettingsService, "get" | "set"> | undefined;
   getCredentials: () => Pick<CredentialsService, "get" | "set" | "delete"> | undefined;
   getSessions?: () => Pick<SessionService, "getEvents"> | undefined;
+  getSandbox?: () =>
+    | Pick<SandboxService, "getMode" | "getOrCreateEmptyReadOnlyRoot" | "prepareProcessExecution">
+    | undefined;
   getRpc: () => Pick<RpcService, "notifyOrigin"> | undefined;
   warn: (message: string, fields: Record<string, unknown>) => void;
 }
@@ -558,6 +562,7 @@ export class McpService extends Service {
             ...(oauthProvider === undefined ? {} : { oauthProvider }),
             callbacks: {
               getCredentials: this.deps.getCredentials,
+              ...(this.deps.getSandbox === undefined ? {} : { getSandbox: this.deps.getSandbox }),
               isSecretAuthorized: (sk, cid) => this.isSecretAuthorized(sk, cid),
               onCatalogChanged: () => this.notifyUpdated(),
               warn: this.deps.warn,

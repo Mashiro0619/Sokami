@@ -6,7 +6,7 @@
 |---|---|---|
 | [`desktop/`](desktop/README.md) | `@sokami/profile-desktop` | [`apps/host`](../apps/host/README.md)（Host 插件的清单）、[`apps/desktop`](../apps/desktop/README.md) 的渲染入口（桌面 GUI 插件的清单） |
 
-机制在[插件体系](../docs/subsystems/plugins.md#组合)里有说明，本文是它的接口参考。与 DSH 的对照：DSH 用 YAML 的 `cordis.yml` 和可安装的补丁包叠出一个组合，由 Cordis 的 loader 在运行时解析（[bundle](../.references/dsh/packages/bundle/README.zh.md)）；Sokami 的第一方插件随应用一起构建，清单是 TypeScript 的静态 `import`，理由见[插件底座采用 Cordis](../.agents/notes/implemented/architecture/2026-11-16-cordis-plugin-base.md)。
+机制在[插件体系](../docs/subsystems/plugins.md#组合)里有说明，本文是它的接口参考。与 DSH 的对照：DSH 用 YAML 的 `cordis.yml` 和可安装的补丁包叠出一个组合，由 Cordis 的 loader 在运行时解析（本地参考 `.references/dsh/packages/bundle/README.zh.md`，见[参考项目](../docs/references.md)）；Sokami 的第一方插件随应用一起构建，清单是 TypeScript 的静态 `import`，理由见[插件底座采用 Cordis](../.agents/notes/implemented/architecture/2026-11-16-cordis-plugin-base.md)。
 
 ## 一个组合包里有什么
 

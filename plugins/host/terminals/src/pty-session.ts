@@ -2,6 +2,9 @@
 // 16ms output coalescing with backpressure, and safe Windows process-tree teardown.
 
 import { execFile } from "node:child_process";
+import { chmodSync, existsSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import type { ProjectId, SessionId, TerminalId } from "@sokami/contracts";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import xtermHeadless, { type Terminal as HeadlessTerminalType } from "@xterm/headless";
@@ -61,6 +64,35 @@ function runTaskkill(pid: number, force: boolean): Promise<void> {
     const args = force ? ["/PID", String(pid), "/T", "/F"] : ["/PID", String(pid), "/T"];
     execFile("taskkill.exe", args, { windowsHide: true, timeout: 4000 }, () => resolve());
   });
+}
+
+let darwinSpawnHelperChecked = false;
+
+/**
+ * Upstream `node-pty@1.1.0` ships `prebuilds/darwin-{arm64,x64}/spawn-helper` as `0644`, which pnpm preserves verbatim.
+ * Ensure the executable bit is present before spawning on macOS so `posix_spawnp` does not fail with EACCES.
+ */
+function ensureDarwinSpawnHelperExecutable(): void {
+  if (darwinSpawnHelperChecked || process.platform !== "darwin") return;
+  darwinSpawnHelperChecked = true;
+  try {
+    const req = createRequire(import.meta.url);
+    const pkgPath = req.resolve("node-pty/package.json");
+    const pkgDir = dirname(pkgPath).replace(/app\.asar(?=[\\/]|$)/, "app.asar.unpacked");
+    const candidates = [
+      join(pkgDir, "prebuilds", `darwin-${process.arch}`, "spawn-helper"),
+      join(pkgDir, "build", "Release", "spawn-helper"),
+    ];
+    for (const helper of candidates) {
+      if (!existsSync(helper)) continue;
+      const mode = statSync(helper).mode;
+      if ((mode & 0o111) === 0) {
+        chmodSync(helper, 0o755);
+      }
+    }
+  } catch {
+    // Packaged read-only mounts rely on the `afterPack` hook setting 0o755 at build time.
+  }
 }
 
 export class ManagedPtySession {
@@ -131,6 +163,7 @@ export class ManagedPtySession {
         : {}),
     };
 
+    ensureDarwinSpawnHelperExecutable();
     this.ptyProcess = pty.spawn(options.shell.executable, [...options.shell.args], spawnOpts);
 
     // Windows ConPTY datapipe startup guard: queue early writes/resizes until ready_datapipe fires (or 150ms fallback).

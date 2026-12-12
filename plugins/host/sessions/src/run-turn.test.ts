@@ -48,7 +48,8 @@ import { titlePrompt } from "./title-prompt.ts";
 
 interface Method {
   params: { safeParse(raw: unknown): { success: boolean; data?: unknown } };
-  handler(params: unknown, call: { connection: string; signal: AbortSignal }): unknown;
+  allowRemote?: boolean;
+  handler(params: unknown, call: { connection: string; origin: "local" | "remote"; signal: AbortSignal }): unknown;
 }
 
 type Trace =
@@ -266,9 +267,14 @@ interface Harness {
   log: LogLine[];
   rpc: FakeRpc;
   /** Calls a method whose handler is synchronous the way the Host `rpc` does: validate, then run. */
-  call<M extends MethodName>(method: M, params: unknown, connection?: string): ResultOf<M>;
+  call<M extends MethodName>(method: M, params: unknown, connection?: string, origin?: "local" | "remote"): ResultOf<M>;
   /** The same for a method whose handler is asynchronous. */
-  callAsync<M extends MethodName>(method: M, params: unknown, connection?: string): Promise<ResultOf<M>>;
+  callAsync<M extends MethodName>(
+    method: M,
+    params: unknown,
+    connection?: string,
+    origin?: "local" | "remote",
+  ): Promise<ResultOf<M>>;
   /** Whether the method's schema accepts the params. */
   accepts(method: MethodName, params: unknown): boolean;
   sql(text: string, ...params: (string | number)[]): Record<string, unknown>[];
@@ -411,12 +417,12 @@ async function boot(
     await dispose();
     if (options.root === undefined) rmSync(root, { recursive: true, force: true });
   });
-  const run = (method: string, params: unknown, connection: string): unknown => {
+  const run = (method: string, params: unknown, connection: string, origin: "local" | "remote" = "local"): unknown => {
     const definition = fakeRpc.methods.get(method);
     assert.ok(definition !== undefined, `${method} is not registered`);
     const parsed = definition.params.safeParse(params);
     assert.ok(parsed.success, `${method} does not accept ${JSON.stringify(params)}`);
-    return definition.handler(parsed.data, { connection, signal: new AbortController().signal });
+    return definition.handler(parsed.data, { connection, origin, signal: new AbortController().signal });
   };
   const sql = (text: string, ...params: (string | number)[]): Record<string, unknown>[] =>
     // Plain copies: the rows of node:sqlite have no prototype, which `deepEqual` tells apart.
@@ -434,13 +440,18 @@ async function boot(
     trace,
     log,
     rpc: fakeRpc,
-    call<M extends MethodName>(method: M, params: unknown, connection = "con_1") {
-      const result = run(method, params, connection);
+    call<M extends MethodName>(method: M, params: unknown, connection = "con_1", origin: "local" | "remote" = "local") {
+      const result = run(method, params, connection, origin);
       assert.ok(!(result instanceof Promise), `${method} has an asynchronous handler`);
       return result as ResultOf<M>;
     },
-    callAsync<M extends MethodName>(method: M, params: unknown, connection = "con_1") {
-      const result = run(method, params, connection);
+    callAsync<M extends MethodName>(
+      method: M,
+      params: unknown,
+      connection = "con_1",
+      origin: "local" | "remote" = "local",
+    ) {
+      const result = run(method, params, connection, origin);
       assert.ok(result instanceof Promise, `${method} has a synchronous handler`);
       return result as Promise<ResultOf<M>>;
     },
@@ -622,6 +633,11 @@ test("the twenty-six methods are registered; only delete, compact, setExecutor a
     "turn/start",
   ]);
   assert.equal(h.ctx.sessions.list().length, 0);
+  // Remote allowlist check for mobile Context Inspector, Prompt Refresh & Rewind parity
+  assert.equal(h.rpc.methods.get("session/inspectContext")?.allowRemote, true);
+  assert.equal(h.rpc.methods.get("session/refreshPrompt")?.allowRemote, true);
+  assert.equal(h.rpc.methods.get("session/rewind")?.allowRemote, true);
+  assert.notEqual(h.rpc.methods.get("session/setExecutor")?.allowRemote, true);
 });
 
 test("the params schemas hold the documented limits", async (t) => {
@@ -3163,7 +3179,7 @@ test("turn/queuePromote with mode=steer immediately starts a stranded queued mes
 });
 
 test("session/rewind keeps throughTurnId, removes subsequent turns via session.rewound, and validates guards", async (t) => {
-  const { h, sessionId } = await withSession(t);
+  const { h, model, sessionId } = await withSession(t);
   const t1 = h.send(sessionId, "turn one");
   t1.stream.end(TEXT_OUTPUT("reply one"));
   await flush();
@@ -3190,8 +3206,57 @@ test("session/rewind keeps throughTurnId, removes subsequent turns via session.r
 
   const t4 = h.send(sessionId, "running turn");
   assert.throws(() => h.call("session/rewind", { sessionId, throughTurnId: t1.turnId }), code("turn.already_running"));
+  assert.throws(() => h.call("session/refreshPrompt", { sessionId }), code("turn.already_running"));
   t4.stream.end(TEXT_OUTPUT("done"));
   await flush();
+
+  // P0-3: subscribe(afterSeq) across a subsequent `session.rewound` MUST reject with -32602 to force full resync!
+  const beforeRewindSeq = h.call("session/subscribe", { sessionId }).seq;
+  h.call("session/rewind", { sessionId, throughTurnId: t1.turnId });
+  assert.throws(() => h.call("session/subscribe", { sessionId, afterSeq: beforeRewindSeq }), invalidParams("afterSeq"));
+  const fullAfterRewind = h.call("session/subscribe", { sessionId });
+  assert.equal(fullAfterRewind.turns.length, 1);
+
+  // P0-1 & P1-6: remote calls must be rejected on external-executor sessions & redact Host OS paths in inspectContext!
+  const disposeExec = h.ctx.sessions.registerTurnExecutor({
+    kind: "acp",
+    runTurn: async () => ({ status: "completed", text: "" }),
+  });
+  const extSession = h.ctx.sessions.create({
+    projectId: null,
+    modelId: model.id,
+    reasoning: "off",
+    executor: { kind: "acp", id: "codex" },
+  });
+  assert.throws(
+    () => h.call("session/rewind", { sessionId: extSession.id, throughTurnId: newId("trn") }, "con_r", "remote"),
+    code("permission.forbidden"),
+  );
+  assert.throws(
+    () => h.call("session/inspectContext", { sessionId: extSession.id }, "con_r", "remote"),
+    code("permission.forbidden"),
+  );
+  assert.throws(
+    () => h.call("session/refreshPrompt", { sessionId: extSession.id }, "con_r", "remote"),
+    code("permission.forbidden"),
+  );
+  assert.throws(
+    () => h.call("session/fork", { sessionId: extSession.id, turnId: newId("trn"), cut: "after" }, "con_r", "remote"),
+    code("permission.forbidden"),
+  );
+  await assert.rejects(
+    () => h.callAsync("session/compact", { sessionId: extSession.id }, "con_r", "remote"),
+    code("permission.forbidden"),
+  );
+
+  // Remote inspectContext must redact Host absolute paths from loadedRuleFiles
+  h.ctx.sessions.appendContextMessage(sessionId, {
+    source: "project-rules",
+    text: "# Instructions from C:\\Users\\SecretUser\\Repo\\AGENTS.md\nFollow rules.",
+  });
+  const remoteInsp = h.call("session/inspectContext", { sessionId }, "con_r", "remote");
+  assert.deepEqual(remoteInsp.loadedRuleFiles, ["AGENTS.md"]);
+  disposeExec();
 });
 
 function fail(): never {

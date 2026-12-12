@@ -87,4 +87,31 @@ export const SWARM_MIGRATIONS: readonly Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_swarm_team_status_updated ON swarm_team (status, updated_at DESC);
     `,
   },
+  {
+    version: 3,
+    sql: `
+      ALTER TABLE swarm_message ADD COLUMN channel TEXT NOT NULL DEFAULT 'general';
+      ALTER TABLE swarm_message ADD COLUMN thread_id TEXT;
+      ALTER TABLE swarm_message ADD COLUMN request_id TEXT;
+      ALTER TABLE swarm_message ADD COLUMN deleted_at INTEGER;
+
+      CREATE UNIQUE INDEX idx_swarm_message_request_id
+        ON swarm_message (swarm_id, request_id) WHERE request_id IS NOT NULL;
+
+      CREATE TABLE swarm_delivery_outbox (
+        session_id TEXT PRIMARY KEY,
+        swarm_id TEXT NOT NULL,
+        member_name TEXT NOT NULL,
+        last_delivered_seq INTEGER NOT NULL DEFAULT 0,
+        pending_from_seq INTEGER NOT NULL,
+        pending_to_seq INTEGER NOT NULL,
+        intro_header TEXT,
+        retry_count INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        FOREIGN KEY (swarm_id) REFERENCES swarm_team(id) ON DELETE CASCADE
+      ) STRICT;
+
+      CREATE INDEX idx_swarm_delivery_outbox_swarm ON swarm_delivery_outbox (swarm_id);
+    `,
+  },
 ];

@@ -12,6 +12,7 @@ import {
 import type { ModelService } from "@sokami/host-models";
 import type {} from "@sokami/host-platform";
 import type {} from "@sokami/host-rpc";
+import type { SearchService } from "@sokami/host-search";
 import type { SessionService } from "@sokami/host-sessions";
 import type {} from "@sokami/host-settings";
 import type {} from "@sokami/host-storage";
@@ -99,12 +100,30 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   let dataDir: string | undefined;
   let sessions: Pick<SessionService, "getSummary" | "getEvents"> | undefined;
   let models: Pick<ModelService, "stream" | "getModel"> | undefined;
+  let search:
+    | (Pick<SearchService, "syncMemoryDocument" | "removeMemoryDocument" | "queryMemories"> &
+        Partial<Pick<SearchService, "pruneMemoryScope" | "onIndexRecreated">>)
+    | undefined;
+
+  const service = new MemoryService(ctx, {
+    storage: ctx.storage,
+    getDataDir: () => dataDir,
+    getSessions: () => sessions,
+    getModels: () => models,
+    getSettings: () => ctx.settings,
+    getRpc: () => ctx.rpc,
+    getSearch: () => search,
+    warn: (message, fields) => ctx.logger.warn(message, fields),
+  });
 
   ctx.plugin({
     name: "memory",
     inject: ["platform"],
     apply(inner: Context) {
       dataDir = inner.platform.paths().data;
+      if (search !== undefined) {
+        service.syncAllScopesToSearch();
+      }
       inner.effect(() => () => {
         dataDir = undefined;
       });
@@ -120,15 +139,22 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       });
     },
   });
-
-  const service = new MemoryService(ctx, {
-    storage: ctx.storage,
-    getDataDir: () => dataDir,
-    getSessions: () => sessions,
-    getModels: () => models,
-    getSettings: () => ctx.settings,
-    getRpc: () => ctx.rpc,
-    warn: (message, fields) => ctx.logger.warn(message, fields),
+  ctx.plugin({
+    name: "memory",
+    inject: ["search"],
+    apply(inner: Context) {
+      search = inner.search;
+      if (dataDir !== undefined) {
+        service.syncAllScopesToSearch();
+      }
+      const unsubRecreate = inner.search.onIndexRecreated?.(() => {
+        service.syncAllScopesToSearch();
+      });
+      inner.effect(() => () => {
+        unsubRecreate?.();
+        search = undefined;
+      });
+    },
   });
 
   ctx.settings.watch(MemorySettingsKey.distillationEnabled, (enabled) => {

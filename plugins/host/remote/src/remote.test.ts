@@ -501,6 +501,49 @@ describe("@sokami/host-remote integration", () => {
       const corsHealth = await fetch(`${baseUrl}/api/health`, { headers: { Origin: baseUrl } });
       assert.equal(corsHealth.headers.get("access-control-expose-headers"), "Retry-After");
 
+      // Dedicated `/sandbox/artifact.html` serves strict opaque-origin sandbox headers even when `serveWeb: false`.
+      const sandboxGet = await fetch(`${baseUrl}/sandbox/artifact.html`);
+      assert.equal(sandboxGet.status, 200);
+      assert.equal(sandboxGet.headers.get("cache-control"), "no-store");
+      assert.equal(sandboxGet.headers.get("x-content-type-options"), "nosniff");
+      assert.equal(sandboxGet.headers.get("referrer-policy"), "no-referrer");
+      const sandboxCsp = sandboxGet.headers.get("content-security-policy") ?? "";
+      assert.match(sandboxCsp, /sandbox allow-scripts allow-forms/);
+      assert.match(sandboxCsp, /connect-src 'none'/);
+      assert.match(sandboxCsp, /frame-ancestors 'self'(?:;|$)/);
+      const sandboxHtml = await sandboxGet.text();
+      assert.ok(sandboxHtml.includes('e.origin==="null"'));
+      assert.ok(sandboxHtml.includes('window.name=""'));
+
+      const sandboxHead = await fetch(`${baseUrl}/sandbox/artifact.html`, { method: "HEAD" });
+      assert.equal(sandboxHead.status, 200);
+      assert.equal(await sandboxHead.text(), "");
+
+      const sandboxEvilHost = await new Promise<number>((resolve, reject) => {
+        const req = httpRequest({
+          hostname: "127.0.0.1",
+          port,
+          path: "/sandbox/artifact.html",
+          method: "GET",
+          headers: { Host: `evil.example:${port}` },
+        });
+        req.on("response", (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        });
+        req.on("error", reject);
+        req.end();
+      });
+      assert.equal(sandboxEvilHost, 403);
+
+      // Even when `serveWeb` is disabled, `/sandbox/artifact.html` stays available while static `/` returns 404.
+      await h.localClient.request("remote/updateConfig", { serveWeb: false });
+      const rootDisabled = await fetch(`${baseUrl}/`);
+      assert.equal(rootDisabled.status, 404);
+      const sandboxStillAvailable = await fetch(`${baseUrl}/sandbox/artifact.html`);
+      assert.equal(sandboxStillAvailable.status, 200);
+      await h.localClient.request("remote/updateConfig", { serveWeb: true });
+
       // /api/auth-check returns 200 for active token
       const authOk = await fetch(`${baseUrl}/api/auth-check`, {
         headers: { Authorization: `Bearer ${token}` },

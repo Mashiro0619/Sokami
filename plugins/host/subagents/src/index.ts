@@ -5,9 +5,11 @@ import { isId, type ModelId, type ParamsOf, type ProjectId, type SessionId } fro
 import type { GitService } from "@sokami/host-git";
 import type { ModelService } from "@sokami/host-models";
 import type { PermissionService } from "@sokami/host-permissions";
+import type {} from "@sokami/host-platform";
 import type {} from "@sokami/host-rpc";
 import type {} from "@sokami/host-sessions";
 import type {} from "@sokami/host-settings";
+import type {} from "@sokami/host-storage";
 import type {} from "@sokami/host-tools";
 import { z } from "zod";
 import { SubagentSettingsKey } from "./protocol.ts";
@@ -22,7 +24,7 @@ declare module "@deepseek-ai/cordis" {
 }
 
 export const name = "subagents";
-export const inject = ["sessions", "tools", "rpc", "settings"];
+export const inject = ["storage", "sessions", "tools", "rpc", "settings"];
 export const Config = z.strictObject({});
 
 const sessionIdSchema = z.custom<SessionId>((v) => isId("ses", v));
@@ -97,12 +99,17 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
 
   const service = new SubagentService(ctx, {
+    storage: ctx.storage,
     sessions: ctx.sessions,
     getPermissions: () => permissions,
     getModels: () => models,
     getGit: () => git,
     getSettings: () => ctx.settings,
     getRpc: () => ctx.rpc,
+    deferReplayUntilReady: true,
+  });
+  ctx.on("host/ready", () => {
+    service.replayPendingOutbox();
   });
 
   ctx.tools.registerDynamicProvider((scope) => service.buildToolsForSession(scope));

@@ -2,14 +2,21 @@
 
 import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP } from "node:net";
-import { resolve as resolvePath } from "node:path";
+import { delimiter, isAbsolute, resolve as resolvePath } from "node:path";
 import { Client, type FetchLike, StreamableHTTPClientTransport, UnauthorizedError } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { type CredentialId, isId, type JsonObject } from "@sokami/contracts";
 import type { CredentialsService } from "@sokami/host-credentials";
 import type { ModelContentPart } from "@sokami/host-models/protocol";
+import type { SandboxService } from "@sokami/host-sandbox";
 import type { ToolBehavioralAnnotations } from "@sokami/host-tools/protocol";
-import { attachProcessTreeGuard, type ProcessTreeGuard, scrubbedChildEnv } from "@sokami/process-tree";
+import {
+  attachProcessTreeGuard,
+  findExecutableOnPath,
+  type ProcessTreeGuard,
+  resolveSafeSubprocessLaunch,
+  scrubbedChildEnv,
+} from "@sokami/process-tree";
 import type { SokamiMcpOAuthProvider } from "./oauth.ts";
 import type {
   McpConnectionStatus,
@@ -34,6 +41,9 @@ export interface RawMcpTool {
 
 export interface McpConnectionCallbacks {
   readonly getCredentials: () => Pick<CredentialsService, "get"> | undefined;
+  readonly getSandbox?: () =>
+    | Pick<SandboxService, "getMode" | "getOrCreateEmptyReadOnlyRoot" | "prepareProcessExecution">
+    | undefined;
   readonly isSecretAuthorized: (serverKey: string, credentialId: CredentialId) => boolean;
   readonly onCatalogChanged: () => void;
   readonly warn: (message: string, fields: Record<string, unknown>) => void;
@@ -48,48 +58,110 @@ function stripIpBrackets(host: string): string {
   return host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
 }
 
+function classifyIpv4Octets(
+  a: number,
+  b: number,
+  c: number,
+  d: number,
+): "public" | "loopback" | "private" | "metadata" {
+  if (a === 169 && b === 254) return "metadata";
+  if (a === 100 && b === 100 && c === 100 && d === 200) return "metadata";
+  if (a === 192 && b === 0 && c === 0 && d === 192) return "metadata";
+  if (a === 168 && b === 63 && c === 129 && d === 16) return "metadata";
+  if (a === 127) return "loopback";
+  if (a === 0 || a === 10) return "private";
+  if (a === 172 && b >= 16 && b <= 31) return "private";
+  if (a === 192 && b === 168) return "private";
+  if (a === 100 && b >= 64 && b <= 127) return "private";
+  if (a >= 224) return "private";
+  return "public";
+}
+
+function expandIpv6Hextets(ip: string): number[] | null {
+  if (isIP(ip) !== 6) return null;
+  let normalized = ip;
+  const lastColon = normalized.lastIndexOf(":");
+  if (lastColon !== -1 && normalized.includes(".")) {
+    const tail = normalized.slice(lastColon + 1);
+    const v4 = tail.split(".");
+    if (v4.length !== 4 || !v4.every((p) => /^\d{1,3}$/.test(p))) return null;
+    const nums = v4.map(Number);
+    if (nums.some((n) => n < 0 || n > 255)) return null;
+    const hi = (((nums[0] ?? 0) << 8) | (nums[1] ?? 0)).toString(16);
+    const lo = (((nums[2] ?? 0) << 8) | (nums[3] ?? 0)).toString(16);
+    normalized = `${normalized.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+  const halves = normalized.split("::");
+  if (halves.length > 2) return null;
+  const left = halves[0] === "" ? [] : (halves[0]?.split(":") ?? []);
+  const right = halves.length === 2 && halves[1] !== "" ? (halves[1]?.split(":") ?? []) : [];
+  if (halves.length === 1 && left.length !== 8) return null;
+  if (halves.length === 2 && left.length + right.length >= 8) return null;
+  const fill = halves.length === 2 ? new Array<string>(8 - left.length - right.length).fill("0") : [];
+  const groups = [...left, ...fill, ...right];
+  if (groups.length !== 8) return null;
+  const out: number[] = [];
+  for (const g of groups) {
+    if (!/^[0-9a-f]{1,4}$/i.test(g)) return null;
+    out.push(Number.parseInt(g, 16));
+  }
+  return out;
+}
+
 function classifyIpAddress(raw: string): "public" | "loopback" | "private" | "metadata" {
   const ip = stripIpBrackets(raw).split("%")[0]?.toLowerCase() ?? "";
-  if (ip === "::1") return "loopback";
-  if (ip === "::" || ip === "0:0:0:0:0:0:0:0") return "private";
-  if (ip.startsWith("::ffff:")) {
-    const tail = ip.slice(7);
-    if (isIP(tail) === 4) return classifyIpAddress(tail);
-    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
-    if (hexMatch !== null) {
-      const hi = Number.parseInt(hexMatch[1] ?? "0", 16);
-      const lo = Number.parseInt(hexMatch[2] ?? "0", 16);
-      return classifyIpAddress(`${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`);
+  if (isIP(ip) === 4) {
+    const parts = ip.split(".").map(Number);
+    return classifyIpv4Octets(parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0, parts[3] ?? 0);
+  }
+  const g = expandIpv6Hextets(ip);
+  if (g !== null) {
+    const [g0 = 0, g1 = 0, g2 = 0, g3 = 0, g4 = 0, g5 = 0, g6 = 0, g7 = 0] = g;
+    const zeroPrefix = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0;
+    // :: unspecified
+    if (zeroPrefix && g4 === 0 && g5 === 0 && g6 === 0 && g7 === 0) return "private";
+    // ::1 loopback
+    if (zeroPrefix && g4 === 0 && g5 === 0 && g6 === 0 && g7 === 1) return "loopback";
+    // ::ffff:a.b.c.d (IPv4-mapped) & ::a.b.c.d (deprecated IPv4-compatible)
+    if (zeroPrefix && g4 === 0 && (g5 === 0xffff || g5 === 0)) {
+      return classifyIpv4Octets((g6 >> 8) & 0xff, g6 & 0xff, (g7 >> 8) & 0xff, g7 & 0xff);
     }
-    return "private";
-  }
-  if (ip.startsWith("fe80:") || ip.startsWith("fe9") || ip.startsWith("fea") || ip.startsWith("feb")) return "metadata";
-  if (ip.startsWith("fd00:ec2:")) return "metadata";
-  if (
-    ip.startsWith("fc") ||
-    ip.startsWith("fd") ||
-    ip.startsWith("64:ff9b:") ||
-    ip.startsWith("2002:") ||
-    ip.startsWith("2001:0:")
-  ) {
-    return "private";
-  }
-  const parts = ip.split(".");
-  if (parts.length === 4 && parts.every((p) => /^\d{1,3}$/.test(p))) {
-    const a = Number(parts[0]);
-    const b = Number(parts[1]);
-    const c = Number(parts[2]);
-    const d = Number(parts[3]);
-    if (a === 169 && b === 254) return "metadata";
-    if (a === 100 && b === 100 && c === 100 && d === 200) return "metadata";
-    if (a === 192 && b === 0 && c === 0 && d === 192) return "metadata";
-    if (a === 168 && b === 63 && c === 129 && d === 16) return "metadata";
-    if (a === 127) return "loopback";
-    if (a === 0 || a === 10) return "private";
-    if (a === 172 && b >= 16 && b <= 31) return "private";
-    if (a === 192 && b === 168) return "private";
-    if (a === 100 && b >= 64 && b <= 127) return "private";
-    if (a >= 224) return "private";
+    // ::ffff:0:a.b.c.d (IPv4-translated RFC 2765)
+    if (zeroPrefix && g4 === 0xffff && g5 === 0) {
+      return classifyIpv4Octets((g6 >> 8) & 0xff, g6 & 0xff, (g7 >> 8) & 0xff, g7 & 0xff);
+    }
+    // AWS IPv6 IMDS fd00:ec2::254
+    if (g0 === 0xfd00 && g1 === 0x0ec2) return "metadata";
+    // Link-local fe80::/10
+    if ((g0 & 0xffc0) === 0xfe80) return "metadata";
+    // Deprecated site-local fec0::/10
+    if ((g0 & 0xffc0) === 0xfec0) return "private";
+    // Unique local fc00::/7 & multicast ff00::/8
+    if ((g0 & 0xfe00) === 0xfc00 || (g0 & 0xff00) === 0xff00) return "private";
+    // NAT64 local-use 64:ff9b:1::/48
+    if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0x0001) return "private";
+    // Well-known NAT64 64:ff9b::/96 -> inspect embedded IPv4
+    if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+      return classifyIpv4Octets((g6 >> 8) & 0xff, g6 & 0xff, (g7 >> 8) & 0xff, g7 & 0xff);
+    }
+    // 6to4 2002::/16 -> embedded IPv4 in g1:g2
+    if (g0 === 0x2002) {
+      const inner = classifyIpv4Octets((g1 >> 8) & 0xff, g1 & 0xff, (g2 >> 8) & 0xff, g2 & 0xff);
+      return inner === "public" ? "private" : inner;
+    }
+    // Teredo 2001:0000::/32 -> inverted IPv4 in g6:g7
+    if (g0 === 0x2001 && g1 === 0x0000) {
+      const inv6 = g6 ^ 0xffff;
+      const inv7 = g7 ^ 0xffff;
+      const inner = classifyIpv4Octets((inv6 >> 8) & 0xff, inv6 & 0xff, (inv7 >> 8) & 0xff, inv7 & 0xff);
+      return inner === "public" ? "private" : inner;
+    }
+    // ISATAP (::[0000|0100|0200|0300]:5efe:a.b.c.d)
+    if ((g4 & 0xfcff) === 0 && g5 === 0x5efe) {
+      const inner = classifyIpv4Octets((g6 >> 8) & 0xff, g6 & 0xff, (g7 >> 8) & 0xff, g7 & 0xff);
+      return inner === "public" ? "private" : inner;
+    }
+    return "public";
   }
   return "public";
 }
@@ -344,6 +416,7 @@ export class McpConnection {
   private client: Client | undefined;
   private transport: StdioClientTransport | StreamableHTTPClientTransport | undefined;
   private processGuard: ProcessTreeGuard | undefined;
+  private sandboxCleanup: (() => void) | undefined;
   private refreshTimer: ReturnType<typeof setTimeout> | undefined;
   private closed = false;
 
@@ -422,16 +495,61 @@ export class McpConnection {
           this.callbacks.getCredentials,
           this.callbacks.isSecretAuthorized,
         );
-        const env = scrubbedChildEnv(resolvedEnv);
         const cwd =
           this.config.cwd !== undefined
             ? defaultCwd !== undefined
               ? resolvePath(defaultCwd, this.config.cwd)
               : resolvePath(this.config.cwd)
             : defaultCwd;
+        let spawnCommand = command;
+        let spawnArgs = this.config.args;
+        const sandbox = this.callbacks.getSandbox?.();
+        if (sandbox !== undefined && sandbox.getMode() !== "off") {
+          let targetExe = command;
+          let targetArgs: readonly string[] = this.config.args ?? [];
+          if (process.platform === "win32") {
+            // `CreateProcessAsUserW` inside `sokami-win-sandbox.exe` cannot execute `.cmd`/`.bat` shims (`npx`, `pnpm`,
+            // `npm`) directly and does not search `PATHEXT`. Resolve & unwrap shims safely before sandboxing.
+            const resolvedExe = isAbsolute(command)
+              ? command
+              : /[\\/]/u.test(command) || /^[a-zA-Z]:/u.test(command)
+                ? resolvePath(cwd ?? process.cwd(), command)
+                : (findExecutableOnPath(command) ?? command);
+            const safeLaunch = resolveSafeSubprocessLaunch(resolvedExe, targetArgs, "win32");
+            if ("error" in safeLaunch) {
+              throw new Error(safeLaunch.error);
+            }
+            targetExe = safeLaunch.command;
+            targetArgs = safeLaunch.args;
+            if (safeLaunch.env.NODE_PATH !== undefined) {
+              const existingKey = Object.keys(resolvedEnv).find((k) => k.toLowerCase() === "node_path");
+              const existingVal = existingKey !== undefined ? resolvedEnv[existingKey] : undefined;
+              if (existingKey !== undefined && existingKey !== "NODE_PATH") {
+                delete resolvedEnv[existingKey];
+              }
+              resolvedEnv.NODE_PATH =
+                existingVal !== undefined && existingVal !== ""
+                  ? `${existingVal}${delimiter}${safeLaunch.env.NODE_PATH}`
+                  : safeLaunch.env.NODE_PATH;
+            }
+          }
+          const effectiveRoot = cwd ?? sandbox.getOrCreateEmptyReadOnlyRoot();
+          const prepared = await sandbox.prepareProcessExecution({
+            scopeKey: `mcp_${this.serverKey}_${Date.now()}`,
+            workspaceRoot: effectiveRoot,
+            executable: targetExe,
+            args: targetArgs,
+            ...(cwd === undefined ? { modeOverride: "read-only" as const } : {}),
+          });
+          spawnCommand = prepared.executable;
+          spawnArgs = prepared.args;
+          this.sandboxCleanup = prepared.cleanup;
+          Object.assign(resolvedEnv, prepared.extraEnv);
+        }
+        const env = scrubbedChildEnv(resolvedEnv);
         const stdioTransport = new StdioClientTransport({
-          command,
-          ...(this.config.args === undefined ? {} : { args: this.config.args }),
+          command: spawnCommand,
+          ...(spawnArgs === undefined ? {} : { args: spawnArgs }),
           env,
           ...(cwd === undefined ? {} : { cwd }),
           stderr: "pipe",
@@ -488,6 +606,9 @@ export class McpConnection {
         const guard = this.processGuard;
         this.processGuard = undefined;
         guard?.terminate();
+        const sbCleanup = this.sandboxCleanup;
+        this.sandboxCleanup = undefined;
+        sbCleanup?.();
         this.client = undefined;
         this.transport = undefined;
         this.status = "disconnected";
@@ -798,9 +919,11 @@ export class McpConnection {
     const client = this.client;
     const transport = this.transport;
     const guard = this.processGuard;
+    const sbCleanup = this.sandboxCleanup;
     this.client = undefined;
     this.transport = undefined;
     this.processGuard = undefined;
+    this.sandboxCleanup = undefined;
     try {
       await client?.close();
     } catch {
@@ -812,6 +935,7 @@ export class McpConnection {
       // Ignore transport close failures.
     }
     guard?.terminate();
+    sbCleanup?.();
   }
 
   async disconnect(): Promise<void> {

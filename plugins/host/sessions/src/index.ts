@@ -50,7 +50,7 @@ declare module "@deepseek-ai/cordis" {
   }
   interface Events {
     /** Emitted synchronously after a new or forked session is persisted so permissions can pin its initial mode. */
-    "sessions/created"(sessionId: SessionId): void;
+    "sessions/created"(sessionId: SessionId, meta?: { origin?: "local" | "remote"; sourceSessionId?: SessionId }): void;
     /** Emitted after a session's rows have been removed so downstream plugins clean up jobs/resources/worktrees. */
     "sessions/deleted"(sessionId: SessionId, deletedSummary?: SessionSummary): Promise<void> | void;
     /** Emitted after one or more immutable session events commit (for incremental FTS5 search & memory watermarks). */
@@ -349,8 +349,8 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     getSettings: () => settings,
     dataDir: () => dataDir,
     os: osString,
-    onSessionCreated: (sessionId) => {
-      ctx.emit("sessions/created", sessionId);
+    onSessionCreated: (sessionId, meta) => {
+      ctx.emit("sessions/created", sessionId, meta);
     },
     emitDeleted: async (sessionId, deletedSummary) => {
       try {

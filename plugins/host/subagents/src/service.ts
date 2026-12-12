@@ -19,9 +19,11 @@ import type { RpcService } from "@sokami/host-rpc";
 import type { SessionService } from "@sokami/host-sessions";
 import type { SessionSummary, SessionWorktreeInfo } from "@sokami/host-sessions/protocol";
 import type { SettingsService } from "@sokami/host-settings";
+import type { StorageService } from "@sokami/host-storage";
 import type { ToolDefinition, ToolScopeContext } from "@sokami/host-tools";
 import { z } from "zod";
-import { type SubagentCompletionReceipt, SubagentMailbox } from "./mailbox.ts";
+import { type SubagentCompletionReceipt, SubagentMailbox, type SubagentMailboxPersistence } from "./mailbox.ts";
+import { SUBAGENT_MIGRATIONS } from "./migrations.ts";
 import { SubagentErrorCode, type SubagentInfo, SubagentSettingsKey, type SubagentStatus } from "./protocol.ts";
 
 const PERMISSION_RANK: Record<PermissionMode, number> = {
@@ -90,6 +92,7 @@ const cleanupWorktreeArgsSchema = z.strictObject({
 });
 
 export interface SubagentServiceDeps {
+  storage?: Pick<StorageService, "migrate" | "prepare" | "transaction">;
   sessions: Pick<
     SessionService,
     | "list"
@@ -115,6 +118,7 @@ export interface SubagentServiceDeps {
   getSettings: () => Pick<SettingsService, "get"> | undefined;
   getRpc: () => Pick<RpcService, "notifyOrigin"> | undefined;
   coalesceMs?: number;
+  deferReplayUntilReady?: boolean;
 }
 
 export class SubagentService extends Service {
@@ -139,9 +143,94 @@ export class SubagentService extends Service {
   constructor(ctx: Context, deps: SubagentServiceDeps) {
     super(ctx, "subagents");
     this.deps = deps;
+    let persistence: SubagentMailboxPersistence | undefined;
+    if (deps.storage !== undefined) {
+      deps.storage.migrate("subagents", SUBAGENT_MIGRATIONS);
+      // Prune delivered/consumed terminal tombstone rows older than 7 days to keep outbox bounded.
+      deps.storage
+        .prepare(`DELETE FROM subagent_mailbox_outbox WHERE state IN ('delivered', 'consumed') AND updated_at < ?`)
+        .run(Date.now() - 7 * 86_400_000);
+      const stmtSave = deps.storage.prepare(
+        `INSERT INTO subagent_mailbox_outbox
+          (receipt_key, parent_session_id, child_session_id, turn_id, payload_json, state, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)
+         ON CONFLICT(receipt_key) DO NOTHING`,
+      );
+      const stmtMark = deps.storage.prepare(
+        `INSERT INTO subagent_mailbox_outbox
+          (receipt_key, parent_session_id, child_session_id, turn_id, payload_json, state, created_at, updated_at)
+         VALUES (?, ?, ?, ?, '{}', ?, ?, ?)
+         ON CONFLICT(receipt_key) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at`,
+      );
+      const stmtCheck = deps.storage.prepare(
+        `SELECT 1 AS hit FROM subagent_mailbox_outbox WHERE receipt_key = ? AND state = ? LIMIT 1`,
+      );
+      const stmtClearPending = deps.storage.prepare(
+        `DELETE FROM subagent_mailbox_outbox WHERE parent_session_id = ? AND state = 'pending'`,
+      );
+      const stmtPurgeParent = deps.storage.prepare(`DELETE FROM subagent_mailbox_outbox WHERE parent_session_id = ?`);
+      const stmtPurgeSession = deps.storage.prepare(
+        `DELETE FROM subagent_mailbox_outbox WHERE parent_session_id = ? OR child_session_id = ?`,
+      );
+      const stmtLoadPending = deps.storage.prepare(
+        `SELECT payload_json FROM subagent_mailbox_outbox WHERE state = 'pending' ORDER BY created_at ASC`,
+      );
+      persistence = {
+        savePending: (receipt) => {
+          const now = Date.now();
+          stmtSave.run(
+            `${receipt.childSessionId}:${receipt.turnId}`,
+            receipt.parentSessionId,
+            receipt.childSessionId,
+            receipt.turnId,
+            JSON.stringify(receipt),
+            receipt.completedAt,
+            now,
+          );
+        },
+        markState: (childSessionId, turnId, state, parentSessionId) => {
+          const now = Date.now();
+          const resolvedParent =
+            parentSessionId ?? this.deps.sessions.getSummary(childSessionId)?.parentSessionId ?? "";
+          stmtMark.run(`${childSessionId}:${turnId}`, resolvedParent, childSessionId, turnId, state, now, now);
+        },
+        hasState: (childSessionId, turnId, state) => stmtCheck.get(`${childSessionId}:${turnId}`, state) !== undefined,
+        clearPendingForParent: (parentSessionId) => {
+          stmtClearPending.run(parentSessionId);
+        },
+        purgeParent: (parentSessionId) => {
+          stmtPurgeParent.run(parentSessionId);
+        },
+        purgeSession: (sessionId) => {
+          stmtPurgeSession.run(sessionId, sessionId);
+        },
+        loadPending: () => {
+          const rows = stmtLoadPending.all() as unknown as Array<{ payload_json: string }>;
+          const out: SubagentCompletionReceipt[] = [];
+          for (const row of rows) {
+            try {
+              const parsed = JSON.parse(row.payload_json) as SubagentCompletionReceipt;
+              if (
+                typeof parsed?.childSessionId === "string" &&
+                typeof parsed?.parentSessionId === "string" &&
+                typeof parsed?.turnId === "string"
+              ) {
+                out.push(parsed);
+              }
+            } catch {
+              // Skip corrupted JSON entry.
+            }
+          }
+          return out;
+        },
+      };
+    }
     this.mailbox = new SubagentMailbox({
       ...(deps.coalesceMs === undefined ? {} : { coalesceMs: deps.coalesceMs }),
+      ...(deps.deferReplayUntilReady === true ? { deferHydration: true } : {}),
+      ...(persistence === undefined ? {} : { persistence }),
       isParentRunning: (pid) => this.isSessionRunning(pid),
+      isParentCompacting: (pid) => this.deps.sessions.isCompacting?.(pid) === true,
       parentExists: (pid) => this.deps.sessions.getSummary(pid) !== undefined,
       deliverWhileRunning: (pid, text) => {
         if (this.deps.sessions.deliverTurnContext !== undefined) {
@@ -167,6 +256,11 @@ export class SubagentService extends Service {
         }
       },
     });
+  }
+
+  /** Replays persisted pending subagent receipts after Host finishes mounting all plugins. */
+  replayPendingOutbox(): void {
+    this.mailbox.hydratePersistedPending();
   }
 
   private isSessionRunning(sessionId: SessionId): boolean {
@@ -525,7 +619,7 @@ export class SubagentService extends Service {
 
   /** Cascade-stops and deletes all descendants concurrently and cleans up clean managed worktrees on session deletion. */
   async handleSessionDeleted(sessionId: SessionId, deletedSummary?: SessionSummary): Promise<void> {
-    this.mailbox.clearParent(sessionId);
+    this.mailbox.purgeSession(sessionId);
     this.latestTerminalTurn.delete(sessionId);
     this.replyPreviewCache.delete(sessionId);
     for (const listener of [...this.terminalWaiters]) {

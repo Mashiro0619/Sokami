@@ -546,6 +546,10 @@ export const executorUsageSchema: z.ZodType<ExecutorUsage> = z.strictObject({
   inputTokens: z.number().min(0).exactOptional(),
   outputTokens: z.number().min(0).exactOptional(),
   cachedTokens: z.number().min(0).exactOptional(),
+  contextUsed: z.number().min(0).exactOptional(),
+  contextSize: z.number().min(0).exactOptional(),
+  costAmount: z.number().min(0).exactOptional(),
+  costCurrency: z.string().min(1).max(16).exactOptional(),
 });
 
 const eventSchema: z.ZodType<NewEvent> = z.discriminatedUnion("type", [

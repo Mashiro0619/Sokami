@@ -13,7 +13,7 @@ export interface GitRunOptions {
   readonly stdin?: string | Uint8Array;
   readonly timeoutMs?: number;
   readonly maxBytes?: number;
-  readonly env?: Readonly<Record<string, string>>;
+  readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
 export interface GitRunResult {
@@ -78,7 +78,10 @@ export function runGit(args: readonly string[], options: GitRunOptions): Promise
       env.GIT_OPTIONAL_LOCKS = "0";
     }
     if (options.env !== undefined) {
-      Object.assign(env, options.env);
+      for (const [k, v] of Object.entries(options.env)) {
+        if (v === undefined) delete env[k];
+        else env[k] = v;
+      }
     }
 
     const fullArgs = [

@@ -80,6 +80,10 @@ export interface ManagedWorktreeCreateResult {
   readonly baseBranch: string;
   readonly headSha: string;
   readonly mainDirtyWarning: boolean;
+  /** Deterministic port in `10000..=19999` allocated for parallel worktree dev servers. */
+  readonly hashPort?: number;
+  /** Count of gitignored files copied via `.worktreeinclude` (COW + mtime preserved). */
+  readonly copiedIgnoredFiles?: number;
 }
 
 export interface ManagedWorktreeInspectResult {
@@ -200,8 +204,9 @@ declare module "@sokami/contracts" {
         deleteBranch?: boolean;
         force?: boolean;
         forceDeleteBranch?: boolean;
+        baseBranch?: string;
       };
-      result: { ok: true; branchDeleted: boolean };
+      result: { ok: true; branchDeleted: boolean; backupRef?: string; integrationReason?: string };
     };
   }
 }

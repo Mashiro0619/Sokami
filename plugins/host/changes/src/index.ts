@@ -139,7 +139,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
       .deleteTurns(sessionId, Array.from(rewound))
       .then((removed) => {
         if (removed.length > 0) {
-          ctx.rpc.notifyOrigin("local", "changes/pruned", { sessionId, turnIds: removed });
+          ctx.rpc.notify("changes/pruned", { sessionId, turnIds: removed });
         }
       })
       .catch((error: unknown) => {
@@ -159,14 +159,17 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   // Register RPC methods.
   ctx.rpc.method("changes/list", {
     params: listParamsSchema,
+    allowRemote: true,
     handler: ({ sessionId, turnId }) => service.list(sessionId, turnId),
   });
   ctx.rpc.method("changes/listSession", {
     params: listSessionParamsSchema,
+    allowRemote: true,
     handler: ({ sessionId }) => ({ turns: service.listSession(sessionId) }),
   });
   ctx.rpc.method("changes/diff", {
     params: diffParamsSchema,
+    allowRemote: true,
     handler: ({ sessionId, turnId, path }) => service.diff(sessionId, turnId, path),
   });
   const handleChangeAction =

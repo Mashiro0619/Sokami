@@ -1,7 +1,7 @@
 // Tests for `@sokami/host-workspace`: path confinement, BOM/CRLF preservation, baseHash conflict lock, ripgrep find, shallow watch.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -197,11 +197,12 @@ test("workspace/writeFile serializes concurrent saves to the same canonical path
     assert.equal(readRes.kind, "text");
     if (readRes.kind !== "text") return;
 
+    const caseInsensitiveFs = existsSync(join(h.projectDir, "src", "NOTES.TXT"));
     const results = await Promise.all([
       h.service.writeFile(h.projectId, "src/notes.txt", "First accepted edit.\n", { baseHash: readRes.hash }),
       h.service.writeFile(
         h.projectId,
-        process.platform === "win32" ? "src/NOTES.TXT" : "src/notes.txt",
+        caseInsensitiveFs ? "src/NOTES.TXT" : "src/notes.txt",
         "Second competing edit.\n",
         { baseHash: readRes.hash },
       ),

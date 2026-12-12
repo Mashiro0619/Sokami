@@ -2,7 +2,8 @@
 
 import { join } from "node:path";
 import type { Context } from "@deepseek-ai/cordis";
-import { isId, type ParamsOf, type ProjectId, type SessionId } from "@sokami/contracts";
+import { type CredentialId, isId, type ParamsOf, type ProjectId, type SessionId } from "@sokami/contracts";
+import type { CredentialsService } from "@sokami/host-credentials";
 import type {} from "@sokami/host-platform";
 import type {} from "@sokami/host-rpc";
 import type { SessionService } from "@sokami/host-sessions";
@@ -38,6 +39,15 @@ const querySchema: z.ZodType<ParamsOf<"search/query">> = z.strictObject({
   kinds: z.array(docKindSchema).min(1).max(4).exactOptional(),
   limit: z.number().int().min(1).max(100).exactOptional(),
 });
+const queryMemoriesSchema: z.ZodType<ParamsOf<"search/queryMemories">> = z.strictObject({
+  query: z.string().max(400),
+  scope: z.enum(["global", "project", "all"]).exactOptional(),
+  projectId: projectIdSchema.nullable().exactOptional(),
+  limit: z.number().int().min(1).max(50).exactOptional(),
+});
+const setEmbeddingApiKeySchema: z.ZodType<ParamsOf<"search/setEmbeddingApiKey">> = z.strictObject({
+  apiKey: z.string().max(4096).nullable(),
+});
 const emptySchema = z.strictObject({});
 
 export function apply(ctx: Context, _config: z.output<typeof Config>): void {
@@ -46,15 +56,34 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     schema: z.enum(["project", "all"]),
     default: "project",
   });
+  ctx.settings.declare(SearchSettingsKey.embeddingBaseUrl, { schema: z.string().max(4096), default: "" });
+  ctx.settings.declare(SearchSettingsKey.embeddingModel, { schema: z.string().max(256), default: "" });
+  ctx.settings.declare(SearchSettingsKey.embeddingCredentialId, {
+    schema: z.custom<CredentialId>((v) => isId("crd", v)).nullable(),
+    default: null,
+  });
 
   const dbPath = join(ctx.platform.paths().data, "search-index.db");
   let sessions: Pick<SessionService, "list" | "getSummary" | "getEvents"> | undefined;
+  let credentials: Pick<CredentialsService, "get" | "set" | "delete"> | undefined;
 
   const service = new SearchService(ctx, {
     dbPath,
     getSessions: () => sessions,
     getSettings: () => ctx.settings,
+    getCredentials: () => credentials,
     warn: (message, fields) => ctx.logger.warn(message, fields),
+  });
+
+  ctx.plugin({
+    name: "search",
+    inject: ["credentials"],
+    apply(inner: Context) {
+      credentials = inner.credentials;
+      inner.effect(() => () => {
+        credentials = undefined;
+      });
+    },
   });
 
   ctx.on("projects/removed", (projectId: ProjectId) => {
@@ -75,6 +104,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       inner.on("sessions/deleted", (sessionId) => {
         service.onSessionDeleted(sessionId);
       });
+      inner.sessions.registerContextSource({
+        id: "post-compaction-recall",
+        order: 35,
+        refreshWhenChanged: true,
+        collect: ({ sessionId, events }) => service.collectPostCompactionRecall(sessionId, events),
+      });
       // Non-blocking chunked backfill when freshly created, incomplete, or empty while sessions already exist.
       const { documentCount } = service.status();
       if (service.needsBackfill || (documentCount === 0 && inner.sessions.list().length > 0)) {
@@ -91,12 +126,21 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     inject: ["tools"],
     apply(inner: Context) {
       inner.tools.registerDynamicProvider(service.createDynamicToolProvider());
+      inner.tools.registerOutputIndexer({
+        indexToolOutput: (input) => service.indexToolOutput(input),
+        hasLostBet: (sessionId, toolKey) => service.hasLostBet(sessionId, toolKey),
+        markLostBet: (sessionId, toolKey) => service.markLostBet(sessionId, toolKey),
+      });
     },
   });
 
   ctx.rpc.method("search/query", {
     params: querySchema,
     handler: (params) => service.query(params),
+  });
+  ctx.rpc.method("search/queryMemories", {
+    params: queryMemoriesSchema,
+    handler: (params, call) => service.queryMemories({ ...params, signal: call.signal }),
   });
   ctx.rpc.method("search/rebuild", {
     params: emptySchema,
@@ -105,6 +149,14 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.rpc.method("search/status", {
     params: emptySchema,
     handler: () => ({ status: service.status() }),
+  });
+  ctx.rpc.method("search/setEmbeddingApiKey", {
+    params: setEmbeddingApiKeySchema,
+    handler: ({ apiKey }) => service.setEmbeddingApiKey(apiKey),
+  });
+  ctx.rpc.method("search/getEmbeddingConfig", {
+    params: emptySchema,
+    handler: () => service.getEmbeddingConfigSummary(),
   });
 
   ctx.effect(() => () => {

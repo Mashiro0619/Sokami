@@ -166,9 +166,15 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   registerPermissionsRpc(ctx, service);
 
-  ctx.on("sessions/created", (sessionId: SessionId) => {
-    service.initSessionMode(sessionId);
-  });
+  ctx.on(
+    "sessions/created",
+    (sessionId: SessionId, meta?: { origin?: "local" | "remote"; sourceSessionId?: SessionId }) => {
+      service.initSessionMode(sessionId, undefined, {
+        remoteOrigin: meta?.origin === "remote",
+        ...(meta?.sourceSessionId === undefined ? {} : { sourceSessionId: meta.sourceSessionId }),
+      });
+    },
+  );
 
   ctx.on("sessions/deleted", (sessionId: SessionId) => {
     service.clearSession(sessionId);

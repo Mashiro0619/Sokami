@@ -1,6 +1,7 @@
 // MemoryService (`ctx.memory`): transparent Markdown CRUD, anti-resurrection tombstones, context source, tools, and opt-in distillation.
 
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { type Context, Service } from "@deepseek-ai/cordis";
 import {
   isId,
@@ -15,6 +16,7 @@ import {
 import type { ModelService } from "@sokami/host-models";
 import type { AssistantOutput } from "@sokami/host-models/protocol";
 import type { RpcService } from "@sokami/host-rpc";
+import type { SearchService } from "@sokami/host-search";
 import type { SessionService } from "@sokami/host-sessions";
 import type { SettingsService } from "@sokami/host-settings";
 import type { StorageService } from "@sokami/host-storage";
@@ -100,11 +102,20 @@ export interface MemoryServiceDeps {
   getModels: () => Pick<ModelService, "stream" | "getModel"> | undefined;
   getSettings: () => Pick<SettingsService, "get"> | undefined;
   getRpc: () => Pick<RpcService, "notifyOrigin"> | undefined;
+  getSearch?: () =>
+    | (Pick<SearchService, "syncMemoryDocument" | "removeMemoryDocument" | "queryMemories"> &
+        Partial<Pick<SearchService, "pruneMemoryScope">>)
+    | undefined;
   warn: (message: string, fields: Record<string, unknown>) => void;
 }
 
 const listToolArgs = z.strictObject({
   scope: z.enum(["global", "project", "all"]).optional(),
+});
+const searchToolArgs = z.strictObject({
+  query: z.string().min(1).max(300),
+  scope: z.enum(["global", "project", "all"]).optional(),
+  limit: z.number().int().min(1).max(30).optional(),
 });
 const readToolArgs = z.strictObject({
   scope: z.enum(["global", "project"]),
@@ -263,6 +274,8 @@ export class MemoryService extends Service {
         }
       }
     }
+    const activeSlugs = new Set(items.map((i) => i.slug));
+    this.deps.getSearch?.()?.pruneMemoryScope?.(scope, effectiveProject, activeSlugs);
     return { rootDir, indexMarkdown, items };
   }
 
@@ -306,8 +319,71 @@ export class MemoryService extends Service {
     if (options?.clearMatchingTombstone === true) {
       this.stmtDeleteTombstoneByKey.run(input.scope, effectiveProject, doc.slug);
     }
+    this.syncDocumentToSearch(doc);
     this.deps.getRpc()?.notifyOrigin("local", "memory/updated", { scope: input.scope, projectId: effectiveProject });
     return doc;
+  }
+
+  private syncDocumentToSearch(doc: MemoryDocument): void {
+    const search = this.deps.getSearch?.();
+    if (search === undefined) return;
+    search.syncMemoryDocument({
+      scope: doc.scope,
+      projectId: doc.projectId,
+      slug: doc.slug,
+      name: doc.name,
+      description: doc.description,
+      type: doc.type,
+      body: doc.body,
+      contentHash: computeMemoryContentHash(doc.name, doc.body),
+      updatedAt: doc.updatedAt,
+    });
+  }
+
+  /** Syncs all Markdown memory files for a scope/project into `ctx.search` (`search-index.db`) and prunes deleted files. */
+  syncScopeToSearch(scope: MemoryScope, projectId: ProjectId | null = null): number {
+    const search = this.deps.getSearch?.();
+    const dataDir = this.deps.getDataDir();
+    if (search === undefined || dataDir === undefined || dataDir === "") return 0;
+    const effectiveProject = scope === "project" ? projectId : null;
+    const listed = this.list(scope, effectiveProject);
+    let synced = 0;
+    const activeSlugs = new Set<string>();
+    for (const item of listed.items) {
+      activeSlugs.add(item.slug);
+      try {
+        const doc = this.read(scope, item.slug, effectiveProject);
+        this.syncDocumentToSearch(doc);
+        synced += 1;
+      } catch {
+        // Ignore unreadable single file during best-effort index sync.
+      }
+    }
+    search.pruneMemoryScope?.(scope, effectiveProject, activeSlugs);
+    return synced;
+  }
+
+  /** Syncs global memories AND all on-disk project memory directories into `ctx.search`. */
+  syncAllScopesToSearch(): number {
+    const search = this.deps.getSearch?.();
+    const dataDir = this.deps.getDataDir();
+    if (search === undefined || dataDir === undefined || dataDir === "") return 0;
+    let synced = this.syncScopeToSearch("global", null);
+    const projectsDir = join(dataDir, "projects");
+    if (existsSync(projectsDir)) {
+      try {
+        for (const entry of readdirSync(projectsDir, { withFileTypes: true })) {
+          if (!entry.isDirectory() || !isId("prj", entry.name)) continue;
+          const memDir = join(projectsDir, entry.name, "memory");
+          if (existsSync(memDir)) {
+            synced += this.syncScopeToSearch("project", entry.name);
+          }
+        }
+      } catch {
+        // Ignore unreadable projects directory during best-effort startup sync.
+      }
+    }
+    return synced;
   }
 
   /** Deletes a memory file AND persists a deduplicated anti-resurrection tombstone. */
@@ -338,6 +414,7 @@ export class MemoryService extends Service {
       summaryText,
       tombstone.deletedAt,
     );
+    this.deps.getSearch?.()?.removeMemoryDocument(scope, effectiveProject, deleted.slug);
     this.deps.getRpc()?.notifyOrigin("local", "memory/updated", { scope, projectId: effectiveProject });
     return tombstone;
   }
@@ -804,6 +881,98 @@ export class MemoryService extends Service {
               ? "No persistent memories saved yet."
               : out.map((m) => `- [${m.scope}] \`${m.slug}\` (${m.type}) — **${m.name}**: ${m.description}`).join("\n");
           return { content: [{ type: "text", text }], isError: false };
+        },
+      },
+      {
+        name: "memory_search",
+        description:
+          "Search across ALL persistent Markdown memories (global and current project, including topics beyond the MEMORY.md 160-line index cap) using FTS5 full-text and optional hybrid vector retrieval.",
+        parameters: {
+          type: "object",
+          additionalProperties: false,
+          required: ["query"],
+          properties: {
+            query: { type: "string", description: "Keywords, topic phrase, or question to search memories." },
+            scope: { type: "string", enum: ["global", "project", "all"], description: "Defaults to 'all'." },
+            limit: { type: "integer", minimum: 1, maximum: 30, description: "Max hits to return (default 10)." },
+          },
+        },
+        category: "read",
+        concurrency: "shared",
+        describeTarget: (args) => ({
+          kind: "meta",
+          summary: `Search persistent memories for "${typeof args.query === "string" ? args.query.slice(0, 60) : ""}"`,
+        }),
+        execute: async (rawArgs, execCtx) => {
+          const parsed = searchToolArgs.safeParse(rawArgs);
+          if (!parsed.success) return toolError(parsed.error.message);
+          const reqScope = parsed.data.scope ?? "all";
+          const scopeErr = missingProjectScope(reqScope, execCtx.projectId);
+          if (scopeErr !== undefined) return scopeErr;
+          const limit = parsed.data.limit ?? 10;
+          const search = this.deps.getSearch?.();
+          if (search !== undefined) {
+            if (reqScope === "global" || reqScope === "all") this.syncScopeToSearch("global", null);
+            if ((reqScope === "project" || reqScope === "all") && execCtx.projectId != null) {
+              this.syncScopeToSearch("project", execCtx.projectId);
+            }
+            const { hits, totalMs } = await search.queryMemories({
+              query: parsed.data.query,
+              scope: reqScope,
+              projectId: execCtx.projectId ?? null,
+              limit,
+              signal: execCtx.signal,
+            });
+            if (hits.length === 0) {
+              return {
+                content: [{ type: "text", text: `No memories matched "${parsed.data.query}".` }],
+                isError: false,
+              };
+            }
+            const lines = hits.map(
+              (h, idx) =>
+                `${idx + 1}. [${h.scope}] \`${h.slug}\` (${h.type}, ${h.matchSource}) — **${h.name}**\n   ${h.snippet.replaceAll("\uFDD0", "**").replaceAll("\uFDD1", "**")}`,
+            );
+            return {
+              content: [
+                { type: "text", text: `Found ${hits.length} memory hit(s) in ${totalMs}ms:\n\n${lines.join("\n\n")}` },
+              ],
+              isError: false,
+            };
+          }
+          // In-memory substring fallback when `ctx.search` is not mounted.
+          const needle = parsed.data.query.toLowerCase();
+          const scopes: Array<{ s: MemoryScope; p: ProjectId | null }> = [];
+          if (reqScope === "global" || reqScope === "all") scopes.push({ s: "global", p: null });
+          if ((reqScope === "project" || reqScope === "all") && execCtx.projectId != null) {
+            scopes.push({ s: "project", p: execCtx.projectId });
+          }
+          const matched: string[] = [];
+          for (const { s, p } of scopes) {
+            for (const item of this.list(s, p).items) {
+              try {
+                const doc = this.read(s, item.slug, p);
+                const hay = `${doc.name}\n${doc.description}\n${doc.body}`.toLowerCase();
+                if (hay.includes(needle)) {
+                  matched.push(`- [${doc.scope}] \`${doc.slug}\` (${doc.type}) — **${doc.name}**: ${doc.description}`);
+                }
+              } catch {
+                // Skip unreadable file.
+              }
+            }
+          }
+          return {
+            content: [
+              {
+                type: "text",
+                text:
+                  matched.length === 0
+                    ? `No memories matched "${parsed.data.query}".`
+                    : matched.slice(0, limit).join("\n"),
+              },
+            ],
+            isError: false,
+          };
         },
       },
       {

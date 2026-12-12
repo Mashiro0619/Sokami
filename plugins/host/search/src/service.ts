@@ -1,14 +1,28 @@
 // SearchService (`ctx.search`): incremental indexing, non-blocking backfill, RPC query/rebuild, and `session_search` tool.
 
 import { type Context, Service } from "@deepseek-ai/cordis";
-import type { ProjectId, SessionId, TurnId } from "@sokami/contracts";
+import { type CredentialId, isId, newId, type ProjectId, type SessionId, type TurnId } from "@sokami/contracts";
+import type { CredentialsService } from "@sokami/host-credentials";
 import type { SessionEvent, SessionService } from "@sokami/host-sessions";
 import type { SessionSummary } from "@sokami/host-sessions/protocol";
 import type { SettingsService } from "@sokami/host-settings";
 import type { DynamicToolProvider, ToolDefinition } from "@sokami/host-tools";
 import { z } from "zod";
-import { type IndexDocumentInput, SEARCH_DB_SCHEMA_VERSION, SearchIndexDb } from "./index-db.ts";
-import { type SearchHit, SearchSettingsKey, type SearchStatus } from "./protocol.ts";
+import {
+  computeVectorSpaceFingerprint,
+  type EmbeddingClientConfig,
+  fetchOpenAiEmbeddings,
+  normalizeEmbeddingBaseUrl,
+} from "./embeddings.ts";
+import {
+  type IndexDocumentInput,
+  type IndexedMemoryInput,
+  SEARCH_DB_SCHEMA_VERSION,
+  SearchIndexDb,
+  type ToolOutputIndexResult,
+  type ToolOutputSearchResult,
+} from "./index-db.ts";
+import { type MemorySearchHit, type SearchHit, SearchSettingsKey, type SearchStatus } from "./protocol.ts";
 import { capToolOutputForIndex, formatSnippetForModel } from "./text.ts";
 
 const BACKFILL_BATCH_SIZE = 20;
@@ -18,7 +32,8 @@ export interface SearchServiceDeps {
   getSessions: () =>
     | (Pick<SessionService, "list" | "getEvents"> & Partial<Pick<SessionService, "getSummary">>)
     | undefined;
-  getSettings: () => Pick<SettingsService, "get"> | undefined;
+  getSettings: () => (Pick<SettingsService, "get"> & Partial<Pick<SettingsService, "set">>) | undefined;
+  getCredentials?: () => Pick<CredentialsService, "get" | "set" | "delete"> | undefined;
   warn: (message: string, fields: Record<string, unknown>) => void;
 }
 
@@ -29,6 +44,13 @@ const sessionSearchArgs = z.strictObject({
   includeArchived: z.boolean().optional(),
   includeSubagents: z.boolean().optional(),
   limit: z.number().int().min(1).max(30).optional(),
+});
+
+const toolOutputSearchArgs = z.strictObject({
+  handleId: z.string().min(1).max(64).optional(),
+  query: z.string().max(300).optional(),
+  offset: z.number().int().min(0).max(50_000_000).optional(),
+  limit: z.number().int().min(1).max(20).optional(),
 });
 
 const SEARCH_METADATA_EVENTS = new Set<SessionEvent["type"]>([
@@ -182,11 +204,29 @@ export class SearchService extends Service {
   private backfillResolve: (() => void) | undefined;
   private activeBackfill: Promise<SearchStatus> | null = null;
   private pendingClearRebuild = false;
+  private readonly postCompactionSeen = new Map<SessionId, Set<string>>();
+  private readonly lastCompactionTs = new Map<SessionId, number>();
+  private readonly lastPostCompactionRecall = new Map<
+    SessionId,
+    { readonly key: string; readonly output: string | null }
+  >();
+  private readonly postCompactionPromptBudget = new Map<SessionId, number>();
+  private readonly recreateListeners = new Set<() => void>();
 
   constructor(ctx: Context, deps: SearchServiceDeps) {
     super(ctx, "search");
     this.deps = deps;
     this.db = new SearchIndexDb(deps.dbPath);
+  }
+
+  /** Subscribes to DB self-heal recreation events (e.g. so `memory` immediately re-indexes Markdown memories). */
+  onIndexRecreated(listener: () => void): () => void {
+    return this.ctx.effect(() => {
+      this.recreateListeners.add(listener);
+      return () => {
+        this.recreateListeners.delete(listener);
+      };
+    });
   }
 
   /** Whether the underlying index was freshly created/recovered or had an incomplete backfill. */
@@ -227,8 +267,22 @@ export class SearchService extends Service {
   onEventAppended(sessionId: SessionId, event: SessionEvent, summary: SessionSummary): void {
     if (this.disposed) return;
     try {
+      if (event.type === "compaction.completed" && event.body.status === "completed") {
+        this.db.clearSessionLostBets(sessionId);
+        this.lastCompactionTs.set(sessionId, event.createdAt);
+        this.postCompactionSeen.delete(sessionId);
+        this.lastPostCompactionRecall.delete(sessionId);
+        this.postCompactionPromptBudget.set(sessionId, 3);
+        return;
+      }
       const { parentSessionId, isArchived } = this.resolveSessionLineage(summary);
       if (event.type === "session.rewound" || (event.type === "turn.started" && event.body.retryOf !== undefined)) {
+        if (event.type === "session.rewound") {
+          this.lastCompactionTs.delete(sessionId);
+          this.postCompactionSeen.delete(sessionId);
+          this.lastPostCompactionRecall.delete(sessionId);
+          this.postCompactionPromptBudget.delete(sessionId);
+        }
         const sessions = this.deps.getSessions();
         if (sessions !== undefined) {
           this.indexSession(summary, sessions.getEvents(sessionId));
@@ -291,6 +345,10 @@ export class SearchService extends Service {
   /** Removes all indexed documents for a deleted session. */
   onSessionDeleted(sessionId: SessionId): void {
     if (this.disposed) return;
+    this.lastCompactionTs.delete(sessionId);
+    this.postCompactionSeen.delete(sessionId);
+    this.lastPostCompactionRecall.delete(sessionId);
+    this.postCompactionPromptBudget.delete(sessionId);
     try {
       this.db.deleteSession(sessionId);
     } catch (error) {
@@ -472,6 +530,13 @@ export class SearchService extends Service {
         if (isCorrupt && !this.disposed) {
           try {
             this.db.recreateFresh();
+            for (const listener of [...this.recreateListeners]) {
+              try {
+                listener();
+              } catch {
+                // Ignore secondary resync errors during recovery.
+              }
+            }
             void this.scheduleBackfill();
           } catch (recreateErr) {
             this.deps.warn("failed to recreate corrupt search index", {
@@ -505,7 +570,298 @@ export class SearchService extends Service {
     };
   }
 
-  /** Dynamic tool provider exposing `session_search` when `search.modelToolEnabled` is true. */
+  // ── Tool-output lossless FTS5 indexing, Lost-Bet breaker & post-compaction MMR recall ──────────
+
+  indexToolOutput(input: {
+    readonly handleId: string;
+    readonly sessionId: SessionId;
+    readonly toolName: string;
+    readonly callId: string;
+    readonly text: string;
+    readonly createdAt: number;
+  }): ToolOutputIndexResult {
+    if (this.disposed) {
+      return {
+        handleId: input.handleId,
+        totalBytes: Buffer.byteLength(input.text, "utf8"),
+        chunkCount: 0,
+        unitCount: 0,
+        shapeDigest: null,
+      };
+    }
+    return this.db.indexToolOutput(input);
+  }
+
+  hasLostBet(sessionId: SessionId, toolKey: string): boolean {
+    if (this.disposed) return false;
+    return this.db.hasLostBet(sessionId, toolKey);
+  }
+
+  markLostBet(sessionId: SessionId, toolKey: string): void {
+    if (this.disposed) return;
+    this.db.markLostBet(sessionId, toolKey);
+  }
+
+  clearSessionLostBets(sessionId: SessionId): void {
+    if (this.disposed) return;
+    this.db.clearSessionLostBets(sessionId);
+  }
+
+  searchToolOutput(options: {
+    readonly sessionId: SessionId;
+    readonly handleId?: string;
+    readonly query?: string;
+    readonly offset?: number;
+    readonly limit?: number;
+  }): ToolOutputSearchResult {
+    if (this.disposed) return { mode: "search", matches: [] };
+    return this.db.searchToolOutput(options);
+  }
+
+  /**
+   * Context-source callback: returns MMR-diversified (`λ = 0.7`) pre-compaction recall strictly once per
+   * post-compaction user prompt (cached across all tool steps in that turn so the prompt prefix stays KV-cache stable).
+   */
+  collectPostCompactionRecall(
+    sessionId: SessionId,
+    events?: readonly {
+      readonly seq: number;
+      readonly type: string;
+      readonly createdAt: number;
+      readonly body: unknown;
+    }[],
+  ): string | null {
+    if (this.disposed || events === undefined || events.length === 0) return null;
+
+    // Resolve the latest active completed compaction and the latest user message strictly after it.
+    let compactionSeq: number | undefined;
+    let compactionTs: number | undefined;
+    let latestUserSeq: number | undefined;
+    let latestUserPrompt = "";
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      const ev = events[i];
+      if (ev === undefined) continue;
+      if (latestUserSeq === undefined && ev.type === "user.message") {
+        const text = (ev.body as { readonly text?: unknown })?.text;
+        if (typeof text === "string" && text.trim() !== "") {
+          latestUserSeq = ev.seq;
+          latestUserPrompt = text.trim();
+        }
+      }
+      if (compactionSeq === undefined && ev.type === "compaction.completed") {
+        const st = (ev.body as { readonly status?: unknown })?.status;
+        if (st === "completed") {
+          compactionSeq = ev.seq;
+          compactionTs = ev.createdAt;
+        }
+      }
+      if (latestUserSeq !== undefined && compactionSeq !== undefined) break;
+    }
+
+    if (
+      compactionSeq === undefined ||
+      compactionTs === undefined ||
+      latestUserSeq === undefined ||
+      latestUserPrompt === ""
+    ) {
+      return null;
+    }
+    if (latestUserSeq <= compactionSeq) {
+      return null;
+    }
+
+    const cacheKey = `${compactionSeq}:${latestUserSeq}`;
+    const cached = this.lastPostCompactionRecall.get(sessionId);
+    if (cached !== undefined && cached.key === cacheKey) {
+      return cached.output;
+    }
+
+    const budget = this.postCompactionPromptBudget.get(sessionId) ?? 3;
+    if (budget <= 0) {
+      this.lastPostCompactionRecall.set(sessionId, { key: cacheKey, output: null });
+      return null;
+    }
+    this.postCompactionPromptBudget.set(sessionId, budget - 1);
+
+    let seen = this.postCompactionSeen.get(sessionId);
+    if (seen === undefined) {
+      seen = new Set<string>();
+      this.postCompactionSeen.set(sessionId, seen);
+    }
+    const output = this.db.recallPreCompactionUnits({
+      sessionId,
+      query: latestUserPrompt,
+      beforeTimestamp: compactionTs,
+      budgetBytes: 2048,
+      seenKeys: seen,
+    });
+    this.lastPostCompactionRecall.set(sessionId, { key: cacheKey, output });
+    return output;
+  }
+
+  // ── Hybrid Memory FTS5 + Optional OpenAI-compatible Remote Embeddings ──────────────────────────
+
+  getEmbeddingConfigSummary(): { baseUrl: string; model: string; hasApiKey: boolean } {
+    const settings = this.deps.getSettings();
+    const baseUrl = settings?.get(SearchSettingsKey.embeddingBaseUrl);
+    const model = settings?.get(SearchSettingsKey.embeddingModel);
+    const credId = settings?.get(SearchSettingsKey.embeddingCredentialId);
+    return {
+      baseUrl: typeof baseUrl === "string" ? baseUrl.trim() : "",
+      model: typeof model === "string" ? model.trim() : "",
+      hasApiKey: isId("crd", credId),
+    };
+  }
+
+  async setEmbeddingApiKey(apiKey: string | null): Promise<{ configured: boolean }> {
+    const settings = this.deps.getSettings();
+    const credentials = this.deps.getCredentials?.();
+    if (settings?.set === undefined || credentials === undefined) {
+      throw new Error("Encrypted credential storage is unavailable");
+    }
+    const existing = settings.get(SearchSettingsKey.embeddingCredentialId);
+    const existingId: CredentialId | null = isId("crd", existing) ? existing : null;
+    const trimmed = apiKey === null ? "" : apiKey.trim();
+    if (trimmed === "") {
+      if (existingId !== null) {
+        await credentials.delete(existingId).catch(() => {});
+      }
+      settings.set(SearchSettingsKey.embeddingCredentialId, null);
+      return { configured: false };
+    }
+    const targetId = existingId ?? newId("crd");
+    await credentials.set(targetId, trimmed);
+    settings.set(SearchSettingsKey.embeddingCredentialId, targetId);
+    return { configured: true };
+  }
+
+  private async getEmbeddingConfig(): Promise<EmbeddingClientConfig | null> {
+    const settings = this.deps.getSettings();
+    const baseUrl = settings?.get(SearchSettingsKey.embeddingBaseUrl);
+    const model = settings?.get(SearchSettingsKey.embeddingModel);
+    const credId = settings?.get(SearchSettingsKey.embeddingCredentialId);
+    if (typeof baseUrl !== "string" || typeof model !== "string") return null;
+    if (normalizeEmbeddingBaseUrl(baseUrl) === null || model.trim() === "") return null;
+    let apiKey: string | undefined;
+    if (isId("crd", credId)) {
+      const credentials = this.deps.getCredentials?.();
+      if (credentials !== undefined) {
+        try {
+          const plaintext = (await credentials.get(credId)).trim();
+          if (plaintext !== "") apiKey = plaintext;
+        } catch (error) {
+          this.deps.warn("failed to decrypt search embedding API key", {
+            credentialId: credId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+    }
+    return {
+      baseUrl: baseUrl.trim(),
+      model: model.trim(),
+      ...(apiKey !== undefined ? { apiKey } : {}),
+    };
+  }
+
+  syncMemoryDocument(doc: IndexedMemoryInput): void {
+    if (this.disposed) return;
+    try {
+      this.db.upsertMemoryDocument(doc);
+    } catch (error) {
+      this.deps.warn("failed to index memory document", {
+        slug: doc.slug,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  removeMemoryDocument(scope: "global" | "project", projectId: ProjectId | null, slug: string): void {
+    if (this.disposed) return;
+    try {
+      this.db.deleteMemoryDocument(scope, projectId, slug);
+    } catch (error) {
+      this.deps.warn("failed to delete memory document from search index", {
+        slug,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  pruneMemoryScope(scope: "global" | "project", projectId: ProjectId | null, activeSlugs: ReadonlySet<string>): number {
+    if (this.disposed) return 0;
+    try {
+      return this.db.pruneMemoryScope(scope, projectId, activeSlugs);
+    } catch (error) {
+      this.deps.warn("failed to prune stale memory documents from search index", {
+        scope,
+        projectId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return 0;
+    }
+  }
+
+  /** Hybrid memory search (SQLite FTS5 BM25 + optional remote `/v1/embeddings` cosine weighted RRF). */
+  async queryMemories(options: {
+    readonly query: string;
+    readonly scope?: "global" | "project" | "all";
+    readonly projectId?: ProjectId | null;
+    readonly limit?: number;
+    readonly signal?: AbortSignal;
+  }): Promise<{ hits: MemorySearchHit[]; totalMs: number }> {
+    const started = performance.now();
+    if (this.disposed || options.query.trim() === "") {
+      return { hits: [], totalMs: 0 };
+    }
+
+    let queryVector: Float32Array | undefined;
+    let vectorSpace: string | undefined;
+    const embConfig = await this.getEmbeddingConfig();
+    if (this.disposed) return { hits: [], totalMs: 0 };
+    if (embConfig !== null) {
+      vectorSpace = computeVectorSpaceFingerprint(embConfig);
+      try {
+        // Lazily backfill any unembedded memories in batches of <= 32 before scoring.
+        const missing = this.db.listMemoriesMissingEmbeddings(vectorSpace, 32);
+        if (missing.length > 0) {
+          const vecs = await fetchOpenAiEmbeddings(
+            embConfig,
+            missing.map((m) => m.text),
+            options.signal,
+          );
+          if (this.disposed) return { hits: [], totalMs: 0 };
+          for (let i = 0; i < missing.length; i += 1) {
+            const item = missing[i];
+            const vec = vecs[i];
+            if (item !== undefined && vec !== undefined) {
+              this.db.upsertMemoryEmbedding(item.memId, vectorSpace, item.contentHash, vec);
+            }
+          }
+        }
+        const [qVec] = await fetchOpenAiEmbeddings(embConfig, [options.query.trim()], options.signal);
+        if (this.disposed) return { hits: [], totalMs: 0 };
+        queryVector = qVec;
+      } catch (error) {
+        if (this.disposed) return { hits: [], totalMs: 0 };
+        this.deps.warn("remote memory embedding query fell back to FTS5", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    if (this.disposed) return { hits: [], totalMs: 0 };
+    const hits = this.db.queryMemories({
+      query: options.query,
+      ...(options.scope !== undefined ? { scope: options.scope } : {}),
+      ...(options.projectId !== undefined ? { projectId: options.projectId } : {}),
+      ...(queryVector !== undefined && vectorSpace !== undefined ? { queryVector, vectorSpace } : {}),
+      ...(options.limit !== undefined ? { limit: options.limit } : {}),
+    });
+    return { hits, totalMs: Math.round((performance.now() - started) * 100) / 100 };
+  }
+
+  /** Dynamic tool provider exposing `session_search` and `tool_output_search` when `search.modelToolEnabled` is true. */
   createDynamicToolProvider(): DynamicToolProvider {
     const tool: ToolDefinition = {
       name: "session_search",
@@ -590,10 +946,84 @@ export class SearchService extends Service {
       },
     };
 
+    const toolOutputSearchTool: ToolDefinition = {
+      name: "tool_output_search",
+      description:
+        "Search or page sequentially through large indexed tool outputs in the current session by handleId (from truncated tool notices) or across all indexed outputs in this session.",
+      parameters: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          handleId: {
+            type: "string",
+            description:
+              'Indexed output handle ID (e.g. "out_call_123"). Omit to search all large outputs in this session.',
+          },
+          query: {
+            type: "string",
+            description: "FTS5 search keywords. Omit or leave empty with handleId to read sequentially from offset.",
+          },
+          offset: {
+            type: "integer",
+            minimum: 0,
+            description: "UTF-8 byte offset for sequential ordered read of a specific handleId.",
+          },
+          limit: { type: "integer", minimum: 1, maximum: 20, description: "Max matching chunks (default: 8)." },
+        },
+      },
+      category: "read",
+      concurrency: "shared",
+      selfManagedOutputBudget: true,
+      describeTarget: (args) => ({
+        kind: "meta",
+        summary: `Search indexed tool output${typeof args.handleId === "string" ? ` (${args.handleId})` : ""}`,
+      }),
+      execute: async (rawArgs, execCtx) => {
+        const parsed = toolOutputSearchArgs.safeParse(rawArgs);
+        if (!parsed.success) {
+          return { content: [{ type: "text", text: parsed.error.message }], isError: true, outcome: "error" };
+        }
+        const res = this.searchToolOutput({
+          sessionId: execCtx.sessionId,
+          ...(parsed.data.handleId !== undefined ? { handleId: parsed.data.handleId } : {}),
+          ...(parsed.data.query !== undefined ? { query: parsed.data.query } : {}),
+          ...(parsed.data.offset !== undefined ? { offset: parsed.data.offset } : {}),
+          ...(parsed.data.limit !== undefined ? { limit: parsed.data.limit } : {}),
+        });
+        if (res.matches.length === 0) {
+          return {
+            content: [{ type: "text", text: "No matching indexed tool output chunks found." }],
+            isError: false,
+          };
+        }
+        if (res.mode === "ordered_read") {
+          const item = res.matches[0];
+          const cursorHint =
+            res.nextOffset !== undefined
+              ? `\n\n[More available: pass offset=${res.nextOffset} to continue reading (${res.nextOffset}/${res.totalBytes ?? "?"} bytes).]`
+              : `\n\n[End of output (${res.totalBytes ?? 0} bytes).${res.lostBetTriggered ? " Lost-Bet passthrough enabled for this tool in this session." : ""}]`;
+          return {
+            content: [{ type: "text", text: `${item?.title ?? ""}\n${item?.text ?? ""}${cursorHint}` }],
+            isError: false,
+          };
+        }
+        const formatted = res.matches
+          .map(
+            (m, i) =>
+              `${i + 1}. [${m.handleId}] ${m.toolName}${m.title !== "" && m.title !== m.toolName ? ` · ${m.title}` : ""} (chunk #${m.ord})\n${m.text}`,
+          )
+          .join("\n\n---\n\n");
+        return {
+          content: [{ type: "text", text: `Found ${res.matches.length} indexed chunk(s):\n\n${formatted}` }],
+          isError: false,
+        };
+      },
+    };
+
     return () => {
       const enabled = this.deps.getSettings()?.get(SearchSettingsKey.modelToolEnabled);
       if (enabled === false) return [];
-      return [tool];
+      return [tool, toolOutputSearchTool];
     };
   }
 

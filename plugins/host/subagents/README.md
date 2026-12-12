@@ -12,5 +12,5 @@ Sokami 的异步并行子 Agent 编排引擎与托管 Worktree 隔离会话服�
   - `wait_agents`：事件驱动等待（零轮询），支持 `any` / `all` 模式与超时上限（默认 60s，上限 300s）；父会话被中断或收到用户中途插入（`steerSignal`）时立即返回当前快照并保留后台运行中子 Agent；当子 Agent 以 `interrupted` 或 `failed` 结束时显式返回 `interruptReason` / `error`、`hasIncomplete: true` 与续跑提示。
   - `list_agents` / `stop_agent`：查看实时状态（含是否等待审批、中断原因与失败错误）与优雅中断。
   - `cleanup_agent_worktree`：仅在当前会话存在挂载 Worktree 的子 Agent 时动态暴露；在合回分支后安全移除受管 Worktree、清理 `git worktree list`、可选删除 `sokami/*` 分支并解除子会话绑定。
-- **父会话邮箱（Mailbox）**：子 Agent 终态写入结构化回执；父会话运行中于工具批次边界写入 `context.message(source: "subagent-result")`，父会话空闲时 500ms 防抖合并唤醒一轮总结。
+- **父会话邮箱（Mailbox）**：子 Agent 终态写入结构化回执并持久化至 SQLite `subagent_mailbox_outbox`；父会话运行中于工具批次边界写入 `context.message(source: "subagent-result")`，父会话空闲时 500ms 防抖合并唤醒一轮总结；Host 重启后自动重放未投递回执并对已投递/已消费回执去重。
 - **中断与删除策略**：中断父会话保留运行中子 Agent（支持一键「停止全部子 Agent」）；删除父会话时级联停止并删除子会话。

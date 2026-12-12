@@ -102,7 +102,7 @@ const { result, mounted } = await assemble(ctx, [...fixed, ...resolveProfile(hos
 ```
 
 - `platform` 与 `rpc` 不在清单里：它们需要入口交来的运行时对象，停用它们没有意义。两者都不导出 `Config`，`apply(ctx, link)` 收到的就是入口给的那个对象本身，里面的函数、Promise 和 `AbortSignal` 原样可用（[组合](../../docs/subsystems/plugins.md#组合)）。用户补丁里写 `host.platform` 或 `host.rpc`，`resolveProfile` 按“`id` 不在清单里”报错。
-- 清单是 15 个条目（[Host 插件的清单](../../profiles/desktop/README.md)），加上固定挂载的两个（`platform`、`rpc`），装配的结果、失败报告和握手里的 `plugins` 覆盖全部 17 个。
+- 清单是 34 个条目（[Host 插件的清单](../../profiles/desktop/README.md)），加上固定挂载的两个（`platform`、`rpc`），装配的结果、失败报告和握手里的 `plugins` 覆盖全部 36 个。
 - 装配的先后只由各插件的 `inject` 决定。清单的顺序只在[退出](#退出)时有影响。
 - 入口不设任何时限。某个插件的 `apply` 一直不结束时装配一直没有结果（[装配的结果](../../docs/subsystems/plugins.md#装配的结果)），兜底是渲染入口等握手的时限（[`apps/desktop`](../desktop/README.md#渲染入口)）。
 

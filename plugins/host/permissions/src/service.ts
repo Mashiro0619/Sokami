@@ -327,14 +327,29 @@ export class PermissionService extends Service {
    * Snapshots the initial permission mode for a newly created session so later global `defaultMode` changes
    * NEVER silently escalate existing sessions! Enforces monotonic clamping against ancestor sessions.
    */
-  initSessionMode(sessionId: SessionId, mode?: PermissionMode, options?: { override?: boolean }): PermissionMode {
+  initSessionMode(
+    sessionId: SessionId,
+    mode?: PermissionMode,
+    options?: { override?: boolean; remoteOrigin?: boolean; sourceSessionId?: SessionId },
+  ): PermissionMode {
     const existing = this.deps.store.getSessionMode(sessionId);
     if (existing !== undefined && options?.override !== true) {
       return this.getMode(sessionId);
     }
-    const ceiling = this.resolveAncestorCeiling(sessionId);
+    const ancestorCeiling = this.resolveAncestorCeiling(sessionId);
+    const sourceCeiling = options?.sourceSessionId !== undefined ? this.getMode(options.sourceSessionId) : undefined;
+    const ceiling =
+      ancestorCeiling === undefined
+        ? sourceCeiling
+        : sourceCeiling === undefined
+          ? ancestorCeiling
+          : clampPermissionMode(ancestorCeiling, sourceCeiling);
     const desired = mode ?? ceiling ?? this.getDefaultMode();
-    const effective = ceiling === undefined ? desired : clampPermissionMode(desired, ceiling);
+    let effective = ceiling === undefined ? desired : clampPermissionMode(desired, ceiling);
+    // Remote-created or remote-forked sessions must never start in `full_access` even if local default/source is `full_access`.
+    if (options?.remoteOrigin === true && effective === "full_access") {
+      effective = "workspace_auto";
+    }
     this.deps.store.setSessionMode(sessionId, effective, this.now());
     if (effective !== "plan") {
       this.previousNonPlanModes.set(sessionId, effective);
@@ -712,12 +727,15 @@ export class PermissionService extends Service {
     });
   }
 
-  respondPlan(input: {
-    planId: ApprovalId;
-    decision: PlanDecision;
-    feedback?: string;
-    nextMode?: Exclude<PermissionMode, "plan">;
-  }): void {
+  respondPlan(
+    input: {
+      planId: ApprovalId;
+      decision: PlanDecision;
+      feedback?: string;
+      nextMode?: Exclude<PermissionMode, "plan">;
+    },
+    options?: { origin?: "local" | "remote" },
+  ): void {
     const waiter = this.pendingPlans.get(input.planId);
     if (waiter === undefined) {
       throw new SokamiError(PermissionErrorCode.notFound, "Pending plan not found", {
@@ -753,10 +771,20 @@ export class PermissionService extends Service {
         : (this.previousNonPlanModes.get(pending.sessionId) ??
           (defaultFallback === "plan" ? "workspace_auto" : defaultFallback));
     const requestedNextMode: Exclude<PermissionMode, "plan"> = input.nextMode ?? fallbackExecMode;
-    const nextMode: Exclude<PermissionMode, "plan"> =
+    let nextMode: Exclude<PermissionMode, "plan"> =
       ceiling !== undefined && ceiling !== "plan"
         ? (clampPermissionMode(requestedNextMode, ceiling) as Exclude<PermissionMode, "plan">)
         : requestedNextMode;
+    if (options?.origin === "remote" && nextMode === "full_access") {
+      if (input.nextMode === "full_access") {
+        throw new SokamiError(
+          "permission.forbidden",
+          "Full access permission mode can only be enabled from local connections.",
+        );
+      }
+      // Never silently restore/escalate to `full_access` from a remote client when `nextMode` was omitted.
+      nextMode = "workspace_auto";
+    }
 
     // Persist DB updates BEFORE deleting from pendingPlans so a storage failure never silently drops the waiter!
     if (sessions !== undefined && itemId !== null) {
@@ -1290,7 +1318,7 @@ export class PermissionService extends Service {
         return this.guardInternalMeta({
           ...base,
           sessionModelId,
-          isWrite: isExecute || (tool.category === "write" && target.readOnly !== true),
+          isWrite: isExecute ? target.readOnly !== true : tool.category === "write" && target.readOnly !== true,
           ...(isExecute ? { forceAskRiskLevel: "high", askRiskLevel: "high" } : {}),
           ...(target.command === undefined ? {} : { command: target.command }),
         });
@@ -1391,6 +1419,41 @@ export class PermissionService extends Service {
         ...(input.forceAskRiskLevel === undefined ? {} : { riskLevel: input.forceAskRiskLevel }),
         ...(input.command === undefined ? {} : { command: input.command }),
       });
+    }
+    const isDesktopMutation = isWrite && (toolName === "desktop_act" || toolName === "desktop_batch");
+    if (isDesktopMutation && ruleVerdict !== "allow") {
+      if (mode === "auto_review" && this.resolveGuardianModelId(input.sessionModelId) !== undefined) {
+        return this.reviewWithGuardian({
+          execCtx,
+          sessionModelId: input.sessionModelId,
+          toolName,
+          summary,
+          denyPrefix: "Guardian denied desktop automation",
+          manualApproval: (guardianSummary) => ({
+            execCtx,
+            projectId,
+            toolName,
+            summary,
+            riskLevel: maxRiskLevel("high", guardianSummary.riskLevel),
+            reason: `Desktop automation "${summary}" requires confirmation (${guardianSummary.rationale})`,
+            guardian: guardianSummary,
+            sessionKey,
+            canAlwaysAllow: false,
+          }),
+        });
+      }
+      if (mode === "ask" || mode === "workspace_auto" || mode === "auto_review") {
+        return this.requestManualApproval({
+          execCtx,
+          projectId,
+          toolName,
+          summary,
+          riskLevel: "high",
+          reason: `Desktop automation "${summary}" interacts with OS applications outside the workspace and requires confirmation in "${mode}" mode`,
+          sessionKey,
+          canAlwaysAllow: false,
+        });
+      }
     }
     if (
       isWrite &&

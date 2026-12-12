@@ -265,6 +265,7 @@ function makeHarness(
 
   return {
     service,
+    storage,
     rootId,
     projectId,
     modelA,
@@ -664,6 +665,128 @@ describe("@sokami/host-swarm service", () => {
       assert.equal(h.service.deleteTask(snap.team.id, t1.id, "coordinator"), true);
       const after = h.service.buildSnapshot(snap.team.id);
       assert.deepEqual(after.tasks.find((t) => t.id === t2.id)?.dependsOn, []);
+    } finally {
+      h.close();
+    }
+  });
+
+  it("persists pending board deliveries in SQLite outbox across restart, deduplicates requestId, and integrates worker worktrees", async () => {
+    const h = makeHarness();
+    const integrateCalls: Array<{ path: string; strategy: string }> = [];
+    try {
+      const snap = h.service.ensureTeam(h.rootId, "Persistent Swarm");
+      const [worker] = await h.service.addMembers({
+        swarmId: snap.team.id,
+        addedBy: "coordinator",
+        callerSessionId: h.rootId,
+        name: "builder",
+        brief: "Build module",
+        workspace: "worktree",
+      });
+      assert.ok(worker !== undefined);
+
+      // Idempotent `requestId` prevents duplicate posts.
+      const first = h.service.postMessage({
+        swarmId: snap.team.id,
+        senderName: "coordinator",
+        senderKind: "agent",
+        body: "@builder check channel message",
+        channel: "build",
+        threadId: "thr-1",
+        requestId: "req-idem-1",
+      });
+      const dup = h.service.postMessage({
+        swarmId: snap.team.id,
+        senderName: "coordinator",
+        senderKind: "agent",
+        body: "@builder check channel message",
+        channel: "build",
+        threadId: "thr-1",
+        requestId: "req-idem-1",
+      });
+      assert.equal(dup.message.id, first.message.id);
+      assert.equal(dup.message.channel, "build");
+      assert.equal(dup.message.threadId, "thr-1");
+      assert.deepEqual(dup.woken, []);
+
+      // Simulate crash/restart BEFORE the coalesced timer fires by disposing immediately (leaving SQLite outbox row intact!).
+      const outboxBefore = h.storage.prepare("SELECT * FROM swarm_delivery_outbox").all() as unknown as Array<{
+        session_id: string;
+        member_name: string;
+      }>;
+      assert.ok(outboxBefore.some((r) => r.member_name === "builder"));
+      h.service.dispose();
+
+      // Reconstruct a fresh SwarmService against the SAME SQLite database -> hydrates & delivers the outbox!
+      const replayedWakeups: Array<{ sessionId: SessionId; text: string }> = [];
+      const restarted = new SwarmService(new Context(), {
+        storage: h.storage,
+        coalesceMs: 5,
+        maxCoalesceMs: 20,
+        watchdogIntervalMs: 0,
+        sessions: {
+          getSummary: (id) => h.sessionsMap.get(id),
+          create: () => {
+            throw new Error("unused");
+          },
+          rename: () => {
+            throw new Error("unused");
+          },
+          setModel: () => {
+            throw new Error("unused");
+          },
+          stopTurn: async () => {},
+          appendContextMessage: () => {},
+          startTurn: (id, input) => {
+            replayedWakeups.push({ sessionId: id, text: input.text });
+            return newId("trn");
+          },
+          startSystemTurn: (id, contexts) => {
+            replayedWakeups.push({ sessionId: id, text: contexts.map((c) => c.text).join("\n") });
+            return newId("trn");
+          },
+        },
+        getPermissions: () => undefined,
+        getModels: () => undefined,
+        getGit: () => ({
+          createManagedWorktree: async () => {
+            throw new Error("unused");
+          },
+          cleanupManagedWorktree: async () => ({ ok: true as const, branchDeleted: true }),
+          integrateWorktree: async (_projectId, input) => {
+            integrateCalls.push({ path: input.path, strategy: input.strategy });
+            return {
+              ok: true,
+              strategy: input.strategy,
+              targetBranch: input.targetBranch ?? "main",
+              mergedSha: "abc1234",
+              message: "Integrated cleanly",
+            };
+          },
+        }),
+        getSettings: () => undefined,
+        getRpc: () => undefined,
+      });
+
+      try {
+        await new Promise((r) => setTimeout(r, 80));
+        assert.ok(replayedWakeups.some((w) => w.sessionId === worker.sessionId && w.text.includes("check channel")));
+        const outboxAfter = h.storage.prepare("SELECT * FROM swarm_delivery_outbox").all();
+        assert.equal(outboxAfter.length, 0);
+
+        // Coordinator can integrate the worker's worktree branch via `integrateMemberWorktree`.
+        const intRes = await restarted.integrateMemberWorktree({
+          swarmId: snap.team.id,
+          name: "builder",
+          strategy: "squash",
+          callerName: "coordinator",
+        });
+        assert.equal(intRes.ok, true);
+        assert.equal(integrateCalls.length, 1);
+        assert.equal(integrateCalls[0]?.strategy, "squash");
+      } finally {
+        restarted.dispose();
+      }
     } finally {
       h.close();
     }

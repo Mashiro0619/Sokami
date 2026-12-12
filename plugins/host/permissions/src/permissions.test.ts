@@ -2277,3 +2277,33 @@ test("Windows 8.3 short-path aliases cannot bypass path_prefix deny rules", asyn
   assert.equal(store.matchPath("read", [join(longDir, "public.txt")], "read", null, sessionId, "k3"), "allow");
   assert.equal(store.hasSessionAllowDir(sessionId, [join(longDir, "public.txt")], "read"), true);
 });
+
+test("initSessionMode clamps forked sessions to source mode and blocks remote full_access escalation", async (t) => {
+  const env = await mountTestEnv(t);
+  env.service.setMode("full_access");
+
+  const srcFull = newId("ses");
+  const srcPlan = newId("ses");
+  const remoteForkOfFull = newId("ses");
+  const localForkOfPlan = newId("ses");
+  const remoteForkOfPlan = newId("ses");
+  for (const id of [srcFull, srcPlan, remoteForkOfFull, localForkOfPlan, remoteForkOfPlan]) {
+    env.knownSessions.add(id);
+  }
+
+  env.service.initSessionMode(srcFull, "full_access");
+  env.service.initSessionMode(srcPlan, "plan");
+
+  assert.equal(
+    env.service.initSessionMode(remoteForkOfFull, undefined, { remoteOrigin: true, sourceSessionId: srcFull }),
+    "workspace_auto",
+  );
+  assert.equal(
+    env.service.initSessionMode(localForkOfPlan, undefined, { remoteOrigin: false, sourceSessionId: srcPlan }),
+    "plan",
+  );
+  assert.equal(
+    env.service.initSessionMode(remoteForkOfPlan, undefined, { remoteOrigin: true, sourceSessionId: srcPlan }),
+    "plan",
+  );
+});

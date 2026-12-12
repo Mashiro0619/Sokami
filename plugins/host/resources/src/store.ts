@@ -2,7 +2,7 @@
 
 import { randomBytes } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
-import { mkdir, open, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, rename, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join, normalize, parse, sep, win32 } from "node:path";
 import {
   isId,
@@ -377,7 +377,11 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
   }
 
   async function writeContentAddressed(targetPath: string, bytes: Uint8Array): Promise<void> {
-    if (existsSync(targetPath)) return;
+    if (existsSync(targetPath)) {
+      const touch = new Date();
+      await utimes(targetPath, touch, touch).catch(() => {});
+      return;
+    }
     await mkdir(join(targetPath, ".."), { recursive: true });
     await mkdir(tmpDir, { recursive: true });
     const tempPath = join(tmpDir, `${randomBytes(12).toString("hex")}.tmp`);
@@ -387,6 +391,8 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
     } catch (error) {
       await unlink(tempPath).catch(() => {});
       if (!existsSync(targetPath)) throw error;
+      const touch = new Date();
+      await utimes(targetPath, touch, touch).catch(() => {});
     }
   }
 
@@ -449,10 +455,12 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
       });
     }
     for (const vSha of orphans.variantShas) {
-      const cntRow = stmtCountVariantSha.get(vSha) as { cnt?: unknown } | undefined;
-      if (typeof cntRow?.cnt !== "number" || cntRow.cnt === 0) {
-        await unlinkQuietly(variantPath(vSha));
-      }
+      await withShaLock(`var:${vSha}`, async () => {
+        const cntRow = stmtCountVariantSha.get(vSha) as { cnt?: unknown } | undefined;
+        if (typeof cntRow?.cnt !== "number" || cntRow.cnt === 0) {
+          await unlinkQuietly(variantPath(vSha));
+        }
+      });
     }
   }
 
@@ -741,39 +749,49 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
         }
         const variantSha = sha256Hex(resized.buffer);
         const vPath = variantPath(variantSha);
-        let orphanToUnlink: string | null = null;
         let supersededVariantSha: string | null = null;
 
         await withShaLock(meta.sha256, async () => {
-          await writeContentAddressed(vPath, resized.buffer);
-          storage.transaction(() => {
-            const stillExists = stmtGetBlobRef.get(meta.sha256);
-            if (stillExists === undefined) {
-              const cnt = stmtCountVariantSha.get(variantSha) as { cnt?: unknown } | undefined;
-              if (typeof cnt?.cnt !== "number" || cnt.cnt === 0) orphanToUnlink = vPath;
-              return;
-            }
-            const prev = stmtGetVariant.get(meta.sha256, profileKey) as { variant_sha256?: unknown } | undefined;
-            const prevSha = typeof prev?.variant_sha256 === "string" ? prev.variant_sha256 : null;
-            stmtUpsertVariant.run(
-              meta.sha256,
-              profileKey,
-              variantSha,
-              resized.width,
-              resized.height,
-              resized.mimeType,
-              resized.buffer.byteLength,
-              now(),
-            );
-            if (prevSha !== null && prevSha !== variantSha) {
-              const cnt = stmtCountVariantSha.get(prevSha) as { cnt?: unknown } | undefined;
-              if (typeof cnt?.cnt !== "number" || cnt.cnt === 0) supersededVariantSha = prevSha;
-            }
+          await withShaLock(`var:${variantSha}`, async () => {
+            await writeContentAddressed(vPath, resized.buffer);
+            let orphanToUnlink: string | null = null;
+            storage.transaction(() => {
+              const stillExists = stmtGetBlobRef.get(meta.sha256);
+              if (stillExists === undefined) {
+                const cnt = stmtCountVariantSha.get(variantSha) as { cnt?: unknown } | undefined;
+                if (typeof cnt?.cnt !== "number" || cnt.cnt === 0) orphanToUnlink = vPath;
+                return;
+              }
+              const prev = stmtGetVariant.get(meta.sha256, profileKey) as { variant_sha256?: unknown } | undefined;
+              const prevSha = typeof prev?.variant_sha256 === "string" ? prev.variant_sha256 : null;
+              stmtUpsertVariant.run(
+                meta.sha256,
+                profileKey,
+                variantSha,
+                resized.width,
+                resized.height,
+                resized.mimeType,
+                resized.buffer.byteLength,
+                now(),
+              );
+              if (prevSha !== null && prevSha !== variantSha) {
+                const cnt = stmtCountVariantSha.get(prevSha) as { cnt?: unknown } | undefined;
+                if (typeof cnt?.cnt !== "number" || cnt.cnt === 0) supersededVariantSha = prevSha;
+              }
+            });
+            if (orphanToUnlink !== null) await unlinkQuietly(orphanToUnlink);
           });
         });
 
-        if (orphanToUnlink !== null) await unlinkQuietly(orphanToUnlink);
-        if (supersededVariantSha !== null) await unlinkQuietly(variantPath(supersededVariantSha));
+        if (supersededVariantSha !== null) {
+          const oldSha = supersededVariantSha;
+          await withShaLock(`var:${oldSha}`, async () => {
+            const cnt = stmtCountVariantSha.get(oldSha) as { cnt?: unknown } | undefined;
+            if (typeof cnt?.cnt !== "number" || cnt.cnt === 0) {
+              await unlinkQuietly(variantPath(oldSha));
+            }
+          });
+        }
 
         return {
           buffer: resized.buffer,
@@ -893,6 +911,32 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
     async gcOrphans(olderThanMs = 24 * 60 * 60 * 1000) {
       const cutoff = now() - Math.max(0, olderThanMs);
       const outcome = storage.transaction(() => {
+        // Reclaim resources pinned to nonexistent/fabricated sessionIds when sessions_summary is present.
+        const hasSessionsTable =
+          storage.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sessions_summary'").get() !==
+          undefined;
+        if (hasSessionsTable) {
+          storage
+            .prepare(
+              `DELETE FROM resources_session_ref
+               WHERE created_at <= ?
+                 AND session_id NOT IN (SELECT session_id FROM sessions_summary)`,
+            )
+            .run(cutoff);
+          storage
+            .prepare(
+              `UPDATE resources_resource
+               SET session_id = (
+                 SELECT session_id FROM resources_session_ref
+                 WHERE resource_id = resources_resource.id
+                 LIMIT 1
+               )
+               WHERE session_id IS NOT NULL
+                 AND created_at <= ?
+                 AND session_id NOT IN (SELECT session_id FROM sessions_summary)`,
+            )
+            .run(cutoff);
+        }
         const rows = stmtListUnattachedOld.all(cutoff) as { id?: unknown; sha256?: unknown }[];
         const shas: string[] = [];
         for (const row of rows) {
@@ -917,7 +961,7 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
           .filter((s): s is string => typeof s === "string"),
       );
       let removedFiles = 0;
-      const sweepDir = async (dir: string, live: ReadonlySet<string>): Promise<void> => {
+      const sweepDir = async (dir: string, kind: "blob" | "variant", live: ReadonlySet<string>): Promise<void> => {
         let prefixes: string[];
         try {
           prefixes = await readdir(dir);
@@ -933,15 +977,40 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
             continue;
           }
           for (const name of names) {
-            if (!live.has(name)) {
-              await unlinkQuietly(join(sub, name));
-              removedFiles += 1;
+            if (live.has(name)) continue;
+            const filePath = join(sub, name);
+            if (kind === "blob") {
+              await withShaLock(name, async () => {
+                // Re-check SQLite inside per-sha lock so concurrent createFromBuffer cannot lose a newly written blob.
+                if (stmtGetBlobRef.get(name) !== undefined) return;
+                try {
+                  const st = await stat(filePath);
+                  if (st.mtimeMs > cutoff) return;
+                } catch {
+                  return;
+                }
+                await unlinkQuietly(filePath);
+                removedFiles += 1;
+              });
+            } else {
+              await withShaLock(`var:${name}`, async () => {
+                const cntRow = stmtCountVariantSha.get(name) as { cnt?: unknown } | undefined;
+                if (typeof cntRow?.cnt === "number" && cntRow.cnt > 0) return;
+                try {
+                  const st = await stat(filePath);
+                  if (st.mtimeMs > cutoff) return;
+                } catch {
+                  return;
+                }
+                await unlinkQuietly(filePath);
+                removedFiles += 1;
+              });
             }
           }
         }
       };
-      await sweepDir(blobsDir, liveBlobs);
-      await sweepDir(variantsDir, liveVariants);
+      await sweepDir(blobsDir, "blob", liveBlobs);
+      await sweepDir(variantsDir, "variant", liveVariants);
       return { removedResources: outcome.removedResources, removedFiles };
     },
   };

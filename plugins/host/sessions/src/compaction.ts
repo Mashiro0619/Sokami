@@ -521,7 +521,7 @@ export async function runSessionCompaction(
       readFiles: [...pre.readFiles],
       modifiedFiles: [...pre.modifiedFiles],
       tokensBefore: pre.tokensBefore,
-      tokensAfter: pre.tokensAfter,
+      tokensAfter: combinedTokensAfter,
       createdAt: pre.createdAt,
       completedAt: commitTime,
     };

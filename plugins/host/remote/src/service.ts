@@ -963,6 +963,54 @@ export class RemoteService extends Service {
       return;
     }
 
+    // Dedicated opaque-origin HTML artifact sandbox document for `apps/web` iframes.
+    // Served even when `serveWeb: false` (e.g. reverse-proxied Web builds sharing the Host origin)
+    // with its own `sandbox allow-scripts allow-forms` + zero-network CSP header so inline
+    // artifact scripts execute safely in a `null` origin without relaxing the parent Web app's CSP.
+    if (pathname === "/sandbox/artifact.html") {
+      const html =
+        '<!doctype html><html><head><meta charset="utf-8"></head><body><script>' +
+        'window.addEventListener("message",function onMsg(e){' +
+        'if(e.source!==window.parent||e.origin==="null"||!e.data||e.data.type!=="sokami:render-artifact"||typeof e.data.html!=="string")return;' +
+        'window.removeEventListener("message",onMsg);' +
+        'window.name="";' +
+        "document.open();document.write(e.data.html);document.close();" +
+        "});" +
+        'try{window.parent.postMessage({type:"sokami:artifact-ready"},"*");}catch(_){}' +
+        "</script></body></html>";
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Referrer-Policy", "no-referrer");
+      res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Pragma", "no-cache");
+      res.setHeader(
+        "Content-Security-Policy",
+        [
+          "sandbox allow-scripts allow-forms",
+          "default-src 'none'",
+          "script-src 'unsafe-inline'",
+          "style-src 'unsafe-inline'",
+          "img-src data: blob:",
+          "font-src data:",
+          "media-src data: blob:",
+          "connect-src 'none'",
+          "frame-src 'none'",
+          "object-src 'none'",
+          "base-uri 'none'",
+          "form-action 'none'",
+          "frame-ancestors 'self'",
+        ].join("; "),
+      );
+      if (tls) {
+        res.setHeader("Strict-Transport-Security", "max-age=31536000");
+      }
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.setHeader("Content-Length", String(Buffer.byteLength(html, "utf8")));
+      res.statusCode = 200;
+      res.end(method === "HEAD" ? undefined : html);
+      return;
+    }
+
     if (!this.currentConfig.serveWeb || this.webRootReal === null) {
       applySecurityHeaders(res, tls, "no-store");
       res.setHeader("Content-Type", "text/plain; charset=utf-8");

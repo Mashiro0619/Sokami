@@ -21,6 +21,9 @@ const jsonObject = z.custom<JsonObject>((value) => {
 
 // Base64 length ceiling corresponding to ResourceLimits.maxUploadBytes (+ padding slack).
 const MAX_BASE64_LENGTH = Math.ceil((ResourceLimits.maxUploadBytes * 4) / 3) + 16;
+// Remote WebSocket frame cap is 4 MiB, so decoded remote uploads are bounded strictly to 2.5 MiB.
+const MAX_REMOTE_UPLOAD_BYTES = Math.floor(2.5 * 1024 * 1024);
+const REMOTE_ALLOWED_MIME_RE = /^(?:image\/(?:jpeg|png|webp|gif)|text\/plain|application\/json|application\/pdf)$/i;
 
 export const resourceGetMetaSchema: z.ZodType<ParamsOf<"resource/getMeta">> = z.strictObject({
   resourceId,
@@ -74,11 +77,22 @@ export function registerRpc(ctx: Context, store: ResourceStore): void {
   });
   ctx.rpc.method("resource/readImageDataUrl", {
     params: resourceReadImageDataUrlSchema,
-    handler: ({ resourceId: id, maxDimension }) => store.readImageDataUrl(id, maxDimension),
+    allowRemote: true,
+    handler: ({ resourceId: id, maxDimension }, call) => {
+      const effectiveMax = call.origin === "remote" ? Math.min(maxDimension ?? 1024, 1600) : maxDimension;
+      return store.readImageDataUrl(id, effectiveMax);
+    },
   });
   ctx.rpc.method("resource/stageUpload", {
     params: resourceStageUploadSchema,
-    handler: async ({ dataBase64, kind, mimeType, filename, sessionId: sid, meta }) => {
+    allowRemote: true,
+    handler: async ({ dataBase64, kind, mimeType, filename, sessionId: sid, meta }, call) => {
+      if (call.origin === "remote" && !REMOTE_ALLOWED_MIME_RE.test(mimeType.trim())) {
+        throw new SokamiError(
+          ResourceErrorCode.unsupportedFormat,
+          `Unsupported remote upload MIME type: "${mimeType}"`,
+        );
+      }
       const compact = dataBase64.replace(/\s+/g, "");
       if (compact.length === 0 || compact.length % 4 === 1 || !BASE64_RE.test(compact)) {
         throw new SokamiError(ResourceErrorCode.unsupportedFormat, "Invalid base64 payload");
@@ -86,6 +100,12 @@ export function registerRpc(ctx: Context, store: ResourceStore): void {
       const data = Buffer.from(compact, "base64");
       if (data.byteLength === 0) {
         throw new SokamiError(ResourceErrorCode.unsupportedFormat, "Empty upload payload");
+      }
+      if (call.origin === "remote" && data.byteLength > MAX_REMOTE_UPLOAD_BYTES) {
+        throw new SokamiError(
+          ResourceErrorCode.tooLarge,
+          `Remote upload exceeds ${MAX_REMOTE_UPLOAD_BYTES} bytes limit`,
+        );
       }
       const resource = await store.createFromBuffer({
         data,

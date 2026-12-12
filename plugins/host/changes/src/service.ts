@@ -287,7 +287,7 @@ interface ActiveTurnTrack {
 export interface ChangesServiceDeps {
   store: ChangesStore;
   sessions: Pick<SessionService, "getSummary" | "isRunning" | "appendContextMessage">;
-  rpc: Pick<RpcService, "notifyOrigin">;
+  rpc: Pick<RpcService, "notify">;
   scratchBaseDir: string;
   maxFileBytes?: number;
   diffTimeoutMs?: number;
@@ -792,7 +792,7 @@ export class ChangesService extends Service {
         },
         fileRows,
       );
-      this.deps.rpc.notifyOrigin("local", "changes/updated", { sessionId: info.sessionId, turnId: info.turnId });
+      this.deps.rpc.notify("changes/updated", { sessionId: info.sessionId, turnId: info.turnId });
     });
   }
 
@@ -1186,7 +1186,7 @@ export class ChangesService extends Service {
         const now = this.now();
         for (const [turnId, updates] of updatesByTurn) {
           this.deps.store.recordFileStateUpdates(sessionId, turnId, "undo", force, updates, now);
-          this.deps.rpc.notifyOrigin("local", "changes/updated", { sessionId, turnId });
+          this.deps.rpc.notify("changes/updated", { sessionId, turnId });
         }
         if (changedDisplays.length > 0 && options?.skipContextNote !== true) {
           const fileList = changedDisplays
@@ -1512,7 +1512,7 @@ export class ChangesService extends Service {
               text: `The user manually ${verb} the following file(s) from turn ${turnId}:\n${fileList}${suffix}\nRe-read these files before making further assumptions or edits.`,
             });
           } finally {
-            this.deps.rpc.notifyOrigin("local", "changes/updated", { sessionId, turnId });
+            this.deps.rpc.notify("changes/updated", { sessionId, turnId });
           }
         }
       }

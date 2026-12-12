@@ -79,7 +79,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   let permissions: Pick<PermissionService, "getMode" | "initSessionMode" | "listPending"> | undefined;
   let models: Pick<ModelService, "listProviders" | "getModel"> | undefined;
-  let git: Pick<GitService, "createManagedWorktree" | "cleanupManagedWorktree"> | undefined;
+  let git:
+    | (Pick<GitService, "createManagedWorktree" | "cleanupManagedWorktree"> &
+        Partial<Pick<GitService, "inspectWorktree" | "integrateWorktree">>)
+    | undefined;
   let platform: Pick<PlatformService, "registerActivityProvider" | "notifyActivityChanged"> | undefined;
 
   const service = new SwarmService(ctx, {
@@ -91,6 +94,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     getSettings: () => ctx.settings,
     getRpc: () => ctx.rpc,
     onActivityChanged: () => platform?.notifyActivityChanged(),
+    deferReplayUntilReady: true,
+  });
+  ctx.on("host/ready", () => {
+    service.replayPendingOutbox();
   });
   ctx.effect(() => () => service.dispose());
 
@@ -285,6 +292,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     params: z.strictObject({
       swarmId: swarmIdSchema,
       body: z.string().min(1).max(32_000),
+      channel: z.string().min(1).max(64).exactOptional(),
+      threadId: z.string().min(1).max(128).exactOptional(),
+      requestId: z.string().min(1).max(128).exactOptional(),
     }),
     allowRemote: true,
     handler: (params) => {
@@ -294,6 +304,28 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         senderName: "user",
         senderKind: "user",
         body: params.body,
+        ...(params.channel !== undefined ? { channel: params.channel } : {}),
+        ...(params.threadId !== undefined ? { threadId: params.threadId } : {}),
+        ...(params.requestId !== undefined ? { requestId: params.requestId } : {}),
+      });
+    },
+  });
+
+  ctx.rpc.method("swarm/integrateMember", {
+    params: z.strictObject({
+      swarmId: swarmIdSchema,
+      name: z.string().min(1).max(40),
+      targetBranch: z.string().min(1).max(160).exactOptional(),
+      strategy: z.enum(["merge", "squash", "cherry_pick", "patch"]).exactOptional(),
+    }),
+    handler: (params) => {
+      service.assertEnabled();
+      return service.integrateMemberWorktree({
+        swarmId: params.swarmId,
+        name: params.name,
+        callerName: "user",
+        ...(params.targetBranch !== undefined ? { targetBranch: params.targetBranch } : {}),
+        ...(params.strategy !== undefined ? { strategy: params.strategy } : {}),
       });
     },
   });

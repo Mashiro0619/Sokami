@@ -136,6 +136,7 @@ const cleanupManagedWorktreeSchema: z.ZodType<ParamsOf<"git/cleanupManagedWorktr
   deleteBranch: z.boolean().exactOptional(),
   force: z.boolean().exactOptional(),
   forceDeleteBranch: z.boolean().exactOptional(),
+  baseBranch: z.string().min(1).max(256).exactOptional(),
 });
 
 export function apply(ctx: Context, _config: z.output<typeof Config>): void {
@@ -304,12 +305,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
   ctx.rpc.method("git/cleanupManagedWorktree", {
     params: cleanupManagedWorktreeSchema,
-    handler: ({ projectId, path, deleteBranch, force, forceDeleteBranch }) =>
+    handler: ({ projectId, path, deleteBranch, force, forceDeleteBranch, baseBranch }) =>
       service.cleanupManagedWorktree(projectId, {
         path,
         ...(deleteBranch !== undefined ? { deleteBranch } : {}),
         ...(force !== undefined ? { force } : {}),
         ...(forceDeleteBranch !== undefined ? { forceDeleteBranch } : {}),
+        ...(baseBranch !== undefined ? { baseBranch } : {}),
       }),
   });
 }

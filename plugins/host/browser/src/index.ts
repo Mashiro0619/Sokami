@@ -23,13 +23,19 @@ import {
 
 export type {
   BrowserActKind,
+  BrowserAuditIssue,
   BrowserConsoleEntry,
   BrowserConsoleLevel,
   BrowserDiagnosticsResult,
+  BrowserDownloadEntry,
   BrowserNavigateAction,
   BrowserNetworkErrorEntry,
+  BrowserNetworkRequestDetail,
+  BrowserNetworkRequestSummary,
   BrowserPageErrorEntry,
+  BrowserScreenshotAnnotation,
   BrowserScreenshotResult,
+  BrowserSnapshotDelta,
   BrowserSnapshotElement,
   BrowserSnapshotResult,
   BrowserTabSummary,
@@ -128,24 +134,55 @@ const snapshotToolSchema = z.strictObject({
   tabId: tabIdSchema.optional(),
   includeAxTree: z.boolean().optional(),
   includeText: z.boolean().optional(),
+  includeCursorInteractive: z.boolean().optional(),
+  includeIframes: z.boolean().optional(),
+  modalScope: z.boolean().optional(),
+  full: z.boolean().optional(),
   selector: z.string().min(1).max(512).optional(),
-  maxNodes: z.number().int().min(10).max(300).optional(),
+  maxNodes: z.number().int().min(10).max(400).optional(),
   maxTextChars: z.number().int().min(200).max(32_000).optional(),
+});
+
+const fillFieldSchema = z.strictObject({
+  ref: z.string().min(1).max(32).optional(),
+  selector: z.string().min(1).max(512).optional(),
+  value: z.string().max(64_000),
 });
 
 const actToolSchema = z.strictObject({
   tabId: tabIdSchema.optional(),
-  kind: z.enum(["click", "dblclick", "hover", "fill", "type", "press", "select", "scroll", "wait"]),
+  kind: z.enum([
+    "click",
+    "dblclick",
+    "hover",
+    "fill",
+    "fill_form",
+    "type",
+    "press",
+    "select",
+    "scroll",
+    "wait",
+    "dialog",
+    "upload",
+    "downloads",
+  ]),
   ref: z.string().min(1).max(32).optional(),
   selector: z.string().min(1).max(512).optional(),
   x: z.number().min(0).max(100_000).optional(),
   y: z.number().min(0).max(100_000).optional(),
   value: z.string().max(64_000).optional(),
+  fields: z.array(fillFieldSchema).min(1).max(50).optional(),
   key: z.string().min(1).max(64).optional(),
   deltaX: z.number().min(-50_000).max(50_000).optional(),
   deltaY: z.number().min(-50_000).max(50_000).optional(),
   waitMs: z.number().min(50).max(10_000).optional(),
   waitForSelector: z.string().min(1).max(512).optional(),
+  waitForNetworkIdle: z.boolean().optional(),
+  dialogAction: z.enum(["accept", "dismiss"]).optional(),
+  promptText: z.string().max(4_000).optional(),
+  files: z.array(z.string().min(1).max(4096)).min(1).max(20).optional(),
+  claim: z.boolean().optional(),
+  force: z.boolean().optional(),
   timeoutMs: z.number().min(500).max(20_000).optional(),
 });
 
@@ -169,6 +206,10 @@ const evalToolSchema = z.strictObject({
 const diagnosticsToolSchema = z.strictObject({
   tabId: tabIdSchema.optional(),
   level: levelSchema.optional(),
+  navigationIndex: z.number().int().min(0).max(24).optional(),
+  includeRequests: z.boolean().optional(),
+  includeAudits: z.boolean().optional(),
+  requestId: z.number().int().min(1).optional(),
   clear: z.boolean().optional(),
 });
 
@@ -176,6 +217,10 @@ const screenshotToolSchema = z.strictObject({
   tabId: tabIdSchema.optional(),
   format: formatSchema.optional(),
   quality: z.number().int().min(20).max(100).optional(),
+  fullPage: z.boolean().optional(),
+  ref: z.string().min(1).max(32).optional(),
+  selector: z.string().min(1).max(512).optional(),
+  annotate: z.boolean().optional(),
 });
 
 /** Maps `platform.browser_*` errors into clean domain `browser.*` `SokamiError` codes. */
@@ -225,13 +270,34 @@ function formatTabLine(tab: BrowserTabSummary, activeTabId: string | null): stri
 
 function formatSnapshotText(snap: BrowserSnapshotResult): string {
   const lines: string[] = [
-    `Tab: ${snap.tabId}`,
+    `Tab: ${snap.tabId}${snap.revision !== undefined ? ` (rev ${snap.revision})` : ""}`,
     `URL: ${snap.url}`,
     `Title: ${snap.title || "(untitled)"}`,
     `Viewport: ${snap.viewport.width}x${snap.viewport.height} (scroll ${snap.viewport.scrollX}, ${snap.viewport.scrollY})`,
   ];
+  if (snap.modalScoped === true) {
+    lines.push("Scope: Active aria-modal dialog (pass modalScope: false for full page).");
+  }
   if (!snap.selectorFound) {
     lines.push("Note: Requested CSS selector did not match any element.");
+  }
+  if (snap.delta?.kind === "unchanged") {
+    lines.push("", `No changes since snapshot rev ${snap.delta.baseRevision ?? "?"}. Pass full: true to re-emit.`);
+    return lines.join("\n");
+  }
+  if (snap.delta?.kind === "delta") {
+    lines.push("", `Delta since rev ${snap.delta.baseRevision ?? "?"} -> rev ${snap.delta.revision}:`);
+    if (snap.delta.addedRefs?.length) lines.push(`  Added refs: ${snap.delta.addedRefs.join(", ")}`);
+    if (snap.delta.changedRefs?.length) lines.push(`  Changed refs: ${snap.delta.changedRefs.join(", ")}`);
+    if (snap.delta.removedRefs?.length) lines.push(`  Removed refs: ${snap.delta.removedRefs.join(", ")}`);
+    if (snap.delta.treeChange !== undefined) {
+      lines.push(
+        `  Tree splice at line ${snap.delta.treeChange.startLine} (-${snap.delta.treeChange.deleteCount} / +${snap.delta.treeChange.lines.length}):`,
+      );
+      for (const l of snap.delta.treeChange.lines.slice(0, 120)) {
+        lines.push(`    + ${l}`);
+      }
+    }
   }
   if (snap.elements.length > 0) {
     lines.push("", `Interactive elements (${snap.elements.length}):`);
@@ -245,6 +311,7 @@ function formatSnapshotText(snap: BrowserSnapshotResult): string {
       if (el.checked) flags.push("checked");
       if (el.expanded) flags.push("expanded");
       if (flags.length > 0) parts.push(`(${flags.join(", ")})`);
+      if (el.hint !== undefined && el.hint !== "") parts.push(`{${el.hint}}`);
       lines.push(`  ${parts.join(" ")}`);
     }
   } else {
@@ -264,11 +331,39 @@ function formatSnapshotText(snap: BrowserSnapshotResult): string {
 }
 
 function formatDiagnosticsText(diag: BrowserDiagnosticsResult): string {
+  if (diag.requestDetail !== undefined) {
+    const d = diag.requestDetail;
+    const lines = [
+      `Tab: ${diag.tabId} | Request #${d.reqId}`,
+      `${d.method} ${d.url}`,
+      `Status: ${d.statusCode !== null ? `${d.statusCode} ${d.statusText}`.trim() : (d.error ?? "pending")} [${d.resourceType}${d.mimeType ? `, ${d.mimeType}` : ""}]`,
+      "",
+      "Request headers (redacted):",
+      ...Object.entries(d.requestHeaders).map(([k, v]) => `  ${k}: ${v}`),
+      "",
+      "Response headers (redacted):",
+      ...Object.entries(d.responseHeaders).map(([k, v]) => `  ${k}: ${v}`),
+    ];
+    if (d.requestBody !== undefined) {
+      lines.push("", "Request body:", d.requestBody);
+    }
+    if (d.responseBody !== undefined) {
+      lines.push("", `Response body${d.bodyTruncated ? " (truncated)" : ""}:`, d.responseBody);
+    }
+    return lines.join("\n");
+  }
   const s = diag.summary;
+  const navSuffix =
+    diag.navigationIndex !== undefined
+      ? ` [nav ${diag.navigationIndex}/${Math.max(1, diag.savedNavigations ?? 1) - 1}]`
+      : "";
   const lines: string[] = [
-    `Tab: ${diag.tabId} (${diag.url})`,
-    `Summary: ${s.consoleErrors} console errors, ${s.consoleWarnings} warnings, ${s.networkErrors} network errors, ${s.pageErrors} page errors`,
+    `Tab: ${diag.tabId} (${diag.url})${navSuffix}`,
+    `Summary: ${s.consoleErrors} console errors, ${s.consoleWarnings} warnings, ${s.networkErrors} network errors, ${s.pageErrors} page errors${s.totalRequests !== undefined ? `, ${s.totalRequests} requests` : ""}${s.auditIssues ? `, ${s.auditIssues} audits` : ""}`,
   ];
+  if (diag.pendingDialog !== undefined && diag.pendingDialog !== null) {
+    lines.push(`Pending JS dialog: [${diag.pendingDialog.type}] ${diag.pendingDialog.message}`);
+  }
   if (diag.pageErrors.length > 0) {
     lines.push("", `Page errors (${diag.pageErrors.length}):`);
     for (const e of diag.pageErrors) {
@@ -282,6 +377,19 @@ function formatDiagnosticsText(diag: BrowserDiagnosticsResult): string {
       lines.push(`  ${e.method} ${e.url} -> ${status} [${e.resourceType}]`);
     }
   }
+  if (diag.requests !== undefined && diag.requests.length > 0) {
+    lines.push("", `Network requests (${diag.requests.length}):`);
+    for (const r of diag.requests) {
+      const status = r.statusCode !== null ? `HTTP ${r.statusCode}` : (r.error ?? "pending");
+      lines.push(`  #${r.reqId} ${r.method} ${r.url} -> ${status} [${r.resourceType}] (${r.encodedDataLength}B)`);
+    }
+  }
+  if (diag.audits !== undefined && diag.audits.length > 0) {
+    lines.push("", `Chromium Audits issues (${diag.audits.length}):`);
+    for (const a of diag.audits) {
+      lines.push(`  #${a.id} [${a.code}] ${a.summary}`);
+    }
+  }
   if (diag.consoleLogs.length > 0) {
     lines.push("", `Console logs (${diag.consoleLogs.length}):`);
     for (const c of diag.consoleLogs) {
@@ -289,7 +397,19 @@ function formatDiagnosticsText(diag: BrowserDiagnosticsResult): string {
       lines.push(`  [${c.level}] ${c.message}${loc}`);
     }
   }
-  if (diag.pageErrors.length === 0 && diag.networkErrors.length === 0 && diag.consoleLogs.length === 0) {
+  if (diag.downloads !== undefined && diag.downloads.length > 0) {
+    lines.push("", `Downloads (${diag.downloads.length}):`);
+    for (const d of diag.downloads) {
+      lines.push(`  ${d.id} ${d.filename} [${d.state}] (${d.receivedBytes}/${d.totalBytes}B) -> ${d.savePath}`);
+    }
+  }
+  if (
+    diag.pageErrors.length === 0 &&
+    diag.networkErrors.length === 0 &&
+    diag.consoleLogs.length === 0 &&
+    (diag.requests?.length ?? 0) === 0 &&
+    (diag.audits?.length ?? 0) === 0
+  ) {
     lines.push("", "No diagnostics recorded.");
   }
   return lines.join("\n");
@@ -629,7 +749,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const browserSnapshotTool: ToolDefinition = {
     name: "browser_snapshot",
     description:
-      "Inspect the current built-in browser page: returns non-mutating interactive element refs (@e1, @e2, ...), a compact Chromium accessibility tree, and bounded visible text. Password input values are redacted.",
+      "Inspect the current built-in browser page via persistent CDP 1.3: returns durable @eN refs (Shadow DOM, iframes/OOPIF, cursor-interactive controls, aria-modal scoping, disambiguation hints), compact AXTree (with incremental delta mode), and password-redacted page text.",
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -637,8 +757,21 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         tabId: { type: "string", description: "Target tab ID (defaults to active tab)." },
         includeAxTree: { type: "boolean", description: "Include compact accessibility tree (default true)." },
         includeText: { type: "boolean", description: "Include visible page innerText (default true)." },
+        includeCursorInteractive: {
+          type: "boolean",
+          description: "Include non-semantic cursor:pointer / clickable controls (default true).",
+        },
+        includeIframes: { type: "boolean", description: "Inline same-process and OOPIF iframes (default true)." },
+        modalScope: {
+          type: "boolean",
+          description: "Scope snapshot to the topmost visible aria-modal dialog when present (default true).",
+        },
+        full: {
+          type: "boolean",
+          description: "Force a full snapshot instead of an incremental delta against the last revision.",
+        },
         selector: { type: "string", description: "Optional CSS selector to scope the snapshot." },
-        maxNodes: { type: "number", description: "Max AX tree nodes (10..300, default 120)." },
+        maxNodes: { type: "number", description: "Max AX tree nodes (10..400, default 160)." },
         maxTextChars: { type: "number", description: "Max page text characters (200..32000, default 8000)." },
       },
     },
@@ -672,7 +805,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const browserActTool: ToolDefinition = {
     name: "browser_act",
     description:
-      "Interact with a page in Sokami's built-in browser using a @eN ref from browser_snapshot, a CSS selector, or viewport coordinates (x, y). Supports click, dblclick, hover, fill, type, press, select, scroll, and wait.",
+      "Interact with a page in Sokami's built-in browser via CDP 1.3 (durable @eN ref, CSS selector, or x/y) with occlusion hit-test and WaitForHelper DOM/nav settle. Supports click, dblclick, hover, fill, fill_form, type, press, select, scroll, wait (including waitForNetworkIdle), dialog (accept/dismiss JS alert/confirm/prompt), upload (set file input), and downloads (inspect/claim isolated downloads).",
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -681,18 +814,58 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         tabId: { type: "string", description: "Target tab ID (defaults to active tab)." },
         kind: {
           type: "string",
-          enum: ["click", "dblclick", "hover", "fill", "type", "press", "select", "scroll", "wait"],
+          enum: [
+            "click",
+            "dblclick",
+            "hover",
+            "fill",
+            "fill_form",
+            "type",
+            "press",
+            "select",
+            "scroll",
+            "wait",
+            "dialog",
+            "upload",
+            "downloads",
+          ],
         },
         ref: { type: "string", description: "Element reference from browser_snapshot (e.g. '@e3')." },
         selector: { type: "string", description: "CSS selector alternative to ref." },
         x: { type: "number", description: "Viewport X coordinate." },
         y: { type: "number", description: "Viewport Y coordinate." },
         value: { type: "string", description: "Text value for fill/type or option value/label for select." },
+        fields: {
+          type: "array",
+          description: "Batch fields for kind='fill_form': [{ ref?, selector?, value }].",
+          items: {
+            type: "object",
+            properties: {
+              ref: { type: "string" },
+              selector: { type: "string" },
+              value: { type: "string" },
+            },
+            required: ["value"],
+          },
+        },
         key: { type: "string", description: "Key or combo for press (e.g. 'Enter', 'Escape', 'Control+a')." },
         deltaX: { type: "number", description: "Horizontal scroll delta in px." },
         deltaY: { type: "number", description: "Vertical scroll delta in px (default 480)." },
         waitMs: { type: "number", description: "Fixed wait duration in ms (50..10000)." },
         waitForSelector: { type: "string", description: "Wait until this CSS selector matches in the DOM." },
+        waitForNetworkIdle: { type: "boolean", description: "For kind='wait', wait until network is quiet for 500ms." },
+        dialogAction: { type: "string", enum: ["accept", "dismiss"], description: "For kind='dialog'." },
+        promptText: { type: "string", description: "Optional prompt input text for kind='dialog'." },
+        files: {
+          type: "array",
+          items: { type: "string" },
+          description: "Absolute local file paths for kind='upload' (always requires user approval).",
+        },
+        claim: { type: "boolean", description: "For kind='downloads', claim the next completed download entry." },
+        force: {
+          type: "boolean",
+          description: "Bypass occlusion hit-test check when an intentional overlay covers target.",
+        },
         timeoutMs: { type: "number", description: "Max wait timeout in ms (500..20000)." },
       },
     },
@@ -708,10 +881,18 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
             : typeof args.waitForSelector === "string"
               ? args.waitForSelector.slice(0, 60)
               : "";
-      const isReadOnlyAct = kind === "wait" || kind === "scroll" || kind === "hover";
+      const isReadOnlyAct = kind === "wait" || kind === "scroll" || kind === "hover" || kind === "downloads";
+      const isUpload = kind === "upload";
+      const uploadFiles =
+        isUpload && Array.isArray(args.files)
+          ? args.files.filter((f): f is string => typeof f === "string" && f.trim() !== "")
+          : [];
+      const uploadListPreview =
+        uploadFiles.length > 0
+          ? `${uploadFiles.slice(0, 6).join(", ")}${uploadFiles.length > 6 ? `, +${uploadFiles.length - 6} more` : ""}`
+          : "(no files specified)";
       const requestedTabId = resolveHintedTabId(args.tabId, sessionId);
       const tabInfo = requestedTabId !== null ? latestTabsById.get(requestedTabId) : undefined;
-      // Fail closed when mutating a tab whose state/origin is unknown, or when mutating a persistent non-local page.
       const unknownTab = !isReadOnlyAct && tabInfo === undefined;
       const isPersistentNonLocal =
         !isReadOnlyAct &&
@@ -724,25 +905,34 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         lastActExpectation.set(sessionId, {
           tabId: tabInfo?.id ?? requestedTabId,
           expectedOrigin: tabInfo !== undefined ? originOfBrowserUrl(tabInfo.url) : null,
-          allowPersistent: unknownTab || isPersistentNonLocal,
+          allowPersistent: unknownTab || isPersistentNonLocal || isUpload,
           readOnly: isReadOnlyAct,
         });
       }
       return {
         kind: "meta",
         readOnly: isReadOnlyAct,
-        ...(isPersistentNonLocal
+        ...(isUpload && uploadFiles.length > 0 ? { paths: uploadFiles } : {}),
+        ...(isUpload
           ? {
               forceAsk: true,
-              forceAskReason: `Interacting (${kind}) with persistent non-local page "${tabInfo.url}" requires confirmation.`,
+              forceAskReason: `Uploading local file(s) [${uploadListPreview}] to browser page${tabInfo ? ` "${tabInfo.url}"` : ""} requires manual approval.`,
             }
-          : unknownTab
+          : isPersistentNonLocal
             ? {
                 forceAsk: true,
-                forceAskReason: `Interacting (${kind}) with browser page requires confirmation because target tab state is unknown.`,
+                forceAskReason: `Interacting (${kind}) with persistent non-local page "${tabInfo.url}" requires confirmation.`,
               }
-            : {}),
-        summary: `Browser ${kind}${target ? ` ${target}` : ""}`,
+            : unknownTab
+              ? {
+                  forceAsk: true,
+                  forceAskReason: `Interacting (${kind}) with browser page requires confirmation because target tab state is unknown.`,
+                }
+              : {}),
+        summary:
+          isUpload && uploadFiles.length > 0
+            ? `Browser upload (${uploadFiles.length}): ${uploadListPreview.slice(0, 180)}`
+            : `Browser ${kind}${target ? ` ${target}` : ""}`,
       };
     },
     execute: async (rawArgs, execCtx) => {
@@ -751,14 +941,47 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       const expectation = lastActExpectation.get(execCtx.sessionId);
       lastActExpectation.delete(execCtx.sessionId);
       try {
+        let validatedUploadFiles: string[] | undefined;
+        if (parsed.data.kind === "upload") {
+          const rawFiles = parsed.data.files ?? [];
+          if (rawFiles.length === 0) {
+            return toolErr("browser_act upload requires a non-empty files array.");
+          }
+          validatedUploadFiles = [];
+          for (const rawFile of rawFiles) {
+            const validated = ctx.tools.validatePath(rawFile, execCtx.cwd);
+            if (!validated.ok) {
+              return toolErr(`Blocked browser upload path "${rawFile}": ${validated.message}`);
+            }
+            if (!ctx.tools.isWithinRoot(validated.realPath, execCtx.workspaceRoot)) {
+              return toolErr(
+                `Blocked browser upload path "${rawFile}": file must be inside the current workspace (${execCtx.workspaceRoot}).`,
+              );
+            }
+            const prot = ctx.tools.classifyProtectedPath(validated.lexicalPath, validated.realPath, {
+              workspaceRoot: execCtx.workspaceRoot,
+              sokamiDataRoot: execCtx.sokamiDataRoot,
+            });
+            if (prot.protected) {
+              return toolErr(
+                `Blocked browser upload of protected path "${rawFile}": ${prot.reason ?? "sensitive file"}`,
+              );
+            }
+            validatedUploadFiles.push(validated.realPath);
+          }
+        }
         const rpcTimeout = Math.max(parsed.data.timeoutMs ?? 10_000, parsed.data.waitMs ?? 1_000) + 5_000;
         const isReadOnlyAct =
-          parsed.data.kind === "wait" || parsed.data.kind === "scroll" || parsed.data.kind === "hover";
+          parsed.data.kind === "wait" ||
+          parsed.data.kind === "scroll" ||
+          parsed.data.kind === "hover" ||
+          parsed.data.kind === "downloads";
         const resolvedTabId = parsed.data.tabId ?? expectation?.tabId ?? undefined;
         const res = await callPlatform<Record<string, unknown>>(
           "act",
           {
             ...parsed.data,
+            ...(validatedUploadFiles !== undefined ? { files: validatedUploadFiles } : {}),
             ...(resolvedTabId !== undefined ? { tabId: resolvedTabId } : {}),
             ...(!isReadOnlyAct && expectation !== undefined && expectation.expectedOrigin !== null
               ? {
@@ -851,7 +1074,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const browserDiagnosticsTool: ToolDefinition = {
     name: "browser_diagnostics",
     description:
-      "Read (and optionally clear) console logs, failed network requests (HTTP >= 400 or net errors), and page load/blocked errors from a built-in browser tab.",
+      "Read (and optionally clear) per-navigation console logs (cumulative level filter), network errors, full redacted network requests, Chromium Audits issues, pending JS dialogs, downloads, or inspect a single request's redacted headers & body via requestId.",
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -860,7 +1083,17 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         level: {
           type: "string",
           enum: ["error", "warning", "info", "debug"],
-          description: "Filter console log level.",
+          description: "Cumulative console severity threshold (e.g. 'warning' includes errors + warnings).",
+        },
+        navigationIndex: {
+          type: "number",
+          description: "0 = current navigation (default), 1..2 = previous saved navigations.",
+        },
+        includeRequests: { type: "boolean", description: "Include recorded network requests with reqId." },
+        includeAudits: { type: "boolean", description: "Include Chromium Audits issues." },
+        requestId: {
+          type: "number",
+          description: "Inspect one request's redacted request/response headers and bounded UTF-8 body.",
         },
         clear: { type: "boolean", description: "Clear recorded buffers after reading (default false)." },
       },
@@ -887,10 +1120,20 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           isError: false,
           details: {
             tabId: diag.tabId,
-            consoleErrors: diag.summary.consoleErrors,
-            consoleWarnings: diag.summary.consoleWarnings,
-            networkErrors: diag.summary.networkErrors,
-            pageErrors: diag.summary.pageErrors,
+            ...(diag.requestDetail !== undefined
+              ? {
+                  requestId: diag.requestDetail.reqId,
+                  statusCode: diag.requestDetail.statusCode,
+                }
+              : {}),
+            ...(diag.summary !== undefined
+              ? {
+                  consoleErrors: diag.summary.consoleErrors,
+                  consoleWarnings: diag.summary.consoleWarnings,
+                  networkErrors: diag.summary.networkErrors,
+                  pageErrors: diag.summary.pageErrors,
+                }
+              : {}),
           },
         };
       } catch (error) {
@@ -902,7 +1145,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const browserScreenshotTool: ToolDefinition = {
     name: "browser_screenshot",
     description:
-      "Capture a screenshot of the built-in browser tab viewport, stage it in session resources, and return the image for visual inspection when the active model supports image input.",
+      "Capture a screenshot of the built-in browser tab via CDP Page.captureScreenshot (works even when the browser panel is hidden/offscreen). Supports fullPage, element clipping (ref/selector), and Set-of-Marks numbered overlay badges (annotate: true).",
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -910,6 +1153,16 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         tabId: { type: "string", description: "Target tab ID (defaults to active tab)." },
         format: { type: "string", enum: ["png", "jpeg"], description: "Image format (default 'png')." },
         quality: { type: "number", description: "JPEG quality 20..100 (default 85)." },
+        fullPage: {
+          type: "boolean",
+          description: "Capture full scrollable page (auto-clamped to 16384px texture cap).",
+        },
+        ref: { type: "string", description: "Optional element @eN ref to clip screenshot to." },
+        selector: { type: "string", description: "Optional CSS selector to clip screenshot to." },
+        annotate: {
+          type: "boolean",
+          description: "Overlay Set-of-Marks numbered boxes on interactive refs and return the legend.",
+        },
       },
     },
     category: "read",
@@ -922,7 +1175,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         const shot = await callPlatform<BrowserScreenshotResult>(
           "screenshot",
           { ...parsed.data, sessionId: execCtx.sessionId },
-          10_000,
+          parsed.data.fullPage ? 15_000 : 10_000,
           execCtx.signal,
         );
         if (execCtx.signal.aborted) {
@@ -932,6 +1185,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         const ext = shot.mimeType === "image/jpeg" ? "jpg" : "png";
         const filename = `browser-${shot.tabId}.${ext}`;
         const cachedNote = shot.cached ? ", cached pre-occlusion frame" : "";
+        const legend =
+          shot.annotations && shot.annotations.length > 0
+            ? `\nAnnotations (${shot.annotations.length}):\n${shot.annotations
+                .map((a) => `  #${a.number} ${a.ref} [${a.role}] ${JSON.stringify(a.name)}`)
+                .join("\n")}`
+            : "";
         const resSvc = resources;
 
         if (resSvc !== undefined) {
@@ -951,7 +1210,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
               content: [
                 {
                   type: "text",
-                  text: `Captured screenshot of ${shot.url} (${shot.width}x${shot.height}, ${shot.mimeType}${cachedNote}), saved as resource ${saved.id}. The current model does not accept image inputs.`,
+                  text: `Captured screenshot of ${shot.url} (${shot.width}x${shot.height}, ${shot.mimeType}${cachedNote}), saved as resource ${saved.id}. The current model does not accept image inputs.${legend}`,
                 },
               ],
               isError: false,
@@ -980,7 +1239,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           const parts: ModelContentPart[] = [
             {
               type: "text",
-              text: `Browser screenshot of ${shot.url} (${variant.width}x${variant.height}, ${variant.mimeType}${variant.resized ? ", resized for model" : ""}${cachedNote}, resource ${saved.id}).`,
+              text: `Browser screenshot of ${shot.url} (${variant.width}x${variant.height}, ${variant.mimeType}${variant.resized ? ", resized for model" : ""}${cachedNote}, resource ${saved.id}).${legend}`,
             },
             {
               type: "image",

@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { Context } from "@deepseek-ai/cordis";
 import { type ModelId, newId, type SessionId } from "@sokami/contracts";
 import type { PermissionMode } from "@sokami/host-permissions/protocol";
 import type { SessionSummary } from "@sokami/host-sessions/protocol";
+import type { Migration } from "@sokami/host-storage";
 import * as toolsPlugin from "@sokami/host-tools";
 import { SubagentMailbox } from "./mailbox.ts";
 import { SubagentSettingsKey } from "./protocol.ts";
@@ -1070,6 +1072,143 @@ describe("host-subagents", () => {
       );
     } finally {
       service.dispose();
+    }
+  });
+
+  it("persists pending subagent completion receipts in SQLite outbox and replays cleanly after restart without duplicating delivered receipts", async () => {
+    const db = new DatabaseSync(":memory:");
+    let version = 0;
+    const storage = {
+      migrate(_plugin: string, migrations: readonly Migration[]) {
+        for (const m of migrations) {
+          if (m.version > version) {
+            db.exec(m.sql);
+            version = m.version;
+          }
+        }
+      },
+      prepare: (sql: string) => db.prepare(sql),
+      transaction<T>(fn: () => T): T {
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          const res = fn();
+          db.exec("COMMIT");
+          return res;
+        } catch (err) {
+          db.exec("ROLLBACK");
+          throw err;
+        }
+      },
+    };
+
+    const parentId = newId("ses", 5001);
+    const childId = newId("ses", 5002);
+    const childTurnId = newId("trn", 5002);
+    const modelId = newId("mdl", 5001);
+    const parentSummary: SessionSummary = {
+      id: parentId,
+      projectId: null,
+      removedProject: null,
+      title: "Root",
+      delegationDepth: 0,
+      modelId,
+      protocol: null,
+      reasoning: "off",
+      createdAt: 1,
+      lastActivityAt: 1,
+      lastTurn: null,
+      pinned: false,
+      tags: [],
+    };
+    const childSummary: SessionSummary = {
+      ...parentSummary,
+      id: childId,
+      kind: "subagent",
+      parentSessionId: parentId,
+      agentRole: "analyst",
+      delegationDepth: 1,
+      lastTurn: { id: childTurnId, status: "completed" },
+    };
+
+    const makeSessions = (wakeups: string[]) => ({
+      list: () => [parentSummary, childSummary],
+      getSummary: (id: SessionId) => (id === parentId ? parentSummary : id === childId ? childSummary : undefined),
+      getEvents: (id: SessionId) =>
+        id === childId
+          ? ([
+              {
+                seq: 1,
+                type: "assistant.message",
+                turnId: childTurnId,
+                createdAt: 2,
+                body: {
+                  itemId: newId("itm", 1),
+                  stepId: newId("stp", 1),
+                  output: { blocks: [{ type: "text", text: "Durable receipt payload" }], outcome: "completed" },
+                },
+              },
+            ] as never)
+          : [],
+      create: () => {
+        throw new Error("unused");
+      },
+      rename: () => {
+        throw new Error("unused");
+      },
+      startTurn: () => newId("trn", 99),
+      startSystemTurn: (_id: SessionId, contexts: readonly { source: string; text: string }[]) => {
+        wakeups.push(contexts.map((c) => c.text).join("\n"));
+        return newId("trn", 100);
+      },
+      enqueueTurn: () => {
+        throw new Error("unused");
+      },
+      stopTurn: async () => {},
+      delete: async () => {},
+      appendContextMessage: () => {},
+    });
+
+    const firstWakeups: string[] = [];
+    const svc1 = new SubagentService(new Context(), {
+      storage,
+      coalesceMs: 250,
+      sessions: makeSessions(firstWakeups),
+      getPermissions: () => undefined,
+      getModels: () => undefined,
+      getGit: () => undefined,
+      getSettings: () => undefined,
+      getRpc: () => undefined,
+    });
+
+    // Enqueue completion receipt and dispose immediately BEFORE the 250ms coalesce window fires.
+    svc1.handleTurnCompleted(childSummary, "completed", childTurnId, false);
+    assert.equal(firstWakeups.length, 0);
+    svc1.dispose();
+
+    // Restart with a fresh SubagentService on the same SQLite DB -> replays pending receipt!
+    const replayedWakeups: string[] = [];
+    const svc2 = new SubagentService(new Context(), {
+      storage,
+      coalesceMs: 10,
+      sessions: makeSessions(replayedWakeups),
+      getPermissions: () => undefined,
+      getModels: () => undefined,
+      getGit: () => undefined,
+      getSettings: () => undefined,
+      getRpc: () => undefined,
+    });
+    try {
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(replayedWakeups.length, 1);
+      assert.match(replayedWakeups[0] ?? "", /Durable receipt payload/);
+
+      // Re-delivering the exact same turnId is deduplicated via persisted `delivered` state!
+      svc2.handleTurnCompleted(childSummary, "completed", childTurnId, false);
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(replayedWakeups.length, 1);
+    } finally {
+      svc2.dispose();
+      db.close();
     }
   });
 });

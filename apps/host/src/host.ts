@@ -169,6 +169,8 @@ export function runHost(io: HostIo, entries: readonly ProfileEntry[]): void {
         const plugins = mounted.map((item) => item.id);
         logger.info("host started", { plugins });
         started.resolve(plugins);
+        // Emit `"host/ready"` after all Host plugins have mounted so startup outbox replays run with all providers/models ready.
+        void ctx.parallel("host/ready");
         const manager = getPluginManager(ctx);
         if (manager !== undefined) {
           void manager.bootExternalPlugins().catch((error: unknown) => {

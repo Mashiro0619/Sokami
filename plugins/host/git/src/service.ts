@@ -29,6 +29,16 @@ import {
   type ManagedWorktreeIntegrateResult,
 } from "./protocol.ts";
 import { runGit } from "./runner.ts";
+import {
+  backupWorktreeRef,
+  checkBranchIntegrated,
+  computeWorktreeHashPort,
+  copyWorktreeIgnoredFiles,
+  deleteBranchCas,
+  drainWorktreeTrash,
+  stageWorktreeToTrash,
+  stopFsmonitorDaemon,
+} from "./worktree-extras.ts";
 
 const MAX_COMMIT_DIFF_CHARS = 16_000;
 const MAX_UNTRACKED_DIFF_BYTES = 2 * 1024 * 1024;
@@ -92,7 +102,18 @@ function cleanGitErr(stderr: string, fallback: string): string {
 }
 
 /** Resolves the exact on-disk relative path casing under `root` without following symlinks/junctions. */
-async function exactDiskRelativePath(root: string, relPath: string): Promise<string | null> {
+async function isDirectoryCaseInsensitive(gitDir: string): Promise<boolean> {
+  const upper = await lstat(join(gitDir, "HEAD"), { bigint: true }).catch(() => null);
+  if (upper === null) return process.platform === "win32";
+  const lower = await lstat(join(gitDir, "head"), { bigint: true }).catch(() => null);
+  return lower !== null && upper.dev === lower.dev && upper.ino === lower.ino;
+}
+
+async function exactDiskRelativePath(
+  root: string,
+  relPath: string,
+  caseInsensitive: boolean = process.platform === "win32",
+): Promise<string | null> {
   const parts = relPath.split("/").filter((s) => s !== "");
   if (parts.length === 0) return null;
   let current = resolve(root);
@@ -107,7 +128,7 @@ async function exactDiskRelativePath(root: string, relPath: string): Promise<str
     }
     const exact = entries.find((e) => e === part);
     const matched =
-      exact ?? (process.platform === "win32" ? entries.find((e) => e.toLowerCase() === part.toLowerCase()) : undefined);
+      exact ?? (caseInsensitive ? entries.find((e) => e.toLowerCase() === part.toLowerCase()) : undefined);
     if (matched === undefined) return null;
     resolvedParts.push(matched);
     current = join(current, matched);
@@ -119,9 +140,14 @@ async function exactDiskRelativePath(root: string, relPath: string): Promise<str
   return resolvedParts.join("/");
 }
 
-/** True on Windows only when `addedRel` refers to the exact same on-disk entry currently named `deletedRel`. */
-async function isSameCaseInsensitiveAlias(root: string, addedRel: string, deletedRel: string): Promise<boolean> {
-  if (process.platform !== "win32") return false;
+/** True on case-insensitive filesystems only when `addedRel` refers to the exact same on-disk entry currently named `deletedRel`. */
+async function isSameCaseInsensitiveAlias(
+  root: string,
+  addedRel: string,
+  deletedRel: string,
+  caseInsensitive: boolean = process.platform === "win32",
+): Promise<boolean> {
+  if (!caseInsensitive) return false;
   const [addedSt, deletedSt] = await Promise.all([
     lstat(resolve(root, addedRel), { bigint: true }).catch(() => null),
     lstat(resolve(root, deletedRel), { bigint: true }).catch(() => null),
@@ -129,7 +155,7 @@ async function isSameCaseInsensitiveAlias(root: string, addedRel: string, delete
   if (addedSt === null || deletedSt === null) return false;
   if (addedSt.isDirectory() || deletedSt.isDirectory()) return false;
   if (addedSt.dev !== deletedSt.dev || addedSt.ino !== deletedSt.ino) return false;
-  const actual = await exactDiskRelativePath(root, addedRel);
+  const actual = await exactDiskRelativePath(root, addedRel, caseInsensitive);
   return actual === deletedRel;
 }
 
@@ -248,8 +274,8 @@ async function isSafeUnlinkTarget(rootDir: string, candidate: string): Promise<b
   }
 }
 
-function normalizeGitTopologyKey(relPath: string): string {
-  return process.platform === "win32" ? relPath.toLowerCase() : relPath;
+function normalizeGitTopologyKey(relPath: string, caseInsensitive: boolean): string {
+  return caseInsensitive ? relPath.toLowerCase() : relPath;
 }
 
 function gitPathAncestors(relPath: string): string[] {
@@ -261,17 +287,18 @@ function gitPathAncestors(relPath: string): string[] {
   return ancestors;
 }
 
-function isGitPathAncestor(ancestor: string, descendant: string): boolean {
-  const a = normalizeGitTopologyKey(ancestor);
-  const d = normalizeGitTopologyKey(descendant);
+function isGitPathAncestor(ancestor: string, descendant: string, caseInsensitive: boolean): boolean {
+  const a = normalizeGitTopologyKey(ancestor, caseInsensitive);
+  const d = normalizeGitTopologyKey(descendant, caseInsensitive);
   return d.length > a.length && d.startsWith(`${a}/`);
 }
 
 /**
- * Groups Git relative paths into connected components whenever two paths are equal (case-insensitively on Windows)
- * or stand in an ancestor/descendant file-vs-directory relationship (e.g. `draft` <-> `draft/notes.txt`).
+ * Groups Git relative paths into connected components whenever two paths are equal (case-insensitively on
+ * case-insensitive filesystems such as Windows NTFS / macOS APFS) or stand in an ancestor/descendant file-vs-directory
+ * relationship (e.g. `draft` <-> `draft/notes.txt`).
  */
-function groupGitPathsByTopology(paths: readonly string[]): string[][] {
+function groupGitPathsByTopology(paths: readonly string[], caseInsensitive: boolean): string[][] {
   if (paths.length === 0) return [];
   const parent = new Map<string, string>();
   const find = (x: string): string => {
@@ -296,7 +323,7 @@ function groupGitPathsByTopology(paths: readonly string[]): string[][] {
   const keyToPaths = new Map<string, string[]>();
   for (const p of paths) {
     parent.set(p, p);
-    const key = normalizeGitTopologyKey(p);
+    const key = normalizeGitTopologyKey(p, caseInsensitive);
     const bucket = keyToPaths.get(key);
     if (bucket === undefined) {
       keyToPaths.set(key, [p]);
@@ -309,7 +336,7 @@ function groupGitPathsByTopology(paths: readonly string[]): string[][] {
 
   for (const p of paths) {
     for (const anc of gitPathAncestors(p)) {
-      const bucket = keyToPaths.get(normalizeGitTopologyKey(anc));
+      const bucket = keyToPaths.get(normalizeGitTopologyKey(anc, caseInsensitive));
       const first = bucket?.[0];
       if (first !== undefined) {
         union(first, p);
@@ -337,6 +364,7 @@ async function directoryContainsOnlyPlannedRemovals(
   dirRelPath: string,
   expectedFileKeys: ReadonlySet<string>,
   expectedDirKeys: ReadonlySet<string>,
+  caseInsensitive: boolean,
 ): Promise<boolean> {
   const stack: string[] = [dirRelPath];
   while (stack.length > 0) {
@@ -351,7 +379,7 @@ async function directoryContainsOnlyPlannedRemovals(
     }
     for (const name of entries) {
       const childRel = `${curRel}/${name}`;
-      const childKey = normalizeGitTopologyKey(childRel);
+      const childKey = normalizeGitTopologyKey(childRel, caseInsensitive);
       const childAbs = resolve(rootDir, childRel);
       const st = await lstat(childAbs).catch(() => null);
       if (st === null) return false;
@@ -432,12 +460,31 @@ export class GitService extends Service {
   }
 
   private getManagedPoolRoot(projectId: ProjectId, mainRoot: string): string {
+    const parent = dirname(mainRoot);
+    if (parent !== mainRoot) {
+      return expandWin83ShortPath(join(parent, ".sokami-worktrees", projectId));
+    }
     const dataDir = this.deps.getDataDir?.();
     const rawPool =
       dataDir !== undefined && dataDir !== ""
         ? join(dataDir, "worktrees", projectId)
-        : join(dirname(mainRoot), ".sokami-worktrees", projectId);
+        : join(mainRoot, ".sokami-worktrees", projectId);
     return expandWin83ShortPath(rawPool);
+  }
+
+  private getLegacyManagedPoolRoot(projectId: ProjectId): string | null {
+    const dataDir = this.deps.getDataDir?.();
+    if (dataDir === undefined || dataDir === "") return null;
+    return expandWin83ShortPath(join(dataDir, "worktrees", projectId));
+  }
+
+  /** Returns whichever managed pool root (`same-volume sibling` or legacy `<dataDir>/worktrees`) contains `wtPath`. */
+  private resolveContainingManagedPool(projectId: ProjectId, mainRoot: string, wtPath: string): string | null {
+    const primary = this.getManagedPoolRoot(projectId, mainRoot);
+    if (isStrictSubPath(primary, wtPath)) return primary;
+    const legacy = this.getLegacyManagedPoolRoot(projectId);
+    if (legacy !== null && isStrictSubPath(legacy, wtPath)) return legacy;
+    return null;
   }
 
   private async requireRepoRoot(projectId: ProjectId, cwdOverride?: string): Promise<string> {
@@ -1012,6 +1059,7 @@ export class GitService extends Service {
         throw new SokamiError(GitErrorCode.invalidArgs, "Cannot remove the main or active project repository worktree");
       }
 
+      await stopFsmonitorDaemon(matched.path);
       const args = force
         ? ["--git-dir", commonDir, "worktree", "remove", "--force", "--", matched.path]
         : ["--git-dir", commonDir, "worktree", "remove", "--", matched.path];
@@ -1031,9 +1079,11 @@ export class GitService extends Service {
     input?: { baseRef?: string; slug?: string },
   ): Promise<ManagedWorktreeCreateResult> {
     const mainRoot = await this.requireRepoRoot(projectId);
-    const leaseKey = await this.resolveLeaseKey(mainRoot);
+    const commonDir = await this.resolveRepoCommonDir(mainRoot);
+    const leaseKey = canonicalFsKey(commonDir);
+    void drainWorktreeTrash(commonDir);
 
-    return this.withRepoLease(leaseKey, async () => {
+    const created = await this.withRepoLease(leaseKey, async () => {
       const mainStatus = await this.status(projectId);
       const mainDirtyWarning =
         mainStatus.staged.length > 0 || mainStatus.unstaged.length > 0 || mainStatus.untracked.length > 0;
@@ -1050,8 +1100,23 @@ export class GitService extends Service {
       const slug = sanitizeWorktreeSlug(input?.slug);
       const branch = `sokami/${slug}-${shortId}`;
 
-      const poolRoot = this.getManagedPoolRoot(projectId, mainRoot);
-      await mkdir(poolRoot, { recursive: true });
+      let poolRoot = this.getManagedPoolRoot(projectId, mainRoot);
+      try {
+        await mkdir(poolRoot, { recursive: true });
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        const fallbackPool = this.getLegacyManagedPoolRoot(projectId);
+        if (
+          (code === "EACCES" || code === "EPERM" || code === "EROFS") &&
+          fallbackPool !== null &&
+          fallbackPool !== poolRoot
+        ) {
+          poolRoot = fallbackPool;
+          await mkdir(poolRoot, { recursive: true });
+        } else {
+          throw err;
+        }
+      }
       const targetPath = join(poolRoot, shortId);
 
       const addRes = await runGit(["worktree", "add", "-b", branch, "--", targetPath, baseBranch], {
@@ -1069,8 +1134,28 @@ export class GitService extends Service {
         baseBranch,
         headSha: headRes.stdout.trim(),
         mainDirtyWarning,
+        hashPort: computeWorktreeHashPort(`${projectId}:${branch}`),
       };
     });
+
+    // Run `.worktreeinclude` copy OUTSIDE the repository lease so large COW copies never starve parallel Git ops.
+    const copied = await copyWorktreeIgnoredFiles(mainRoot, created.path).catch(() => ({
+      copiedFiles: 0,
+      skippedEntries: 0,
+      truncated: false,
+    }));
+    if (copied.truncated) {
+      this.ctx.logger.warn("worktreeinclude copy reached file limit and truncated remaining entries", {
+        projectId,
+        worktreePath: created.path,
+        copiedFiles: copied.copiedFiles,
+        skippedEntries: copied.skippedEntries,
+      });
+    }
+    return {
+      ...created,
+      copiedIgnoredFiles: copied.copiedFiles,
+    };
   }
 
   /** Summarizes commits ahead/behind, dirty/untracked count, changed files, and diff stats of a managed worktree. */
@@ -1218,7 +1303,7 @@ export class GitService extends Service {
       const patchHasDirtyWorkingTree = wtDirtyCount > 0 && input.strategy === "patch";
       if (wtDirtyCount > 0) {
         const isManagedWorktree =
-          sourceBranch.startsWith("sokami/") && isStrictSubPath(this.getManagedPoolRoot(projectId, mainRoot), wtRoot);
+          sourceBranch.startsWith("sokami/") && this.resolveContainingManagedPool(projectId, mainRoot, wtRoot) !== null;
         if (!isManagedWorktree) {
           throw new SokamiError(
             GitErrorCode.dirtyWorktree,
@@ -1425,15 +1510,16 @@ export class GitService extends Service {
         // For `squash`, combine `mergeAttributed` (exact `merge-tree` delta onto `targetBranch`) with the index diff
         // captured immediately after `git merge --squash` (BEFORE `git commit` hooks run) so rollback NEVER touches
         // files staged by pre-commit hooks, users, or external tools.
+        const repoCaseInsensitive = await isDirectoryCaseInsensitive(mainGitDir);
         const preOpIndex = await snapshotIndex();
         const hadSquashMsgBefore = existsSync(join(mainGitDir, "SQUASH_MSG"));
         const preExistingAttributedAdds = new Set<string>();
         if (mergeAttributed !== null) {
           const deletedPreOpByKey = new Map<string, string[]>();
-          if (process.platform === "win32") {
+          if (repoCaseInsensitive) {
             for (const [relPath, info] of mergeAttributed) {
               if (info.status === "D" && preOpIndex.has(relPath)) {
-                const key = normalizeGitTopologyKey(relPath);
+                const key = normalizeGitTopologyKey(relPath, repoCaseInsensitive);
                 const list = deletedPreOpByKey.get(key);
                 if (list === undefined) deletedPreOpByKey.set(key, [relPath]);
                 else list.push(relPath);
@@ -1442,14 +1528,14 @@ export class GitService extends Service {
           }
           for (const [relPath, info] of mergeAttributed) {
             if (info.status !== "A") continue;
-            // On case-insensitive Windows NTFS, a case-only rename (`Draft.txt` -> `draft.txt`) hits the tracked
-            // deleted file via `lstat`. Verify `(dev, ino)` AND exact on-disk casing so distinct untracked files in
-            // per-directory case-sensitive Windows NTFS folders remain protected.
-            if (process.platform === "win32") {
-              const deletedMatches = deletedPreOpByKey.get(normalizeGitTopologyKey(relPath)) ?? [];
+            // On case-insensitive filesystems (Windows NTFS / macOS APFS), a case-only rename (`Draft.txt` -> `draft.txt`)
+            // hits the tracked deleted file via `lstat`. Verify `(dev, ino)` AND exact on-disk casing so distinct
+            // untracked files in per-directory case-sensitive folders remain protected.
+            if (repoCaseInsensitive) {
+              const deletedMatches = deletedPreOpByKey.get(normalizeGitTopologyKey(relPath, repoCaseInsensitive)) ?? [];
               let isAlias = false;
               for (const delPath of deletedMatches) {
-                if (await isSameCaseInsensitiveAlias(mainRoot, relPath, delPath)) {
+                if (await isSameCaseInsensitiveAlias(mainRoot, relPath, delPath, repoCaseInsensitive)) {
                   isAlias = true;
                   break;
                 }
@@ -1631,18 +1717,20 @@ export class GitService extends Service {
           }
 
           const plannedAddedRemoval = new Set<string>([...addedStage0, ...addedUnmerged, ...patchDiskAdded]);
-          const plannedAddedKeys = new Set<string>([...plannedAddedRemoval].map(normalizeGitTopologyKey));
+          const plannedAddedKeys = new Set<string>(
+            [...plannedAddedRemoval].map((p) => normalizeGitTopologyKey(p, repoCaseInsensitive)),
+          );
 
           // Build O(M * D) lookup tables over `liveIndex` to detect any live index entry overlapping a rollback target.
           const liveKeyToPaths = new Map<string, string[]>();
           const livePrefixToPaths = new Map<string, string[]>();
           for (const q of liveIndex.keys()) {
-            const qKey = normalizeGitTopologyKey(q);
+            const qKey = normalizeGitTopologyKey(q, repoCaseInsensitive);
             const exactBucket = liveKeyToPaths.get(qKey);
             if (exactBucket === undefined) liveKeyToPaths.set(qKey, [q]);
             else exactBucket.push(q);
             for (const anc of gitPathAncestors(q)) {
-              const ancKey = normalizeGitTopologyKey(anc);
+              const ancKey = normalizeGitTopologyKey(anc, repoCaseInsensitive);
               const prefBucket = livePrefixToPaths.get(ancKey);
               if (prefBucket === undefined) livePrefixToPaths.set(ancKey, [q]);
               else prefBucket.push(q);
@@ -1650,7 +1738,7 @@ export class GitService extends Service {
           }
 
           const hasUnexpectedLiveIndexOverlap = (relPath: string, allowedPath?: string): boolean => {
-            const key = normalizeGitTopologyKey(relPath);
+            const key = normalizeGitTopologyKey(relPath, repoCaseInsensitive);
             for (const q of liveKeyToPaths.get(key) ?? []) {
               if (allowedPath !== undefined && q === allowedPath) continue;
               if (!plannedAddedRemoval.has(q)) return true;
@@ -1659,7 +1747,7 @@ export class GitService extends Service {
               if (!plannedAddedRemoval.has(q)) return true;
             }
             for (const anc of gitPathAncestors(relPath)) {
-              for (const q of liveKeyToPaths.get(normalizeGitTopologyKey(anc)) ?? []) {
+              for (const q of liveKeyToPaths.get(normalizeGitTopologyKey(anc, repoCaseInsensitive)) ?? []) {
                 if (!plannedAddedRemoval.has(q)) return true;
               }
             }
@@ -1678,7 +1766,7 @@ export class GitService extends Service {
                 const ancSt = await lstat(resolve(mainRoot, anc)).catch(() => null);
                 if (ancSt === null) continue;
                 if (ancSt.isSymbolicLink() || !ancSt.isDirectory()) {
-                  if (!plannedAddedKeys.has(normalizeGitTopologyKey(anc))) {
+                  if (!plannedAddedKeys.has(normalizeGitTopologyKey(anc, repoCaseInsensitive))) {
                     obstructed = true;
                     break;
                   }
@@ -1690,20 +1778,24 @@ export class GitService extends Service {
               const targetSt = await lstat(resolve(mainRoot, relPath)).catch(() => null);
               if (targetSt !== null) {
                 if (targetSt.isSymbolicLink() || !targetSt.isDirectory()) {
-                  if (!plannedAddedKeys.has(normalizeGitTopologyKey(relPath))) {
+                  if (!plannedAddedKeys.has(normalizeGitTopologyKey(relPath, repoCaseInsensitive))) {
                     obstructed = true;
                   }
                 } else {
-                  const expectedSubfiles = [...plannedAddedRemoval].filter((q) => isGitPathAncestor(relPath, q));
+                  const expectedSubfiles = [...plannedAddedRemoval].filter((q) =>
+                    isGitPathAncestor(relPath, q, repoCaseInsensitive),
+                  );
                   if (expectedSubfiles.length === 0) {
                     obstructed = true;
                   } else {
-                    const expectedFileKeys = new Set(expectedSubfiles.map(normalizeGitTopologyKey));
+                    const expectedFileKeys = new Set(
+                      expectedSubfiles.map((p) => normalizeGitTopologyKey(p, repoCaseInsensitive)),
+                    );
                     const expectedDirKeys = new Set<string>();
                     for (const sub of expectedSubfiles) {
                       for (const anc of gitPathAncestors(sub)) {
-                        if (isGitPathAncestor(relPath, anc)) {
-                          expectedDirKeys.add(normalizeGitTopologyKey(anc));
+                        if (isGitPathAncestor(relPath, anc, repoCaseInsensitive)) {
+                          expectedDirKeys.add(normalizeGitTopologyKey(anc, repoCaseInsensitive));
                         }
                       }
                     }
@@ -1712,6 +1804,7 @@ export class GitService extends Service {
                       relPath,
                       expectedFileKeys,
                       expectedDirKeys,
+                      repoCaseInsensitive,
                     );
                     if (!cleanDir) {
                       obstructed = true;
@@ -1736,13 +1829,13 @@ export class GitService extends Service {
             }
           }
 
-          // Guard `patchDiskAdded` against deleting untouched tracked files (e.g. Windows case-only renames where
+          // Guard `patchDiskAdded` against deleting untouched tracked files (e.g. case-only renames where
           // `git apply --3way` failed before rewriting `Draft.txt` -> `draft.txt`) or any overlapping live index entry.
           const patchDiskUnlinkActual = new Map<string, string>();
           for (const relPath of [...patchDiskAdded]) {
             const origPath = patchCaseRenameOrig.get(relPath);
             if (origPath !== undefined) {
-              const actualRel = await exactDiskRelativePath(mainRoot, relPath);
+              const actualRel = await exactDiskRelativePath(mainRoot, relPath, repoCaseInsensitive);
               if (actualRel === null || actualRel === origPath) {
                 // Original tracked path was never renamed on disk; never delete it.
                 patchDiskAdded.delete(relPath);
@@ -1771,7 +1864,7 @@ export class GitService extends Service {
 
           // Propagate conflicts across file/directory topological connected components: if ANY member in a swap group
           // (e.g. `draft` <-> `draft/notes.txt`) cannot be cleanly rolled back, preserve the ENTIRE group atomically.
-          for (const group of groupGitPathsByTopology([...attributedPaths])) {
+          for (const group of groupGitPathsByTopology([...attributedPaths], repoCaseInsensitive)) {
             if (!group.some((member) => rollbackConflicts.has(member))) continue;
             for (const member of group) {
               toRestore.delete(member);
@@ -2083,21 +2176,21 @@ export class GitService extends Service {
                 }
               }
               const patchDeletedByKey = new Map<string, string[]>();
-              if (process.platform === "win32") {
+              if (repoCaseInsensitive) {
                 for (const p of candidateDeleted) {
                   if (!patchTrackedCleanBefore.has(p)) continue;
-                  const key = normalizeGitTopologyKey(p);
+                  const key = normalizeGitTopologyKey(p, repoCaseInsensitive);
                   const list = patchDeletedByKey.get(key);
                   if (list === undefined) patchDeletedByKey.set(key, [p]);
                   else list.push(p);
                 }
               }
               for (const p of candidateAdded) {
-                if (process.platform === "win32") {
-                  const deletedMatches = patchDeletedByKey.get(normalizeGitTopologyKey(p)) ?? [];
+                if (repoCaseInsensitive) {
+                  const deletedMatches = patchDeletedByKey.get(normalizeGitTopologyKey(p, repoCaseInsensitive)) ?? [];
                   let matchedOrig: string | undefined;
                   for (const delPath of deletedMatches) {
-                    if (await isSameCaseInsensitiveAlias(mainRoot, p, delPath)) {
+                    if (await isSameCaseInsensitiveAlias(mainRoot, p, delPath, repoCaseInsensitive)) {
                       matchedOrig = delPath;
                       break;
                     }
@@ -2183,10 +2276,11 @@ export class GitService extends Service {
    */
   async cleanupManagedWorktree(
     projectId: ProjectId,
-    input: { path: string; deleteBranch?: boolean; force?: boolean; forceDeleteBranch?: boolean },
-  ): Promise<{ ok: true; branchDeleted: boolean }> {
+    input: { path: string; deleteBranch?: boolean; force?: boolean; forceDeleteBranch?: boolean; baseBranch?: string },
+  ): Promise<{ ok: true; branchDeleted: boolean; backupRef?: string; integrationReason?: string }> {
     const mainRoot = await this.requireRepoRoot(projectId);
     const commonDir = await this.resolveRepoCommonDir(mainRoot);
+    void drainWorktreeTrash(commonDir);
     return this.withRepoLease(canonicalFsKey(commonDir), async () => {
       const knownWorktrees = await this.worktrees(projectId);
       const targetKey = canonicalFsKey(input.path);
@@ -2200,9 +2294,15 @@ export class GitService extends Service {
       if (matched.main || canonicalFsKey(matched.path) === canonicalFsKey(mainRoot)) {
         throw new SokamiError(GitErrorCode.invalidArgs, "Cannot remove the main or active project repository worktree");
       }
+      if (matched.locked && input.force !== true) {
+        throw new SokamiError(
+          GitErrorCode.commandFailed,
+          `Worktree "${matched.path}" is locked; unlock it or pass force=true to remove it`,
+        );
+      }
 
-      const poolRoot = this.getManagedPoolRoot(projectId, mainRoot);
-      if (!isStrictSubPath(poolRoot, matched.path)) {
+      const poolRoot = this.resolveContainingManagedPool(projectId, mainRoot, matched.path);
+      if (poolRoot === null) {
         throw new SokamiError(
           GitErrorCode.invalidArgs,
           `Refusing to clean up worktree outside Sokami managed pool: "${matched.path}"`,
@@ -2225,25 +2325,85 @@ export class GitService extends Service {
         }
       }
 
-      const removeArgs =
-        input.force === true
-          ? ["--git-dir", commonDir, "worktree", "remove", "--force", "--", matched.path]
-          : ["--git-dir", commonDir, "worktree", "remove", "--", matched.path];
-      const remRes = await runGit(removeArgs, { cwd: commonDir, timeoutMs: 60_000 });
-      if (remRes.code !== 0) {
-        throw new SokamiError(GitErrorCode.commandFailed, cleanGitErr(remRes.stderr, "git worktree remove failed"));
+      // Record recoverable safety ref before `--force` removal/branch discard.
+      let backupRef: string | undefined;
+      if (
+        (input.force === true || input.forceDeleteBranch === true) &&
+        matched.branch !== null &&
+        matched.branch.startsWith("sokami/")
+      ) {
+        const saved = await backupWorktreeRef(commonDir, matched.branch).catch(() => null);
+        if (saved !== null) backupRef = saved;
+      }
+
+      // Stop Git fsmonitor daemon before staging or deleting directory on Windows.
+      if (lst !== null) {
+        await stopFsmonitorDaemon(matched.path);
+      }
+
+      // Unlock locked worktree before trashing/removing/pruning when `force: true` so `git worktree prune` cleans it.
+      let unlockOk = !matched.locked;
+      if (matched.locked && input.force === true) {
+        const unlockRes = await runGit(["--git-dir", commonDir, "worktree", "unlock", "--", matched.path], {
+          cwd: commonDir,
+        }).catch(() => ({ code: 1, stdout: "", stderr: "" }));
+        unlockOk = unlockRes.code === 0;
+      }
+
+      // Fast same-volume atomic rename into `<commonDir>/sokami-trash/` + async drain; fall back to `git worktree remove`.
+      // Never trash a still-locked worktree directly, or `git worktree prune` will leave orphaned locked metadata.
+      const staged =
+        unlockOk && lst !== null ? await stageWorktreeToTrash(commonDir, matched.path, basename(matched.path)) : false;
+      if (!staged) {
+        const removeArgs =
+          input.force === true
+            ? ["--git-dir", commonDir, "worktree", "remove", "--force", "--force", "--", matched.path]
+            : ["--git-dir", commonDir, "worktree", "remove", "--", matched.path];
+        const remRes = await runGit(removeArgs, { cwd: commonDir, timeoutMs: 60_000 });
+        if (remRes.code !== 0) {
+          throw new SokamiError(GitErrorCode.commandFailed, cleanGitErr(remRes.stderr, "git worktree remove failed"));
+        }
       }
       await runGit(["--git-dir", commonDir, "worktree", "prune"], { cwd: commonDir }).catch(() => {});
 
       let branchDeleted = false;
+      let integrationReason: string | undefined;
       if (input.deleteBranch === true && matched.branch !== null && matched.branch.startsWith("sokami/")) {
-        const delFlag = input.force === true || input.forceDeleteBranch === true ? "-D" : "-d";
-        const brRes = await runGit(["--git-dir", commonDir, "branch", delFlag, "--", matched.branch], {
-          cwd: commonDir,
-        });
-        branchDeleted = brRes.code === 0;
+        if (input.force === true || input.forceDeleteBranch === true) {
+          branchDeleted = await deleteBranchCas(commonDir, matched.branch);
+          if (!branchDeleted) {
+            const brRes = await runGit(["--git-dir", commonDir, "branch", "-D", "--", matched.branch], {
+              cwd: commonDir,
+            });
+            branchDeleted = brRes.code === 0;
+          }
+        } else {
+          // Worktrunk 6-step squash-aware integration cascade -> atomic CAS branch delete!
+          const mainStatus = await this.status(projectId);
+          const targetRef =
+            input.baseBranch !== undefined && input.baseBranch.trim() !== ""
+              ? assertValidGitRef(input.baseBranch, "base branch")
+              : mainStatus.branch !== "" && !mainStatus.detached
+                ? mainStatus.branch
+                : (mainStatus.headSha ?? "HEAD");
+          const check = await checkBranchIntegrated(commonDir, matched.branch, targetRef);
+          if (check.integrated) {
+            integrationReason = check.reason;
+            branchDeleted = await deleteBranchCas(commonDir, matched.branch, check.branchSha);
+          } else {
+            const brRes = await runGit(["--git-dir", commonDir, "branch", "-d", "--", matched.branch], {
+              cwd: commonDir,
+            });
+            branchDeleted = brRes.code === 0;
+          }
+        }
       }
-      return { ok: true, branchDeleted };
+      return {
+        ok: true,
+        branchDeleted,
+        ...(backupRef !== undefined ? { backupRef } : {}),
+        ...(integrationReason !== undefined ? { integrationReason } : {}),
+      };
     });
   }
 }

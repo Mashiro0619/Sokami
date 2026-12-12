@@ -53,6 +53,9 @@ export interface SwarmMessage {
   readonly senderKind: SwarmSenderKind;
   readonly body: string;
   readonly mentions: readonly string[];
+  readonly channel?: string;
+  readonly threadId?: string;
+  readonly requestId?: string;
   readonly createdAt: number;
 }
 
@@ -194,8 +197,31 @@ declare module "@sokami/contracts" {
       result: { readonly member: SwarmMember; readonly worktreeRemoved: boolean };
     };
     "swarm/postMessage": {
-      params: { readonly swarmId: SwarmId; readonly body: string };
+      params: {
+        readonly swarmId: SwarmId;
+        readonly body: string;
+        readonly channel?: string;
+        readonly threadId?: string;
+        readonly requestId?: string;
+      };
       result: { readonly message: SwarmMessage; readonly woken: readonly string[] };
+    };
+    "swarm/integrateMember": {
+      params: {
+        readonly swarmId: SwarmId;
+        readonly name: string;
+        readonly targetBranch?: string;
+        readonly strategy?: "merge" | "squash" | "cherry_pick" | "patch";
+      };
+      result: {
+        readonly ok: boolean;
+        readonly strategy: "merge" | "squash" | "cherry_pick" | "patch";
+        readonly targetBranch: string;
+        readonly mergedSha?: string;
+        readonly autoCommitted?: boolean;
+        readonly conflicts?: readonly string[];
+        readonly message: string;
+      };
     };
     "swarm/createTask": {
       params: {

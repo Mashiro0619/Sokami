@@ -18,7 +18,20 @@ export type BrowserErrorCode = (typeof BrowserErrorCode)[keyof typeof BrowserErr
 export type BrowserConsoleLevel = "error" | "warning" | "info" | "debug";
 export type BrowserNavigateAction = "goto" | "back" | "forward" | "reload" | "stop";
 export type BrowserWaitUntil = "commit" | "domcontentloaded" | "load";
-export type BrowserActKind = "click" | "dblclick" | "hover" | "fill" | "type" | "press" | "select" | "scroll" | "wait";
+export type BrowserActKind =
+  | "click"
+  | "dblclick"
+  | "hover"
+  | "fill"
+  | "fill_form"
+  | "type"
+  | "press"
+  | "select"
+  | "scroll"
+  | "wait"
+  | "dialog"
+  | "upload"
+  | "downloads";
 
 export interface BrowserTabSummary {
   readonly id: string;
@@ -32,6 +45,10 @@ export interface BrowserTabSummary {
   readonly errorCount: number;
   readonly warningCount: number;
   readonly createdAt: number;
+  readonly pendingDialog?: {
+    readonly type: "alert" | "confirm" | "prompt" | "beforeunload";
+    readonly message: string;
+  } | null;
 }
 
 export interface BrowserTabsState {
@@ -63,18 +80,85 @@ export interface BrowserPageErrorEntry {
   readonly message: string;
 }
 
+export interface BrowserNetworkRequestSummary {
+  readonly reqId: number;
+  readonly ts: number;
+  readonly method: string;
+  readonly url: string;
+  readonly resourceType: string;
+  readonly statusCode: number | null;
+  readonly mimeType: string;
+  readonly error: string | null;
+  readonly encodedDataLength: number;
+}
+
+export interface BrowserAuditIssue {
+  readonly id: number;
+  readonly ts: number;
+  readonly code: string;
+  readonly summary: string;
+  readonly requestId?: number;
+  readonly backendNodeId?: number;
+}
+
+export interface BrowserNetworkRequestDetail {
+  readonly reqId: number;
+  readonly method: string;
+  readonly url: string;
+  readonly resourceType: string;
+  readonly statusCode: number | null;
+  readonly statusText: string;
+  readonly mimeType: string;
+  readonly error: string | null;
+  readonly requestHeaders: Readonly<Record<string, string>>;
+  readonly responseHeaders: Readonly<Record<string, string>>;
+  readonly requestBody?: string;
+  readonly responseBody?: string;
+  readonly bodyTruncated?: boolean;
+}
+
+export interface BrowserDownloadEntry {
+  readonly id: string;
+  readonly url: string;
+  readonly filename: string;
+  readonly savePath: string;
+  readonly state: "inProgress" | "completed" | "canceled" | "interrupted";
+  readonly receivedBytes: number;
+  readonly totalBytes: number;
+  readonly startedAt: number;
+  readonly completedAt?: number;
+  readonly claimed: boolean;
+}
+
 export interface BrowserDiagnosticsResult {
   readonly tabId: string;
   readonly url: string;
+  readonly navigationIndex?: number;
+  readonly savedNavigations?: number;
   readonly consoleLogs: readonly BrowserConsoleEntry[];
   readonly networkErrors: readonly BrowserNetworkErrorEntry[];
   readonly pageErrors: readonly BrowserPageErrorEntry[];
+  readonly requests?: readonly BrowserNetworkRequestSummary[];
+  readonly audits?: readonly BrowserAuditIssue[];
+  readonly pendingDialog?: { readonly type: string; readonly message: string } | null;
+  readonly downloads?: readonly BrowserDownloadEntry[];
+  readonly requestDetail?: BrowserNetworkRequestDetail;
   readonly summary: {
     readonly consoleErrors: number;
     readonly consoleWarnings: number;
     readonly networkErrors: number;
     readonly pageErrors: number;
+    readonly totalRequests?: number;
+    readonly auditIssues?: number;
   };
+}
+
+export interface BrowserScreenshotAnnotation {
+  readonly ref: string;
+  readonly number: number;
+  readonly role: string;
+  readonly name: string;
+  readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
 }
 
 export interface BrowserScreenshotResult {
@@ -86,6 +170,7 @@ export interface BrowserScreenshotResult {
   readonly width: number;
   readonly height: number;
   readonly cached: boolean;
+  readonly annotations?: readonly BrowserScreenshotAnnotation[];
 }
 
 export interface BrowserSnapshotElement {
@@ -104,6 +189,22 @@ export interface BrowserSnapshotElement {
   readonly disabled?: boolean;
   readonly checked?: boolean;
   readonly expanded?: boolean;
+  readonly hint?: string;
+  readonly frameId?: string;
+}
+
+export interface BrowserSnapshotDelta {
+  readonly kind: "unchanged" | "delta" | "full";
+  readonly revision: number;
+  readonly baseRevision?: number;
+  readonly addedRefs?: readonly string[];
+  readonly removedRefs?: readonly string[];
+  readonly changedRefs?: readonly string[];
+  readonly treeChange?: {
+    readonly startLine: number;
+    readonly deleteCount: number;
+    readonly lines: readonly string[];
+  };
 }
 
 export interface BrowserSnapshotResult {
@@ -117,6 +218,9 @@ export interface BrowserSnapshotResult {
     readonly scrollY: number;
   };
   readonly selectorFound: boolean;
+  readonly modalScoped?: boolean;
+  readonly revision?: number;
+  readonly delta?: BrowserSnapshotDelta;
   readonly elements: readonly BrowserSnapshotElement[];
   readonly text: string;
   readonly textTruncated: boolean;

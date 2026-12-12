@@ -172,6 +172,19 @@ export const draftSetSchema: z.ZodType<ParamsOf<"draft/set">> = z.strictObject({
 });
 
 /** Registers all `session/*`, `turn/*`, and `draft/*` RPC methods. */
+function assertLocalIfExternalExecutor(
+  call: { origin: "local" | "remote" },
+  sessions: SessionService,
+  id: SessionId,
+): void {
+  if (call.origin === "remote" && (sessions.getSummary(id)?.executor ?? null) !== null) {
+    throw new SokamiError(
+      "permission.forbidden",
+      "External executor sessions can only be driven from local connections",
+    );
+  }
+}
+
 export function registerRpc(ctx: Context, sessions: SessionService): void {
   const rpc = ctx.rpc;
   rpc.method("session/list", {
@@ -186,9 +199,10 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
       if (call.origin === "remote" && params.executor !== undefined && params.executor !== null) {
         throw new SokamiError("permission.forbidden", "External executors can only be attached from local connections");
       }
+      const createOpts = { origin: call.origin } as const;
       return params.executor !== undefined && params.executor !== null
-        ? sessions.createAsync(params).then((session) => ({ session }))
-        : { session: sessions.create(params) };
+        ? sessions.createAsync(params, createOpts).then((session) => ({ session }))
+        : { session: sessions.create(params, createOpts) };
     },
   });
   rpc.method("session/setExecutor", {
@@ -202,14 +216,20 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   });
   rpc.method("session/updateMeta", {
     params: sessionUpdateMetaSchema,
-    handler: ({ sessionId: id, archived, pinned, tags, worktree }) => ({
-      session: sessions.updateMeta(id, {
-        ...(archived === undefined ? {} : { archived }),
-        ...(pinned === undefined ? {} : { pinned }),
-        ...(tags === undefined ? {} : { tags }),
-        ...(worktree === undefined ? {} : { worktree }),
-      }),
-    }),
+    allowRemote: true,
+    handler: ({ sessionId: id, archived, pinned, tags, worktree }, call) => {
+      if (call.origin === "remote" && worktree !== undefined) {
+        throw new SokamiError("permission.forbidden", "Worktree metadata can only be modified from local connections");
+      }
+      return {
+        session: sessions.updateMeta(id, {
+          ...(archived === undefined ? {} : { archived }),
+          ...(pinned === undefined ? {} : { pinned }),
+          ...(tags === undefined ? {} : { tags }),
+          ...(worktree === undefined ? {} : { worktree }),
+        }),
+      };
+    },
   });
   rpc.method("session/exportMarkdown", {
     params: sessionExportMarkdownSchema,
@@ -222,22 +242,34 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   rpc.method("session/setModel", {
     params: sessionSetModelSchema,
     allowRemote: true,
-    handler: ({ sessionId: id, modelId: model, protocol, reasoning }) => ({
-      session: sessions.setModel(id, model, reasoning, protocol ?? null),
-    }),
+    handler: ({ sessionId: id, modelId: model, protocol, reasoning }, call) => {
+      assertLocalIfExternalExecutor(call, sessions, id);
+      return {
+        session: sessions.setModel(id, model, reasoning, protocol ?? null),
+      };
+    },
   });
   rpc.method("session/fork", {
     params: sessionForkSchema,
-    handler: ({ sessionId: id, turnId: turn, cut }) => ({ session: sessions.fork(id, turn, cut) }),
+    allowRemote: true,
+    handler: ({ sessionId: id, turnId: turn, cut }, call) => {
+      assertLocalIfExternalExecutor(call, sessions, id);
+      return { session: sessions.fork(id, turn, cut, { origin: call.origin }) };
+    },
   });
   rpc.method("session/rewind", {
     params: sessionRewindSchema,
-    handler: ({ sessionId: id, throughTurnId }) => sessions.rewind(id, throughTurnId),
+    allowRemote: true,
+    handler: ({ sessionId: id, throughTurnId }, call) => {
+      assertLocalIfExternalExecutor(call, sessions, id);
+      return sessions.rewind(id, throughTurnId, { origin: call.origin });
+    },
   });
   rpc.method("session/delete", {
     params: sessionDeleteSchema,
     allowRemote: true,
-    handler: async ({ sessionId: id }) => {
+    handler: async ({ sessionId: id }, call) => {
+      assertLocalIfExternalExecutor(call, sessions, id);
       await sessions.delete(id);
       return {};
     },
@@ -257,28 +289,35 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   });
   rpc.method("session/inspectContext", {
     params: sessionInspectContextSchema,
-    handler: ({ sessionId: id }) => sessions.inspectContext(id),
+    allowRemote: true,
+    handler: ({ sessionId: id }, call) => {
+      assertLocalIfExternalExecutor(call, sessions, id);
+      return sessions.inspectContext(id, { remote: call.origin === "remote" });
+    },
   });
   rpc.method("session/compact", {
     params: sessionCompactSchema,
-    handler: async ({ sessionId: id, instructions }) => ({
-      compaction: await sessions.compact(id, instructions),
-    }),
+    allowRemote: true,
+    handler: async ({ sessionId: id, instructions }, call) => {
+      assertLocalIfExternalExecutor(call, sessions, id);
+      return {
+        compaction: await sessions.compact(id, instructions),
+      };
+    },
   });
   rpc.method("session/refreshPrompt", {
     params: sessionRefreshPromptSchema,
-    handler: ({ sessionId: id }) => sessions.refreshPrompt(id),
+    allowRemote: true,
+    handler: ({ sessionId: id }, call) => {
+      assertLocalIfExternalExecutor(call, sessions, id);
+      return sessions.refreshPrompt(id);
+    },
   });
   rpc.method("turn/start", {
     params: turnStartSchema,
     allowRemote: true,
     handler: ({ sessionId: id, input }, call) => {
-      if (call.origin === "remote" && (sessions.getSummary(id)?.executor ?? null) !== null) {
-        throw new SokamiError(
-          "permission.forbidden",
-          "External executor sessions can only be driven from local connections",
-        );
-      }
+      assertLocalIfExternalExecutor(call, sessions, id);
       return sessions.hasBeforeUserMessageHooks()
         ? sessions.startTurnAsync(id, input).then((turnId) => ({ turnId }))
         : { turnId: sessions.startTurn(id, input) };
@@ -287,32 +326,36 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   rpc.method("turn/interrupt", {
     params: turnInterruptSchema,
     allowRemote: true,
-    handler: async ({ sessionId: id, turnId: turn }) => {
+    handler: async ({ sessionId: id, turnId: turn }, call) => {
+      assertLocalIfExternalExecutor(call, sessions, id);
       await sessions.interruptTurn(id, turn);
       return {};
     },
   });
   rpc.method("turn/retry", {
     params: turnRetrySchema,
-    handler: ({ sessionId: id, turnId: turn }) => ({ turnId: sessions.retryTurn(id, turn) }),
+    allowRemote: true,
+    handler: ({ sessionId: id, turnId: turn }, call) => {
+      assertLocalIfExternalExecutor(call, sessions, id);
+      return { turnId: sessions.retryTurn(id, turn) };
+    },
   });
   rpc.method("turn/edit", {
     params: turnEditSchema,
-    handler: ({ sessionId: id, turnId: turn, input }) =>
-      sessions.hasBeforeUserMessageHooks()
-        ? sessions.editTurnAsync(id, turn, input).then((turnId) => ({ turnId }))
-        : { turnId: sessions.editTurn(id, turn, input) },
+    allowRemote: true,
+    handler: ({ sessionId: id, turnId: turn, input }, call) => {
+      assertLocalIfExternalExecutor(call, sessions, id);
+      const opts = { origin: call.origin } as const;
+      return sessions.hasBeforeUserMessageHooks()
+        ? sessions.editTurnAsync(id, turn, input, opts).then((turnId) => ({ turnId }))
+        : { turnId: sessions.editTurn(id, turn, input, opts) };
+    },
   });
   rpc.method("turn/enqueue", {
     params: turnEnqueueSchema,
     allowRemote: true,
     handler: ({ sessionId: id, text, attachments, mode }, call) => {
-      if (call.origin === "remote" && (sessions.getSummary(id)?.executor ?? null) !== null) {
-        throw new SokamiError(
-          "permission.forbidden",
-          "External executor sessions can only be driven from local connections",
-        );
-      }
+      assertLocalIfExternalExecutor(call, sessions, id);
       return {
         message: sessions.enqueueTurn(id, {
           text,
@@ -338,21 +381,29 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   });
   rpc.method("turn/queueRemove", {
     params: turnQueueRemoveSchema,
-    handler: ({ sessionId: id, messageId }) => {
+    allowRemote: true,
+    handler: ({ sessionId: id, messageId }, call) => {
+      assertLocalIfExternalExecutor(call, sessions, id);
       sessions.removeQueue(id, messageId);
       return {};
     },
   });
   rpc.method("turn/queuePromote", {
     params: turnQueuePromoteSchema,
-    handler: ({ sessionId: id, messageId, mode }) => ({ messages: sessions.promoteQueue(id, messageId, mode) }),
+    allowRemote: true,
+    handler: ({ sessionId: id, messageId, mode }, call) => {
+      assertLocalIfExternalExecutor(call, sessions, id);
+      return { messages: sessions.promoteQueue(id, messageId, mode) };
+    },
   });
   rpc.method("draft/get", {
     params: draftGetSchema,
+    allowRemote: true,
     handler: ({ target: place }) => sessions.getDraftRecord(place),
   });
   rpc.method("draft/set", {
     params: draftSetSchema,
+    allowRemote: true,
     handler: ({ target: place, text, attachments }) => {
       sessions.setDraft(place, text, attachments);
       return {};
