@@ -7,7 +7,12 @@ import type {
   SwarmId,
   SwarmTaskId,
 } from "@sokami/contracts";
-import type { Model, ModelProvider, ReasoningLevel, SupportedReasoningLevel } from "@sokami/host-models/protocol";
+import type {
+  ModelProtocol,
+  ModelProvider,
+  ReasoningLevel,
+  SupportedReasoningLevel,
+} from "@sokami/host-models/protocol";
 import type {
   ApprovalDecision,
   ClarificationAnswer,
@@ -21,8 +26,11 @@ import type {
 import type { Project } from "@sokami/host-projects/protocol";
 import type { QueuedMessage, SessionAction, SessionActionPolicy, SessionSummary } from "@sokami/host-sessions/protocol";
 import type { SwarmSnapshot, SwarmTaskStatus } from "@sokami/host-swarm/protocol";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@sokami/ui-desktop/components/dialog";
+import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@sokami/ui-desktop/components/sheet";
 import { BOARD_PAGE_SIZE, createBoardDrafts, mergeBoard } from "@sokami/ui-desktop/lib/message-board";
 import {
+  Archive,
   Languages,
   Loader2,
   LogOut,
@@ -36,7 +44,6 @@ import {
   Send,
   Square,
   Sun,
-  Trash2,
   Users,
   X,
 } from "lucide-react";
@@ -45,11 +52,14 @@ import { AuthScreen } from "./components/auth-screen.tsx";
 import { ChatHistory, type HistoryAnchor } from "./components/chat-history.tsx";
 import { ArtifactSandboxContext } from "./components/markdown-view.tsx";
 import { PromptsBar } from "./components/prompts-bar.tsx";
+import { SessionNavigation } from "./components/session-navigation.tsx";
+import { PERM_KEYS, SessionSettings } from "./components/session-settings.tsx";
 import { SokamiLogo } from "./components/sokami-logo.tsx";
 import { SwarmView } from "./components/swarm-view.tsx";
 import { TodoStrip } from "./components/todo-strip.tsx";
 import { createWebDrafts, type DraftKey, webDraftText } from "./drafts.ts";
 import { createTranslator, detectInitialLocale, type WebLocale, type WebMessageKey } from "./i18n.ts";
+import { flattenModels, type SessionModelChoice } from "./lib/session-model.ts";
 import {
   type AuthFailureReason,
   type ConnectionSnapshot,
@@ -69,24 +79,6 @@ const STORAGE_KEY_URL = "sokami.web.serverUrl";
 const STORAGE_KEY_TOKEN = "sokami.web.token";
 const STORAGE_KEY_THEME = "sokami.web.theme";
 const STORAGE_KEY_LOCALE = "sokami.web.locale";
-
-const PERM_KEYS: Record<PermissionMode, WebMessageKey> = {
-  plan: "chat.mode.plan",
-  ask: "chat.mode.ask",
-  workspace_auto: "chat.mode.workspace_auto",
-  auto_review: "chat.mode.auto_review",
-  full_access: "chat.mode.full_access",
-};
-
-const REASONING_KEYS: Readonly<Record<string, WebMessageKey>> = {
-  off: "chat.reasoning.off",
-  minimal: "chat.reasoning.minimal",
-  low: "chat.reasoning.low",
-  medium: "chat.reasoning.medium",
-  high: "chat.reasoning.high",
-  xhigh: "chat.reasoning.xhigh",
-  max: "chat.reasoning.max",
-};
 
 const AUTH_ERROR_KEYS: Record<AuthFailureReason, WebMessageKey> = {
   revoked: "auth.errorRevoked",
@@ -173,18 +165,6 @@ function pickDefaultReasoning(levels: readonly SupportedReasoningLevel[]): Reaso
   return levels.includes("medium") ? "medium" : (levels[0] ?? "off");
 }
 
-function flattenModels(
-  providers: readonly ModelProvider[],
-): Array<{ readonly model: Model; readonly providerName: string }> {
-  const out: Array<{ readonly model: Model; readonly providerName: string }> = [];
-  for (const provider of providers) {
-    for (const model of provider.models) {
-      out.push({ model, providerName: provider.name });
-    }
-  }
-  return out;
-}
-
 function sortSessions(list: readonly SessionSummary[]): SessionSummary[] {
   return [...list].sort(
     (a, b) =>
@@ -238,6 +218,11 @@ export function App() {
   const [search, setSearch] = useState("");
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [showArchive, setShowArchive] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const deleteTrigger = useRef<HTMLButtonElement | null>(null);
+  const deleteCancel = useRef<HTMLButtonElement>(null);
+  const drawerTitle = useRef<HTMLHeadingElement>(null);
   const [deleting, setDeleting] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null);
@@ -245,6 +230,7 @@ export function App() {
 
   const [newProjectId, setNewProjectId] = useState<string>("");
   const [newModelId, setNewModelId] = useState<string>("");
+  const [newProtocol, setNewProtocol] = useState<ModelProtocol | null>(null);
   const [newReasoning, setNewReasoning] = useState<ReasoningLevel>("off");
   const [draftPermMode, setDraftPermMode] = useState<PermissionMode | null>(null);
 
@@ -333,6 +319,8 @@ export function App() {
     setSearch("");
     setNewProjectId("");
     setNewModelId("");
+    setShowArchive(false);
+    setNewProtocol(null);
     setNewReasoning("off");
     setDraftPermMode(null);
     setSending(false);
@@ -363,21 +351,15 @@ export function App() {
     }
   }, [theme]);
 
-  // Escape closes top-most modal or mobile navigation drawer.
   useEffect(() => {
-    if (deleteTarget === null && !drawerOpen) return;
-    const onKey = (event: globalThis.KeyboardEvent): void => {
-      if (event.isComposing || event.keyCode === 229) return;
-      if (event.key !== "Escape") return;
-      if (deleteTarget !== null && !deleting) {
-        setDeleteTarget(null);
-      } else if (drawerOpen) {
-        setDrawerOpen(false);
-      }
+    if (!drawerOpen) return;
+    const desktop = window.matchMedia("(min-width: 64rem)");
+    const closeOnResize = () => {
+      if (desktop.matches) setDrawerOpen(false);
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [deleteTarget, drawerOpen, deleting]);
+    desktop.addEventListener("change", closeOnResize);
+    return () => desktop.removeEventListener("change", closeOnResize);
+  }, [drawerOpen]);
 
   const allModels = useMemo(() => flattenModels(providers), [providers]);
 
@@ -385,11 +367,13 @@ export function App() {
   useEffect(() => {
     const existing = allModels.find((m) => m.model.id === newModelId);
     if (existing !== undefined) {
+      if (newProtocol !== null && !existing.protocols.includes(newProtocol)) setNewProtocol(null);
       if (newReasoning !== "off" && !existing.model.reasoningLevels.includes(newReasoning)) {
         setNewReasoning(pickDefaultReasoning(existing.model.reasoningLevels));
       }
       return;
     }
+    setNewProtocol(null);
     const first = allModels[0];
     if (first !== undefined) {
       setNewModelId(first.model.id);
@@ -398,7 +382,7 @@ export function App() {
       setNewModelId("");
       setNewReasoning("off");
     }
-  }, [allModels, newModelId, newReasoning]);
+  }, [allModels, newModelId, newReasoning, newProtocol]);
 
   // Reconcile `newProjectId` whenever projects change (offline deletion or host switch).
   useEffect(() => {
@@ -582,7 +566,7 @@ export function App() {
               ? cur
               : inNewDraftRef.current
                 ? null
-                : (sorted[0]?.id ?? null);
+                : (sorted.find((s) => s.archivedAt === undefined)?.id ?? null);
           inNewDraftRef.current = targetId === null;
           // Update ref SYNCHRONOUSLY before awaiting `loadSessionDetail` so fast loopback replies are never dropped!
           activeSessionRef.current = targetId;
@@ -842,6 +826,7 @@ export function App() {
 
   const enterNewSessionDraft = (): void => {
     setDrawerOpen(false);
+    setShowArchive(false);
     navSeqRef.current += 1;
     sendSeqRef.current += 1;
     sendTokenRef.current += 1;
@@ -853,6 +838,7 @@ export function App() {
       const matched = allModels.find((m) => m.model.id === prevSummary.modelId)?.model;
       if (matched !== undefined) {
         setNewModelId(matched.id);
+        setNewProtocol(prevSummary.protocol);
         setNewReasoning(
           prevSummary.reasoning !== "off" && matched.reasoningLevels.includes(prevSummary.reasoning)
             ? prevSummary.reasoning
@@ -921,8 +907,15 @@ export function App() {
     activeSession === null ? activeSessionId === null : permits(activeSession, action);
   const externalReadOnly = activeSession?.executor != null && !activeCan("turn/start");
   const activeIsSubagent = activeSession?.kind === "subagent" || activeSession?.parentSessionId !== undefined;
-  const activeModel = allModels.find((m) => m.model.id === activeSession?.modelId)?.model ?? null;
-  const draftModel = allModels.find((m) => m.model.id === newModelId)?.model ?? null;
+  const modelChoice: SessionModelChoice | null = activeSession
+    ? {
+        modelId: activeSession.modelId,
+        protocol: activeSession.protocol,
+        reasoning: activeSession.reasoning,
+      }
+    : newModelId
+      ? { modelId: newModelId as ModelId, protocol: newProtocol, reasoning: newReasoning }
+      : null;
   const lastTurn = content?.turns.at(-1)?.turn;
   const runningTurn = lastTurn?.status === "running" ? lastTurn : null;
   const composer = draft.text;
@@ -941,11 +934,8 @@ export function App() {
   const hasInput = composer.trim().length > 0 || draft.attachments.length > 0 || draft.quotes.length > 0;
   const artifactSandboxUrl =
     typeof window !== "undefined" && window.location.origin === creds.serverOrigin ? "/sandbox/artifact.html" : null;
-  const visibleSessions = sessions.filter((s) => {
-    const q = search.trim().toLowerCase();
-    if (q.length === 0) return true;
-    return (s.title.trim() || t("sidebar.untitled")).toLowerCase().includes(q);
-  });
+  const newProject = projects.find((p) => p.id === newProjectId);
+  const query = search.trim().toLowerCase();
 
   const sessionApprovals = approvals.filter((a) => a.sessionId === activeSessionId);
   const sessionClarifications = clarifications.filter((c) => c.sessionId === activeSessionId);
@@ -1016,6 +1006,7 @@ export function App() {
         const res = await client.request("session/create", {
           projectId: newProjectId === "" ? null : (newProjectId as ProjectId),
           modelId: newModelId as ModelId,
+          protocol: newProtocol,
           reasoning: newReasoning,
         });
         createdFreshSessionId = res.session.id;
@@ -1139,12 +1130,13 @@ export function App() {
     const client = clientRef.current;
     const latest = sessionsRef.current.find((s) => s.id === target.id);
     if (client === null || deleting || !connected || !latest || !permits(latest, "session/delete")) return;
+    setDeleteError(null);
     setDeleting(true);
     try {
       await client.request("session/delete", { sessionId: target.id });
       setDeleteTarget(null);
     } catch (error) {
-      setBannerError(error instanceof Error ? error.message : String(error));
+      setDeleteError(error instanceof Error ? error.message : String(error));
     } finally {
       setDeleting(false);
     }
@@ -1191,6 +1183,54 @@ export function App() {
     });
   };
 
+  const selectModel = async (choice: SessionModelChoice) => {
+    if (!activeSession) {
+      setNewModelId(choice.modelId);
+      setNewProtocol(choice.protocol);
+      setNewReasoning(choice.reasoning);
+      return;
+    }
+    const client = clientRef.current;
+    if (!client || !activeCan("session/setModel")) throw new Error(t("conn.disconnected"));
+    await client.request("session/setModel", { sessionId: activeSession.id, ...choice });
+  };
+
+  const selectPermission = async (next: PermissionMode) => {
+    if (!activeSession) {
+      setDraftPermMode(next);
+      return;
+    }
+    const capturedId = activeSession.id;
+    const client = clientRef.current;
+    if (!client || !permissions?.allowedModes.includes(next) || next === permissions.mode) return;
+    const seq = ++auxiliary.current.mode;
+    const current = () =>
+      clientRef.current === client && activeSessionRef.current === capturedId && seq === auxiliary.current.mode;
+    setPermissions(undefined);
+    try {
+      const result = await client.request("permission/setMode", { sessionId: capturedId, mode: next });
+      if (current()) setPermissions(result);
+    } catch (error) {
+      if (current()) readPermissions(client, capturedId);
+      throw error;
+    }
+  };
+
+  const updateMeta = async (sessionId: SessionId, patch: { pinned?: boolean; archived?: boolean }) => {
+    const client = clientRef.current;
+    if (!client) return;
+    try {
+      await client.request("session/updateMeta", { sessionId, ...patch });
+      if (client === clientRef.current && patch.archived === true && activeSessionRef.current === sessionId) {
+        const next = sessionsRef.current.find((s) => s.id !== sessionId && s.archivedAt === undefined);
+        if (next) await selectSession(next.id);
+        else enterNewSessionDraft();
+      }
+    } catch (error) {
+      if (client === clientRef.current) setBannerError(error instanceof Error ? error.message : String(error));
+    }
+  };
+
   const sidebarContent = (
     <div className="flex h-full flex-col bg-surface">
       <div className="sw-safe-top flex items-center justify-between gap-2 border-b border-border px-3 pb-3">
@@ -1202,22 +1242,34 @@ export function App() {
           type="button"
           onClick={() => setDrawerOpen(false)}
           aria-label={t("error.dismiss")}
-          className="rounded p-1 text-muted hover:text-fg lg:hidden"
+          className="grid size-10 place-items-center rounded-lg text-muted hover:text-fg lg:hidden"
         >
           <X className="size-4" />
         </button>
       </div>
 
       <div className="flex flex-col gap-2 p-2.5">
-        <button
-          type="button"
-          disabled={!connected}
-          onClick={enterNewSessionDraft}
-          className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-xs font-medium text-accent-fg hover:opacity-90 disabled:opacity-40"
-        >
-          <Plus className="size-3.5" aria-hidden="true" />
-          <span>{t("sidebar.newSession")}</span>
-        </button>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            disabled={!connected}
+            onClick={enterNewSessionDraft}
+            className="inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-fg hover:opacity-90 disabled:opacity-40"
+          >
+            <Plus className="size-3.5" aria-hidden="true" />
+            <span>{t("sidebar.newSession")}</span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={showArchive}
+            aria-label={t("sidebar.archived")}
+            onClick={() => setShowArchive((v) => !v)}
+            className="grid size-11 place-items-center rounded-lg border border-border hover:bg-surface-2 aria-pressed:bg-surface-2"
+          >
+            <Archive className="size-4" aria-hidden="true" />
+          </button>
+        </div>
+        {showArchive && <h2 className="text-sm font-medium">{t("sidebar.archived")}</h2>}
         <div className="relative">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted" />
           <input
@@ -1226,61 +1278,29 @@ export function App() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t("sidebar.searchPlaceholder")}
-            className="w-full rounded-lg border border-border bg-bg py-1.5 pr-2.5 pl-8 text-xs text-fg outline-none focus:border-accent"
+            className="min-h-10 w-full rounded-lg border border-border bg-bg py-1.5 pr-2.5 pl-8 text-sm text-fg outline-none focus:border-accent"
           />
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-        {visibleSessions.length === 0 ? (
-          <p className="px-2 py-6 text-center text-xs text-muted">{t("sidebar.empty")}</p>
-        ) : (
-          <div className="flex flex-col gap-0.5">
-            {visibleSessions.map((session) => {
-              const selected = session.id === activeSessionId;
-              const pending = pendingCountFor(session.id);
-              const isRunning = session.lastTurn?.status === "running";
-              const title = session.title.trim().length > 0 ? session.title : t("sidebar.untitled");
-              return (
-                <div
-                  key={session.id}
-                  className={`group flex items-center gap-1 rounded-lg px-2 py-2 text-xs transition ${
-                    selected ? "bg-surface-2 text-fg" : "text-muted hover:bg-surface-2/60 hover:text-fg"
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => void selectSession(session.id)}
-                    className="flex min-w-0 flex-1 flex-col text-left"
-                  >
-                    <span className="flex items-center gap-1.5">
-                      {isRunning ? (
-                        <Loader2 className="size-3 shrink-0 animate-spin text-ok" aria-label={t("sidebar.running")} />
-                      ) : null}
-                      <span className="truncate font-medium">{title}</span>
-                    </span>
-                    {pending > 0 ? (
-                      <span className="mt-0.5 text-[10px] text-warn">
-                        {t("sidebar.pendingCount", { count: pending })}
-                      </span>
-                    ) : null}
-                  </button>
-                  {permits(session, "session/delete") && (
-                    <button
-                      type="button"
-                      aria-label={t("sidebar.deleteSession")}
-                      onClick={() => setDeleteTarget(session)}
-                      className="rounded p-1 text-muted opacity-70 transition hover:text-danger focus-visible:opacity-100 lg:opacity-0 lg:group-hover:opacity-100"
-                    >
-                      <Trash2 className="size-3" />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+      <SessionNavigation
+        key={showArchive ? "archive" : "recent"}
+        sessions={sessions}
+        activeSessionId={activeSessionId}
+        query={query}
+        showArchive={showArchive}
+        t={t}
+        pendingCountFor={pendingCountFor}
+        selectSession={selectSession}
+        permits={permits}
+        connected={connected}
+        updateMeta={updateMeta}
+        onDelete={(session, trigger) => {
+          deleteTrigger.current = trigger;
+          setDeleteError(null);
+          setDeleteTarget(session);
+        }}
+      />
 
       <div className="sw-safe-bottom flex flex-col gap-2 border-t border-border px-3 pt-3 text-xs">
         <div className="flex items-center gap-2" role="status">
@@ -1302,7 +1322,7 @@ export function App() {
             <button
               type="button"
               onClick={toggleLocale}
-              className="inline-flex items-center gap-1 rounded-full bg-surface-2/75 px-2.5 py-1 text-[11px] text-fg transition hover:bg-surface-2"
+              className="inline-flex min-h-10 items-center gap-1 rounded-full bg-surface-2/75 px-2.5 py-1 text-xs text-fg transition hover:bg-surface-2"
             >
               <Languages className="size-3 text-muted" aria-hidden="true" />
               <span>{locale === "zh-CN" ? "EN" : "中文"}</span>
@@ -1311,7 +1331,7 @@ export function App() {
               type="button"
               onClick={toggleTheme}
               aria-label={theme === "dark" ? t("sidebar.themeLight") : t("sidebar.themeDark")}
-              className="rounded-full bg-surface-2/75 p-1.5 text-fg transition hover:bg-surface-2"
+              className="grid size-10 place-items-center rounded-full bg-surface-2/75 text-fg transition hover:bg-surface-2"
             >
               {theme === "dark" ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
             </button>
@@ -1320,7 +1340,7 @@ export function App() {
             type="button"
             onClick={handleLogout}
             aria-label={t("conn.logout")}
-            className="inline-flex items-center gap-1 rounded-full bg-surface-2/75 px-2.5 py-1.5 text-[11px] text-muted transition hover:bg-danger-bg hover:text-danger"
+            className="inline-flex min-h-10 items-center gap-1 rounded-full bg-surface-2/75 px-2.5 py-1.5 text-xs text-muted transition hover:bg-danger-bg hover:text-danger"
           >
             <LogOut className="size-3" aria-hidden="true" />
           </button>
@@ -1331,269 +1351,80 @@ export function App() {
 
   return (
     <ArtifactSandboxContext.Provider value={artifactSandboxUrl}>
-      <div className="flex h-dvh w-full overflow-hidden bg-bg text-fg">
+      <div className="sw-screen flex h-dvh w-full overflow-hidden bg-bg text-fg">
         <aside className="hidden w-64 shrink-0 border-r border-border lg:block">{sidebarContent}</aside>
 
-        {drawerOpen ? (
-          <div
-            className="fixed inset-0 z-40 flex lg:hidden"
-            role="dialog"
-            aria-modal="true"
-            aria-label={t("sidebar.menu")}
-          >
-            <div className="w-72 max-w-[85vw] border-r border-border shadow-2xl">{sidebarContent}</div>
-            <button
-              type="button"
-              aria-label={t("error.dismiss")}
-              className="flex-1 bg-black/50 backdrop-blur-xs"
-              onClick={() => setDrawerOpen(false)}
-            />
-          </div>
-        ) : null}
-
-        <main className="flex min-w-0 flex-1 flex-col">
-          <header className="sw-safe-top flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface px-3 pb-2.5 sm:px-4">
-            <div className="flex min-w-0 items-center gap-2">
-              <button
-                type="button"
-                aria-label={t("sidebar.menu")}
-                onClick={() => setDrawerOpen(true)}
-                className="rounded-md p-1.5 text-fg hover:bg-surface-2 lg:hidden"
-              >
-                <Menu className="size-4" />
-              </button>
-              <span className="truncate text-sm font-medium text-fg">
-                {activeSession ? activeSession.title.trim() || t("sidebar.untitled") : t("sidebar.newSession")}
-              </span>
-            </div>
-
-            {activeSession !== null ? (
-              <div className="sw-no-scrollbar flex max-w-full flex-nowrap items-center gap-1.5 overflow-x-auto text-xs">
-                {hasSwarmPlugin ? (
-                  <div role="tablist" className="inline-flex shrink-0 rounded-full bg-surface-2/85 p-0.5">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={activeTab === "chat"}
-                      onClick={() => setActiveTab("chat")}
-                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition ${
-                        activeTab === "chat" ? "bg-surface text-fg shadow-xs" : "text-muted hover:text-fg"
-                      }`}
-                    >
-                      <MessageSquare className="size-3" aria-hidden="true" />
-                      <span>{t("chat.tabChat")}</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={activeTab === "swarm"}
-                      onClick={() => setActiveTab("swarm")}
-                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition ${
-                        activeTab === "swarm" ? "bg-surface text-fg shadow-xs" : "text-muted hover:text-fg"
-                      }`}
-                    >
-                      <Users className="size-3" aria-hidden="true" />
-                      <span>{t("chat.tabSwarm")}</span>
-                    </button>
-                  </div>
-                ) : null}
-
-                {activeCan("session/setModel") && allModels.length > 0 ? (
-                  <select
-                    aria-label={t("newSession.model")}
-                    disabled={!connected}
-                    value={activeSession.modelId}
-                    onChange={(e) => {
-                      const nextModelId = e.target.value as ModelId;
-                      const chosen = allModels.find((m) => m.model.id === nextModelId)?.model;
-                      const nextReason: ReasoningLevel =
-                        chosen &&
-                        activeSession.reasoning !== "off" &&
-                        chosen.reasoningLevels.includes(activeSession.reasoning)
-                          ? activeSession.reasoning
-                          : "off";
-                      void clientRef.current
-                        ?.request("session/setModel", {
-                          sessionId: activeSession.id,
-                          modelId: nextModelId,
-                          reasoning: nextReason,
-                        })
-                        .catch((err: unknown) => setBannerError(err instanceof Error ? err.message : String(err)));
-                    }}
-                    className="max-w-44 shrink-0 truncate rounded-md border border-border bg-bg px-2 py-1 text-[11px] text-fg outline-none disabled:opacity-50"
-                  >
-                    {activeModel === null ? (
-                      <option value={activeSession.modelId} disabled>
-                        {activeSession.modelId}
-                      </option>
-                    ) : null}
-                    {allModels.map(({ model, providerName }) => (
-                      <option key={model.id} value={model.id}>
-                        {model.name} ({providerName})
-                      </option>
-                    ))}
-                  </select>
-                ) : null}
-
-                {activeCan("session/setModel") && activeModel && activeModel.reasoningLevels.length > 0 ? (
-                  <select
-                    aria-label={t("newSession.reasoning")}
-                    disabled={!connected}
-                    value={activeSession.reasoning}
-                    onChange={(e) => {
-                      const nextReason = e.target.value as ReasoningLevel;
-                      void clientRef.current
-                        ?.request("session/setModel", {
-                          sessionId: activeSession.id,
-                          modelId: activeSession.modelId,
-                          protocol: activeSession.protocol,
-                          reasoning: nextReason,
-                        })
-                        .catch((err: unknown) => setBannerError(err instanceof Error ? err.message : String(err)));
-                    }}
-                    className="shrink-0 rounded-md border border-border bg-bg px-2 py-1 text-[11px] text-fg outline-none disabled:opacity-50"
-                  >
-                    <option value="off">{t("chat.reasoning.off")}</option>
-                    {activeModel.reasoningLevels.map((lvl) => (
-                      <option key={lvl} value={lvl}>
-                        {REASONING_KEYS[lvl] !== undefined ? t(REASONING_KEYS[lvl]) : lvl}
-                      </option>
-                    ))}
-                  </select>
-                ) : null}
-
-                {!externalReadOnly && (
-                  <select
-                    aria-label={t("chat.permissionMode")}
-                    disabled={!connected || permMode === null}
-                    value={permMode ?? ""}
-                    onChange={(e) => {
-                      const capturedId = activeSession.id;
-                      const next = e.target.value as PermissionMode;
-                      const client = clientRef.current;
-                      if (!client || !permissions?.allowedModes.includes(next) || next === permissions.mode) return;
-                      const seq = ++auxiliary.current.mode;
-                      setPermissions(undefined);
-                      void client.request("permission/setMode", { sessionId: capturedId, mode: next }).then(
-                        (result) => {
-                          if (
-                            clientRef.current === client &&
-                            activeSessionRef.current === capturedId &&
-                            seq === auxiliary.current.mode
-                          )
-                            setPermissions(result);
-                        },
-                        (err: unknown) => {
-                          if (
-                            clientRef.current !== client ||
-                            activeSessionRef.current !== capturedId ||
-                            seq !== auxiliary.current.mode
-                          )
-                            return;
-                          setBannerError(err instanceof Error ? err.message : String(err));
-                          readPermissions(client, capturedId);
-                        },
-                      );
-                    }}
-                    className="shrink-0 rounded-md border border-border bg-bg px-2 py-1 text-[11px] text-fg outline-none disabled:opacity-50"
-                  >
-                    {permMode === null ? (
-                      <option value="" disabled>
-                        {t("chat.modeLoading")}
-                      </option>
-                    ) : null}
-                    {permissions?.allowedModes.map((m) => (
-                      <option key={m} value={m}>
-                        {t(PERM_KEYS[m])}
-                      </option>
-                    ))}
-                    {permMode !== null && !permissions?.allowedModes.includes(permMode) ? (
-                      <option value={permMode} disabled>
-                        {t(PERM_KEYS[permMode])}
-                      </option>
-                    ) : null}
-                  </select>
-                )}
-              </div>
-            ) : (
-              <div className="sw-no-scrollbar flex max-w-full flex-nowrap items-center gap-1.5 overflow-x-auto text-xs">
-                {projects.length > 0 ? (
-                  <select
-                    aria-label={t("newSession.project")}
-                    disabled={!connected}
-                    value={newProjectId}
-                    onChange={(e) => setNewProjectId(e.target.value)}
-                    className="max-w-36 shrink-0 truncate rounded-md border border-border bg-bg px-2 py-1 text-[11px] text-fg outline-none disabled:opacity-50"
-                  >
-                    <option value="">{t("sidebar.noProject")}</option>
-                    {projects.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                ) : null}
-
-                {allModels.length > 0 ? (
-                  <select
-                    aria-label={t("newSession.model")}
-                    disabled={!connected}
-                    value={newModelId}
-                    onChange={(e) => {
-                      setNewModelId(e.target.value);
-                      const chosen = allModels.find((m) => m.model.id === e.target.value)?.model;
-                      setNewReasoning(chosen ? pickDefaultReasoning(chosen.reasoningLevels) : "off");
-                    }}
-                    className="max-w-44 shrink-0 truncate rounded-md border border-border bg-bg px-2 py-1 text-[11px] text-fg outline-none disabled:opacity-50"
-                  >
-                    {allModels.map(({ model, providerName }) => (
-                      <option key={model.id} value={model.id}>
-                        {model.name} ({providerName})
-                      </option>
-                    ))}
-                  </select>
-                ) : null}
-
-                {draftModel && draftModel.reasoningLevels.length > 0 ? (
-                  <select
-                    aria-label={t("newSession.reasoning")}
-                    disabled={!connected}
-                    value={newReasoning}
-                    onChange={(e) => setNewReasoning(e.target.value as ReasoningLevel)}
-                    className="shrink-0 rounded-md border border-border bg-bg px-2 py-1 text-[11px] text-fg outline-none disabled:opacity-50"
-                  >
-                    <option value="off">{t("chat.reasoning.off")}</option>
-                    {draftModel.reasoningLevels.map((lvl) => (
-                      <option key={lvl} value={lvl}>
-                        {REASONING_KEYS[lvl] !== undefined ? t(REASONING_KEYS[lvl]) : lvl}
-                      </option>
-                    ))}
-                  </select>
-                ) : null}
-
-                <select
-                  aria-label={t("chat.permissionMode")}
-                  disabled={!connected || !defaults}
-                  value={effectiveDraftPermMode ?? ""}
-                  onChange={(e) => setDraftPermMode(e.target.value as PermissionMode)}
-                  className="shrink-0 rounded-md border border-border bg-bg px-2 py-1 text-[11px] text-fg outline-none disabled:opacity-50"
+        <main className="flex min-w-0 flex-1 flex-col overflow-y-auto">
+          <header className="sw-safe-top flex shrink-0 flex-col gap-1.5 border-b border-border bg-surface px-3 pb-2 sm:flex-row sm:items-center sm:gap-3 sm:px-4">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
+                <SheetTrigger
+                  aria-label={t("sidebar.menu")}
+                  className="grid size-10 shrink-0 place-items-center rounded-xl text-fg hover:bg-surface-2 lg:hidden"
                 >
-                  {effectiveDraftPermMode === null ? (
-                    <option value="" disabled>
-                      {t("chat.modeLoading")}
-                    </option>
-                  ) : null}
-                  {defaults?.allowedModes.map((m) => (
-                    <option key={m} value={m}>
-                      {t(PERM_KEYS[m])}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                  <Menu className="size-5" aria-hidden="true" />
+                </SheetTrigger>
+                <SheetContent
+                  side="left"
+                  modal
+                  initialFocus={drawerTitle}
+                  className="top-0 w-80 max-w-[90vw] gap-0 border-r border-border bg-surface pl-[env(safe-area-inset-left)] text-fg"
+                >
+                  <SheetTitle ref={drawerTitle} tabIndex={-1} className="sr-only">
+                    {t("sidebar.menu")}
+                  </SheetTitle>
+                  {sidebarContent}
+                </SheetContent>
+              </Sheet>
+              <span className="min-w-0 flex-1 truncate text-sm font-medium text-fg">
+                {activeSession
+                  ? activeSession.title.trim() || t("sidebar.untitled")
+                  : newProject
+                    ? t("newSession.projectTitle", { project: newProject.name })
+                    : t("sidebar.newSession")}
+              </span>
+              {activeSession && hasSwarmPlugin && (
+                <div className="inline-flex shrink-0 rounded-full bg-surface-2 p-0.5">
+                  {(["chat", "swarm"] as const).map((tab) => {
+                    const Icon = tab === "chat" ? MessageSquare : Users;
+                    return (
+                      <button
+                        type="button"
+                        key={tab}
+                        aria-pressed={activeTab === tab}
+                        onClick={() => setActiveTab(tab)}
+                        className="inline-flex min-h-9 items-center gap-1 rounded-full px-2.5 text-xs text-muted transition-colors aria-pressed:bg-surface aria-pressed:text-fg aria-pressed:shadow-xs"
+                      >
+                        <Icon className="size-3.5" aria-hidden="true" />
+                        {t(tab === "chat" ? "chat.tabChat" : "chat.tabSwarm")}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+            {externalReadOnly ? (
+              <span className="truncate text-xs text-muted">{t("chat.externalLabel")}</span>
+            ) : (
+              <SessionSettings
+                key={activeSessionId ?? "draft"}
+                t={t}
+                models={allModels}
+                selection={modelChoice}
+                permission={effectiveMode}
+                capabilities={activeSession ? permissions : defaults}
+                disabled={!connected || sending}
+                {...(!activeSession ? { project: { id: newProjectId, projects, onChange: setNewProjectId } } : {})}
+                onModel={selectModel}
+                onPermission={selectPermission}
+                retryPermission={() => {
+                  if (clientRef.current) readPermissions(clientRef.current, activeSessionId);
+                }}
+              />
             )}
           </header>
 
-          {connected && (activeSessionId === null ? defaults : permissions) === null ? (
+          {connected && !externalReadOnly && (activeSessionId === null ? defaults : permissions) === null ? (
             <button
               type="button"
               className="border-b border-border px-3 py-2 text-sm text-danger"
@@ -1803,7 +1634,7 @@ export function App() {
                   {t("chat.externalExecutor")}
                 </div>
               ) : (
-                <div className="sw-safe-bottom bg-bg px-3 pt-1 sm:px-4">
+                <div className="sw-composer sw-safe-bottom max-h-[45dvh] shrink-0 overflow-y-auto bg-bg px-3 pt-1 sm:px-4">
                   <div className="mx-auto flex max-w-3xl flex-col gap-2 rounded-3xl bg-surface p-3 shadow-sm ring-1 ring-border transition-[box-shadow,ring-color] duration-150 focus-within:shadow-md focus-within:ring-muted/45">
                     {draft.conflict && (
                       <div role="alert" className="flex min-w-0 flex-col gap-2 text-sm">
@@ -1980,7 +1811,7 @@ export function App() {
                       />
                       <button
                         type="button"
-                        className="mr-auto rounded-full p-2 text-muted hover:bg-surface-2 hover:text-fg disabled:opacity-40"
+                        className="mr-auto grid size-10 place-items-center rounded-full text-muted hover:bg-surface-2 hover:text-fg disabled:opacity-40"
                         aria-label={t("upload.add")}
                         title={t("upload.add")}
                         disabled={
@@ -1999,7 +1830,7 @@ export function App() {
                             type="button"
                             disabled={sending || draftBlocked || !hasInput || !connected}
                             onClick={() => void handleSend("queue")}
-                            className="rounded-full bg-surface-2 px-3 py-1.5 text-xs text-fg transition hover:opacity-90 disabled:opacity-40"
+                            className="min-h-10 rounded-full bg-surface-2 px-3 py-1.5 text-xs text-fg transition hover:opacity-90 disabled:opacity-40"
                           >
                             {t("chat.queue")}
                           </button>
@@ -2007,7 +1838,7 @@ export function App() {
                             type="button"
                             disabled={sending || draftBlocked || !hasInput || !connected}
                             onClick={() => void handleSend("steer")}
-                            className="rounded-full bg-surface-2 px-3 py-1.5 text-xs text-fg transition hover:opacity-90 disabled:opacity-40"
+                            className="min-h-10 rounded-full bg-surface-2 px-3 py-1.5 text-xs text-fg transition hover:opacity-90 disabled:opacity-40"
                           >
                             {t("chat.steer")}
                           </button>
@@ -2015,7 +1846,7 @@ export function App() {
                             type="button"
                             disabled={!connected || stopping || !activeCan("turn/interrupt")}
                             onClick={() => void handleStop()}
-                            className="inline-flex items-center gap-1 rounded-full bg-danger-bg px-3.5 py-1.5 text-xs text-danger transition hover:opacity-90 disabled:opacity-40"
+                            className="inline-flex min-h-10 items-center gap-1 rounded-full bg-danger-bg px-3.5 py-1.5 text-xs text-danger transition hover:opacity-90 disabled:opacity-40"
                           >
                             <Square className="size-2.5 fill-current" aria-hidden="true" />
                             <span>{stopping ? t("chat.stopping") : t("chat.stop")}</span>
@@ -2032,7 +1863,7 @@ export function App() {
                             (activeSession === null && allModels.length === 0)
                           }
                           onClick={() => void handleSend("normal")}
-                          className="inline-flex items-center gap-1.5 rounded-full bg-accent px-4 py-1.5 text-xs text-accent-fg shadow-xs transition hover:opacity-90 disabled:opacity-40"
+                          className="inline-flex min-h-10 items-center gap-1.5 rounded-full bg-accent px-4 py-1.5 text-sm text-accent-fg shadow-xs transition hover:opacity-90 disabled:opacity-40"
                         >
                           <Send className="size-3.5" aria-hidden="true" />
                           <span>{t("chat.send")}</span>
@@ -2046,51 +1877,49 @@ export function App() {
           )}
         </main>
 
-        {deleteTarget !== null ? (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="sw-delete-session-title"
+        <Dialog
+          open={deleteTarget !== null}
+          onOpenChange={(open) => {
+            if (!open && !deleting) setDeleteTarget(null);
+          }}
+        >
+          <DialogContent
+            initialFocus={deleteCancel}
+            finalFocus={deleteTrigger}
+            className="top-1/2 w-[calc(100%-1.5rem)] max-w-sm gap-3 rounded-2xl border border-border bg-surface p-5 text-fg"
           >
-            <button
-              type="button"
-              aria-label={t("sidebar.cancel")}
-              onClick={() => {
-                if (!deleting) setDeleteTarget(null);
-              }}
-              className="absolute inset-0 cursor-default"
-            />
-            <div className="relative z-10 w-full max-w-sm rounded-3xl bg-surface p-5 shadow-2xl ring-1 ring-border">
-              <h2 id="sw-delete-session-title" className="text-sm font-semibold text-fg">
-                {t("sidebar.deleteSession")}
-              </h2>
-              <p className="mt-2 break-words text-xs text-muted">
-                {t("sidebar.deleteConfirm", {
-                  title: deleteTarget.title.trim() || t("sidebar.untitled"),
-                })}
+            <DialogTitle>{t("sidebar.deleteSession")}</DialogTitle>
+            <DialogDescription className="break-words text-sm text-muted">
+              {t("sidebar.deleteConfirm", { title: deleteTarget?.title.trim() || t("sidebar.untitled") })}
+            </DialogDescription>
+            {deleteError && (
+              <p role="alert" className="break-words text-sm text-danger">
+                {deleteError}
               </p>
-              <div className="mt-4 flex justify-end gap-2 text-xs">
-                <button
-                  type="button"
-                  disabled={deleting}
-                  onClick={() => setDeleteTarget(null)}
-                  className="rounded-lg border border-border px-3 py-1.5 text-fg hover:bg-surface-2 disabled:opacity-50"
-                >
-                  {t("sidebar.cancel")}
-                </button>
-                <button
-                  type="button"
-                  disabled={deleting || !connected}
-                  onClick={() => void handleDeleteSession(deleteTarget)}
-                  className="rounded-full bg-danger-solid px-3.5 py-1.5 text-white transition hover:opacity-90 disabled:opacity-50"
-                >
-                  {t("sidebar.confirmDelete")}
-                </button>
-              </div>
+            )}
+            <div className="flex justify-end gap-2 text-sm">
+              <button
+                ref={deleteCancel}
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
+                className="min-h-11 rounded-xl border border-border px-4 text-fg hover:bg-surface-2 disabled:opacity-50"
+              >
+                {t("sidebar.cancel")}
+              </button>
+              <button
+                type="button"
+                disabled={deleting || !connected}
+                onClick={() => {
+                  if (deleteTarget) void handleDeleteSession(deleteTarget);
+                }}
+                className="min-h-11 rounded-xl bg-danger-solid px-4 text-white hover:opacity-90 disabled:opacity-50"
+              >
+                {t("sidebar.confirmDelete")}
+              </button>
             </div>
-          </div>
-        ) : null}
+          </DialogContent>
+        </Dialog>
       </div>
     </ArtifactSandboxContext.Provider>
   );

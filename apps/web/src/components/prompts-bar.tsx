@@ -64,7 +64,7 @@ function ClarificationCard({
     setError(null);
     setSelected((prev) => {
       const cur = prev[qId] ?? [];
-      if (!multiple) return { ...prev, [qId]: cur[0] === val ? [] : [val] };
+      if (!multiple) return { ...prev, [qId]: [val] };
       return { ...prev, [qId]: cur.includes(val) ? cur.filter((x) => x !== val) : [...cur, val] };
     });
   };
@@ -119,37 +119,52 @@ function ClarificationCard({
         {item.questions.map((q) => {
           const picked = selected[q.id] ?? [];
           return (
-            <div key={q.id} className="flex min-w-0 flex-col gap-1.5">
-              <div className="break-words font-medium text-fg">
+            <fieldset key={q.id} disabled={busy || !connected} className="flex min-w-0 flex-col gap-1.5">
+              <legend className="mb-1 break-words text-sm font-medium text-fg">
                 {q.title}
                 {q.required ? <span className="ml-1 text-danger">*</span> : null}
-              </div>
+                {q.options?.length ? (
+                  <span className="ml-1.5 text-xs font-normal text-muted">
+                    {t(q.multiple ? "clarify.chooseMultiple" : "clarify.chooseOne")}
+                  </span>
+                ) : null}
+              </legend>
               {q.description ? <p className="break-words text-muted">{q.description}</p> : null}
               {q.options && q.options.length > 0 ? (
                 <div className="flex flex-wrap gap-1.5">
                   {q.options.map((opt) => {
                     const active = picked.includes(opt.value);
                     return (
-                      <button
+                      <label
                         key={opt.value}
-                        type="button"
-                        disabled={busy || !connected}
-                        onClick={() => toggle(q.id, opt.value, q.multiple === true)}
-                        className={`flex max-w-full flex-col rounded-md border px-2.5 py-1 text-left break-words transition disabled:opacity-50 ${
-                          active
-                            ? "border-accent bg-accent text-accent-fg"
-                            : "border-border bg-surface-2 text-fg hover:border-muted"
-                        }`}
+                        className={`flex min-h-10 min-w-0 max-w-full cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-sm transition-colors has-[:disabled]:opacity-50 ${active ? "border-accent bg-accent-muted text-fg" : "border-border bg-bg text-fg hover:border-muted"}`}
                       >
-                        <span className="break-words">{opt.label}</span>
-                        {opt.description ? (
-                          <span className={`break-words text-[10px] ${active ? "opacity-80" : "text-muted"}`}>
-                            {opt.description}
-                          </span>
-                        ) : null}
-                      </button>
+                        <input
+                          type={q.multiple ? "checkbox" : "radio"}
+                          name={`${item.id}:${q.id}`}
+                          value={opt.value}
+                          className="size-4 shrink-0 accent-accent"
+                          checked={active}
+                          onChange={() => toggle(q.id, opt.value, q.multiple === true)}
+                        />
+                        <span className="min-w-0 break-words">
+                          {opt.label}
+                          {opt.description ? (
+                            <span className="mt-0.5 block text-xs text-muted">{opt.description}</span>
+                          ) : null}
+                        </span>
+                      </label>
                     );
                   })}
+                  {!q.multiple && picked.length > 0 ? (
+                    <button
+                      type="button"
+                      className="min-h-10 px-2 text-muted underline hover:text-fg"
+                      onClick={() => setSelected((prev) => ({ ...prev, [q.id]: [] }))}
+                    >
+                      {t("clarify.clearChoice")}
+                    </button>
+                  ) : null}
                 </div>
               ) : null}
               {q.allowCustom !== false || !q.options || q.options.length === 0 ? (
@@ -172,7 +187,7 @@ function ClarificationCard({
                   </span>
                 </>
               ) : null}
-            </div>
+            </fieldset>
           );
         })}
       </div>
@@ -360,7 +375,7 @@ export function PromptsBar({
   if (approvals.length === 0 && clarifications.length === 0 && plans.length === 0) return null;
 
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-3 pb-2 sm:px-4">
+    <div className="sw-prompts mx-auto flex max-h-[48dvh] w-full max-w-3xl shrink-0 flex-col gap-2 overflow-y-auto px-3 py-2 sm:px-4">
       {approvals.map((item) => {
         const busy = busyIds.has(item.id);
         const cardError = errorsById[item.id];
