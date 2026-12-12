@@ -22,6 +22,7 @@ import { test } from "node:test";
 import { Context } from "@deepseek-ai/cordis";
 import { newId, type SessionId, type StepId, type TurnId } from "@sokami/contracts";
 import { sha256Hex } from "@sokami/text-io";
+import { BeforeImages } from "./before-images.ts";
 import { isGitLfsPointerBytes } from "./git-snapshot.ts";
 import { initial } from "./migrations/0001-initial.ts";
 import { invalidateLegacyAbsoluteGitSnapshots } from "./migrations/0002-invalidate-legacy-absolute-git-snapshots.ts";
@@ -129,6 +130,68 @@ function makeExecCtx(sessionId: SessionId, turnId: TurnId, cwd: string) {
     onDelta: () => {},
   };
 }
+
+test("large turn originals spill without leaving user content in a named file and reject damaged or closed reads", async () => {
+  const h = makeHarness();
+  const scratch = join(h.root, "scratch");
+  const images = new BeforeImages(scratch);
+  try {
+    const fit = await images.keep(Buffer.alloc(4 * 1024 * 1024, 1));
+    assert.ok(fit instanceof Uint8Array);
+    const first = await images.keep(Buffer.from("one"));
+    const last = await images.keep(Buffer.from("two"));
+    assert.ok(!(first instanceof Uint8Array));
+    assert.deepEqual(readdirSync(scratch), []);
+    assert.equal(Buffer.from(await images.read(last)).toString(), "two");
+    assert.equal(Buffer.from(await images.read(first)).toString(), "one");
+    await assert.rejects(images.read({ ...first, hash: "0".repeat(64) }), /checksum/);
+    await assert.rejects(images.read({ ...first, byteLength: 10 }), /Truncated/);
+    await images.close();
+    await assert.rejects(images.read(last), /closed/);
+    assert.deepEqual(readdirSync(scratch), []);
+  } finally {
+    await images.close();
+    h.cleanup();
+  }
+});
+
+test("over-memory originals remain reversible and a failed spill never becomes an added file", async () => {
+  for (const blocked of [false, true]) {
+    const h = makeHarness();
+    try {
+      const cwd = join(h.root, "plain");
+      mkdirSync(cwd);
+      if (blocked) writeFileSync(join(h.root, "scratch"), "occupied");
+      const ctx = makeExecCtx(newId("ses"), newId("trn"), cwd);
+      h.addSession(ctx.sessionId);
+      const paths = ["a", "b", "c"];
+      const original = Buffer.alloc(2 * 1024 * 1024, 0);
+      for (const path of paths) writeFileSync(join(cwd, path), original);
+      h.service.onTurnStarted(ctx);
+      await h.service.onBeforeToolExecute({
+        toolName: "edit",
+        category: "write",
+        target: { kind: "write_file", paths, summary: "bulk" },
+        ctx,
+      });
+      const last = join(cwd, "c");
+      writeFileSync(last, "updated");
+      h.service.onToolWritten(ctx, "edit", last, sha256Hex(original), sha256Hex("updated"));
+      await h.service.onTurnFinishing(ctx);
+      const row = h.service.list(ctx.sessionId, ctx.turnId).files.find((f) => f.display === "c");
+      assert.equal(row?.status, "modified");
+      assert.equal(row.stored, !blocked);
+      if (blocked) assert.equal(row.unstoredReason, "incomplete");
+      const result = await h.service.undo(ctx.sessionId, ctx.turnId, { paths: ["c"], force: true });
+      assert.equal(result.changedCount, blocked ? 0 : 1);
+      assert.deepEqual(readFileSync(last), blocked ? Buffer.from("updated") : original);
+      await h.service.deleteSession(ctx.sessionId);
+      assert.equal(existsSync(join(h.root, "changes", ctx.sessionId)), false);
+    } finally {
+      h.cleanup();
+    }
+  }
+});
 
 test("interleaved edits and parallel commands require continuous write versions to claim a file", async () => {
   const h = makeHarness();

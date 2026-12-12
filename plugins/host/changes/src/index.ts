@@ -100,6 +100,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     now: Date.now,
     logWarn: (message, fields) => logger.warn(message, fields),
   });
+  ctx.effect(() => () => service.closeCaptures());
 
   // Clean up any orphaned snapshot directories left by deleted sessions and crash-orphaned scratch snapshots.
   const validSessions = new Set<string>(ctx.sessions.list().map((summary) => summary.id));

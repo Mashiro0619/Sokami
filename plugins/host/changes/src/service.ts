@@ -1,6 +1,7 @@
 // ChangesService (`ctx.changes`): dual-track turn change tracking, on-demand diffs, and conflict-aware reversible Undo/Redo.
 
-import { lstat, readFile, unlink } from "node:fs/promises";
+import type { Stats } from "node:fs";
+import { lstat, readFile, rm, unlink } from "node:fs/promises";
 import { resolve } from "node:path";
 import { type Context, Service } from "@deepseek-ai/cordis";
 import { KeyedMutex, type SessionId, SokamiError, type TurnId } from "@sokami/contracts";
@@ -8,6 +9,7 @@ import type { RpcService } from "@sokami/host-rpc";
 import type { SessionService } from "@sokami/host-sessions";
 import type { ToolExecutionContext, ToolTargetDescriptor } from "@sokami/host-tools";
 import { atomicWriteBytes, runWithFileLocks, sha256Hex } from "@sokami/text-io";
+import { type BeforeImage, BeforeImages, readSnapshotBytes } from "./before-images.ts";
 import { Checkpoints, readVersion } from "./checkpoints.ts";
 import { computeBufferDiff } from "./diff.ts";
 import {
@@ -48,8 +50,8 @@ export { canonicalChangePath } from "./paths.ts";
 
 interface ToolCapturedBefore {
   readonly path: string;
-  /** `null` means file did not exist prior to the turn. */
-  readonly beforeBuf: Uint8Array | null;
+  /** null = absent, undefined = unavailable. Never delete a file whose original was lost. */
+  readonly original: BeforeImage | null | undefined;
   readonly oversized: boolean;
   readonly overBudget?: boolean;
   /** `true` only when captured strictly before any non-`write`/`edit` mutating tool (e.g. `shell`) ran in this turn. */
@@ -67,6 +69,7 @@ interface ActiveTurnTrack {
   gitStartPromise: Promise<GitTurnScratch | null> | null;
   trackingFailure?: "baseline" | "comparison";
   readonly toolBefores: Map<string, ToolCapturedBefore>;
+  readonly images: BeforeImages;
   capturedBytes: number;
   readonly writes: Map<string, { origin: ChangeOrigin; initialHash: string | null; hash: string }>;
 }
@@ -125,6 +128,7 @@ export class ChangesService extends Service {
       shellCalls: 0,
       gitStartPromise: null,
       toolBefores: new Map(),
+      images: new BeforeImages(this.deps.scratchBaseDir),
       capturedBytes: 0,
       writes: new Map(),
     });
@@ -197,45 +201,40 @@ export class ChangesService extends Service {
         const mapKey = pathMapKey(canonical);
         if (track.toolBefores.has(mapKey)) continue;
         const inspectTarget = relToCwd !== null ? canonical : resolvedRaw;
+        const capture = { path: canonical, beforeExternalMutation, oversized: false };
+        let info: Stats;
         try {
-          const info = await lstat(inspectTarget);
-          if (info.isSymbolicLink() || !info.isFile()) continue;
-          if (info.size > this.maxFileBytes) {
-            track.toolBefores.set(mapKey, {
-              path: canonical,
-              beforeBuf: null,
-              oversized: true,
-              beforeExternalMutation,
-            });
-          } else if (info.size + track.capturedBytes > this.deps.store.remainingBytes(input.ctx.sessionId)) {
-            track.toolBefores.set(mapKey, {
-              path: canonical,
-              beforeBuf: null,
-              oversized: false,
-              overBudget: true,
-              beforeExternalMutation,
-            });
-          } else {
-            const buf = await readFile(inspectTarget);
-            track.capturedBytes += buf.byteLength;
-            track.toolBefores.set(mapKey, {
-              path: canonical,
-              beforeBuf: buf,
-              oversized: false,
-              beforeExternalMutation,
-            });
-          }
+          info = await lstat(inspectTarget);
         } catch (error) {
-          if (isMissingFsError(error)) {
-            track.toolBefores.set(mapKey, {
-              path: canonical,
-              beforeBuf: null,
-              oversized: false,
-              beforeExternalMutation,
-            });
+          track.toolBefores.set(mapKey, { ...capture, original: isMissingFsError(error) ? null : undefined });
+          continue;
+        }
+        if (info.isSymbolicLink() || !info.isFile()) continue;
+        if (info.size > this.maxFileBytes) {
+          track.toolBefores.set(mapKey, { ...capture, original: undefined, oversized: true });
+        } else if (info.size + track.capturedBytes > this.deps.store.remainingBytes(input.ctx.sessionId)) {
+          track.toolBefores.set(mapKey, { ...capture, original: undefined, overBudget: true });
+        } else {
+          track.capturedBytes += info.size;
+          try {
+            const original = await track.images.keep(await readSnapshotBytes(inspectTarget, info.size));
+            track.toolBefores.set(mapKey, { ...capture, original });
+          } catch (error) {
+            this.deps.logWarn?.("could not retain tool input", { sessionId: track.sessionId, error });
+            track.toolBefores.set(mapKey, { ...capture, original: undefined });
           }
         }
       }
+    }
+  }
+
+  private async readOriginal(track: ActiveTurnTrack, captured: ToolCapturedBefore) {
+    if (captured.original === null || captured.original === undefined) return captured.original;
+    try {
+      return await track.images.read(captured.original);
+    } catch (error) {
+      this.deps.logWarn?.("could not read tool input", { sessionId: track.sessionId, error });
+      return undefined;
     }
   }
 
@@ -263,7 +262,7 @@ export class ChangesService extends Service {
     if (track === undefined || !track.mutated) return;
 
     const scratch = track.gitStartPromise === null ? null : await track.gitStartPromise;
-    await this.enqueueSession(info.sessionId, async () => {
+    const persistTurn = this.enqueueSession(info.sessionId, async () => {
       if (this.deps.sessions.getSummary(info.sessionId) === undefined) {
         if (scratch) await this.cleanupActiveTurn(track);
         return;
@@ -419,6 +418,8 @@ export class ChangesService extends Service {
             const beforeSize = entry.beforeOid !== null ? await finished.readBlobSize(entry.beforeOid) : 0;
             if (
               rawToolBefore?.overBudget ||
+              (trustedToolBefore?.original &&
+                trustedToolBefore.original.byteLength > this.deps.store.remainingBytes(info.sessionId)) ||
               (!trustedToolBefore &&
                 beforeSize !== null &&
                 beforeSize <= this.maxFileBytes &&
@@ -437,18 +438,15 @@ export class ChangesService extends Service {
             let beforeBuf: Uint8Array | null = null;
             let beforeOversized = false;
             let beforeIncomplete = false;
-            if (entry.beforeOid === null && trustedToolBefore) {
-              // A user may have created the file after the turn's Git baseline. Undo must
-              // restore the bytes actually replaced by the first tool, never delete them.
-              beforeBuf = trustedToolBefore.beforeBuf;
+            const original = trustedToolBefore ? await this.readOriginal(track, trustedToolBefore) : undefined;
+            if (trustedToolBefore && (trustedToolBefore.oversized || original === undefined)) {
               beforeOversized = trustedToolBefore.oversized;
+              beforeIncomplete = !beforeOversized;
+            } else if (original !== undefined && original !== null) {
+              // A file created after the Git baseline may already contain a user's work.
+              beforeBuf = original;
             } else if (entry.beforeOid !== null) {
-              if (trustedToolBefore?.oversized) {
-                // File on disk before the turn exceeded `maxFileBytes` (e.g. smudged LFS binary whose index blob is 130B).
-                beforeOversized = true;
-              } else if (trustedToolBefore?.beforeBuf !== undefined && trustedToolBefore.beforeBuf !== null) {
-                beforeBuf = trustedToolBefore.beforeBuf;
-              } else if (beforeFiltered) {
+              if (beforeFiltered) {
                 // A filtered index entry has no recoverable original without a trusted direct tool capture.
                 beforeIncomplete = true;
               } else {
@@ -495,7 +493,7 @@ export class ChangesService extends Service {
                     });
                     continue;
                   } else {
-                    afterBuf = await readFile(entry.absPath);
+                    afterBuf = await readSnapshotBytes(entry.absPath, diskInfo.size);
                   }
                 } else {
                   afterIncomplete = true;
@@ -568,7 +566,10 @@ export class ChangesService extends Service {
       // When a file was captured by BOTH tracks, prefer the raw disk `beforeBuf` from the file-tool track so Windows
       // repos with `core.autocrlf=true` (whose copied `.git/index` points to an LF-normalized blob) still restore exact CRLF bytes.
       for (const [mapKey, captured] of track.toolBefores) {
-        if (captured.overBudget) {
+        if (
+          captured.overBudget ||
+          (captured.original && captured.original.byteLength > this.deps.store.remainingBytes(info.sessionId))
+        ) {
           await persist(mapKey, {
             path: captured.path,
             source: "tool",
@@ -586,7 +587,7 @@ export class ChangesService extends Service {
           await persist(mapKey, {
             path: captured.path,
             source: "tool",
-            status: captured.beforeBuf === null ? "added" : "modified",
+            status: captured.original === null ? "added" : "modified",
             beforeBuf: null,
             afterBuf: null,
             unstoredReason: "incomplete",
@@ -606,7 +607,7 @@ export class ChangesService extends Service {
             if (diskInfo.size > this.maxFileBytes) {
               afterOversized = true;
             } else {
-              afterBuf = await readFile(captured.path);
+              afterBuf = await readSnapshotBytes(captured.path, diskInfo.size);
             }
           } else {
             afterUnreadable = true;
@@ -617,11 +618,12 @@ export class ChangesService extends Service {
           }
         }
 
-        if (afterIsSymlink || afterUnreadable) {
+        const original = await this.readOriginal(track, captured);
+        if (afterIsSymlink || afterUnreadable || (!captured.oversized && original === undefined)) {
           await persist(mapKey, {
             path: captured.path,
             source: "tool",
-            status: captured.beforeBuf === null ? "added" : "modified",
+            status: captured.original === null ? "added" : "modified",
             beforeBuf: null,
             afterBuf: null,
             unstoredReason: "incomplete",
@@ -631,13 +633,13 @@ export class ChangesService extends Service {
 
         const oversized = captured.oversized || afterOversized;
         if (!oversized) {
-          const beforeHash = captured.beforeBuf === null ? null : sha256Hex(captured.beforeBuf);
+          const beforeHash = original ? sha256Hex(original) : null;
           const afterHash = afterBuf === null ? null : sha256Hex(afterBuf);
           if (beforeHash === afterHash) continue;
         }
 
         const status: ChangedFileStatus =
-          captured.beforeBuf === null && !captured.oversized
+          captured.original === null && !captured.oversized
             ? "added"
             : afterBuf === null && !afterOversized
               ? "deleted"
@@ -647,7 +649,7 @@ export class ChangesService extends Service {
           path: captured.path,
           source: "tool",
           status,
-          beforeBuf: oversized ? null : captured.beforeBuf,
+          beforeBuf: oversized ? null : (original ?? null),
           afterBuf: oversized ? null : afterBuf,
           ...(oversized ? { unstoredReason: "oversized" as const } : {}),
         });
@@ -669,6 +671,7 @@ export class ChangesService extends Service {
       );
       this.deps.rpc.notify("changes/updated", { sessionId: info.sessionId, turnId: info.turnId });
     });
+    await persistTurn.finally(() => track.images.close());
   }
 
   private requireSession(sessionId: SessionId): void {
@@ -1077,11 +1080,15 @@ export class ChangesService extends Service {
   }
 
   private async cleanupActiveTurn(track: ActiveTurnTrack): Promise<void> {
-    const scratch = track.gitStartPromise === null ? null : await track.gitStartPromise.catch(() => null);
-    if (scratch !== null) {
-      const finished = await finishGitTurnSnapshot(scratch).catch(() => null);
-      if (finished !== null) await finished.cleanup();
-    }
+    await track.images.close();
+    const scratch = await track.gitStartPromise;
+    if (scratch) await rm(scratch.scratchDir, { recursive: true, force: true });
+  }
+
+  async closeCaptures() {
+    const pending = Array.from(this.activeTurns.values());
+    this.activeTurns.clear();
+    await Promise.all(pending.map((track) => this.cleanupActiveTurn(track)));
   }
 
   deleteTurns(sessionId: SessionId, turnIds: readonly TurnId[], anchorId?: TurnId): Promise<readonly TurnId[]> {
