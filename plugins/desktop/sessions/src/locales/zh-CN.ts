@@ -90,6 +90,7 @@ export const zhCN = {
   "sessions.delete.cancel": "取消",
   "sessions.delete.confirm": "删除会话",
   "sessions.delete.failed": "无法删除会话。",
+  "sessions.delete.occupied": "此会话仍有未保存或待恢复的文件。请先在桌面处理，再重试删除。",
   "sessions.error.notFound": "这个会话已不存在。",
 } satisfies Dictionary<"sessions">;
 

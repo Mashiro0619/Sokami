@@ -26,6 +26,7 @@ import type {
 import type { Project } from "@sokami/host-projects/protocol";
 import type { QueuedMessage, SessionAction, SessionActionPolicy, SessionSummary } from "@sokami/host-sessions/protocol";
 import type { SwarmSnapshot, SwarmTaskStatus } from "@sokami/host-swarm/protocol";
+import { businessCode } from "@sokami/rpc";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@sokami/ui-desktop/components/dialog";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@sokami/ui-desktop/components/sheet";
 import { BOARD_PAGE_SIZE, createBoardDrafts, mergeBoard } from "@sokami/ui-desktop/lib/message-board";
@@ -1150,7 +1151,13 @@ export function App() {
       await client.request("session/delete", { sessionId: target.id });
       setDeleteTarget(null);
     } catch (error) {
-      setDeleteError(error instanceof Error ? error.message : String(error));
+      setDeleteError(
+        businessCode(error) === "session.workspace_in_use"
+          ? t("sidebar.workspaceOccupied")
+          : error instanceof Error
+            ? error.message
+            : String(error),
+      );
     } finally {
       setDeleting(false);
     }

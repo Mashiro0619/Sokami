@@ -32,13 +32,18 @@ test("working copy claims survive transport loss, reconnect and deferred local r
     restored = "client2" as ConnectionId;
   const contains = (path: string) => path.startsWith("F:/tree/");
   claims.update(original, { owner: "owner", paths: ["F:/tree/a", "F:/other/b"], recovery: false });
+  assert.ok(claims.blocks(contains));
+  assert.ok(!claims.blocks((path) => path.startsWith("F:/unknown/")));
   assert.deepEqual(claims.blockers(contains), ["unsaved editor (F:/tree/a)"]);
   claims.disconnect(original);
+  assert.ok(claims.blocks(contains));
   assert.deepEqual(claims.blockers(contains), ["offline editor (F:/tree/a)"]);
   claims.update(restored, { owner: "owner", paths: ["F:/tree/a"], recovery: true });
   claims.disconnect(original);
+  assert.ok(claims.blocks(contains));
   assert.deepEqual(claims.blockers(contains), ["pending recovery (F:/tree/a)"]);
   claims.update(restored, { owner: "owner", paths: [], recovery: true });
+  assert.ok(!claims.blocks(contains));
   assert.deepEqual(claims.blockers(contains), []);
 });
 

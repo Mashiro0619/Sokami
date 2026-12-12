@@ -2,6 +2,8 @@
 
 会话历史按页合并压缩记录和切换标记，增量带 `timelineUnchanged` 时保留当前时间线。收到要求重新同步的通知只重载对应会话。
 
+删除会话时，若独立目录仍有桌面上的未保存或待恢复文件，Host 返回 `session.workspace_in_use`。弹窗保持打开，处理文件后可重试。
+
 待发消息可展开查看原文、附件与暂停原因。Hook 拦截时保留队列条目，不改写输入框。确认后可以重试或移除，实际可选操作以当前会话权限为准。
 
 轻量、响应式的 Sokami 浏览器 Web 端，复用 `@sokami/rpc/browser` 与桌面端完全一致的 JSON-RPC 2.0 协议连接桌面 Host 或无界面守护进程（`apps/host/src/headless.ts`）。

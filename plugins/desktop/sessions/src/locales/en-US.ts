@@ -92,5 +92,6 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"sessions"> = 
   "sessions.delete.cancel": "Cancel",
   "sessions.delete.confirm": "Delete Session",
   "sessions.delete.failed": "Could not delete session.",
+  "sessions.delete.occupied": "Resolve unsaved or recoverable files in the desktop app before deleting this session.",
   "sessions.error.notFound": "This session no longer exists.",
 };

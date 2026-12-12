@@ -3,7 +3,7 @@
 // end runs on the real `models` with the real adapter on pi-ai's faux entry.
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { release, tmpdir, version } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -2451,6 +2451,49 @@ test("deleting removes the events, the summary and the draft, then tells and dro
   );
   await assert.rejects(h.callAsync("session/delete", { sessionId }), code("session.not_found", { sessionId }));
   assert.throws(() => h.call("session/subscribe", { sessionId }), code("session.not_found"));
+});
+
+test("scratch deletion checks desktop claims before stopping a turn and again before deleting the session", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const root = h.ctx.sessions.resolveCwd(sessionId);
+  mkdirSync(root, { recursive: true });
+  const file = join(root, "draft.ts");
+  writeFileSync(file, "before");
+  let claimed = file;
+  const unregister = h.ctx.sessions.registerWorkspaceClaimCheck((contains) => contains(claimed));
+  const { stream } = h.send(sessionId, "hello");
+  await assert.rejects(
+    h.callAsync("session/delete", { sessionId }, "con_r", "remote"),
+    code("session.workspace_in_use"),
+  );
+  assert.equal(stream.signal.aborted, false);
+  claimed = join(`${root}-other`, "draft.ts");
+  const deleting = h.callAsync("session/delete", { sessionId });
+  assert.equal(stream.signal.aborted, true);
+  claimed = file;
+  stream.end({ blocks: [], outcome: "interrupted" });
+  await assert.rejects(deleting, code("session.workspace_in_use"));
+  assert.ok(existsSync(file));
+  assert.ok(h.ctx.sessions.getSummary(sessionId));
+  unregister();
+  await h.callAsync("session/delete", { sessionId });
+  assert.equal(existsSync(file), false);
+});
+
+test("a claim arriving after the session transaction retains the scratch files during teardown", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const root = h.ctx.sessions.resolveCwd(sessionId);
+  mkdirSync(root, { recursive: true });
+  const file = join(root, "later.ts");
+  writeFileSync(file, "before");
+  let occupied = false;
+  h.ctx.sessions.registerWorkspaceClaimCheck((contains) => occupied && contains(file));
+  h.ctx.on("sessions/deleted", () => {
+    occupied = true;
+  });
+  await h.callAsync("session/delete", { sessionId });
+  assert.equal(h.ctx.sessions.getSummary(sessionId), undefined);
+  assert.ok(existsSync(file));
 });
 
 test("deleting a session with a running turn ends the turn first, then removes it", async (t) => {

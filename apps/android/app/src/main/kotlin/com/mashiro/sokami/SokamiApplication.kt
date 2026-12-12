@@ -327,6 +327,12 @@ class AppContainer(private val appContext: Context) {
             scope = appScope,
             offlineCache = remoteOfflineCache,
             pendingSendsDir = java.io.File(appContext.noBackupFilesDir, "remote-sends"),
+            formatRpcError = { code ->
+                when (code) {
+                    "session.workspace_in_use" -> localizedContext().getString(UiR.string.remote_err_workspace_in_use)
+                    else -> null
+                }
+            },
             onRunningCountChanged = { count, _ -> leaseCoordinator.updateRemoteCount(count) },
             onTurnCompleted = { sessionId, title, status ->
                 notifyTurnExit(BackendKind.REMOTE, sessionId, title, status)

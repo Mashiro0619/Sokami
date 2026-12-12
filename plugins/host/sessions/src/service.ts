@@ -117,6 +117,8 @@ interface MessageSelection {
   origin?: "local" | "remote";
 }
 
+type WorkspaceClaimCheck = (contains: (path: string) => boolean) => boolean;
+
 /** What the service is made of. All of it is created in `apply`. */
 export interface SessionServiceParts {
   stopJournal?: StopJournal;
@@ -253,6 +255,7 @@ export class SessionService extends Service {
   private readonly contextSources: SessionContextSource[] = [];
   private readonly beforeUserMessageHooks: BeforeUserMessageHook[] = [];
   private readonly stopGates: StopGateHook[] = [];
+  private readonly workspaceClaims: WorkspaceClaimCheck[] = [];
   private initializeMode?: (id: SessionId, mode: PermissionMode | undefined, origin: "local" | "remote") => void;
   private permissionModeReader: ((sessionId: SessionId) => string | undefined) | undefined;
 
@@ -285,6 +288,11 @@ export class SessionService extends Service {
   /** Registers a disposable stop-gate hook run before a clean turn finishes (`Stop`). */
   addStopGate(gate: StopGateHook): () => void {
     return this.registerInList(this.stopGates, gate);
+  }
+
+  /** The workspace plugin tracks open, disconnected and recoverable editors across all desktop windows. */
+  registerWorkspaceClaimCheck(check: WorkspaceClaimCheck): () => void {
+    return this.registerInList(this.workspaceClaims, check);
   }
 
   /**
@@ -1268,6 +1276,22 @@ export class SessionService extends Service {
     this.assertNotRestoring(sessionId);
     const { store, runner, titles, rpc } = this.parts;
     store.requireSummary(sessionId);
+    const dataDir = this.parts.dataDir?.();
+    const scratchDir = dataDir ? join(dataDir, "workspaces", sessionId) : undefined;
+    const hasClaims = () => {
+      if (!scratchDir) return false;
+      const prefix = `${workspaceKey(scratchDir)}/`;
+      return this.workspaceClaims.some((claimed) => claimed((path) => workspaceKey(path).startsWith(prefix)));
+    };
+    const checkClaims = () => {
+      if (hasClaims()) {
+        throw new SokamiError(
+          SessionErrorCode.workspaceInUse,
+          "Resolve unsaved or recoverable files on the desktop before deleting this session",
+        );
+      }
+    };
+    checkClaims();
     const run = (async () => {
       for (;;) {
         store.requireSummary(sessionId);
@@ -1300,6 +1324,8 @@ export class SessionService extends Service {
         if (!runner.has(sessionId)) break;
         await runner.stop(sessionId);
       }
+      // A previously clean editor may become dirty while a running turn is stopping.
+      checkClaims();
       titles.abort(sessionId);
       const deletedSummary = this.read(store.requireSummary(sessionId));
       store.remove(sessionId);
@@ -1316,9 +1342,7 @@ export class SessionService extends Service {
       if (resources !== undefined) {
         await resources.deleteForSession(sessionId).catch(() => {});
       }
-      const dataDir = this.parts.dataDir?.();
-      if (dataDir !== undefined && dataDir !== "") {
-        const scratchDir = join(dataDir, "workspaces", sessionId);
+      if (scratchDir) {
         const scratchKey = workspaceKey(scratchDir);
         const occupiedByProject = (this.parts.listProjectPaths?.() ?? []).some((projectPath) => {
           const projectKey = workspaceKey(projectPath);
@@ -1328,7 +1352,8 @@ export class SessionService extends Service {
             scratchKey.startsWith(`${projectKey}/`)
           );
         });
-        if (!occupiedByProject) {
+        // Resource and process teardown can deliver a late renderer claim after the database commit.
+        if (!occupiedByProject && !hasClaims()) {
           await rm(scratchDir, { recursive: true, force: true }).catch(() => {});
         }
       }

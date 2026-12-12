@@ -893,6 +893,7 @@ declare module "@sokami/contracts" {
 export const SessionErrorCode = {
   notFound: "session.not_found",
   historyStale: "session.history_stale",
+  workspaceInUse: "session.workspace_in_use",
   stopUnconfirmed: "session.stop_unconfirmed",
   compactionEmpty: "session.compaction_empty",
   compactionRunning: "session.compaction_running",

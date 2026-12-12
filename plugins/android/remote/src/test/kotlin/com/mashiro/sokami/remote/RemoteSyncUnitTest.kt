@@ -112,6 +112,10 @@ class RemoteSyncUnitTest {
                 val result = when (req["method"]?.jsonPrimitive?.content) {
                     "initialize" -> """{"protocolVersion":1,"hostVersion":"0.1.0","capabilities":{"swarm":false}}"""
                     "session/list" -> """{"actions":$REMOTE_TEST_ACTIONS,"sessions":[{"id":"a","title":"A","modelId":"m","createdAt":1,"lastActivityAt":3},{"id":"b","title":"B","modelId":"m","createdAt":1,"lastActivityAt":2}]}"""
+                    "session/delete" -> {
+                        webSocket.send("""{"jsonrpc":"2.0","id":$id,"error":{"code":-32000,"message":"busy","data":{"code":"session.workspace_in_use"}}}""")
+                        return
+                    }
                     "session/subscribe" -> {
                         subscriptions.incrementAndGet()
                         """{"sessionId":"$sid","seq":1,"subscriptionCursor":0,"turns":[{"turn":{"id":"turn_$sid","status":"completed","startedAt":1},"items":[]}]}"""
@@ -137,7 +141,10 @@ class RemoteSyncUnitTest {
             override fun save(creds: SavedRemoteCredentials) = Unit
             override fun clearTokenOnly() = Unit
         }
-        val backend = RemoteDesktopBackend(OkHttpClient(), credentials, scope, "test-build", InMemoryRemoteOfflineCache())
+        val backend = RemoteDesktopBackend(
+            OkHttpClient(), credentials, scope, "test-build", InMemoryRemoteOfflineCache(),
+            formatRpcError = { if (it == "session.workspace_in_use") "Recover files on desktop" else null },
+        )
         try {
             backend.startIfPaired()
             withTimeout(8_000L) {
@@ -155,6 +162,10 @@ class RemoteSyncUnitTest {
             assertEquals(PermissionMode.ASK, backend.state.value.remotePlanMode)
             assertEquals(true, backend.setPermissionMode(PermissionMode.AUTO_REVIEW).isFailure)
             assertEquals(2, subscriptions.get())
+            assertEquals("Recover files on desktop", backend.deleteSession("b").exceptionOrNull()?.message)
+            assertEquals("Recover files on desktop", backend.state.value.bannerError)
+            assertEquals("b", backend.state.value.activeSessionId)
+            assertEquals("turn_b", backend.state.value.content?.turns?.single()?.turn?.id)
         } finally {
             backend.disconnect(clearToken = false)
             delay(40)

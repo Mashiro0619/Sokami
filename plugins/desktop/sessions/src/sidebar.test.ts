@@ -463,6 +463,12 @@ test("a failed deletion keeps the dialog; a session that is gone already counts 
   assert.equal(h.store.getSnapshot().removing?.id, session.id);
   assert.equal(h.model.get(session.id), session);
 
+  const occupied = h.commands.confirmRemove(session.id);
+  h.answer("session/delete").reject(failure("session.workspace_in_use"));
+  assert.deepEqual(await occupied, { message: "sessions.delete.occupied", details: null });
+  assert.equal(h.store.getSnapshot().removing?.id, session.id);
+  assert.equal(h.model.get(session.id), session);
+
   const cut = h.commands.confirmRemove(session.id);
   h.answer("session/delete").reject(failure(CONNECTION_CLOSED));
   assert.equal(await cut, "disconnected");

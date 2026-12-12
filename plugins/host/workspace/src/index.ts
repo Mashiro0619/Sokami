@@ -137,11 +137,13 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     maxReadBytes: config.maxReadBytes,
   });
 
+  const claims = new DocumentClaims();
   ctx.plugin({
     name: "workspace-sessions",
     inject: ["sessions"],
     apply(inner: Context) {
       sessions = inner.sessions;
+      inner.sessions.registerWorkspaceClaimCheck((contains) => claims.blocks(contains));
       inner.on("sessions/workspaceMutated", (projectId, sessionId) => {
         if (projectId) service.invalidateFiles({ project: projectId });
         else if (sessionId) service.invalidateFiles({ session: sessionId });
@@ -161,7 +163,6 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   ctx.on("projects/removed", (projectId) => service.dropProject(projectId));
   ctx.on("projects/relocated", (projectId) => service.dropProject(projectId));
 
-  const claims = new DocumentClaims();
   ctx.on("rpc/disconnected", (connection) => {
     claims.disconnect(connection);
     void watcher.disconnect(connection);

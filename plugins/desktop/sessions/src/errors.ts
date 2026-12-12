@@ -37,6 +37,8 @@ export function renameError(error: unknown): ShownError {
 
 /** The words for a failed `session/delete`. `session.not_found` is not a failure: it is already gone. */
 export function removeError(error: unknown): ShownError | null {
-  if (businessCode(error) === NOT_FOUND) return null;
+  const code = businessCode(error);
+  if (code === NOT_FOUND) return null;
+  if (code === "session.workspace_in_use") return { message: "sessions.delete.occupied", details: null };
   return { message: "sessions.delete.failed", details: errorText(error) };
 }

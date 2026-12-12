@@ -91,6 +91,7 @@ class RemoteDesktopBackend(
     internal val onAttentionNeeded: (title: String, body: String, sessionId: String) -> Unit = { _, _, _ -> },
     internal val onApprovalAttention: ((PendingApproval) -> Unit)? = null,
     internal val onApprovalResolved: ((approvalId: String) -> Unit)? = null,
+    private val formatRpcError: (String) -> String? = { null },
     private val formatRunningStatus: (activeTurns: Int) -> String = { count ->
         if (count > 0) "Remote Host running $count turn(s)" else "Idle"
     },
@@ -455,7 +456,8 @@ class RemoteDesktopBackend(
     } catch (e: HistoryEntryTooLarge) {
         Result.failure(e)
     } catch (e: Exception) {
-        val msg = SecretRedactor.redact(e.message ?: "Request failed")
+        val msg = (e as? RemoteRpcException)?.errorDataCode?.let(formatRpcError)
+            ?: SecretRedactor.redact(e.message ?: "Request failed")
         _state.update { it.copy(bannerError = msg) }
         Result.failure(RuntimeException(msg, e))
     }

@@ -205,6 +205,7 @@
     <string name="remote_err_invalid_device">Device name is invalid.</string>
     <string name="remote_err_code_rejected">Pairing code is invalid, expired, or already used.</string>
     <string name="remote_err_rate_limited">Too many attempts. Retry in %1$ds.</string>
+    <string name="remote_err_workspace_in_use">This session has unsaved files or files awaiting recovery. Resolve them on desktop and try again.</string>
 
     <string name="models_add_provider">Add provider</string>
     <string name="models_empty">No local model providers configured yet.</string>

@@ -21,6 +21,11 @@ export class DocumentClaims {
     }
   }
 
+  blocks(contains: (path: string) => boolean) {
+    for (const window of this.windows.values()) if (window.paths.some(contains)) return true;
+    return false;
+  }
+
   blockers(contains: (path: string) => boolean) {
     const found: string[] = [];
     for (const window of this.windows.values()) {
