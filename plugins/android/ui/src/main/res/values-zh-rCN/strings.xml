@@ -290,6 +290,7 @@
     <string name="cap_virtual_display_title">L2 无 Root 后台虚拟屏</string>
     <string name="cap_virtual_display_desc">可选的免 Root 虚拟屏 Sidecar（无线调试 / Shizuku），允许在后台独立虚拟屏中运行应用而不打断前台使用。</string>
     <string name="composer_attach_image">添加图片</string>
+    <string name="composer_remove_quote">移除引用</string>
     <string name="composer_remove_attachment">移除附件</string>
     <string name="remote_offline_cache_banner">当前离线 — 正在查看本地缓存的远程对话记录（只读）</string>
     <string name="notif_action_approve">允许一次</string>

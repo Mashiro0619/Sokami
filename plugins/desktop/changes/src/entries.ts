@@ -84,17 +84,20 @@ export interface ReviewTabActions {
   setDiffMode(mode: DiffModeSetting): void;
   setFileListWidth(width: number): void;
   setFileListSide(side: FileListSideSetting): void;
-  addComment(input: {
-    sessionId: SessionId;
-    turnId: TurnId;
-    path: string;
-    display: string;
-    side: DiffSide;
-    startLine: number;
-    endLine: number;
-    lines: readonly string[];
-    comment: string;
-  }): void;
+  addComment(
+    input: {
+      sessionId: SessionId;
+      turnId: TurnId;
+      path: string;
+      display: string;
+      side: DiffSide;
+      startLine: number;
+      endLine: number;
+      lines: readonly string[];
+      comment: string;
+    },
+    onSettled: () => void,
+  ): void;
   removeComment(sessionId: SessionId, commentId: string): void;
   focusComposer(): void;
 }

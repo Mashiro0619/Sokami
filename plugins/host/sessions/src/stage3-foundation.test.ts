@@ -23,6 +23,7 @@ import { queuePaused } from "./migrations/0006-queue-paused.ts";
 import { sessionExecutor } from "./migrations/0007-session-executor.ts";
 import { worktreeOwnership } from "./migrations/0008-worktree-ownership.ts";
 import { draftRevision } from "./migrations/0009-draft-revision.ts";
+import { draftQuotes } from "./migrations/0010-draft-quotes.ts";
 import { sessionCreateSchema } from "./rpc.ts";
 import { createTurnRunner } from "./run-turn.ts";
 import { SessionService } from "./service.ts";
@@ -59,6 +60,14 @@ test("worktree ownership migration recovers known borrowers and refuses uncertai
     }
     db.exec(worktreeOwnership.sql);
     db.exec(draftRevision.sql);
+    db.exec(
+      "INSERT INTO sessions_draft(kind,target_id,text,attachments_json,revision) VALUES('session','owner','pending','[]',5)",
+    );
+    db.exec(draftQuotes.sql);
+    const draft = db.prepare("SELECT * FROM sessions_draft WHERE target_id='owner'").get();
+    assert.equal(draft?.revision, 5);
+    assert.equal(draft?.text, "pending");
+    assert.equal(draft?.quotes_json, "[]");
     const rows = db.prepare("SELECT session_id,worktree_inherited FROM sessions_summary").all();
     assert.deepEqual(Object.fromEntries(rows.map((row) => [row.session_id, row.worktree_inherited])), {
       owner: 0,
@@ -323,6 +332,7 @@ test("TurnRunner + SessionService enforce post-step subagent delivery, StopGate 
     sessionExecutor,
     worktreeOwnership,
     draftRevision,
+    draftQuotes,
   ]);
   const store = createSessionStore(ctx.storage);
 
@@ -495,6 +505,7 @@ test("SessionService drains steer enqueued during onTurnFinishing, allows enqueu
     sessionExecutor,
     worktreeOwnership,
     draftRevision,
+    draftQuotes,
   ]);
   const store = createSessionStore(ctx.storage);
 
@@ -704,6 +715,7 @@ test("auto-started steer keeps Step 1 tools enabled, blocked steer does not drop
     sessionExecutor,
     worktreeOwnership,
     draftRevision,
+    draftQuotes,
   ]);
   const store = createSessionStore(ctx.storage);
 

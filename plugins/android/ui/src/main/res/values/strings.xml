@@ -290,6 +290,7 @@
     <string name="cap_virtual_display_title">L2 Background Virtual Display</string>
     <string name="cap_virtual_display_desc">Optional rootless VirtualDisplay sidecar (Wireless ADB / Shizuku) to run apps in background without stealing your foreground screen.</string>
     <string name="composer_attach_image">Attach image</string>
+    <string name="composer_remove_quote">Remove quote</string>
     <string name="composer_remove_attachment">Remove attachment</string>
     <string name="remote_offline_cache_banner">Offline — viewing cached remote transcript (read-only)</string>
     <string name="notif_action_approve">Approve</string>

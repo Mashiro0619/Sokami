@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { newId } from "@sokami/contracts";
 import type { DraftRecord } from "@sokami/host-sessions/protocol";
-import { createWebDrafts } from "./drafts.ts";
+import { createWebDrafts, webDraftText } from "./drafts.ts";
 import type { SokamiRemoteClient } from "./rpc-client.ts";
 
 function setup() {
@@ -38,6 +38,7 @@ test("offline input never overwrites a draft before the initial read, conflict r
   const record: DraftRecord = {
     revision: 4,
     text: "remote",
+    quotes: [{ id: "note", kind: "diff-comment", label: "test", markdown: "reviewed line" }],
     attachments: [
       { resourceId: newId("res"), kind: "image", filename: "qr.png", mimeType: "image/png", sizeBytes: 20 },
     ],
@@ -58,9 +59,16 @@ test("offline input never overwrites a draft before the initial read, conflict r
   drafts.resolve(id, "remote");
   drafts.edit(id, "next");
   const sent = drafts.read(id);
+  assert.equal(webDraftText(sent), "reviewed line\n\nnext");
   await drafts.save(id);
   assert.deepEqual(writes, [
-    { target: { kind: "session", sessionId: id }, expectedRevision: 4, text: "next", attachments: record.attachments },
+    {
+      target: { kind: "session", sessionId: id },
+      expectedRevision: 4,
+      text: "next",
+      attachments: record.attachments,
+      quotes: record.quotes,
+    },
   ]);
   drafts.edit(id, "later");
   drafts.sent(id, sent);

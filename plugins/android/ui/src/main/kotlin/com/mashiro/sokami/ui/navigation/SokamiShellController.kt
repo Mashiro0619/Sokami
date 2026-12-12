@@ -2,6 +2,7 @@ package com.mashiro.sokami.ui.navigation
 
 import com.mashiro.sokami.core.BackendKind
 import com.mashiro.sokami.core.ChatAttachment
+import com.mashiro.sokami.core.DraftQuote
 import com.mashiro.sokami.core.ModelConfig
 import com.mashiro.sokami.core.PermissionMode
 import com.mashiro.sokami.core.QueueMode
@@ -33,6 +34,8 @@ sealed interface ShellUiEffect {
     ) : ShellUiEffect
 }
 
+data class DraftQuotes(val sessionId: String, val origin: String, val items: List<DraftQuote>)
+
 data class DraftVersions(val device: SessionDraft, val host: SessionDraft)
 
 data class MessageSearchUiState(
@@ -50,6 +53,8 @@ data class MessageSearchUiState(
  */
 interface SokamiShellController {
     val conflictingDrafts: StateFlow<DraftVersions?>
+    val draftQuotes: StateFlow<DraftQuotes?>
+    fun removeDraftQuote(id: String)
     fun chooseDraft(useHost: Boolean, onSelected: (String) -> Unit)
     fun dismissDraftConflict()
     val messageSearch: StateFlow<MessageSearchUiState>

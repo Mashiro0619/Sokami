@@ -27,6 +27,7 @@ import { queuePaused } from "./migrations/0006-queue-paused.ts";
 import { sessionExecutor } from "./migrations/0007-session-executor.ts";
 import { worktreeOwnership } from "./migrations/0008-worktree-ownership.ts";
 import { draftRevision } from "./migrations/0009-draft-revision.ts";
+import { draftQuotes } from "./migrations/0010-draft-quotes.ts";
 import { SessionSettingsKey, type SessionSummary, type TurnStatus } from "./protocol.ts";
 import { recoverTurns } from "./recover-turns.ts";
 import { registerRpc } from "./rpc.ts";
@@ -128,6 +129,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     sessionExecutor,
     worktreeOwnership,
     draftRevision,
+    draftQuotes,
   ]);
   const store = createSessionStore(ctx.storage, {
     onEventsCommitted: (sessionId, committed, summary) => {

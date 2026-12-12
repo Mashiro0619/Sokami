@@ -298,8 +298,8 @@ fun SokamiAppShell(
             onConfirm = { choose(false) },
             dismissLabel = stringResource(R.string.draft_decide_later),
         ) {
-            Text(stringResource(R.string.draft_device_preview, versions.device.attachments.size, versions.device.text))
-            Text(stringResource(R.string.draft_host_preview, versions.host.attachments.size, versions.host.text))
+            Text(stringResource(R.string.draft_device_preview, versions.device.attachments.size, versions.device.messageText()))
+            Text(stringResource(R.string.draft_host_preview, versions.host.attachments.size, versions.host.messageText()))
             SokamiTonalButton(onClick = { choose(true) }) { Text(stringResource(R.string.draft_use_host)) }
         }
     }

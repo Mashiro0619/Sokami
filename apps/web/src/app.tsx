@@ -45,7 +45,7 @@ import { PromptsBar } from "./components/prompts-bar.tsx";
 import { SokamiLogo } from "./components/sokami-logo.tsx";
 import { SwarmView } from "./components/swarm-view.tsx";
 import { TodoStrip } from "./components/todo-strip.tsx";
-import { createWebDrafts, type DraftKey } from "./drafts.ts";
+import { createWebDrafts, type DraftKey, webDraftText } from "./drafts.ts";
 import { createTranslator, detectInitialLocale, type WebLocale, type WebMessageKey } from "./i18n.ts";
 import {
   type AuthFailureReason,
@@ -863,7 +863,7 @@ export function App() {
   const runningTurn = content?.turns.find((entry) => entry.turn.status === "running")?.turn ?? null;
   const composer = draft.text;
   const draftBlocked = !!draft.conflict || (activeSessionId !== null && draft.revision === null);
-  const hasInput = composer.trim().length > 0 || draft.attachments.length > 0;
+  const hasInput = composer.trim().length > 0 || draft.attachments.length > 0 || draft.quotes.length > 0;
   // Remote clients cannot run `full_access` on new draft sessions; clamp default display & creation to `workspace_auto`.
   const effectiveDraftPermMode: PermissionMode =
     draftPermMode ?? (defaultPermMode === "full_access" ? "workspace_auto" : defaultPermMode);
@@ -891,8 +891,7 @@ export function App() {
     if (targetInitial !== activeSessionId) return;
     const sourcePlaceKey = currentPlaceKey;
     const captured = drafts.read(sourcePlaceKey);
-    const raw = captured.text;
-    const text = raw.trim();
+    const text = webDraftText(captured);
     if (
       client === null ||
       (!text && !captured.attachments.length) ||
@@ -1664,6 +1663,9 @@ export function App() {
                     <div role="alert" className="flex min-w-0 flex-col gap-2 text-sm">
                       <strong>{t("draft.conflict")}</strong>
                       <div className="max-h-28 overflow-auto whitespace-pre-wrap break-words">
+                        {draft.conflict.quotes?.map((q) => (
+                          <div key={q.id}>{q.markdown}</div>
+                        ))}
                         {draft.conflict.text}
                         {draft.conflict.attachments?.map((a) => (
                           <div key={a.resourceId}>{a.filename ?? a.mimeType}</div>
@@ -1685,6 +1687,27 @@ export function App() {
                           {t("draft.local")}
                         </button>
                       </div>
+                    </div>
+                  )}
+                  {draft.quotes.length > 0 && (
+                    <div className="max-h-32 overflow-auto">
+                      {draft.quotes.map((q) => (
+                        <details key={q.id} className="min-w-0 break-words text-xs">
+                          <summary className="cursor-pointer break-all py-1">
+                            {q.label}
+                            {q.detail ? ` · ${q.detail}` : ""}
+                          </summary>
+                          <div className="whitespace-pre-wrap break-words">{q.markdown}</div>
+                          <button
+                            type="button"
+                            className="rounded-md bg-surface-2 p-2"
+                            disabled={sending}
+                            onClick={() => drafts.removeQuote(currentPlaceKey, q.id)}
+                          >
+                            {t("draft.removeQuote")}
+                          </button>
+                        </details>
+                      ))}
                     </div>
                   )}
                   {draft.attachments.map((a) => (

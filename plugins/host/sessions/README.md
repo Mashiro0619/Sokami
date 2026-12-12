@@ -52,7 +52,7 @@ interface SessionService {
 
   // 草稿
   getDraftRecord(target: DraftTarget): DraftRecord;
-  setDraft(target: DraftTarget, text: string, expectedRevision: number, attachments?: UserAttachment[]): number;
+  setDraft(target: DraftTarget, text: string, expectedRevision: number, attachments?: UserAttachment[], quotes?: DraftQuote[]): number;
 }
 ```
 
@@ -69,8 +69,8 @@ interface SessionService {
 | `startTurn(sessionId, input)` | `turn/start` | 发送一条消息，返回新轮次的 ID。过程见[发送与重试](#发送与重试) | `session.not_found`、`turn.already_running`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported` | 发送事务；通知；开始模型请求 |
 | `retryTurn(sessionId, turnId, selection?)` | `turn/retry` | 末轮追加新尝试，历史轮次自动分叉，返回目标会话和轮次 ID | `session.not_found`、`turn.not_found`、`turn.already_running`、`turn.not_retryable`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported` | 同 `startTurn` |
 | `interruptTurn(sessionId, turnId)` | `turn/interrupt` | 停止运行中的轮次，过程见[停止](#停止)。兑现时轮次已经结束、落库，通知已经发出 | `session.not_found`、`turn.not_found`、`turn.not_running`；结束事务失败时以那个错误拒绝 | 中止模型请求；结束事务；通知 |
-| `getDraftRecord(target)` | `draft/get` | 这个位置的草稿文本与附件；没有时返回 `{ text: "", revision: 0 }` | `session.not_found`：会话位置的会话不存在。`project.not_found`：“新会话”位置的 `projectId` 不为 `null`，而项目不在册 | 无 |
-| `setDraft(target, text, expectedRevision, attachments?)` | `draft/set` | 同步完整文本、修订和附件引用 | 同 `getDraftRecord`，另有 `draft.conflict` | 比对修订后在事务中关联资源并写入，提交后发 `draft/updated` |
+| `getDraftRecord(target)` | `draft/get` | 这个位置的草稿文本、附件与引用；没有时返回 `{ text: "", revision: 0 }` | `session.not_found`：会话位置的会话不存在。`project.not_found`：“新会话”位置的 `projectId` 不为 `null`，而项目不在册 | 无 |
+| `setDraft(target, text, expectedRevision, attachments?, quotes?)` | `draft/set` | 同步完整文本、修订、附件与引用 | 同 `getDraftRecord`，另有 `draft.conflict` | 比对修订后在事务中关联资源并写入，提交后发 `draft/updated` |
 
 对全部方法成立的规则：
 
@@ -434,7 +434,10 @@ CREATE TABLE sessions_summary (
 CREATE TABLE sessions_draft (
   kind      TEXT NOT NULL CHECK (kind IN ('session', 'new')),
   target_id TEXT NOT NULL,          -- kind 为 session：会话 ID；kind 为 new：项目 ID，不使用项目时为空串
-  text      TEXT NOT NULL,          -- 原样保存，非空
+  text      TEXT NOT NULL,
+  attachments_json TEXT NOT NULL DEFAULT '[]',
+  revision INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
+  quotes_json TEXT NOT NULL DEFAULT '[]',
   PRIMARY KEY (kind, target_id)
 ) STRICT;
 ```
@@ -483,7 +486,7 @@ CREATE TABLE sessions_draft (
 | `{ kind: "new", projectId }`，`projectId` 不为 `null` | `new` | 项目 ID |
 | `{ kind: "new", projectId: null }` | `new` | 空串 |
 
-迁移 9 为已有草稿设置修订 1。空草稿也保留最新修订，直到删除会话或移除项目。`before` 分叉在分叉事务中写入新会话的初始草稿。远程只能读写已建会话，详见[草稿协议](../../../docs/subsystems/sessions.md#草稿)。
+迁移 9 为已有草稿设置修订 1。迁移 10 为旧草稿补空引用列表，保留正文、附件和修订。空草稿也保留最新修订，直到删除会话或移除项目。`before` 分叉在分叉事务中写入新会话的初始草稿。远程只能读写已建会话，详见[草稿协议](../../../docs/subsystems/sessions.md#草稿)。
 
 ### 内存里的状态与释放
 

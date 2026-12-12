@@ -244,11 +244,34 @@ test("non-vision model rejects image attachments with turn.images_unsupported; v
   assert.equal(userMsg.images?.[0]?.mimeType, "image/png");
 
   // Draft attachments round-trip cleanly
-  ctx.sessions.setDraft({ kind: "session", sessionId: visionSession.id }, "draft note", 0, [att2]);
+  const target = { kind: "session" as const, sessionId: visionSession.id };
+  const quote = {
+    id: "c1",
+    kind: "diff-comment" as const,
+    label: "file.ts:1",
+    markdown: "old\n\nreview",
+    filePath: "file.ts",
+    startLine: 1,
+    endLine: 1,
+    review: { sessionId: visionSession.id, turnId, side: "old" as const, display: "file.ts", commentOffset: 5 },
+  };
+  ctx.sessions.setDraft(target, "draft note", 0, [att2], [quote]);
   const draft = ctx.sessions.getDraftRecord({ kind: "session", sessionId: visionSession.id });
   assert.equal(draft.text, "draft note");
   assert.equal(draft.attachments?.length, 1);
   assert.equal(draft.attachments?.[0]?.resourceId, img2.id);
+  assert.deepEqual(draft.quotes, [quote]);
+  assert.throws(
+    () => ctx.sessions.setDraft(target, "stale", 0),
+    (error) => {
+      const conflict = error as { code: string; details: { current: unknown } };
+      assert.equal(conflict.code, "draft.conflict");
+      assert.deepEqual(conflict.details.current, draft);
+      return true;
+    },
+  );
+  ctx.sessions.setDraft(target, "", draft.revision, [], []);
+  assert.deepEqual(ctx.sessions.getDraftRecord(target), { text: "", revision: 2 });
 
   // Forking clones resource handles so deleting source session preserves the underlying blob!
   const forked = ctx.sessions.fork(visionSession.id, turnId, "after");

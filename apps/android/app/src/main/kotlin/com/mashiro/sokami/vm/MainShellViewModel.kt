@@ -11,6 +11,8 @@ import com.mashiro.sokami.AttachmentMediaLoader
 import com.mashiro.sokami.core.BackendKind
 import com.mashiro.sokami.core.ChatAttachment
 import com.mashiro.sokami.core.DraftConflict
+import com.mashiro.sokami.core.DraftQuote
+import com.mashiro.sokami.core.RemoteSessionDrafts
 import com.mashiro.sokami.core.SessionDraft
 import com.mashiro.sokami.core.ModelConfig
 import com.mashiro.sokami.core.QueueMode
@@ -22,6 +24,7 @@ import com.mashiro.sokami.ui.R as UiR
 import com.mashiro.sokami.ui.chat.extractAtMentionPaths
 import com.mashiro.sokami.ui.navigation.PendingNewSessionDraft
 import com.mashiro.sokami.ui.navigation.DraftVersions
+import com.mashiro.sokami.ui.navigation.DraftQuotes
 import com.mashiro.sokami.ui.navigation.ShellUiEffect
 import com.mashiro.sokami.ui.navigation.SokamiRoute
 import com.mashiro.sokami.ui.navigation.SokamiShellController
@@ -133,6 +136,8 @@ class MainShellViewModel(
     private val drafts = ComposerDrafts(ComposerDraftStore(draftDirectory, ioDispatcher))
     private val _conflictingDrafts = MutableStateFlow<DraftVersions?>(null)
     override val conflictingDrafts: StateFlow<DraftVersions?> = _conflictingDrafts.asStateFlow()
+    private val _draftQuotes = MutableStateFlow<DraftQuotes?>(null)
+    override val draftQuotes: StateFlow<DraftQuotes?> = _draftQuotes.asStateFlow()
     private val draftGeneration = AtomicLong(0L)
     @Volatile private var lastDraftTarget: ComposerTarget? = null
     @Volatile private var readyDraftTarget: ComposerTarget? = null
@@ -350,15 +355,38 @@ class MainShellViewModel(
         }
     }
 
+    private fun showQuotes(target: ComposerTarget, quotes: List<DraftQuote>) {
+        if (lastDraftTarget != target) return
+        _draftQuotes.value = if (target.origin != null && target.sessionId != null && quotes.isNotEmpty()) {
+            DraftQuotes(target.sessionId, target.origin, quotes)
+        } else null
+    }
+
+    override fun removeDraftQuote(id: String) {
+        val target = lastDraftTarget ?: return
+        val backend = lastDraftBackendRef ?: return
+        viewModelScope.launch {
+            draftMutex.withLock {
+                if (readyDraftTarget != target || lastDraftTarget != target) return@withLock
+                val local = drafts.local(target)
+                val remaining = local.quotes.filterNot { it.id == id }
+                if (remaining.size == local.quotes.size) return@withLock
+                editDraft(target, backend, local.text, local.attachments, quotes = remaining)
+            }
+        }
+    }
+
     private suspend fun editDraft(
         target: ComposerTarget,
         backend: SessionBackend,
         text: String,
         files: List<ChatAttachment>,
         revision: Long? = null,
+        quotes: List<DraftQuote>? = null,
     ): SessionDraft? {
         return try {
-            val saved = drafts.save(target, backend, text, files, revision)
+            val saved = drafts.save(target, backend, text, files, revision, quotes)
+            showQuotes(target, saved.quotes)
             if (lastDraftTarget == target && attachmentsFor(target.kind, target.sessionId) == files) {
                 applyAttachments(target, saved.attachments)
             }
@@ -408,6 +436,7 @@ class MainShellViewModel(
                 }
                 if (lastDraftTarget == target) {
                     _conflictingDrafts.value = null
+                    showQuotes(target, selected.quotes)
                     applyAttachments(target, selected.attachments)
                     onSelected(selected.text)
                 }
@@ -436,6 +465,7 @@ class MainShellViewModel(
         readyDraftTarget = null
         val gen = draftGeneration.incrementAndGet()
         if (switching) {
+            _draftQuotes.value = null
             _conflictingDrafts.value = null
             onClearComposerBeforeSuspend()
             if (previouslyReady || prevTarget.slot == currentTarget.slot) applyAttachments(prevTarget, emptyList())
@@ -467,6 +497,7 @@ class MainShellViewModel(
                 }
                 if (draftGeneration.get() != gen) return@withLock
                 readyDraftTarget = currentTarget
+                showQuotes(currentTarget, loaded.quotes)
                 val additions = attachmentsFor(nextKind, nextSessionId)
                     .filterNot { item -> !switching && prevFiles.any { it.id == item.id } }
                 val files = (loaded.attachments + additions).distinctBy { it.id }
@@ -514,6 +545,7 @@ class MainShellViewModel(
 
         if (!wasAlreadyDraft) {
             if (currentBackendKindProvider() == originKind) {
+                _draftQuotes.value = null
                 lastDraftTarget = null
                 readyDraftTarget = null
                 draftGeneration.incrementAndGet()
@@ -572,15 +604,21 @@ class MainShellViewModel(
         val originTarget = composerTarget(originKind, initialSessionId, backend)
         val pendingSnapshot = _pendingNewSessionByBackend.value[originKind] ?: PendingNewSessionDraft()
         val baseAtts = baseAttachments.toList()
+        val visibleQuotes = _draftQuotes.value?.takeIf { it.sessionId == originTarget.sessionId && it.origin == originTarget.origin }?.items.orEmpty()
         suppressNextDraftSaveFor = originTarget
 
         // Persist the precise input before any network side effect. A missing response never proves rejection.
         appScope.launch {
             try {
                 mutex.withLock {
-                    if (text.isBlank() && baseAtts.isEmpty()) return@withLock
+                    if (text.isBlank() && baseAtts.isEmpty() && visibleQuotes.isEmpty()) return@withLock
                     val snapshot = draftMutex.withLock {
-                        editDraft(originTarget, backend, text, baseAtts)
+                        if (backend is RemoteSessionDrafts && initialSessionId != null &&
+                            (readyDraftTarget != originTarget || drafts.local(originTarget).quotes != visibleQuotes)
+                        ) {
+                            _effects.tryEmit(ShellUiEffect.ToastMessage(stringProvider.draftSyncFailed()))
+                            null
+                        } else editDraft(originTarget, backend, text, baseAtts)
                     }
                     if (snapshot == null) {
                         _effects.tryEmit(ShellUiEffect.RestoreComposerText(originKind, initialSessionId, text))
@@ -615,7 +653,7 @@ class MainShellViewModel(
                         if (backend.state.value.activeSessionId != created.id) return@withLock
                         created.id
                     }
-                    backend.sendMessage(text, queueMode, atts, expectedSessionId = sid).getOrThrow()
+                    backend.sendMessage(snapshot.messageText(), queueMode, atts, expectedSessionId = sid).getOrThrow()
                     if (initialSessionId == null && _pendingNewSessionByBackend.value[originKind] == pendingSnapshot) {
                         updatePendingNewSession(originKind) { PendingNewSessionDraft() }
                     }
@@ -623,8 +661,8 @@ class MainShellViewModel(
                     onConsumeAttachments(originKind, initialSessionId, sentIds)
                     draftMutex.withLock {
                         val current = drafts.local(originTarget)
-                        if (current.revision == snapshot.revision && current.text == snapshot.text) {
-                            editDraft(originTarget, backend, "", current.attachments.filterNot { it.id in sentIds })
+                        if (current.revision == snapshot.revision && current.text == snapshot.text && current.quotes == snapshot.quotes) {
+                            editDraft(originTarget, backend, "", current.attachments.filterNot { it.id in sentIds }, quotes = emptyList())
                         }
                     }
                 }

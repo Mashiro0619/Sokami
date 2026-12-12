@@ -50,6 +50,7 @@ import { findLatestBalancedPrefixSeq, planFork } from "./fork.ts";
 import {
   type CompactionEntry,
   type ContextInspection,
+  type DraftQuote,
   type DraftRecord,
   type DraftTarget,
   type ExecutorActivityItem,
@@ -3108,17 +3109,31 @@ export class SessionService extends Service {
     return this.parts.store.draft(...this.draftKey(target));
   }
 
-  setDraft(target: DraftTarget, text: string, expectedRevision: number, attachments: UserAttachment[] = []): number {
+  setDraft(
+    target: DraftTarget,
+    text: string,
+    expectedRevision: number,
+    attachments: UserAttachment[] = [],
+    quotes: DraftQuote[] = [],
+  ): number {
     if (target.kind === "session") this.assertSessionWritable(target.sessionId);
     const [kind, id] = this.draftKey(target);
-    const revision = this.parts.store.setDraft(kind, id, text, attachments, expectedRevision, () => {
-      if (target.kind === "session" && attachments.length > 0) {
-        this.parts.getResources?.()?.attachToSession(
-          attachments.map((a) => a.resourceId),
-          target.sessionId,
-        );
-      }
-    });
+    const revision = this.parts.store.setDraft(
+      kind,
+      id,
+      text,
+      attachments,
+      expectedRevision,
+      () => {
+        if (target.kind === "session" && attachments.length > 0) {
+          this.parts.getResources?.()?.attachToSession(
+            attachments.map((a) => a.resourceId),
+            target.sessionId,
+          );
+        }
+      },
+      quotes,
+    );
     if (target.kind === "session") this.parts.rpc.notify("draft/updated", { sessionId: target.sessionId, revision });
     return revision;
   }

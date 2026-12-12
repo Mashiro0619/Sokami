@@ -29,6 +29,33 @@ export function sameAttachments(a: readonly UserAttachment[], b: readonly UserAt
   return true;
 }
 
+export function sameQuotes(a: readonly ComposerQuote[], b: readonly ComposerQuote[]) {
+  return (
+    a === b ||
+    (a.length === b.length &&
+      a.every((q, i) => {
+        const p = b[i];
+        return (
+          q === p ||
+          (!!p &&
+            q.id === p.id &&
+            q.kind === p.kind &&
+            q.label === p.label &&
+            q.detail === p.detail &&
+            q.markdown === p.markdown &&
+            q.filePath === p.filePath &&
+            q.startLine === p.startLine &&
+            q.endLine === p.endLine &&
+            q.review?.sessionId === p.review?.sessionId &&
+            q.review?.turnId === p.review?.turnId &&
+            q.review?.display === p.review?.display &&
+            q.review?.side === p.review?.side &&
+            q.review?.commentOffset === p.review?.commentOffset)
+        );
+      }))
+  );
+}
+
 export interface PendingAttachment {
   readonly id: string;
   readonly name: string;
@@ -77,6 +104,7 @@ export interface ComposerViewState {
   readonly savedAttachmentsByPlace: Readonly<Partial<Record<PlaceKey, readonly UserAttachment[]>>>;
   /** Staged quote chips per place (serialized verbatim into `user.message` on send). */
   readonly quotesByPlace: Readonly<Partial<Record<PlaceKey, readonly ComposerQuote[]>>>;
+  readonly savedQuotesByPlace: ComposerViewState["quotesByPlace"];
   /** Cached thumbnail data URLs keyed by `ResourceId`. */
   readonly thumbnails: Readonly<Record<string, string>>;
   /** Counts the requests to move the focus into the text area. */
@@ -168,6 +196,7 @@ export function createComposerViewStore() {
       attachmentsByPlace: {},
       savedAttachmentsByPlace: {},
       quotesByPlace: {},
+      savedQuotesByPlace: {},
       thumbnails: {},
       focusRequests: 0,
       queues: {},
@@ -185,13 +214,21 @@ export function createComposerViewStore() {
         if (!place || record.revision < place.revision) return state;
         const local = state.attachmentsByPlace[key] ?? [];
         const remote = record.attachments ?? [];
-        const dirty = place.text !== place.saved || !sameAttachments(local, state.savedAttachmentsByPlace[key] ?? []);
-        const different = place.text !== record.text || !sameAttachments(local, remote);
+        const quotes = state.quotesByPlace[key] ?? [];
+        const incoming = record.quotes ?? [];
+        const dirty =
+          !sameQuotes(quotes, state.savedQuotesByPlace[key] ?? []) ||
+          place.text !== place.saved ||
+          !sameAttachments(local, state.savedAttachmentsByPlace[key] ?? []);
+        const different =
+          !sameQuotes(quotes, incoming) || place.text !== record.text || !sameAttachments(local, remote);
         const conflict =
           !choice &&
           dirty &&
           different &&
-          (place.loaded ? record.revision !== place.revision : !!record.text || remote.length > 0);
+          (place.loaded
+            ? record.revision !== place.revision
+            : !!record.text || remote.length > 0 || incoming.length > 0);
         if (conflict) return withPlace(state, key, (prev) => ({ ...prev, loaded: true, conflict: record }));
         const useRemote = choice === "remote" || (!choice && !dirty);
         return {
@@ -209,6 +246,8 @@ export function createComposerViewStore() {
           },
           attachmentsByPlace: useRemote ? { ...state.attachmentsByPlace, [key]: remote } : state.attachmentsByPlace,
           savedAttachmentsByPlace: { ...state.savedAttachmentsByPlace, [key]: remote },
+          quotesByPlace: useRemote ? { ...state.quotesByPlace, [key]: incoming } : state.quotesByPlace,
+          savedQuotesByPlace: { ...state.savedQuotesByPlace, [key]: incoming },
         };
       },
       setSaving: (state, key: PlaceKey, saving: boolean) =>
@@ -273,6 +312,10 @@ export function createComposerViewStore() {
         }
         return { ...state, savedAttachmentsByPlace: { ...state.savedAttachmentsByPlace, [key]: saved } };
       },
+      quotesSaved: (state, key: PlaceKey, quotes: readonly ComposerQuote[]) =>
+        !state.places[key] || sameQuotes(state.savedQuotesByPlace[key] ?? [], quotes)
+          ? state
+          : { ...state, savedQuotesByPlace: { ...state.savedQuotesByPlace, [key]: quotes } },
       beginStaging: (state, key: PlaceKey, items: readonly PendingAttachment[]) =>
         withPlace(state, key, (place) => ({ ...place, staging: [...(place.staging ?? []), ...items] })),
       finishStaging: (state, key: PlaceKey, id: string) =>
@@ -338,7 +381,8 @@ export function createComposerViewStore() {
         const { [key]: _droppedAtt, ...attachmentsByPlace } = state.attachmentsByPlace;
         const { [key]: _droppedSavedAtt, ...savedAttachmentsByPlace } = state.savedAttachmentsByPlace;
         const { [key]: _droppedQuotes, ...quotesByPlace } = state.quotesByPlace;
-        return { ...state, places, attachmentsByPlace, savedAttachmentsByPlace, quotesByPlace };
+        const { [key]: _droppedSavedQuotes, ...savedQuotesByPlace } = state.savedQuotesByPlace;
+        return { ...state, places, attachmentsByPlace, savedAttachmentsByPlace, quotesByPlace, savedQuotesByPlace };
       },
       requestFocus: (state) => ({ ...state, focusRequests: state.focusRequests + 1 }),
       setSessionQueue: (state, sessionId: SessionId, messages: readonly QueuedMessage[]) => ({

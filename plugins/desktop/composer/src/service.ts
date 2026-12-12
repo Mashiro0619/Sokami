@@ -18,7 +18,7 @@ const GROUP_RANK: Record<SlashCommandItem["group"], number> = { builtin: 0, skil
 
 export interface ComposerServiceDeps {
   readonly store: ComposerViewStore;
-  readonly drafts: Pick<Drafts, "change">;
+  readonly drafts: Pick<Drafts, "change" | "enter" | "save">;
   readonly currentSource: Source<CurrentState>;
   focus(): void;
 }
@@ -81,17 +81,35 @@ export class ComposerService extends Service implements ComposerServiceContract 
     return target ?? this.deps.currentSource.getSnapshot().current;
   }
 
-  addQuote(quote: ComposerQuote, target?: Target): void {
+  addQuote(quote: ComposerQuote, target?: Target, onSettled?: () => void): void {
     const resolved = this.resolveTarget(target);
     if (resolved === null) return;
-    this.deps.store.actions.ensure(resolved);
-    this.deps.store.actions.addQuote(placeKey(resolved), quote);
+    this.deps.drafts.enter(resolved, null);
+    const key = placeKey(resolved);
+    const store = this.deps.store;
+    store.actions.addQuote(key, quote);
+    if (onSettled) {
+      const release = this.ctx.effect(() =>
+        store.subscribe(() => {
+          const snapshot = store.getSnapshot();
+          const active = snapshot.quotesByPlace[key]?.some((item) => item.id === quote.id);
+          const acknowledged = snapshot.savedQuotesByPlace[key]?.some(
+            (item) => item.id === quote.id && item.markdown === quote.markdown,
+          );
+          if (active && !acknowledged) return;
+          release();
+          onSettled();
+        }),
+      );
+    }
+    this.deps.drafts.save(resolved);
   }
 
   removeQuote(quoteId: string, target?: Target): void {
     const resolved = this.resolveTarget(target);
     if (resolved === null) return;
     this.deps.store.actions.removeQuote(placeKey(resolved), quoteId);
+    this.deps.drafts.save(resolved);
   }
 
   listQuotes(target?: Target): readonly ComposerQuote[] {

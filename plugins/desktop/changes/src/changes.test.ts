@@ -23,6 +23,7 @@ import {
 } from "./review-helpers.ts";
 import {
   buildReviewCommentQuote,
+  commentFromQuote,
   createChangesStore,
   findLatestUndoableTurn,
   findTurnChanges,
@@ -139,6 +140,25 @@ test("buildReviewCommentQuote formats single and multi-line quotes with safe cod
   assert.equal(quote.kind, "diff-comment");
   assert.equal(quote.label, "src/app.ts:10-11");
   assert.equal(quote.detail, "避免直接拼接模板字符串");
+  const parent = newId("ses"),
+    child = newId("ses"),
+    turnId = newId("trn");
+  const restored = commentFromQuote(
+    {
+      ...quote,
+      review: {
+        sessionId: child,
+        turnId,
+        side: "new",
+        display: "src/app.ts",
+        commentOffset: quote.markdown.indexOf("避免"),
+      },
+    },
+    parent,
+  );
+  assert.equal(restored?.comment, "避免直接拼接模板字符串\n请拆成 helper");
+  assert.equal(restored?.sessionId, child);
+  assert.equal(restored?.composerSessionId, parent);
   assert.match(quote.markdown, /~~~~/);
   assert.match(quote.markdown, /请拆成 helper/);
 });

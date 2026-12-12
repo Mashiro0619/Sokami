@@ -102,6 +102,23 @@ export class ReviewDrafts {
     });
   }
 
+  /** Hide the transferred draft, retaining its disk copy until Host confirms it or the user removes the quote. */
+  transfer(draft: ReviewDraft) {
+    const key = draftKey(draft);
+    const next = new Map(this.source.getSnapshot());
+    next.delete(key);
+    this.source.set(next);
+    return () => {
+      if (this.source.getSnapshot().has(key)) return;
+      this.transaction("readwrite", (store) => {
+        const existing = store.get(key);
+        existing.onsuccess = () => {
+          if (existing.result?.text === draft.text) store.delete(key);
+        };
+      });
+    };
+  }
+
   remove(sessionId: SessionId, turns?: ReadonlySet<TurnId>) {
     this.hydrated.delete(sessionId);
     const reload = this.loading.delete(sessionId) && turns !== undefined;

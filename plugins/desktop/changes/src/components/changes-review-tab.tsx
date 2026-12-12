@@ -491,24 +491,26 @@ export function ChangesReviewTab({
   }, []);
 
   const handleSubmitComment = useCallback(() => {
-    if (draftComment === null) return;
+    if (draftComment === null || !activeDraft) return;
     const trimmed = commentText.trim();
     if (trimmed === "") return;
     const { entry, range } = draftComment;
-    actions.addComment({
-      sessionId: entry.turn.sessionId,
-      turnId: entry.turn.turnId,
-      path: entry.file.path,
-      display: entry.file.display,
-      side: range.side,
-      startLine: range.startLine,
-      endLine: range.endLine,
-      lines: range.lines,
-      comment: trimmed,
-    });
+    actions.addComment(
+      {
+        sessionId: entry.turn.sessionId,
+        turnId: entry.turn.turnId,
+        path: entry.file.path,
+        display: entry.file.display,
+        side: range.side,
+        startLine: range.startLine,
+        endLine: range.endLine,
+        lines: range.lines,
+        comment: trimmed,
+      },
+      drafts.transfer({ ...activeDraft, text: commentText }),
+    );
     setDraftComment(null);
-    setCommentText("");
-  }, [actions, commentText, draftComment, setCommentText]);
+  }, [actions, commentText, draftComment, activeDraft, drafts]);
 
   const handleRemoveComment = useCallback(
     (sessionId: SessionId, commentId: string) => {

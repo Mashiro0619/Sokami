@@ -734,6 +734,11 @@ private fun ChatComposerSliceSlot(
     val workspaceFilesCache by shellController.workspaceFilesCache.collectAsStateWithLifecycle()
     val attachmentsMap by runtimeFlows.attachmentsBySession.collectAsStateWithLifecycle()
     val pendingAttachments = attachmentsMap[backendKind to comp.activeSessionId].orEmpty()
+    val quotes by shellController.draftQuotes.collectAsStateWithLifecycle()
+    val currentQuotes = quotes?.takeIf {
+        backendKind == BackendKind.REMOTE && it.sessionId == comp.activeSessionId &&
+            it.origin == activeBackend.state.value.connection?.serverOrigin
+    }?.items.orEmpty()
 
     val readOnly = comp.readOnlyUnreadable || (backendKind == BackendKind.REMOTE && comp.isOfflineCache && !comp.ready)
     val readOnlyMsg = when {
@@ -751,6 +756,8 @@ private fun ChatComposerSliceSlot(
         FloatingPillComposer(
             textState = composerTextState,
             attachments = pendingAttachments,
+            quotes = currentQuotes,
+            onRemoveQuote = shellController::removeDraftQuote,
             isRunning = comp.isRunning,
             readOnly = readOnly,
             readOnlyMessage = readOnlyMsg,

@@ -13,6 +13,7 @@ import {
 } from "@sokami/contracts";
 import type { StorageService } from "@sokami/host-storage";
 import { z } from "zod";
+import { draftQuotesSchema } from "./draft-quotes.ts";
 import {
   decodeEvent,
   type EventOf,
@@ -25,6 +26,7 @@ import {
 } from "./events.ts";
 import { applyToSummary, foldSummary, projectActiveEvents, type SummaryState } from "./fold-events.ts";
 import {
+  type DraftQuote,
   type DraftRecord,
   type QueuedMessage,
   QueueErrorCode,
@@ -102,6 +104,7 @@ export interface SessionStore {
     attachments: UserAttachment[],
     expectedRevision: number,
     attach: () => void,
+    quotes?: DraftQuote[],
   ): number;
   deleteProjectDraft(id: ProjectId): void;
   draftProjects(): ProjectId[];
@@ -310,17 +313,23 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
   );
   const deleteSummary = storage.prepare("DELETE FROM sessions_summary WHERE session_id = ?");
   const selectDraft = storage.prepare(
-    "SELECT text, attachments_json, revision FROM sessions_draft WHERE kind = ? AND target_id = ?",
+    "SELECT text, attachments_json, quotes_json, revision FROM sessions_draft WHERE kind = ? AND target_id = ?",
   );
   const upsertDraft = storage.prepare(
-    "INSERT INTO sessions_draft (kind, target_id, text, attachments_json) VALUES (?, ?, ?, ?) " +
-      "ON CONFLICT (kind, target_id) DO UPDATE SET text = excluded.text, attachments_json = excluded.attachments_json, revision = revision + 1",
+    "INSERT INTO sessions_draft (kind, target_id, text, attachments_json, quotes_json) VALUES (?, ?, ?, ?, ?) " +
+      "ON CONFLICT (kind, target_id) DO UPDATE SET text = excluded.text, attachments_json = excluded.attachments_json, quotes_json=excluded.quotes_json, revision = revision + 1",
   );
   const readDraft = (kind: DraftKind, targetId: string): DraftRecord => {
     const row = selectDraft.get(kind, targetId);
     if (!row) return { text: "", revision: 0 };
     const attachments = parseAttachmentsJson(String(row.attachments_json));
-    return { text: String(row.text), revision: Number(row.revision), ...(attachments?.length ? { attachments } : {}) };
+    const quotes = draftQuotesSchema.parse(JSON.parse(String(row.quotes_json)));
+    return {
+      text: String(row.text),
+      revision: Number(row.revision),
+      ...(attachments?.length ? { attachments } : {}),
+      ...(quotes.length ? { quotes } : {}),
+    };
   };
   const deleteDraft = storage.prepare("DELETE FROM sessions_draft WHERE kind = ? AND target_id = ?");
   const selectDraftProjects = storage.prepare(
@@ -540,7 +549,7 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
         const inherited = foldSummary(targetId, activePrefix);
         const appended = appendAfter(targetId, now, throughSeq, inherited, (append) => fn(append, inherited));
         if (draft !== "" || draftAttachments.length > 0) {
-          upsertDraft.run("session", targetId, draft, JSON.stringify(draftAttachments));
+          upsertDraft.run("session", targetId, draft, JSON.stringify(draftAttachments), "[]");
         }
         return appended;
       });
@@ -584,7 +593,7 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
       });
     },
     draft: readDraft,
-    setDraft(kind, targetId, text, attachments, expectedRevision, attach) {
+    setDraft(kind, targetId, text, attachments, expectedRevision, attach, quotes = []) {
       return storage.transaction(() => {
         const current = readDraft(kind, targetId);
         if (current.revision !== expectedRevision) {
@@ -594,12 +603,13 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
                 text: current.text,
                 revision: current.revision,
                 attachments: (current.attachments ?? []).map((a) => ({ ...a })),
+                quotes: (current.quotes ?? []).map((q) => ({ ...q })),
               },
             },
           });
         }
         attach();
-        upsertDraft.run(kind, targetId, text, JSON.stringify(attachments));
+        upsertDraft.run(kind, targetId, text, JSON.stringify(attachments), JSON.stringify(quotes));
         return current.revision + 1;
       });
     },

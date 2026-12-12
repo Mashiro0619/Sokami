@@ -2,6 +2,10 @@
 
 `plugins/android/` 存放纯原生 Kotlin + Jetpack Compose 库模块，由 [`apps/android/`](../../apps/android/README.md) 的 Gradle 9.8.2 + AGP 9.5.3（Built-in Kotlin）根工程在编译期静态装配。**本目录下不包含任何 `package.json`**，不依赖 Node.js，也不进入 pnpm workspace 或 Cordis。
 
+## 远程草稿引用
+
+已建会话的代码引用、诊断和批注与正文、附件共用修订。输入区点按引用标签可查看或移除。离线编辑与冲突选择保留原始来源和行号。发送、插话和排队都按草稿顺序拼接引用原文，只有回执与当前修订、文本、引用一致时才清理引用。
+
 ## 模块清单
 
 在线时，远程端通过 Host 的 `search/sessionMessages` 检索未归档主会话的标题、用户消息和助手正文，明确提示回填进度、查询失败与结果上限。离线时只检索本机已有的标题和最近缓存的正文，显示本次检索的正文份数。重新连接后按当前关键词再次检索。

@@ -488,7 +488,13 @@ export function Composer(props: ComposerProps) {
             <AlertDescription className="flex min-w-0 flex-col items-start gap-2">
               <span>{t("composer.draft.conflict")}</span>
               <div className="max-h-24 w-full overflow-auto whitespace-pre-wrap break-words select-text">
-                {place.conflict.text || t("composer.draft.empty")}
+                {place.conflict.quotes?.map((q) => (
+                  <div key={q.id}>{q.markdown}</div>
+                ))}
+                {place.conflict.text ||
+                  (!place.conflict.quotes?.length && !place.conflict.attachments?.length
+                    ? t("composer.draft.empty")
+                    : "")}
                 {place.conflict.attachments?.map((a) => (
                   <div key={a.resourceId}>{a.filename ?? a.mimeType}</div>
                 ))}

@@ -1,27 +1,12 @@
 // Public service contract and quote types of `@sokami/desktop-composer`.
 
 import type { Target } from "@sokami/desktop-sessions";
+import type { DraftQuote } from "@sokami/host-sessions/protocol";
 import type { Source } from "@sokami/store";
 import { textToSend } from "./send-state.ts";
 
-export type ComposerQuoteKind = "code" | "diff-comment" | "diagnostic";
-
-/** Structured quote chip staged in the composer and serialized verbatim into `user.message` on send. */
-export interface ComposerQuote {
-  /** Stable identifier (adding a quote with an existing id updates it in place). */
-  readonly id: string;
-  readonly kind: ComposerQuoteKind;
-  /** Short chip label (e.g. `src/app.ts:12-20`). */
-  readonly label: string;
-  /** Optional single-line preview subtitle shown on the chip. */
-  readonly detail?: string;
-  /** Self-contained Markdown block prepended into `user.message` when the user sends. */
-  readonly markdown: string;
-  /** Optional file metadata for UI coordination. */
-  readonly filePath?: string;
-  readonly startLine?: number;
-  readonly endLine?: number;
-}
+export type ComposerQuoteKind = DraftQuote["kind"];
+export type ComposerQuote = DraftQuote;
 
 export type SlashCommandGroup = "builtin" | "skill" | "mcp";
 
@@ -55,7 +40,7 @@ export type BeforeFirstTurnHook = (input: {
 /** `ctx.composer`: cross-plugin bridge for staging structured quotes, slash providers, and focusing the chat input. */
 export interface ComposerService {
   /** Adds or updates a quote chip on `target` (defaults to the active session/new-session place). */
-  addQuote(quote: ComposerQuote, target?: Target): void;
+  addQuote(quote: ComposerQuote, target?: Target, onSettled?: () => void): void;
   /** Removes one staged quote chip by id. */
   removeQuote(quoteId: string, target?: Target): void;
   /** Returns the current staged quote chips on `target` (defaults to the active place). */

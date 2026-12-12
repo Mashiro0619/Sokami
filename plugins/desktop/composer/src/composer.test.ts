@@ -1287,6 +1287,65 @@ test("non-vision model blocks image attachments in sendState while attachment-on
   });
 });
 
+test("quote-only drafts persist and merge by revision, preserving remote attachments and later additions", async () => {
+  const h = setup();
+  const sid = newId("ses");
+  const target: Target = { kind: "session", sessionId: sid };
+  const key = placeKey(target);
+  const quote: ComposerQuote = { kind: "diff-comment", id: "a", label: "x", markdown: "hello" };
+  const source = {
+    resourceId: newId("res"),
+    kind: "file" as const,
+    filename: "f",
+    mimeType: "text/plain",
+    sizeBytes: 10,
+  };
+  h.go(sessionState(sid));
+  h.take("draft/get").resolve({ text: "", attachments: [source], quotes: [quote], revision: 6 });
+  await h.settle();
+  assert.equal(h.flow.sendEnabled(), true);
+  assert.deepEqual(h.store.getSnapshot().quotesByPlace[key], [quote]);
+  h.store.actions.addQuote(key, { ...quote, markdown: "new" });
+  h.drafts.save(target);
+  const save = h.take("draft/set");
+  assert.deepEqual(save.params, {
+    target,
+    text: "",
+    attachments: [source],
+    quotes: [{ ...quote, markdown: "new" }],
+    expectedRevision: 6,
+  });
+  h.store.actions.removeQuote(key, "a");
+  save.resolve({ revision: 7 });
+  await h.settle();
+  const clear = h.take("draft/set");
+  assert.deepEqual(clear.params, { target, text: "", attachments: [source], quotes: [], expectedRevision: 7 });
+  clear.reject(failure("draft.conflict"));
+  await h.settle();
+  h.take("draft/get").resolve({
+    text: "",
+    quotes: [{ ...quote, markdown: "remote" }],
+    attachments: [source],
+    revision: 8,
+  });
+  await h.settle();
+  assert.equal(h.placeOf(target)?.conflict?.quotes?.[0]?.markdown, "remote");
+  h.drafts.resolve(target, "remote");
+  const sending = h.flow.send();
+  const start = h.take("turn/start");
+  assert.deepEqual(start.params, { sessionId: sid, input: { text: "remote", attachments: [source] } });
+  h.store.actions.addQuote(key, { ...quote, id: "other" });
+  start.resolve({ turnId: newId("trn") });
+  await sending;
+  assert.deepEqual(h.take("draft/set").params, {
+    target,
+    text: "",
+    attachments: [],
+    quotes: [{ ...quote, id: "other" }],
+    expectedRevision: 8,
+  });
+});
+
 test("staged quotes enable send/enqueue, serialize verbatim into user.message, and clear on sent", async () => {
   const quote: ComposerQuote = {
     id: "q-1",

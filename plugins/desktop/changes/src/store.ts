@@ -21,6 +21,23 @@ export interface InlineReviewComment {
   readonly comment: string;
 }
 
+export function commentFromQuote(quote: ComposerQuote, composerSessionId: SessionId): InlineReviewComment | undefined {
+  const { review, filePath, startLine, endLine } = quote;
+  if (!review || quote.kind !== "diff-comment" || !filePath || !startLine || !endLine) return undefined;
+  return {
+    id: quote.id,
+    sessionId: review.sessionId,
+    composerSessionId,
+    turnId: review.turnId,
+    path: filePath,
+    display: review.display,
+    side: review.side,
+    startLine,
+    endLine,
+    comment: quote.markdown.slice(review.commentOffset),
+  };
+}
+
 export interface ChangesViewState {
   readonly recoveries: Readonly<Partial<Record<SessionId, readonly RestoreStatus[]>>>;
   /** Per-session list of turns that have recorded changes (oldest to newest as returned by Host). */

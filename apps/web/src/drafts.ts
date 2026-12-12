@@ -1,5 +1,5 @@
 import type { SessionId } from "@sokami/contracts";
-import type { DraftRecord, UserAttachment } from "@sokami/host-sessions/protocol";
+import type { DraftQuote, DraftRecord, UserAttachment } from "@sokami/host-sessions/protocol";
 import { businessCode } from "@sokami/rpc";
 import type { SokamiRemoteClient } from "./rpc-client.ts";
 
@@ -7,11 +7,18 @@ export type DraftKey = SessionId | `new:${string}`;
 export interface WebDraft {
   readonly text: string;
   readonly attachments: UserAttachment[];
+  readonly quotes: DraftQuote[];
   readonly revision: number | null;
   readonly dirty: boolean;
   readonly conflict?: DraftRecord;
 }
-const empty: WebDraft = { text: "", attachments: [], revision: null, dirty: false };
+const empty: WebDraft = { text: "", attachments: [], quotes: [], revision: null, dirty: false };
+
+export function webDraftText(draft: WebDraft) {
+  return [...draft.quotes.map((q) => q.markdown.trim()), draft.text.replace(/^(?:[^\S\n]*\n)+/, "").trimEnd()]
+    .filter(Boolean)
+    .join("\n\n");
+}
 
 type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 const isSession = (key: DraftKey): key is SessionId => !key.startsWith("new:");
@@ -46,9 +53,11 @@ export function createWebDrafts(origin: string, storage: () => DraftStorage, war
           if (
             typeof saved.text === "string" &&
             Array.isArray(saved.attachments) &&
+            (saved.quotes === undefined ||
+              (Array.isArray(saved.quotes) && saved.quotes.every((q) => typeof q?.markdown === "string"))) &&
             (saved.revision === null || Number.isSafeInteger(saved.revision))
           )
-            value = { ...saved, dirty: true };
+            value = { ...saved, quotes: saved.quotes ?? [], dirty: true };
         }
       } catch (error) {
         queueMicrotask(() => warn(error));
@@ -73,6 +82,7 @@ export function createWebDrafts(origin: string, storage: () => DraftStorage, war
         target: { kind: "session", sessionId: key },
         text: local.text,
         attachments: local.attachments,
+        quotes: local.quotes,
         expectedRevision: local.revision,
       });
       if (peer !== client || !data.has(key)) return;
@@ -100,12 +110,14 @@ export function createWebDrafts(origin: string, storage: () => DraftStorage, war
       const local = read(key);
       if (remote.revision < (local.revision ?? 0)) return;
       const attachments = remote.attachments ?? [];
+      const quotes = remote.quotes ?? [];
       const matches =
         local.text === remote.text &&
+        JSON.stringify(local.quotes) === JSON.stringify(quotes) &&
         local.attachments.length === attachments.length &&
         local.attachments.every((a, i) => a.resourceId === attachments[i]?.resourceId);
       if (!local.dirty || matches)
-        replace(key, { text: remote.text, attachments, revision: remote.revision, dirty: false });
+        replace(key, { text: remote.text, attachments, quotes, revision: remote.revision, dirty: false });
       else if (remote.revision === (local.revision ?? 0)) {
         replace(key, { ...local, revision: remote.revision });
         void save(key);
@@ -147,6 +159,11 @@ export function createWebDrafts(origin: string, storage: () => DraftStorage, war
           setTimeout(() => void save(key), 500),
         );
     },
+    removeQuote(key: DraftKey, id: string) {
+      const previous = read(key);
+      replace(key, { ...previous, quotes: previous.quotes.filter((q) => q.id !== id), dirty: true });
+      void save(key);
+    },
     resolve(key: DraftKey, choice: "local" | "remote") {
       const { conflict, ...local } = read(key);
       if (!conflict) return;
@@ -154,6 +171,7 @@ export function createWebDrafts(origin: string, storage: () => DraftStorage, war
         replace(key, {
           text: conflict.text,
           attachments: conflict.attachments ?? [],
+          quotes: conflict.quotes ?? [],
           revision: conflict.revision,
           dirty: false,
         });
@@ -164,7 +182,13 @@ export function createWebDrafts(origin: string, storage: () => DraftStorage, war
     },
     sent(key: DraftKey, sent: WebDraft) {
       const current = read(key);
-      if (current.conflict || current.text !== sent.text || current.attachments !== sent.attachments) return;
+      if (
+        current.conflict ||
+        current.text !== sent.text ||
+        current.attachments !== sent.attachments ||
+        current.quotes !== sent.quotes
+      )
+        return;
       replace(key, { ...empty, dirty: isSession(key), revision: current.revision });
       void save(key);
     },

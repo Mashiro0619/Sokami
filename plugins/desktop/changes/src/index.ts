@@ -41,7 +41,7 @@ import {
   fileListSideSchema,
   fileListWidthSchema,
 } from "./settings.ts";
-import { buildReviewCommentQuote, createChangesStore, findLatestUndoableTurn } from "./store.ts";
+import { buildReviewCommentQuote, commentFromQuote, createChangesStore, findLatestUndoableTurn } from "./store.ts";
 
 export const name = "changes";
 export const inject = ["host", "sessions", "panel", "composer", "settings", "slots", "commands", "i18n"];
@@ -367,6 +367,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     const subs = new Map<SessionId, () => void>();
     const syncSubscriptions = (): void => {
       const needed = new Set<SessionId>();
+      const panes = sessions.panesSource.getSnapshot();
+      for (const target of [panes.primary.target, panes.secondary?.target, panes.aside?.target])
+        if (target?.kind === "session") needed.add(target.sessionId);
       for (const comment of store.getSnapshot().comments) {
         needed.add(comment.composerSessionId ?? comment.sessionId);
       }
@@ -380,8 +383,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         if (subs.has(sid)) continue;
         const src = composer.quotesSource({ kind: "session", sessionId: sid });
         const reconcile = (): void => {
-          const activeIds = new Set(src.getSnapshot().map((quote) => quote.id));
-          store.actions.syncSessionCommentIds(sid, activeIds);
+          const quotes = src.getSnapshot();
+          store.actions.syncSessionCommentIds(sid, new Set(quotes.map((q) => q.id)));
+          for (const quote of quotes) {
+            const restored = commentFromQuote(quote, sid);
+            if (restored) store.actions.addComment(restored);
+          }
         };
         const unsub = src.subscribe(reconcile);
         subs.set(sid, unsub);
@@ -389,9 +396,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       }
     };
     const offStore = store.subscribe(syncSubscriptions);
+    const offPanes = sessions.panesSource.subscribe(syncSubscriptions);
     syncSubscriptions();
     return () => {
       offStore();
+      offPanes();
       for (const unsub of subs.values()) unsub();
       subs.clear();
     };
@@ -570,23 +579,18 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         logger.warn("file list side setting not saved", { error });
       });
     },
-    addComment: (input) => {
+    addComment: (input, onSettled) => {
       const id = `diff-comment:${crypto.randomUUID()}`;
-      const quote = buildReviewCommentQuote({ ...input, id, t: i18n.t });
+      const body = buildReviewCommentQuote({ ...input, id, t: i18n.t });
       const composerSessionId = resolveComposerSessionForReview(input.sessionId);
-      composer.addQuote(quote, { kind: "session", sessionId: composerSessionId });
-      store.actions.addComment({
-        id,
-        sessionId: input.sessionId,
-        composerSessionId,
-        turnId: input.turnId,
-        path: input.path,
-        display: input.display,
-        side: input.side,
-        startLine: input.startLine,
-        endLine: input.endLine,
-        comment: input.comment,
-      });
+      const { sessionId, turnId, display, side } = input;
+      const quote = {
+        ...body,
+        review: { sessionId, turnId, display, side, commentOffset: body.markdown.length - input.comment.trim().length },
+      };
+      composer.addQuote(quote, { kind: "session", sessionId: composerSessionId }, onSettled);
+      const comment = commentFromQuote(quote, composerSessionId);
+      if (comment && !store.getSnapshot().comments.some((item) => item.id === id)) store.actions.addComment(comment);
       toast(i18n.t("changes.toast.commentAdded"));
     },
     removeComment: (sessionId, commentId) => {

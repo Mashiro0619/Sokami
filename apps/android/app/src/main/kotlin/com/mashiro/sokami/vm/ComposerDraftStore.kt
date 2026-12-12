@@ -3,6 +3,7 @@ package com.mashiro.sokami.vm
 import com.mashiro.sokami.core.BackendKind
 import com.mashiro.sokami.core.ChatAttachment
 import com.mashiro.sokami.core.DraftConflict
+import com.mashiro.sokami.core.DraftQuote
 import com.mashiro.sokami.core.RemoteSessionDrafts
 import com.mashiro.sokami.core.SessionBackend
 import com.mashiro.sokami.core.SessionDraft
@@ -142,13 +143,15 @@ internal class ComposerDrafts(private val storage: ComposerDraftStore) {
         text: String,
         attachments: List<ChatAttachment>,
         expectedRevision: Long? = null,
+        quotes: List<DraftQuote>? = null,
     ): SessionDraft {
-        val previous = cached(target)?.value ?: SessionDraft()
+        val stored = cached(target)
+        val previous = stored?.value ?: SessionDraft()
         val withReferences = attachments.map { item ->
             if (item.remote != null) item else previous.attachments.firstOrNull { it.id == item.id } ?: item
         }
-        val draft = SessionDraft(text, withReferences, expectedRevision ?: previous.revision)
-        if (draft == previous && expectedRevision == null) return draft
+        val draft = SessionDraft(text, withReferences, expectedRevision ?: previous.revision, quotes ?: previous.quotes)
+        if (draft == previous && expectedRevision == null && stored?.dirty != true) return draft
         if (backend !is RemoteSessionDrafts) {
             remember(target, StoredDraft(draft))
             backend.saveDraft(target.sessionId, draft.text)

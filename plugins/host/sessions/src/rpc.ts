@@ -14,6 +14,7 @@ import {
   type WorktreeId,
 } from "@sokami/contracts";
 import { z } from "zod";
+import { draftQuotesSchema } from "./draft-quotes.ts";
 import { protocolSchema, reasoningSchema, sessionExecutorRefSchema, userAttachmentSchema } from "./events.ts";
 import { type DraftTarget, SessionLimits } from "./protocol.ts";
 import type { SessionService } from "./service.ts";
@@ -176,6 +177,7 @@ export const turnQueuePromoteSchema: z.ZodType<ParamsOf<"turn/queuePromote">> = 
 export const draftGetSchema: z.ZodType<ParamsOf<"draft/get">> = z.strictObject({ target });
 
 export const draftSetSchema: z.ZodType<ParamsOf<"draft/set">> = z.strictObject({
+  quotes: draftQuotesSchema.exactOptional(),
   target,
   expectedRevision: z.number().int().nonnegative(),
   text: z.string().max(SessionLimits.inputTextMaxLength),
@@ -433,10 +435,10 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   rpc.method("draft/set", {
     params: draftSetSchema,
     allowRemote: true,
-    handler: ({ target: place, text, attachments, expectedRevision }, call) => {
+    handler: ({ target: place, text, attachments, expectedRevision, quotes }, call) => {
       if (call.origin === "remote" && place.kind === "new")
         throw new SokamiError("permission.forbidden", "New drafts are device-local");
-      return { revision: sessions.setDraft(place, text, expectedRevision, attachments) };
+      return { revision: sessions.setDraft(place, text, expectedRevision, attachments, quotes) };
     },
   });
 }

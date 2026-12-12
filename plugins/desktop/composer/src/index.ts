@@ -454,10 +454,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   const onRemoveQuote = (target: Target, quoteId: string): void => {
     store.actions.removeQuote(placeKey(target), quoteId);
+    drafts.save(target);
   };
 
   const onClearQuotes = (target: Target): void => {
     store.actions.clearQuotes(placeKey(target));
+    drafts.save(target);
   };
 
   const onReadResourceText: ComposerInjected["onReadResourceText"] = (resourceId, offsetBytes, maxBytes) =>

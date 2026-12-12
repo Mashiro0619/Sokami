@@ -535,9 +535,30 @@ export interface SessionContent {
   forkedFrom?: { sessionId: SessionId; turnId: TurnId; cut: ForkCut; inheritedTurns: number };
 }
 
-/** Text and attachments are one revision, including an explicit clear. */
+/** Self-contained quote in a pending message. The Markdown block is recorded verbatim on send. */
+export interface DraftQuote {
+  readonly id: string;
+  readonly kind: "code" | "diff-comment" | "diagnostic";
+  readonly label: string;
+  readonly detail?: string;
+  readonly markdown: string;
+  readonly filePath?: string;
+  readonly startLine?: number;
+  readonly endLine?: number;
+  /** Source coordinates for inline review, even when the quote belongs to a parent session. */
+  readonly review?: {
+    readonly sessionId: SessionId;
+    readonly turnId: TurnId;
+    readonly display: string;
+    readonly side: "old" | "new";
+    readonly commentOffset: number;
+  };
+}
+
+/** Text, attachments and quotes are one revision, including an explicit clear. */
 export interface DraftRecord {
   text: string;
+  quotes?: DraftQuote[];
   attachments?: UserAttachment[];
   revision: number;
 }
@@ -675,7 +696,13 @@ declare module "@sokami/contracts" {
     };
     "draft/get": { params: { target: DraftTarget }; result: DraftRecord };
     "draft/set": {
-      params: { target: DraftTarget; text: string; expectedRevision: number; attachments?: UserAttachment[] };
+      params: {
+        target: DraftTarget;
+        text: string;
+        expectedRevision: number;
+        attachments?: UserAttachment[];
+        quotes?: DraftQuote[];
+      };
       result: { revision: number };
     };
   }

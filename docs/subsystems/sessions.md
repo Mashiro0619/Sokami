@@ -538,7 +538,7 @@ GUI 一侧因此只需要两条规则：从发出 `session/subscribe` 到收到�
 - 中途订阅的连接从订阅响应里拿到正在生成的条目，随后与其他连接收到同样的 `item/delta`。
 - 任何连接都可以对任何会话发送、停止、重试、分叉、改名、切换模型、删除。结果经通知到达所有相关的连接，发起动作的连接不被特殊对待。
 - “只有一个生效”由 Host 判定：两个连接同时对同一会话 `turn/start`，先处理的被接受，后处理的得到 `turn.already_running`。
-- 草稿没有通知：一个窗口写入的草稿，另一个窗口要到下一次 `draft/get` 才看到，见[草稿](#草稿)。
+- 已建会话的草稿提交后发出 `draft/updated`，窗口按修订重新读取，见[草稿](#草稿)。
 
 ## 上下文的构成
 
@@ -672,7 +672,7 @@ GUI 一侧因此只需要两条规则：从发出 `session/subscribe` 到收到�
 
 ## 草稿
 
-已建会话的未发文本与附件引用由 Host 的 `sessions_draft` 表持久化，不进入会话历史和模型请求。新会话草稿按设备和项目区分。桌面读写本机 Host，Web 与 Android 保存在各自设备，远程不能访问桌面的 `new` 位置。
+已建会话的未发文本、附件、代码引用、诊断和审查批注由 Host 的 `sessions_draft` 表持久化，不进入会话历史和模型请求。新会话草稿按设备和项目区分。桌面读写本机 Host，Web 与 Android 保存在各自设备，远程不能访问桌面的 `new` 位置。
 
 每个位置一份草稿。位置的类型与桌面界面的“当前位置”相同：
 
@@ -685,11 +685,12 @@ type DraftTarget =
 
 | 方法 | 参数 | 返回 | 语义 |
 |---|---|---|---|
-| `draft/get` | `target` | `{ text, attachments?, revision }` | 首次读取没有记录时返回空串和修订 0 |
-| `draft/set` | `target`、`expectedRevision`、`text`、完整 `attachments?` | `{ revision }` | 仅接受当前修订，成功后增加修订号。省略附件表示空集合 |
+| `draft/get` | `target` | `{ text, attachments?, quotes?, revision }` | 首次读取没有记录时返回空串和修订 0 |
+| `draft/set` | `target`、`expectedRevision`、`text`、完整 `attachments?` 和 `quotes?` | `{ revision }` | 仅接受当前修订，成功后增加修订号。省略的集合视为空集合 |
 
 - 校验：会话位置的会话不存在返回 `session.not_found`；“新会话”位置的 `projectId` 不为 `null` 时必须是在册的项目，否则返回 `project.not_found`。
-- 修订冲突返回 `draft.conflict`，`details.current` 包含当前正文、修订和附件。客户端保留本机内容供选择。会话草稿提交后广播 `draft/updated { sessionId, revision }`，不广播正文。清空也会产生新修订，过期设备不能让已清空的草稿复活。
+- `quotes` 按输入顺序保存 `DraftQuote`。每项有唯一 ID、类型、显示标签和 Markdown 正文。审查批注还保留来源会话、轮次、路径、旧版或新版、行范围和意见起点，即使实际发给父会话也能定位。用户发送时，客户端按顺序把引用正文放在输入文本前，块间空一行。历史只记录最终送出的文本与附件。
+- 修订冲突返回 `draft.conflict`，`details.current` 包含当前正文、修订、附件和引用。客户端保留本机内容供选择。会话草稿提交后广播 `draft/updated { sessionId, revision }`，不广播正文。清空也会产生新修订，过期设备不能让已清空的草稿复活。
 - 发送被接受后，GUI 使用对应修订调用 `draft/set` 清理已发送的内容（[composer 的草稿](../../plugins/desktop/composer/README.md#草稿)）。
 - Host 自己只在一处写草稿：以 `before` [分叉](#分叉)时，在分叉的事务里把那条消息的文本存成新会话的草稿。GUI 打开新会话时照常经 `draft/get` 取到它。
 - 清理：删除会话时，它的草稿在删除事务里一并删除；项目被移除时，该项目“新会话”位置的草稿被删除。不使用项目的“新会话”位置的草稿不会被自动清理。

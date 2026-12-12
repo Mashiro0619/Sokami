@@ -6,7 +6,7 @@ import type { Target } from "@sokami/desktop-sessions";
 import type { UserAttachment } from "@sokami/host-sessions/protocol";
 import { businessCode } from "@sokami/rpc";
 import { isDisconnected, isPlaceGone } from "./errors.ts";
-import { type ComposerViewStore, type PlaceKey, placeKey, sameAttachments } from "./view-store.ts";
+import { type ComposerViewStore, type PlaceKey, placeKey, sameAttachments, sameQuotes } from "./view-store.ts";
 
 /** How long the text has to rest before it is saved. */
 export const DRAFT_DEBOUNCE_MS = 500;
@@ -76,9 +76,17 @@ export function createDrafts(options: DraftsOptions): Drafts {
     const attachments = snapshot.attachmentsByPlace[key] ?? [];
     const savedAttachments = snapshot.savedAttachmentsByPlace[key] ?? [];
     const sameAtts = sameAttachments(attachments, savedAttachments);
+    const quotes = snapshot.quotesByPlace[key] ?? [];
+    const savedQuotes = snapshot.savedQuotesByPlace[key] ?? [];
     // A request under way looks again when it returns: the Host ends up with the latest text. A send owns
     // the text until it is over. Before the draft has arrived there is nothing to compare with.
-    if (state.saving || state.sending || state.conflict || !state.loaded || (state.text === state.saved && sameAtts))
+    if (
+      state.saving ||
+      state.sending ||
+      state.conflict ||
+      !state.loaded ||
+      (state.text === state.saved && sameAtts && sameQuotes(quotes, savedQuotes))
+    )
       return;
     const text = state.text;
     actions.setSaving(key, true);
@@ -86,11 +94,16 @@ export function createDrafts(options: DraftsOptions): Drafts {
       attachments.length > 0 || savedAttachments.length > 0
         ? { target: state.target, text, attachments: [...attachments] }
         : { target: state.target, text };
-    request("draft/set", { ...params, expectedRevision: state.revision }).then(
+    request("draft/set", {
+      ...params,
+      expectedRevision: state.revision,
+      ...(quotes.length || savedQuotes.length ? { quotes: [...quotes] } : {}),
+    }).then(
       ({ revision }) => {
         if (disposed || !place(key)) return;
         actions.saved(key, text, revision);
         actions.attachmentsSaved(key, attachments);
+        actions.quotesSaved(key, quotes);
         if ((pending.get(key) ?? 0) > revision) load(state.target, true);
         else {
           pending.delete(key);
@@ -194,7 +207,11 @@ export function createDrafts(options: DraftsOptions): Drafts {
     },
 
     connected(current) {
-      for (const key of keys()) save(key);
+      for (const key of keys()) {
+        const state = place(key);
+        if (state && !state.loaded) load(state.target);
+        else save(key);
+      }
       if (current === null) return;
       actions.ensure(current);
       if (!place(placeKey(current))?.saving) load(current, current.kind === "session");

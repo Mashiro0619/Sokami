@@ -99,6 +99,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import com.mashiro.sokami.core.ChatAttachment
+import com.mashiro.sokami.core.DraftQuote
 import com.mashiro.sokami.core.PermissionMode
 import com.mashiro.sokami.core.QueueMode
 import com.mashiro.sokami.core.QueuedMessageItem
@@ -214,6 +215,8 @@ fun extractAtMentionPaths(text: String): List<String> =
 fun FloatingPillComposer(
     textState: TextFieldState,
     attachments: List<ChatAttachment>,
+    quotes: List<DraftQuote> = emptyList(),
+    onRemoveQuote: (String) -> Unit = {},
     isRunning: Boolean,
     readOnly: Boolean,
     readOnlyMessage: String?,
@@ -252,6 +255,7 @@ fun FloatingPillComposer(
     var showAttachMenu by remember { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
     var confirmFullAccess by remember { mutableStateOf(false) }
+    var previewQuoteId by remember(draftSessionKey) { mutableStateOf<String?>(null) }
     var showFullscreenEditor by remember { mutableStateOf(false) }
     var lastSendClickAt by remember { mutableLongStateOf(0L) }
 
@@ -279,7 +283,7 @@ fun FloatingPillComposer(
 
     val currentText = textState.text.toString()
     val cursorPos = textState.selection.start.coerceIn(0, currentText.length)
-    val hasSendable = currentText.isNotBlank() || attachments.isNotEmpty()
+    val hasSendable = currentText.isNotBlank() || attachments.isNotEmpty() || quotes.isNotEmpty()
     val canSend = !readOnly && hasSendable
     val slashQuery = if (!readOnly && currentText.startsWith("/") && !currentText.contains('\n') && !currentText.contains(' ') && currentText.length <= 32) {
         currentText.removePrefix("/").trim()
@@ -323,7 +327,7 @@ fun FloatingPillComposer(
 
     fun dispatchSendOrCommand(payload: String, queueMode: QueueMode?) {
         val slash = parseBuiltinSlashCommand(payload)
-        if (slash != null && attachments.isEmpty()) {
+        if (slash != null && attachments.isEmpty() && quotes.isEmpty()) {
             onSlashCommand(slash.first, slash.second)
             return
         }
@@ -762,7 +766,7 @@ fun FloatingPillComposer(
             Column(modifier = Modifier.padding(start = 16.dp, end = 10.dp, top = 11.dp, bottom = 9.dp)) {
                 // Attachment preview strip
                 AnimatedVisibility(
-                    visible = attachments.isNotEmpty(),
+                    visible = attachments.isNotEmpty() || quotes.isNotEmpty(),
                     enter = expandVertically() + fadeIn(),
                     exit = shrinkVertically() + fadeOut(),
                 ) {
@@ -774,6 +778,17 @@ fun FloatingPillComposer(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        quotes.forEach { quote ->
+                            androidx.compose.runtime.key(quote.id) {
+                                TextButton(
+                                    onClick = { previewQuoteId = quote.id },
+                                    modifier = Modifier.widthIn(max = 208.dp),
+                                ) {
+                                    Icon(SokamiIcons.Code, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Text(quote.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
                         attachments.forEach { att ->
                             androidx.compose.runtime.key(att.id) {
                                 AttachmentChipItem(
@@ -1136,7 +1151,7 @@ fun FloatingPillComposer(
                                         icon = SokamiIcons.Send,
                                         onClick = {
                                             val payload = textState.text.toString().trim()
-                                            if (!readOnly && (payload.isNotEmpty() || attachments.isNotEmpty())) {
+                                            if (!readOnly && (payload.isNotEmpty() || attachments.isNotEmpty() || quotes.isNotEmpty())) {
                                                 lastSendClickAt = System.currentTimeMillis()
                                                 textState.clearText()
                                                 dispatchSendOrCommand(payload, QueueMode.STEER)
@@ -1148,7 +1163,7 @@ fun FloatingPillComposer(
                                         icon = SokamiIcons.Checklist,
                                         onClick = {
                                             val payload = textState.text.toString().trim()
-                                            if (!readOnly && (payload.isNotEmpty() || attachments.isNotEmpty())) {
+                                            if (!readOnly && (payload.isNotEmpty() || attachments.isNotEmpty() || quotes.isNotEmpty())) {
                                                 lastSendClickAt = System.currentTimeMillis()
                                                 textState.clearText()
                                                 dispatchSendOrCommand(payload, QueueMode.QUEUE)
@@ -1307,6 +1322,26 @@ fun FloatingPillComposer(
     }
 
     // Full Access confirmation dialog
+    quotes.firstOrNull { it.id == previewQuoteId }?.let { quote ->
+        SokamiExpressiveDialog(
+            onDismissRequest = { previewQuoteId = null },
+            title = quote.label,
+            confirmLabel = stringResource(R.string.composer_remove_quote),
+            dismissLabel = stringResource(R.string.action_close),
+            destructive = true,
+            confirmEnabled = !readOnly,
+            onConfirm = {
+                previewQuoteId = null
+                onRemoveQuote(quote.id)
+            },
+        ) {
+            Text(
+                text = quote.markdown,
+                modifier = Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
+            )
+        }
+    }
+
     if (confirmFullAccess) {
         SokamiExpressiveDialog(
             onDismissRequest = { confirmFullAccess = false },

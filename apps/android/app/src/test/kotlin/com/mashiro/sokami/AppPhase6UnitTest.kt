@@ -6,6 +6,7 @@ import com.mashiro.sokami.core.BackendUiState
 import com.mashiro.sokami.core.ChatAttachment
 import com.mashiro.sokami.core.ConnectionPhase
 import com.mashiro.sokami.core.DraftConflict
+import com.mashiro.sokami.core.DraftQuote
 import com.mashiro.sokami.core.RemoteConnectionSnapshot
 import com.mashiro.sokami.core.RemoteSessionDrafts
 import com.mashiro.sokami.core.SessionDraft
@@ -224,6 +225,15 @@ class AppPhase6UnitTest {
             assertEquals("edited elsewhere", backend.host.text)
             restart().save(key, backend, "offline edit", listOf(picture), expectedRevision = 4)
             assertEquals(SessionDraft("offline edit", listOf(picture), 5), backend.host)
+            val quote = DraftQuote("q", "code", "a.kt:1", "val answer = 42")
+            backend.host = SessionDraft("review", listOf(picture), 6, listOf(quote))
+            val loaded = restart().open(key, backend)
+            assertEquals("val answer = 42\n\nreview", loaded.messageText())
+            restart().save(key, backend, "append", loaded.attachments)
+            assertEquals(listOf(quote), backend.host.quotes)
+            assertEquals(listOf(picture), backend.host.attachments)
+            restart().save(key, backend, "", emptyList(), quotes = emptyList())
+            assertEquals(SessionDraft(revision = 8), backend.host)
         } finally {
             root.deleteRecursively()
         }

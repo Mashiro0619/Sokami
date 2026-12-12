@@ -712,11 +712,11 @@ class RemoteUnitTest {
                                 "session/updateMeta" -> """{"session":{"id":"ses_1","title":"Main","modelId":"m1","createdAt":1,"lastActivityAt":10,"pinned":true}}"""
                                 "turn/retry", "turn/edit" -> """{"sessionId":"ses_1","turnId":"trn_2"}"""
                                 "turn/queuePromote" -> """{"messages":[{"id":"que_1","text":"Wait","mode":"steer"}]}"""
-                                "draft/get" -> """{"text":"saved host draft","revision":8,"attachments":[{"resourceId":"paste_1","mimeType":"text/plain","filename":null,"kind":"paste","sizeBytes":3,"inlineText":"abc","lineCount":1}]}"""
+                                "draft/get" -> """{"text":"saved host draft","revision":8,"quotes":[{"id":"ref","label":"a.kt:1","kind":"diff-comment","markdown":"review","review":{"side":"old"}}],"attachments":[{"resourceId":"paste_1","mimeType":"text/plain","filename":null,"kind":"paste","sizeBytes":3,"inlineText":"abc","lineCount":1}]}"""
                                 "draft/set" -> {
                                     savedDraftParams = obj["params"].toString()
                                     if (savedDraftParams.contains("stale")) {
-                                        webSocket.send("""{"jsonrpc":"2.0","id":$id,"error":{"code":-32000,"message":"Conflict","data":{"code":"draft.conflict","details":{"current":{"text":"changed elsewhere","revision":10}}}}}""")
+                                        webSocket.send("""{"jsonrpc":"2.0","id":$id,"error":{"code":-32000,"message":"Conflict","data":{"code":"draft.conflict","details":{"current":{"text":"changed elsewhere","revision":10,"quotes":[{"id":"ref","label":"a.kt:1","kind":"diff-comment","markdown":"new review"}]}}}}}""")
                                         return
                                     }
                                     """{"revision":9}"""
@@ -775,14 +775,17 @@ class RemoteUnitTest {
             backend.editTurn("trn_1", "u1", "New prompt").getOrThrow()
             val draft = backend.readSessionDraft(origin, "ses_1")
             assertEquals("saved host draft", draft.text)
+            assertEquals("review\n\nsaved host draft", draft.messageText())
             val committed = backend.writeSessionDraft(origin, "ses_1", draft.copy(text = "updated draft"))
             assertEquals(9L, committed.revision)
             assertTrue(savedDraftParams.contains("\"expectedRevision\":8"))
+            assertTrue(savedDraftParams.contains("\"side\":\"old\""))
             assertTrue(savedDraftParams.contains("\"inlineText\":\"abc\""))
             assertTrue(savedDraftParams.contains("\"filename\":null"))
             assertFalse("Host references must not be uploaded again", "resource/stageUpload" in capturedMethods)
             val conflict = runCatching { backend.writeSessionDraft(origin, "ses_1", draft.copy(text = "stale")) }.exceptionOrNull()
             assertEquals("changed elsewhere", (conflict as com.mashiro.sokami.core.DraftConflict).current.text)
+            assertEquals("new review", conflict.current.quotes.single().markdown)
             assertTrue(runCatching { backend.writeSessionDraft(origin, "ses_other", draft) }.isFailure)
             wsRef?.send("""{"jsonrpc":"2.0","method":"draft/updated","params":{"sessionId":"ses_1","revision":10}}""")
             kotlinx.coroutines.withTimeout(2_000L) {
