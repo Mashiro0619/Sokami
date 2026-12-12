@@ -771,23 +771,22 @@ export class SearchService extends Service {
       readonly createdAt: number;
       readonly body: unknown;
     }[],
+    incomingUser?: { readonly itemId: string; readonly text: string },
   ): string | null {
     if (this.disposed || events === undefined || events.length === 0) return null;
 
     // Resolve the latest active completed compaction and the latest user message strictly after it.
     let compactionSeq: number | undefined;
     let compactionTs: number | undefined;
-    let latestUserSeq: number | undefined;
-    let latestUserPrompt = "";
+    let key = incomingUser?.itemId;
+    let latestUserPrompt = incomingUser?.text.trim() ?? "";
     for (let i = events.length - 1; i >= 0; i -= 1) {
       const ev = events[i];
       if (ev === undefined) continue;
-      if (latestUserSeq === undefined && ev.type === "user.message") {
-        const text = (ev.body as { readonly text?: unknown })?.text;
-        if (typeof text === "string" && text.trim() !== "") {
-          latestUserSeq = ev.seq;
-          latestUserPrompt = text.trim();
-        }
+      if (key === undefined && ev.type === "user.message") {
+        const { text, itemId } = ev.body as { readonly text?: unknown; readonly itemId?: unknown };
+        key = typeof itemId === "string" ? itemId : String(ev.seq);
+        latestUserPrompt = typeof text === "string" ? text.trim() : "";
       }
       if (compactionSeq === undefined && ev.type === "compaction.completed") {
         const st = (ev.body as { readonly status?: unknown })?.status;
@@ -796,22 +795,14 @@ export class SearchService extends Service {
           compactionTs = ev.createdAt;
         }
       }
-      if (latestUserSeq !== undefined && compactionSeq !== undefined) break;
+      if (compactionSeq !== undefined) break;
     }
 
-    if (
-      compactionSeq === undefined ||
-      compactionTs === undefined ||
-      latestUserSeq === undefined ||
-      latestUserPrompt === ""
-    ) {
-      return null;
-    }
-    if (latestUserSeq <= compactionSeq) {
+    if (compactionSeq === undefined || compactionTs === undefined || key === undefined || latestUserPrompt === "") {
       return null;
     }
 
-    const cacheKey = `${compactionSeq}:${latestUserSeq}`;
+    const cacheKey = `${compactionSeq}:${key}`;
     const cached = this.lastPostCompactionRecall.get(sessionId);
     if (cached !== undefined && cached.key === cacheKey) {
       return cached.output;

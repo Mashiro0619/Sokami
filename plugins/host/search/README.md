@@ -9,7 +9,7 @@
 - 维护独立衍生数据库 `<dataDir>/search-index.db`（`application_id = 0x534B4D53`，`user_version = 8`，WAL 模式），不修改主库 `sokami.db`；版本 7 升级在事务内保留旧版索引独有的工具正文，失败时保留原库。损坏后重建只能恢复仍有事件或资源的内容。
 - 全文索引升级为 `porter unicode61 remove_diacritics 2` + 无内容 `trigram`（加权 RRF 融合词干与中段子串召回）+ `fts5vocab` Levenshtein 拼写纠错兜底（`len >= 5`、`dist <= 2`），同时保留 CJK Bigram 精确短语、标题子串回退、同会话跨消息共现检索与代码围栏安全摘要（自动闭合未闭合的 ` ``` `）。
 - 工具输出以 `(session_id, handle_id)` 定位。`tool.result` 提交后按会话顺序读取已授权的资源并核对 SHA-256，分叉共享同一不可变资源，重试、回退和删除会作废在途读取并撤下过期的全文、分块与召回行。索引丢失或回填中断后从活动事件重建。旧版只有索引副本的结果若已丢失，无法从预览恢复。
-- 通过 `ctx.tools.registerOutputIndexer` 对超过 4096 字节的大工具输出做无损代码围栏分块（`search_tool_chunks`）与缩进感知行单元（`search_tool_units`）索引，附带 JSON/日志统计形态摘要与按会话 Lost-Bet 熔断器；提供 `tool_output_search` 动态工具支持检索与字节游标顺序翻页，并在上下文压缩后通过 `post-compaction-recall` 上下文源做 `λ = 0.7` MMR（2048 B 预算）推式召回。
+- 通过 `ctx.tools.registerOutputIndexer` 对超过 4096 字节的大工具输出做无损代码围栏分块（`search_tool_chunks`）与缩进感知行单元（`search_tool_units`）索引，附带 JSON/日志统计形态摘要与按会话 Lost-Bet 熔断器；提供 `tool_output_search` 动态工具支持检索与字节游标顺序翻页，并在上下文压缩后通过 `post-compaction-recall` 上下文源按当前用户输入做 `λ = 0.7` MMR（2048 B 预算）推式召回。
 - 索引全部透明 Markdown 记忆（`search_memories_fts` + 可选 OpenAI 兼容远程 `/v1/embeddings` 加权 RRF 混合检索，设置项 `search.embeddingBaseUrl` / `search.embeddingModel` / `search.embeddingApiKey` 默认关闭），暴露 `search/queryMemories` RPC 供 `@sokami/host-memory` 的 `memory_search` 工具与桌面端调用。远程向量补建与检索共用范围条件，每批最多 32 条。项目查询只发送该项目的记忆，全局查询只发送全局记忆，混合查询在没有项目身份时只包含全局记忆。
 - 启动后按每批 20 个会话异步分片回填，不阻塞 Host 启动；监听 `sessions/eventAppended` 与 `sessions/deleted` 实时增量更新（含首条消息默认标题入库与归档状态同步），并在全量与增量索引中排除 `session.rewound` 裁掉及被 `retryOf` 取代的废弃轮次。
 - 通过 `ctx.tools.registerDynamicProvider` 注册受 `search.modelToolEnabled`（默认 `true`）控制的 `session_search` 只读工具，自动过滤调用方当前进行中的 `turnId`，默认 `includeArchived: false`、`includeSubagents: false`（支持按需传参开启）。

@@ -5,6 +5,7 @@
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
+  type ItemId,
   type JsonObject,
   type JsonValue,
   type ModelId,
@@ -99,6 +100,11 @@ export interface CompactionConfig {
   compactionReasoning?: import("@sokami/host-models/protocol").ReasoningLevel | null;
 }
 
+interface IncomingUser {
+  readonly itemId: ItemId;
+  readonly text: string;
+}
+
 /** Contributor that injects a budgeted, immutable `context.message` per active context window (or when changed if `refreshWhenChanged` is true). */
 export interface SessionContextSource {
   readonly id: string;
@@ -110,6 +116,8 @@ export interface SessionContextSource {
     projectId: ProjectId | null;
     cwd: string;
     events: readonly SessionEvent[];
+    /** Submitted message, before its turn-start transaction. Real events remain committed history only. */
+    incomingUser?: IncomingUser;
   }): string | null;
 }
 
@@ -498,6 +506,7 @@ function normalizeRulePathKey(p: string): string {
 export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
   const { store, models, rpc, summaryOf, now } = options;
   const turns = new Map<SessionId, RunningTurn>();
+
   const lastStepFingerprints = new Map<SessionId, SettledStepFingerprint>();
   interface PrecompactionSlot {
     upToSeq: number;
@@ -805,6 +814,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     summary: SummaryState,
     cwd: string,
     events: readonly SessionEvent[],
+    incomingUser?: IncomingUser,
   ): Array<{ source: string; text: string }> {
     const sources = options.getContextSources?.();
     if (sources === undefined || sources.length === 0) return [];
@@ -822,7 +832,13 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       const previous = latestBySource.get(src.id);
       if (previous !== undefined && src.refreshWhenChanged !== true) continue;
       try {
-        const text = src.collect({ sessionId, projectId: summary.projectId, cwd, events: liveEvents });
+        const text = src.collect({
+          sessionId,
+          projectId: summary.projectId,
+          cwd,
+          events: liveEvents,
+          ...(incomingUser ? { incomingUser } : {}),
+        });
         if (text !== null && text.trim() !== "") {
           if (src.refreshWhenChanged === true && previous === text.trim()) continue;
           collected.push({ source: src.id, text });
@@ -961,7 +977,19 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     };
   }
 
-  function start(
+  function start(sessionId: SessionId, input: Parameters<typeof startTurn>[1]): TurnId {
+    if (turns.has(sessionId)) return startTurn(sessionId, input);
+    const release = store.retainTurnEvents(sessionId);
+    try {
+      return startTurn(sessionId, input);
+    } finally {
+      const current = turns.get(sessionId);
+      if (current) void current.ended.then(release, release);
+      else release();
+    }
+  }
+
+  function startTurn(
     sessionId: SessionId,
     input:
       | {
@@ -1136,6 +1164,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       events,
       step.project,
       envInput,
+      text === undefined ? undefined : { itemId: userItemId, text },
     );
 
     // Freeze any `@session` mentions into immutable `context.message(source: "session-reference")` events.
@@ -2129,6 +2158,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     events: readonly SessionEvent[],
     project: StepSnapshot["project"],
     envInput: { date: string; os: string; project: StepSnapshot["project"]; hasTools: boolean; cwd: string },
+    incomingUser?: IncomingUser,
   ): Array<{ source: string; text: string }> {
     const prompts = options.getPrompts?.();
     const entries: Array<{ source: string; text: string }> = [];
@@ -2141,7 +2171,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       if (rootFiles.length > 0)
         entries.push({ source: "project-rules", text: prompts.formatRules(rootFiles, ruleRoot) });
     }
-    entries.push(...collectInitialContextSources(sessionId, summary, cwd, events));
+    entries.push(...collectInitialContextSources(sessionId, summary, cwd, events, incomingUser));
     if (prompts?.renderEnvironment !== undefined) {
       const envUpdate = computeEnvironmentContextUpdate(events, prompts.renderEnvironment(envInput));
       if (envUpdate !== undefined) {

@@ -86,6 +86,21 @@ describe("host-search", () => {
       assert.equal(read(parent), bytes.toString());
       assert.equal(read(child), bytes.toString());
       assert.equal(read(newId("ses")), undefined);
+      const history = [
+        { seq: 2, createdAt: 600, type: "compaction.completed", body: { status: "completed" } },
+        { seq: 3, createdAt: 601, type: "user.message", body: { text: "never_matches", itemId: "previous" } },
+      ];
+      const incoming = { itemId: "current", text: "UNIQUE_ARCHIVED_NEEDLE" };
+      const first = service.collectPostCompactionRecall(parent, history, incoming);
+      assert.ok(first?.includes("UNIQUE_ARCHIVED_NEEDLE"));
+      assert.equal(
+        service.collectPostCompactionRecall(parent, [
+          ...history,
+          { seq: 4, createdAt: 602, type: "user.message", body: incoming },
+        ]),
+        first,
+      );
+      assert.equal(service.collectPostCompactionRecall(parent, history, { itemId: "empty", text: "" }), null);
       service.indexSession(makeSummary(parent, null, "one"), [
         result,
         {

@@ -445,6 +445,31 @@ test("TurnRunner + SessionService enforce post-step subagent delivery, StopGate 
 
     // Mid-stream subagent completion delivery MUST NOT be dropped when Step 1 is text-only:
     // it commits strictly AFTER Step 1's assistant.message and triggers Step 2!
+    const release = store.retainTurnEvents(s.id);
+    const first = store.events(s.id);
+    assert.equal(store.events(s.id)[0], first[0]);
+    assert.ok(Object.isFrozen(first[0]?.body));
+    first.pop();
+    assert.notEqual(first.length, store.events(s.id).length);
+    assert.throws(
+      () =>
+        ctx.storage.transaction(() => {
+          store.write(s.id, Date.now(), (append) =>
+            append({ type: "session.renamed", turnId: null, body: { title: "rollback", source: "user" } }),
+          );
+          assert.equal(store.events(s.id).at(-1)?.type, "session.renamed");
+          throw new Error("rollback");
+        }),
+      /rollback/,
+    );
+    assert.notEqual(store.events(s.id).at(-1)?.type, "session.renamed");
+    release();
+    assert.notEqual(store.events(s.id)[0], first[0]);
+    sessions.registerContextSource({
+      id: "probe",
+      refreshWhenChanged: true,
+      collect: ({ incomingUser }) => (incomingUser ? `recall for ${incomingUser.text}` : null),
+    });
     sessions.startTurn(s.id, { text: "spawn child" });
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(sessions.deliverTurnContext(s.id, { source: "subagent-result", text: "child done payload" }), true);
@@ -453,6 +478,12 @@ test("TurnRunner + SessionService enforce post-step subagent delivery, StopGate 
 
     assert.equal(stepCount, 2);
     const evts = store.events(s.id);
+    assert.ok(
+      evts.some(
+        (e) => e.type === "context.message" && e.body.source === "probe" && e.body.text === "recall for spawn child",
+      ),
+    );
+    assert.match(JSON.stringify(capturedRequests[0]), /recall for spawn child/);
     const assistant1Idx = evts.findIndex((e) => e.type === "assistant.message");
     const subagentCtxIdx = evts.findIndex((e) => e.type === "context.message" && e.body.source === "subagent-result");
     assert.ok(assistant1Idx >= 0 && subagentCtxIdx > assistant1Idx);

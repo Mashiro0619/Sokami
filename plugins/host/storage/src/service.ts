@@ -49,6 +49,11 @@ export class StorageService extends Service {
     this.bootBackupPath = options?.initialBackupPath ?? null;
   }
 
+  /** A projection read inside a transaction may still roll back. */
+  get inTransaction(): boolean {
+    return this.db.isTransaction;
+  }
+
   /** Absolute path of the automatic backup taken during this Host boot, or `null` if none was needed. */
   lastBackupPath(): string | null {
     return this.bootBackupPath;

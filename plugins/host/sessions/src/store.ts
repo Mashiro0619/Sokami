@@ -96,6 +96,7 @@ export interface SessionStore {
     fn: (append: Append, inherited: SummaryState) => T,
   ): { result: T; summary: SummaryState };
   events(sessionId: SessionId): SessionEvent[];
+  retainTurnEvents(sessionId: SessionId): () => void;
   messageItemId(sessionId: SessionId, turnId: TurnId, seq: number): ItemId | undefined;
   lastSeq(sessionId: SessionId): number;
   hasTurn(sessionId: SessionId, turnId: TurnId): boolean;
@@ -290,6 +291,17 @@ export interface SessionStoreOptions extends FoldContentOptions {
   onEventsCommitted?: (sessionId: SessionId, events: readonly SessionEvent[], summary: SummaryState) => void;
 }
 
+function freezeEvent(event: SessionEvent): SessionEvent {
+  const stack: object[] = [event];
+  while (stack.length) {
+    const current = stack.pop();
+    if (!current || Object.isFrozen(current)) continue;
+    Object.freeze(current);
+    for (const v of Object.values(current)) if (v !== null && typeof v === "object") stack.push(v);
+  }
+  return event;
+}
+
 /** Compiles the statements and returns the store. The migration has run. */
 export function createSessionStore(storage: StorageService, options?: SessionStoreOptions): SessionStore {
   const selectLastSeq = storage.prepare(
@@ -298,7 +310,9 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
   const insertEvent = storage.prepare(
     "INSERT INTO sessions_event (session_id, seq, type, turn_id, created_at, body_json) VALUES (?, ?, ?, ?, ?, ?)",
   );
-  const selectEvents = storage.prepare(`SELECT ${EVENT_COLUMNS} FROM sessions_event WHERE session_id = ? ORDER BY seq`);
+  const selectEvents = storage.prepare(
+    `SELECT ${EVENT_COLUMNS} FROM sessions_event WHERE session_id = ? AND seq > ? ORDER BY seq`,
+  );
   const selectTurnEvent = storage.prepare(
     "SELECT seq FROM sessions_event WHERE session_id = ? AND turn_id = ? LIMIT 1",
   );
@@ -403,13 +417,33 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
 
   // Stream positional rows: a large rebuild must not retain a second copy of every JSON body.
   selectEvents.setReturnArrays(true);
+  // Share only committed event objects during the running turn. Do not pin large histories between model requests.
+  const activeLogs = new Map<SessionId, { ref?: WeakRef<SessionEvent[]> }>();
+  function retainTurnEvents(sessionId: SessionId) {
+    const slot = {};
+    activeLogs.set(sessionId, slot);
+    return () => {
+      if (activeLogs.get(sessionId) === slot) activeLogs.delete(sessionId);
+    };
+  }
+
   function events(sessionId: SessionId): SessionEvent[] {
-    const result: SessionEvent[] = [];
+    const slot = activeLogs.get(sessionId);
+    const cached = slot?.ref?.deref();
+    const afterSeq = cached?.at(-1)?.seq ?? 0;
+    const result: SessionEvent[] = cached?.slice() ?? [];
+    if (cached && lastSeq(sessionId) === afterSeq) return result;
     // node:sqlite's StatementSync declaration does not narrow the row shape after setReturnArrays.
-    for (const [seq, type, turn_id, created_at, body_json] of selectEvents.iterate(sessionId) as unknown as Iterable<
-      unknown[]
-    >) {
-      result.push(decodeEvent(sessionId, { seq, type, turn_id, created_at, body_json }));
+    for (const [seq, type, turn_id, created_at, body_json] of selectEvents.iterate(
+      sessionId,
+      afterSeq,
+    ) as unknown as Iterable<unknown[]>) {
+      const event = decodeEvent(sessionId, { seq, type, turn_id, created_at, body_json });
+      result.push(slot ? freezeEvent(event) : event);
+    }
+    if (slot && !storage.inTransaction) {
+      slot.ref = new WeakRef(result);
+      return result.slice();
     }
     return result;
   }
@@ -592,6 +626,7 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
       return { result: written.result, summary: written.summary };
     },
     events,
+    retainTurnEvents,
     history,
     lastSeq,
     messageItemId(sessionId, turnId, seq) {
@@ -622,6 +657,7 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
     recoveryEvents: (sessionId, turnId) =>
       recoveryEvents.all(sessionId, sessionId, turnId, sessionId).map((row) => decode(sessionId, row)),
     remove(sessionId) {
+      activeLogs.delete(sessionId);
       storage.transaction(() => {
         deleteEvents.run(sessionId);
         deleteSummary.run(sessionId);

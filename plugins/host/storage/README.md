@@ -67,6 +67,8 @@ export type StorageErrorCode = (typeof StorageErrorCode)[keyof typeof StorageErr
 
 ### transaction
 
+`ctx.storage.inTransaction` 标明当前连接是否位于事务中。事务内读取可包含尚未提交的改动，不应发布到共享缓存。
+
 `transaction(fn)` 在一个事务里同步执行 `fn`，返回它的返回值。
 
 - 最外层的调用以 `BEGIN IMMEDIATE` 开始，`fn` 正常返回后 `COMMIT`。

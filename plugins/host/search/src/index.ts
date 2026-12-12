@@ -135,7 +135,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         id: "post-compaction-recall",
         order: 35,
         refreshWhenChanged: true,
-        collect: ({ sessionId, events }) => service.collectPostCompactionRecall(sessionId, events),
+        collect: ({ sessionId, events, incomingUser }) =>
+          service.collectPostCompactionRecall(sessionId, events, incomingUser),
       });
       // Non-blocking chunked backfill when freshly created, incomplete, or empty while sessions already exist.
       const { documentCount } = service.status();
