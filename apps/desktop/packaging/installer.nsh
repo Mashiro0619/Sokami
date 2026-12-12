@@ -77,18 +77,18 @@ Function un.SokamiInitStrings
     StrCpy $SokamiStrHeaderSub "选择卸载时是否同时删除本地会话与设置"
     StrCpy $SokamiStrIntro "默认情况下，卸载 Sokami 会保留您的会话记录、设置、加密密钥与外部插件，重装后可继续使用。"
     StrCpy $SokamiStrCheckbox "同时删除用户数据（会话、设置、已保存密钥与外部插件）"
-    StrCpy $SokamiStrInvalidNote "检测到数据目录配置无效、指向受保护系统目录或包含重解析点，已跳过数据目录自动删除；如勾选此项仅清理 bootstrap.json（不会影响同机便携版/绿色版运行时密钥），数据目录请手动清理。"
+    StrCpy $SokamiStrInvalidNote "数据目录没有可验证的独占登记、包含未知文件或路径不安全，卸载时将保留该目录。勾选此项只清理 bootstrap.json，不会清理运行时密钥。"
     StrCpy $SokamiStrPathsNote "数据目录：$SokamiResolvedHome$\r$\n运行时目录：$LOCALAPPDATA\Sokami\runtime\$SokamiRuntimeHash"
-    StrCpy $SokamiStrConfirmInvalid "确定要删除 Sokami 的 bootstrap.json 指针文件吗？$\r$\n$\r$\n将删除：$LOCALAPPDATA\Sokami\bootstrap.json$\r$\n（因数据目录无效、受保护或为重解析点，不会自动删除数据目录，也不会影响同机其他实例的运行时目录。）"
+    StrCpy $SokamiStrConfirmInvalid "确定要删除 Sokami 的 bootstrap.json 指针文件吗？$\r$\n$\r$\n将删除：$LOCALAPPDATA\Sokami\bootstrap.json$\r$\n（因无法确认此目录可安全清理，不会自动删除数据目录，也不会影响同机其他实例的运行时目录。）"
     StrCpy $SokamiStrConfirmValid "确定要永久删除该 Sokami 数据目录的全部用户数据吗？$\r$\n$\r$\n此操作不可撤销，本地会话、设置、已保存 API 密钥与外部插件都将被移除（不会影响同机便携版/绿色版运行时密钥，且遇 NTFS 联接点仅删链接本身）。$\r$\n$\r$\n数据目录：$SokamiResolvedHome$\r$\n运行时目录：$LOCALAPPDATA\Sokami\runtime\$SokamiRuntimeHash"
   ${Else}
     StrCpy $SokamiStrHeaderTitle "User Data"
     StrCpy $SokamiStrHeaderSub "Choose whether to remove local sessions and settings when uninstalling"
     StrCpy $SokamiStrIntro "By default, uninstalling Sokami keeps your sessions, settings, encrypted credentials, and external plugins so you can continue using them after reinstalling."
     StrCpy $SokamiStrCheckbox "Also remove user data (sessions, settings, saved credentials, and external plugins)"
-    StrCpy $SokamiStrInvalidNote "Detected an invalid or protected data directory path (or reparse point). Automatic deletion of the data directory has been skipped; checking this box only clears bootstrap.json without touching sibling portable/archive runtimes."
+    StrCpy $SokamiStrInvalidNote "The data folder lacks verified ownership, contains unknown files, or uses a protected path. It will be kept. Checking this box removes only bootstrap.json."
     StrCpy $SokamiStrPathsNote "Data directory: $SokamiResolvedHome$\r$\nRuntime directory: $LOCALAPPDATA\Sokami\runtime\$SokamiRuntimeHash"
-    StrCpy $SokamiStrConfirmInvalid "Permanently remove Sokami's bootstrap pointer file?$\r$\n$\r$\nWill remove: $LOCALAPPDATA\Sokami\bootstrap.json$\r$\n(The data directory is invalid or protected and will NOT be deleted automatically.)"
+    StrCpy $SokamiStrConfirmInvalid "Permanently remove Sokami's bootstrap pointer file?$\r$\n$\r$\nWill remove: $LOCALAPPDATA\Sokami\bootstrap.json$\r$\n(The data folder could not be verified and will be kept.)"
     StrCpy $SokamiStrConfirmValid "Permanently remove all user data for this Sokami home directory?$\r$\n$\r$\nThis cannot be undone. Local sessions, settings, saved API keys, and external plugins will be removed (sibling portable/archive runtime keys are preserved, and NTFS junctions are removed without deleting their targets).$\r$\n$\r$\nData directory: $SokamiResolvedHome$\r$\nRuntime directory: $LOCALAPPDATA\Sokami\runtime\$SokamiRuntimeHash"
   ${EndIf}
 FunctionEnd

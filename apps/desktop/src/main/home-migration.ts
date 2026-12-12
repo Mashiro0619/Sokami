@@ -1,11 +1,34 @@
 // Pure filesystem operations for inspecting, migrating, and switching the Sokami home directory.
 
-import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { copyFile, mkdir, readdir, readlink, rename, rm, rmdir, stat, symlink } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
+import {
+  copyFile,
+  mkdir,
+  readdir,
+  readFile,
+  readlink,
+  rename,
+  rm,
+  rmdir,
+  stat,
+  symlink,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { dirname, isAbsolute, join, posix, relative, resolve, win32 } from "node:path";
+import { z } from "zod";
 import type { HomeChangeMode, HomeTargetInspection } from "../shared/ipc.ts";
-import { isFullAbsolutePath, normalizeHomePath, writeBootstrap } from "./data-root.ts";
+import {
+  type DataPaths,
+  isFullAbsolutePath,
+  normalizeHomePath,
+  readBootstrap,
+  runtimeDirForHome,
+  writeBootstrap,
+} from "./data-root.ts";
+import { HOME_MARKER, isSokamiDatabase, registerHome, removableHome, verifiedHome } from "./home-ownership.ts";
+import { readProfilePatch } from "./profile-patch.ts";
 import { text } from "./strings.ts";
 
 /** Structured error prefix understood by the renderer to render localized messages. */
@@ -133,61 +156,206 @@ export function inspectTargetHome(
     if (entries.length === 0) {
       return { ok: true, target: resolvedTarget, state: "empty", recommendedMode: "migrate" };
     }
-    if (existsSync(join(resolvedTarget, "data", "sokami.db"))) {
+    if (isSokamiDatabase(resolvedTarget)) {
       return { ok: true, target: resolvedTarget, state: "has_sokami_data", recommendedMode: "switch" };
     }
-    return { ok: true, target: resolvedTarget, state: "non_empty", recommendedMode: "switch" };
+    // Never adopt an ordinary non-empty directory. Show the exact new child path before confirmation.
+    let child = join(resolvedTarget, "Sokami");
+    for (let i = 2; entries.includes(child.slice(resolvedTarget.length + 1)) || existsSync(child); i++) {
+      child = join(resolvedTarget, `Sokami-${i}`);
+    }
+    return { ok: true, target: child, state: "empty", dedicatedSubdirectory: true, recommendedMode: "migrate" };
   } catch {
     return { ok: false, reason: "inaccessible" };
   }
 }
 
-interface CopiedFile {
-  readonly relativePath: string;
-  readonly size: number;
-  readonly isLog: boolean;
+interface CopyContext {
+  source: string;
+  staging: string;
+  target: string;
+}
+async function digest(path: string) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
 }
 
-async function copySymlink(src: string, dst: string): Promise<void> {
-  const linkTarget = await readlink(src);
-  if (process.platform === "win32") {
-    let type: "file" | "dir" | "junction" = "file";
-    try {
-      const targetStat = await stat(src);
-      if (targetStat.isDirectory()) type = "junction";
-    } catch {
-      // Dangling symlink: default to file link.
+async function copyLink(src: string, dst: string, link: string, context: CopyContext) {
+  const absolute = resolve(dirname(src), link);
+  const internal =
+    normalizeHomePath(absolute) === normalizeHomePath(context.source) ||
+    isStrictSubpath(context.source, absolute, process.platform);
+  const resolved = internal ? join(context.target, relative(context.source, absolute)) : absolute;
+  const mapped = !isAbsolute(link) && internal ? link : resolved;
+  const isDirectory =
+    process.platform === "win32" &&
+    (await stat(src).then(
+      (s) => s.isDirectory(),
+      (e: NodeJS.ErrnoException) => {
+        if (e.code !== "ENOENT") throw e;
+        return false;
+      },
+    ));
+  // A Windows junction must use the final absolute destination, not the staging location.
+  if (isDirectory) await symlink(resolved, dst, "junction");
+  else await symlink(mapped, dst, "file");
+}
+
+/** Reuse this walk before cleanup. Any post-copy edit, addition or removal prevents deletion. */
+async function fingerprint(
+  root: string,
+  copy?: CopyContext,
+  check?: { target: string; verified: string[] },
+): Promise<string> {
+  const hash = createHash("sha256");
+  const visit = async (rel: string) => {
+    const src = join(root, rel);
+    if (copy) await mkdir(join(copy.staging, rel), { recursive: true });
+    const entries = await readdir(src, { withFileTypes: true });
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of entries) {
+      const path = join(rel, entry.name);
+      if (path === HOME_MARKER) continue;
+      const from = join(root, path);
+      const dest = copy ? join(copy.staging, path) : undefined;
+      let sourceDigest: string | undefined;
+      hash.update(JSON.stringify(path));
+      if (entry.isSymbolicLink()) {
+        const link = await readlink(from);
+        hash.update(JSON.stringify(["link", link]));
+        if (copy && dest) await copyLink(from, dest, link, copy);
+      } else if (entry.isDirectory()) {
+        hash.update("dir");
+        await visit(path);
+      } else if (entry.isFile()) {
+        sourceDigest = await digest(from);
+        hash.update(sourceDigest);
+        if (dest) {
+          await copyFile(from, dest);
+          if ((await digest(dest)) !== sourceDigest) throw homeChangeError("verify_failed", path);
+        }
+      } else throw homeChangeError("verify_failed", path);
+      if (check) {
+        // A healthy launch updates logs, window state and open databases. Other copied files must still be intact.
+        const normalized = path.replaceAll("\\", "/");
+        if (
+          !normalized.startsWith("logs/") &&
+          normalized !== "window-state.json" &&
+          !/^data\/(?:sokami|search-index)\.db(?:-wal|-shm)?$/.test(normalized)
+        ) {
+          const target = join(check.target, path);
+          const type = lstatSync(target, { throwIfNoEntry: false });
+          if (
+            !type ||
+            type.isSymbolicLink() !== entry.isSymbolicLink() ||
+            type.isDirectory() !== entry.isDirectory() ||
+            (entry.isFile() && (!type.isFile() || (await digest(target)) !== sourceDigest))
+          )
+            throw homeChangeError("verify_failed", path);
+        }
+        check.verified.push(path);
+      }
     }
-    await symlink(linkTarget, dst, type);
-  } else {
-    await symlink(linkTarget, dst);
+  };
+  await visit("");
+  return hash.digest("hex");
+}
+
+const transferSchema = z.strictObject({
+  phase: z.enum(["copying", "verified", "awaiting_boot", "cleaning", "complete"]),
+  source: z.string(),
+  target: z.string(),
+  sourceId: z.uuid().nullable(),
+  targetId: z.uuid().nullable(),
+  fingerprint: z.string(),
+  removeOld: z.boolean(),
+});
+type Transfer = z.output<typeof transferSchema>;
+const progressFile = (runtime: string) => join(runtime, "home-transfer.json");
+async function recordTransfer(runtime: string, transfer: Transfer) {
+  const path = progressFile(runtime);
+  const tmp = `${path}.${randomUUID()}.tmp`;
+  await mkdir(runtime, { recursive: true });
+  try {
+    await writeFile(tmp, JSON.stringify(transfer), { flag: "wx", mode: 0o600, flush: true });
+    await rename(tmp, path);
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw error;
   }
 }
 
-async function copyTree(sourceDir: string, targetDir: string, relBase = ""): Promise<CopiedFile[]> {
-  await mkdir(targetDir, { recursive: true });
-  const entries = await readdir(sourceDir, { withFileTypes: true });
-  const copied: CopiedFile[] = [];
-  for (const entry of entries) {
-    const src = join(sourceDir, entry.name);
-    const dst = join(targetDir, entry.name);
-    const rel = relBase === "" ? entry.name : join(relBase, entry.name);
-    if (entry.isSymbolicLink()) {
-      await copySymlink(src, dst);
-    } else if (entry.isDirectory()) {
-      const nested = await copyTree(src, dst, rel);
-      copied.push(...nested);
-    } else if (entry.isFile()) {
-      const before = await stat(src);
-      await copyFile(src, dst);
-      const isLog = rel === "logs" || rel.startsWith("logs\\") || rel.startsWith("logs/");
-      copied.push({ relativePath: rel, size: before.size, isLog });
+async function verifyCredentials(root: string, decrypt: (ciphertext: Buffer) => Promise<unknown>) {
+  const dir = join(root, "credentials");
+  if (!existsSync(dir)) return;
+  if (!lstatSync(dir).isDirectory()) throw homeChangeError("verify_failed", "credentials");
+  for (const owner of await readdir(dir, { withFileTypes: true })) {
+    if (!owner.isDirectory()) throw homeChangeError("verify_failed", "credentials");
+    const folder = join(dir, owner.name);
+    for (const credential of await readdir(folder, { withFileTypes: true })) {
+      if (!credential.isFile()) throw homeChangeError("verify_failed", "credentials");
+      const encoded = await readFile(join(folder, credential.name), "utf8");
+      const bytes = Buffer.from(encoded, "base64");
+      if (!bytes.length || bytes.toString("base64") !== encoded) throw homeChangeError("verify_failed", "credentials");
+      await decrypt(bytes);
     }
   }
-  return copied;
+}
+
+/** Called only after the new Host reported a healthy startup and loaded its configuration. */
+export async function finishHomeMigration(
+  paths: DataPaths,
+  decrypt: (ciphertext: Buffer) => Promise<unknown>,
+): Promise<void> {
+  const progress = progressFile(paths.electron);
+  if (paths.source !== "custom" || !existsSync(progress)) return;
+  const transfer = transferSchema.parse(JSON.parse(await readFile(progress, "utf8")));
+  if (transfer.phase !== "awaiting_boot") return;
+  const boot = readBootstrap(paths.bootstrap);
+  if (
+    !boot ||
+    boot.pendingLocalStateFrom ||
+    boot.home !== paths.root ||
+    transfer.target !== paths.root ||
+    !transfer.targetId ||
+    verifiedHome(paths.root, paths.electron)?.id !== transfer.targetId
+  )
+    throw homeChangeError("verify_failed", "ownership");
+  await verifyCredentials(paths.root, decrypt);
+  if (transfer.removeOld) {
+    const { source, sourceId } = transfer;
+    const runtime = runtimeDirForHome(paths.runtimeRoot, source);
+    const verified: string[] = [];
+    if (
+      !sourceId ||
+      normalizeHomePath(source) === normalizeHomePath(paths.root) ||
+      isStrictSubpath(source, paths.root, process.platform) ||
+      isStrictSubpath(paths.root, source, process.platform) ||
+      removableHome(source, runtime)?.id !== sourceId ||
+      !isSokamiDatabase(paths.root) ||
+      (await fingerprint(source, undefined, { target: paths.root, verified })) !== transfer.fingerprint
+    ) {
+      throw homeChangeError("verify_failed", "source_changed");
+    }
+    await recordTransfer(paths.electron, { ...transfer, phase: "cleaning" });
+    if (removableHome(source, runtime)?.id !== sourceId) throw homeChangeError("verify_failed", "ownership");
+    // Delete exactly the verified entries, children before parents. Never recursively delete an arbitrary root.
+    for (const relativePath of verified) {
+      const path = join(source, relativePath);
+      if (normalizeHomePath(realpathSync.native(dirname(path))) !== normalizeHomePath(dirname(path)))
+        throw homeChangeError("verify_failed", "source_changed");
+      if (lstatSync(path).isDirectory()) await rmdir(path);
+      else await unlink(path);
+    }
+    await unlink(join(source, HOME_MARKER));
+    await rmdir(source);
+  }
+  await recordTransfer(paths.electron, { ...transfer, phase: "complete" });
 }
 
 export interface MigrateHomeOptions {
+  readonly removeOld?: boolean;
   readonly sourceHome: string;
   readonly targetHome: string;
   readonly sourceElectron: string;
@@ -197,7 +365,7 @@ export interface MigrateHomeOptions {
 }
 
 /**
- * Copies the current Sokami home into a sibling staging directory, verifies all non-log files, atomically moves
+ * Copies the current Sokami home into a sibling staging directory, verifies each regular file, atomically moves
  * staging into the target directory (never leaving partial data in target on failure), syncs `Local State` if
  * already flushed, and atomically writes `bootstrap.json` with a post-quit `Local State` handoff pointer.
  * Caller must stop the Host before invoking so SQLite WAL is checkpointed and file handles are released.
@@ -211,6 +379,27 @@ export async function migrateHomeDirectory(options: MigrateHomeOptions): Promise
     throw homeChangeError("target_not_empty");
   }
 
+  if (normalizeHomePath(inspection.target) !== normalizeHomePath(options.targetHome))
+    throw homeChangeError("target_not_empty");
+  const sourceOwner = removableHome(options.sourceHome, options.sourceElectron);
+  if (options.removeOld && !sourceOwner) throw homeChangeError("verify_failed", "ownership");
+  if (!isSokamiDatabase(options.sourceHome)) throw homeChangeError("verify_failed", "data/sokami.db");
+  if (
+    existsSync(join(options.targetElectron, "Local State")) ||
+    existsSync(join(options.targetElectron, HOME_MARKER))
+  ) {
+    throw homeChangeError("target_not_empty");
+  }
+  const transfer: Transfer = {
+    phase: "copying",
+    source: options.sourceHome,
+    target: inspection.target,
+    sourceId: sourceOwner?.id ?? null,
+    targetId: null,
+    removeOld: options.removeOld === true,
+    fingerprint: "",
+  };
+  await recordTransfer(options.targetElectron, transfer);
   const targetParent = dirname(inspection.target);
   await mkdir(targetParent, { recursive: true });
   const targetExisted = existsSync(inspection.target);
@@ -218,24 +407,25 @@ export async function migrateHomeDirectory(options: MigrateHomeOptions): Promise
   let targetRemoved = false;
 
   try {
-    const copied = await copyTree(options.sourceHome, staging);
-
-    for (const file of copied) {
-      const destPath = join(staging, file.relativePath);
-      const destStat = await stat(destPath);
-      if (!destStat.isFile()) {
-        throw homeChangeError("verify_failed", file.relativePath);
-      }
-      if (!file.isLog && destStat.size !== file.size) {
-        throw homeChangeError("verify_failed", file.relativePath);
-      }
-    }
+    transfer.fingerprint = await fingerprint(options.sourceHome, {
+      source: options.sourceHome,
+      staging,
+      target: inspection.target,
+    });
+    if (!isSokamiDatabase(staging, true)) throw homeChangeError("verify_failed", "data/sokami.db");
+    if (!readProfilePatch(join(staging, "profile.patch.json")).ok)
+      throw homeChangeError("verify_failed", "profile.patch.json");
+    transfer.phase = "verified";
+    await recordTransfer(options.targetElectron, transfer);
 
     if (targetExisted) {
       await rmdir(inspection.target);
       targetRemoved = true;
     }
     await rename(staging, inspection.target);
+    const targetOwner = registerHome(inspection.target, options.targetElectron, true);
+    if (!targetOwner) throw homeChangeError("verify_failed", "ownership");
+    transfer.targetId = targetOwner.id;
 
     const sourceLocalState = join(options.sourceElectron, "Local State");
     if (existsSync(sourceLocalState)) {
@@ -244,6 +434,8 @@ export async function migrateHomeDirectory(options: MigrateHomeOptions): Promise
       const tempLocalState = `${targetLocalState}.${process.pid}.${randomUUID()}.tmp`;
       try {
         await copyFile(sourceLocalState, tempLocalState);
+        if ((await digest(tempLocalState)) !== (await digest(sourceLocalState)))
+          throw homeChangeError("verify_failed", "Local State");
         await rename(tempLocalState, targetLocalState);
       } catch (error) {
         await rm(tempLocalState, { force: true }).catch(() => {});
@@ -251,6 +443,8 @@ export async function migrateHomeDirectory(options: MigrateHomeOptions): Promise
       }
     }
 
+    transfer.phase = "awaiting_boot";
+    await recordTransfer(options.targetElectron, transfer);
     writeBootstrap(options.bootstrapPath, {
       home: inspection.target,
       pendingLocalStateFrom: options.sourceElectron,
@@ -277,6 +471,8 @@ export function switchHomeDirectory(options: SwitchHomeOptions): void {
   if (!inspection.ok) {
     throw homeChangeError("invalid_target", inspection.reason);
   }
+  if (normalizeHomePath(inspection.target) !== normalizeHomePath(options.targetHome))
+    throw homeChangeError("target_not_empty");
   mkdirSync(inspection.target, { recursive: true });
   writeBootstrap(options.bootstrapPath, { home: inspection.target });
 }

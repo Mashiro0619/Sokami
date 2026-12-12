@@ -155,13 +155,21 @@ export interface IpcEvents {
 - Electron 运行时目录放在 `%LOCALAPPDATA%\Sokami\runtime\<sha256(normalizedHome)[0..16]>`，与业务根目录分离。Windows 下计算哈希前先统一分隔符、去末尾斜杠并转小写。
 - 主进程创建根目录和 `logs/`。`data/`、`credentials/` 由 Host 的 `storage`、`credentials` 在第一次使用时创建，运行时目录由 Electron 创建。
 - 交给 Host 的三个路径是 `<根目录>/data`、`<根目录>/credentials`、`<根目录>/logs`（[进程消息](../host/README.md#进程消息)）。Host 和插件不自己推算根目录。
-- 主进程自己读写的只有 `profile.patch.json`（只读）、`window-state.json`、`logs/main-<日期>.log`、`%LOCALAPPDATA%\Sokami\bootstrap.json`，以及 GUI 更改位置时在 `src/main/home-migration.ts` 中执行的目录检查、迁移与 `Local State` 同步。
+- 业务根与本机 Electron 运行时各保存一份 `.sokami-owner.json`。新建专属目录会登记独占所有权。已有数据根按保留策略登记，缺少一致记录、路径变更或出现未识别的顶层条目时，禁止迁移和卸载流程自动删除旧根。
+
+### 迁移和清理
+
+1. `native.storage.inspectTarget` 核对路径、实际目录范围和 SQLite 业务表。普通非空目录使用新的专属子目录。确认框显示实际目标，确认后路径发生变化时中止。
+2. 窗口完成未保存检查，Host 停止后在同级暂存目录复制。常规文件按 SHA-256 核对，SQLite 执行 `quick_check`，配置经正常解析器检查。内部绝对链接映射到新根，外部链接继续指向原目标。
+3. `home-transfer.json` 在目标运行时记录复制、校验、等待启动、清理和完成阶段。新根就绪后才更新 `bootstrap.json`。再次启动时，在 Chromium 初始化前交接 `Local State`。
+4. 用户选择清理旧数据时，新 Host 稳定启动后逐个解密凭据、复核新根资源与源目录指纹，按已核对的条目逐项清理。旧根发生变化、凭据不可读或资源缺失时会保留源数据。中断在清理阶段时，核对两处文件和迁移记录后再手动处理残留，应用不会自动重复删除。
+5. NSIS 卸载默认保留数据。用户选中删除后，助手在显示路径和执行删除前分别核实所有权、路径、目录条目与运行时哈希。无法确认时保留目录及其运行时密钥。
 
 ### 退出
 
-v0.1 只有一个窗口，关闭它即退出应用。退出的流程由 `before-quit` 统一处理，不论起因是关窗口、`Alt+F4` 还是出错后的退出。
+主进程在实际关闭窗口、退出、更新安装和数据目录变更前，使用 [native 工作副本协议](../../plugins/desktop/native/README.md) 汇总未保存文件。保存冲突、窗口未确认或用户取消都会阻止关闭，Host 继续运行。
 
-1. 窗口的 `close` 事件里把窗口状态写盘（[window-state.json](#window-statejson)），窗口随即关闭。`window-all-closed` 里调用 `app.quit()`。
+1. 关闭单个窗口只询问该窗口的未保存文件。隐藏到托盘时保留工作副本。实际退出前统一询问所有窗口，用户可选择全部保存、放弃或取消。
 2. `before-quit`：`event.preventDefault()`，窗口还在时先 `hide()`，再按[结束 Host](#结束与重新启动)的步骤让它收尾。不是由关窗口引起的退出（页面加载失败、渲染进程崩溃后选“退出”）这时窗口还开着，隐藏之后用户看不到页面对 Host 消失的反应；窗口在随后的退出里关闭并保存状态。
 3. Host 退出后记 `main exiting`，再调用一次 `app.quit()`。
 
@@ -448,7 +456,7 @@ preload 一侧的规则（总的规则在[安全页](../../docs/subsystems/secur
 | `native.shell.openExternal(url)` | `sokami:shell:open-external` | 字符串，不超过 2048 个字符；`new URL(url)` 能解析；`protocol` 是 `https:` 或 `http:`；`username` 与 `password` 都为空 | `shell.openExternal(parsed.href)`，交出去的是解析之后的地址 | 无 |
 | `native.shell.showItemInFolder(path)` | `sokami:shell:show-item-in-folder` | 字符串，1–32767 个字符；不含 NUL；`path.isAbsolute(path)` 为真 | `shell.showItemInFolder(path)`。主进程不检查目标是否存在 | 无 |
 | `native.shell.openFolder(which)` | `sokami:shell:open-folder` | `"root"`、`"data"` 或 `"logs"` | `shell.openPath(<对应的目录>)`；它返回的错误文字不为空时拒绝 | 无 |
-| `native.storage.inspectTarget(target)` | `sokami:storage:inspect-target` | 字符串，1–32767 个字符，不含 NUL | 检查候选目标目录是否合法（排除相对、相同、嵌套与非目录）并分类为 `empty`、`has_sokami_data` 或 `non_empty` | `HomeTargetInspection` |
+| `native.storage.inspectTarget(target)` | `sokami:storage:inspect-target` | 字符串，1–32767 个字符，不含 NUL | 检查候选目标目录是否合法（排除相对、相同、嵌套与非目录）并返回实际目标、`empty` 或 `has_sokami_data`、是否使用专属子目录和旧目录能否清理 | `HomeTargetInspection` |
 | `native.storage.changeHome(options)` | `sokami:storage:change-home` | `{ target, mode: "migrate" \| "switch", removeOld?: boolean }` | 拒绝由 `SOKAMI_HOME` 接管的实例并校验目标合法性；在主进程挂在调用窗口上弹系统原生确认框（展示源/目标绝对路径，`removeOld` 为真时以警告样式提示永久删除原目录且默认选中取消），用户取消时返回 `false`；确认后正常停止 Host、停止窗口状态写入与日志，执行同级临时目录原子迁移（复制、校验、同步 `Local State`）或切换，原子写入 `bootstrap.json`，随后 `app.relaunch()` 并退出，返回 `true`；写入指针前失败时恢复启动 Host 并拒绝 | `boolean` |
 | `native.paths()` | `sokami:paths` | 无参数 | 返回根目录、数据目录、日志目录及根目录来源 | `{ root, data, logs, source }` |
 
@@ -797,5 +805,3 @@ electron-builder 的配置在 `package.json` 的 `build` 字段：
 ### Android
 
 Android 应用是独立的纯原生 Kotlin + Compose 工程（`apps/android`），不使用本包与 Node Host 代码，仅在远程操控场景下经加密 JSON-RPC 连接桌面端 Host（[Android 提案](../../.agents/notes/proposed/architecture/2026-11-16-android.md)）。
-
-主进程在实际关闭窗口、退出、更新安装和数据目录变更前，使用 [native 工作副本协议](../../plugins/desktop/native/README.md) 汇总未保存文件。保存冲突、窗口未确认或用户取消都会阻止关闭，Host 继续运行。

@@ -21,13 +21,14 @@ const zhCN = {
   "renderer.quit": "退出",
   "error.mainCrashed": "Sokami 遇到错误，需要关闭。详情在日志文件夹的 main 日志里。",
   "homeChange.title": "确认更改数据目录",
+  "homeChange.verifyFailed": "无法确认新目录中的凭据或完成旧数据清理。请保留两处数据，并检查主进程日志。",
   "homeChange.migrateMessage": "将 Sokami 数据迁移到新目录并重启？",
   "homeChange.migrateRemoveMessage": "迁移数据并永久删除原数据目录？",
   "homeChange.switchMessage": "切换 Sokami 数据目录并重启？",
   "homeChange.detailMigrate":
     "当前目录：{source}\n目标目录：{target}\n\n确认后会暂停后台进程，将全部数据复制到目标目录并重启应用。原目录会保留。",
   "homeChange.detailMigrateRemove":
-    "当前目录：{source}\n目标目录：{target}\n\n警告：迁移校验通过后，将永久删除原数据目录及其全部文件，且无法撤销。",
+    "当前目录：{source}\n目标目录：{target}\n\n新目录成功启动并通过验证后，将永久删除已迁移的原数据，操作无法撤销。若旧目录有新修改，将停止清理。",
   "homeChange.detailSwitch":
     "当前目录：{source}\n目标目录：{target}\n\n确认后会直接切换到目标目录并重启应用，不复制也不修改原目录内容。\n\n提示：若目标目录来自其他设备或缺少对应的本机 Windows 加密密钥（DPAPI），原有 API 密钥与登录凭据可能无法解密，切换后需重新填写。",
   "homeChange.confirmMigrate": "迁移并重启",
@@ -97,13 +98,15 @@ const enUS: Record<MainStringKey, string> = {
   "renderer.quit": "Quit",
   "error.mainCrashed": "Sokami encountered an error and needs to close. Details are in the main log file.",
   "homeChange.title": "Confirm Data Directory Change",
+  "homeChange.verifyFailed":
+    "Could not verify credentials or finish data cleanup. Keep both directories and check the main log.",
   "homeChange.migrateMessage": "Migrate Sokami data to the new directory and restart?",
   "homeChange.migrateRemoveMessage": "Migrate data and permanently delete the original directory?",
   "homeChange.switchMessage": "Switch Sokami data directory and restart?",
   "homeChange.detailMigrate":
     "Current directory: {source}\nTarget directory: {target}\n\nAfter confirming, the background process will pause, copy all data to the target directory, and restart. The original directory is kept.",
   "homeChange.detailMigrateRemove":
-    "Current directory: {source}\nTarget directory: {target}\n\nWarning: After verifying migration, the original directory and all its files will be permanently deleted. This cannot be undone.",
+    "Current directory: {source}\nTarget directory: {target}\n\nAfter the new home starts and passes verification, the migrated source files will be permanently deleted. Cleanup stops if the original directory changes.",
   "homeChange.detailSwitch":
     "Current directory: {source}\nTarget directory: {target}\n\nAfter confirming, Sokami will switch directly to the target directory and restart without copying or modifying the original folder.\n\nNote: If the target folder comes from another device or lacks this machine's Windows DPAPI key, saved API keys and credentials may need to be re-entered.",
   "homeChange.confirmMigrate": "Migrate & Restart",

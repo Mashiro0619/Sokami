@@ -107,7 +107,8 @@ export const zhCN = {
   "shell.about.switchDpapiNote":
     "提示：若目标目录来自其他电脑、其他 Windows 账户或缺少对应运行时密钥，已保存的 API 密钥与 OAuth 凭据将无法解密，切换后需重新填写。",
   "shell.about.targetHasData": "检测到已有 Sokami 数据",
-  "shell.about.targetNonEmpty": "目录非空，仅支持直接切换",
+  "shell.about.targetNonEmpty": "所选目录非空，将使用上方所示的专属子目录。",
+  "shell.about.keepOld": "旧目录缺少独占登记或包含未识别文件。迁移后将保留旧目录。",
   "shell.about.removeOld": "迁移完成后删除旧目录",
   "shell.about.confirmAndRestart": "确认并重启",
   "shell.about.migrating": "正在迁移并重启…",

@@ -43,12 +43,14 @@ import {
 import { createExternalIdeController } from "./external-ide.ts";
 import { listSystemFonts } from "./fonts.ts";
 import {
+  finishHomeMigration,
   HOME_CHANGE_CONFIRM_BUTTON,
   homeChangeConfirmOptions,
   inspectTargetHome,
   migrateHomeDirectory,
   switchHomeDirectory,
 } from "./home-migration.ts";
+import { registerHome, removableHome } from "./home-ownership.ts";
 import { createHostSupervisor } from "./host-process.ts";
 import { registerIpc } from "./ipc.ts";
 import { type ManagedMainLog, openMainLog } from "./log.ts";
@@ -158,6 +160,7 @@ function prepare(): { paths: DataPaths; log: ManagedMainLog } | undefined {
   // Finalize any pending `Local State` handoff under the single-instance lock, before `app.whenReady()` initializes `os_crypt`.
   try {
     completePendingLocalState(paths, pendingLocalStateFrom);
+    registerHome(paths.root, paths.electron);
   } catch (error) {
     fatal(text("error.dataDirUnusable", { path: paths.electron, reason: reasonOf(error) }));
     return undefined;
@@ -704,6 +707,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
   trayRef = tray;
   onRestorePrimary = restoreOrCreateWindow;
 
+  let transferCheck: Promise<void> | undefined;
   const host = createHostSupervisor<MessagePortMain>({
     fork: () =>
       utilityProcess.fork(join(import.meta.dirname, "host.js"), [], {
@@ -789,6 +793,14 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
         stableTimer = undefined;
         if (!liveDisablePlugins && !runtimeCrashed) {
           clearBootGuard(guardPath, undefined, logBootGuardError);
+          if (patch.ok)
+            transferCheck ??= finishHomeMigration(paths, async (bytes) => {
+              const { result } = await safeStorage.decryptStringAsync(bytes);
+              if (!result) throw new Error("Credential verification failed");
+            }).catch((error) => {
+              log.warn("storage", "could not verify the data transfer or clean its source", { error });
+              dialog.showErrorBox(text("homeChange.title"), text("homeChange.verifyFailed"));
+            });
         }
       }, BOOT_STABLE_GRACE_MS);
     },
@@ -818,6 +830,8 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     homeDialogOpen = true;
     try {
       const removeOld = change.mode === "migrate" && change.removeOld === true;
+      if (removeOld && !removableHome(paths.root, paths.electron))
+        throw new Error("sokami.home_change.verify_failed:ownership");
       const choice = await dialog.showMessageBox(
         parentWindow,
         homeChangeConfirmOptions({
@@ -835,6 +849,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
       }
       changingHomeBusy = true;
       try {
+        await transferCheck;
         if (!(await documents.prepare())) return false;
         for (const win of windows.values()) if (!win.isDestroyed()) win.setEnabled(false);
         const task = (async (): Promise<void> => {
@@ -845,6 +860,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
               log.info("storage", "migrating home directory", { target: inspection.target });
               log.pause();
               await migrateHomeDirectory({
+                removeOld,
                 sourceHome: paths.root,
                 targetHome: inspection.target,
                 sourceElectron: paths.electron,
@@ -883,13 +899,6 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
           migrationCommitted = true;
           forceQuitting = true;
           relaunch = true;
-          if (removeOld) {
-            try {
-              rmSync(paths.root, { recursive: true, force: true });
-            } catch {
-              // Best-effort cleanup: the new home is already committed, so a locked file in the old folder must not abort relaunch.
-            }
-          }
           setImmediate(() => app.quit());
         })();
 
@@ -1037,7 +1046,10 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     ide: externalIde,
     paths: { root: paths.root, data: paths.data, logs: paths.logs, plugins: paths.plugins, source: paths.source },
     storage: {
-      inspectTarget: (target) => inspectTargetHome(paths.root, target),
+      inspectTarget: (target) => {
+        const result = inspectTargetHome(paths.root, target);
+        return result.ok ? { ...result, canRemoveOld: Boolean(removableHome(paths.root, paths.electron)) } : result;
+      },
       changeHome,
     },
   });
@@ -1073,6 +1085,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     exiting ??= (async () => {
       try {
         cancelStableTimer();
+        await transferCheck;
         if (migratingTask !== undefined && !migrationCommitted) {
           await migratingTask.catch(() => {});
         }

@@ -618,7 +618,7 @@ export function AboutPage({
                     <Badge variant="secondary" className="w-fit">
                       {t("shell.about.targetHasData")}
                     </Badge>
-                  ) : changeDialog.inspection.state === "non_empty" ? (
+                  ) : changeDialog.inspection.dedicatedSubdirectory ? (
                     <Badge variant="outline" className="w-fit">
                       {t("shell.about.targetNonEmpty")}
                     </Badge>
@@ -655,7 +655,12 @@ export function AboutPage({
                     <p className="text-xs leading-relaxed text-muted-foreground">{t("shell.about.switchDpapiNote")}</p>
                   ) : null}
 
-                  {mode === "migrate" && changeDialog.inspection.state === "empty" ? (
+                  {mode === "migrate" && !changeDialog.inspection.canRemoveOld ? (
+                    <p className="text-xs leading-relaxed text-muted-foreground">{t("shell.about.keepOld")}</p>
+                  ) : null}
+                  {mode === "migrate" &&
+                  changeDialog.inspection.state === "empty" &&
+                  changeDialog.inspection.canRemoveOld ? (
                     <Field orientation="horizontal" className="rounded-lg border border-border px-3 py-2">
                       <FieldLabel htmlFor="sokami-home-remove-old" className="cursor-pointer font-normal">
                         {t("shell.about.removeOld")}

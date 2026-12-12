@@ -73,7 +73,7 @@ export type HomeTargetRejectReason =
   | "inaccessible";
 
 /** Contents classification of a valid candidate home directory. */
-export type HomeTargetState = "empty" | "has_sokami_data" | "non_empty";
+export type HomeTargetState = "empty" | "has_sokami_data";
 
 /** How to switch to a new home directory. */
 export type HomeChangeMode = "migrate" | "switch";
@@ -85,6 +85,8 @@ export type HomeTargetInspection =
       readonly ok: true;
       readonly target: string;
       readonly state: HomeTargetState;
+      readonly dedicatedSubdirectory?: boolean;
+      readonly canRemoveOld?: boolean;
       readonly recommendedMode: HomeChangeMode;
     };
 

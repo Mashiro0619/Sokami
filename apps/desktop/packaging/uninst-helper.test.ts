@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { runtimeHash } from "../src/main/data-root.ts";
+import { registerHome } from "../src/main/home-ownership.ts";
 
 const HELPER = resolve(import.meta.dirname, "uninst-helper.ps1");
 const cleanup: string[] = [];
@@ -56,14 +57,16 @@ describe("NSIS uninst-helper.ps1 (P0-5 reparse-point-safe delete & validation)",
 
     mkdirSync(join(localAppData, "Sokami", "runtime"), { recursive: true });
     mkdirSync(userProfile, { recursive: true });
-    mkdirSync(join(customHome, "skills"), { recursive: true });
+    mkdirSync(customHome, { recursive: true });
+    registerHome(customHome, join(localAppData, "Sokami", "runtime", runtimeHash(customHome)));
+    mkdirSync(join(customHome, "data"), { recursive: true });
     mkdirSync(externalSecretDir, { recursive: true });
     mkdirSync(uninstDir, { recursive: true });
 
-    writeFileSync(join(customHome, "regular.txt"), "delete-me", "utf8");
+    writeFileSync(join(customHome, "data", "regular.txt"), "delete-me", "utf8");
     const secretFile = join(externalSecretDir, "keep-me.txt");
     writeFileSync(secretFile, "must-survive", "utf8");
-    symlinkSync(externalSecretDir, join(customHome, "skills", "linked-skill"), "junction");
+    symlinkSync(externalSecretDir, join(customHome, "data", "linked-skill"), "junction");
 
     writeFileSync(join(localAppData, "Sokami", "bootstrap.json"), JSON.stringify({ home: customHome }), "utf8");
 
@@ -106,6 +109,32 @@ describe("NSIS uninst-helper.ps1 (P0-5 reparse-point-safe delete & validation)",
     );
   });
 
+  it("requires a matching ownership record and rejects roots that gain unrelated files after selection", () => {
+    const base = freshDir("unowned");
+    const root = join(base, "selected");
+    const local = join(base, "local");
+    const hash = runtimeHash(root);
+    const runtime = join(local, "Sokami", "runtime", hash);
+    mkdirSync(root, { recursive: true });
+    mkdirSync(runtime, { recursive: true });
+    const boot = join(local, "Sokami", "bootstrap.json");
+    writeFileSync(boot, JSON.stringify({ home: root }));
+    const env = {
+      LOCALAPPDATA: local,
+      USERPROFILE: join(base, "profile"),
+      SOKAMI_UNINST_DIR: join(base, "install"),
+      SOKAMI_DEL_HOME: root,
+      SOKAMI_DEL_HASH: hash,
+    };
+    runHelper("delete", env);
+    assert.ok(existsSync(root));
+    registerHome(root, runtime);
+    writeFileSync(join(root, "personal.md"), "keep");
+    runHelper("delete", env);
+    assert.equal(readFileSync(join(root, "personal.md"), "utf8"), "keep");
+    assert.ok(existsSync(runtime));
+    assert.ok(existsSync(boot));
+  });
   it("rejects default ~/.sokami when it is a junction, and blocks %LOCALAPPDATA%\\Programs\\ prefix and OneDrive", () => {
     const base = freshDir("reject");
     const localAppData = join(base, "local");
@@ -249,7 +278,7 @@ describe("NSIS uninst-helper.ps1 (P0-5 reparse-point-safe delete & validation)",
       SOKAMI_DEL_HASH: siblingHash,
     });
 
-    assert.equal(existsSync(validHome), false);
+    assert.equal(existsSync(validHome), true);
     assert.equal(readFileSync(join(siblingRuntime, "Local State"), "utf8"), "sibling-key");
 
     // When bootstrap.json is corrupted (`invalid`), NSIS passes SOKAMI_DEL_BOOTSTRAP_ONLY=1 with empty SOKAMI_DEL_HOME:

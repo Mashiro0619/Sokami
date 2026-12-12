@@ -264,3 +264,5 @@ preload 与主进程一侧（来源的核对、参数的校验、对话框与窗
 `dialog.saveTextFile` 支持 `createOnly: true`。工作副本另存时采用独占创建，目标已经存在会返回错误，原文件保持不变。
 
 `window.updateDirtyDocuments` 通知主进程本窗口是否有未保存代码。`onDocumentClose` 与 `replyDocumentClose` 处理按窗口、项目或会话限定范围的关闭检查。主进程只接收文件路径及处理结果。每次询问和确认分别使用请求 ID，并按检查批次复核文档修订。`prepareDocumentRemoval` 返回 `false` 时禁止继续移除。
+
+`storage.inspectTarget` 的成功结果使用 `empty` 或 `has_sokami_data` 分类。`dedicatedSubdirectory` 表示目标是为所选普通目录准备的新子目录，确认与提交都应使用返回的 `target`。`canRemoveOld` 为真且用户明确选择时，迁移请求才能设置 `removeOld`。详见[迁移和清理](../../../apps/desktop/README.md#迁移和清理)。

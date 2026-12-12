@@ -113,7 +113,10 @@ export const enUS: Record<ShellMessageKey, string> & Dictionary<"shell"> = {
   "shell.about.switchDpapiNote":
     "Note: If the target folder comes from another machine, Windows account, or lacks matching runtime keys, saved API keys and OAuth credentials cannot be decrypted and must be re-entered.",
   "shell.about.targetHasData": "Existing Sokami data detected",
-  "shell.about.targetNonEmpty": "Folder is not empty; only direct switch is available",
+  "shell.about.targetNonEmpty":
+    "The selected folder contains files. Sokami will use the dedicated subfolder shown above.",
+  "shell.about.keepOld":
+    "The previous folder contains unknown files or lacks an exclusive ownership record. It will be kept.",
   "shell.about.removeOld": "Delete previous directory after migration succeeds",
   "shell.about.confirmAndRestart": "Confirm & Restart",
   "shell.about.migrating": "Migrating & restarting…",

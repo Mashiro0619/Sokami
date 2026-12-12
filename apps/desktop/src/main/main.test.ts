@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import {
   BOOT_GUARD_THRESHOLD,
@@ -163,6 +164,12 @@ test("runtimeHash normalizes Windows casing and trailing slashes", () => {
   assert.equal(runtimeHash("D:\\Sokami\\Data", "win32"), runtimeHash("d:\\sokami\\data\\", "win32"));
 });
 
+function seedMetadata(root: string) {
+  const db = new DatabaseSync(join(root, "data", "sokami.db"));
+  db.exec("CREATE TABLE storage_migration(plugin TEXT PRIMARY KEY,version INTEGER,applied_at INTEGER)");
+  db.close();
+}
+
 test("inspectTargetHome rejects self, subpath, ancestor, and files; classifies empty vs existing data", () => {
   const base = scratch();
   const current = join(base, "current");
@@ -174,7 +181,7 @@ test("inspectTargetHome rejects self, subpath, ancestor, and files; classifies e
   mkdirSync(child, { recursive: true });
   mkdirSync(emptyDir, { recursive: true });
   mkdirSync(join(existingDb, "data"), { recursive: true });
-  writeFileSync(join(existingDb, "data", "sokami.db"), "sqlite");
+  seedMetadata(existingDb);
   mkdirSync(nonEmpty, { recursive: true });
   writeFileSync(join(nonEmpty, "readme.txt"), "hello");
   writeFileSync(aFile, "x");
@@ -200,9 +207,10 @@ test("inspectTargetHome rejects self, subpath, ancestor, and files; classifies e
   });
   assert.deepEqual(inspectTargetHome(current, nonEmpty), {
     ok: true,
-    target: nonEmpty,
-    state: "non_empty",
-    recommendedMode: "switch",
+    target: join(nonEmpty, "Sokami"),
+    state: "empty",
+    dedicatedSubdirectory: true,
+    recommendedMode: "migrate",
   });
 });
 
@@ -220,7 +228,7 @@ test("migrateHomeDirectory copies business data, syncs Local State, and complete
   mkdirSync(join(sourceHome, "credentials", "models"), { recursive: true });
   mkdirSync(sourceElectron, { recursive: true });
   mkdirSync(targetHome, { recursive: true });
-  writeFileSync(join(sourceHome, "data", "sokami.db"), "db-bytes-123");
+  seedMetadata(sourceHome);
   writeFileSync(join(sourceHome, "credentials", "models", "crd_1"), "cipher-bytes");
   writeFileSync(join(sourceHome, "window-state.json"), "{}");
 
@@ -232,7 +240,10 @@ test("migrateHomeDirectory copies business data, syncs Local State, and complete
     bootstrapPath,
   });
 
-  assert.equal(readFileSync(join(targetHome, "data", "sokami.db"), "utf8"), "db-bytes-123");
+  assert.deepEqual(
+    readFileSync(join(targetHome, "data", "sokami.db")),
+    readFileSync(join(sourceHome, "data", "sokami.db")),
+  );
   assert.equal(readFileSync(join(targetHome, "credentials", "models", "crd_1"), "utf8"), "cipher-bytes");
   assert.deepEqual(readBootstrap(bootstrapPath), {
     home: targetHome,
@@ -263,10 +274,11 @@ test("switchHomeDirectory points bootstrap.json directly to existing directory w
   const targetHome = join(base, "existing-home");
   const bootstrapPath = join(base, "local", "Sokami", "bootstrap.json");
   mkdirSync(join(targetHome, "data"), { recursive: true });
-  writeFileSync(join(targetHome, "data", "sokami.db"), "keep-me");
+  seedMetadata(targetHome);
+  const original = readFileSync(join(targetHome, "data", "sokami.db"));
   switchHomeDirectory({ sourceHome, targetHome, bootstrapPath });
   assert.deepEqual(readBootstrap(bootstrapPath), { home: targetHome });
-  assert.equal(readFileSync(join(targetHome, "data", "sokami.db"), "utf8"), "keep-me");
+  assert.deepEqual(readFileSync(join(targetHome, "data", "sokami.db")), original);
 });
 
 // window-state.json

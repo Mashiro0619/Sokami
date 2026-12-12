@@ -288,6 +288,34 @@ function Remove-ReparseSafeTree([string]$root) {
   }
 }
 
+# Same paired owner records and managed root entries as src/main/home-ownership.ts.
+function Test-SokamiExclusiveHome([string]$root, [string]$localAppData) {
+  try {
+    if (-not $root -or -not $localAppData) { return $false }
+    $hash = Get-RuntimeHash $root
+    $runtime = Join-Path $localAppData ("Sokami\runtime\" + $hash)
+    $id = $null
+    foreach ($dir in @($root, $runtime)) {
+      $file = Join-Path $dir ".sokami-owner.json"
+      if (-not [IO.File]::Exists($file) -or (Has-ReparsePointInChain $file)) { return $false }
+      if ((Get-Item -Force -LiteralPath $file).Length -gt 8192) { return $false }
+      $owner = Get-Content -Raw -Encoding UTF8 -LiteralPath $file | ConvertFrom-Json
+      if ($owner.schema -ne 1 -or $owner.exclusive -isnot [bool] -or -not $owner.exclusive) { return $false }
+      if ($owner.root -cne (Normalize-WinPath $root)) { return $false }
+      if ($owner.id -notmatch '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$') { return $false }
+      if ($id -and $owner.id -cne $id) { return $false }
+      $id = $owner.id
+    }
+    $allowed = @(".sokami-owner.json", "data", "logs", "plugins", "credentials", "window-state.json", "profile.patch.json")
+    foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($root)) {
+      if ($allowed -cnotcontains [IO.Path]::GetFileName($entry)) { return $false }
+    }
+    return $true
+  } catch {
+    return $false
+  }
+}
+
 function Remove-EmptyDirIfSafe([string]$dir) {
   if ([string]::IsNullOrWhiteSpace($dir)) { return }
   if (-not [IO.Directory]::Exists($dir)) { return }
@@ -317,7 +345,7 @@ if ($Action -eq "resolve") {
         $json = Get-Content -LiteralPath $bootPath -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($json -is [pscustomobject] -and ($json.PSObject.Properties.Name -contains "home") -and ($json.home -is [string])) {
           $safe = Test-SafeHomePath $json.home $uninstDir
-          if ($safe) {
+          if ($safe -and (Test-SokamiExclusiveHome $safe $localAppData)) {
             $status = "custom"
             $resolvedPath = $safe
             $hash = Get-RuntimeHash $safe
@@ -326,7 +354,7 @@ if ($Action -eq "resolve") {
       } elseif (-not [IO.File]::Exists($bootPath) -and -not [string]::IsNullOrWhiteSpace($userProfile)) {
         $defaultHome = Join-Path $userProfile ".sokami"
         $safe = Test-SafeHomePath $defaultHome $uninstDir
-        if ($safe) {
+        if ($safe -and (Test-SokamiExclusiveHome $safe $localAppData)) {
           $status = "default"
           $resolvedPath = $safe
           $hash = Get-RuntimeHash $safe
@@ -356,7 +384,14 @@ if ($Action -eq "delete") {
   $deletedHomeSafe = $null
   if (-not [string]::IsNullOrWhiteSpace($delHome)) {
     $safeHome = Test-SafeHomePath $delHome $uninstDir
-    if ($safeHome) {
+    if ($safeHome -and $delHash -eq (Get-RuntimeHash $safeHome) -and (Test-SokamiExclusiveHome $safeHome $localAppData)) {
+      # A migration or another instance may have changed the active home since the confirmation page opened.
+      $currentBoot = Join-Path $localAppData "Sokami\bootstrap.json"
+      if (Has-ReparsePointInChain $currentBoot) { exit 0 }
+      $active = if ([IO.File]::Exists($currentBoot)) {
+        (Get-Content -Raw -Encoding UTF8 -LiteralPath $currentBoot | ConvertFrom-Json).home
+      } else { Join-Path $env:USERPROFILE ".sokami" }
+      if ((Normalize-WinPath $active) -ne (Normalize-WinPath $safeHome)) { exit 0 }
       Remove-ReparseSafeTree $safeHome
       if (-not [IO.Directory]::Exists($safeHome)) {
         $deletedHomeSafe = $safeHome

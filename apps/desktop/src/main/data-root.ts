@@ -1,8 +1,17 @@
 // The application home directory (`~/.sokami` by default), bootstrap pointer, and separated Electron runtime paths.
 
 import { createHash, randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, posix, win32 } from "node:path";
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join, posix, win32 } from "node:path";
 import { z } from "zod";
 
 /** Matches Windows reserved DOS device names (with optional extension after `.`). */
@@ -266,8 +275,18 @@ export function resolveDataPaths(options: ResolveDataPathsOptions): ResolvedData
  */
 export function completePendingLocalState(paths: DataPaths, pendingFrom: string | undefined): void {
   if (pendingFrom === undefined || paths.source !== "custom") return;
+  if (
+    normalizeHomePath(dirname(pendingFrom)) !== normalizeHomePath(paths.runtimeRoot) ||
+    !/^[0-9a-f]{16}$/.test(basename(pendingFrom)) ||
+    normalizeHomePath(pendingFrom) === normalizeHomePath(paths.electron) ||
+    !lstatSync(pendingFrom).isDirectory()
+  ) {
+    throw new BootstrapInvalidError(paths.bootstrap, "Invalid migration runtime source");
+  }
   const sourceFile = join(pendingFrom, "Local State");
   if (existsSync(sourceFile)) {
+    if (!lstatSync(sourceFile).isFile())
+      throw new BootstrapInvalidError(paths.bootstrap, "Invalid migration Local State");
     mkdirSync(paths.electron, { recursive: true });
     const targetFile = join(paths.electron, "Local State");
     const tempFile = `${targetFile}.${process.pid}.${randomUUID()}.tmp`;
