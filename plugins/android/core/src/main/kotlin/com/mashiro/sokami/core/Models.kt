@@ -88,11 +88,12 @@ enum class TurnStatus(val wireValue: String) {
     COMPLETED("completed"),
     INTERRUPTED("interrupted"),
     FAILED("failed"),
+    UNKNOWN("unknown"),
     ;
 
     companion object {
         fun fromWire(value: String?): TurnStatus =
-            entries.firstOrNull { it.wireValue == value } ?: COMPLETED
+            entries.firstOrNull { it.wireValue == value } ?: UNKNOWN
     }
 }
 

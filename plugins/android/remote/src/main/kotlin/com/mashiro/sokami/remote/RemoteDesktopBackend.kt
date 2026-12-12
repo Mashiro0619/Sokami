@@ -126,6 +126,7 @@ class RemoteDesktopBackend(
     internal var bufferOverflow = false
     internal val bufferedContentEvents = ArrayList<Pair<String, JsonObject>>()
     internal val deltaCoalescer = RemoteDeltaCoalescer()
+    internal val notifiedTurns = linkedSetOf<Pair<String, String>>()
     internal var deltaFlushJob: Job? = null
     internal val addedApprovalSeq = LinkedHashMap<String, Long>()
     internal val resolvedApprovalSeq = LinkedHashMap<String, Long>()
@@ -275,6 +276,7 @@ class RemoteDesktopBackend(
         synchronized(syncLock) {
             bufferingSessionId = null
             bufferedContentEvents.clear()
+            notifiedTurns.clear()
             deltaCoalescer.clearAll()
             deltaFlushJob?.cancel()
             deltaFlushJob = null

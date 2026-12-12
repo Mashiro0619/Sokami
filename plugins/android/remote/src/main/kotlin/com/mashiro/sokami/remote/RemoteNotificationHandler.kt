@@ -3,6 +3,7 @@ package com.mashiro.sokami.remote
 import com.mashiro.sokami.core.PermissionMode
 import com.mashiro.sokami.core.DraftUpdate
 import com.mashiro.sokami.core.SecretRedactor
+import com.mashiro.sokami.core.TurnStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -46,6 +47,16 @@ internal fun <T> RemoteDesktopBackend.mergePendingLocked(
 }
 
 
+/** The active transcript and the account-wide session list can announce the same exit in either order. */
+private fun RemoteDesktopBackend.notifyTurnExit(sessionId: String, turnId: String, title: String, status: TurnStatus) {
+    if (status == TurnStatus.RUNNING) return
+    synchronized(syncLock) {
+        if (!notifiedTurns.add(sessionId to turnId)) return
+        if (notifiedTurns.size > 256) notifiedTurns.remove(notifiedTurns.first())
+    }
+    onTurnCompleted(sessionId, title, status)
+}
+
 internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketClient, method: String, params: JsonObject) {
     if (client !== sock) return
     when (method) {
@@ -59,6 +70,11 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
         }
         "session/updated" -> {
             val summary = (params["session"] as? JsonObject)?.let(RemoteProtocolCodec::parseSessionSummary) ?: return
+            val previous = _state.value.sessions.firstOrNull { it.id == summary.id }?.lastTurn
+            val latest = summary.lastTurn
+            if (latest != null && previous?.status == TurnStatus.RUNNING && previous.id == latest.id) {
+                notifyTurnExit(summary.id, latest.id, summary.title, latest.status)
+            }
             cacheSessionChange(summary.id, params["session"] as JsonObject)
             var archivedActive = false
             var nextActiveId: String? = null
@@ -234,6 +250,11 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
                     ?.toSet()
                     .orEmpty()
             } else emptySet()
+            if (method == "turn/completed") {
+                val turn = (params["turn"] as? JsonObject)?.let(RemoteProtocolCodec::parseTurn)
+                val summary = _state.value.sessions.firstOrNull { it.id == sid }
+                if (turn != null && summary != null) notifyTurnExit(sid, turn.id, summary.title, turn.status)
+            }
             synchronized(syncLock) {
                 if (bufferingSessionId == sid) {
                     if (bufferOverflow) return
@@ -306,11 +327,6 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
                 notifyRemoteRunningCount()
             }
             if (method == "turn/completed") {
-                val doneTurn = (params["turn"] as? JsonObject)?.let(RemoteProtocolCodec::parseTurn)
-                if (doneTurn != null) {
-                    val title = _state.value.sessions.firstOrNull { it.id == sid }?.title.orEmpty()
-                    onTurnCompleted(sid, title, doneTurn.status)
-                }
                 if (sid == _state.value.activeSessionId && "changes" in sock.snapshot.value.plugins) {
                     refreshSessionChangesQuiet(sock, sid)
                 }

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="turn_status_unconfirmed">Turn status unconfirmed</string>
+    <string name="notif_turn_interrupted">Sokami was interrupted</string>
+    <string name="notif_turn_failed">Sokami could not finish the turn</string>
+    <string name="notif_turn_session">%1$s · %2$s</string>
+</resources>

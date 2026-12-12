@@ -341,6 +341,7 @@ internal fun TurnFooterView(
     ) {
         if (showStatusNotice) {
             val text = when {
+                entry.turn.status == TurnStatus.UNKNOWN -> stringResource(R.string.turn_status_unconfirmed)
                 entry.turn.status == TurnStatus.FAILED -> entry.turn.error ?: stringResource(R.string.err_generic_failed)
                 entry.turn.interruptReason == InterruptReason.HOST_RESTARTED -> stringResource(R.string.turn_interrupted_remote_restarted)
                 entry.turn.interruptReason == InterruptReason.HOST_SHUTDOWN -> stringResource(R.string.turn_interrupted_host)

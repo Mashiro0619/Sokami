@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="turn_status_unconfirmed">尚未确认本轮状态</string>
+    <string name="notif_turn_interrupted">Sokami 本轮已中断</string>
+    <string name="notif_turn_failed">Sokami 本轮执行失败</string>
+    <string name="notif_turn_session">%1$s · %2$s</string>
+</resources>

@@ -16,6 +16,7 @@ import com.mashiro.sokami.core.CapabilityInfo
 import com.mashiro.sokami.core.KeystoreSecretStore
 import com.mashiro.sokami.core.SecretRedactor
 import com.mashiro.sokami.core.StreamableHttpMcpClient
+import com.mashiro.sokami.core.TurnStatus
 import com.mashiro.sokami.localagent.LocalAndroidBackend
 import com.mashiro.sokami.localagent.MultiProtocolModelClient
 import com.mashiro.sokami.localagent.SqliteLocalAgentStore
@@ -204,6 +205,23 @@ class AppContainer(private val appContext: Context) {
         }
     }
 
+    private fun notifyTurnExit(backend: BackendKind, sessionId: String, title: String, status: TurnStatus) {
+        if (isUiInForeground) return
+        val ctx = localizedContext()
+        val heading = when (status) {
+            TurnStatus.RUNNING -> return
+            TurnStatus.COMPLETED -> UiR.string.notif_turn_done_title
+            TurnStatus.INTERRUPTED -> UiR.string.notif_turn_interrupted
+            TurnStatus.FAILED -> UiR.string.notif_turn_failed
+            TurnStatus.UNKNOWN -> UiR.string.turn_status_unconfirmed
+        }
+        val source = ctx.getString(if (backend == BackendKind.LOCAL) UiR.string.backend_local else UiR.string.backend_remote)
+        val name = title.ifBlank { ctx.getString(UiR.string.drawer_untitled) }
+        AgentForegroundService.postAttentionNotification(
+            appContext, backend, sessionId, ctx.getString(heading), ctx.getString(UiR.string.notif_turn_session, source, name),
+        )
+    }
+
     private fun formatUndoReport(restored: Int, skipped: List<String>): String {
         val ctx = localizedContext()
         val head = ctx.getString(UiR.string.undo_restored_fmt, restored)
@@ -256,16 +274,8 @@ class AppContainer(private val appContext: Context) {
             onApprovalResolved = { approvalId ->
                 AgentForegroundService.cancelApprovalNotification(appContext, BackendKind.LOCAL, approvalId)
             },
-            onTurnCompleted = { sessionId, preview, _ ->
-                if (!isUiInForeground) {
-                    AgentForegroundService.postAttentionNotification(
-                        appContext,
-                        BackendKind.LOCAL,
-                        sessionId,
-                        appContext.getString(UiR.string.notif_turn_done_title),
-                        preview.ifBlank { appContext.getString(UiR.string.notif_running_idle) },
-                    )
-                }
+            onTurnCompleted = { sessionId, title, status ->
+                notifyTurnExit(BackendKind.LOCAL, sessionId, title, status)
             },
             formatRunningStatus = { count ->
                 val ctx = localizedContext()
@@ -287,6 +297,9 @@ class AppContainer(private val appContext: Context) {
             scope = appScope,
             offlineCache = remoteOfflineCache,
             onRunningCountChanged = { count, _ -> leaseCoordinator.updateRemoteCount(count) },
+            onTurnCompleted = { sessionId, title, status ->
+                notifyTurnExit(BackendKind.REMOTE, sessionId, title, status)
+            },
             onAttentionNeeded = { title, body, sessionId ->
                 if (!isUiInForeground) {
                     AgentForegroundService.postAttentionNotification(appContext, BackendKind.REMOTE, sessionId, title, body)

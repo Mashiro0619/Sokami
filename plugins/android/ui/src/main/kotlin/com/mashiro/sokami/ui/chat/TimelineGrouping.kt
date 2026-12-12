@@ -439,7 +439,7 @@ private fun groupSingleTurnSegments(entry: TurnEntry): List<TimelineSegment> {
         }
 
         val hasItemLevelError = entry.items.any { it is ConversationItem.AssistantMessage && it.error != null }
-        val showStatusNotice = entry.turn.status == TurnStatus.INTERRUPTED ||
+        val showStatusNotice = entry.turn.status == TurnStatus.UNKNOWN || entry.turn.status == TurnStatus.INTERRUPTED ||
             (entry.turn.status == TurnStatus.FAILED && !hasItemLevelError)
         val telemetry = if (!hasItemLevelError) summarizeTurnTelemetry(entry) else null
         if (showStatusNotice || telemetry != null) {

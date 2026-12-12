@@ -11,6 +11,8 @@
 
 ## 工程结构
 
+本机和远程的后台通知区分完成、失败、中断和状态未确认，并标明后端与会话。远程端按会话和轮次合并列表与正文两路通知。打开已有历史不会补发过去的提醒。
+
 远程连接和 MCP 握手使用当前 APK 的 `BuildConfig.VERSION_NAME` 作为客户端版本。Host RPC 和 MCP 协议版本各自独立，配对时缺少 Host 版本不会推断出版本号。
 
 - `settings.gradle.kts` / `build.gradle.kts` / `gradle/libs.versions.toml` / `gradlew(.bat)`：Gradle `9.8.2` Wrapper 与 AGP `9.5.3` Built-in Kotlin，静态 `include` [原生模块](../../plugins/android/README.md)（`:core`、`:ui`、`:remote`、`:local-tools`、`:local-agent`）。

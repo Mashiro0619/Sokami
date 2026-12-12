@@ -20,8 +20,8 @@ class StringParityTest {
         val resDir = candidates.firstOrNull { it.isDirectory }
             ?: error("Could not locate plugins/android/ui/src/main/res from ${File(".").absolutePath}")
 
-        val en = parseStrings(File(resDir, "values/strings.xml"))
-        val zh = parseStrings(File(resDir, "values-zh-rCN/strings.xml"))
+        val en = parseDirectory(File(resDir, "values"))
+        val zh = parseDirectory(File(resDir, "values-zh-rCN"))
         assertTrue("Expected at least 100 string entries, found ${en.size}", en.size >= 100)
 
         val missingInZh = en.keys - zh.keys
@@ -34,6 +34,12 @@ class StringParityTest {
             val enPh = placeholderRegex.findAll(enVal).map { it.value }.sorted().toList()
             val zhPh = placeholderRegex.findAll(zhVal).map { it.value }.sorted().toList()
             assertEquals("Format specifier mismatch for string '$key'", enPh, zhPh)
+        }
+    }
+
+    private fun parseDirectory(dir: File): Map<String, String> = buildMap {
+        for (file in dir.listFiles().orEmpty().filter { it.extension == "xml" }) {
+            putAll(parseStrings(file))
         }
     }
 
