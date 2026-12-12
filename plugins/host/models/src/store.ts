@@ -1,4 +1,4 @@
-// The configuration store: the two tables, the credentials that go with providers, and every change to them.
+// The configuration store: the provider and model tables, the credentials that go with providers, and every change to them.
 
 import {
   type CredentialId,
@@ -67,6 +67,7 @@ export interface ProviderRecord {
 
 /** What `ctx.models` and the configuration methods do. */
 export interface ConfigStore {
+  retryCredentialCleanup(): Promise<void>;
   listProviders(): ModelProvider[];
   getProvider(id: ModelProviderId): ModelProvider | undefined;
   /** The provider with its credential id, for requests. */
@@ -299,6 +300,9 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
   const readEnv = options.readEnv ?? ((name: string) => process.env[name]);
   const unreadableCredentials = new Set<CredentialId>();
 
+  const markUnused = storage.prepare("INSERT INTO models_credential_cleanup (credential_id) VALUES (?)");
+  const clearUnused = storage.prepare("DELETE FROM models_credential_cleanup WHERE credential_id = ?");
+  const listUnused = storage.prepare("SELECT credential_id FROM models_credential_cleanup");
   const selectProviders = storage.prepare(`SELECT ${PROVIDER_COLUMNS} FROM models_provider ORDER BY created_at, id`);
   const selectProvider = storage.prepare(`SELECT ${PROVIDER_COLUMNS} FROM models_provider WHERE id = ?`);
   const selectProviderByCredential = storage.prepare(
@@ -440,16 +444,15 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
     );
   }
 
-  /** Writes the patched row with the given key columns and notifies; one synchronous step. */
-  function writeProvider(
+  function patchedProvider(
     row: ProviderRow,
     patch: ModelProviderPatch,
     key: { credentialId: CredentialId | null; hint: string | null },
-  ): ModelProvider {
+  ): ProviderRow {
     const nextBaseUrl = patch.baseUrl === undefined ? row.base_url : patch.baseUrl.trim();
     const nextFullUrl = patch.fullUrl === undefined ? row.full_url : patch.fullUrl ? 1 : 0;
     if (!isValidEndpointUrl(nextBaseUrl, nextFullUrl !== 0)) throw invalidUrlError();
-    const next: ProviderRow = {
+    return {
       ...row,
       name: patch.name === undefined ? row.name : patch.name.trim(),
       protocol: patch.protocol ?? row.protocol,
@@ -466,7 +469,14 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
       revision: row.revision + 1,
       updated_at: now(),
     };
+  }
+
+  function writeProvider(row: ProviderRow, next: ProviderRow): void {
     storage.transaction(() => {
+      if (next.credential_id !== row.credential_id) {
+        if (next.credential_id !== null) clearUnused.run(next.credential_id);
+        if (row.credential_id !== null) markUnused.run(row.credential_id);
+      }
       updateProviderRow.run(
         next.name,
         next.protocol,
@@ -488,15 +498,13 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
     if (row.credential_id !== null && row.credential_id !== next.credential_id) {
       unreadableCredentials.delete(row.credential_id);
     }
-    const provider = toProvider(next);
-    options.notifyProviderUpdated(provider);
-    return provider;
   }
 
   /** Deletes a credential that no row refers to. A failure leaves an unused ciphertext file behind. */
   async function dropCredential(id: CredentialId, message: string): Promise<void> {
     try {
       await credentials.delete(id);
+      clearUnused.run(id);
     } catch (error) {
       warn(message, { credentialId: id, code: isSokamiError(error) ? error.code : "unknown" });
     }
@@ -531,6 +539,12 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
   }
 
   return {
+    async retryCredentialCleanup() {
+      for (const row of listUnused.all()) {
+        if (!isId("crd", row.credential_id)) throw new Error("Invalid models_credential_cleanup.credential_id");
+        await dropCredential(row.credential_id, "stale credential not deleted");
+      }
+    },
     listProviders() {
       return selectProviders.all().map((raw) => toProvider(toProviderRow(raw)));
     },
@@ -595,7 +609,6 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
       if (!isValidEndpointUrl(baseUrl, fullUrl)) throw invalidUrlError();
       const key = input.apiKey?.trim();
       const credentialId = key === undefined ? null : newId("crd");
-      if (key !== undefined && credentialId !== null) await credentials.set(credentialId, key);
       const time = now();
       const row: ProviderRow = {
         id: newId("mpr", time),
@@ -615,9 +628,14 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
         created_at: time,
         updated_at: time,
       };
+      if (key !== undefined && credentialId !== null) {
+        markUnused.run(credentialId);
+        await credentials.set(credentialId, key);
+      }
       try {
         storage.transaction(() => {
           insertProviderRow(row);
+          if (credentialId !== null) clearUnused.run(credentialId);
         });
       } catch (error) {
         if (credentialId !== null) await dropCredential(credentialId, "unused credential not deleted");
@@ -631,25 +649,30 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
     updateProvider(id, patch, revision) {
       return inTurn(id, async () => {
         const row = checkedRow(id, revision);
-        if (patch.apiKey === undefined) {
-          return writeProvider(row, patch, { credentialId: row.credential_id, hint: row.key_hint });
+        const secret = patch.apiKey?.trim();
+        const key =
+          patch.apiKey === undefined
+            ? { credentialId: row.credential_id, hint: row.key_hint }
+            : secret === undefined
+              ? { credentialId: null, hint: null }
+              : { credentialId: newId("crd"), hint: keyHint(secret) };
+        const next = patchedProvider(row, patch, key);
+        const staged = secret !== undefined && key.credentialId !== null ? key.credentialId : null;
+        if (staged !== null && secret !== undefined) {
+          markUnused.run(staged);
+          await credentials.set(staged, secret);
         }
-        if (patch.apiKey === null) {
-          if (row.credential_id !== null) await credentials.delete(row.credential_id);
-          return writeProvider(row, patch, { credentialId: null, hint: null });
-        }
-        // A new id, not an overwrite: when the row cannot be written, the old key is still what it was.
-        const key = patch.apiKey.trim();
-        const credentialId = newId("crd");
-        await credentials.set(credentialId, key);
-        let provider: ModelProvider;
         try {
-          provider = writeProvider(row, patch, { credentialId, hint: keyHint(key) });
+          writeProvider(row, next);
         } catch (error) {
-          await dropCredential(credentialId, "unused credential not deleted");
+          if (staged !== null) await dropCredential(staged, "unused credential not deleted");
           throw error;
         }
-        if (row.credential_id !== null) await dropCredential(row.credential_id, "stale credential not deleted");
+        const provider = toProvider(next);
+        options.notifyProviderUpdated(provider);
+        if (row.credential_id !== null && row.credential_id !== next.credential_id) {
+          await dropCredential(row.credential_id, "stale credential not deleted");
+        }
         return provider;
       });
     },
@@ -658,19 +681,17 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
       return inTurn(id, async () => {
         const row = rowOf(id);
         if (row === undefined) throw providerNotFound(id);
-        if (row.credential_id !== null) {
-          await credentials.delete(row.credential_id);
-          unreadableCredentials.delete(row.credential_id);
-        }
-        // Read inside the transaction: models added while the credential was being deleted are among them.
         const removed = storage.transaction((): Model[] => {
           const models = modelsOf(id);
           deleteProviderRow.run(id);
+          if (row.credential_id !== null) markUnused.run(row.credential_id);
           return models;
         });
+        if (row.credential_id !== null) unreadableCredentials.delete(row.credential_id);
         for (const model of removed) options.notifyModelRemoved(model.id, id);
         options.notifyProviderRemoved(id);
         clearDefaultIfAmong(removed.map((model) => model.id));
+        if (row.credential_id !== null) await dropCredential(row.credential_id, "stale credential not deleted");
       });
     },
 

@@ -163,7 +163,7 @@ type ModelPatch = Partial<Omit<ModelInput, "providerId">>;
 | `getProvider(id)`、`getModel(id)` | 不存在时返回 `undefined`。 |
 | `createProvider(input)` | 生成 `mpr_` ID。有 `apiKey` 时生成 `crd_` ID 并先 `ctx.credentials.set()`，再插入行；插入失败则删掉刚写的凭据并抛出原错误。发通知 `modelProvider/updated`。新服务没有模型。 |
 | `updateProvider(id, patch, revision)` | 服务不存在 → `model_provider.not_found`；`revision` 不是当前值 → `model_provider.conflict`。字段按补丁覆盖，`apiKey` 的三种取值与各步的先后见[修改模型服务的步骤](#修改模型服务的步骤)。改 `protocol` 或 `baseUrl` 不影响已有的模型。发通知 `modelProvider/updated`。 |
-| `deleteProvider(id)` | 先删凭据（失败则整个操作失败，什么都没变），再在一个事务里读出它名下的模型并删除服务行，模型随外键级联删除。被删的模型以事务里读到的为准：等凭据删除的那段时间里新加的模型也在其中。对每个被删的模型发通知 `model/removed`，然后发 `modelProvider/removed`。默认模型在被删的模型里时，随后把它置为 `null`，做法同 `deleteModel`。 |
+| `deleteProvider(id)` | 在同一事务内登记旧凭据回收、删除服务和关联模型。提交后逐条发 `model/removed`，再发 `modelProvider/removed`，清理已失效的默认选择，回收旧密文。 |
 | `createModel(input)` | 服务不存在 → `model.provider_not_found`；同一服务下 `modelId` 已存在 → `model.duplicate`。缺省的容量字段取 `adapter.describeModel(provider, modelId)` 的值；该协议没有适配器时取保守默认（`src/protocol.ts` 的常量 `ConservativeModelDefaults`，适配器不认识模型时给的也是它）：`contextWindow` 128000、`maxOutputTokens` 8192、`reasoningLevels` `[]`、`input` `["text"]`。补出的值与调用方给的值合在一起要满足[容量的约束](#容量的约束)。发通知 `model/updated`。 |
 | `updateModel(id, patch, revision)` | 模型不存在 → `model.not_found`；`revision` 校验同上（`model.conflict`）。改 `modelId` 撞上同服务的另一个模型 → `model.duplicate`。补丁与库里的值合并后不满足[容量的约束](#容量的约束) → `model.invalid_capacity`。发通知 `model/updated`。 |
 | `deleteModel(id)` | 删除这一行，发通知 `model/removed`。设置 `models.defaultModel` 正指向它时，在删除提交之后调用 `ctx.settings.set("models.defaultModel", null)`，由它引发 `settings/changed`。 |
@@ -180,7 +180,7 @@ type ModelPatch = Partial<Omit<ModelInput, "providerId">>;
 
 - **会话**：会话记录的模型 ID 不改写。指向已删除模型的会话仍可查看，`turn/start` 和 `turn/retry` 返回 `turn.model_unavailable`，直到用户用 `session/setModel` 另选一个。
 - **进行中的请求**：`stream()` 在第一个 `await` 之前已经取好服务与模型的快照，随后取一次凭据；删除或修改配置不会中止它，也不会改变它；改动从下一次请求起生效。
-- **凭据**：随服务一起删除，不保留。
+- **凭据**：随服务解除引用，密文回收见下节。
 
 ### 修改模型服务的步骤
 
@@ -195,7 +195,9 @@ type ModelPatch = Partial<Omit<ModelInput, "providerId">>;
 |---|---|---|
 | 省略 | 读行并检查，改行 | — |
 | 字符串 | 读行并检查；生成一个新的 `crd_` ID，`await ctx.credentials.set(新 ID, Key)`；改行（`credential_id` 换成新 ID，`key_hint` 换成新的）；`await ctx.credentials.delete(旧 ID)` | `set` 失败：什么都没变，错误原样上抛。改行失败：删掉新凭据，抛出原错误，旧 Key 仍然有效。删旧凭据失败：修改已经生效，照常返回，记一条 `warn`（`stale credential not deleted`，带凭据 ID）；留下的密文文件没有记录引用，不会被用到 |
-| `null` | 读行并检查；有凭据时 `await ctx.credentials.delete(旧 ID)`；改行（清空 `credential_id` 与 `key_hint`） | `delete` 失败：什么都没变，错误原样上抛。改行失败：抛出原错误；这时行还指着已经删掉的凭据，用到它的请求以 `model.credential_unavailable` 结束，用户重新保存即可（同[凭据](../../../docs/subsystems/storage.md#凭据)一节“两步之间崩溃”的状态） |
+| `null` | 校验合并后的配置，提交清空凭据引用和回收记录，通知后删除旧密文 | 校验或事务失败时原凭据仍可用。回收失败会记录警告，下一次启动时重试。 |
+
+迁移 0006 新增 `models_credential_cleanup(credential_id TEXT PRIMARY KEY)`。写新密文前先登记 ID，提交服务引用时在同一事务撤销登记，旧 ID 同时进入回收表。插件启动时只重试表中的未引用 ID，成功后移除记录。
 
 - 更换 Key 写的是新的凭据 ID，不原地覆盖：这样“改行失败”时旧 Key 原样还在，失败的修改没有留下一半的结果。
 - “读行并检查”即服务不存在 → `model_provider.not_found`，`revision` 不是当前值 → `model_provider.conflict`，都发生在碰凭据之前。
@@ -400,8 +402,8 @@ interface ModelDefaults { contextWindow: number; maxOutputTokens: number; reason
 |---|---|---|---|---|
 | `modelProvider/list` | `{}` | `{ providers: ModelProvider[] }`（含本机凭据 `unreadable` 异步探测与 `envSet`） | — | — |
 | `modelProvider/create` | `ModelProviderInput` | `{ provider: ModelProvider }` | 带 `apiKey` 时：保存凭据的错误码 | `modelProvider/updated` |
-| `modelProvider/update` | `{ providerId, revision, patch: ModelProviderPatch }` | `{ provider: ModelProvider }` | `model_provider.not_found`、`model_provider.conflict`；`patch` 带 `apiKey` 时：保存或删除凭据的错误码 | `modelProvider/updated` |
-| `modelProvider/delete` | `{ providerId }` | `{}` | `model_provider.not_found`；有 Key 时：删除凭据的错误码 | 每个模型一条 `model/removed`，然后 `modelProvider/removed`；默认模型被删时 `settings/changed` |
+| `modelProvider/update` | `{ providerId, revision, patch: ModelProviderPatch }` | `{ provider: ModelProvider }` | `model_provider.not_found`、`model_provider.conflict`；`patch` 带 `apiKey` 时：写入新凭据的错误码 | `modelProvider/updated` |
+| `modelProvider/delete` | `{ providerId }` | `{}` | `model_provider.not_found` | 每个模型一条 `model/removed`，然后 `modelProvider/removed`；默认模型被删时 `settings/changed` |
 | `modelProvider/check` | `ModelProviderDraft` | `CheckResult` | `model_provider.not_found` | — |
 | `modelProvider/listRemoteModels` | `ModelProviderDraft` | `RemoteModelsResult` | `model_provider.not_found` | — |
 | `modelProvider/exportConfig` | `{}` | `{ config: ExportedModelsConfig }` | — | — |
@@ -412,7 +414,7 @@ interface ModelDefaults { contextWindow: number; maxOutputTokens: number; reason
 | `model/check` | `{ modelId, protocol? }` | `CheckResult` | `model.not_found` | — |
 | `model/delete` | `{ modelId }` | `{}` | `model.not_found` | `model/removed`；它是默认模型时 `settings/changed` |
 
-- 凭据的错误码来自 [`credentials`](../credentials/README.md#服务) 与 [`platform`](../platform/README.md#服务)，原样返回，含义与 `details` 同它们的定义。保存：`platform.encryption_unavailable`、`platform.unavailable`、`credential.write_failed`；删除：`credential.delete_failed`。
+- 凭据的错误码来自 [`credentials`](../credentials/README.md#服务) 与 [`platform`](../platform/README.md#服务)，原样返回，含义与 `details` 同它们的定义。保存：`platform.encryption_unavailable`、`platform.unavailable`、`credential.write_failed`。
 - `modelProvider/check`、`model/check` 和 `modelProvider/listRemoteModels` 的连接或模型失败不是 RPC 错误，在返回值的 `type: "failed"` 里。GUI 取消等待（JSON-RPC 取消通知）会中止 Host 一侧的请求。
 - 接口地址不接受用户名和口令：地址按普通配置保存，会随 `modelProvider/list` 回到界面、写进会话事件里的请求快照，也会出现在网络错误的文本里，而脱敏认不出这种形状。认证信息填在 API Key 或自定义请求头里。
 - 批量添加从服务获取到的模型：GUI 对勾选的每一项调用一次 `model/create`，只传 `providerId`、`modelId`、`name` 和列表给出的容量。
@@ -559,9 +561,9 @@ export const Config = z.strictObject({
 有针对性测试，用真实的 `storage`（临时目录里的数据库）、假的 `credentials`、`settings`、`rpc` 和假的适配器：
 
 - 参数 schema（`src/rpc.ts`）：十二个方法各自的合法参数通过；缺字段、类型错、多余字段、超长的名称与模型 ID 被拒绝；接口地址不是 `http:`、`https:`，带片段、用户名或口令、`fullUrl: false` 时带 `?` 查询串被拒绝，`fullUrl: true` 时允许 `?` 查询串；合法的地址原样保存；API Key 含不能放进请求头的字符或非法 `apiKeyEnv` 时被拒绝。
-- 迁移文件：在空的数据库上执行后，两张表的列（含迁移 `0002`、`0003`）、唯一约束与外键的级联同[数据](#数据)一节。
-- 配置方法：`revision` 冲突时 `details` 是当前的 `revision`；同一服务下 `modelId` 重复；列表与模型的顺序（`createdAt` 相同时按 `id`）；删除服务时凭据先删、模型级联删除、通知的顺序；凭据删不掉时什么都没变；删除默认模型后设置被置空；无密钥导出/导入合并（不导明文、保留既有本地 Key、重复模型跳过、统计 `needsApiKeyCount`）。
-- 修改模型服务：更换 Key 写的是新的凭据 ID，成功后旧凭据被删除；写凭据失败时行与旧凭据不变；改行失败时新凭据被删掉；清除 Key 时凭据先删；等凭据期间到达的第二个 `updateProvider` 在第一个结束之后才检查 `revision`，得到 `model_provider.conflict`；等凭据期间到达的 `deleteProvider` 在修改完成之后才执行。
+- 迁移文件：在空的数据库上执行后，服务表与模型表的列（含迁移 `0002`、`0003`）、唯一约束与外键的级联同[数据](#数据)一节。
+- 配置方法：`revision` 冲突时 `details` 是当前的 `revision`；同一服务下 `modelId` 重复；列表与模型的顺序（`createdAt` 相同时按 `id`）；删除服务时事务回滚保留旧凭据，级联删除和通知在回收密文之前完成；删除默认模型后设置被置空；无密钥导出/导入合并（不导明文、保留既有本地 Key、重复模型跳过、统计 `needsApiKeyCount`）。
+- 修改模型服务：更换 Key 写的是新的凭据 ID，成功后旧凭据被删除；写凭据失败时行与旧凭据不变；改行失败时新凭据被删掉；清除 Key 时配置校验失败保留旧凭据，回收失败保留待处理记录；等凭据期间到达的第二个 `updateProvider` 在第一个结束之后才检查 `revision`，得到 `model_provider.conflict`；等凭据期间到达的 `deleteProvider` 在修改完成之后才执行。
 - 容量的约束：[那张表](#容量的约束)的每一行。
 - API Key 与凭据引用分离：返回值、通知、导出 JSON、数据库的行里都没有明文；`hint` 在没有 Key 和 Key 不足 16 个字符时为 `null`；本地 Key 优先于 `apiKeyEnv`；本地 Key 不可读时 `modelProvider/list` 标记 `unreadable: true` 且请求返回 `model.credential_unavailable`（不静默回落环境变量）；环境变量解析出的 Key 同样进入 `redact` 脱敏。
 - 多协议覆盖与跨协议 URL 规范化：`resolveEffectiveBaseUrl()` 在跨协议且未填 `model.baseUrl`、未开 `provider.fullUrl` 时自动转换末尾 `/v1` 与 `/v1beta`；`model.baseUrl` 或 `fullUrl` 原样透传；`provider.fullUrl === true` 时 `check()` / `listRemoteModels()` 返回 `model.invalid_request`。

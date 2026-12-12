@@ -16,6 +16,7 @@ import { proxyAndReasoningOff } from "./migrations/0002-proxy-and-reasoning-off.
 import { multiProtocolAndCapabilities } from "./migrations/0003-multi-protocol-and-capabilities.ts";
 import { multiProtocolSelection } from "./migrations/0004-multi-protocol-selection.ts";
 import { cacheRetentionMigration } from "./migrations/0005-cache-retention.ts";
+import { credentialCleanup } from "./migrations/0006-credential-cleanup.ts";
 import { MODEL_PROTOCOLS, ModelLimits } from "./protocol.ts";
 import { createRequests } from "./requests.ts";
 import { registerRpc, sanitizeProviderForRemote } from "./rpc.ts";
@@ -101,7 +102,7 @@ export const Config = z.strictObject({
 });
 
 /** Runs the migration, declares the two settings, registers the methods and provides the service. */
-export function apply(ctx: Context, config: z.output<typeof Config>): void {
+export async function apply(ctx: Context, config: z.output<typeof Config>): Promise<void> {
   const logger = ctx.logger;
   const rpc = ctx.rpc;
   const settings = ctx.settings;
@@ -113,6 +114,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     multiProtocolAndCapabilities,
     multiProtocolSelection,
     cacheRetentionMigration,
+    credentialCleanup,
   ]);
   settings.declare("models.defaultModel", {
     schema: z.custom<ModelId>((value) => isId("mdl", value)).nullable(),
@@ -184,6 +186,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     },
     warn: (message, fields) => logger.warn(message, fields),
   });
+  await store.retryCredentialCleanup();
   const unloaded = new AbortController();
   ctx.effect(() => () => unloaded.abort());
   const requests = createRequests({

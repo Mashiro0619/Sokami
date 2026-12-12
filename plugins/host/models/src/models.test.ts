@@ -619,40 +619,29 @@ test("deleting a model clears the default model that pointed at it", async (t) =
   assert.equal(h.models.getModel(model.id), undefined);
 });
 
-test("deleting a provider deletes the credential first, then the rows, then notifies", async (t) => {
+test("provider deletion commits before credential cleanup and preserves the key on rollback", async (t) => {
   const h = await mount(t);
   const { provider, model } = await providerWithModel(h);
   const second = h.models.createModel({ providerId: provider.id, modelId: "m-2" });
-  const [row] = h.sql("SELECT credential_id FROM models_provider");
-  const credentialId = String(row?.credential_id);
+  const credentialId = String(h.sql("SELECT credential_id FROM models_provider")[0]?.credential_id);
   h.settings.values.set("models.defaultModel", second.id);
-
-  h.credentials.fail.delete = new SokamiError("credential.delete_failed", "locked");
+  h.exec(
+    "CREATE TRIGGER models_block_delete BEFORE DELETE ON models_provider BEGIN SELECT RAISE(ABORT, 'blocked'); END",
+  );
   h.trace.length = 0;
-  await assert.rejects(h.models.deleteProvider(provider.id), rejectsWith("credential.delete_failed"));
-  // Nothing changed.
+  await assert.rejects(h.models.deleteProvider(provider.id), /blocked/);
   assert.equal(h.models.getProvider(provider.id)?.models.length, 2);
   assert.ok(h.credentials.saved.has(credentialId));
-  assert.deepEqual(notified(h.trace), []);
-
-  // A model added while the credential is being deleted goes with the provider.
-  let release: (() => void) | undefined;
-  h.credentials.hold = new Promise((resolve) => {
-    release = resolve;
-  });
-  h.trace.length = 0;
-  const deleting = h.models.deleteProvider(provider.id);
-  await settle();
-  const late = h.models.createModel({ providerId: provider.id, modelId: "late" });
-  h.trace.length = 0;
-  release?.();
-  await deleting;
+  assert.deepEqual(h.trace, []);
+  assert.deepEqual(h.sql("SELECT * FROM models_credential_cleanup"), []);
+  h.exec("DROP TRIGGER models_block_delete");
+  await h.models.deleteProvider(provider.id);
   assert.deepEqual(h.trace, [
     { notify: "model/removed", payload: { modelId: model.id, providerId: provider.id } },
     { notify: "model/removed", payload: { modelId: second.id, providerId: provider.id } },
-    { notify: "model/removed", payload: { modelId: late.id, providerId: provider.id } },
     { notify: "modelProvider/removed", payload: { providerId: provider.id } },
     { setting: "models.defaultModel", value: null },
+    { credential: "delete", id: credentialId },
   ]);
   assert.equal(h.credentials.saved.size, 0);
   assert.deepEqual(h.sql("SELECT id FROM models_model"), []);
@@ -716,30 +705,33 @@ test("a row that cannot be written takes the new credential with it", async (t) 
   assert.deepEqual(notified(h.trace), []);
 });
 
-test("clearing a key deletes the credential before the row changes", async (t) => {
+test("a rejected endpoint change cannot delete the old key, even when clearing it", async (t) => {
+  const h = await mount(t);
+  const { provider } = await providerWithModel(h);
+  const updated = await h.models.updateProvider(provider.id, { fullUrl: true, baseUrl: `${BASE}?version=test` }, "1");
+  h.trace.length = 0;
+  for (const apiKey of [null, "replacement"]) {
+    await assert.rejects(h.models.updateProvider(provider.id, { apiKey, fullUrl: false }, updated.revision), /baseUrl/);
+  }
+  assert.deepEqual(h.trace, []);
+  assert.deepEqual([...h.credentials.saved.values()], [KEY]);
+  assert.equal(h.models.getProvider(provider.id)?.revision, updated.revision);
+  assert.deepEqual(h.sql("SELECT * FROM models_credential_cleanup"), []);
+});
+
+test("clearing a key commits a durable cleanup request before deleting the ciphertext", async (t) => {
   const h = await mount(t);
   const { provider } = await providerWithModel(h);
   const credentialId = String(h.sql("SELECT credential_id FROM models_provider")[0]?.credential_id);
   h.credentials.fail.delete = new SokamiError("credential.delete_failed", "locked");
-  await assert.rejects(
-    h.models.updateProvider(provider.id, { apiKey: null }, "1"),
-    rejectsWith("credential.delete_failed"),
-  );
-  assert.deepEqual(h.models.getProvider(provider.id)?.apiKey, {
-    set: true,
-    hint: "cdef",
-    envVar: null,
-    envSet: false,
-    unreadable: false,
-  });
-
   h.trace.length = 0;
   const cleared = await h.models.updateProvider(provider.id, { apiKey: null }, "1");
   assert.deepEqual(cleared.apiKey, { set: false, hint: null, envVar: null, envSet: false, unreadable: false });
   assert.deepEqual(h.trace, [
-    { credential: "delete", id: credentialId },
     { notify: "modelProvider/updated", payload: { provider: cleared } },
+    { credential: "delete", id: credentialId },
   ]);
+  assert.deepEqual(h.sql("SELECT * FROM models_credential_cleanup"), [{ credential_id: credentialId }]);
   assert.deepEqual(h.sql("SELECT credential_id, key_hint FROM models_provider"), [
     { credential_id: null, key_hint: null },
   ]);
