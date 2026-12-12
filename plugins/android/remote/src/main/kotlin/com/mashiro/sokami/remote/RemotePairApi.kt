@@ -28,7 +28,7 @@ data class PairSuccess(
     val deviceName: String,
     val token: String,
     val protocolVersion: Int,
-    val hostVersion: String,
+    val hostVersion: String?,
 )
 
 enum class PairErrorKind {
@@ -184,7 +184,7 @@ class RemotePairApi(
                                     token = token,
                                     protocolVersion = (obj["protocolVersion"] as? JsonPrimitive)?.intOrNull
                                         ?: RemoteProtocolCodec.PROTOCOL_VERSION,
-                                    hostVersion = (obj["hostVersion"] as? JsonPrimitive)?.contentOrNull ?: "0.1.0",
+                                    hostVersion = (obj["hostVersion"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() },
                                 ),
                             )
                         }

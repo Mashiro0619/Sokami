@@ -76,6 +76,7 @@ class RemoteDesktopBackend(
     private val httpClient: OkHttpClient,
     internal val credentialStore: RemoteCredentialStore,
     internal val scope: CoroutineScope,
+    private val appVersion: String,
     internal val offlineCache: RemoteOfflineCache? = null,
     private val onRunningCountChanged: (activeTurns: Int, statusText: String) -> Unit = { _, _ -> },
     internal val onTurnCompleted: (sessionId: String, title: String, status: TurnStatus) -> Unit = { _, _, _ -> },
@@ -351,6 +352,7 @@ class RemoteDesktopBackend(
 
         lateinit var sock: SokamiRemoteSocketClient
         sock = SokamiRemoteSocketClient(
+            appVersion = appVersion,
             serverOrigin = creds.serverOrigin,
             token = creds.token,
             deviceName = creds.deviceName,

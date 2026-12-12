@@ -19,6 +19,7 @@ import type {} from "@sokami/host-sessions/protocol";
 import type {} from "@sokami/host-swarm/protocol";
 import type { Connection } from "@sokami/rpc";
 import { createConnection, wsClientTransport } from "@sokami/rpc/browser";
+import webPackage from "../package.json" with { type: "json" };
 
 const WS_PROTOCOL = "sokami-rpc";
 const WS_CLOSE_REVOKED = 4001;
@@ -44,7 +45,7 @@ export interface PairSuccess {
   readonly deviceName: string;
   readonly token: string;
   readonly protocolVersion: number;
-  readonly hostVersion: string;
+  readonly hostVersion: string | null;
 }
 
 export type PairResult =
@@ -160,7 +161,7 @@ export async function pairWithHost(serverOrigin: string, code: string, deviceNam
         deviceName: typeof json.deviceName === "string" ? json.deviceName : deviceName.trim(),
         token: json.token,
         protocolVersion: typeof json.protocolVersion === "number" ? json.protocolVersion : PROTOCOL_VERSION,
-        hostVersion: typeof json.hostVersion === "string" ? json.hostVersion : "0.1.0",
+        hostVersion: typeof json.hostVersion === "string" && json.hostVersion.trim() ? json.hostVersion : null,
       },
     };
   } catch (error) {
@@ -411,7 +412,7 @@ export class SokamiRemoteClient {
             "initialize",
             {
               protocolVersion: PROTOCOL_VERSION,
-              client: { name: "sokami-web", version: "0.1.0" },
+              client: { name: "sokami-web", version: webPackage.version },
             },
             { signal: handshakeAbort.signal },
           )

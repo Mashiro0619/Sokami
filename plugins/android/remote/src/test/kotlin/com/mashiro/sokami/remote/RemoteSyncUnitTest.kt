@@ -65,7 +65,7 @@ class RemoteSyncUnitTest {
             override fun clearTokenOnly() = Unit
         }
         val cache = InMemoryRemoteOfflineCache()
-        val backend = RemoteDesktopBackend(OkHttpClient(), credentials, scope, cache)
+        val backend = RemoteDesktopBackend(OkHttpClient(), credentials, scope, "test-build", cache)
         try {
             backend.startIfPaired()
             withTimeout(8_000L) {

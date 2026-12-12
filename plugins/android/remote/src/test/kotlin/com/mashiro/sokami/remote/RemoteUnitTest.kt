@@ -96,6 +96,7 @@ class RemoteUnitTest {
                             val obj = Json.parseToJsonElement(text).jsonObject
                             val id = obj["id"]?.toString() ?: "1"
                             if (text.contains("\"initialize\"")) {
+                                assertTrue(text.contains("\"version\":\"test-build\""))
                                 webSocket.send(
                                     """{"jsonrpc":"2.0","id":$id,"result":{"host":{"version":"0.1.0"},"plugins":["sessions","swarm"]}}""",
                                 )
@@ -108,6 +109,7 @@ class RemoteUnitTest {
             val http = OkHttpClient()
             val origin = server.url("").toString().trimEnd('/')
             val client = SokamiRemoteSocketClient(
+                appVersion = "test-build",
                 serverOrigin = origin,
                 token = validToken,
                 deviceName = "TestPhone",
@@ -150,6 +152,7 @@ class RemoteUnitTest {
             val http = OkHttpClient()
             val origin = server.url("").toString().trimEnd('/')
             val client = SokamiRemoteSocketClient(
+                appVersion = "test-build",
                 serverOrigin = origin,
                 token = validToken,
                 deviceName = "TestPhone",
@@ -208,6 +211,7 @@ class RemoteUnitTest {
             val http = OkHttpClient()
             val origin = server.url("").toString().trimEnd('/')
             val client = SokamiRemoteSocketClient(
+                appVersion = "test-build",
                 serverOrigin = origin,
                 token = validToken,
                 deviceName = "TestPhone",
@@ -329,7 +333,7 @@ class RemoteUnitTest {
                 override fun clearTokenOnly() { creds = null }
             }
             val origin = server.url("").toString().trimEnd('/')
-            val backend = RemoteDesktopBackend(OkHttpClient(), memStore, scope)
+            val backend = RemoteDesktopBackend(OkHttpClient(), memStore, scope, "test-build")
             backend.connectWithToken(origin, validToken, "UnitPhone").getOrThrow()
 
             var tries = 0
@@ -386,7 +390,7 @@ class RemoteUnitTest {
                 }
                 override fun clearTokenOnly() = Unit
             }
-            val backendFail = RemoteDesktopBackend(OkHttpClient(), failingStore, scope)
+            val backendFail = RemoteDesktopBackend(OkHttpClient(), failingStore, scope, "test-build")
             val tokRes = backendFail.connectWithToken(origin, validToken, "UnitPhone")
             assertTrue("connectWithToken must return Result.failure on KeyLostException", tokRes.isFailure)
             assertFalse("Error must redact bearer token", tokRes.exceptionOrNull()?.message?.contains(validToken) == true)
@@ -407,7 +411,7 @@ class RemoteUnitTest {
                 override fun save(creds: SavedRemoteCredentials) { this.creds = creds }
                 override fun clearTokenOnly() { creds = null }
             }
-            val backendOk = RemoteDesktopBackend(OkHttpClient(), memStore, scope)
+            val backendOk = RemoteDesktopBackend(OkHttpClient(), memStore, scope, "test-build")
             server.enqueue(
                 MockResponse()
                     .setResponseCode(200)
@@ -467,7 +471,7 @@ class RemoteUnitTest {
                 override fun save(creds: SavedRemoteCredentials) { this.creds = creds }
                 override fun clearTokenOnly() { creds = null }
             }
-            val backend = RemoteDesktopBackend(OkHttpClient(), store, scope)
+            val backend = RemoteDesktopBackend(OkHttpClient(), store, scope, "test-build")
             backend.startIfPaired()
 
             var tries = 0
@@ -558,7 +562,7 @@ class RemoteUnitTest {
                 override fun save(creds: SavedRemoteCredentials) { this.creds = creds }
                 override fun clearTokenOnly() { creds = null }
             }
-            val backend = RemoteDesktopBackend(OkHttpClient(), store, scope, offlineCache = cache)
+            val backend = RemoteDesktopBackend(OkHttpClient(), store, scope, "test-build", offlineCache = cache)
             backend.hydrateFromOfflineCache()
             assertEquals("Offline cache should populate sessions before connect", 1, backend.state.value.sessions.size)
             assertEquals(true, backend.state.value.isOfflineCache)
@@ -616,7 +620,7 @@ class RemoteUnitTest {
                 override fun save(creds: SavedRemoteCredentials) = Unit
                 override fun clearTokenOnly() = Unit
             }
-            val revokedBackend = RemoteDesktopBackend(OkHttpClient(), unauthStore, scope, offlineCache = cache)
+            val revokedBackend = RemoteDesktopBackend(OkHttpClient(), unauthStore, scope, "test-build", offlineCache = cache)
             revokedBackend.startIfPaired()
             delay(80)
             assertTrue("Unpaired/revoked start must not expose cached sessions", revokedBackend.state.value.sessions.isEmpty())
@@ -736,6 +740,7 @@ class RemoteUnitTest {
                 override fun clearTokenOnly() { creds = null }
             }
             val backend = RemoteDesktopBackend(
+                appVersion = "test-build",
                 httpClient = OkHttpClient(),
                 credentialStore = store,
                 scope = scope,
@@ -926,7 +931,7 @@ class RemoteUnitTest {
                 override fun save(creds: SavedRemoteCredentials) { this.creds = creds }
                 override fun clearTokenOnly() { creds = null }
             }
-            val backend = RemoteDesktopBackend(OkHttpClient(), store, scope)
+            val backend = RemoteDesktopBackend(OkHttpClient(), store, scope, "test-build")
             backend.startIfPaired()
             var tries = 0
             while (backend.state.value.content == null && tries++ < 80) delay(40)
@@ -1116,7 +1121,7 @@ class RemoteUnitTest {
                 override fun save(creds: SavedRemoteCredentials) { this.creds = creds }
                 override fun clearTokenOnly() { creds = null }
             }
-            val backend = RemoteDesktopBackend(OkHttpClient(), store, scope, offlineCache = cache)
+            val backend = RemoteDesktopBackend(OkHttpClient(), store, scope, "test-build", offlineCache = cache)
             backend.hydrateFromOfflineCache()
             assertEquals(12L, backend.state.value.content?.seq)
 
@@ -1184,7 +1189,7 @@ class RemoteUnitTest {
         }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
-            val backend = RemoteDesktopBackend(OkHttpClient(), store, scope, offlineCache = cache)
+            val backend = RemoteDesktopBackend(OkHttpClient(), store, scope, "test-build", offlineCache = cache)
             backend.clearActiveSession()
             backend.hydrateFromOfflineCache()
             assertEquals("Offline cache must load session list", 1, backend.state.value.sessions.size)

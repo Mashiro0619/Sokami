@@ -11,6 +11,8 @@
 
 ## 工程结构
 
+远程连接和 MCP 握手使用当前 APK 的 `BuildConfig.VERSION_NAME` 作为客户端版本。Host RPC 和 MCP 协议版本各自独立，配对时缺少 Host 版本不会推断出版本号。
+
 - `settings.gradle.kts` / `build.gradle.kts` / `gradle/libs.versions.toml` / `gradlew(.bat)`：Gradle `9.8.2` Wrapper 与 AGP `9.5.3` Built-in Kotlin，静态 `include` [原生模块](../../plugins/android/README.md)（`:core`、`:ui`、`:remote`、`:local-tools`、`:local-agent`）。
 - `app/src/main/kotlin/com/mashiro/sokami/`：
   - `MainActivity`（零闪烁边到边壳层与 Android 12+ 原生 Splash、引用计数 `shellBlurDepth` 浮层模糊、深浅双主题系统栏、动态快捷方式 / `ACTION_SEND` / `ACTION_SEND_MULTIPLE` / `ACTION_PROCESS_TEXT` 分享与文本直达、API 33+ `LocaleManager` 双语同步、`SokamiAppShell` Navigation 3 挂载）、`vm/MainShellViewModel.kt`（跨旋转保留草稿串行状态机、`appScope` 不可中断发送、防抖 `flatMapLatest` 检索与每会话 4 附件上限）、`SokamiApplication`（双后端、后台 I/O 异步冷启、L2 服务与 `ForegroundLeaseCoordinator` 装配、Android 16 `POST_PROMOTED_NOTIFICATIONS` Live Updates 进度通知与后台轮次完成提醒）。

@@ -255,7 +255,7 @@ class CoreUnitTest {
                     ),
             )
             // Default client MUST block loopback SSRF and public cleartext HTTP before dialing
-            val strictClient = StreamableHttpMcpClient(OkHttpClient())
+            val strictClient = StreamableHttpMcpClient(OkHttpClient(), "test-build")
             val loopbackCfg = McpServerConfig("srv0", "Loop", "http://127.0.0.1:${server.port}/mcp")
             val blocked = strictClient.listTools(loopbackCfg)
             assertTrue("Default MCP client must block loopback", blocked.isFailure)
@@ -263,13 +263,15 @@ class CoreUnitTest {
             assertTrue("Default MCP client must block public cleartext HTTP", cleartextBlocked.isFailure)
             assertEquals(0, server.requestCount)
 
-            val client = StreamableHttpMcpClient(OkHttpClient(), allowPrivateAddresses = true)
+            val client = StreamableHttpMcpClient(OkHttpClient(), "test-build", allowPrivateAddresses = true)
             val cfg = McpServerConfig("srv1", "Demo", server.url("/mcp").toString())
             val tools = client.listTools(cfg).getOrThrow()
             assertEquals(1, tools.size)
             assertEquals("ping", tools[0].name)
 
-            server.takeRequest() // initialize
+            val initialize = server.takeRequest().body.readUtf8()
+            assertTrue(initialize.contains("\"version\":\"test-build\""))
+            assertTrue(initialize.contains("\"protocolVersion\":\"2025-03-26\""))
             val notifReq = server.takeRequest().body.readUtf8()
             assertTrue("Expected notifications/initialized", notifReq.contains("notifications/initialized"))
             server.takeRequest() // tools/list
@@ -397,7 +399,7 @@ class CoreUnitTest {
         val pipedOut = java.io.PipedOutputStream()
         val pipedIn = java.io.PipedInputStream(pipedOut)
         try {
-            val client = StreamableHttpMcpClient(OkHttpClient(), allowPrivateAddresses = true)
+            val client = StreamableHttpMcpClient(OkHttpClient(), "test-build", allowPrivateAddresses = true)
             val payload = (
                 "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/log\",\"params\":{\"msg\":\"hi\"}}\n\n" +
                     "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"ok\":true}}\n\n"

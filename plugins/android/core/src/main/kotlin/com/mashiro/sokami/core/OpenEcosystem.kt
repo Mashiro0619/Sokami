@@ -291,6 +291,7 @@ object McpJsonImporter {
  */
 class StreamableHttpMcpClient(
     baseClient: OkHttpClient,
+    private val appVersion: String,
     private val json: Json = Json { ignoreUnknownKeys = true },
     private val allowPrivateAddresses: Boolean = false,
     private val allowCleartextPublic: Boolean = false,
@@ -382,7 +383,7 @@ class StreamableHttpMcpClient(
                     "clientInfo",
                     buildJsonObject {
                         put("name", "sokami-android")
-                        put("version", "0.2.0")
+                        put("version", appVersion)
                     },
                 )
             },

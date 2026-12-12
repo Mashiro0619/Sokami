@@ -58,6 +58,7 @@ class RemoteRpcException(
  * - Pre-open upgrade failures probe `/api/auth-check` so `429`/`503`/network hiccups NEVER wipe valid tokens!
  */
 class SokamiRemoteSocketClient(
+    private val appVersion: String,
     internal val serverOrigin: String,
     private val token: String,
     private val deviceName: String?,
@@ -247,7 +248,7 @@ class SokamiRemoteSocketClient(
                                     "client",
                                     buildJsonObject {
                                         put("name", "sokami-android")
-                                        put("version", "0.1.0")
+                                        put("version", appVersion)
                                     },
                                 )
                             },
@@ -256,7 +257,7 @@ class SokamiRemoteSocketClient(
                         )
                         val hostVer = (init["host"] as? JsonObject)?.get("version")?.let {
                             (it as? JsonPrimitive)?.contentOrNull
-                        } ?: "0.1.0"
+                        }?.takeIf { it.isNotBlank() }
                         val plugins = init["plugins"]?.jsonArray
                             ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                             .orEmpty()

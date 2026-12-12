@@ -180,7 +180,7 @@ class AppContainer(private val appContext: Context) {
 
     val localStore = SqliteLocalAgentStore(appContext)
     val modelClient by lazy { MultiProtocolModelClient(httpClient) }
-    val mcpClient by lazy { StreamableHttpMcpClient(httpClient) }
+    val mcpClient by lazy { StreamableHttpMcpClient(httpClient, BuildConfig.VERSION_NAME) }
 
     private fun localizedContext(): Context {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return appContext
@@ -282,6 +282,7 @@ class AppContainer(private val appContext: Context) {
     val remoteBackend by lazy {
         RemoteDesktopBackend(
             httpClient = httpClient,
+            appVersion = BuildConfig.VERSION_NAME,
             credentialStore = remoteCredStore,
             scope = appScope,
             offlineCache = remoteOfflineCache,

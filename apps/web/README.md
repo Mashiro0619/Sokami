@@ -12,6 +12,8 @@
 
 ## 构建与托管
 
+Web 握手中的客户端版本取自本目录的 `package.json`。线协议版本取自 `@sokami/contracts`，与客户端版本独立。
+
 - 独立构建：`pnpm --filter @sokami/app-web run build`（输出 `apps/web/dist/`）。
 - Windows 打包（`package:win`）会自动构建 `apps/web` 并打入 `resources/web/`，由 `@sokami/host-remote` 在 `remote.serveWeb = true` 时直接托管。
 
