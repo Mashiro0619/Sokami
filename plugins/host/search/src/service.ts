@@ -822,8 +822,8 @@ export class SearchService extends Service {
     if (embConfig !== null) {
       vectorSpace = computeVectorSpaceFingerprint(embConfig);
       try {
-        // Lazily backfill any unembedded memories in batches of <= 32 before scoring.
-        const missing = this.db.listMemoriesMissingEmbeddings(vectorSpace, 32);
+        // Only send memories visible to this query in batches of <= 32 before scoring.
+        const missing = this.db.listMemoriesMissingEmbeddings(vectorSpace, options, 32);
         if (missing.length > 0) {
           const vecs = await fetchOpenAiEmbeddings(
             embConfig,

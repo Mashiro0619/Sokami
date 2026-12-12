@@ -231,6 +231,25 @@ function unlinkDbFiles(dbPath: string): void {
   }
 }
 
+interface MemoryQueryScope {
+  readonly scope?: "global" | "project" | "all";
+  readonly projectId?: ProjectId | null;
+}
+
+function memoryScopeFilter(options: MemoryQueryScope) {
+  const scope = options.scope ?? "all";
+  const projectId = options.projectId ?? null;
+
+  const scopeWhere =
+    scope === "global"
+      ? "m.scope = 'global'"
+      : scope === "project"
+        ? "m.scope = 'project' AND m.project_id = ?"
+        : "(m.scope = 'global' OR (m.scope = 'project' AND m.project_id = ?))";
+  const scopeParams = scope === "global" ? [] : [projectId];
+  return { scopeWhere, scopeParams };
+}
+
 export class SearchIndexDb {
   readonly dbPath: string;
   private db: DatabaseSync;
@@ -1434,20 +1453,22 @@ export class SearchIndexDb {
 
   listMemoriesMissingEmbeddings(
     vectorSpace: string,
+    options: MemoryQueryScope,
     limit = 64,
   ): Array<{
     readonly memId: number;
     readonly contentHash: string;
     readonly text: string;
   }> {
+    const { scopeWhere, scopeParams } = memoryScopeFilter(options);
     const rows = this.db
       .prepare(
         "SELECT m.mem_id, m.content_hash, m.name, m.description, m.body " +
           "FROM search_memories_raw m " +
           "LEFT JOIN search_memory_embeddings e ON e.mem_id = m.mem_id AND e.vector_space = ? AND e.content_hash = m.content_hash " +
-          "WHERE e.mem_id IS NULL LIMIT ?",
+          `WHERE e.mem_id IS NULL AND ${scopeWhere} ORDER BY m.mem_id LIMIT ?`,
       )
-      .all(vectorSpace, limit) as Array<{
+      .all(vectorSpace, ...scopeParams, limit) as Array<{
       mem_id: number;
       content_hash: string;
       name: string;
@@ -1462,27 +1483,18 @@ export class SearchIndexDb {
   }
 
   /** Searches indexed Markdown memories using FTS5 BM25 + optional remote embedding cosine weighted RRF (`k = 60`). */
-  queryMemories(options: {
-    readonly query: string;
-    readonly scope?: "global" | "project" | "all";
-    readonly projectId?: ProjectId | null;
-    readonly queryVector?: Float32Array;
-    readonly vectorSpace?: string;
-    readonly limit?: number;
-  }): MemorySearchHit[] {
+  queryMemories(
+    options: MemoryQueryScope & {
+      readonly query: string;
+      readonly queryVector?: Float32Array;
+      readonly vectorSpace?: string;
+      readonly limit?: number;
+    },
+  ): MemorySearchHit[] {
     const trimmed = options.query.trim();
     if (trimmed === "") return [];
     const limit = Math.max(1, Math.min(50, options.limit ?? 15));
-    const scope = options.scope ?? "all";
-    const projectId = options.projectId ?? null;
-
-    const scopeWhere =
-      scope === "global"
-        ? "m.scope = 'global'"
-        : scope === "project"
-          ? "m.scope = 'project' AND m.project_id = ?"
-          : "(m.scope = 'global' OR (m.scope = 'project' AND m.project_id = ?))";
-    const scopeParams = scope === "global" ? [] : [projectId];
+    const { scopeWhere, scopeParams } = memoryScopeFilter(options);
 
     interface RawMemRow {
       mem_id: number;

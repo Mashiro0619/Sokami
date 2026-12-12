@@ -204,6 +204,15 @@ describe("Wave C2 search, tool-output FTS5, MMR recall & hybrid memory", () => {
       });
 
       const space = "remote-openai:test";
+      const missing = (scope: "global" | "project" | "all", projectId: typeof prj | null) =>
+        db.listMemoriesMissingEmbeddings(space, { scope, projectId }).map((row) => row.memId);
+      assert.deepEqual(missing("project", prj), [id2]);
+      assert.deepEqual(missing("project", null), []);
+      assert.deepEqual(missing("project", newId("prj")), []);
+      assert.deepEqual(missing("global", prj), [id1]);
+      assert.deepEqual(missing("all", newId("prj")), [id1]);
+      assert.deepEqual(missing("all", null), [id1]);
+      assert.deepEqual(missing("all", prj), [id1, id2]);
       db.upsertMemoryEmbedding(id1, space, "h1", new Float32Array([0.1, 0.9, 0.0]));
       db.upsertMemoryEmbedding(id2, space, "h2", new Float32Array([0.95, 0.05, 0.0]));
 
