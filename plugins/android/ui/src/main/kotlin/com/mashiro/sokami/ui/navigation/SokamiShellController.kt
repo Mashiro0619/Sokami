@@ -6,7 +6,7 @@ import com.mashiro.sokami.core.ModelConfig
 import com.mashiro.sokami.core.PermissionMode
 import com.mashiro.sokami.core.QueueMode
 import com.mashiro.sokami.core.ReasoningLevel
-import com.mashiro.sokami.core.SearchHit
+import com.mashiro.sokami.core.MessageSearchResult
 import com.mashiro.sokami.core.SessionBackend
 import com.mashiro.sokami.core.SessionDraft
 import com.mashiro.sokami.core.WorkspaceFileItem
@@ -35,6 +35,13 @@ sealed interface ShellUiEffect {
 
 data class DraftVersions(val device: SessionDraft, val host: SessionDraft)
 
+data class MessageSearchUiState(
+    val query: String = "",
+    val loading: Boolean = false,
+    val failed: Boolean = false,
+    val result: MessageSearchResult = MessageSearchResult(),
+)
+
 /**
  * UI-module boundary contract implemented by `:app`'s `MainShellViewModel`.
  * Moves draft persistence serialization, uninterruptible send/create orchestration, debounced search,
@@ -45,7 +52,7 @@ interface SokamiShellController {
     val conflictingDrafts: StateFlow<DraftVersions?>
     fun chooseDraft(useHost: Boolean, onSelected: (String) -> Unit)
     fun dismissDraftConflict()
-    val searchHits: StateFlow<List<SearchHit>>
+    val messageSearch: StateFlow<MessageSearchUiState>
     val workspaceFilesCache: StateFlow<List<WorkspaceFileItem>>
     val pendingNewSessionByBackend: StateFlow<Map<BackendKind, PendingNewSessionDraft>>
     val effects: SharedFlow<ShellUiEffect>

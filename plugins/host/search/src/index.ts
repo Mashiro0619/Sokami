@@ -28,6 +28,9 @@ export const Config = z.strictObject({});
 const projectIdSchema = z.custom<ProjectId>((v) => isId("prj", v));
 const sessionIdSchema = z.custom<SessionId>((v) => isId("ses", v));
 const docKindSchema = z.enum(["title", "user", "assistant", "tool_output"]);
+export const sessionMessagesSchema: z.ZodType<ParamsOf<"search/sessionMessages">> = z.strictObject({
+  query: z.string().trim().min(1).max(200),
+});
 
 const querySchema: z.ZodType<ParamsOf<"search/query">> = z.strictObject({
   query: z.string().max(400),
@@ -95,6 +98,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     inject: ["sessions"],
     apply(inner: Context) {
       sessions = inner.sessions;
+      inner.rpc.method("search/sessionMessages", {
+        allowRemote: true,
+        params: sessionMessagesSchema,
+        handler: ({ query }) => service.querySessionMessages(query, inner.sessions),
+      });
       inner.on("sessions/created", (sessionId) => {
         service.onSessionCreated(sessionId);
       });

@@ -329,6 +329,11 @@ export class SessionService extends Service {
     return this.parts.store.events(sessionId);
   }
 
+  /** Resolve an indexed message without decoding a conversation's full event log. */
+  getMessageItemId(sessionId: SessionId, turnId: TurnId, seq: number): ItemId | undefined {
+    return this.parts.store.messageItemId(sessionId, turnId, seq);
+  }
+
   /** Resolves the effective working directory for `sessionId` (session worktree, project path, or scratch workspace). */
   resolveCwd(sessionId: SessionId): string {
     const summary = this.parts.store.requireSummary(sessionId);

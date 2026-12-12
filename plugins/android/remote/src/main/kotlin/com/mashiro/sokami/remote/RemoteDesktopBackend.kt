@@ -16,7 +16,7 @@ import com.mashiro.sokami.core.QueueMode
 import com.mashiro.sokami.core.QueuedMessageItem
 import com.mashiro.sokami.core.ReasoningLevel
 import com.mashiro.sokami.core.RemoteConnectionSnapshot
-import com.mashiro.sokami.core.SearchHit
+import com.mashiro.sokami.core.MessageSearchResult
 import com.mashiro.sokami.core.SecretRedactor
 import com.mashiro.sokami.core.SecretStore
 import com.mashiro.sokami.core.SensitiveMeta
@@ -443,7 +443,7 @@ class RemoteDesktopBackend(
     override suspend fun pinSession(sessionId: String, pinned: Boolean): Result<Unit> = pinSessionImpl(sessionId, pinned)
     override suspend fun archiveSession(sessionId: String, archived: Boolean): Result<Unit> = archiveSessionImpl(sessionId, archived)
     override suspend fun searchSessions(query: String): List<SessionSummary> = searchSessionsImpl(query)
-    override suspend fun searchMessages(query: String): List<SearchHit> = searchMessagesImpl(query)
+    override suspend fun searchMessages(query: String): MessageSearchResult = searchMessagesImpl(query)
     override suspend fun retryTurn(turnId: String, itemId: String?): Result<Unit> = replayMessage(turnId, itemId)
     override suspend fun editTurn(turnId: String, itemId: String, newText: String): Result<Unit> =
         replayMessage(turnId, itemId, newText)

@@ -2,6 +2,7 @@ package com.mashiro.sokami.remote
 
 import com.mashiro.sokami.core.AssistantBlock
 import com.mashiro.sokami.core.ConversationItem
+import com.mashiro.sokami.core.MessageSearchResult
 import com.mashiro.sokami.core.PermissionMode
 import com.mashiro.sokami.core.QueueMode
 import com.mashiro.sokami.core.ReasoningLevel
@@ -10,6 +11,9 @@ import com.mashiro.sokami.core.SessionChangeDiff
 import com.mashiro.sokami.core.SessionChangeFile
 import com.mashiro.sokami.core.SessionSummary
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.withLock
@@ -19,6 +23,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
@@ -245,24 +250,58 @@ internal suspend fun RemoteDesktopBackend.searchSessionsImpl(query: String): Lis
     return list.filter { it.title.lowercase().contains(q) }
 }
 
-internal suspend fun RemoteDesktopBackend.searchMessagesImpl(query: String): List<SearchHit> {
+internal suspend fun RemoteDesktopBackend.searchMessagesImpl(query: String): MessageSearchResult {
     val q = query.trim()
-    if (q.isEmpty()) return emptyList()
+    if (q.isEmpty()) return MessageSearchResult()
+    val sock = client
+    if (sock != null && sock.snapshot.value.isConnected) {
+        val reply = sock.request("search/sessionMessages", buildJsonObject { put("query", q) })
+        check(client === sock && sock.snapshot.value.isConnected)
+        val byId = _state.value.sessions.associateBy { it.id }
+        val hits = requireNotNull(reply["hits"] as? JsonArray).mapNotNull { raw ->
+            val hit = raw.jsonObject
+            val session = byId[(hit["sessionId"] as? JsonPrimitive)?.contentOrNull] ?: return@mapNotNull null
+            if (session.archivedAt != null || session.isSubagent || session.parentSessionId != null) return@mapNotNull null
+            SearchHit(
+                sessionId = session.id,
+                sessionTitle = session.title,
+                turnId = (hit["turnId"] as? JsonPrimitive)?.contentOrNull,
+                itemId = (hit["itemId"] as? JsonPrimitive)?.contentOrNull,
+                snippet = requireNotNull((hit["snippet"] as? JsonPrimitive)?.contentOrNull),
+                lastActivityAt = session.lastActivityAt,
+            )
+        }
+        return MessageSearchResult(
+            hits,
+            indexing = requireNotNull((reply["indexing"] as? JsonPrimitive)?.booleanOrNull),
+            hasMore = requireNotNull((reply["hasMore"] as? JsonPrimitive)?.booleanOrNull),
+        )
+    }
+    return withContext(Dispatchers.IO) { searchCachedMessages(q) }
+}
+
+private suspend fun RemoteDesktopBackend.searchCachedMessages(q: String): MessageSearchResult {
+    val epoch = cacheEpoch.get()
     val snap = _state.value
     val hits = mutableListOf<SearchHit>()
     val cache = offlineCache
-    for (s in snap.sessions) {
-        if (hits.size >= 40) break
+    val cachedIds = cache?.cachedSessionIds().orEmpty()
+    var searched = 0
+    for (s in snap.sessions.sortedByDescending { it.lastActivityAt }) {
+        currentCoroutineContext().ensureActive()
+        check(cacheEpoch.get() == epoch)
+        if (hits.size > 40) break
+        if (s.archivedAt != null || s.isSubagent || s.parentSessionId != null) continue
         val content = if (s.id == snap.activeSessionId && snap.content != null) {
             snap.content
-        } else {
-            withContext(cacheDispatcher) { cache?.loadSessionContent(s.id) }
-        }
+        } else if (s.id in cachedIds) cache?.loadSessionContent(s.id) else null
         var matchedContent = false
         if (content != null) {
-            for (entry in content.turns) {
-                for (item in entry.items) {
-                    if (hits.size >= 40) break
+            searched++
+            turns@ for (entry in content.turns.asReversed()) {
+                currentCoroutineContext().ensureActive()
+                for (item in entry.items.asReversed()) {
+                    if (hits.size > 40) break@turns
                     val body = when (item) {
                         is ConversationItem.UserMessage -> item.text
                         is ConversationItem.AssistantMessage ->
@@ -302,7 +341,8 @@ internal suspend fun RemoteDesktopBackend.searchMessagesImpl(query: String): Lis
             )
         }
     }
-    return hits.sortedByDescending { it.lastActivityAt }
+    check(cacheEpoch.get() == epoch)
+    return MessageSearchResult(hits.take(40), offlineBodyCount = searched, hasMore = hits.size > 40)
 }
 
 internal suspend fun RemoteDesktopBackend.replayMessage(turnId: String, itemId: String?, newText: String? = null): Result<Unit> = runRpc {

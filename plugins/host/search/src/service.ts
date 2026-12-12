@@ -1,7 +1,15 @@
 // SearchService (`ctx.search`): incremental indexing, non-blocking backfill, RPC query/rebuild, and `session_search` tool.
 
 import { type Context, Service } from "@deepseek-ai/cordis";
-import { type CredentialId, isId, newId, type ProjectId, type SessionId, type TurnId } from "@sokami/contracts";
+import {
+  type CredentialId,
+  isId,
+  newId,
+  type ProjectId,
+  type SessionId,
+  SokamiError,
+  type TurnId,
+} from "@sokami/contracts";
 import type { CredentialsService } from "@sokami/host-credentials";
 import type { SessionEvent, SessionService } from "@sokami/host-sessions";
 import type { SessionSummary } from "@sokami/host-sessions/protocol";
@@ -22,7 +30,15 @@ import {
   type ToolOutputIndexResult,
   type ToolOutputSearchResult,
 } from "./index-db.ts";
-import { type MemorySearchHit, type SearchHit, SearchSettingsKey, type SearchStatus } from "./protocol.ts";
+import {
+  type MemorySearchHit,
+  SEARCH_HIGHLIGHT_CLOSE,
+  SEARCH_HIGHLIGHT_OPEN,
+  type SearchHit,
+  SearchSettingsKey,
+  type SearchStatus,
+  type SessionMessageHit,
+} from "./protocol.ts";
 import { capToolOutputForIndex, formatSnippetForModel } from "./text.ts";
 
 const BACKFILL_BATCH_SIZE = 20;
@@ -507,18 +523,60 @@ export class SearchService extends Service {
     return await this.scheduleBackfill({ clearFirst: true });
   }
 
-  query(options: {
-    query: string;
-    projectId?: ProjectId | null;
-    sessionId?: SessionId;
-    includeToolOutputs?: boolean;
-    includeArchived?: boolean;
-    includeSubagents?: boolean;
-    kinds?: readonly ("title" | "user" | "assistant" | "tool_output")[];
-    excludeTurnId?: TurnId | null;
-    excludeSessionIdForTitle?: SessionId | null;
-    limit?: number;
-  }): { hits: SearchHit[]; totalMs: number; hasMore: boolean } {
+  querySessionMessages(query: string, sessions: Pick<SessionService, "getSummary" | "getMessageItemId">) {
+    const result = this.query(
+      {
+        query,
+        kinds: ["title", "user", "assistant"],
+        includeToolOutputs: false,
+        includeArchived: false,
+        includeSubagents: false,
+        limit: 40,
+      },
+      true,
+    );
+    const hits: SessionMessageHit[] = [];
+    const summaries = new Map<SessionId, SessionSummary | undefined>();
+    for (const hit of result.hits) {
+      if (hit.kind === "tool_output") continue;
+      const { sessionId, turnId } = hit;
+      if (!summaries.has(sessionId)) summaries.set(sessionId, sessions.getSummary(sessionId));
+      const current = summaries.get(sessionId);
+      if (
+        !current ||
+        current.archivedAt !== undefined ||
+        current.kind === "subagent" ||
+        current.parentSessionId !== undefined
+      )
+        continue;
+      if (hit.kind === "title") {
+        if (current.title.trim() !== hit.sessionTitle.trim()) continue;
+        hits.push({ sessionId, turnId: null, itemId: null, snippet: current.title.slice(0, 240) });
+      } else if (turnId !== null) {
+        const itemId = sessions.getMessageItemId(sessionId, turnId, hit.seq);
+        if (itemId === undefined) continue;
+        const snippet = hit.snippet.replaceAll(SEARCH_HIGHLIGHT_OPEN, "").replaceAll(SEARCH_HIGHLIGHT_CLOSE, "");
+        hits.push({ sessionId, turnId, itemId, snippet });
+      }
+    }
+    return { hits, hasMore: result.hasMore, indexing: this.indexing };
+  }
+
+  query(
+    options: {
+      query: string;
+      projectId?: ProjectId | null;
+      sessionId?: SessionId;
+      includeToolOutputs?: boolean;
+      includeArchived?: boolean;
+      includeSubagents?: boolean;
+      kinds?: readonly ("title" | "user" | "assistant" | "tool_output")[];
+      excludeTurnId?: TurnId | null;
+      excludeSessionIdForTitle?: SessionId | null;
+      limit?: number;
+    },
+    failOnError = false,
+  ): { hits: SearchHit[]; totalMs: number; hasMore: boolean } {
     if (this.disposed) return { hits: [], totalMs: 0, hasMore: false };
     return this.db.query({
       ...options,
@@ -544,6 +602,7 @@ export class SearchService extends Service {
             });
           }
         }
+        if (failOnError) throw new SokamiError("search.unavailable", "Session search is unavailable", { cause: error });
       },
     });
   }

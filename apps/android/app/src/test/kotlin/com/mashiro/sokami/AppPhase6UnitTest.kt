@@ -19,6 +19,7 @@ import com.mashiro.sokami.core.PlanDecision
 import com.mashiro.sokami.core.QueueMode
 import com.mashiro.sokami.core.ReasoningLevel
 import com.mashiro.sokami.core.SearchHit
+import com.mashiro.sokami.core.MessageSearchResult
 import com.mashiro.sokami.core.SensitiveMeta
 import com.mashiro.sokami.core.SessionBackend
 import com.mashiro.sokami.core.SessionSummary
@@ -115,7 +116,7 @@ class AppPhase6UnitTest {
         }
         override suspend fun renameSession(sessionId: String, title: String) = Result.success(Unit)
         override suspend fun searchSessions(query: String): List<SessionSummary> = emptyList()
-        override suspend fun searchMessages(query: String): List<SearchHit> = searchHandler(query)
+        override suspend fun searchMessages(query: String) = MessageSearchResult(searchHandler(query))
 
         override suspend fun sendMessage(
             text: String,
@@ -330,7 +331,7 @@ class AppPhase6UnitTest {
             baseAttachments = listOf(att),
             onConsumeAttachments = { _, _, ids -> consumed = ids },
         )
-        advanceUntilIdle()
+        runCurrent() // Also drain immediate work launched in backgroundScope.
 
         assertEquals(1, backend.createdCounter)
         assertEquals(1, backend.sentMessages.size)
@@ -362,7 +363,7 @@ class AppPhase6UnitTest {
             baseAttachments = emptyList(),
             onConsumeAttachments = { _, _, _ -> },
         )
-        advanceUntilIdle()
+        runCurrent() // Also drain immediate work launched in backgroundScope.
 
         assertEquals(1, backend.sentMessages.size)
         assertEquals(listOf("notes.md"), backend.sentMessages.single().third.map { it.filename })
@@ -419,7 +420,7 @@ class AppPhase6UnitTest {
             baseAttachments = emptyList(),
             onConsumeAttachments = { _, _, _ -> },
         )
-        advanceUntilIdle()
+        runCurrent() // Also drain immediate work launched in backgroundScope.
 
         assertTrue(
             "Failed send must restore composer text",
@@ -447,12 +448,20 @@ class AppPhase6UnitTest {
         vm.onSearchQueryChanged(backend, "new")
         advanceUntilIdle()
 
-        assertEquals(listOf("s_new"), vm.searchHits.value.map { it.sessionId })
+        assertEquals(listOf("s_new"), vm.messageSearch.value.result.hits.map { it.sessionId })
+
+        backend.searchHandler = { error("network") }
+        vm.onSearchQueryChanged(backend, "new")
+        assertTrue(vm.messageSearch.value.loading)
+        assertTrue(vm.messageSearch.value.result.hits.isEmpty())
+        advanceUntilIdle()
+        assertTrue(vm.messageSearch.value.failed)
 
         // Clearing query immediately empties hits
         vm.onSearchQueryChanged(backend, "   ")
         advanceUntilIdle()
-        assertTrue(vm.searchHits.value.isEmpty())
+        assertTrue(vm.messageSearch.value.result.hits.isEmpty())
+        assertFalse(vm.messageSearch.value.failed)
     }
 
     @Test
@@ -473,7 +482,7 @@ class AppPhase6UnitTest {
             forceEnterDraft = true,
             onClearComposerAndAttachments = { cleared = true },
         )
-        advanceUntilIdle()
+        runCurrent() // Also drain immediate work launched in backgroundScope.
 
         assertTrue(cleared)
         assertNull(backend.state.value.activeSessionId)
@@ -558,7 +567,7 @@ class AppPhase6UnitTest {
             baseAttachments = emptyList(),
             onConsumeAttachments = { _, _, _ -> },
         )
-        advanceUntilIdle()
+        runCurrent() // Also drain immediate work launched in backgroundScope.
 
         assertTrue(effects.any { it is ShellUiEffect.OpenSettings })
         assertTrue(backend.sentMessages.isEmpty())

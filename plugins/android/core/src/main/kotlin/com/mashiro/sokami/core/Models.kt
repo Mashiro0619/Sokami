@@ -513,6 +513,13 @@ data class SearchHit(
     val lastActivityAt: Long = 0L,
 )
 
+data class MessageSearchResult(
+    val hits: List<SearchHit> = emptyList(),
+    val offlineBodyCount: Int? = null,
+    val indexing: Boolean = false,
+    val hasMore: Boolean = false,
+)
+
 /** Summary of a file modified during a session turn (from Host `changes/listSession`). */
 data class SessionChangeFile(
     val path: String,

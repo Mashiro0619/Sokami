@@ -82,7 +82,7 @@ interface SessionBackend {
     suspend fun archiveSession(sessionId: String, archived: Boolean): Result<Unit> =
         Result.failure(UnsupportedOperationException("Archiving is not supported on this backend"))
     suspend fun searchSessions(query: String): List<SessionSummary>
-    suspend fun searchMessages(query: String): List<SearchHit> = emptyList()
+    suspend fun searchMessages(query: String): MessageSearchResult
 
     suspend fun sendMessage(
         text: String,

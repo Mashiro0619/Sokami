@@ -1,7 +1,14 @@
 // The Host `search` plugin contract: SQLite FTS5 full-text search hits, status, settings, and RPCs.
 // Types and constants only — browser-safe for Desktop GUI `import type`.
 
-import type { CredentialId, ProjectId, SessionId, TurnId } from "@sokami/contracts";
+import type { CredentialId, ItemId, ProjectId, SessionId, TurnId } from "@sokami/contracts";
+
+export interface SessionMessageHit {
+  readonly sessionId: SessionId;
+  readonly turnId: TurnId | null;
+  readonly itemId: ItemId | null;
+  readonly snippet: string;
+}
 
 export type SearchDocKind = "title" | "user" | "assistant" | "tool_output";
 export type SearchModelToolScope = "project" | "all";
@@ -69,6 +76,10 @@ declare module "@sokami/contracts" {
   }
 
   interface Methods {
+    "search/sessionMessages": {
+      params: { query: string };
+      result: { hits: SessionMessageHit[]; hasMore: boolean; indexing: boolean };
+    };
     "search/query": {
       params: {
         query: string;

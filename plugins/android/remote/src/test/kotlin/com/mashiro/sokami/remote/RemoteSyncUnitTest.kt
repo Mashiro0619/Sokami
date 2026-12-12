@@ -43,6 +43,10 @@ class RemoteSyncUnitTest {
                         """{"sessions":[$session,${session.replace("ses_active", "ses_gone")}]}"""
                     }
                     "permission/getMode" -> """{"mode":"workspace_auto"}"""
+                    "search/sessionMessages" -> {
+                        assertEquals("""{"query":"beyond cache"}""", req["params"].toString())
+                        """{"hits":[{"sessionId":"ses_active","turnId":"t10","itemId":"itm_remote","snippet":"beyond cache"},{"sessionId":"ses_gone","turnId":null,"itemId":null,"snippet":"deleted"}],"indexing":true,"hasMore":false}"""
+                    }
                     "session/subscribe" -> if (attempts.incrementAndGet() == 1) {
                         repeat(RemoteDesktopBackend.MAX_BUFFERED_CONTENT_EVENTS + 1) { index ->
                             webSocket.send("""{"jsonrpc":"2.0","method":"turn/started","params":{"sessionId":"ses_active","seq":${index+2},"turn":{"id":"t$index","status":"running","startedAt":1}}}""")
@@ -67,6 +71,15 @@ class RemoteSyncUnitTest {
         val cache = InMemoryRemoteOfflineCache()
         val backend = RemoteDesktopBackend(OkHttpClient(), credentials, scope, "test-build", cache)
         try {
+            cache.saveSessionsRaw("[$session]")
+            cache.saveSessionContentRaw(
+                "ses_active", 1,
+                """{"sessionId":"ses_active","seq":1,"turns":[{"turn":{"id":"t1","status":"completed","startedAt":1},"items":[{"id":"u1","type":"user_message","startedAt":2,"completedAt":2,"text":"cached word"}]}]}""",
+            )
+            backend.hydrateFromOfflineCache()
+            val offline = backend.searchMessages("word")
+            assertEquals(1, offline.offlineBodyCount)
+            assertEquals("u1", offline.hits.single().itemId)
             backend.startIfPaired()
             withTimeout(8_000L) {
                 while (backend.state.value.content?.seq != 500L || cache.getCachedSeq("ses_active") != 500L) delay(20)
@@ -75,6 +88,10 @@ class RemoteSyncUnitTest {
             assertEquals("ses_active", backend.state.value.sessions.single().id)
             assertEquals("ses_active", cache.loadSessions().single().id)
             assertEquals("settled", backend.state.value.content!!.turns.single().turn.id)
+            val online = backend.searchMessages("beyond cache")
+            assertEquals(null, online.offlineBodyCount)
+            assertEquals(true, online.indexing)
+            assertEquals("itm_remote", online.hits.single().itemId)
         } finally {
             backend.disconnect(clearToken = false)
             delay(40)

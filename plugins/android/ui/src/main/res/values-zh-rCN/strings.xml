@@ -733,6 +733,12 @@
     <string name="models_err_save_failed">保存模型失败</string>
     <string name="models_err_fetch_failed">获取模型列表失败</string>
     <string name="drawer_search_hits_header">匹配的消息</string>
+    <string name="drawer_search_offline">离线检索了会话标题和 %1$d 份缓存正文。部分消息可能未缓存。</string>
+    <string name="drawer_search_loading">正在搜索消息…</string>
+    <string name="drawer_search_error">消息搜索失败。</string>
+    <string name="drawer_search_indexing">Host 正在建立索引，结果可能不完整。</string>
+    <string name="drawer_search_more">仅显示部分结果，可缩小搜索范围。</string>
+    <string name="drawer_search_query_limit">Host 搜索关键词最多 200 个字符。</string>
     <string name="time_just_now">刚刚</string>
     <string name="time_minutes_ago_fmt">%1$d 分钟前</string>
     <string name="time_hours_ago_fmt">%1$d 小时前</string>

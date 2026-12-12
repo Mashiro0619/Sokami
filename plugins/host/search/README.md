@@ -4,6 +4,8 @@
 
 ## 职责
 
+- 已配对远程设备只能通过 `search/sessionMessages` 提交 1–200 字符的查询。最多返回 40 条当前未归档主会话的标题、用户消息或助手正文命中，只含会话、轮次、消息 ID 和短摘录。结果的 `indexing` 表示回填尚未完成，`hasMore` 表示超出显示上限。工具输出、记忆、检索配置和本地 `search/query` 不对远程开放。
+
 - 维护独立衍生数据库 `<dataDir>/search-index.db`（`application_id = 0x534B4D53`，`user_version = 7`，WAL 模式），不修改主库 `sokami.db`；若索引损坏或版本不匹配自动重建。
 - 全文索引升级为 `porter unicode61 remove_diacritics 2` + 无内容 `trigram`（加权 RRF 融合词干与中段子串召回）+ `fts5vocab` Levenshtein 拼写纠错兜底（`len >= 5`、`dist <= 2`），同时保留 CJK Bigram 精确短语、标题子串回退、同会话跨消息共现检索与代码围栏安全摘要（自动闭合未闭合的 ` ``` `）。
 - 通过 `ctx.tools.registerOutputIndexer` 对超过 4096 字节的大工具输出做无损代码围栏分块（`search_tool_chunks`）与缩进感知行单元（`search_tool_units`）索引，附带 JSON/日志统计形态摘要与按会话 Lost-Bet 熔断器；提供 `tool_output_search` 动态工具支持检索与字节游标顺序翻页，并在上下文压缩后通过 `post-compaction-recall` 上下文源做 `λ = 0.7` MMR（2048 B 预算）推式召回。

@@ -59,7 +59,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mashiro.sokami.core.BackendKind
 import com.mashiro.sokami.core.ConnectionPhase
-import com.mashiro.sokami.core.SearchHit
+import androidx.compose.material3.TextButton
+import com.mashiro.sokami.ui.navigation.MessageSearchUiState
 import com.mashiro.sokami.core.SessionSummary
 import com.mashiro.sokami.core.TurnStatus
 import com.mashiro.sokami.ui.R
@@ -105,8 +106,6 @@ import com.mashiro.sokami.ui.theme.LocalSokamiColors
 import com.mashiro.sokami.ui.theme.LocalSokamiHaptics
 import com.mashiro.sokami.ui.theme.SokamiMotion
 import com.mashiro.sokami.ui.theme.tabularNums
-import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
@@ -117,12 +116,12 @@ import kotlinx.coroutines.launch
  * - Borderless `SokamiSearchPill` (zero harsh outline box, zero unintended auto-focus)
  * - Elevated card rows on tinted `pageCanvas`, full session actions, and sculpted Settings footer
  */
-@OptIn(FlowPreview::class, ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun ExpressiveSessionDrawer(
     activeBackend: BackendKind,
     uiState: DrawerUiState,
-    searchHits: List<SearchHit>,
+    messageSearch: MessageSearchUiState,
     isRefreshing: Boolean,
     drawerState: DrawerState = rememberDrawerState(DrawerValue.Closed),
     isDrawerOpen: Boolean = true,
@@ -150,11 +149,17 @@ fun ExpressiveSessionDrawer(
     var renameTarget by remember { mutableStateOf<SessionSummary?>(null) }
     var deleteTarget by remember { mutableStateOf<SessionSummary?>(null) }
 
-    LaunchedEffect(searchState) {
+    val searchHits = messageSearch.result.hits.takeIf { query == messageSearch.query }.orEmpty()
+    val loading = query.isNotBlank() && (query != messageSearch.query || messageSearch.loading)
+    val tooLong = activeBackend == BackendKind.REMOTE && uiState.connection?.isConnected == true && query.length > 200
+    LaunchedEffect(searchState, activeBackend, uiState.connection?.isConnected, uiState.connection?.serverOrigin, isDrawerOpen) {
+        if (!isDrawerOpen) return@LaunchedEffect
         snapshotFlow { searchState.text.toString() }
             .distinctUntilChanged()
-            .debounce(220L)
-            .collect { onSearchQueryChanged(it) }
+            .collect { value ->
+                val blocked = activeBackend == BackendKind.REMOTE && uiState.connection?.isConnected == true && value.trim().length > 200
+                onSearchQueryChanged(if (blocked) "" else value)
+            }
     }
 
     val filteredSessions = remember(uiState.sessions, query) {
@@ -248,12 +253,35 @@ fun ExpressiveSessionDrawer(
             )
 
             // Session & FTS5 Search List with Pull-to-Refresh
+            if (query.isNotEmpty()) {
+                val result = messageSearch.result
+                val count = result.offlineBodyCount
+                val note = when {
+                    tooLong -> stringResource(R.string.drawer_search_query_limit)
+                    loading -> stringResource(R.string.drawer_search_loading)
+                    messageSearch.failed -> stringResource(R.string.drawer_search_error)
+                    count != null -> stringResource(R.string.drawer_search_offline, count)
+                    result.indexing -> stringResource(R.string.drawer_search_indexing)
+                    else -> null
+                }
+                if (note != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(note, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    if (!loading && (messageSearch.failed || result.indexing)) {
+                        TextButton(onClick = { onSearchQueryChanged(query) }) { Text(stringResource(R.string.action_retry)) }
+                    }
+                }
+                if (!loading && result.hasMore) {
+                    Text(stringResource(R.string.drawer_search_more), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                }
+            }
             SokamiPullToRefreshBox(
                 isRefreshing = isRefreshing,
                 onRefresh = onRefresh,
                 modifier = Modifier.weight(1f),
             ) {
-                if (query.isNotEmpty() && filteredSessions.isEmpty() && searchHits.isEmpty()) {
+                if (query.isNotEmpty() && !loading && !messageSearch.failed && !messageSearch.result.indexing &&
+                    filteredSessions.isEmpty() && searchHits.isEmpty()
+                ) {
                     DrawerEmptyPlaceholder(
                         icon = SokamiIcons.Search,
                         message = stringResource(R.string.drawer_search_messages_empty),

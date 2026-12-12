@@ -735,6 +735,12 @@
     <string name="models_err_save_failed">Failed to save model</string>
     <string name="models_err_fetch_failed">Failed to fetch models</string>
     <string name="drawer_search_hits_header">Matching messages</string>
+    <string name="drawer_search_offline">Offline search covered titles and %1$d cached conversations. Some messages may be missing.</string>
+    <string name="drawer_search_loading">Searching messages…</string>
+    <string name="drawer_search_error">Message search failed.</string>
+    <string name="drawer_search_indexing">The Host is indexing messages. Results may be incomplete.</string>
+    <string name="drawer_search_more">Showing the first matches. Narrow your search to see others.</string>
+    <string name="drawer_search_query_limit">Search the Host with 200 characters or fewer.</string>
     <string name="time_just_now">Just now</string>
     <string name="time_minutes_ago_fmt">%1$dm ago</string>
     <string name="time_hours_ago_fmt">%1$dh ago</string>

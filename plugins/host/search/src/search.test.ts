@@ -7,6 +7,7 @@ import { Context } from "@deepseek-ai/cordis";
 import { newId, type ProjectId, type SessionId, type TurnId } from "@sokami/contracts";
 import type { SessionEvent } from "@sokami/host-sessions";
 import type { SessionSummary } from "@sokami/host-sessions/protocol";
+import { sessionMessagesSchema } from "./index.ts";
 import { SearchIndexDb } from "./index-db.ts";
 import { SEARCH_HIGHLIGHT_CLOSE, SEARCH_HIGHLIGHT_OPEN } from "./protocol.ts";
 import { SearchService } from "./service.ts";
@@ -155,6 +156,53 @@ describe("host-search", () => {
         const status = await service.rebuild();
         assert.equal(status.indexedSessions, 2);
         assert.ok(status.documentCount >= 4);
+
+        const remote = {
+          getSummary: (id: SessionId) => (id === ses1 ? summary1 : summary2),
+          getMessageItemId: (id: SessionId, turn: TurnId, seq: number) => {
+            const evt = (id === ses1 ? events1 : events2).find((e) => e.seq === seq && e.turnId === turn);
+            return evt?.type === "user.message" || evt?.type === "assistant.message" ? evt.body.itemId : undefined;
+          },
+        };
+        for (const query of ["", "  ", "x".repeat(201)])
+          assert.equal(sessionMessagesSchema.safeParse({ query }).success, false);
+        for (const key of [
+          "includeArchived",
+          "includeSubagents",
+          "includeToolOutputs",
+          "projectId",
+          "kinds",
+          "limit",
+        ]) {
+          assert.equal(sessionMessagesSchema.safeParse({ query: "windows", [key]: true }).success, false);
+        }
+        const limited = service.querySessionMessages("Windows", remote);
+        assert.equal(limited.indexing, false);
+        assert.deepEqual(limited.hits, [
+          {
+            sessionId: ses1,
+            turnId: turn1,
+            itemId: remote.getMessageItemId(ses1, turn1, 1),
+            snippet: "帮我检查 Windows Job Object 进程树回收逻辑",
+          },
+        ]);
+        assert.equal(
+          service.querySessionMessages("loopback", remote).hits[0]?.itemId,
+          remote.getMessageItemId(ses2, turn2, 1),
+        );
+        assert.equal(service.querySessionMessages("enabled successfully", remote).hits.length, 0);
+        for (const hidden of [
+          undefined,
+          { ...summary1, archivedAt: 123 },
+          { ...summary1, kind: "subagent" as const },
+          { ...summary1, parentSessionId: ses2 },
+        ]) {
+          assert.equal(service.querySessionMessages("Windows", { ...remote, getSummary: () => hidden }).hits.length, 0);
+        }
+        assert.equal(
+          service.querySessionMessages("Windows", { ...remote, getMessageItemId: () => undefined }).hits.length,
+          0,
+        );
 
         // Chinese 4-char phrase recall + sentinel highlight
         const cjkRes = service.query({ query: "进程树回收" });

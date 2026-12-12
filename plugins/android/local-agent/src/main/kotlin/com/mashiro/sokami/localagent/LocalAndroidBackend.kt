@@ -46,7 +46,7 @@ import com.mashiro.sokami.core.QueueMode
 import com.mashiro.sokami.core.QueuedMessageItem
 import com.mashiro.sokami.core.ReasoningLevel
 import com.mashiro.sokami.core.RiskLevel
-import com.mashiro.sokami.core.SearchHit
+import com.mashiro.sokami.core.MessageSearchResult
 import com.mashiro.sokami.core.SecretRedactor
 import com.mashiro.sokami.core.SecretStore
 import com.mashiro.sokami.core.SensitiveMeta
@@ -602,8 +602,10 @@ class LocalAndroidBackend(
     override suspend fun searchSessions(query: String): List<SessionSummary> =
         withContext(Dispatchers.IO) { store.searchSessions(query) }
 
-    override suspend fun searchMessages(query: String): List<SearchHit> =
-        withContext(Dispatchers.IO) { store.searchMessages(query) }
+    override suspend fun searchMessages(query: String): MessageSearchResult = withContext(Dispatchers.IO) {
+        val hits = store.searchMessages(query, 51)
+        MessageSearchResult(hits.take(50), hasMore = hits.size > 50)
+    }
 
     override suspend fun getDraft(sessionId: String?): String =
         withContext(Dispatchers.IO) { store.getDraft("local:${sessionId ?: "__new__"}") }

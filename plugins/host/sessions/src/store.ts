@@ -1,6 +1,7 @@
 // The four tables of `sessions`: event log, summaries, drafts, and pending Steer/Queue messages.
 
 import {
+  type ItemId,
   isId,
   newId,
   type ProjectId,
@@ -85,6 +86,7 @@ export interface SessionStore {
     fn: (append: Append, inherited: SummaryState) => T,
   ): { result: T; summary: SummaryState };
   events(sessionId: SessionId): SessionEvent[];
+  messageItemId(sessionId: SessionId, turnId: TurnId, seq: number): ItemId | undefined;
   lastSeq(sessionId: SessionId): number;
   hasTurn(sessionId: SessionId, turnId: TurnId): boolean;
   titleMarks(sessionId: SessionId): { requested: boolean; renamedByUser: boolean };
@@ -286,6 +288,10 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
   const selectEvents = storage.prepare(`SELECT ${EVENT_COLUMNS} FROM sessions_event WHERE session_id = ? ORDER BY seq`);
   const selectTurnEvent = storage.prepare(
     "SELECT seq FROM sessions_event WHERE session_id = ? AND turn_id = ? LIMIT 1",
+  );
+  const selectMessage = storage.prepare(
+    "SELECT json_extract(body_json, '$.itemId') AS item_id FROM sessions_event " +
+      "WHERE session_id = ? AND seq = ? AND turn_id = ? AND type IN ('user.message', 'assistant.message')",
   );
   const deleteEvents = storage.prepare("DELETE FROM sessions_event WHERE session_id = ?");
   const selectSummary = storage.prepare(`SELECT ${SUMMARY_COLUMNS} FROM sessions_summary WHERE session_id = ?`);
@@ -545,6 +551,10 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
     },
     events,
     lastSeq,
+    messageItemId(sessionId, turnId, seq) {
+      const id = selectMessage.get(sessionId, seq, turnId)?.item_id;
+      return isId("itm", id) ? id : undefined;
+    },
     hasTurn: (sessionId, turnId) => selectTurnEvent.get(sessionId, turnId) !== undefined,
     titleMarks(sessionId) {
       const marks = { requested: false, renamedByUser: false };

@@ -908,7 +908,7 @@ class LocalAgentUnitTest {
             // Pin & Search messages
             backend.pinSession(ses.id, true).getOrThrow()
             assertTrue(backend.state.value.sessions.first { it.id == ses.id }.pinned)
-            val hits = backend.searchMessages("banana")
+            val hits = backend.searchMessages("banana").hits
             assertEquals(1, hits.size)
             assertEquals(ses.id, hits[0].sessionId)
             assertTrue(hits[0].snippet.contains("banana"))

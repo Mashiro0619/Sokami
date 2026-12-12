@@ -851,13 +851,13 @@ private fun DrawerSliceHost(
         activeBackend.state.map { it.toDrawerSlice() }.distinctUntilChanged()
     }
     val drawerUiState by drawerFlow.collectAsStateWithLifecycle(initialValue = activeBackend.state.value.toDrawerSlice())
-    val searchHits by shellController.searchHits.collectAsStateWithLifecycle()
+    val messageSearch by shellController.messageSearch.collectAsStateWithLifecycle()
 
     ExpressiveSessionDrawer(
         drawerState = drawerState,
         activeBackend = backendKind,
         uiState = drawerUiState,
-        searchHits = searchHits,
+        messageSearch = messageSearch,
         isRefreshing = isRefreshing,
         isDrawerOpen = isDrawerOpen,
         onRefresh = onRefresh,

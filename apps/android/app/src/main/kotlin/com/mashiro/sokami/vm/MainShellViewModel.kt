@@ -15,7 +15,7 @@ import com.mashiro.sokami.core.SessionDraft
 import com.mashiro.sokami.core.ModelConfig
 import com.mashiro.sokami.core.QueueMode
 import com.mashiro.sokami.core.ReasoningLevel
-import com.mashiro.sokami.core.SearchHit
+import com.mashiro.sokami.ui.navigation.MessageSearchUiState
 import com.mashiro.sokami.core.SessionBackend
 import com.mashiro.sokami.core.WorkspaceFileItem
 import com.mashiro.sokami.ui.R as UiR
@@ -30,8 +30,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,10 +40,6 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -57,9 +54,8 @@ import java.util.concurrent.atomic.AtomicLong
  * - Per-session pending attachments map `(BackendKind, sessionId?) -> List<ChatAttachment>` (cap 4 with explicit toast)
  * - Serialized draft state machine with per-target revisions and a durable device copy.
  * - Uninterruptible `sendOrCreateAndSend` hosted on long-lived `appScope` (surviving rotation without orphan deletion)
- * - Debounced (250ms) `flatMapLatest` message search
+ * - Cancel the previous message search immediately, then debounce the new request.
  */
-@OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 class MainShellViewModel(
     private val appScope: CoroutineScope,
     private val currentBackendKindProvider: () -> BackendKind,
@@ -116,8 +112,8 @@ class MainShellViewModel(
     private val _attachmentsBySession = MutableStateFlow<Map<Pair<BackendKind, String?>, List<ChatAttachment>>>(emptyMap())
     val attachmentsBySession: StateFlow<Map<Pair<BackendKind, String?>, List<ChatAttachment>>> = _attachmentsBySession.asStateFlow()
 
-    private val _searchHits = MutableStateFlow<List<SearchHit>>(emptyList())
-    override val searchHits: StateFlow<List<SearchHit>> = _searchHits.asStateFlow()
+    private val _messageSearch = MutableStateFlow(MessageSearchUiState())
+    override val messageSearch: StateFlow<MessageSearchUiState> = _messageSearch.asStateFlow()
 
     private val _workspaceFilesCache = MutableStateFlow<List<WorkspaceFileItem>>(emptyList())
     override val workspaceFilesCache: StateFlow<List<WorkspaceFileItem>> = _workspaceFilesCache.asStateFlow()
@@ -129,7 +125,7 @@ class MainShellViewModel(
     private val _effects = MutableSharedFlow<ShellUiEffect>(extraBufferCapacity = 16)
     override val effects: SharedFlow<ShellUiEffect> = _effects.asSharedFlow()
 
-    private val searchRequestFlow = MutableStateFlow<Pair<SessionBackend?, String>>(null to "")
+    private var searchJob: Job? = null
     private val sendMutexes = mapOf(BackendKind.LOCAL to Mutex(), BackendKind.REMOTE to Mutex())
 
     // Serialized draft state machine
@@ -142,31 +138,6 @@ class MainShellViewModel(
     @Volatile private var readyDraftTarget: ComposerTarget? = null
     @Volatile private var lastDraftBackendRef: SessionBackend? = null
     @Volatile private var suppressNextDraftSaveFor: ComposerTarget? = null
-
-    init {
-        viewModelScope.launch {
-            searchRequestFlow
-                .debounce { (_, q) -> if (q.isBlank()) 0L else searchDebounceMs }
-                .flatMapLatest { (backend, q) ->
-                    val trimmed = q.trim()
-                    if (backend == null || trimmed.isEmpty()) {
-                        flowOf(emptyList())
-                    } else {
-                        flow {
-                            val hits = try {
-                                backend.searchMessages(trimmed)
-                            } catch (ce: CancellationException) {
-                                throw ce
-                            } catch (_: Exception) {
-                                emptyList()
-                            }
-                            emit(hits)
-                        }
-                    }
-                }
-                .collect { hits -> _searchHits.value = hits }
-        }
-    }
 
     // ---- Activity / Intent / Media State ----
 
@@ -304,12 +275,26 @@ class MainShellViewModel(
     // ---- Search & Workspace @Mentions ----
 
     override fun onSearchQueryChanged(backend: SessionBackend, query: String) {
-        searchRequestFlow.value = backend to query
+        searchJob?.cancel()
+        val trimmed = query.trim()
+        _messageSearch.value = MessageSearchUiState(query = trimmed, loading = trimmed.isNotEmpty())
+        if (trimmed.isEmpty()) return
+        searchJob = viewModelScope.launch {
+            delay(searchDebounceMs)
+            val completed = try {
+                MessageSearchUiState(query = trimmed, result = backend.searchMessages(trimmed))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                MessageSearchUiState(query = trimmed, failed = true)
+            }
+            if (isActive) _messageSearch.value = completed
+        }
     }
 
     override fun clearSearchHits() {
-        searchRequestFlow.value = null to ""
-        _searchHits.value = emptyList()
+        searchJob?.cancel()
+        _messageSearch.value = MessageSearchUiState()
     }
 
     override fun refreshWorkspaceFilesForMentions(backend: SessionBackend, backendKind: BackendKind) {

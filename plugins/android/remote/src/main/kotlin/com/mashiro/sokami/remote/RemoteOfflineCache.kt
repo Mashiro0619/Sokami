@@ -31,6 +31,7 @@ interface RemoteOfflineCache {
     fun updateSession(sessionId: String, summary: JsonObject?)
     fun saveSessionContentRaw(sessionId: String, seq: Long, rawSubscribeJson: String, alreadyRedacted: Boolean = false)
     fun loadSessionContentRaw(sessionId: String): String?
+    fun cachedSessionIds(): Set<String>
     fun loadSessionContent(sessionId: String): SessionContent?
     fun getCachedSeq(sessionId: String): Long?
     fun clear()
@@ -259,6 +260,8 @@ class InMemoryRemoteOfflineCache(
 
     override fun loadSessionContentRaw(sessionId: String): String? = contents[sessionId]?.second
 
+    override fun cachedSessionIds(): Set<String> = contents.keys.toSet()
+
     override fun loadSessionContent(sessionId: String): SessionContent? {
         val raw = contents[sessionId]?.second ?: return null
         val obj = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return null
@@ -389,6 +392,12 @@ class SqliteRemoteOfflineCache(
                 )
                 """.trimIndent(),
             )
+        }
+    }
+
+    override fun cachedSessionIds(): Set<String> = buildSet {
+        readableDatabase.rawQuery("SELECT session_id FROM remote_session_content", null).use { c ->
+            while (c.moveToNext()) add(c.getString(0))
         }
     }
 

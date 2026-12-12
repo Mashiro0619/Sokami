@@ -12,6 +12,8 @@
 
 ## 服务
 
+`getMessageItemId(sessionId, turnId, seq)` 只供 Host 内的会话检索定位消息。按会话和事件序号查主键，核对轮次，仅对用户消息和助手消息返回条目 ID，不加载完整历史。
+
 `ctx.sessions`，类 `SessionService`。v0.1 里调用它的只有本插件的 RPC 层（`src/rpc.ts`）：每个 RPC 方法的处理函数只做一件事，把校验过的参数交给下表里对应的服务方法；业务检查、写库、发通知都在服务方法里。
 
 ```ts

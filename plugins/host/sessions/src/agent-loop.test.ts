@@ -412,6 +412,25 @@ test("truncated assistant output never executes half-parsed tool calls", async (
   }
 });
 
+test("message search resolves only the indexed session, turn, and message event", async () => {
+  const h = await mountLoopHarness();
+  try {
+    const session = h.ctx.sessions.create({ projectId: null, modelId: h.models.modelId, reasoning: "off" });
+    const turnId = newId("trn");
+    const itemId = newId("itm");
+    const { result: seq } = createSessionStore(h.ctx.storage).write(session.id, 1000, (append) => {
+      append({ type: "turn.started", turnId, body: {} });
+      return append({ type: "user.message", turnId, body: { itemId, text: "find me" } }).seq;
+    });
+    assert.equal(h.ctx.sessions.getMessageItemId(session.id, turnId, seq), itemId);
+    assert.equal(h.ctx.sessions.getMessageItemId(session.id, newId("trn"), seq), undefined);
+    assert.equal(h.ctx.sessions.getMessageItemId(newId("ses"), turnId, seq), undefined);
+    assert.equal(h.ctx.sessions.getMessageItemId(session.id, turnId, seq - 1), undefined);
+  } finally {
+    await h.cleanup();
+  }
+});
+
 test("recoverTurns repairs pending tool calls into TOOL_OUTCOME_UNKNOWN and TOOL_NOT_STARTED on host_restarted", async () => {
   const h = await mountLoopHarness();
   try {

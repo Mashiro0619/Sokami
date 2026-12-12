@@ -575,10 +575,10 @@ class LocalAgentPhase6UnitTest {
             store.upsertTurn(s1.id, Turn("t1", TurnStatus.COMPLETED, startedAt = 10L, completedAt = 20L))
             store.upsertItem(s1.id, "t1", ConversationItem.UserMessage("u1", 10L, 10L, "Configure Kubernetes ingress"), 1L)
 
-            val hits = backend.searchMessages("Kubernetes")
+            val hits = backend.searchMessages("Kubernetes").hits
             assertEquals(1, hits.size)
             assertEquals(s1.id, hits.first().sessionId)
-            assertTrue(backend.searchMessages("   ").isEmpty())
+            assertTrue(backend.searchMessages("   ").hits.isEmpty())
         } finally {
             scope.cancel()
             wsDir.deleteRecursively()
