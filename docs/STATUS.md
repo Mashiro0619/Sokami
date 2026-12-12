@@ -4,15 +4,15 @@
 
 基线 `2f1bc79`。按[整改设计](../.agents/notes/proposed/architecture/2026-12-12-sokami-reliability.md)推进，295 项处置、证据和回归范围见[整改追踪表](remediation.md)。
 
-## 未完成
+## 本轮验收与剩余工作
 
-检查点恢复已通过两次独立 Host 重启验证。两轮真实文件工具编辑后写入外部 CRLF 文本，联合回退再重启，原检查点可以逐字节找回手改。首次文件替换后强制终止 Host，重启能识别中断并保留两轮历史。仍需多窗口写入、磁盘耗尽和桌面入口验证。
+[性能与跨端验收](remediation-validation.md)给出具体机器、冷暖条件、采样数、压力数据和未通过的指标。4,300 轮已能跨 144 页完整回读，10 万文件热检在桌面两条入口均达到 P95 100 ms 内。未建投影的远程首屏、桌面动态行高稳定时间、大批量 Git 读取和跨服务资源治理仍开放。
 
-模型凭据回滚、压缩失败保留原文、向量补建范围和记忆提炼进度已通过针对性检查。Android API 36 模拟器验证相册选图、扫码及相机回填。一次性相机权限回收触发进程退出后，先前相册附件未恢复，继续按 #177–179 处理。
+已在独立 Host 与 Electron 环境验证检查点手改找回、文档冲突和崩溃恢复、凭据提交回滚、数据目录迁移及跨端草稿版本冲突。Android 模拟器复测了相册附件进程重启恢复、长表格和阅读锚点。多端真实协作、磁盘耗尽、旧库异常中断和签名分发仍待完整验证。
 
-同机基线在隔离 Host 下以 12,000 个同层文件连续请求 30 次 `workspace/list`，中位 660.5 ms，P95 为 744 ms，仅返回 2,000 条。此值不含渲染时间。工作树共享、草稿、长历史同步、目录性能、任务停止、各端交互和安装升级继续开放。
+当前重点包括子 Agent 回执、首发幂等、自动化投递、模型输入预算与跨端能力校验。工作包仍按逐项证据追踪，不能由单次编译、构建或旧版验证关闭。
 
-## 没有实际运行过的
+## 本轮未完成的实机验收
 
 - 真实物理显示器 150% DPI 缩放（已通过 CDP `deviceScaleFactor: 1.5` 验收）与真实微软拼音输入法肉眼候选框组字交互（已通过 CDP `isComposing` / `keyCode: 229` 守卫验收）。
 - 干净 Windows 虚拟机上的 NSIS 真实安装 / 升级 / 卸载图形向导点击。
@@ -20,7 +20,7 @@
 - 上游 npm 适配器包（`@agentclientprotocol/codex-acp`、`@agentclientprotocol/claude-agent-acp`）的真实联网安装与外部 CLI 真实轮次（本机被动探测到 `codex-cli 0.172.0` 与 `2.1.289 (Claude Code)`；双代 ACP 协议已通过 `fake-acp-server.mjs` 全链路实测）。
 - POSIX 真机下的 `pathKey` 与 `process.kill(-pid)`（Windows 上已通过参数化单测与源码校验）。
 - 跨机非 loopback LAN / HTTPS / Tailscale WSS 远程配对（已通过 `127.0.0.1` 无界面 Host 与 `adb reverse` 实测）。
-- Android `arm64-v8a` 物理真机上的真实相机扫码、SAF 目录授权、无障碍节点操控、通知监听、国产 OEM ROM 保活页跳转、无线调试真实 SPAKE2 握手与 Shizuku `uid=2000` 授权（已在 Android 16 模拟器与 MuMu 15.0 完成多轮实机视觉、横屏双栏与单次返回、`1.30×` 字号、`360dp` 窄屏、深浅双色排版与交互精修验收、SQLite v6→v7 原位升级、Release 冷启与 `gfxinfo` 363 帧 0% jank 压测、真实流式富 Markdown 对话及桌面 Host ↔ Android ↔ Web 三向联调验收，并通过 6 模块 `163 / 163` 单测、`lintVitalRelease`、Compose 0 非 skippable 校验与已签名 Release APK 构建及 `apksigner` Scheme v3 验签）。
+- Android `arm64-v8a` 物理设备、真实相机与 SAF、无障碍和通知权限、不同厂商后台保活、无线调试、Shizuku 及正式签名升级。
 
 ## 等项目所有者回答
 
