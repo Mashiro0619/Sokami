@@ -51,7 +51,7 @@ import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { prefersReducedMotion } from "@sokami/ui-desktop/lib/motion";
 import { AlertTriangle, ExternalLink, FileCode2, MessageSquareQuote, RefreshCw, Save } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { fenceLanguageForPath, loadLanguageExtension, sokamiCodeMirrorTheme } from "../cm-languages.ts";
 import { type FilesStore, fileChangeKey } from "../store.ts";
 import { type FileDiagnosticItem, workspaceScopeKey } from "../types.ts";
@@ -134,17 +134,19 @@ function mapDiagnosticsToCodeMirror(doc: EditorState["doc"], items: readonly Fil
   return out;
 }
 
-export function CodeEditorTab({
+function CodeEditorTabView({
   tab,
   scope,
   active,
   updateTab,
-  useSource,
   deps,
 }: PanelTabComponentProps & { readonly deps: CodeEditorTabDeps }) {
   const { store, connectionSource, t } = deps;
-  const state = useSource(store);
-  const connection = useSource(connectionSource);
+  const state = useSyncExternalStore(active ? store.subscribe : noSubscribe, store.getSnapshot);
+  const connection = useSyncExternalStore(
+    active ? connectionSource.subscribe : noSubscribe,
+    connectionSource.getSnapshot,
+  );
   const connected = connection.state === "connected";
 
   const rawProjectId = readParam(tab.params.projectId);
@@ -168,7 +170,10 @@ export function CodeEditorTab({
     return copy ? { status: "text", path: copy.path, copy } : { status: "loading" };
   });
   const copy = loaded.status === "text" ? loaded.copy : null;
-  const copyGeneration = useSyncExternalStore(copy?.subscribe ?? noSubscribe, copy?.snapshot ?? emptySnapshot);
+  const copyGeneration = useSyncExternalStore(
+    active && copy ? copy.subscribe : noSubscribe,
+    copy?.snapshot ?? emptySnapshot,
+  );
   const dirty = copy?.dirty ?? false;
   const saving = Boolean(copy?.saving);
   const savingSlow = useLasting(saving);
@@ -467,6 +472,9 @@ export function CodeEditorTab({
       lang: fenceLanguageForPath(relPath),
     });
   };
+
+  // The panel retains a keyed component for focus and editor history. Hidden tabs need no controls or dialogs.
+  if (!active) return null;
 
   const absPath =
     loaded.status === "text" || loaded.status === "binary" || loaded.status === "too_large" ? loaded.path : null;
@@ -793,3 +801,9 @@ export function CodeEditorTab({
     </div>
   );
 }
+
+// Panel callbacks are recreated on every tab change. Inactive editors receive fresh props when activated.
+export const CodeEditorTab = memo(
+  CodeEditorTabView,
+  (before, after) => !before.active && !after.active && before.tab.key === after.tab.key && before.deps === after.deps,
+);
