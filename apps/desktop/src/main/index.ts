@@ -45,6 +45,7 @@ import { listSystemFonts } from "./fonts.ts";
 import {
   finishHomeMigration,
   HOME_CHANGE_CONFIRM_BUTTON,
+  HomeTransferWarning,
   homeChangeConfirmOptions,
   inspectTargetHome,
   migrateHomeDirectory,
@@ -808,7 +809,10 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
               if (!result) throw new Error("Credential verification failed");
             }).catch((error) => {
               log.warn("storage", "could not verify the data transfer or clean its source", { error });
-              dialog.showErrorBox(text("homeChange.title"), text("homeChange.verifyFailed"));
+              dialog.showErrorBox(
+                text("homeChange.failedTitle"),
+                error instanceof HomeTransferWarning ? error.detail : text("homeChange.verifyFailed"),
+              );
             });
         }
       }, BOOT_STABLE_GRACE_MS);
@@ -891,6 +895,8 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
             try {
               if (!logClosed) {
                 log.reopen();
+                if (error instanceof HomeTransferWarning)
+                  dialog.showErrorBox(text("homeChange.failedTitle"), error.detail);
                 log.error("storage", "home directory change failed", {
                   mode: change.mode,
                   target: change.target,

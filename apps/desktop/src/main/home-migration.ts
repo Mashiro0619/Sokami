@@ -3,6 +3,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   type BigIntStats,
+  constants,
   createReadStream,
   existsSync,
   lstatSync,
@@ -187,7 +188,7 @@ export function inspectTargetHome(
 }
 
 interface CopyContext {
-  destinationHash: ReturnType<typeof createHash>;
+  versions: Map<string, string>;
   source: string;
   staging: string;
   target: string;
@@ -231,7 +232,7 @@ function entryVersion(stat: BigIntStats): string {
 async function fingerprint(
   root: string,
   copy?: CopyContext,
-  check?: { target: string; verified: VerifiedEntry[] },
+  check?: { target?: string; verified: VerifiedEntry[] },
 ): Promise<string> {
   const hash = createHash("sha256");
   const visit = async (rel: string) => {
@@ -247,31 +248,29 @@ async function fingerprint(
       const dest = copy ? join(copy.staging, path) : undefined;
       let sourceDigest: string | undefined;
       hash.update(JSON.stringify(path));
-      copy?.destinationHash.update(JSON.stringify(path));
       if (entry.isSymbolicLink()) {
         const link = await readlink(from);
         hash.update(JSON.stringify(["link", link]));
         if (copy && dest) {
           await copyLink(from, dest, link, copy);
-          copy.destinationHash.update(JSON.stringify(["link", await readlink(dest)]));
         }
       } else if (entry.isDirectory()) {
         hash.update("dir");
-        copy?.destinationHash.update("dir");
         await visit(path);
       } else if (entry.isFile()) {
         sourceDigest = await digest(from);
         hash.update(sourceDigest);
-        copy?.destinationHash.update(sourceDigest);
         if (dest) {
-          await copyFile(from, dest);
+          await copyFile(from, dest, constants.COPYFILE_EXCL);
           if ((await digest(dest)) !== sourceDigest) throw homeChangeError("verify_failed", path);
         }
       } else throw homeChangeError("verify_failed", path);
+      if (copy && dest) copy.versions.set(path, entryVersion(lstatSync(dest, { bigint: true })));
       if (check && version !== undefined) {
         // A healthy launch updates logs, window state and open databases. Other copied files must still be intact.
         const normalized = path.replaceAll("\\", "/");
         if (
+          check.target !== undefined &&
           !normalized.startsWith("logs/") &&
           normalized !== "window-state.json" &&
           !/^data\/(?:sokami|search-index)\.db(?:-wal|-shm)?$/.test(normalized)
@@ -295,6 +294,7 @@ async function fingerprint(
 }
 
 const transferSchema = z.strictObject({
+  publicationId: z.uuid().optional(),
   phase: z.enum(["copying", "verified", "awaiting_boot", "cleaning", "complete", "retained"]),
   source: z.string(),
   target: z.string(),
@@ -320,10 +320,31 @@ function identity(path: string, kind: "file" | "directory"): string {
 }
 const dbIdentity = (root: string) => identity(join(root, "data", "sokami.db"), "file");
 const progressFile = (runtime: string) => join(runtime, "home-transfer.json");
+const outgoingFile = (runtime: string) => join(runtime, "home-transfer-outgoing.json");
+const outgoingSchema = z.strictObject({
+  id: z.uuid(),
+  target: z.string().min(1),
+  sourceRoot: z.string().min(1),
+  candidateRoot: z.string().min(1),
+  bootstrap: z.string().nullable(),
+  fingerprint: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .nullable(),
+  localState: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .nullable(),
+});
+type Outgoing = z.output<typeof outgoingSchema>;
+const candidatePath = (out: Pick<Outgoing, "target" | "id">) =>
+  join(dirname(out.target), `.sokami-migrating-${out.id}`);
 async function recordTransfer(runtime: string, transfer: Transfer) {
-  const path = progressFile(runtime);
+  await recordJournal(progressFile(runtime), transfer);
+}
+async function recordJournal(path: string, transfer: Transfer | Outgoing) {
   const tmp = `${path}.${randomUUID()}.tmp`;
-  await mkdir(runtime, { recursive: true });
+  await mkdir(dirname(path), { recursive: true });
   try {
     await writeFile(tmp, JSON.stringify(transfer), { flag: "wx", mode: 0o600, flush: true });
     await rename(tmp, path);
@@ -331,6 +352,116 @@ async function recordTransfer(runtime: string, transfer: Transfer) {
     await rm(tmp, { force: true }).catch(() => {});
     throw error;
   }
+}
+
+/** A recovery failure should point to the affected directories even after the original process died. */
+export class HomeTransferWarning extends Error {
+  readonly detail: string;
+  constructor(detail: string, cause?: unknown) {
+    super("sokami.home_change.verify_failed:transfer_interrupted", { cause });
+    this.detail = detail;
+  }
+}
+
+/** Only withdraw a private, unchanged candidate while the original home is still active. */
+async function withdrawCandidate(source: string, runtime: string, out: Outgoing): Promise<void> {
+  if (
+    identity(source, "directory") !== out.sourceRoot ||
+    !isFullAbsolutePath(out.target) ||
+    normalizeHomePath(source) === normalizeHomePath(out.target) ||
+    isStrictSubpath(source, out.target, process.platform) ||
+    isStrictSubpath(out.target, source, process.platform)
+  )
+    throw homeChangeError("verify_failed", "source_changed");
+  const targetRuntime = runtimeDirForHome(dirname(runtime), out.target);
+  const transfer = transferSchema.parse(JSON.parse(await readFile(progressFile(targetRuntime), "utf8")));
+  if (transfer.publicationId !== out.id || transfer.source !== source || transfer.target !== out.target)
+    throw homeChangeError("verify_failed", "owner_changed");
+  if (transfer.phase === "complete" || transfer.phase === "retained" || transfer.phase === "cleaning") return;
+  const staging = candidatePath(out);
+  const published = !existsSync(staging);
+  const candidate = published ? out.target : staging;
+  if (
+    !out.fingerprint ||
+    identity(candidate, "directory") !== out.candidateRoot ||
+    normalizeHomePath(realpathSync.native(candidate)) !== normalizeHomePath(candidate)
+  )
+    throw homeChangeError("verify_failed", "unverified_copy");
+  const marker = join(candidate, HOME_MARKER);
+  const runtimeMarker = join(targetRuntime, HOME_MARKER);
+  const owner = published ? verifiedHome(candidate, targetRuntime) : undefined;
+  if (
+    (existsSync(marker) || existsSync(runtimeMarker)) &&
+    (!owner || (transfer.targetId && owner.id !== transfer.targetId))
+  )
+    throw homeChangeError("verify_failed", "ownership");
+  const markerVersion = owner && entryVersion(lstatSync(marker, { bigint: true }));
+  const runtimeVersion = owner && entryVersion(lstatSync(runtimeMarker, { bigint: true }));
+  const state = join(targetRuntime, "Local State");
+  const hasState = existsSync(state);
+  if (hasState && (!owner || !lstatSync(state).isFile() || (await digest(state)) !== out.localState))
+    throw homeChangeError("verify_failed", "runtime_changed");
+  const verified: VerifiedEntry[] = [];
+  if (
+    (await fingerprint(candidate, undefined, { verified })) !== out.fingerprint ||
+    identity(candidate, "directory") !== out.candidateRoot
+  )
+    throw homeChangeError("verify_failed", "candidate_changed");
+  if (published) await rename(candidate, staging);
+  if (identity(staging, "directory") !== out.candidateRoot) throw homeChangeError("verify_failed", "candidate_changed");
+  // No recursive removal. Never remove a file introduced during validation or rollback.
+  for (const { path: rel, version } of verified) {
+    const path = join(staging, rel);
+    if (
+      identity(staging, "directory") !== out.candidateRoot ||
+      normalizeHomePath(realpathSync.native(dirname(path))) !== normalizeHomePath(dirname(path))
+    )
+      throw homeChangeError("verify_failed", "candidate_changed");
+    const info = lstatSync(path, { bigint: true });
+    if (entryVersion(info) !== version) throw homeChangeError("verify_failed", "candidate_changed");
+    if (info.isDirectory()) await rmdir(path);
+    else await unlink(path);
+  }
+  if (owner) {
+    if (hasState) {
+      if (!lstatSync(state).isFile() || (await digest(state)) !== out.localState)
+        throw homeChangeError("verify_failed", "runtime_changed");
+      await unlink(state);
+    }
+    const stagedMarker = join(staging, HOME_MARKER);
+    if (
+      entryVersion(lstatSync(stagedMarker, { bigint: true })) !== markerVersion ||
+      entryVersion(lstatSync(runtimeMarker, { bigint: true })) !== runtimeVersion
+    )
+      throw homeChangeError("verify_failed", "ownership");
+    await unlink(stagedMarker);
+    await unlink(runtimeMarker);
+  }
+  await rmdir(staging);
+  await recordTransfer(targetRuntime, { ...transfer, phase: "retained", targetId: null, removeOld: false });
+}
+
+function bootstrapVersion(path: string): string | null {
+  const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  return info ? entryVersion(info) : null;
+}
+async function recoverOutgoing(source: string, runtime: string, bootstrap: string) {
+  const path = outgoingFile(runtime);
+  if (!existsSync(path)) return;
+  const out = outgoingSchema.parse(JSON.parse(await readFile(path, "utf8")));
+  try {
+    if (bootstrapVersion(bootstrap) !== out.bootstrap) throw homeChangeError("verify_failed", "bootstrap_changed");
+    await withdrawCandidate(source, runtime, out);
+  } catch (error) {
+    // Keep the evidence beside the source runtime, but do not replay an ambiguous cleanup.
+    await rename(path, join(runtime, `home-transfer-retained-${out.id}.json`));
+    const staging = candidatePath(out);
+    throw new HomeTransferWarning(
+      text("homeChange.candidateRetained", { source, target: existsSync(staging) ? staging : out.target }),
+      error,
+    );
+  }
+  await unlink(path);
 }
 
 async function verifyCredentials(root: string, decrypt: (ciphertext: Buffer) => Promise<unknown>) {
@@ -355,9 +486,16 @@ export async function finishHomeMigration(
   paths: DataPaths,
   decrypt: (ciphertext: Buffer) => Promise<unknown>,
 ): Promise<void> {
+  if (paths.source !== "env") await recoverOutgoing(paths.root, paths.electron, paths.bootstrap);
   const progress = progressFile(paths.electron);
   if (paths.source !== "custom" || !existsSync(progress)) return;
   const transfer = transferSchema.parse(JSON.parse(await readFile(progress, "utf8")));
+  if (transfer.phase === "cleaning") {
+    await recordTransfer(paths.electron, { ...transfer, phase: "retained", removeOld: false });
+    throw new HomeTransferWarning(
+      text("homeChange.cleanupInterrupted", { source: transfer.source, target: transfer.target }),
+    );
+  }
   if (transfer.phase !== "awaiting_boot") return;
   const boot = readBootstrap(paths.bootstrap);
   if (
@@ -395,38 +533,43 @@ export async function finishHomeMigration(
     if (dbIdentity(paths.root) !== proof.targetDb || !isSokamiDatabase(paths.root, true, proof.id))
       throw homeChangeError("verify_failed", "database");
     await recordTransfer(paths.electron, { ...transfer, phase: "cleaning" });
-    if (
-      removableHome(source, runtime)?.id !== sourceId ||
-      identity(source, "directory") !== proof.sourceRoot ||
-      dbIdentity(source) !== proof.sourceDb ||
-      verifiedHome(paths.root, paths.electron)?.id !== transfer.targetId ||
-      dbIdentity(paths.root) !== proof.targetDb
-    )
-      throw homeChangeError("verify_failed", "ownership");
-    // Delete exactly the verified entries, children before parents. Never recursively delete an arbitrary root.
-    for (const { path: relativePath, version } of verified) {
-      const path = join(source, relativePath);
+    try {
       if (
+        removableHome(source, runtime)?.id !== sourceId ||
         identity(source, "directory") !== proof.sourceRoot ||
-        normalizeHomePath(realpathSync.native(dirname(path))) !== normalizeHomePath(dirname(path))
+        dbIdentity(source) !== proof.sourceDb ||
+        verifiedHome(paths.root, paths.electron)?.id !== transfer.targetId ||
+        dbIdentity(paths.root) !== proof.targetDb
       )
-        throw homeChangeError("verify_failed", "source_changed");
-      if (
-        relativePath === join("data", "sokami.db") &&
-        (dbIdentity(source) !== proof.sourceDb ||
-          dbIdentity(paths.root) !== proof.targetDb ||
-          !isSokamiDatabase(paths.root, false, proof.id))
-      )
-        throw homeChangeError("verify_failed", "database");
-      const current = lstatSync(path, { bigint: true });
-      if (entryVersion(current) !== version) throw homeChangeError("verify_failed", "source_changed");
-      if (current.isDirectory()) await rmdir(path);
-      else await unlink(path);
+        throw homeChangeError("verify_failed", "ownership");
+      // Delete exactly the verified entries, children before parents. Never recursively delete an arbitrary root.
+      for (const { path: relativePath, version } of verified) {
+        const path = join(source, relativePath);
+        if (
+          identity(source, "directory") !== proof.sourceRoot ||
+          normalizeHomePath(realpathSync.native(dirname(path))) !== normalizeHomePath(dirname(path))
+        )
+          throw homeChangeError("verify_failed", "source_changed");
+        if (
+          relativePath === join("data", "sokami.db") &&
+          (dbIdentity(source) !== proof.sourceDb ||
+            dbIdentity(paths.root) !== proof.targetDb ||
+            !isSokamiDatabase(paths.root, false, proof.id))
+        )
+          throw homeChangeError("verify_failed", "database");
+        const current = lstatSync(path, { bigint: true });
+        if (entryVersion(current) !== version) throw homeChangeError("verify_failed", "source_changed");
+        if (current.isDirectory()) await rmdir(path);
+        else await unlink(path);
+      }
+      if (identity(source, "directory") !== proof.sourceRoot || removableHome(source, runtime)?.id !== sourceId)
+        throw homeChangeError("verify_failed", "ownership");
+      await unlink(join(source, HOME_MARKER));
+      await rmdir(source);
+    } catch (error) {
+      await recordTransfer(paths.electron, { ...transfer, phase: "retained", removeOld: false });
+      throw new HomeTransferWarning(text("homeChange.cleanupInterrupted", { source, target: paths.root }), error);
     }
-    if (identity(source, "directory") !== proof.sourceRoot || removableHome(source, runtime)?.id !== sourceId)
-      throw homeChangeError("verify_failed", "ownership");
-    await unlink(join(source, HOME_MARKER));
-    await rmdir(source);
   }
   await recordTransfer(paths.electron, { ...transfer, phase: "complete" });
 }
@@ -467,7 +610,11 @@ export async function migrateHomeDirectory(options: MigrateHomeOptions): Promise
   ) {
     throw homeChangeError("target_not_empty");
   }
+  const outgoing = outgoingFile(options.sourceElectron);
+  if (existsSync(outgoing)) throw homeChangeError("verify_failed", "pending_transfer");
+  const id = randomUUID();
   const transfer: Transfer = {
+    publicationId: id,
     phase: "copying",
     source: options.sourceHome,
     target: inspection.target,
@@ -487,18 +634,26 @@ export async function migrateHomeDirectory(options: MigrateHomeOptions): Promise
   const targetParent = dirname(inspection.target);
   await mkdir(targetParent, { recursive: true });
   const targetExisted = existsSync(inspection.target);
-  const staging = join(targetParent, `.sokami-migrating-${randomUUID()}`);
-  let targetRemoved = false;
-  let published = false;
-  const destinationHash = createHash("sha256");
-  let stagedFingerprint: string | undefined;
+  const staging = candidatePath({ id, target: inspection.target });
+  const sourceLocalState = join(options.sourceElectron, "Local State");
   const targetLocalState = join(options.targetElectron, "Local State");
-  let copiedStateHash: string | undefined;
-  let rootIdentity: { dev: bigint; ino: bigint } | undefined;
+  const versions = new Map<string, string>();
+  await mkdir(staging, { mode: 0o700 });
+  const candidate: Outgoing = {
+    id,
+    target: inspection.target,
+    sourceRoot: identity(options.sourceHome, "directory"),
+    candidateRoot: identity(staging, "directory"),
+    bootstrap: bootstrapVersion(options.bootstrapPath),
+    fingerprint: null,
+    localState: null,
+  };
+  await recordJournal(outgoing, candidate);
+  let targetRemoved = false;
 
   try {
     transfer.fingerprint = await fingerprint(options.sourceHome, {
-      destinationHash,
+      versions,
       source: options.sourceHome,
       staging,
       target: inspection.target,
@@ -510,9 +665,20 @@ export async function migrateHomeDirectory(options: MigrateHomeOptions): Promise
       stampStagedDatabase(staging, proofSource.id);
       if (!isSokamiDatabase(staging, false, proofSource.id)) throw homeChangeError("verify_failed", "database");
       transfer.proof = { ...proofSource, targetDb: dbIdentity(staging) };
-      // A rollback must recognize the stamped bytes, including changes to SQLite sidecar files.
-      stagedFingerprint = await fingerprint(staging);
     }
+    const observed: VerifiedEntry[] = [];
+    const fingerprintAfterStamp = await fingerprint(staging, undefined, { verified: observed });
+    const sqliteFiles = new Set(["sokami.db", "sokami.db-wal", "sokami.db-shm"].map((name) => join("data", name)));
+    for (const { path, version } of observed) {
+      if (!sqliteFiles.has(path) && versions.get(path) !== version)
+        throw homeChangeError("verify_failed", "candidate_changed");
+      versions.delete(path);
+    }
+    if ([...versions.keys()].some((path) => !sqliteFiles.has(path)))
+      throw homeChangeError("verify_failed", "candidate_changed");
+    candidate.fingerprint = fingerprintAfterStamp;
+    candidate.localState = existsSync(sourceLocalState) ? await digest(sourceLocalState) : null;
+    await recordJournal(outgoing, candidate);
     transfer.phase = "verified";
     await recordTransfer(options.targetElectron, transfer);
 
@@ -520,23 +686,21 @@ export async function migrateHomeDirectory(options: MigrateHomeOptions): Promise
       await rmdir(inspection.target);
       targetRemoved = true;
     }
-    rootIdentity = lstatSync(staging, { bigint: true });
+    if (identity(staging, "directory") !== candidate.candidateRoot || existsSync(join(staging, HOME_MARKER)))
+      throw homeChangeError("verify_failed", "candidate_changed");
     await rename(staging, inspection.target);
-    published = true;
     const targetOwner = registerHome(inspection.target, options.targetElectron, true);
     if (!targetOwner) throw homeChangeError("verify_failed", "ownership");
     transfer.targetId = targetOwner.id;
 
-    const sourceLocalState = join(options.sourceElectron, "Local State");
-    if (existsSync(sourceLocalState)) {
+    if (candidate.localState !== null) {
       await mkdir(options.targetElectron, { recursive: true });
       const tempLocalState = `${targetLocalState}.${process.pid}.${randomUUID()}.tmp`;
       try {
         await copyFile(sourceLocalState, tempLocalState);
-        const expected = await digest(sourceLocalState);
+        const expected = candidate.localState;
         if ((await digest(tempLocalState)) !== expected) throw homeChangeError("verify_failed", "Local State");
         await rename(tempLocalState, targetLocalState);
-        copiedStateHash = expected;
       } catch (error) {
         await rm(tempLocalState, { force: true }).catch(() => {});
         throw error;
@@ -550,32 +714,14 @@ export async function migrateHomeDirectory(options: MigrateHomeOptions): Promise
       pendingLocalStateFrom: options.sourceElectron,
     });
   } catch (error) {
-    // If publishing the bootstrap pointer failed, withdraw only the directory we just published.
-    // An independently replaced target or modified candidate must survive; never recursively remove the public path.
-    let mayRemoveStaging = !published;
-    if (published && rootIdentity) {
-      const current = lstatSync(inspection.target, { bigint: true, throwIfNoEntry: false });
-      const sameOwner =
-        transfer.targetId === null || verifiedHome(inspection.target, options.targetElectron)?.id === transfer.targetId;
-      if (current?.isDirectory() && current.dev === rootIdentity.dev && current.ino === rootIdentity.ino && sameOwner) {
-        await rename(inspection.target, staging);
-        if (copiedStateHash && (await digest(targetLocalState)) === copiedStateHash) await unlink(targetLocalState);
-        if (transfer.targetId) await unlink(join(options.targetElectron, HOME_MARKER));
-        mayRemoveStaging = (await fingerprint(staging)) === (stagedFingerprint ?? destinationHash.digest("hex"));
-        await recordTransfer(options.targetElectron, {
-          ...transfer,
-          phase: "verified",
-          targetId: null,
-          removeOld: false,
-        });
-      }
-    }
-    if (mayRemoveStaging) await rm(staging, { recursive: true, force: true }).catch(() => {});
+    await recoverOutgoing(options.sourceHome, options.sourceElectron, options.bootstrapPath);
     if (targetRemoved && !existsSync(inspection.target)) {
       await mkdir(inspection.target, { recursive: true }).catch(() => {});
     }
     throw error;
   }
+  // The bootstrap pointer is committed. Never roll it back because retiring the intent failed.
+  await rm(outgoing, { force: true }).catch(() => {});
 }
 
 export interface SwitchHomeOptions {

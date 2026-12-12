@@ -18,7 +18,13 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
 import { completePendingLocalState, resolveDataPaths, runtimeDirForHome } from "./data-root.ts";
-import { finishHomeMigration, inspectTargetHome, migrateHomeDirectory, switchHomeDirectory } from "./home-migration.ts";
+import {
+  finishHomeMigration,
+  HomeTransferWarning,
+  inspectTargetHome,
+  migrateHomeDirectory,
+  switchHomeDirectory,
+} from "./home-migration.ts";
 import { registerHome, removableHome } from "./home-ownership.ts";
 
 function setup(t: TestContext, legacy = false) {
@@ -199,19 +205,44 @@ test("regular folders containing unrelated data get a child directory, even with
 });
 
 test("internal links move to the new home while external targets stay unchanged", async (t) => {
-  const { base, options } = setup(t);
+  const { base, options, boot } = setup(t);
   const external = join(base, "external");
   mkdirSync(external);
   const data = join(options.sourceHome, "data");
   mkdirSync(join(data, "assets"));
   symlinkSync(join(data, "assets"), join(data, "internal"), "junction");
   symlinkSync(external, join(data, "external"), "junction");
+  writeFileSync(join(external, "outside.txt"), "outside");
+  writeFileSync(join(data, "assets", "internal.txt"), "inside");
   await migrateHomeDirectory(options);
+  await finishHomeMigration(boot(), async () => {});
+  assert.equal(existsSync(options.sourceHome), false);
+  assert.equal(readFileSync(join(options.targetHome, "data", "internal", "internal.txt"), "utf8"), "inside");
+  assert.equal(readFileSync(join(options.targetHome, "data", "external", "outside.txt"), "utf8"), "outside");
   assert.equal(
     realpathSync.native(join(options.targetHome, "data", "internal")),
     join(options.targetHome, "data", "assets"),
   );
   assert.equal(realpathSync.native(join(options.targetHome, "data", "external")), external);
+});
+
+test("restarting in a partially cleaned target retains the remaining source and reports both locations once", async (t) => {
+  const { options, boot } = setup(t);
+  await migrateHomeDirectory(options);
+  const paths = boot();
+  const progress = join(options.targetElectron, "home-transfer.json");
+  const record = JSON.parse(readFileSync(progress, "utf8"));
+  writeFileSync(progress, JSON.stringify({ ...record, phase: "cleaning" }));
+  await assert.rejects(
+    finishHomeMigration(paths, async () => {}),
+    (error: unknown) =>
+      error instanceof HomeTransferWarning &&
+      error.detail.includes(options.sourceHome) &&
+      error.detail.includes(options.targetHome),
+  );
+  assert.equal(JSON.parse(readFileSync(progress, "utf8")).phase, "retained");
+  await finishHomeMigration(boot(), async () => assert.fail("no cleanup retry"));
+  assert.ok(existsSync(join(options.sourceHome, "data", "sokami.db")));
 });
 
 test("invalid profile data cannot commit the bootstrap pointer", async (t) => {

@@ -23,7 +23,12 @@ const zhCN = {
   "renderer.quit": "退出",
   "error.mainCrashed": "Sokami 遇到错误，需要关闭。详情在日志文件夹的 main 日志里。",
   "homeChange.title": "确认更改数据目录",
-  "homeChange.verifyFailed": "无法确认新目录中的凭据或完成旧数据清理。请保留两处数据，并检查主进程日志。",
+  "homeChange.failedTitle": "数据迁移未完成",
+  "homeChange.verifyFailed": "无法验证新目录中的数据或完成旧数据清理。请保留两处数据，并检查主进程日志。",
+  "homeChange.candidateRetained":
+    "仍在使用原目录。无法确认中断的迁移副本是否完整，已停止清理。请核对副本中的文件，选择空目录重试。\n\n原目录：{source}\n迁移副本：{target}",
+  "homeChange.cleanupInterrupted":
+    "正在使用新目录。原目录的清理已中断，不会自动继续删除。请核对两处内容后再处理原目录中的剩余文件。\n\n原目录：{source}\n新目录：{target}",
   "homeChange.migrateMessage": "将 Sokami 数据迁移到新目录并重启？",
   "homeChange.migrateRemoveMessage": "迁移数据并永久删除原数据目录？",
   "homeChange.switchMessage": "切换 Sokami 数据目录并重启？",
@@ -103,8 +108,13 @@ const enUS: Record<MainStringKey, string> = {
   "renderer.quit": "Quit",
   "error.mainCrashed": "Sokami encountered an error and needs to close. Details are in the main log file.",
   "homeChange.title": "Confirm Data Directory Change",
+  "homeChange.failedTitle": "Data migration incomplete",
+  "homeChange.candidateRetained":
+    "Sokami is still using the original folder. Cleanup stopped because the interrupted copy could not be verified. Review the files and retry with an empty folder.\n\nOriginal: {source}\nMigration copy: {target}",
+  "homeChange.cleanupInterrupted":
+    "Sokami is using the new folder. Cleanup of the original folder was interrupted and will not resume automatically. Compare both folders before removing any remaining files.\n\nOriginal: {source}\nNew: {target}",
   "homeChange.verifyFailed":
-    "Could not verify credentials or finish data cleanup. Keep both directories and check the main log.",
+    "Could not verify the migrated data or finish cleanup. Keep both directories and check the main log.",
   "homeChange.migrateMessage": "Migrate Sokami data to the new directory and restart?",
   "homeChange.migrateRemoveMessage": "Migrate data and permanently delete the original directory?",
   "homeChange.switchMessage": "Switch Sokami data directory and restart?",
