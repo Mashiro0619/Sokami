@@ -132,7 +132,16 @@ export function summarizeGitStatus(status: GitStatusResult | null): OverviewGitS
 
 /** Summarizes diagnostics errors and warnings for the active project. */
 export function summarizeDiagnostics(snapshot: ProjectDiagnosticsSnapshot | null): OverviewDiagnosticsSummary | null {
-  if (snapshot === null) return null;
+  if (
+    snapshot === null ||
+    !snapshot.updatedAt ||
+    snapshot.running ||
+    snapshot.stale ||
+    snapshot.runnerErrors?.length ||
+    !snapshot.runnersUsed.length ||
+    snapshot.coverage?.skipped
+  )
+    return null;
   return {
     errorCount: snapshot.errorCount,
     warningCount: snapshot.warningCount,

@@ -1,13 +1,15 @@
 // Contract of `@sokami/host-diagnostics`: Tier 1 static diagnostic runners.
 // Types and constants only.
 
-import type { ProjectId } from "@sokami/contracts";
+import type { ProjectId, SessionId } from "@sokami/contracts";
 
 export type DiagnosticSeverity = "error" | "warning" | "info" | "hint";
 export type DiagnosticRunnerOrigin = "project" | "path" | "custom";
 
 export interface DiagnosticItem {
   readonly id: string;
+  /** A prior result that could not be verified on this revision. */
+  readonly stale?: boolean;
   readonly filePath: string;
   readonly relPath: string;
   readonly line: number;
@@ -34,9 +36,27 @@ export interface DiagnosticRunnerError {
   readonly runnerId: string;
   readonly message: string;
   readonly timedOut?: boolean;
+  readonly filePath?: string;
+  readonly kind?: "truncated" | "parse" | "exit" | "interrupted" | "changed" | "io";
+}
+
+export interface DiagnosticTarget {
+  projectId: ProjectId;
+  /** Present only for a session bound to a managed worktree. */
+  sessionId?: SessionId;
+}
+
+export interface DiagnosticCoverage {
+  total: number;
+  checked: number;
+  pending: number;
+  skipped: number;
 }
 
 export interface ProjectDiagnosticsSnapshot {
+  readonly workspacePath: string;
+  readonly revision: number;
+  readonly coverage?: DiagnosticCoverage | undefined;
   readonly projectId: ProjectId;
   readonly updatedAt: number;
   readonly running: boolean;
@@ -44,6 +64,8 @@ export interface ProjectDiagnosticsSnapshot {
   readonly blockedProjectRunners: readonly string[];
   readonly runnersUsed: readonly string[];
   readonly runnerErrors?: readonly DiagnosticRunnerError[];
+  /** Retained diagnostics from a previous check whose replacement failed. */
+  readonly stale?: boolean;
   readonly items: readonly DiagnosticItem[];
   readonly errorCount: number;
   readonly warningCount: number;
@@ -66,19 +88,19 @@ declare module "@sokami/contracts" {
 
   interface Methods {
     "diagnostics/list": {
-      params: { projectId: ProjectId };
+      params: DiagnosticTarget;
       result: ProjectDiagnosticsSnapshot;
     };
     "diagnostics/run": {
-      params: { projectId: ProjectId; filePath?: string; runnerIds?: string[] };
+      params: DiagnosticTarget & { filePath?: string; runnerIds?: string[] };
       result: ProjectDiagnosticsSnapshot;
     };
     "diagnostics/runners": {
-      params: { projectId: ProjectId };
+      params: DiagnosticTarget;
       result: { runners: readonly DiagnosticRunnerInfo[] };
     };
     "diagnostics/setProjectTrust": {
-      params: { projectId: ProjectId; trusted: boolean };
+      params: DiagnosticTarget & { trusted: boolean };
       result: ProjectDiagnosticsSnapshot;
     };
   }

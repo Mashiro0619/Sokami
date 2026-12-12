@@ -1,13 +1,13 @@
 // DiagnosticsService: orchestrates Tier 1 static diagnostic runners and post-edit tool enrichment.
 
-import { existsSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { open, stat } from "node:fs/promises";
+import { resolve } from "node:path";
 import { type Context, Service } from "@deepseek-ai/cordis";
 import { type JsonObject, type ProjectId, SokamiError } from "@sokami/contracts";
 import type { ProjectService } from "@sokami/host-projects";
 import type { ToolResult } from "@sokami/host-tools/protocol";
-import { canonicalPathKey as canonicalExistingPathKey, isWithinPath } from "@sokami/text-io";
-import { finalizeDiagnostics, type RawDiagnostic } from "./parsers.ts";
+import { canonicalPathKey as canonicalExistingPathKey, isWithinPath, sha256Hex } from "@sokami/text-io";
+import { finalizeDiagnostics } from "./parsers.ts";
 import {
   type DiagnosticItem,
   type DiagnosticRunnerError,
@@ -77,400 +77,463 @@ function toJsonDiagnostics(items: readonly DiagnosticItem[]): JsonObject[] {
   }));
 }
 
+interface WorkspaceChecks {
+  key: string;
+  root: string;
+  projectId: ProjectId;
+  snapshot: ProjectDiagnosticsSnapshot;
+  files: Map<string, symbol>;
+  projectRun: Set<string> | undefined;
+}
+
+type InspectedFile = {
+  key: string;
+  filePath: string;
+  items: DiagnosticItem[];
+  errors: readonly DiagnosticRunnerError[];
+  runners: string[];
+  blocked: string[];
+  removed?: boolean;
+};
+
+// A small bounded read also detects equal-size rewrites with restored mtimes.
+async function revision(path: string): Promise<string | null> {
+  try {
+    const info = await stat(path, { bigint: true });
+    if (!info.isFile()) throw new Error("The diagnostic target is no longer a regular file");
+    const identity = `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+    if (info.size > 2097152n) return identity;
+    const handle = await open(path, "r");
+    try {
+      const bytes = Buffer.allocUnsafe(Number(info.size) + 1);
+      const read = await handle.read(bytes);
+      return `${identity}:${sha256Hex(bytes.subarray(0, read.bytesRead))}`;
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
 export class DiagnosticsService extends Service {
   private readonly deps: DiagnosticsServiceDeps;
-  private readonly snapshots = new Map<ProjectId, ProjectDiagnosticsSnapshot>();
-  private readonly trustGenerations = new Map<ProjectId, number>();
-
-  private getTrustGen(projectId: ProjectId): number {
-    return this.trustGenerations.get(projectId) ?? 0;
-  }
-
-  private bumpTrustGen(projectId: ProjectId): number {
-    const next = this.getTrustGen(projectId) + 1;
-    this.trustGenerations.set(projectId, next);
-    return next;
-  }
-  private readonly memoryTrusted = new Map<ProjectId, string>();
+  private readonly workspaces = new Map<string, WorkspaceChecks>();
+  private readonly waiting: Array<() => void> = [];
+  private runningFiles = 0;
+  private nextRevision = 0;
+  private memoryTrusted: Record<string, string> = {};
 
   constructor(ctx: Context, deps: DiagnosticsServiceDeps) {
     super(ctx, "diagnostics");
     this.deps = deps;
   }
 
+  private async schedule<T>(task: () => Promise<T>): Promise<T> {
+    if (this.runningFiles >= 3) await new Promise<void>((resume) => this.waiting.push(resume));
+    else this.runningFiles++;
+    try {
+      return await task();
+    } finally {
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.runningFiles--;
+    }
+  }
+
   private getProjectRoot(projectId: ProjectId): string {
     const project = this.deps.projects.get(projectId);
-    if (project === undefined || "removedAt" in project) {
-      throw new SokamiError(DiagnosticsErrorCode.projectNotFound, `Project "${projectId}" does not exist`);
-    }
+    if (!project || "removedAt" in project)
+      throw new SokamiError(DiagnosticsErrorCode.projectNotFound, "The project does not exist");
     return project.path;
   }
 
-  private readTrustedProjects(): Readonly<Record<string, string>> {
-    if (this.deps.getTrustedProjects !== undefined) {
-      return this.deps.getTrustedProjects();
-    }
-    return Object.fromEntries(this.memoryTrusted.entries());
+  private readTrustedProjects() {
+    return this.deps.getTrustedProjects?.() ?? this.memoryTrusted;
   }
-
   private writeTrustedProjects(next: Record<string, string>): void {
-    if (this.deps.setTrustedProjects !== undefined) {
-      this.deps.setTrustedProjects(next);
-      return;
-    }
-    this.memoryTrusted.clear();
-    for (const [key, value] of Object.entries(next)) {
-      this.memoryTrusted.set(key as ProjectId, value);
-    }
+    if (this.deps.setTrustedProjects) this.deps.setTrustedProjects(next);
+    else this.memoryTrusted = next;
   }
 
-  isProjectTrusted(projectId: ProjectId): boolean {
+  private key(projectId: ProjectId, root: string): string {
+    const main = this.getProjectRoot(projectId);
+    return normalizePathKey(main) === normalizePathKey(root)
+      ? projectId
+      : `${projectId}:${sha256Hex(Buffer.from(normalizePathKey(root)))}`;
+  }
+
+  isProjectTrusted(projectId: ProjectId, root?: string): boolean {
     const project = this.deps.projects.get(projectId);
-    if (project === undefined || "removedAt" in project) return false;
-    const stored = this.readTrustedProjects()[projectId];
-    return typeof stored === "string" && stored !== "" && stored === canonicalExistingPathKey(project.path);
+    if (!project || "removedAt" in project) return false;
+    const target = root ?? project.path;
+    const saved = this.readTrustedProjects()[this.key(projectId, target)];
+    return !!saved && saved === canonicalExistingPathKey(target);
   }
 
-  async setProjectTrust(projectId: ProjectId, trusted: boolean): Promise<ProjectDiagnosticsSnapshot> {
-    const root = this.getProjectRoot(projectId);
-    this.bumpTrustGen(projectId);
+  private scope(projectId: ProjectId, override?: string): WorkspaceChecks {
+    const root = override ?? this.getProjectRoot(projectId);
+    const key = this.key(projectId, root);
+    const existing = this.workspaces.get(key);
+    const projectTrusted = this.isProjectTrusted(projectId, root);
+    if (existing && existing.snapshot.projectTrusted === projectTrusted) return existing;
+    const state: WorkspaceChecks = {
+      key,
+      root,
+      projectId,
+      files: new Map(),
+      projectRun: undefined,
+      snapshot: {
+        projectId,
+        workspacePath: root,
+        revision: ++this.nextRevision,
+        updatedAt: 0,
+        running: false,
+        projectTrusted,
+        blockedProjectRunners: [],
+        runnersUsed: [],
+        items: [],
+        errorCount: 0,
+        warningCount: 0,
+      },
+    };
+    this.workspaces.set(key, state);
+    return state;
+  }
+
+  private current(state: WorkspaceChecks): boolean {
+    return (
+      this.workspaces.get(state.key) === state &&
+      this.deps.isEnabled() &&
+      state.snapshot.projectTrusted === this.isProjectTrusted(state.projectId, state.root)
+    );
+  }
+
+  private publish(state: WorkspaceChecks, patch: Partial<ProjectDiagnosticsSnapshot>): ProjectDiagnosticsSnapshot {
+    const snapshot = {
+      ...state.snapshot,
+      ...patch,
+      ...(patch.items ? { ...countBySeverity(patch.items), stale: patch.items.some((item) => item.stale) } : {}),
+      revision: ++this.nextRevision,
+      running: !!state.projectRun || state.files.size > 0,
+    };
+    state.snapshot = snapshot;
+    this.deps.notifyUpdated(snapshot);
+    return snapshot;
+  }
+
+  async setProjectTrust(
+    projectId: ProjectId,
+    trusted: boolean,
+    rootOverride?: string,
+  ): Promise<ProjectDiagnosticsSnapshot> {
+    const state = this.scope(projectId, rootOverride);
     const next = { ...this.readTrustedProjects() };
     if (trusted) {
-      next[projectId] = canonicalExistingPathKey(root);
-    } else {
-      delete next[projectId];
-    }
+      const canonical = canonicalExistingPathKey(state.root);
+      if (!canonical)
+        throw new SokamiError(DiagnosticsErrorCode.invalidPath, "The diagnostic workspace is unavailable");
+      next[state.key] = canonical;
+    } else delete next[state.key];
     this.writeTrustedProjects(next);
-
-    const prev = this.list(projectId);
-    const snap: ProjectDiagnosticsSnapshot = trusted
-      ? {
-          ...prev,
-          projectTrusted: true,
-          blockedProjectRunners: [],
-        }
-      : {
-          projectId,
-          updatedAt: prev.updatedAt,
-          running: false,
-          projectTrusted: false,
-          blockedProjectRunners: [],
-          runnersUsed: [],
-          items: [],
-          errorCount: 0,
-          warningCount: 0,
-        };
-    this.snapshots.set(projectId, snap);
-    this.deps.notifyUpdated(snap);
-    return snap;
+    this.workspaces.delete(state.key);
+    return this.publish(this.scope(projectId, rootOverride), {});
   }
 
   private findProjectIdByPath(dirPath: string): ProjectId | null {
-    const norm = normalizePathKey(dirPath);
-    let bestId: ProjectId | null = null;
-    let bestLen = -1;
+    let best: ProjectId | null = null,
+      bestLength = -1;
     for (const project of this.deps.projects.list()) {
-      const pNorm = normalizePathKey(project.path);
-      const matches =
-        norm === pNorm ||
-        (pNorm.endsWith("\\") || pNorm.endsWith("/")
-          ? norm.startsWith(pNorm)
-          : norm.startsWith(`${pNorm}\\`) || norm.startsWith(`${pNorm}/`));
-      if (matches && pNorm.length > bestLen) {
-        bestId = project.id;
-        bestLen = pNorm.length;
+      if (project.path.length > bestLength && isWithinPath(dirPath, project.path)) {
+        best = project.id;
+        bestLength = project.path.length;
       }
     }
-    return bestId;
+    return best;
   }
 
-  list(projectId: ProjectId): ProjectDiagnosticsSnapshot {
-    this.getProjectRoot(projectId);
-    const projectTrusted = this.isProjectTrusted(projectId);
-    const existing = this.snapshots.get(projectId);
-    if (existing !== undefined) {
-      return existing.projectTrusted === projectTrusted ? existing : { ...existing, projectTrusted };
-    }
-    return {
-      projectId,
-      updatedAt: 0,
-      running: false,
-      projectTrusted,
-      blockedProjectRunners: [],
-      runnersUsed: [],
-      items: [],
-      errorCount: 0,
-      warningCount: 0,
-    };
+  list(projectId: ProjectId, root?: string): ProjectDiagnosticsSnapshot {
+    return this.scope(projectId, root).snapshot;
+  }
+  async runners(projectId: ProjectId, root?: string): Promise<readonly DiagnosticRunnerInfo[]> {
+    return (await detectProjectRunners(this.scope(projectId, root).root, this.deps.getCustomCommand())).infos;
   }
 
-  async runners(projectId: ProjectId): Promise<readonly DiagnosticRunnerInfo[]> {
-    const root = this.getProjectRoot(projectId);
-    const detected = await detectProjectRunners(root, this.deps.getCustomCommand());
-    return detected.infos;
+  private auth(state: WorkspaceChecks): RunnerExecutionAuthorization {
+    const trusted = state.snapshot.projectTrusted;
+    return { allowProjectBinaries: trusted, allowProjectCode: trusted };
   }
 
   async run(
     projectId: ProjectId,
-    options?: { filePath?: string; runnerIds?: readonly string[]; rootOverride?: string },
+    options?: { filePath?: string; runnerIds?: readonly string[]; rootOverride?: string | undefined },
   ): Promise<ProjectDiagnosticsSnapshot> {
-    const projectRoot = this.getProjectRoot(projectId);
-    const root = options?.rootOverride ?? projectRoot;
-    const trustGen = this.getTrustGen(projectId);
-    const projectTrusted = this.isProjectTrusted(projectId);
-    if (!this.deps.isEnabled()) {
-      return this.commitSnapshot(projectId, [], [], { projectTrusted, blockedProjectRunners: [] });
-    }
-
-    let targetAbsFile: string | undefined;
-    if (options?.filePath !== undefined) {
-      targetAbsFile = resolve(root, options.filePath);
-      if (!isPathInsideRoot(root, targetAbsFile)) {
-        throw new SokamiError(DiagnosticsErrorCode.invalidPath, `File "${options.filePath}" is outside project root`, {
-          details: { projectId, filePath: options.filePath },
-        });
-      }
-    }
-
-    const authorization: RunnerExecutionAuthorization = {
-      allowProjectBinaries: projectTrusted,
-      allowProjectCode: projectTrusted,
-    };
-
-    if (!projectTrusted) {
+    const state = this.scope(projectId, options?.rootOverride);
+    if (!this.deps.isEnabled()) return state.snapshot;
+    const { root } = state;
+    const file = options?.filePath === undefined ? undefined : resolve(root, options.filePath);
+    if (file && !isPathInsideRoot(root, file))
+      throw new SokamiError(DiagnosticsErrorCode.invalidPath, "The file is outside the workspace");
+    const auth = this.auth(state);
+    if (!state.snapshot.projectTrusted) {
       const detected = await detectProjectRunners(root, this.deps.getCustomCommand());
-      const authorized = authorizeDiagnosticRunners(detected, authorization);
-      const requestedFilter =
-        options?.runnerIds !== undefined && options.runnerIds.length > 0 ? new Set(options.runnerIds) : null;
-      const blocked = authorized.blocked.filter((id) => requestedFilter === null || requestedFilter.has(id));
-      if (blocked.length > 0) {
-        if (this.getTrustGen(projectId) === trustGen) {
-          const prev = this.list(projectId);
-          const blockedSnap: ProjectDiagnosticsSnapshot = {
-            ...prev,
-            running: false,
-            projectTrusted: false,
-            blockedProjectRunners: blocked,
-          };
-          this.snapshots.set(projectId, blockedSnap);
-          this.deps.notifyUpdated(blockedSnap);
-        }
+      if (!this.current(state)) return this.list(projectId, root);
+      const blocked = authorizeDiagnosticRunners(detected, auth).blocked.filter(
+        (id) => !options?.runnerIds?.length || options.runnerIds.includes(id),
+      );
+      if (blocked.length) {
+        this.publish(state, { blockedProjectRunners: blocked });
         throw new SokamiError(
           DiagnosticsErrorCode.projectUntrusted,
-          `Project diagnostics require explicit trust before running project executables (${blocked.join(", ")})`,
+          "The workspace requires trust to run these checks",
           { details: { projectId, blockedRunners: blocked } },
         );
       }
     }
-
-    if (this.getTrustGen(projectId) !== trustGen) {
-      return this.list(projectId);
+    if (file) {
+      await this.checkFiles(state, [file]);
+      return this.list(projectId, root);
     }
-    const prev = this.list(projectId);
-    const runningSnap: ProjectDiagnosticsSnapshot = { ...prev, running: true, projectTrusted };
-    this.snapshots.set(projectId, runningSnap);
-    this.deps.notifyUpdated(runningSnap);
-
+    // A later per-file check owns its paths even if this project scan finishes last.
+    const excluded = new Set(state.files.keys());
+    state.projectRun = excluded;
+    this.publish(state, {});
     try {
-      if (targetAbsFile !== undefined) {
-        const targetKey = normalizePathKey(targetAbsFile);
-        const kept = prev.items.filter((item) => normalizePathKey(item.filePath) !== targetKey);
-        if (!existsSync(targetAbsFile)) {
-          const merged = finalizeDiagnostics(projectRoot, kept);
-          return this.commitSnapshot(projectId, prev.runnersUsed, merged, {
-            projectTrusted,
-            blockedProjectRunners: prev.blockedProjectRunners,
-            ...(prev.runnerErrors !== undefined ? { runnerErrors: prev.runnerErrors } : {}),
-          });
-        }
-        const { runnersUsed, blockedRunners, items } = await this.diagnoseSingleFile(
-          root,
-          targetAbsFile,
-          authorization,
-        );
-        if (this.getTrustGen(projectId) !== trustGen) {
-          return this.list(projectId);
-        }
-        const mergedRunners = Array.from(new Set([...prev.runnersUsed, ...runnersUsed]));
-        const merged = finalizeDiagnostics(root, [...kept, ...items]);
-        return this.commitSnapshot(projectId, mergedRunners, merged, {
-          projectTrusted,
-          blockedProjectRunners: blockedRunners,
-          ...(prev.runnerErrors !== undefined ? { runnerErrors: prev.runnerErrors } : {}),
-        });
+      const result = await runProjectDiagnostics(root, this.deps.getCustomCommand(), auth, options?.runnerIds);
+      if (!this.current(state) || state.projectRun !== excluded) return this.list(projectId, root);
+      const previous = state.snapshot;
+      const failures = result.runnerErrors;
+      const completed = new Set(result.runnersUsed.filter((id) => !failures.some((error) => error.runnerId === id)));
+      const keep: DiagnosticItem[] = [];
+      for (const item of previous.items) {
+        if (
+          excluded.has(normalizePathKey(item.filePath)) ||
+          (options?.runnerIds?.length && !options.runnerIds.includes(item.source))
+        )
+          keep.push(item);
+        else if (!completed.has(item.source)) keep.push({ ...item, stale: true });
       }
-
-      const res = await runProjectDiagnostics(root, this.deps.getCustomCommand(), authorization, options?.runnerIds);
-      if (this.getTrustGen(projectId) !== trustGen) {
-        return this.list(projectId);
-      }
-      const finalized = finalizeDiagnostics(root, res.items);
-      return this.commitSnapshot(projectId, res.runnersUsed, finalized, {
-        projectTrusted,
-        blockedProjectRunners: res.blockedRunners,
-        runnerErrors: res.runnerErrors,
+      const fresh = finalizeDiagnostics(root, result.items).filter(
+        (item) => !excluded.has(normalizePathKey(item.filePath)) && isPathInsideRoot(root, item.filePath),
+      );
+      const errors = [
+        ...(previous.runnerErrors ?? []).filter((e) => e.filePath && excluded.has(normalizePathKey(e.filePath))),
+        ...failures,
+      ];
+      state.projectRun = undefined;
+      return this.publish(state, {
+        updatedAt: Date.now(),
+        runnersUsed: result.runnersUsed,
+        blockedProjectRunners: result.blockedRunners,
+        items: finalizeDiagnostics(root, [...fresh, ...keep]),
+        runnerErrors: errors,
+        ...(state.files.size ? {} : { coverage: undefined }),
       });
     } catch (error) {
-      if (this.getTrustGen(projectId) === trustGen) {
-        const restored: ProjectDiagnosticsSnapshot = { ...prev, running: false, projectTrusted };
-        this.snapshots.set(projectId, restored);
-        this.deps.notifyUpdated(restored);
+      if (this.current(state) && state.projectRun === excluded) {
+        state.projectRun = undefined;
+        this.publish(state, {
+          items: state.snapshot.items.map((item) =>
+            excluded.has(normalizePathKey(item.filePath)) ? item : { ...item, stale: true },
+          ),
+          runnerErrors: [
+            { runnerId: "project", kind: "io", message: error instanceof Error ? error.message : String(error) },
+          ],
+        });
       }
       throw error;
     }
   }
 
-  /** Runs fast Tier 1 static diagnostics on one file, enforcing execution authorization. */
-  async diagnoseSingleFile(
-    projectRoot: string,
-    absFilePath: string,
-    authorization: RunnerExecutionAuthorization,
-  ): Promise<{ runnersUsed: string[]; blockedRunners: string[]; items: RawDiagnostic[] }> {
+  async diagnoseSingleFile(root: string, file: string, authorization: RunnerExecutionAuthorization) {
     const runFast = this.deps.runFastFile ?? runFastFileDiagnostics;
-    return runFast(projectRoot, absFilePath, this.deps.getCustomCommand(), authorization);
+    return runFast(root, file, this.deps.getCustomCommand(), authorization);
   }
 
-  /**
-   * Post-execute hook for `edit` and `write` tools:
-   * - Enforces project trust before executing project-local binaries or project-code diagnostic runners.
-   * - Runs authorized fast single-file static diagnostics on modified files.
-   * - Updates cached project snapshot & notifies clients.
-   * - Enriches `result.content` & `result.details.diagnostics` when errors/warnings exist.
-   */
-  async enrichAfterEdit(cwd: string, modifiedPaths: readonly string[], result: ToolResult): Promise<ToolResult> {
-    if (!this.deps.isEnabled() || !this.deps.isAutoAfterEdit() || result.isError || modifiedPaths.length === 0) {
-      return result;
+  private async inspect(
+    root: string,
+    filePath: string,
+    auth: RunnerExecutionAuthorization,
+    active?: () => boolean,
+  ): Promise<InspectedFile> {
+    const key = normalizePathKey(filePath);
+    const blank: InspectedFile = { key, filePath, items: [], errors: [], runners: [], blocked: [] };
+    try {
+      if (!isPathInsideRoot(root, filePath)) throw new Error("File is outside the diagnostic workspace");
+      const before = await revision(filePath);
+      if (before === null) return { ...blank, removed: true };
+      if (active && !active()) return blank;
+      const result = await this.diagnoseSingleFile(root, filePath, auth);
+      if (!isPathInsideRoot(root, filePath) || before !== (await revision(filePath))) {
+        return {
+          ...blank,
+          errors: [{ runnerId: "file", kind: "changed", message: "File changed while checking", filePath }],
+        };
+      }
+      const items = finalizeDiagnostics(root, result.items).filter((item) => normalizePathKey(item.filePath) === key);
+      return {
+        ...blank,
+        items,
+        errors: result.runnerErrors?.map((error) => ({ ...error, filePath })) ?? [],
+        runners: result.runnersUsed,
+        blocked: result.blockedRunners,
+      };
+    } catch (error) {
+      return {
+        ...blank,
+        errors: [
+          { runnerId: "file", kind: "io", message: error instanceof Error ? error.message : String(error), filePath },
+        ],
+      };
     }
+  }
 
-    const projectId = this.findProjectIdByPath(cwd);
-    const trustGen = projectId !== null ? this.getTrustGen(projectId) : 0;
-    const root = projectId !== null ? this.getProjectRoot(projectId) : cwd;
-    const projectTrusted = projectId !== null && this.isProjectTrusted(projectId);
-    const authorization: RunnerExecutionAuthorization = {
-      allowProjectBinaries: projectTrusted,
-      allowProjectCode: projectTrusted,
-    };
-
-    const allRaw: RawDiagnostic[] = [];
-    const runnersSet = new Set<string>();
-    const blockedSet = new Set<string>();
-    const modifiedKeys = new Set<string>();
-
-    for (const rawPath of modifiedPaths.slice(0, 5)) {
-      const absFile = resolve(root, rawPath);
-      modifiedKeys.add(normalizePathKey(absFile));
-      const { runnersUsed, blockedRunners, items } = await this.diagnoseSingleFile(root, absFile, authorization);
-      for (const r of runnersUsed) runnersSet.add(r);
-      for (const b of blockedRunners) blockedSet.add(b);
-      allRaw.push(...items);
+  private async checkFiles(state: WorkspaceChecks, paths: readonly string[]): Promise<DiagnosticItem[]> {
+    const files = new Map<string, string>();
+    for (const path of paths) {
+      const file = resolve(state.root, path);
+      files.set(normalizePathKey(file), file);
     }
-
-    const fileDiagnostics = finalizeDiagnostics(root, allRaw);
-
-    if (projectId !== null && this.getTrustGen(projectId) === trustGen) {
-      const prev = this.list(projectId);
-      const kept = prev.items.filter((item) => !modifiedKeys.has(normalizePathKey(item.filePath)));
-      const merged = finalizeDiagnostics(root, [...kept, ...fileDiagnostics]);
-      const mergedRunners = Array.from(new Set([...prev.runnersUsed, ...runnersSet]));
-      this.commitSnapshot(projectId, mergedRunners, merged, {
-        projectTrusted,
-        blockedProjectRunners: [...blockedSet],
-        ...(prev.runnerErrors !== undefined ? { runnerErrors: prev.runnerErrors } : {}),
-        preserveUpdatedAt: runnersSet.size === 0 && blockedSet.size > 0 && prev.updatedAt === 0,
+    if (!files.size) return [];
+    const token = Symbol();
+    const coverage = state.files.size ? state.snapshot.coverage : undefined;
+    for (const key of files.keys()) {
+      state.files.set(key, token);
+      state.projectRun?.add(key);
+    }
+    this.publish(state, {
+      coverage: {
+        total: (coverage?.checked ?? 0) + (coverage?.skipped ?? 0) + state.files.size,
+        checked: coverage?.checked ?? 0,
+        skipped: coverage?.skipped ?? 0,
+        pending: state.files.size,
+      },
+    });
+    const auth = this.auth(state);
+    const targets = Array.from(files);
+    const collected: DiagnosticItem[] = [];
+    for (let offset = 0; offset < targets.length; offset += 6) {
+      if (!this.current(state)) return [];
+      const finished = await Promise.all(
+        targets.slice(offset, offset + 6).map(([key, file]) =>
+          this.schedule(async () => {
+            const active = () => this.current(state) && state.files.get(key) === token;
+            if (!active()) return null;
+            return this.inspect(state.root, file, auth, active);
+          }),
+        ),
+      );
+      if (!this.current(state)) return [];
+      const batch = new Map<string, InspectedFile>();
+      for (const file of finished) {
+        if (!file || state.files.get(file.key) !== token) continue;
+        batch.set(file.key, file);
+        state.files.delete(file.key);
+      }
+      if (!batch.size) continue;
+      // Merge against the latest snapshot, not the snapshot captured before spawning the checkers.
+      const prior = state.snapshot;
+      const kept: DiagnosticItem[] = [];
+      const fresh: DiagnosticItem[] = [];
+      for (const item of prior.items) {
+        const file = batch.get(normalizePathKey(item.filePath));
+        if (!file) kept.push(item);
+        else if (
+          !file.removed &&
+          (!file.runners.includes(item.source) || file.errors.some((err) => err.runnerId === item.source))
+        )
+          kept.push({ ...item, stale: true });
+      }
+      const errors = (prior.runnerErrors ?? []).filter((e) => !e.filePath || !batch.has(normalizePathKey(e.filePath)));
+      const used = new Set(prior.runnersUsed);
+      const blocked = new Set(prior.blockedProjectRunners);
+      let checked = prior.coverage?.checked ?? 0,
+        skipped = prior.coverage?.skipped ?? 0;
+      for (const file of batch.values()) {
+        for (const id of file.runners) used.add(id);
+        for (const id of file.blocked) blocked.add(id);
+        if (file.removed || (file.runners.length > 0 && !file.errors.length)) checked++;
+        else skipped++;
+        errors.push(...file.errors);
+        fresh.push(...file.items);
+        collected.push(...file.items);
+      }
+      this.publish(state, {
+        updatedAt: checked > 0 || errors.length ? Date.now() : prior.updatedAt,
+        items: finalizeDiagnostics(state.root, [...fresh, ...kept]),
+        runnersUsed: Array.from(used),
+        blockedProjectRunners: Array.from(blocked),
+        runnerErrors: errors,
+        coverage: { total: checked + skipped + state.files.size, checked, skipped, pending: state.files.size },
       });
     }
+    return collected;
+  }
 
-    const notable = fileDiagnostics.filter((item) => item.severity === "error" || item.severity === "warning");
-    if (notable.length === 0) return result;
-
-    const summaryText = formatDiagnosticsForModel(notable);
-    const nextContent = [...result.content];
-    const lastTextIdx = nextContent.findLastIndex((part) => part.type === "text");
-    if (lastTextIdx !== -1) {
-      const prevPart = nextContent[lastTextIdx];
-      if (prevPart !== undefined && prevPart.type === "text") {
-        nextContent[lastTextIdx] = { type: "text", text: `${prevPart.text}${summaryText}` };
-      }
+  async enrichAfterEdit(
+    cwd: string,
+    modifiedPaths: readonly string[],
+    result: ToolResult,
+    explicitProjectId?: ProjectId | null,
+    workspaceRoot?: string,
+  ): Promise<ToolResult> {
+    if (!this.deps.isEnabled() || !this.deps.isAutoAfterEdit() || result.isError || !modifiedPaths.length)
+      return result;
+    const projectId = explicitProjectId === undefined ? this.findProjectIdByPath(cwd) : explicitProjectId;
+    const files = modifiedPaths.map((path) => resolve(cwd, path));
+    let diagnostics: DiagnosticItem[] = [];
+    if (projectId) {
+      const state = this.scope(projectId, workspaceRoot);
+      diagnostics = await this.checkFiles(state, files);
     } else {
-      nextContent.push({ type: "text", text: summaryText.trimStart() });
+      for (const file of files) {
+        const inspected = await this.schedule(() =>
+          this.inspect(workspaceRoot ?? cwd, file, { allowProjectBinaries: false, allowProjectCode: false }),
+        );
+        diagnostics.push(...inspected.items);
+      }
     }
-
-    return {
-      ...result,
-      content: nextContent,
-      details: {
-        ...(result.details ?? {}),
-        diagnostics: toJsonDiagnostics(notable),
-      },
-    };
+    const notable = diagnostics.filter((item) => item.severity === "error" || item.severity === "warning");
+    if (!notable.length) return result;
+    const summaryText = formatDiagnosticsForModel(notable);
+    const content = [...result.content];
+    const idx = content.findLastIndex((part) => part.type === "text");
+    const part = content[idx];
+    if (part?.type === "text") content[idx] = { type: "text", text: part.text + summaryText };
+    else content.push({ type: "text", text: summaryText.trimStart() });
+    return { ...result, content, details: { ...result.details, diagnostics: toJsonDiagnostics(notable) } };
   }
 
   dropProject(projectId: ProjectId): void {
-    this.bumpTrustGen(projectId);
-    this.snapshots.delete(projectId);
-    const existing = this.readTrustedProjects();
-    if (projectId in existing) {
-      const next = { ...existing };
-      delete next[projectId];
-      this.writeTrustedProjects(next);
+    for (const [key, state] of this.workspaces) if (state.projectId === projectId) this.workspaces.delete(key);
+    const next = { ...this.readTrustedProjects() };
+    let changed = false;
+    for (const key of Object.keys(next)) {
+      if (key !== projectId && !key.startsWith(`${projectId}:`)) continue;
+      delete next[key];
+      changed = true;
     }
+    if (changed) this.writeTrustedProjects(next);
   }
 
-  /** Silently refreshes diagnostics for one saved/reverted file (including deleting stale items when removed). */
-  async refreshFile(projectId: ProjectId, absFilePath: string, rootOverride?: string): Promise<void> {
+  reset(): void {
+    this.workspaces.clear();
+  }
+
+  async refreshFile(projectId: ProjectId, file: string, rootOverride?: string): Promise<void> {
     if (!this.deps.isEnabled() || !this.deps.isAutoAfterEdit()) return;
-    if (!this.isProjectTrusted(projectId)) return;
-    try {
-      const projectRoot = this.getProjectRoot(projectId);
-      const effectiveRoot =
-        rootOverride ?? (isPathInsideRoot(projectRoot, absFilePath) ? projectRoot : dirname(absFilePath));
-      await this.run(projectId, {
-        filePath: absFilePath,
-        ...(effectiveRoot !== projectRoot ? { rootOverride: effectiveRoot } : {}),
-      });
-    } catch {
-      // Background refresh must not throw unhandled rejections on transient file delete or disconnect.
-    }
+    await this.checkFiles(this.scope(projectId, rootOverride), [file]);
   }
 
-  /** Refreshes diagnostics for edited/reverted files belonging to a registered trusted project (or removes deleted ones). */
-  async refreshFilesInDir(cwd: string, absFilePaths: readonly string[], explicitProjectId?: ProjectId): Promise<void> {
-    if (!this.deps.isEnabled() || !this.deps.isAutoAfterEdit() || absFilePaths.length === 0) return;
+  async refreshFilesInDir(cwd: string, paths: readonly string[], explicitProjectId?: ProjectId): Promise<void> {
+    if (!this.deps.isEnabled() || !this.deps.isAutoAfterEdit() || !paths.length) return;
     const projectId = explicitProjectId ?? this.findProjectIdByPath(cwd);
-    if (projectId === null || !this.isProjectTrusted(projectId)) return;
-    const projectRoot = this.getProjectRoot(projectId);
-    const rootOverride = isPathInsideRoot(projectRoot, cwd) ? undefined : cwd;
-    for (const filePath of absFilePaths.slice(0, 12)) {
-      await this.refreshFile(projectId, filePath, rootOverride);
-    }
-  }
-
-  private commitSnapshot(
-    projectId: ProjectId,
-    runnersUsed: readonly string[],
-    items: readonly DiagnosticItem[],
-    meta: {
-      readonly projectTrusted: boolean;
-      readonly blockedProjectRunners: readonly string[];
-      readonly runnerErrors?: readonly DiagnosticRunnerError[];
-      readonly preserveUpdatedAt?: boolean;
-    },
-  ): ProjectDiagnosticsSnapshot {
-    const { errorCount, warningCount } = countBySeverity(items);
-    const snap: ProjectDiagnosticsSnapshot = {
-      projectId,
-      updatedAt: meta.preserveUpdatedAt === true ? 0 : Date.now(),
-      running: false,
-      projectTrusted: meta.projectTrusted,
-      blockedProjectRunners: meta.blockedProjectRunners,
-      runnersUsed,
-      ...(meta.runnerErrors !== undefined && meta.runnerErrors.length > 0 ? { runnerErrors: meta.runnerErrors } : {}),
-      items,
-      errorCount,
-      warningCount,
-    };
-    this.snapshots.set(projectId, snap);
-    this.deps.notifyUpdated(snap);
-    return snap;
+    if (!projectId) return;
+    const root = explicitProjectId ? cwd : this.getProjectRoot(projectId);
+    await this.checkFiles(
+      this.scope(projectId, root),
+      paths.map((file) => resolve(cwd, file)),
+    );
   }
 }

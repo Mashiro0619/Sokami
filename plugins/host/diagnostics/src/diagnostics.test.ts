@@ -25,6 +25,7 @@ import {
   authorizeDiagnosticRunners,
   buildSafeDiagnosticEnv,
   detectProjectRunners,
+  detectRunnerError,
   resolveSafeSubprocessLaunch,
   runFastFileDiagnostics,
   runnerRequiresTrust,
@@ -112,6 +113,34 @@ describe("@sokami/host-diagnostics parsers", () => {
     assert.equal(generic[0]?.code, "E1");
   });
 
+  it("accepts only recognized statuses with findings and distinguishes malformed and incomplete results", () => {
+    const exit = (code: number | null) => ({ code, stdout: "", stderr: "", timedOut: false });
+    for (const [runner, status] of [
+      ["eslint", 1],
+      ["biome", 1],
+      ["ruff", 1],
+      ["tsc", 2],
+      ["cargo", 101],
+      ["go", 1],
+    ] as const) {
+      assert.equal(detectRunnerError(runner, exit(status), 1), null);
+      assert.equal(detectRunnerError(runner, exit(status), 0)?.kind, "exit");
+    }
+    for (const [runner, status] of [
+      ["eslint", 2],
+      ["ruff", 2],
+      ["custom", 1],
+      ["unknown", 1],
+    ] as const)
+      assert.equal(detectRunnerError(runner, exit(status), 1)?.kind, "exit");
+    assert.equal(detectRunnerError("biome", exit(null), 1)?.kind, "interrupted");
+    assert.equal(detectRunnerError("biome", { ...exit(0), truncated: true }, 1)?.kind, "truncated");
+    assert.equal(detectRunnerError("biome", { ...exit(1), timedOut: true }, 1)?.timedOut, true);
+    assert.equal(detectRunnerError("biome", { ...exit(0), stdout: "{" }, 0)?.kind, "parse");
+    assert.equal(detectRunnerError("biome", { ...exit(0), stdout: '{"diagnostics":[]}' }, 0), null);
+    assert.equal(parseBiomeRdjson('{"diagnostics":[{"message":"format"}]}', "src/a.ts")[0]?.filePath, "src/a.ts");
+  });
+
   it("deduplicates and orders errors before warnings", () => {
     const items = finalizeDiagnostics("D:/repo", [
       { filePath: "src/b.ts", line: 1, severity: "warning", message: "warn", source: "biome" },
@@ -126,6 +155,156 @@ describe("@sokami/host-diagnostics parsers", () => {
 });
 
 describe("@sokami/host-diagnostics service post-edit enrichment", () => {
+  it("keeps per-file ownership, rejects late and externally changed results, and isolates worktree trust", async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "sokami-checks-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const tree = join(root, "tree");
+    await mkdir(tree);
+    const a = join(root, "a.ts"),
+      b = join(root, "b.ts"),
+      other = join(tree, "a.ts");
+    await Promise.all([a, b, other].map((path) => writeFile(path, "A")));
+    const project = {
+      id: newId("prj"),
+      path: root,
+      name: "test",
+      folderStatus: "available" as const,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const id = project.id;
+    const pause = () => ({ entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() });
+    let gate = pause(),
+      hold = true,
+      round = 0,
+      fail = false;
+    const notifications: ProjectDiagnosticsSnapshot[] = [];
+    const service = new DiagnosticsService(new Context(), {
+      projects: { get: () => project, list: () => [project] },
+      isEnabled: () => true,
+      isAutoAfterEdit: () => true,
+      getCustomCommand: () => "",
+      notifyUpdated: (s) => notifications.push(s),
+      runFastFile: async (_root, filePath, _cmd, auth) => {
+        const message = String(++round);
+        if (hold && filePath === a) {
+          hold = false;
+          gate.entered.resolve();
+          await gate.release.promise;
+        }
+        if (!auth.allowProjectCode) return { runnersUsed: [], blockedRunners: ["biome"], items: [] };
+        if (fail)
+          return {
+            runnersUsed: ["biome"],
+            blockedRunners: [],
+            items: [],
+            runnerErrors: [{ runnerId: "biome", kind: "exit", message: "failed" }],
+          };
+        return {
+          runnersUsed: ["biome"],
+          blockedRunners: [],
+          items: [{ filePath, severity: "error", message, line: 1, source: "biome" }],
+        };
+      },
+    });
+    await service.setProjectTrust(id, true);
+    const first = service.refreshFile(id, a);
+    await gate.entered.promise;
+    await service.refreshFile(id, b);
+    assert.equal(service.list(id).running, true);
+    assert.deepEqual(service.list(id).coverage, { total: 2, checked: 1, pending: 1, skipped: 0 });
+    gate.release.resolve();
+    await first;
+    assert.deepEqual(
+      service.list(id).items.map((item) => item.message),
+      ["1", "2"],
+    );
+    assert.equal(service.list(id).running, false);
+
+    gate = pause();
+    hold = true;
+    const late = service.refreshFile(id, a);
+    await gate.entered.promise;
+    await service.refreshFile(id, a);
+    gate.release.resolve();
+    await late;
+    assert.equal(service.list(id).items[0]?.message, "4");
+    gate = pause();
+    hold = true;
+    const stale = service.refreshFile(id, a);
+    await gate.entered.promise;
+    await writeFile(a, "B");
+    gate.release.resolve();
+    await stale;
+    const snapshot = service.list(id);
+    assert.equal(snapshot.runnerErrors?.[0]?.kind, "changed");
+    assert.equal(snapshot.stale, true);
+    assert.equal(snapshot.items[0]?.message, "4");
+    assert.equal(snapshot.items[0]?.stale, true);
+    assert.equal(snapshot.items[1]?.stale, undefined);
+    fail = true;
+    await service.refreshFile(id, a);
+    assert.equal(service.list(id).runnerErrors?.[0]?.kind, "exit");
+    assert.equal(service.list(id).items[0]?.message, "4");
+    fail = false;
+    await service.refreshFile(id, a);
+    assert.equal(service.list(id).stale, false);
+    assert.equal(service.list(id).runnerErrors?.length, 0);
+    assert.equal(service.isProjectTrusted(id, tree), false);
+    await service.refreshFile(id, other, tree);
+    assert.deepEqual(service.list(id, tree).blockedProjectRunners, ["biome"]);
+    await service.setProjectTrust(id, true, tree);
+    await service.refreshFile(id, other, tree);
+    assert.equal(service.list(id, tree).items[0]?.filePath, other);
+    assert.equal(service.list(id).items[0]?.filePath, a);
+    await service.setProjectTrust(id, false, tree);
+    assert.equal(service.list(id, tree).items.length, 0);
+    assert.equal(service.list(id).items.length, 2);
+    assert.ok(notifications.every((s, i) => !i || s.revision > (notifications[i - 1]?.revision ?? 0)));
+    await rm(a);
+    await service.refreshFile(id, a);
+    assert.equal(service.list(id).items.length, 1);
+  });
+
+  it("checks all unique paths across several batches with a bounded file queue", async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "sokami-batched-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const paths = Array.from({ length: 17 }, (_, index) => join(root, `item-${index}.ts`));
+    await Promise.all(paths.map((path) => writeFile(path, "test")));
+    const project = {
+      id: newId("prj"),
+      path: root,
+      name: "test",
+      folderStatus: "available" as const,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    let active = 0,
+      peak = 0;
+    const service = new DiagnosticsService(new Context(), {
+      projects: { get: () => project, list: () => [project] },
+      isEnabled: () => true,
+      isAutoAfterEdit: () => true,
+      getCustomCommand: () => "",
+      notifyUpdated: () => {},
+      runFastFile: async (_root, filePath) => {
+        peak = Math.max(peak, ++active);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        active--;
+        return {
+          runnersUsed: ["biome"],
+          blockedRunners: [],
+          items: [{ filePath, severity: "error", message: "bad", line: 1, source: "biome" }],
+        };
+      },
+    });
+    await service.refreshFilesInDir(root, [...paths, ...paths]);
+    const snapshot = service.list(project.id);
+    assert.ok(peak > 0 && peak <= 3);
+    assert.equal(snapshot.items.length, 17);
+    assert.deepEqual(snapshot.coverage, { total: 17, checked: 17, pending: 0, skipped: 0 });
+  });
+
   it("runs Tier 1 diagnostics on edit and enriches tool.result & snapshot", async () => {
     const dir = await mkdtemp(join(tmpdir(), "sokami-diag-test-"));
     const ctx = new Context();
@@ -197,8 +376,9 @@ describe("@sokami/host-diagnostics service post-edit enrichment", () => {
       assert.equal(detailsDiags[0]?.relPath, "broken.ts");
       assert.equal(detailsDiags[0]?.code, "TS2322");
 
-      assert.equal(notifications.length, 1);
-      assert.equal(notifications[0]?.errorCount, 1);
+      assert.equal(notifications.length, 2);
+      assert.equal(notifications[0]?.running, true);
+      assert.equal(notifications[1]?.errorCount, 1);
       assert.equal(notifications[0]?.projectTrusted, true);
       assert.equal(service.list(projectId).errorCount, 1);
     } finally {

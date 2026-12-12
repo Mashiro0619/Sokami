@@ -13,6 +13,7 @@ import {
 } from "@sokami/process-tree";
 import { isWithinPath } from "@sokami/text-io";
 import {
+  emptyReportIsValid,
   parseBiomeRdjson,
   parseCargoJson,
   parseEslintJson,
@@ -23,7 +24,7 @@ import {
   parseTscOutput,
   type RawDiagnostic,
 } from "./parsers.ts";
-import type { DiagnosticRunnerInfo, DiagnosticRunnerOrigin } from "./protocol.ts";
+import type { DiagnosticRunnerError, DiagnosticRunnerInfo, DiagnosticRunnerOrigin } from "./protocol.ts";
 
 export { buildSafePathEnv as buildSafeDiagnosticEnv, resolveSafeSubprocessLaunch };
 
@@ -67,7 +68,8 @@ async function resolveProjectOrPathBin(bin: string, projectRoot: string): Promis
 }
 
 interface ExecResult {
-  readonly code: number;
+  readonly code: number | null;
+  readonly truncated?: boolean;
   readonly stdout: string;
   readonly stderr: string;
   readonly timedOut: boolean;
@@ -95,20 +97,43 @@ function prependPathDirs(baseEnv: NodeJS.ProcessEnv, dirs: readonly string[]): N
   return env;
 }
 
-function detectRunnerError(
+/** A nonzero status can be a finding only for expected runner statuses and usable diagnostics. */
+export function detectRunnerError(
   runnerId: string,
   res: ExecResult,
   parsedCount: number,
-): { readonly runnerId: string; readonly message: string; readonly timedOut?: boolean } | null {
-  if (res.timedOut) {
-    return { runnerId, message: "execution timed out", timedOut: true };
+): DiagnosticRunnerError | null {
+  if (res.timedOut) return { runnerId, message: "execution timed out", timedOut: true };
+  if (res.truncated) return { runnerId, message: "output limit exceeded", kind: "truncated" };
+  if (res.code === null) return { runnerId, message: "process terminated without an exit code", kind: "interrupted" };
+  if (res.code !== 0) {
+    const findings =
+      (res.code === 1 && ["biome", "eslint", "oxlint", "ruff", "tsc", "go"].includes(runnerId)) ||
+      (runnerId === "tsc" && res.code === 2) ||
+      (runnerId === "cargo" && res.code === 101);
+    if (findings && parsedCount > 0) return null;
+    const detail = (res.stderr.trim() || res.stdout.trim()).replace(/\s+/g, " ").slice(0, 240);
+    return { runnerId, message: detail || `exited with code ${res.code}`, kind: "exit" };
   }
-  if (res.code !== 0 && parsedCount === 0) {
-    const raw = (res.stderr.trim() || res.stdout.trim()).replace(/\s+/g, " ");
-    const message = raw !== "" ? raw.slice(0, 240) : `exited with code ${res.code}`;
-    return { runnerId, message };
-  }
+  if (!parsedCount && !emptyReportIsValid(runnerId, res.stdout))
+    return { runnerId, message: "invalid diagnostic output", kind: "parse" };
   return null;
+}
+
+function runnerOutcome(runnerId: string, result: ExecResult, parse: (result: ExecResult) => RawDiagnostic[]) {
+  let items: RawDiagnostic[] = [];
+  if (!result.truncated && !result.timedOut) {
+    try {
+      items = parse(result);
+    } catch (error) {
+      return {
+        items: [],
+        error: { runnerId, kind: "parse" as const, message: error instanceof Error ? error.message : String(error) },
+      };
+    }
+  }
+  const error = detectRunnerError(runnerId, result, items.length);
+  return { items: error ? [] : items, error };
 }
 
 async function runTool(
@@ -163,18 +188,17 @@ async function runTool(
     }, options.timeoutMs);
     timer.unref?.();
 
-    child.stdout.on("data", (chunk: Buffer) => {
-      if (totalBytes < maxBytes) {
-        stdoutChunks.push(chunk);
-        totalBytes += chunk.length;
-      }
-    });
-    child.stderr.on("data", (chunk: Buffer) => {
-      if (totalBytes < maxBytes) {
-        stderrChunks.push(chunk);
-        totalBytes += chunk.length;
-      }
-    });
+    let truncated = false;
+    const append = (chunks: Buffer[]) => (chunk: Buffer) => {
+      const remaining = maxBytes - totalBytes;
+      if (chunk.length > remaining) truncated = true;
+      if (remaining <= 0) return;
+      const piece = chunk.subarray(0, remaining);
+      chunks.push(piece);
+      totalBytes += piece.length;
+    };
+    child.stdout.on("data", append(stdoutChunks));
+    child.stderr.on("data", append(stderrChunks));
     child.on("error", (err) => {
       clearTimeout(timer);
       guard.close();
@@ -184,7 +208,8 @@ async function runTool(
       clearTimeout(timer);
       guard.close();
       resolvePromise({
-        code: code ?? 1,
+        code,
+        truncated,
         stdout: Buffer.concat(stdoutChunks).toString("utf8"),
         stderr: Buffer.concat(stderrChunks).toString("utf8"),
         timedOut,
@@ -342,7 +367,12 @@ export async function runFastFileDiagnostics(
   absFilePath: string,
   customCommand: string,
   authorization: RunnerExecutionAuthorization,
-): Promise<{ runnersUsed: string[]; blockedRunners: string[]; items: RawDiagnostic[] }> {
+): Promise<{
+  runnersUsed: string[];
+  blockedRunners: string[];
+  items: RawDiagnostic[];
+  runnerErrors?: DiagnosticRunnerError[];
+}> {
   const ext = extname(absFilePath).toLowerCase();
   const relFile = safeCliFileTarget(relative(projectRoot, absFilePath));
   const detected = await detectProjectRunners(projectRoot, customCommand);
@@ -351,6 +381,7 @@ export async function runFastFileDiagnostics(
   const runnersUsed: string[] = [];
   const blockedRunners: string[] = [];
   const items: RawDiagnostic[] = [];
+  const runnerErrors: DiagnosticRunnerError[] = [];
 
   const runOne = async (
     id: keyof typeof detected.resolved,
@@ -365,12 +396,14 @@ export async function runFastFileDiagnostics(
     const cmd = authorized.commands[id];
     if (cmd === undefined) return;
     runnersUsed.push(id);
-    items.push(...parse(await runTool(cmd, args, { cwd: projectRoot, timeoutMs })));
+    const outcome = runnerOutcome(id, await runTool(cmd, args, { cwd: projectRoot, timeoutMs }), parse);
+    if (outcome.error) runnerErrors.push({ ...outcome.error, filePath: absFilePath });
+    else items.push(...outcome.items);
   };
 
   if (BIOME_EXTS.has(ext) && detected.resolved.biome !== undefined) {
     await runOne("biome", ["check", "--reporter=rdjson", "--no-errors-on-unmatched", "--", relFile], 6000, (res) =>
-      parseBiomeRdjson(res.stdout),
+      parseBiomeRdjson(res.stdout, absFilePath),
     );
   } else if (JS_TS_EXTS.has(ext) && detected.resolved.oxlint !== undefined) {
     await runOne("oxlint", ["--format=json", "--", relFile], 6000, (res) => parseOxlintJson(res.stdout));
@@ -381,7 +414,7 @@ export async function runFastFileDiagnostics(
     await runOne("ruff", buildRuffArgs(authorization, relFile), 6000, (res) => parseRuffJson(res.stdout));
   }
 
-  return { runnersUsed, blockedRunners, items };
+  return { runnersUsed, blockedRunners, items, runnerErrors };
 }
 
 /** Runs project-wide Tier 1 diagnostic runners in parallel (25s timeout per runner), enforcing execution authorization. */
@@ -393,7 +426,7 @@ export async function runProjectDiagnostics(
 ): Promise<{
   runnersUsed: string[];
   blockedRunners: string[];
-  runnerErrors: Array<{ readonly runnerId: string; readonly message: string; readonly timedOut?: boolean }>;
+  runnerErrors: DiagnosticRunnerError[];
   items: RawDiagnostic[];
 }> {
   const detected = await detectProjectRunners(projectRoot, customCommand);
@@ -405,7 +438,7 @@ export async function runProjectDiagnostics(
   type RunnerTaskResult = {
     id: string;
     items: RawDiagnostic[];
-    error: { readonly runnerId: string; readonly message: string; readonly timedOut?: boolean } | null;
+    error: DiagnosticRunnerError | null;
   };
   const tasks: Array<Promise<RunnerTaskResult>> = [];
   const blockedRunners: string[] = [];
@@ -425,8 +458,7 @@ export async function runProjectDiagnostics(
     if (cmd !== undefined) {
       tasks.push(
         runTool(cmd, args, { cwd: projectRoot, ...opts }).then((res) => {
-          const items = parse(res);
-          return { id, items, error: detectRunnerError(id, res, items.length) };
+          return { id, ...runnerOutcome(id, res, parse) };
         }),
       );
     }

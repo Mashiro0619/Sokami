@@ -11,7 +11,7 @@ import type {} from "@sokami/desktop-panel";
 import type {} from "@sokami/desktop-projects";
 import type {} from "@sokami/desktop-settings";
 import type {} from "@sokami/desktop-slots";
-import type { ProjectDiagnosticsSnapshot } from "@sokami/host-diagnostics/protocol";
+import type { DiagnosticTarget, ProjectDiagnosticsSnapshot } from "@sokami/host-diagnostics/protocol";
 import { watchRemoved } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
@@ -26,7 +26,7 @@ import {
 } from "./helpers.ts";
 import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
-import { createDiagnosticsStore } from "./store.ts";
+import { createDiagnosticsStore, diagnosticTarget, workspaceKey } from "./store.ts";
 
 export { buildBatchDiagnosticsQuote, buildDiagnosticQuote, filterDiagnostics, toFileDiagnostics } from "./helpers.ts";
 
@@ -53,19 +53,17 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const store = createDiagnosticsStore();
   const enabledSource = settings.source("diagnostics.enabled");
   let disposed = false;
-  const projectSeq = new Map<ProjectId, number>();
-  const bumpProjectSeq = (projectId: ProjectId): number => {
-    const next = (projectSeq.get(projectId) ?? 0) + 1;
-    projectSeq.set(projectId, next);
-    return next;
-  };
+  let epoch = 0;
+  const requests = new Map<string, Promise<void>>();
   ctx.effect(() => () => {
     disposed = true;
-    projectSeq.clear();
+    requests.clear();
   });
 
   const clearAllDisplayedDiagnostics = (): void => {
-    const projectIds = new Set<ProjectId>(Object.keys(store.getSnapshot().byProject) as ProjectId[]);
+    ++epoch;
+    requests.clear();
+    const projectIds = new Set<ProjectId>(Object.values(store.getSnapshot().byWorkspace).map((s) => s.projectId));
     const activeProject = panel.scopeSource.getSnapshot().projectId;
     if (activeProject !== null) projectIds.add(activeProject);
     for (const project of projects.list()) projectIds.add(project.id);
@@ -74,13 +72,19 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   };
 
   const applySnapshot = (snapshot: ProjectDiagnosticsSnapshot): void => {
-    if (disposed) return;
+    if (disposed || !projects.get(snapshot.projectId)) return;
     if (enabledSource.getSnapshot() === false) {
       files.clearProjectDiagnostics(snapshot.projectId);
       return;
     }
+    const before = store.getSnapshot();
     store.actions.setSnapshot(snapshot);
-    files.setProjectDiagnostics(snapshot.projectId, toFileDiagnostics(snapshot.items));
+    const after = store.getSnapshot();
+    if (before === after) return;
+    const items = Object.values(after.byWorkspace)
+      .filter((s) => s.projectId === snapshot.projectId)
+      .flatMap((s) => s.items.filter((item) => !item.stale));
+    files.setProjectDiagnostics(snapshot.projectId, toFileDiagnostics(items));
   };
 
   // Immediately clear stale tree badges & CM6 markers when `diagnostics.enabled` is turned off.
@@ -100,61 +104,64 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       projects.listSource,
       () => projects.list().map((project) => project.id),
       (id) => {
-        bumpProjectSeq(id);
+        ++epoch;
+        requests.clear();
         store.actions.dropProject(id);
         files.clearProjectDiagnostics(id);
       },
     ),
   );
 
-  const hydrateProject = async (projectId: ProjectId): Promise<void> => {
-    if (disposed || host.connection.getSnapshot().state !== "connected") return;
-    const seq = bumpProjectSeq(projectId);
-    try {
-      const [snapshot, { runners }] = await Promise.all([
-        host.request("diagnostics/list", { projectId }),
-        host.request("diagnostics/runners", { projectId }),
-      ]);
-      if (disposed || projectSeq.get(projectId) !== seq) return;
-      applySnapshot(snapshot);
-      store.actions.setRunners(projectId, runners);
-    } catch (error) {
-      if (!disposed && projectSeq.get(projectId) === seq) {
-        logger.warn("failed to hydrate diagnostics", { projectId, error });
-      }
-    }
+  const hydrateProject = async (target: DiagnosticTarget): Promise<void> => {
+    if (disposed || host.connection.getSnapshot().state !== "connected" || enabledSource.getSnapshot() === false)
+      return;
+    const key = target.sessionId ?? target.projectId;
+    const pending = requests.get(key);
+    if (pending) return pending;
+    const generation = epoch;
+    const request = Promise.all([host.request("diagnostics/list", target), host.request("diagnostics/runners", target)])
+      .then(([snapshot, { runners }]) => {
+        if (disposed || generation !== epoch || !projects.get(target.projectId)) return;
+        applySnapshot(snapshot);
+        store.actions.setRunners(workspaceKey(snapshot.projectId, snapshot.workspacePath), runners);
+      })
+      .finally(() => {
+        if (requests.get(key) === request) requests.delete(key);
+      });
+    requests.set(key, request);
+    return request;
   };
 
-  // Hydrate when switching projects or reconnecting (`host.onConnected` invokes immediately if already connected).
   const hydrateActiveScope = (): void => {
-    const scope = panel.scopeSource.getSnapshot();
-    if (scope.projectId !== null) void hydrateProject(scope.projectId);
+    const target = diagnosticTarget(panel.scopeSource.getSnapshot());
+    if (target)
+      void hydrateProject(target).catch((error) => logger.warn("failed to hydrate diagnostics", { target, error }));
   };
   ctx.effect(() => panel.scopeSource.subscribe(hydrateActiveScope));
   host.onConnected(() => {
+    clearAllDisplayedDiagnostics();
     hydrateActiveScope();
   });
 
-  // Live updates pushed by Host after `edit`/`write` hooks or `diagnostics/run`.
-  host.onNotification("diagnostics/updated", (snapshot) => {
-    bumpProjectSeq(snapshot.projectId);
-    applySnapshot(snapshot);
-  });
+  host.onNotification("diagnostics/updated", applySnapshot);
 
   const actions: ProblemsTabActions = {
     hydrate: hydrateProject,
-    runCheck: async (projectId) => {
-      const snapshot = await host.request("diagnostics/run", { projectId });
-      applySnapshot(snapshot);
+    runCheck: async (target) => {
+      const generation = epoch;
+      const snapshot = await host.request("diagnostics/run", target);
+      if (generation === epoch) applySnapshot(snapshot);
       return snapshot;
     },
-    setProjectTrust: async (projectId, trusted) => {
-      const snapshot = await host.request("diagnostics/setProjectTrust", { projectId, trusted });
-      applySnapshot(snapshot);
+    setProjectTrust: async (target, trusted) => {
+      const generation = epoch;
+      const snapshot = await host.request("diagnostics/setProjectTrust", { ...target, trusted });
+      if (generation === epoch) applySnapshot(snapshot);
       return snapshot;
     },
-    openLocation: (projectId, item) => {
+    openLocation: ({ projectId, sessionId }, item) => {
       files.openFile(projectId, item.relPath, {
+        ...(sessionId ? { sessionId } : {}),
         line: item.line,
         ...(item.col !== undefined ? { col: item.col } : {}),
         reveal: true,
@@ -167,8 +174,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     },
     sendAllErrorsToAi: (items) => {
       const errorCount = items.filter((item) => item.severity === "error").length;
-      if (!errorCount) return;
-      const count = Math.min(DIAGNOSTIC_QUOTE_LIMIT, errorCount);
+      const count = Math.min(
+        DIAGNOSTIC_QUOTE_LIMIT,
+        items.filter((item) => item.severity === "error" && !item.stale).length,
+      );
+      if (!count) return;
       const quote = buildBatchDiagnosticsQuote(items, i18n.t);
       composer.addQuote(quote);
       composer.focus();
@@ -178,6 +188,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   const deps: ProblemsTabDeps = {
     store,
+    enabledSource,
     connectionSource: host.connection,
     t: i18n.t,
     actions,

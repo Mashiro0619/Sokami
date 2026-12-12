@@ -398,6 +398,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   let overviewOpen = false;
   let lightOverviewGen = 0;
   let fullOverviewGen = 0;
+  let diagnosticsGen = 0;
   let lastOverviewContextKey = "";
 
   /** Resolves the root main session that owns the Overview Card (matches the focused pane scope, never a child subagent). */
@@ -436,7 +437,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       ...prev,
       sessionId,
       projectId,
-      ...(sessionChanged ? { subagents: [] } : {}),
+      ...(sessionChanged ? { subagents: [], git: null, diagnostics: null } : {}),
       ...(projectChanged ? { git: null, diagnostics: null, skills: null, mcp: null } : {}),
     };
     overviewStore.set(next);
@@ -516,11 +517,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
             .then((status) => summarizeGitStatus(status))
             .catch(() => null);
 
+    const diagnosticWatermark = diagnosticsGen;
     const diagnosticsPromise =
       projectId === null
         ? Promise.resolve(null)
         : host
-            .request("diagnostics/list", { projectId })
+            .request("diagnostics/list", { projectId, ...(sessionId && gitCwd ? { sessionId } : {}) })
             .then((snap) => summarizeDiagnostics(snap))
             .catch(() => null);
 
@@ -565,7 +567,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           projectId,
           subagents: freshSubagents,
           git,
-          diagnostics,
+          diagnostics: diagnosticWatermark === diagnosticsGen ? diagnostics : overviewStore.getSnapshot().diagnostics,
           skills,
           mcp,
         });
@@ -577,7 +579,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     const sessionId = resolveOverviewRootSessionId();
     const projectId = model.scopeSource.getSnapshot().projectId;
     const familyCount = resolveOverviewFamilyIds(sessionId).length;
-    const contextKey = `${sessionId ?? ""}\0${projectId ?? ""}\0${familyCount}\0${overviewOpen ? "1" : "0"}`;
+    const contextKey = `${sessionId ?? ""}\0${projectId ?? ""}\0${projectId ? (resolveActiveWorktreeCwd(projectId) ?? "") : ""}\0${familyCount}\0${overviewOpen ? "1" : "0"}`;
     if (contextKey === lastOverviewContextKey) return;
     lastOverviewContextKey = contextKey;
     refreshOverview(overviewOpen);
@@ -625,7 +627,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     }
   });
   host.onNotification("diagnostics/updated", (snap) => {
-    if (overviewOpen && snap.projectId === model.scopeSource.getSnapshot().projectId) {
+    const scope = model.scopeSource.getSnapshot();
+    if (
+      overviewOpen &&
+      snap.projectId === scope.projectId &&
+      snap.workspacePath === (resolveActiveWorktreeCwd(snap.projectId) ?? scope.projectPath)
+    ) {
+      diagnosticsGen++;
       overviewStore.set({ ...overviewStore.getSnapshot(), diagnostics: summarizeDiagnostics(snap) });
     }
   });

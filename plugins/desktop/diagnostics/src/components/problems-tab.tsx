@@ -1,12 +1,12 @@
 // Workbench Problems tab: lists Tier 1 + Tier 2 diagnostics, jumps into CM6 editor, and sends errors to AI.
 
-import type { ProjectId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { PanelTabComponentProps } from "@sokami/desktop-panel";
 import type {
   DiagnosticItem,
   DiagnosticsErrorCode,
+  DiagnosticTarget,
   ProjectDiagnosticsSnapshot,
 } from "@sokami/host-diagnostics/protocol";
 import type { Source } from "@sokami/store";
@@ -30,23 +30,24 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/comp
 import { TrustBanner } from "@sokami/ui-desktop/composed/trust-banner";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { AlertTriangle, CheckCircle2, CircleAlert, Info, Play, Search, ShieldCheck, Sparkles } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DIAGNOSTIC_QUOTE_LIMIT, type DiagnosticFilterMode, filterDiagnostics } from "../helpers.ts";
-import type { DiagnosticsStore } from "../store.ts";
+import { type DiagnosticsStore, diagnosticTarget, workspaceKey } from "../store.ts";
 
 const PROJECT_UNTRUSTED_CODE: DiagnosticsErrorCode = "diagnostics.project_untrusted";
 
 export interface ProblemsTabActions {
-  hydrate(projectId: ProjectId): Promise<void>;
-  runCheck(projectId: ProjectId): Promise<ProjectDiagnosticsSnapshot>;
-  setProjectTrust(projectId: ProjectId, trusted: boolean): Promise<ProjectDiagnosticsSnapshot>;
-  openLocation(projectId: ProjectId, item: DiagnosticItem): void;
+  hydrate(target: DiagnosticTarget): Promise<void>;
+  runCheck(target: DiagnosticTarget): Promise<ProjectDiagnosticsSnapshot>;
+  setProjectTrust(target: DiagnosticTarget, trusted: boolean): Promise<ProjectDiagnosticsSnapshot>;
+  openLocation(target: DiagnosticTarget, item: DiagnosticItem): void;
   sendOneToAi(item: DiagnosticItem): void;
   sendAllErrorsToAi(items: readonly DiagnosticItem[]): void;
 }
 
 export interface ProblemsTabDeps {
   readonly store: DiagnosticsStore;
+  readonly enabledSource: Source<boolean | undefined>;
   readonly connectionSource: Source<ConnectionState>;
   readonly t: Translate;
   readonly actions: ProblemsTabActions;
@@ -61,10 +62,13 @@ export function ProblemsTab({ scope, updateTab, useSource, deps }: ProblemsTabPr
   const connection = useSource(connectionSource);
   const connected = connection.state === "connected";
   const storeState = useSource(store);
-  const projectId = scope.projectId;
-  const snapshot = projectId !== null ? storeState.byProject[projectId] : undefined;
-  const runners = projectId !== null ? (storeState.runnersByProject[projectId] ?? []) : [];
-
+  const enabled = useSource(deps.enabledSource) !== false;
+  const target = useMemo(() => diagnosticTarget(scope), [scope]);
+  const key = target && scope.workspacePath ? workspaceKey(target.projectId, scope.workspacePath) : "";
+  const snapshot = storeState.byWorkspace[key];
+  const runners = storeState.runnersByWorkspace[key] ?? [];
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const loadGeneration = useRef(0);
   const [mode, setMode] = useState<DiagnosticFilterMode>("all");
   const [query, setQuery] = useState("");
   const [triggering, setTriggering] = useState(false);
@@ -83,11 +87,20 @@ export function ProblemsTab({ scope, updateTab, useSource, deps }: ProblemsTabPr
     }
   }, [snapshot?.errorCount]);
 
-  // Hydrate snapshot and available runners when project changes or reconnects.
+  const load = useCallback(() => {
+    const token = ++loadGeneration.current;
+    setLoadError(null);
+    if (!target || !connected || !enabled) return;
+    void actions.hydrate(target).catch((error) => {
+      if (loadGeneration.current === token) setLoadError(error instanceof Error ? error.message : String(error));
+    });
+  }, [actions, connected, target, enabled]);
   useEffect(() => {
-    if (projectId === null || !connected) return;
-    void actions.hydrate(projectId);
-  }, [actions, connected, projectId]);
+    load();
+    return () => {
+      loadGeneration.current++;
+    };
+  }, [load]);
 
   const items = snapshot?.items ?? [];
   const filtered = useMemo(() => filterDiagnostics(items, mode, query), [items, mode, query]);
@@ -108,10 +121,10 @@ export function ProblemsTab({ scope, updateTab, useSource, deps }: ProblemsTabPr
   const isRunning = triggering || snapshot?.running === true;
 
   const handleRun = async (): Promise<void> => {
-    if (projectId === null || !connected || isRunning || trustBusy) return;
+    if (target === null || !connected || isRunning || trustBusy) return;
     setTriggering(true);
     try {
-      await actions.runCheck(projectId);
+      await actions.runCheck(target);
     } catch (error) {
       const errObj = typeof error === "object" && error !== null ? (error as { code?: unknown; data?: unknown }) : null;
       const dataCode =
@@ -131,13 +144,12 @@ export function ProblemsTab({ scope, updateTab, useSource, deps }: ProblemsTabPr
   };
 
   const handleTrustAndRun = async (): Promise<void> => {
-    if (projectId === null || !connected || isRunning || trustBusy) return;
+    if (target === null || !connected || isRunning || trustBusy) return;
     setTrustBusy(true);
     try {
-      await actions.setProjectTrust(projectId, true);
+      await actions.setProjectTrust(target, true);
       toast.success(t("diagnostics.toast.trusted"));
-      setTriggering(true);
-      await actions.runCheck(projectId);
+      await handleRun();
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       toast.error(t("diagnostics.toast.trustFailed", { reason }));
@@ -148,10 +160,10 @@ export function ProblemsTab({ scope, updateTab, useSource, deps }: ProblemsTabPr
   };
 
   const handleRevokeTrust = async (): Promise<void> => {
-    if (projectId === null || !connected || isRunning || trustBusy) return;
+    if (target === null || !connected || isRunning || trustBusy) return;
     setTrustBusy(true);
     try {
-      await actions.setProjectTrust(projectId, false);
+      await actions.setProjectTrust(target, false);
       toast(t("diagnostics.toast.trustRevoked"));
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
@@ -161,7 +173,7 @@ export function ProblemsTab({ scope, updateTab, useSource, deps }: ProblemsTabPr
     }
   };
 
-  if (projectId === null) {
+  if (target === null) {
     return (
       <div className="flex h-full items-center justify-center p-6">
         <Empty>
@@ -177,6 +189,8 @@ export function ProblemsTab({ scope, updateTab, useSource, deps }: ProblemsTabPr
     );
   }
 
+  if (!enabled) return <div className="p-3 text-sm text-muted-foreground">{t("diagnostics.disabled")}</div>;
+  const quotableErrors = items.filter((item) => item.severity === "error" && !item.stale).length;
   const errorCount = snapshot?.errorCount ?? 0;
   const warningCount = snapshot?.warningCount ?? 0;
   const hasEverRun = snapshot !== undefined && snapshot.updatedAt > 0;
@@ -185,7 +199,7 @@ export function ProblemsTab({ scope, updateTab, useSource, deps }: ProblemsTabPr
     : hasEverRun
       ? t("diagnostics.action.run")
       : t("diagnostics.action.runFirst");
-  const runDisabled = !connected || isRunning || needsTrustBanner;
+  const runDisabled = !connected || isRunning || needsTrustBanner || trustBusy;
 
   return (
     <div data-slot="diagnostics-problems" className="flex h-full min-h-0 flex-col bg-background">
@@ -210,12 +224,12 @@ export function ProblemsTab({ scope, updateTab, useSource, deps }: ProblemsTabPr
         </Tabs>
 
         <div className="flex items-center gap-1.5">
-          {errorCount > 0 ? (
+          {quotableErrors > 0 ? (
             <Button type="button" size="xs" variant="outline" onClick={() => actions.sendAllErrorsToAi(items)}>
               <Sparkles className="size-3" />
               <span>
                 {t("diagnostics.action.sendAllErrors", {
-                  count: Math.min(errorCount, DIAGNOSTIC_QUOTE_LIMIT),
+                  count: Math.min(quotableErrors, DIAGNOSTIC_QUOTE_LIMIT),
                   total: errorCount,
                 })}
               </span>
@@ -241,7 +255,7 @@ export function ProblemsTab({ scope, updateTab, useSource, deps }: ProblemsTabPr
       </div>
 
       {/* Filter input + runners strip */}
-      <div className="shrink-0 space-y-1.5 border-b border-border bg-muted/20 px-3 py-2">
+      <div className="max-h-[45%] shrink-0 space-y-1.5 overflow-y-auto border-b border-border bg-muted/20 px-3 py-2">
         <InputGroup className="h-7">
           <InputGroupAddon align="inline-start">
             <Search aria-hidden="true" />
@@ -280,9 +294,26 @@ export function ProblemsTab({ scope, updateTab, useSource, deps }: ProblemsTabPr
             <span>{t("diagnostics.runners.none")}</span>
           )}
         </div>
+        {loadError !== null ? (
+          <Alert variant="warning">
+            <AlertDescription className="text-xs">
+              {t("diagnostics.loadFailed", { reason: loadError })}
+              <Button size="xs" variant="outline" disabled={!connected} onClick={load}>
+                {t("diagnostics.retry")}
+              </Button>
+            </AlertDescription>
+          </Alert>
+        ) : null}
+        {snapshot?.coverage ? (
+          <div className="text-xs text-muted-foreground" role="status">
+            {t("diagnostics.coverage", { ...snapshot.coverage })}
+          </div>
+        ) : null}
+        {snapshot?.stale ? <div className="text-xs text-warning">{t("diagnostics.stale")}</div> : null}
         {needsTrustBanner ? (
           <TrustBanner
             message={t("diagnostics.trust.required", {
+              path: scope.workspacePath ?? "",
               runners: new Intl.ListFormat(undefined, { style: "narrow", type: "conjunction" }).format(
                 trustRequiredRunners,
               ),
@@ -299,10 +330,13 @@ export function ProblemsTab({ scope, updateTab, useSource, deps }: ProblemsTabPr
             <AlertTriangle aria-hidden="true" />
             <AlertDescription className="space-y-0.5 text-xs">
               {snapshot?.runnerErrors?.map((err) => (
-                <div key={err.runnerId} className="font-mono break-all">
+                <div key={`${err.runnerId}\0${err.filePath ?? ""}`} className="break-all">
+                  {err.filePath ? <span className="font-mono">{err.filePath} </span> : null}
                   {err.timedOut === true
                     ? t("diagnostics.runnerError.timedOut", { runner: err.runnerId })
-                    : t("diagnostics.runnerError.failed", { runner: err.runnerId, reason: err.message })}
+                    : err.kind && err.kind !== "exit" && err.kind !== "io"
+                      ? t(`diagnostics.runnerError.${err.kind}`, { runner: err.runnerId })
+                      : t("diagnostics.runnerError.failed", { runner: err.runnerId, reason: err.message })}
                 </div>
               ))}
             </AlertDescription>
@@ -312,7 +346,12 @@ export function ProblemsTab({ scope, updateTab, useSource, deps }: ProblemsTabPr
 
       {/* Diagnostic items list */}
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
-        {!hasEverRun && items.length === 0 ? (
+        {isRunning && !items.length ? (
+          <div role="status" className="flex h-full items-center justify-center gap-2 text-xs text-muted-foreground">
+            <Spinner />
+            {t("diagnostics.action.running")}
+          </div>
+        ) : (!hasEverRun || !snapshot?.runnersUsed.length) && items.length === 0 && !snapshot?.runnerErrors?.length ? (
           <div className="flex h-full items-center justify-center p-4">
             <Empty>
               <EmptyHeader>
@@ -343,7 +382,8 @@ export function ProblemsTab({ scope, updateTab, useSource, deps }: ProblemsTabPr
               </EmptyContent>
             </Empty>
           </div>
-        ) : items.length === 0 && (snapshot?.runnerErrors?.length ?? 0) > 0 ? (
+        ) : items.length === 0 &&
+          ((snapshot?.runnerErrors?.length ?? 0) > 0 || (snapshot?.coverage?.skipped ?? 0) > 0) ? (
           <div className="flex h-full items-center justify-center p-4">
             <Empty>
               <EmptyHeader>
@@ -394,7 +434,7 @@ export function ProblemsTab({ scope, updateTab, useSource, deps }: ProblemsTabPr
                     type="button"
                     variant="plain"
                     size="xs"
-                    onClick={() => actions.openLocation(projectId, item)}
+                    onClick={() => actions.openLocation(target, item)}
                     className="h-auto w-full items-start justify-start gap-2 rounded-xl px-0 py-0 text-left text-xs font-normal whitespace-normal focus-visible:underline"
                   >
                     {item.severity === "error" ? (
@@ -411,6 +451,7 @@ export function ProblemsTab({ scope, updateTab, useSource, deps }: ProblemsTabPr
                           {item.relPath}:{item.line}
                           {item.col !== undefined ? `:${item.col}` : ""}
                         </span>
+                        {item.stale ? <Badge variant="outline">{t("diagnostics.staleItem")}</Badge> : null}
                         <Badge variant="secondary" className="font-mono">
                           {item.code !== undefined ? `${item.source}/${item.code}` : item.source}
                         </Badge>
@@ -420,7 +461,13 @@ export function ProblemsTab({ scope, updateTab, useSource, deps }: ProblemsTabPr
                 </ItemContent>
 
                 <ItemActions className="shrink-0 opacity-85 group-hover/diag:opacity-100">
-                  <Button type="button" variant="ghost" size="xs" onClick={() => actions.sendOneToAi(item)}>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={!!item.stale}
+                    onClick={() => actions.sendOneToAi(item)}
+                  >
                     <Sparkles className="size-3" />
                     <span>{t("diagnostics.action.sendOne")}</span>
                   </Button>

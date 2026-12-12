@@ -40,13 +40,14 @@ export function finalizeDiagnostics(projectRoot: string, rawItems: readonly RawD
       raw.endLine !== undefined && Number.isFinite(raw.endLine) ? Math.max(line, Math.trunc(raw.endLine)) : undefined;
     const endCol =
       raw.endCol !== undefined && Number.isFinite(raw.endCol) ? Math.max(1, Math.trunc(raw.endCol)) : undefined;
-    const dedupKey = `${relPath.toLowerCase()}|${line}|${col ?? 0}|${raw.severity}|${raw.code ?? ""}|${msg}`;
+    const dedupKey = `${process.platform === "win32" ? relPath.toLowerCase() : relPath}|${line}|${col ?? 0}|${raw.severity}|${raw.code ?? ""}|${msg}`;
     if (seen.has(dedupKey)) continue;
     seen.add(dedupKey);
     out.push({
       id: `${raw.source}:${relPath}:${line}:${col ?? 1}:${out.length}`,
       filePath,
       relPath,
+      ...(raw.stale ? { stale: true } : {}),
       line,
       ...(col !== undefined ? { col } : {}),
       ...(endLine !== undefined ? { endLine } : {}),
@@ -92,8 +93,30 @@ function extractJson<T>(text: string): T | null {
   }
 }
 
+/** A valid empty report is distinct from a missing or corrupt JSON payload. */
+export function emptyReportIsValid(runner: string, output: string): boolean {
+  if (runner === "biome" || runner === "oxlint") {
+    const value = extractJson<{ diagnostics?: unknown }>(output);
+    return Array.isArray(value?.diagnostics) && value.diagnostics.length === 0;
+  }
+  if (runner === "eslint" || runner === "ruff") {
+    const value = extractJson<unknown[]>(output);
+    return (
+      Array.isArray(value) &&
+      (runner === "ruff"
+        ? value.length === 0
+        : value.every(
+            (item) =>
+              Array.isArray((item as { messages?: unknown })?.messages) &&
+              !(item as { messages: unknown[] }).messages.length,
+          ))
+    );
+  }
+  return true;
+}
+
 /** Parses `biome check --reporter=rdjson` output. */
-export function parseBiomeRdjson(stdout: string): RawDiagnostic[] {
+export function parseBiomeRdjson(stdout: string, fileFallback?: string): RawDiagnostic[] {
   const parsed = extractJson<{
     diagnostics?: Array<{
       message?: string;
@@ -112,7 +135,7 @@ export function parseBiomeRdjson(stdout: string): RawDiagnostic[] {
 
   const items: RawDiagnostic[] = [];
   for (const diag of parsed.diagnostics) {
-    const filePath = diag.location?.path;
+    const filePath = diag.location?.path ?? fileFallback;
     if (typeof filePath !== "string" || filePath === "" || typeof diag.message !== "string") continue;
     const start = diag.location?.range?.start;
     const end = diag.location?.range?.end;
@@ -317,7 +340,7 @@ export function parseGoVetOutput(output: string): RawDiagnostic[] {
       ...(colStr !== undefined ? { col: Number.parseInt(colStr, 10) } : {}),
       severity: "warning",
       message,
-      source: "go-vet",
+      source: "go",
     });
   }
   return items;

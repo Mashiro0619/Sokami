@@ -71,7 +71,7 @@ export function buildDiagnosticQuote(item: DiagnosticItem, t: Translate): Compos
 /** Builds a batch `ComposerQuote` chip containing up to 20 error diagnostics from the project. */
 export function buildBatchDiagnosticsQuote(items: readonly DiagnosticItem[], t: Translate): ComposerQuote {
   const errors = items.filter((item) => item.severity === "error");
-  const list = errors.slice(0, DIAGNOSTIC_QUOTE_LIMIT);
+  const list = errors.filter((item) => !item.stale).slice(0, DIAGNOSTIC_QUOTE_LIMIT);
   const counts = { count: list.length, total: errors.length };
   const lines = list.map((item) => {
     const loc = item.col !== undefined ? `${item.relPath}:${item.line}:${item.col}` : `${item.relPath}:${item.line}`;
