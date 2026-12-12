@@ -36,9 +36,11 @@ import {
   normalizeUsage,
   selectRejectOption,
 } from "./acp-client.ts";
+import { managedAdapterBin } from "./adapter-bin.ts";
+import { ACP_AGENT_CATALOG } from "./catalog.ts";
 import { buildPortableHandoff, isLeadingSlashCommand, needsFreshThreadForCrashRecovery } from "./handoff.ts";
 import { evaluatePermissionTierAutoReply, formatUserInputForAcp } from "./host.ts";
-import { ACP_AGENT_CATALOG, BUILTIN_ACP_PROFILES, estimateTokensPessimistic, sliceSuffixSafe } from "./profiles.ts";
+import { BUILTIN_ACP_PROFILES, estimateTokensPessimistic, sliceSuffixSafe } from "./profiles.ts";
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const FAKE_SERVER = join(THIS_DIR, "fake-acp-server.mjs");
@@ -54,6 +56,36 @@ test("profiles: Claude is always displayed as 'Claude Agent' (never 'Claude Code
   // "😀" is 2 UTF-16 code units at indices 3 and 4; slicing last 4 code units starts at index 4 (low surrogate).
   const sliced = sliceSuffixSafe(withEmoji, 4);
   assert.equal(sliced, "def");
+});
+
+test("adapter detection requires a real package entry and never executes it", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "sokami-acp-entry-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const meta = BUILTIN_ACP_PROFILES[0];
+  assert.ok(meta);
+  const modules = join(root, meta.profile, "node_modules");
+  const dir = join(modules, meta.adapterPackage);
+  const bin = join(modules, ".bin", meta.adapterBin + (process.platform === "win32" ? ".cmd" : ""));
+  mkdirSync(dirname(bin), { recursive: true });
+  mkdirSync(dir, { recursive: true });
+  const probe = () => managedAdapterBin(root, meta);
+  assert.equal(probe(), null);
+  writeFileSync(
+    join(dir, "package.json"),
+    JSON.stringify({ name: meta.adapterPackage, bin: { [meta.adapterBin]: "run.cjs" } }),
+  );
+  const entry = join(dir, "run.cjs");
+  if (process.platform === "win32") writeFileSync(bin, `node "%~dp0/../${meta.adapterPackage}/run.cjs" %*\r\n`);
+  else symlinkSync(entry, bin);
+  assert.equal(probe(), null);
+  writeFileSync(entry, "", { mode: 0o755 });
+  assert.equal(probe(), null);
+  writeFileSync(entry, "#!/usr/bin/env node\nthrow new Error('must not run at install time');");
+  assert.equal(probe(), bin);
+  if (process.platform === "win32") {
+    writeFileSync(bin, "@echo off\r\nexit /b 0");
+    assert.equal(probe(), null);
+  }
 });
 
 test("handoff: selects intact messages by priority, emits chronologically, never truncates current message & defers /command", () => {
@@ -623,6 +655,8 @@ test("end-to-end bundled plugin load via @sokami/host-plugin-manager: compile ho
   assert.ok(acpBundle !== undefined);
   assert.ok(acpBundle.entryUrl.includes("/plugins/acp/rev-"));
   assert.ok(acpBundle.cssUrl?.endsWith(".css"));
+  const renderer = readFileSync(join(pluginsDir, ".compiled", "acp", `rev-${acpBundle.rev}`, "desktop.mjs"), "utf8");
+  assert.doesNotMatch(renderer, /\bprocess\.platform\b/u, "The sandboxed desktop renderer has no Node process global.");
   assert.ok(ctx.sessions.listTurnExecutors().includes("ext.acp"));
 
   // Invoke real RPC methods registered on `ctx.rpc` by the dynamically compiled `ext-acp` Host entry!

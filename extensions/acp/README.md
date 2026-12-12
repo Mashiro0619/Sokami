@@ -24,6 +24,14 @@
 - 方法：`ext/acp/list`、`ext/acp/create`、`ext/acp/update`（乐观 `revision` 校验）、`ext/acp/delete`、`ext/acp/detect`（纯只读 `PATH` 与托管适配器探测）、`ext/acp/check`、`ext/acp/options`、`ext/acp/installAdapter`、`ext/acp/cancelInstall`、`ext/acp/getSessionState`、`ext/acp/setSessionPermissionTier`、`ext/acp/clearFailure`。
 - 通知：`ext/acp/agentsChanged`、`ext/acp/sessionTierChanged`、`ext/acp/failure`、`ext/acp/failureCleared`、`ext/acp/installProgress`。
 
+## 适配器安装与验证
+
+`ext/acp/installAdapter` 为 Codex 或 Claude Agent 创建安装任务，返回 `installId`。每种预设同时只安装一次。取消和超时请求会终止包管理器进程树，收到进程退出后更新状态。插件卸载时等待活动安装结束。
+
+`ext/acp/installProgress` 按安装 ID 与预设发送进度。运行阶段区分启动、包管理器原始输出和入口检查。失败原因区分缺少包管理器、启动错误、超时、异常退出和入口无效。界面按当前语言显示状态及错误，并保留最近 60 条进度记录。
+
+只有安装进程正常退出，包名与清单 `bin` 匹配，目标文件可读且命令入口有效时才报告 `completed` 并返回 `adapterPath`。Windows 的 npm 与 pnpm 命令脚本还须解析到清单指定的目标。只读检测使用同一套入口检查。未检测到命令时仍可手动配置，一键添加在检测到可用入口后开放。此阶段不启动适配器，用户点击检查或首次使用时才进行协议握手。
+
 ## 桌面端插槽
 
 - `settings.page`（`key: "ext.acp"`，`icon: "Bot"`，自动归入设置「扩展」分组）：只读探测与适配器安装、已配置 Agent 列表（握手测试、编辑、删除、启停）、默认权限档位与交接预算。

@@ -77,7 +77,9 @@ import type {
   AcpDetectEntry,
   AcpDiffItem,
   AcpFailureState,
+  AcpInstallFailure,
   AcpInstallProgress,
+  AcpInstallStep,
   AcpPermissionTier,
   AcpProfileKind,
 } from "./types.ts";
@@ -96,7 +98,7 @@ type DesktopContextLike = SokamiDesktopContext;
 
 interface InstallLogLine {
   readonly id: number;
-  readonly text: string;
+  readonly step: AcpInstallStep;
 }
 
 interface InstallTaskView {
@@ -104,7 +106,7 @@ interface InstallTaskView {
   readonly profile: "codex" | "claude";
   readonly stage: AcpInstallProgress["stage"];
   readonly logs: readonly InstallLogLine[];
-  readonly error?: string;
+  readonly error?: AcpInstallFailure;
   readonly adapterPath?: string;
 }
 
@@ -143,12 +145,24 @@ const ZH_CN: Record<string, string> = {
   "ext.acp.settings.catalogHint": "点击快速添加社区兼容 ACP 的编码 Agent 模板（命令可随时编辑）。",
   "ext.acp.settings.catalogShow": "展开社区目录",
   "ext.acp.settings.catalogHide": "收起社区目录",
-  "ext.acp.settings.cliDetected": "CLI 已就绪：{path}",
+  "ext.acp.settings.cliDetected": "检测到 CLI {path}",
   "ext.acp.settings.cliMissing": "未检测到 CLI（{cmd}）",
-  "ext.acp.settings.adapterReady": "适配器可用：{path}",
-  "ext.acp.settings.adapterMissing": "未安装适配器（{pkg}）",
+  "ext.acp.settings.adapterReady": "检测到适配器入口 {path}。使用前可检查协议连接。",
+  "ext.acp.settings.adapterMissing": "未检测到可用的适配器入口（{pkg}）",
   "ext.acp.settings.installAdapter": "安装适配器",
-  "ext.acp.settings.installing": "正在安装…",
+  "ext.acp.settings.installing": "正在安装 {packageName}…",
+  "ext.acp.settings.checking": "正在核对命令入口 {bin}…",
+  "ext.acp.settings.managerMissing": "未找到可用的 pnpm 或 npm。请安装 Node.js 并检查 PATH。",
+  "ext.acp.settings.launchFailed": "启动安装进程失败。{detail}",
+  "ext.acp.settings.timeout": "安装超过 {minutes} 分钟，已停止。",
+  "ext.acp.settings.exit": "安装进程已退出，退出码为 {code}。",
+  "ext.acp.settings.signal": "安装进程收到 {signal} 信号并终止。",
+  "ext.acp.settings.exitUnknown": "安装进程已退出，退出码未知。",
+  "ext.acp.settings.entryMissing": "未找到有效的 {bin} 可执行入口。请检查安装日志并重试。",
+  "ext.acp.settings.inProgress": "该适配器正在安装。",
+  "ext.acp.settings.notRunning": "安装任务已结束。",
+  "ext.acp.settings.description.codex": "通过官方 ACP 适配器连接本机 Codex CLI，沿用已有登录态或配置的环境变量。",
+  "ext.acp.settings.description.claude": "通过官方 ACP 适配器连接本机 Claude Agent，沿用已有登录态或配置的环境变量。",
   "ext.acp.settings.cancelInstall": "取消安装",
   "ext.acp.settings.quickAdd": "一键添加",
   "ext.acp.settings.quickAdded": "已添加外部 Agent「{name}」。",
@@ -253,12 +267,26 @@ const EN_US: Record<string, string> = {
   "ext.acp.settings.catalogHint": "Quickly add presets for community ACP-compatible coding agents (editable anytime).",
   "ext.acp.settings.catalogShow": "Show Catalog",
   "ext.acp.settings.catalogHide": "Hide Catalog",
-  "ext.acp.settings.cliDetected": "CLI ready: {path}",
+  "ext.acp.settings.cliDetected": "CLI found at {path}",
   "ext.acp.settings.cliMissing": "CLI not found ({cmd})",
-  "ext.acp.settings.adapterReady": "Adapter ready: {path}",
-  "ext.acp.settings.adapterMissing": "Adapter not installed ({pkg})",
+  "ext.acp.settings.adapterReady": "Adapter entry found at {path}. Use Check to test the connection.",
+  "ext.acp.settings.adapterMissing": "No usable adapter entry found ({pkg})",
   "ext.acp.settings.installAdapter": "Install Adapter",
-  "ext.acp.settings.installing": "Installing…",
+  "ext.acp.settings.installing": "Installing {packageName}…",
+  "ext.acp.settings.checking": "Checking the {bin} entry point…",
+  "ext.acp.settings.managerMissing": "No usable pnpm or npm found. Install Node.js and check PATH.",
+  "ext.acp.settings.launchFailed": "Could not start the installer. {detail}",
+  "ext.acp.settings.timeout": "Installation stopped after {minutes} minutes.",
+  "ext.acp.settings.exit": "Installer exited with code {code}.",
+  "ext.acp.settings.signal": "Installer terminated by {signal}.",
+  "ext.acp.settings.exitUnknown": "Installer exited with an unknown code.",
+  "ext.acp.settings.entryMissing": "No valid {bin} executable found. Check the install log and retry.",
+  "ext.acp.settings.inProgress": "This adapter is already being installed.",
+  "ext.acp.settings.notRunning": "This install task has already ended.",
+  "ext.acp.settings.description.codex":
+    "Connect to the local Codex CLI with the official ACP adapter using your current login or configured environment variables.",
+  "ext.acp.settings.description.claude":
+    "Connect to the local Claude Agent with the official ACP adapter using your current login or configured environment variables.",
   "ext.acp.settings.cancelInstall": "Cancel Install",
   "ext.acp.settings.quickAdd": "Quick Add",
   "ext.acp.settings.quickAdded": "Added external agent “{name}”.",
@@ -351,6 +379,40 @@ function scopeKeyOf(target: TargetLike): string {
 
 function tierKeyOf(sessionId: string, agentId: string): string {
   return `${sessionId}:${agentId}`;
+}
+
+function installStepText(step: AcpInstallStep, t: TranslateFn) {
+  switch (step.kind) {
+    case "starting":
+      return t("ext.acp.settings.installing", { packageName: step.packageName });
+    case "checking":
+      return t("ext.acp.settings.checking", { bin: step.bin });
+    case "output":
+      return step.line;
+  }
+}
+function installFailureText(error: AcpInstallFailure, t: TranslateFn) {
+  switch (error.kind) {
+    case "managerMissing":
+      return t("ext.acp.settings.managerMissing");
+    case "launch":
+      return t("ext.acp.settings.launchFailed", { detail: error.detail });
+    case "timeout":
+      return t("ext.acp.settings.timeout", { minutes: error.minutes });
+    case "entry":
+      return t("ext.acp.settings.entryMissing", { bin: error.bin });
+    case "exit":
+      if (error.signal !== null) return t("ext.acp.settings.signal", { signal: error.signal });
+      return error.code !== null ? t("ext.acp.settings.exit", { code: error.code }) : t("ext.acp.settings.exitUnknown");
+  }
+}
+
+function installRequestFailed(error: unknown, t: TranslateFn) {
+  const data = error && typeof error === "object" && "data" in error ? error.data : null;
+  const code = data && typeof data === "object" && "code" in data ? data.code : null;
+  if (code === "acp.install_running") toast.error(t("ext.acp.settings.inProgress"));
+  else if (code === "acp.install_not_found") toast.error(t("ext.acp.settings.notRunning"));
+  else toast.error(t("ext.acp.settings.actionFailed", { error: errorMessageOf(error) }));
 }
 
 function errorMessageOf(err: unknown): string {
@@ -715,7 +777,8 @@ function AcpSettingsPage(props: SettingsPageProps) {
   };
 
   const handleQuickAdd = async (entry: AcpDetectEntry): Promise<void> => {
-    const cmd = entry.effectiveCommand ?? entry.adapterCommand;
+    const cmd = entry.effectiveCommand;
+    if (cmd === null) return;
     try {
       const created = await props.onCreateAgent({
         profile: entry.profile,
@@ -798,7 +861,7 @@ function AcpSettingsPage(props: SettingsPageProps) {
               }
               description={
                 <div className="flex flex-col gap-0.5 pt-0.5">
-                  <span>{entry.description}</span>
+                  <span>{t(`ext.acp.settings.description.${entry.profile}`)}</span>
                   <span className="font-mono">
                     {entry.cliPath !== null
                       ? t("ext.acp.settings.cliDetected", { path: entry.cliPath })
@@ -817,13 +880,13 @@ function AcpSettingsPage(props: SettingsPageProps) {
                     {task.error !== undefined ? (
                       <Alert variant="destructive">
                         <CircleAlert aria-hidden="true" />
-                        <AlertDescription className="text-xs">{task.error}</AlertDescription>
+                        <AlertDescription className="text-xs">{installFailureText(task.error, t)}</AlertDescription>
                       </Alert>
                     ) : null}
                     {task.logs.length > 0 ? (
                       <CodeBlock size="sm">
                         <CodeBlockContent wrap className="max-h-24 text-xs">
-                          {task.logs.map((item) => item.text).join("\n")}
+                          {task.logs.map((item) => installStepText(item.step, t)).join("\n")}
                         </CodeBlockContent>
                       </CodeBlock>
                     ) : null}
@@ -837,7 +900,10 @@ function AcpSettingsPage(props: SettingsPageProps) {
                     type="button"
                     variant="outline"
                     size="sm"
-                    onClick={() => void props.onCancelInstall(task.installId)}
+                    disabled={!connected}
+                    onClick={() =>
+                      void props.onCancelInstall(task.installId).catch((error) => installRequestFailed(error, t))
+                    }
                   >
                     <Spinner className="size-3.5" />
                     {t("ext.acp.settings.cancelInstall")}
@@ -848,7 +914,9 @@ function AcpSettingsPage(props: SettingsPageProps) {
                     variant="outline"
                     size="sm"
                     disabled={!connected}
-                    onClick={() => void props.onInstallAdapter(entry.profile)}
+                    onClick={() =>
+                      void props.onInstallAdapter(entry.profile).catch((error) => installRequestFailed(error, t))
+                    }
                   >
                     <Download className="size-3.5" aria-hidden="true" />
                     {t("ext.acp.settings.installAdapter")}
@@ -858,7 +926,7 @@ function AcpSettingsPage(props: SettingsPageProps) {
                   type="button"
                   size="sm"
                   variant={entry.effectiveCommand !== null ? "default" : "secondary"}
-                  disabled={!connected || isInstalling}
+                  disabled={!connected || isInstalling || entry.effectiveCommand === null}
                   onClick={() => void handleQuickAdd(entry)}
                 >
                   <Plus className="size-3.5" aria-hidden="true" />
@@ -1799,7 +1867,7 @@ export function apply(ctx: DesktopContextLike): void {
       store.update((prev) => {
         const existing = prev.installs[p.profile];
         const prevLogs = existing?.installId === p.installId ? existing.logs : [];
-        const logs = p.line !== undefined ? [...prevLogs.slice(-60), { id: nextLogId++, text: p.line }] : prevLogs;
+        const logs = p.stage === "running" ? [...prevLogs.slice(-59), { id: nextLogId++, step: p.step }] : prevLogs;
         return {
           ...prev,
           installs: {
@@ -1809,8 +1877,8 @@ export function apply(ctx: DesktopContextLike): void {
               profile: p.profile,
               stage: p.stage,
               logs,
-              ...(p.error === undefined ? {} : { error: p.error }),
-              ...(p.adapterPath === undefined ? {} : { adapterPath: p.adapterPath }),
+              ...(p.stage === "failed" ? { error: p.error } : {}),
+              ...(p.stage === "completed" ? { adapterPath: p.adapterPath } : {}),
             },
           },
         };
@@ -1824,7 +1892,7 @@ export function apply(ctx: DesktopContextLike): void {
         toast.error(
           ctx.i18n.t("ext.acp.settings.installFailed", {
             name: label,
-            error: p.error ?? ctx.i18n.t("ext.acp.settings.unknownError"),
+            error: installFailureText(p.error, ctx.i18n.t),
           }),
         );
       } else if (p.stage === "cancelled") {

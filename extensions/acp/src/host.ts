@@ -36,6 +36,8 @@ import {
   isHardReconnectFailure,
   selectRejectOption,
 } from "./acp-client.ts";
+import { availableCommand, managedAdapterBin } from "./adapter-bin.ts";
+import { ACP_AGENT_CATALOG } from "./catalog.ts";
 import {
   buildPortableHandoff,
   DEFAULT_HANDOFF_TOKEN_BUDGET,
@@ -43,13 +45,14 @@ import {
   MIN_HANDOFF_TOKEN_BUDGET,
   needsFreshThreadForCrashRecovery,
 } from "./handoff.ts";
-import { ACP_AGENT_CATALOG, BUILTIN_ACP_PROFILES, getBuiltinProfile, sliceSuffixSafe } from "./profiles.ts";
+import { BUILTIN_ACP_PROFILES, getBuiltinProfile, sliceSuffixSafe } from "./profiles.ts";
 import type {
   AcpAgentRecord,
   AcpCheckResult,
   AcpDetectEntry,
   AcpFailureState,
   AcpHandoffState,
+  AcpInstallFailure,
   AcpInstallProgress,
   AcpOptionsResult,
   AcpPermissionTier,
@@ -105,6 +108,7 @@ interface PooledClient {
 
 interface RunningInstall {
   readonly installId: string;
+  readonly done: Promise<void>;
   readonly profile: Exclude<AcpProfileKind, "custom">;
   cancel(): void;
 }
@@ -117,7 +121,6 @@ const AcpErrorCode = {
   conflict: "acp.revision_conflict",
   installRunning: "acp.install_running",
   installNotFound: "acp.install_not_found",
-  packageManagerMissing: "acp.package_manager_missing",
 } as const;
 
 const MIGRATION_0001 = {
@@ -290,20 +293,6 @@ function decodeThreadRow(row: Record<string, unknown>): ThreadRow {
     lastSyncedTurnId: typeof row.last_synced_turn_id === "string" ? row.last_synced_turn_id : null,
     lastUsedAt: Number(row.last_used_at),
   };
-}
-
-function resolveManagedAdapterBin(adaptersRoot: string, profile: Exclude<AcpProfileKind, "custom">): string | null {
-  const meta = getBuiltinProfile(profile);
-  const binDir = join(adaptersRoot, profile, "node_modules", ".bin");
-  const candidates =
-    process.platform === "win32"
-      ? [`${meta.adapterBin}.cmd`, `${meta.adapterBin}.exe`, meta.adapterBin]
-      : [meta.adapterBin];
-  for (const candidate of candidates) {
-    const full = join(binDir, candidate);
-    if (existsSync(full)) return full;
-  }
-  return null;
 }
 
 function isSafeWorkspaceTargetPath(rawPath: string, absRoot: string): boolean {
@@ -693,13 +682,12 @@ export function apply(ctx: AcpHostContext): void {
 
   const detectProfiles = (): AcpDetectEntry[] =>
     BUILTIN_ACP_PROFILES.map((meta) => {
-      const cliPath = findExecutableOnPath(meta.cliCommand) ?? null;
-      const adapterPath = findExecutableOnPath(meta.adapterBin) ?? null;
-      const managedAdapterPath = resolveManagedAdapterBin(adaptersRoot, meta.profile);
+      const cliPath = availableCommand(findExecutableOnPath(meta.cliCommand));
+      const adapterPath = availableCommand(findExecutableOnPath(meta.adapterBin));
+      const managedAdapterPath = managedAdapterBin(adaptersRoot, meta);
       return {
         profile: meta.profile,
         displayName: meta.displayName,
-        description: meta.description,
         cliCommand: meta.cliCommand,
         cliPath,
         adapterPackage: meta.adapterPackage,
@@ -1430,49 +1418,55 @@ export function apply(ctx: AcpHostContext): void {
         }
       }
       const meta = getBuiltinProfile(params.profile);
-      const pnpmBin = findExecutableOnPath("pnpm");
-      const npmBin = findExecutableOnPath("npm");
-      const toolBin = pnpmBin ?? npmBin;
-      if (toolBin === null) {
-        throw new SokamiError(
-          AcpErrorCode.packageManagerMissing,
-          "未在 PATH 中找到 pnpm 或 npm，请先安装 Node.js / pnpm。",
-        );
-      }
-      const targetDir = join(adaptersRoot, meta.profile);
-      mkdirSync(targetDir, { recursive: true });
-      const pkgPath = join(targetDir, "package.json");
-      if (!existsSync(pkgPath)) {
-        writeFileSync(
-          pkgPath,
-          `${JSON.stringify({ name: `sokami-acp-adapter-${meta.profile}`, private: true }, null, 2)}\n`,
-          "utf8",
-        );
-      }
-      const args =
-        pnpmBin !== null
-          ? ["add", "--ignore-scripts", meta.adapterPackage]
-          : ["install", "--ignore-scripts", "--no-audit", "--no-fund", meta.adapterPackage];
-      const launch = resolveSafeSubprocessLaunch(toolBin, args);
-      if ("error" in launch) {
-        throw new SokamiError(AcpErrorCode.packageManagerMissing, launch.error);
-      }
-      const env = scrubbedChildEnv({ npm_config_manage_package_manager_versions: "false" }, launch.env);
-
       const installId = randomUUID();
       const emit = (payload: AcpInstallProgress): void => {
         safeNotify("ext/acp/installProgress", payload);
       };
+      const fail = (error: AcpInstallFailure) => {
+        emit({ installId, profile: meta.profile, stage: "failed", error });
+        return { installId };
+      };
+      const pnpmBin = availableCommand(findExecutableOnPath("pnpm"));
+      const toolBin = pnpmBin ?? availableCommand(findExecutableOnPath("npm"));
+      if (toolBin === null) return fail({ kind: "managerMissing" });
+      const start = () => {
+        const targetDir = join(adaptersRoot, meta.profile);
+        mkdirSync(targetDir, { recursive: true });
+        const pkgPath = join(targetDir, "package.json");
+        if (!existsSync(pkgPath)) {
+          writeFileSync(
+            pkgPath,
+            `${JSON.stringify({ name: `sokami-acp-adapter-${meta.profile}`, private: true }, null, 2)}\n`,
+            "utf8",
+          );
+        }
+        const args =
+          pnpmBin !== null
+            ? ["add", "--ignore-scripts", meta.adapterPackage]
+            : ["install", "--ignore-scripts", "--no-audit", "--no-fund", meta.adapterPackage];
+        const launch = resolveSafeSubprocessLaunch(toolBin, args);
+        if ("error" in launch) {
+          throw new Error(launch.error);
+        }
+        const env = scrubbedChildEnv({ npm_config_manage_package_manager_versions: "false" }, launch.env);
 
-      const child = spawn(launch.command, [...launch.args], {
-        cwd: targetDir,
-        env,
-        stdio: ["ignore", "pipe", "pipe"],
-        windowsHide: true,
-        ...(launch.windowsVerbatimArguments === true ? { windowsVerbatimArguments: true } : {}),
-        detached: process.platform !== "win32",
-        shell: false,
-      });
+        return spawn(launch.command, [...launch.args], {
+          cwd: targetDir,
+          env,
+          stdio: ["ignore", "pipe", "pipe"],
+          windowsHide: true,
+          ...(launch.windowsVerbatimArguments === true ? { windowsVerbatimArguments: true } : {}),
+          detached: process.platform !== "win32",
+          shell: false,
+        });
+      };
+      let child: ReturnType<typeof start>;
+      try {
+        child = start();
+      } catch (error) {
+        return fail({ kind: "launch", detail: error instanceof Error ? error.message : String(error) });
+      }
+      const done = Promise.withResolvers<void>();
       let exited = false;
       let cancelled = false;
       let timedOut = false;
@@ -1499,7 +1493,12 @@ export function apply(ctx: AcpHostContext): void {
         const emitLine = (raw: string): void => {
           const trimmed = raw.trim();
           if (trimmed !== "") {
-            emit({ installId, profile: meta.profile, stage: "running", line: sliceSuffixSafe(trimmed, 400) });
+            emit({
+              installId,
+              profile: meta.profile,
+              stage: "running",
+              step: { kind: "output", line: sliceSuffixSafe(trimmed, 400) },
+            });
           }
         };
         return {
@@ -1541,10 +1540,10 @@ export function apply(ctx: AcpHostContext): void {
         installId,
         profile: meta.profile,
         stage: "running",
-        line: `正在安装 ${meta.adapterPackage}…`,
+        step: { kind: "starting", packageName: meta.adapterPackage },
       });
 
-      const finish = (code: number | null, err?: Error): void => {
+      const finish = (code: number | null, signal: string | null, err?: Error): void => {
         if (exited) return;
         exited = true;
         clearTimeout(timer);
@@ -1552,43 +1551,37 @@ export function apply(ctx: AcpHostContext): void {
         stderrForwarder.flush();
         guard.close();
         runningInstalls.delete(installId);
+        done.resolve();
         ctx.platform.notifyActivityChanged?.();
         if (timedOut) {
-          emit({
-            installId,
-            profile: meta.profile,
-            stage: "failed",
-            error: "安装适配器超时（10 分钟）。",
-          });
-          return;
-        }
-        if (cancelled) {
+          fail({ kind: "timeout", minutes: INSTALL_TIMEOUT_MS / 60000 });
+        } else if (cancelled) {
           emit({ installId, profile: meta.profile, stage: "cancelled" });
-          return;
-        }
-        if (err !== undefined || code !== 0) {
+        } else if (err) {
+          fail({ kind: "launch", detail: err.message });
+        } else if (code !== 0 || signal !== null) {
+          fail({ kind: "exit", code, signal });
+        } else {
           emit({
             installId,
             profile: meta.profile,
-            stage: "failed",
-            error: err?.message ?? `安装进程退出码 ${String(code ?? "null")}`,
+            stage: "running",
+            step: { kind: "checking", bin: meta.adapterBin },
           });
-          return;
+          const adapterPath = managedAdapterBin(adaptersRoot, meta);
+          if (!adapterPath) fail({ kind: "entry", bin: meta.adapterBin });
+          else emit({ installId, profile: meta.profile, stage: "completed", adapterPath });
         }
-        const installedPath = resolveManagedAdapterBin(adaptersRoot, meta.profile);
-        emit({
-          installId,
-          profile: meta.profile,
-          stage: "completed",
-          ...(installedPath === null ? {} : { adapterPath: installedPath }),
-        });
       };
-
-      child.on("error", (err) => finish(null, err));
-      child.on("close", (code) => finish(code));
+      child.on("error", (err) => {
+        if (child.pid === undefined) finish(null, null, err);
+        else ctx.logger.warn("Adapter install process error", { installId, error: err.message });
+      });
+      child.on("close", (code, signal) => finish(code, signal));
 
       runningInstalls.set(installId, {
         installId,
+        done: done.promise,
         profile: meta.profile,
         cancel() {
           cancelled = true;
@@ -1663,17 +1656,15 @@ export function apply(ctx: AcpHostContext): void {
   // Dispose every pooled child process, active probe, & active install cleanly on plugin unload / HMR reload.
   ctx.effect(() => async () => {
     disposed = true;
-    for (const active of [...runningInstalls.values()]) {
-      active.cancel();
-    }
-    runningInstalls.clear();
-    ctx.platform.notifyActivityChanged?.();
+    const installs = [...runningInstalls.values()];
+    for (const active of installs) active.cancel();
     const probes = [...probeClients];
     probeClients.clear();
     const entries = [...pool.values()];
     pool.clear();
     deferredThreadTurns.clear();
     await Promise.allSettled([
+      ...installs.map((install) => install.done),
       ...probes.map((probe) => probe.close().catch(() => {})),
       ...entries.map((entry) => closePooledEntry(entry)),
     ]);

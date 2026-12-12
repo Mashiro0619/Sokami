@@ -30,7 +30,6 @@ export interface AcpAgentRecord {
 export interface AcpDetectEntry {
   profile: Exclude<AcpProfileKind, "custom">;
   displayName: string;
-  description: string;
   cliCommand: string;
   cliPath: string | null;
   adapterPackage: string;
@@ -74,14 +73,27 @@ export interface AcpOptionsResult {
   configOptions: AcpConfigOption[];
 }
 
-export interface AcpInstallProgress {
+export type AcpInstallStep =
+  | { kind: "starting"; packageName: string }
+  | { kind: "output"; line: string }
+  | { kind: "checking"; bin: string };
+
+export type AcpInstallFailure =
+  | { kind: "managerMissing" }
+  | { kind: "launch"; detail: string }
+  | { kind: "timeout"; minutes: number }
+  | { kind: "exit"; code: number | null; signal: string | null }
+  | { kind: "entry"; bin: string };
+
+export type AcpInstallProgress = {
   installId: string;
   profile: Exclude<AcpProfileKind, "custom">;
-  stage: "running" | "completed" | "failed" | "cancelled";
-  line?: string;
-  adapterPath?: string;
-  error?: string;
-}
+} & (
+  | { stage: "running"; step: AcpInstallStep }
+  | { stage: "completed"; adapterPath: string }
+  | { stage: "failed"; error: AcpInstallFailure }
+  | { stage: "cancelled" }
+);
 
 export interface AcpFailureState {
   sessionId: string;
