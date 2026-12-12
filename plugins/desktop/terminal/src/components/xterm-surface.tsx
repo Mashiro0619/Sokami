@@ -6,6 +6,7 @@ import type { Translate } from "@sokami/desktop-i18n";
 import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { toast } from "@sokami/ui-desktop/components/sonner";
+import { Details } from "@sokami/ui-desktop/composed/details";
 import { macKeyboard, primaryModifier } from "@sokami/ui-desktop/lib/keyboard";
 import { prefersReducedMotion } from "@sokami/ui-desktop/lib/motion";
 import { FitAddon } from "@xterm/addon-fit";
@@ -132,7 +133,10 @@ export default function XtermSurface({
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const visible = useSyncExternalStore(watchVisibility, () => !document.hidden);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{
+    message: "terminal.failed" | "terminal.resizeFailed" | "terminal.writeFailed" | "terminal.gap";
+    details: string | null;
+  } | null>(null);
   const callbacksRef = useRef({ attach, detach, write, resize, openExternal, t, running });
   callbacksRef.current = { attach, detach, write, resize, openExternal, t, running };
 
@@ -166,11 +170,12 @@ export default function XtermSurface({
     let disposed = false;
     let attached = false;
     let lastSize: { cols: number; rows: number } | null = null;
-    function fail(error: unknown) {
+    function fail(message: NonNullable<typeof failure>["message"], error?: unknown) {
       if (disposed) return;
       attached = false;
       term.options.disableStdin = true;
-      setFailure(error instanceof Error ? error.message : String(error));
+      const details = error === undefined ? null : error instanceof Error ? error.message : String(error);
+      setFailure((previous) => previous ?? { message, details });
     }
     function clipboardFailed() {
       toast.error(callbacksRef.current.t("terminal.clipboardFailed"));
@@ -252,10 +257,11 @@ export default function XtermSurface({
     const onDataDisposable = term.onData((data) => {
       if (!attached || !callbacksRef.current.running) return;
       void callbacksRef.current.write(terminalId, data).catch((error: unknown) => {
-        const reason = error instanceof Error ? error.message : String(error);
-        const message = callbacksRef.current.t("terminal.writeFailed", { reason });
-        if (disposed) toast.error(message);
-        else fail(message);
+        if (disposed)
+          toast.error(callbacksRef.current.t("terminal.writeFailed"), {
+            description: <Details text={error instanceof Error ? error.message : String(error)} />,
+          });
+        else fail("terminal.writeFailed", error);
       });
     });
 
@@ -267,12 +273,13 @@ export default function XtermSurface({
       if (cols === lastSize?.cols && rows === lastSize.rows) return;
       term.resize(cols, rows);
       lastSize = { cols, rows };
-      if (notify) void callbacksRef.current.resize(terminalId, cols, rows).catch(fail);
+      if (notify)
+        void callbacksRef.current.resize(terminalId, cols, rows).catch((error) => fail("terminal.resizeFailed", error));
     };
 
     const stream = createTerminalStream(
       (chunk) => term.write(chunk),
-      () => fail(callbacksRef.current.t("terminal.gap")),
+      () => fail("terminal.gap"),
     );
     const unsubscribeData = dataBus.subscribe(terminalId, stream.receive);
     const start = async () => {
@@ -298,7 +305,7 @@ export default function XtermSurface({
         term.focus();
       }
     };
-    void start().catch(fail);
+    void start().catch((error) => fail("terminal.failed", error));
 
     // Debounce ResizeObserver past 150ms drawer transitions to prevent repeated ConPTY/pwsh redraw flicker.
     let resizeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -310,7 +317,7 @@ export default function XtermSurface({
           try {
             syncSize(true);
           } catch (error) {
-            fail(error);
+            fail("terminal.resizeFailed", error);
           }
         }
       }, delayMs);
@@ -352,11 +359,12 @@ export default function XtermSurface({
   if (failure !== null) {
     return (
       <div className="h-full overflow-y-auto p-2">
-        <Alert variant="destructive">
-          <AlertDescription className="break-words whitespace-pre-wrap select-text">
-            {t("terminal.failed", { reason: failure })}
+        <Alert variant="destructive" className="flex flex-wrap items-center gap-2">
+          <AlertDescription className="min-w-0 flex-[1_1_15rem] break-words whitespace-pre-wrap select-text">
+            {t(failure.message)}
+            {failure.details ? <Details text={failure.details} /> : null}
           </AlertDescription>
-          <div className="col-start-2 flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button size="xs" onClick={() => setFailure(null)}>
               {t("terminal.retry")}
             </Button>

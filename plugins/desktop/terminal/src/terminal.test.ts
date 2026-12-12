@@ -32,6 +32,22 @@ function makeTerm(id: TerminalId, projectId: ProjectId | null): TerminalInfo {
   };
 }
 
+test("terminal list failure retains tabs and blocks automatic creation until retry succeeds", () => {
+  const store = createTerminalStore();
+  const terminal = makeTerm(newId("trm"), null);
+  store.actions.setTerminals([terminal]);
+  store.actions.loadingTerminals();
+  store.actions.failTerminals("missing reply");
+  assert.equal(store.getSnapshot().terminalsReady, false);
+  assert.equal(store.getSnapshot().listError, "missing reply");
+  assert.deepEqual(store.getSnapshot().terminals, [terminal]);
+  store.actions.loadingTerminals();
+  assert.equal(store.getSnapshot().listError, null);
+  assert.equal(store.getSnapshot().terminalsReady, false);
+  store.actions.setTerminals([]);
+  assert.equal(store.getSnapshot().terminalsReady, true);
+});
+
 test("terminal store manages per-scope active tabs and promotes next tab on close", () => {
   const store = createTerminalStore();
   const projectId: ProjectId = newId("prj");

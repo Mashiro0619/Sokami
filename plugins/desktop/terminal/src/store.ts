@@ -13,6 +13,7 @@ export type ActiveTerminalEntry =
 export interface TerminalViewState {
   readonly terminals: readonly TerminalInfo[];
   readonly terminalsReady: boolean;
+  readonly listError: string | null;
   readonly shells: readonly AvailableTerminalShell[];
   readonly jobs: readonly BackgroundJobInfo[];
   /** Active selected tab per scope key (`projectId` or `"global"`). */
@@ -56,13 +57,20 @@ export function createTerminalStore() {
     init: (): TerminalViewState => ({
       terminals: [],
       terminalsReady: false,
+      listError: null,
       shells: [],
       jobs: [],
       activeByScope: {},
     }),
     actions: {
-      loadingTerminals: (state) => ({ ...state, terminalsReady: false }),
-      setTerminals: (state, terminals: readonly TerminalInfo[]) => ({ ...state, terminals, terminalsReady: true }),
+      loadingTerminals: (state) => ({ ...state, terminalsReady: false, listError: null }),
+      failTerminals: (state, error: string) => ({ ...state, terminalsReady: false, listError: error }),
+      setTerminals: (state, terminals: readonly TerminalInfo[]) => ({
+        ...state,
+        terminals,
+        terminalsReady: true,
+        listError: null,
+      }),
       upsertTerminal: (state, terminal: TerminalInfo) => {
         const idx = state.terminals.findIndex((item) => item.id === terminal.id);
         const terminals =

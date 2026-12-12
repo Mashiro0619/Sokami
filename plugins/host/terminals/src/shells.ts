@@ -35,7 +35,7 @@ export function detectAvailableShells(): AvailableTerminalShell[] {
   }
   const comspec = process.env.ComSpec ?? "C:\\Windows\\System32\\cmd.exe";
   if (existsSync(comspec)) {
-    out.push({ kind: "cmd", label: "命令提示符 (CMD)", executable: comspec });
+    out.push({ kind: "cmd", label: "CMD", executable: comspec });
   }
   const gitBash = findGitBash();
   if (gitBash !== null) {

@@ -13,6 +13,7 @@ import type {} from "@sokami/host-terminals/protocol";
 import type { BackgroundJobInfo } from "@sokami/host-tool-shell/protocol";
 import { watchRemoved } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
+import { Details } from "@sokami/ui-desktop/composed/details";
 import { createElement } from "react";
 import { z } from "zod";
 import { BackgroundJobsBar } from "./components/background-jobs-bar.tsx";
@@ -125,9 +126,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     } catch (error) {
       if (disposed || sync !== latestTerminalSync) return;
       logger.warn("terminal/list failed", { error });
-      toast.error(i18n.t("terminal.failed", { reason: describe(error) }), {
-        action: { label: i18n.t("terminal.retry"), onClick: () => void refreshTerminals() },
-      });
+      store.actions.failTerminals(describe(error));
     }
   };
 
@@ -298,7 +297,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         await host.request("terminal/kill", { terminalId });
       }
     } catch (error) {
-      toast.error(i18n.t("terminal.stopFailed", { reason: describe(error) }));
+      toast.error(i18n.t("terminal.stopFailed"), { description: createElement(Details, { text: describe(error) }) });
     }
   };
   const deps: TerminalWorkspaceDeps = {
@@ -311,6 +310,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     bottomOpenSource: shell.bottomOpen,
     asideOpenSource: shell.asideOpen,
     t: i18n.t,
+    refreshTerminals,
     createTerminal: async (projectId, preferredShell, sessionId) => {
       try {
         const { terminal } = await host.request("terminal/create", {
@@ -324,8 +324,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           id: terminal.id,
         });
       } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        toast.error(i18n.t("terminal.createFailed", { reason }));
+        toast.error(i18n.t("terminal.createFailed"), {
+          description: createElement(Details, { text: describe(error) }),
+        });
       }
     },
     attachTerminal: async (terminalId, cols, rows) => {

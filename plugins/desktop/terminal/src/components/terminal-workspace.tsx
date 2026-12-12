@@ -31,6 +31,7 @@ import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@sokami/ui-desktop/components/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { ConfirmDialog } from "@sokami/ui-desktop/composed/confirm-dialog";
+import { Details } from "@sokami/ui-desktop/composed/details";
 import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
@@ -58,6 +59,7 @@ export interface TerminalWorkspaceDeps {
   readonly bottomOpenSource: Source<boolean>;
   readonly asideOpenSource: Source<boolean>;
   readonly t: Translate;
+  refreshTerminals(): Promise<void>;
   createTerminal(
     projectId: ProjectId | null,
     shell?: TerminalShellPreference,
@@ -376,10 +378,7 @@ export function TerminalWorkspace({
                     value={`pty:${term.id}`}
                     data-slot="terminal-tab"
                     data-terminal-id={term.id}
-                    className={cn(
-                      "h-7 w-full min-w-0 flex-none cursor-pointer gap-1.5 overflow-hidden rounded-lg pl-2 text-xs font-normal transition-[background-color,color,padding] duration-150 not-data-active:group-hover/tab:bg-secondary/75",
-                      isActive ? "pr-7" : "pr-2 group-hover/tab:pr-7 group-focus-within/tab:pr-7",
-                    )}
+                    className="h-7 w-full min-w-0 flex-none cursor-pointer gap-1.5 overflow-hidden rounded-lg pr-7 pl-2 text-xs font-normal transition-colors duration-100 not-data-active:group-hover/tab:bg-secondary/75"
                   >
                     <span
                       className={cn(
@@ -396,12 +395,7 @@ export function TerminalWorkspace({
                     side="bottom"
                     size="icon-xs"
                     tabIndex={isActive ? 0 : -1}
-                    className={cn(
-                      "absolute right-0.5 z-10 size-6 text-muted-foreground transition-opacity hover:bg-background/70 hover:text-foreground group-focus-within/tab:opacity-100 pointer-coarse:opacity-100",
-                      isActive
-                        ? "opacity-75 hover:opacity-100"
-                        : "pointer-events-none opacity-0 group-hover/tab:pointer-events-auto group-hover/tab:opacity-75 group-focus-within/tab:pointer-events-auto group-focus-within/tab:opacity-75 hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 pointer-coarse:pointer-events-auto",
-                    )}
+                    className="absolute right-0.5 z-10 size-6 text-muted-foreground transition-colors hover:bg-background/70 hover:text-foreground"
                     onClick={() => {
                       if (term.status === "running") {
                         setConfirmAction({ kind: "closePty", id: term.id, title: term.title });
@@ -438,7 +432,7 @@ export function TerminalWorkspace({
                     tooltip={t("terminal.jobs.closeTab")}
                     side="bottom"
                     size="icon-xs"
-                    className="mr-0.5 size-5 opacity-60 hover:opacity-100"
+                    className="mr-0.5 size-6 text-muted-foreground hover:text-foreground"
                     onClick={() => void deps.dismissJob(job.id)}
                   >
                     <X className="size-3" />
@@ -470,7 +464,7 @@ export function TerminalWorkspace({
                       type="button"
                       variant="ghost"
                       size="icon-xs"
-                      className="w-5 text-muted-foreground"
+                      className="size-6 text-muted-foreground"
                       disabled={!connected || creating}
                       aria-label={t("terminal.newWithShell")}
                     />
@@ -482,7 +476,7 @@ export function TerminalWorkspace({
                   {state.shells.map((sh) => (
                     <DropdownMenuItem key={sh.kind} onClick={() => handleCreate(sh.kind === "sh" ? "auto" : sh.kind)}>
                       <SquareTerminal className="size-3.5 text-muted-foreground" />
-                      <span>{sh.label}</span>
+                      <span>{sh.kind === "cmd" ? t("terminal.settings.shellCmd") : sh.label}</span>
                     </DropdownMenuItem>
                   ))}
                 </DropdownMenuContent>
@@ -523,12 +517,27 @@ export function TerminalWorkspace({
         </div>
       </div>
 
+      {connected && state.listError !== null ? (
+        <Alert variant="destructive" className="flex max-h-full shrink-0 flex-wrap items-center gap-2 overflow-y-auto">
+          <AlertDescription className="min-w-0 flex-[1_1_15rem]">
+            {t("terminal.listFailed")}
+            <Details text={state.listError} />
+          </AlertDescription>
+          <Button className="w-fit" size="xs" variant="outline" onClick={() => void deps.refreshTerminals()}>
+            {t("terminal.reload")}
+          </Button>
+        </Alert>
+      ) : null}
       {/* Main terminal viewport */}
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {scopeTerminals.length === 0 && scopeJobs.length === 0 ? (
           <div className="flex size-full items-center justify-center p-4">
-            {creating ? (
-              creatingSlow ? (
+            {!connected ? (
+              <Alert>
+                <AlertDescription>{t("terminal.disconnected")}</AlertDescription>
+              </Alert>
+            ) : state.listError !== null ? null : creating || !state.terminalsReady ? (
+              creatingSlow || !state.terminalsReady ? (
                 <div className="flex items-center gap-2 text-xs text-muted-foreground">
                   <Spinner className="size-4" />
                   <span>{t("terminal.loading")}</span>
