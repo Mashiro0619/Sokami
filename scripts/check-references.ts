@@ -57,7 +57,7 @@ async function inspect(name: string) {
     // Ask the registered public upstream, never a URL or command supplied by a checkout.
     const api = async (path: string, jq: string) =>
       (
-        await run("gh", ["api", `repos/${repo}/${path}`, "--jq", jq], {
+        await run("gh", ["api", `repos/${repo}${path ? `/${path}` : ""}`, "--jq", jq], {
           timeout: 30000,
           env: { ...process.env, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" },
         })
@@ -66,7 +66,28 @@ async function inspect(name: string) {
       const release = await api("releases/latest", ".tag_name");
       if (release !== ref.slice(4)) notes.push(`release=${release}`);
     } else {
-      const remote = await api("commits/HEAD", ".sha");
+      // A quota or transient API failure should not invalidate unrelated checkouts.
+      // Git's HEAD advertisement also detects a renamed default branch.
+      let remote: string;
+      try {
+        const { stdout } = await run(
+          "git",
+          ["-c", "credential.helper=", "ls-remote", "--symref", `https://github.com/${repo}.git`, "HEAD"],
+          {
+            timeout: 20000,
+            env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+          },
+        );
+        const branch = /^ref: refs\/heads\/(\S+)\s+HEAD$/m.exec(stdout)?.[1];
+        const sha = /^([a-f0-9]{40})\s+HEAD$/m.exec(stdout)?.[1];
+        if (!branch || !sha) throw new Error("Missing upstream HEAD advertisement");
+        if (branch !== ref) notes.push(`default=${branch}`);
+        remote = sha;
+      } catch {
+        const branch = await api("", ".default_branch");
+        if (branch !== ref) notes.push(`default=${branch}`);
+        remote = await api("commits/HEAD", ".sha");
+      }
       if (!/^[a-f0-9]{40}$/.test(remote)) throw Error("Unrecognized remote HEAD");
       if (remote !== head) notes.push(`upstream=${remote.slice(0, 12)}`);
     }

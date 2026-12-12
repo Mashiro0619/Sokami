@@ -954,10 +954,11 @@ Node ESM 不同模块 URL 具有独立缓存身份，参见 [Node.js ESM 文档]
 
 ## 参考实现
 
-2026-12-12 复核后调整了以下依据。检出与保护范围见[参考项目](../../../../docs/references.md#本地版本)。
+2026-12-12 和 12-13 两次复核后调整了以下依据。检出与保护范围见[参考项目](../../../../docs/references.md#本地版本)。
 
+- 12 月 13 日复查发现 OpenCode 为托管工具增加了 [JSON 来源标记](https://github.com/anomalyco/opencode/blob/c542d43e5a345dab54128787c1b1b706686704b4/packages/core/src/session/runner/to-llm-message.ts#L165-L196)，按供应商返回的类型重建结构化结果。Sokami 的普通工具回放按调用顺序组织，恢复正文时也应保留事件类型，不能仅从文本外观猜测 JSON。Pi 会话管理、T3 Code 命令回执、VS Code 工作副本和 OpenCode 回退的引用文件与上一快照相同。
 - DSH [移除了实验性撤回插件](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/docs/upgrade-guide/v0.3.0-alpha.1/client-ui-rewind-removed/guide.zh.md)。保留原对话是 Sokami 的产品决定。现在参考会话控制器的分叉边界，不能将旧插件描述为现有入口。
-- Pi 的 `buildContextEntries` 以活动路径和最后一份有效摘要确定保留边界。[压缩实现](https://github.com/earendil-works/pi/blob/48187a1594389a8be936aa0f9229c82962ae3258/packages/coding-agent/src/core/compaction/compaction.ts#L587-L604)也将长度截断视为失败，并检查了工具调用。参考树的 `pi-ai` 为 1.10.0，Sokami 仍按安装的 1.5.2 验证。根许可证保持 MIT，版权声明改为 Earendil Inc.。
+- Pi 的 `buildContextEntries` 以活动路径和最后一份有效摘要确定保留边界。[压缩实现](https://github.com/earendil-works/pi/blob/0bad8ee514d77292736e8cd95bd555bbfc9cf118/packages/coding-agent/src/core/compaction/compaction.ts#L587-L604)也将长度截断视为失败，并检查了工具调用。参考树的 `pi-ai` 为 1.10.0，Sokami 仍按安装的 1.5.2 验证。根许可证保持 MIT，版权声明改为 Earendil Inc.。
 - Worktrunk 的强制移除会先为未提交改动建立备份。Sokami 在 3025ff8 收紧了普通和托管入口，保留暂存内容和工作区原文件。跨卷或备份失败时停止清理，忽略文件不写进 Git 对象。
 - VS Code 本轮上游变更没有涉及工作副本和文本保存目录。Codex 邮箱源文件的 Git 对象一致。OpenCode 仍先捕获原始快照，再按路径选择恢复内容。
 - Kotlin MCP SDK 当前发布标签为 `0.16.0`。上游开发分支已调整握手版本处理，接入以固定标签和解析后的产物为准。
@@ -968,12 +969,12 @@ Node ESM 不同模块 URL 具有独立缓存身份，参见 [Node.js ESM 文档]
 | [Codex Agent Mailbox](https://github.com/openai/codex/blob/640a5d9e2442628656617620ff45059c2c2aacc2/codex-rs/core/src/agent/control/mailbox.rs#L36-L78) | 收件队列、待处理消息和顺序恢复 |
 | [DSH 会话分叉](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/api/session-controller/src/commands.ts#L230-L316) | 校验 `atSeq` 后生成子会话，原会话保留 |
 | [DSH 调度器](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/schedule/schedule/src/domain.ts#L796-L804) | 识别最近一次到期任务及下一未来时间 |
-| [OpenCode 回退](https://github.com/anomalyco/opencode/blob/ea5c269094dd28e5269497f21c37d666747f0b41/packages/core/src/session/revert.ts#L33-L76) | 回退前保留原文件快照，支持反悔 |
-| [Pi 会话管理](https://github.com/earendil-works/pi/blob/48187a1594389a8be936aa0f9229c82962ae3258/packages/coding-agent/src/core/session-manager.ts#L473-L515) | 活动分支、最新压缩结果和上下文投影 |
-| [T3 Code 命令回执](https://github.com/pingdotgg/t3code/blob/71f66999ebd9ae30f7668b3ff0cf98fd8746969a/apps/server/src/persistence/OrchestrationCommandReceipts.ts#L116) | 命令唯一身份、提交结果和序号 |
+| [OpenCode 回退](https://github.com/anomalyco/opencode/blob/c542d43e5a345dab54128787c1b1b706686704b4/packages/core/src/session/revert.ts#L33-L76) | 回退前保留原文件快照，支持反悔 |
+| [Pi 会话管理](https://github.com/earendil-works/pi/blob/0bad8ee514d77292736e8cd95bd555bbfc9cf118/packages/coding-agent/src/core/session-manager.ts#L473-L515) | 活动分支、最新压缩结果和上下文投影 |
+| [T3 Code 命令回执](https://github.com/pingdotgg/t3code/blob/5637ac704f4a8fd40232386e75d41b4171fc63e8/apps/server/src/persistence/OrchestrationCommandReceipts.ts#L116) | 命令唯一身份、提交结果和序号 |
 | [Worktrunk 工作树移除](https://github.com/max-sixty/worktrunk/blob/4b4a7daa5d9485dc74f9d52435d6ee3ed16695e6/src/git/remove.rs) | 集中管理工作树清理、备份和移除前置条件 |
-| [VS Code 工作副本](https://github.com/microsoft/vscode/blob/469102559f101f4df8be5ebd10bfe4e893700299/src/vs/workbench/services/workingCopy/common/workingCopyBackupTracker.ts) | 未保存内容备份和退出恢复 |
-| [VS Code 文档保存](https://github.com/microsoft/vscode/blob/469102559f101f4df8be5ebd10bfe4e893700299/src/vs/workbench/services/textfile/common/textFileEditorModel.ts) | 保存版本、并发编辑与脏状态协调 |
+| [VS Code 工作副本](https://github.com/microsoft/vscode/blob/07f8a514cd947d774e8c77664fd2a223d5407878/src/vs/workbench/services/workingCopy/common/workingCopyBackupTracker.ts) | 未保存内容备份和退出恢复 |
+| [VS Code 文档保存](https://github.com/microsoft/vscode/blob/07f8a514cd947d774e8c77664fd2a223d5407878/src/vs/workbench/services/textfile/common/textFileEditorModel.ts) | 保存版本、并发编辑与脏状态协调 |
 | [TanStack Virtual](https://github.com/TanStack/virtual/blob/0741dc6fc67a7103e7012d66fc7276d915bd7a8b/packages/virtual-core/src/index.ts) | 稳定键、动态高度测量、可见范围和滚动修正 |
 | [Now in Android](https://github.com/android/nowinandroid/blob/2982e63cb691ad49cd009aab43dc206fee6699c2/core/data/src/main/kotlin/com/google/samples/apps/nowinandroid/core/data/repository/OfflineFirstNewsRepository.kt) | 离线优先的数据持久化与增量同步 |
 | [DSH Android](https://github.com/jackwener/DSH-Android/blob/f38c8bce69e40daa2f542c515b56769ec447498d/app/src/main/java/io/github/jackwener/dsh/feature/conversation/Stream.kt#L133-L170) | 消息流与可见列表状态 |
