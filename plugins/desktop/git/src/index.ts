@@ -11,12 +11,12 @@ import type {} from "@sokami/desktop-sessions";
 import type {} from "@sokami/host-changes/protocol";
 import type {} from "@sokami/host-git/protocol";
 import type {} from "@sokami/host-workspace/protocol";
-import { createStore } from "@sokami/store";
 import { z } from "zod";
 import { createCommitDrafts } from "./commit-drafts.ts";
 import { type GitPanelActions, GitPanelTab, type GitPanelTabDeps } from "./components/git-panel-tab.tsx";
 import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
+import { createGitRefreshQueue, workspaceKey } from "./refresh.ts";
 
 export {
   combineUnstagedEntries,
@@ -51,51 +51,21 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     return summary.worktree?.path;
   };
 
-  // Debounced per-project refresh map (`"*"` for session-level `changes/updated`, `projectId` for `workspace/changed`).
-  const refreshStore = createStore<Readonly<Record<string, number>>>({});
-  const pendingKeys = new Set<string>();
-
-  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-  const scheduleRefresh = (scopeKey: string): void => {
-    pendingKeys.add(scopeKey);
-    if (debounceTimer !== null) clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => {
-      debounceTimer = null;
-      const keys = Array.from(pendingKeys);
-      pendingKeys.clear();
-      refreshStore.update((prev) => {
-        const next: Record<string, number> = { ...prev };
-        for (const k of keys) next[k] = (next[k] ?? 0) + 1;
-        return next;
-      });
-    }, 250);
-  };
-
-  ctx.effect(() => () => {
-    if (debounceTimer !== null) {
-      clearTimeout(debounceTimer);
-      debounceTimer = null;
-    }
-    pendingKeys.clear();
+  const refresh = createGitRefreshQueue();
+  ctx.effect(() => refresh.dispose);
+  host.onNotification("workspace/changed", ({ projectId, sessionId, paths }) => {
+    if (!projectId) return;
+    const tree = sessionId ? sessions.get(sessionId)?.worktree : undefined;
+    refresh.request(workspaceKey(projectId, tree?.path), paths);
   });
-
-  host.onNotification("workspace/changed", ({ projectId }) => {
-    if (projectId !== null) scheduleRefresh(projectId);
+  host.onNotification("changes/updated", ({ sessionId }) => {
+    const summary = sessions.get(sessionId);
+    if (summary?.projectId) refresh.request(workspaceKey(summary.projectId, summary.worktree?.path));
   });
-  host.onNotification("changes/updated", () => {
-    scheduleRefresh("*");
-  });
-  ctx.effect(() =>
-    sessions.currentSource.subscribe(() => {
-      scheduleRefresh("*");
-    }),
-  );
   ctx.effect(() => {
-    const onFocus = (): void => {
-      scheduleRefresh("*");
-    };
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
+    const focus = () => refresh.request("*", undefined, true);
+    window.addEventListener("focus", focus);
+    return () => window.removeEventListener("focus", focus);
   });
 
   const cwdOf = (projectId: ProjectId): { cwd?: string } => {
@@ -181,7 +151,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   const deps: GitPanelTabDeps = {
     connectionSource: host.connection,
-    refreshVersionsSource: refreshStore,
+    refreshVersionsSource: refresh.store,
     draftFor: createCommitDrafts(),
     t: i18n.t,
     actions,

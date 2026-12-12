@@ -11,6 +11,7 @@ import {
   sortBranches,
   statusLetter,
 } from "./helpers.ts";
+import { affectsSelection, coalesceRefresh, createGitRefreshQueue, workspaceKey } from "./refresh.ts";
 
 it("worktrees keep independent commit drafts; delayed suggestions and commit replies preserve newer edits", () => {
   const drafts = createCommitDrafts();
@@ -34,6 +35,43 @@ it("worktrees keep independent commit drafts; delayed suggestions and commit rep
   assert.equal(second.receive(0, generated), true);
   second.committed(second.source.getSnapshot().revision);
   assert.equal(second.source.getSnapshot().message, "");
+});
+
+it("continuous file events refresh within a second and invalidate only the owning workspace and changed paths", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const queue = createGitRefreshQueue();
+  const key = workspaceKey("project", "F:/tree");
+  for (let i = 0; i < 10; i++) {
+    queue.request(key, ["src/a.ts"]);
+    t.mock.timers.tick(100);
+  }
+  const first = queue.store.getSnapshot()[key];
+  assert.ok(first);
+  assert.equal(first.revision, 1);
+  assert.equal(first.branches, 0);
+  assert.equal(first.worktrees, 0);
+  assert.ok(affectsSelection(first.paths, "src/a.ts"));
+  assert.equal(affectsSelection(first.paths, "src/b.ts"), false);
+  assert.equal(queue.store.getSnapshot().project, undefined);
+  queue.request(key, [".git/refs/heads/main"]);
+  t.mock.timers.tick(250);
+  assert.equal(queue.store.getSnapshot()[key]?.branches, 1);
+  assert.equal(queue.store.getSnapshot()[key]?.worktrees, 0);
+  queue.dispose();
+});
+
+it("slow status refresh coalesces overlapping requests into one trailing call", async () => {
+  let calls = 0;
+  const gate = Promise.withResolvers<void>();
+  const request = coalesceRefresh(async () => {
+    calls++;
+    await gate.promise;
+  });
+  const pending = Array.from({ length: 20 }, () => request());
+  assert.equal(calls, 1);
+  gate.resolve();
+  await Promise.all(pending);
+  assert.equal(calls, 2);
 });
 
 const sampleStatus: GitStatusResult = {

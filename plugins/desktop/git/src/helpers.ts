@@ -114,10 +114,10 @@ export function resolveSelectedGitFile(
     if (current.staged && status.staged.some((entry) => entry.path === current.path)) return current;
     if (!current.staged) {
       if (status.unstaged.some((entry) => entry.path === current.path)) {
-        return { path: current.path, staged: false, untracked: false };
+        return current.untracked ? { path: current.path, staged: false, untracked: false } : current;
       }
       if (status.untracked.some((entry) => entry.path === current.path)) {
-        return { path: current.path, staged: false, untracked: true };
+        return current.untracked ? current : { path: current.path, staged: false, untracked: true };
       }
     }
   }

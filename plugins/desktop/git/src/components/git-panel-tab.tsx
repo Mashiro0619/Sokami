@@ -82,6 +82,7 @@ import {
   statusLabel,
   statusLetter,
 } from "../helpers.ts";
+import { affectsSelection, coalesceRefresh, type GitRefresh, workspaceKey } from "../refresh.ts";
 
 type GitSubView = "changes" | "branches" | "worktrees";
 
@@ -120,7 +121,7 @@ export interface GitPanelActions {
 
 export interface GitPanelTabDeps {
   readonly connectionSource: Source<ConnectionState>;
-  readonly refreshVersionsSource: Source<Readonly<Record<string, number>>>;
+  readonly refreshVersionsSource: Source<Readonly<Record<string, GitRefresh>>>;
   draftFor(projectPath: string | null, workspacePath: string | null): CommitDraft;
   readonly t: Translate;
   readonly actions: GitPanelActions;
@@ -238,7 +239,17 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
   const connected = connection.state === "connected";
   const refreshVersions = useSource(refreshVersionsSource);
   const projectId = scope.projectId;
-  const refreshVersion = projectId === null ? 0 : (refreshVersions[projectId] ?? 0) + (refreshVersions["*"] ?? 0);
+  const scopeKey = workspaceKey(
+    projectId ?? "",
+    scope.workspacePath === scope.projectPath ? null : scope.workspacePath,
+  );
+  const refresh = refreshVersions[scopeKey];
+  const focusVersion = refreshVersions["*"]?.revision ?? 0;
+  const scopeRef = useRef(scopeKey);
+  scopeRef.current = scopeKey;
+  const [branchVersion, setBranchVersion] = useState(0);
+  const [worktreeVersion, setWorktreeVersion] = useState(0);
+  const [manualDiffVersion, setManualDiffVersion] = useState(0);
 
   const [subView, setSubView] = useState<GitSubView>("changes");
   const [status, setStatus] = useState<GitStatusResult | null>(null);
@@ -283,17 +294,14 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
   const statusSeqRef = useRef(0);
   const diffSeqRef = useRef(0);
   const genSeqRef = useRef(0);
+  const previousDiff = useRef<string | null>(null);
 
-  const loadStatusAndBranches = useCallback(async () => {
-    if (projectId === null || !connected) return;
+  const requestStatus = useCallback(async () => {
+    if (projectId === null || !connected || scopeKey !== scopeRef.current) return;
     const seq = ++statusSeqRef.current;
     setLoadingStatus(true);
     try {
-      const [nextStatus, nextBranches, nextWorktrees] = await Promise.all([
-        actions.status(projectId),
-        actions.branches(projectId).catch(() => null),
-        actions.worktrees(projectId).catch(() => []),
-      ]);
+      const nextStatus = await actions.status(projectId);
       if (seq !== statusSeqRef.current) return;
       setStatus(nextStatus);
       setSelectedFile((prev) => resolveSelectedGitFile(prev, nextStatus));
@@ -305,10 +313,7 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
         updateTabRef.current({ ...(badgeValue !== undefined ? { badge: badgeValue } : { badge: 0 }) });
       }
 
-      if (nextStatus.isRepo) {
-        if (nextBranches !== null) setBranchesData(nextBranches);
-        setWorktreesList(nextWorktrees);
-      } else {
+      if (!nextStatus.isRepo) {
         setBranchesData(null);
         setWorktreesList([]);
       }
@@ -319,15 +324,26 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
     } finally {
       if (seq === statusSeqRef.current) setLoadingStatus(false);
     }
-  }, [actions, connected, projectId, t]);
+  }, [actions, connected, projectId, scopeKey, t]);
+  const loadStatus = useMemo(() => coalesceRefresh(requestStatus), [requestStatus]);
+  const refreshAfterAction = async (key: string) => {
+    if (scopeKey !== scopeRef.current) return;
+    if (!/^(?:(?:un)?stage|discard)/.test(key)) {
+      setBranchVersion((v) => v + 1);
+      if (key !== "fetch" && key !== "push") setWorktreeVersion((v) => v + 1);
+    }
+    setManualDiffVersion((v) => v + 1);
+    await loadStatus();
+  };
 
-  // Immediately reset stale repo state, modals & drafts whenever switching or relocating projects so Project A never bleeds into Project B.
+  // Reset transient controls on project/worktree switches. Drafts are independently owned.
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentional full state reset on project switch or relocation.
   useEffect(() => {
     statusSeqRef.current += 1;
     diffSeqRef.current += 1;
     genSeqRef.current += 1;
     loadedProjectRef.current = null;
+    previousDiff.current = null;
     setStatus(null);
     setBranchesData(null);
     setWorktreesList([]);
@@ -348,26 +364,77 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
     }
   }, [projectId, scope.workspacePath]);
 
-  // Refresh on mount, project switch, reconnect, tab activation, or workspace/changes notifications.
+  // A file event invalidates status. Branches and worktrees use independent signals.
   useEffect(() => {
     if (projectId === null || !connected) return;
-    void refreshVersion;
+    void refresh;
+    void focusVersion;
     if (active || loadedProjectRef.current !== projectId) {
       loadedProjectRef.current = projectId;
-      void loadStatusAndBranches();
+      void loadStatus();
     }
-  }, [active, connected, loadStatusAndBranches, projectId, refreshVersion]);
+  }, [active, connected, loadStatus, projectId, refresh, focusVersion]);
 
-  // Load diff whenever selected file or status changes.
+  const repoRoot = status?.repoRoot;
+  const branchSignal = (refresh?.branches ?? 0) + branchVersion + focusVersion;
+  const worktreeSignal = (refresh?.worktrees ?? 0) + worktreeVersion + focusVersion;
   useEffect(() => {
-    const seq = ++diffSeqRef.current;
-    setDiffError(null);
-    if (projectId === null || !connected || selectedFile === null || status === null || !status.isRepo) {
+    if (!connected || !active || !repoRoot || !projectId) return;
+    void branchSignal;
+    let current = true;
+    void actions
+      .branches(projectId)
+      .then((data) => {
+        if (current) setBranchesData(data);
+      })
+      .catch((error) => {
+        if (current) toast.error(formatGitError(t, error));
+      });
+    return () => {
+      current = false;
+    };
+  }, [branchSignal, active, connected, projectId, repoRoot, actions, t]);
+  useEffect(() => {
+    if (!connected || !active || !repoRoot || !projectId) return;
+    void worktreeSignal;
+    let current = true;
+    void actions
+      .worktrees(projectId)
+      .then((data) => {
+        if (current) setWorktreesList(data);
+      })
+      .catch((error) => {
+        if (current) toast.error(formatGitError(t, error));
+      });
+    return () => {
+      current = false;
+    };
+  }, [worktreeSignal, active, connected, projectId, repoRoot, actions, t]);
+
+  // Keep the selected diff if a watcher batch touched only other files.
+  useEffect(() => {
+    if (!active || subView !== "changes" || projectId === null || !connected || !selectedFile || !repoRoot) {
+      previousDiff.current = null;
+      diffSeqRef.current++;
       setDiffResult(null);
+      setDiffError(null);
       setLoadingDiff(false);
       return;
     }
+    const key = JSON.stringify([
+      scopeKey,
+      repoRoot,
+      selectedFile.path,
+      selectedFile.staged,
+      selectedFile.untracked,
+      manualDiffVersion,
+      focusVersion,
+    ]);
+    if (previousDiff.current === key && refresh && !affectsSelection(refresh.paths, selectedFile.path)) return;
+    previousDiff.current = key;
+    const seq = ++diffSeqRef.current;
     setLoadingDiff(true);
+    setDiffError(null);
     void actions
       .diff(projectId, selectedFile.path, selectedFile.staged)
       .then((res) => {
@@ -382,7 +449,20 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
       .finally(() => {
         if (seq === diffSeqRef.current) setLoadingDiff(false);
       });
-  }, [actions, connected, projectId, selectedFile, status, t]);
+  }, [
+    actions,
+    active,
+    subView,
+    connected,
+    projectId,
+    scopeKey,
+    selectedFile,
+    repoRoot,
+    manualDiffVersion,
+    focusVersion,
+    refresh,
+    t,
+  ]);
 
   const unstagedEntries = useMemo(() => (status !== null ? combineUnstagedEntries(status) : []), [status]);
   const sortedBranches = useMemo(
@@ -396,7 +476,7 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
     try {
       await fn();
       if (successToast !== undefined) toast(successToast);
-      await loadStatusAndBranches();
+      await refreshAfterAction(key);
     } catch (error) {
       toast.error(formatGitError(t, error));
       const data =
@@ -404,7 +484,7 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
           ? (error.data as { code?: unknown } | undefined)
           : undefined;
       if (data?.code === "git.stale_hunk") {
-        await loadStatusAndBranches();
+        await refreshAfterAction(key);
       }
     } finally {
       setBusyAction(null);
@@ -653,7 +733,7 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
             tooltip={t("git.remote.refresh")}
             size="icon-xs"
             disabled={!connected || loadingStatus}
-            onClick={() => void loadStatusAndBranches()}
+            onClick={() => void refreshAfterAction("refresh")}
           >
             <RefreshCw className={cn("size-3.5", loadingStatusSlow && "animate-spin")} />
           </IconActionButton>

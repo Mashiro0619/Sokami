@@ -9,9 +9,9 @@
 ## 注册的扩展
 
 - **面板标签（`ctx.panel`）**：`git.panel`（图标 `GitBranch`，入口顺序 `25`，仅在绑定项目时启用）。
-- **实时刷新**：订阅 `workspace/changed` 与 `changes/updated` 通知（250ms 防抖），自动更新状态与变更计数徽标。
+- **实时刷新**按项目和工作树合并文件通知，停顿 250 ms 或持续变化 1 秒后刷新状态。慢查询期间的重复请求合并为一次后续刷新。只有关联路径变化或无法确定变化范围时才重读选中差异，分支和工作树各自按对应的 Git 元数据变化、操作结果及窗口重新聚焦刷新。
 
 ## 依赖
 
-- 服务：`host`、`panel`、`files`、`i18n`
+- 使用 `host`、`panel`、`files`、`sessions` 和 `i18n` 服务。
 - 协议：`@sokami/host-git/protocol`、`@sokami/host-workspace/protocol`、`@sokami/host-changes/protocol`（仅 `import type`）
