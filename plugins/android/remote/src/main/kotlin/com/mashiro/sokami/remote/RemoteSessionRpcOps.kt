@@ -230,18 +230,20 @@ internal suspend fun RemoteDesktopBackend.archiveSessionImpl(sessionId: String, 
             put("archived", archived)
         },
     )
-    val updated = (res["session"] as? JsonObject)?.let(RemoteProtocolCodec::parseSessionSummary)
-    cacheSessionChange(sessionId, if (archived) null else res["session"] as? JsonObject)
+    val raw = requireNotNull(res["session"] as? JsonObject)
+    val updated = requireNotNull(RemoteProtocolCodec.parseSessionSummary(raw))
+    check(updated.id == sessionId && (updated.archivedAt != null) == archived) { "Host did not confirm archive state" }
+    cacheSessionChange(sessionId, raw)
     var nextActiveId: String? = null
     var clearedActive = false
     _state.update { cur ->
         val without = cur.sessions.filterNot { it.id == sessionId }
-        val next = if (archived || updated == null) without else sortSessions(without + updated)
+        val next = sortSessions(without + updated)
         clearedActive = archived && cur.activeSessionId == sessionId
-        nextActiveId = next.firstOrNull()?.id
+        nextActiveId = next.firstOrNull { it.archivedAt == null }?.id
         cur.copy(sessions = next)
     }
-    if (clearedActive) {
+    if (clearedActive && _state.value.activeSessionId == sessionId && pendingSelectTarget == null) {
         val target = nextActiveId
         if (target != null) selectSession(target) else clearActiveSession()
     }
@@ -249,7 +251,7 @@ internal suspend fun RemoteDesktopBackend.archiveSessionImpl(sessionId: String, 
 
 internal suspend fun RemoteDesktopBackend.searchSessionsImpl(query: String): List<SessionSummary> {
     val q = query.trim().lowercase()
-    val list = _state.value.sessions
+    val list = _state.value.sessions.filter { it.archivedAt == null }
     if (q.isEmpty()) return list
     return list.filter { it.title.lowercase().contains(q) }
 }

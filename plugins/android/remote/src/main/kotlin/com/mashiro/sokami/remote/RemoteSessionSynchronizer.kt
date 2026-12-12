@@ -106,7 +106,11 @@ internal fun RemoteDesktopBackend.hydrateFromOfflineCacheImpl(expectedEpoch: Lon
     ) {
         return
     }
-    val candidateTargetId = if (inNewSessionDraft) null else (preSnap.activeSessionId ?: cachedSessions.firstOrNull()?.id)
+    fun selectVisible(id: String?) = if (inNewSessionDraft) null else (
+        id?.takeIf { target -> cachedSessions.any { it.id == target && it.archivedAt == null } }
+            ?: cachedSessions.firstOrNull { it.archivedAt == null }?.id
+    )
+    val candidateTargetId = selectVisible(preSnap.activeSessionId)
     val preloadedContent = candidateTargetId?.let(cache::loadSessionContent)
     _state.update { cur ->
         if (cacheEpoch.get() != expectedEpoch ||
@@ -117,7 +121,7 @@ internal fun RemoteDesktopBackend.hydrateFromOfflineCacheImpl(expectedEpoch: Lon
         ) {
             return@update cur
         }
-        val targetId = if (inNewSessionDraft) null else (cur.activeSessionId ?: cachedSessions.firstOrNull()?.id)
+        val targetId = selectVisible(cur.activeSessionId)
         val matchedContent = if (targetId != null && targetId == candidateTargetId) preloadedContent else null
         cur.copy(
             sessions = cachedSessions,
@@ -191,14 +195,14 @@ internal suspend fun RemoteDesktopBackend.hydrateAfterConnect(sock: SokamiRemote
             }
             sessionListChanges = null
             val sessions = sortSessions(snapshot.values.mapNotNull {
-                RemoteProtocolCodec.parseSessionSummary(it as JsonObject)?.takeIf { session -> session.archivedAt == null }
+                RemoteProtocolCodec.parseSessionSummary(it as JsonObject)
             })
             _state.update { cur ->
                 val prevId = cur.activeSessionId
                 val targetId = when {
-                    prevId != null && sessions.any { it.id == prevId } -> prevId
+                    prevId != null && sessions.any { it.id == prevId && it.archivedAt == null } -> prevId
                     inNewSessionDraft -> null
-                    else -> sessions.firstOrNull()?.id
+                    else -> sessions.firstOrNull { it.archivedAt == null }?.id
                 }
                 resolvedTargetId = targetId
                 val keepExisting = targetId != null && targetId == prevId
@@ -400,7 +404,7 @@ internal suspend fun RemoteDesktopBackend.loadSessionDetail(
                                 curSeq = applied.first
                                 curJson = applied.second
                             }
-                            if (cacheEpoch.get() == epoch && _state.value.sessions.any { it.id == sessionId }) {
+                            if (cacheEpoch.get() == epoch && _state.value.sessions.any { it.id == sessionId && it.archivedAt == null }) {
                                 cacheAccess { offlineCache.saveSessionContentRaw(sessionId, curSeq, curJson, alreadyRedacted = true) }
                             }
                         }

@@ -259,20 +259,16 @@ class InMemoryRemoteOfflineCache(
     override fun saveSessionsRaw(rawSessionsArrayJson: String) {
         val all = (json.parseToJsonElement(SecretRedactor.redact(rawSessionsArrayJson)) as JsonArray)
             .mapNotNull { (it as? JsonObject)?.let(RemoteProtocolCodec::parseSessionSummary) }
-            .filter { it.archivedAt == null }.associateBy { it.id }
+            .associateBy { it.id }
         sessions.keys.retainAll(all.keys)
         sessions.putAll(all)
-        contents.keys.retainAll(all.keys)
+        contents.keys.retainAll(all.filterValues { it.archivedAt == null }.keys)
     }
 
     override fun updateSession(sessionId: String, summary: JsonObject?) {
         val parsed = summary?.let { RemoteProtocolCodec.parseSessionSummary(json.parseToJsonElement(SecretRedactor.redact(it.toString())) as JsonObject) }
-        if (parsed == null || parsed.archivedAt != null) {
-            sessions.remove(sessionId)
-            contents.remove(sessionId)
-        } else {
-            sessions[sessionId] = parsed
-        }
+        if (parsed == null) sessions.remove(sessionId) else sessions[sessionId] = parsed
+        if (parsed == null || parsed.archivedAt != null) contents.remove(sessionId)
     }
 
     override fun loadSessions(): List<SessionSummary> =
@@ -349,8 +345,10 @@ class SqliteRemoteOfflineCache(
 
     private fun write(db: SQLiteDatabase, id: String, summary: JsonObject?) {
         if (summary == null || summary["archivedAt"]?.let { it !is JsonNull } == true) {
-            db.delete("remote_session_meta", "session_id = ?", arrayOf(id))
             db.delete("remote_session_content", "session_id = ?", arrayOf(id))
+        }
+        if (summary == null) {
+            db.delete("remote_session_meta", "session_id = ?", arrayOf(id))
             return
         }
         val values = ContentValues().apply {

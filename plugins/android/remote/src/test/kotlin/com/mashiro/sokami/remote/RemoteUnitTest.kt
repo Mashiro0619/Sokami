@@ -296,6 +296,11 @@ class RemoteUnitTest {
                                         """{"id":"s_live","title":"Live","modelId":"m1","createdAt":1,"lastActivityAt":20},""" +
                                         """{"id":"s_arch","title":"Archived","modelId":"m1","createdAt":1,"lastActivityAt":30,"archivedAt":40}]}}""",
                                 )
+                                "session/updateMeta" -> {
+                                    val archived = obj["params"]?.jsonObject?.get("archived").toString() == "true"
+                                    val at = if (archived) "45" else "null"
+                                    webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{"session":{"id":"s_arch","title":"Archived","modelId":"m1","createdAt":1,"lastActivityAt":30,"archivedAt":$at}}}""")
+                                }
                                 "project/list" -> webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{"projects":[]}}""")
                                 "modelProvider/list" -> webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{"providers":[]}}""")
                                 "permission/getMode" -> webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{"mode":"workspace_auto"}}""")
@@ -341,8 +346,14 @@ class RemoteUnitTest {
                 delay(50)
             }
             val st = backend.state.value
-            // Archived session filtered out
-            assertEquals(listOf("s_live"), st.sessions.map { it.id })
+            // The latest archived session remains discoverable without displacing the live conversation.
+            assertEquals("s_live", st.activeSessionId)
+            assertEquals(listOf("s_live"), st.sessions.filter { it.archivedAt == null }.map { it.id })
+            assertEquals("s_arch", st.sessions.single { it.archivedAt != null }.id)
+            backend.archiveSession("s_arch", false).getOrThrow()
+            assertEquals(2, backend.searchSessions("").size)
+            backend.archiveSession("s_arch", true).getOrThrow()
+            assertEquals(listOf("s_live"), backend.searchSessions("").map { it.id })
             // Buffered seq=2 turn/started replayed on top of seq=1 subscribe snapshot!
             assertEquals(2L, st.content?.seq)
             assertEquals(listOf("t1"), st.content?.turns?.map { it.turn.id })

@@ -132,7 +132,7 @@ fun ExpressiveSessionDrawer(
     onNewSession: () -> Unit,
     onSelectSession: (sessionId: String, hit: SearchHit?) -> Unit,
     onPinSession: (sessionId: String, pinned: Boolean) -> Unit,
-    onArchiveSession: (sessionId: String) -> Unit,
+    onArchiveSession: (sessionId: String, archived: Boolean) -> Unit,
     onRenameSession: (SessionSummary, String) -> Unit,
     onForkSession: (String) -> Unit,
     onCompactSession: (String) -> Unit,
@@ -178,8 +178,10 @@ fun ExpressiveSessionDrawer(
             }
         }
     }
-    val pinned = remember(filteredSessions) { filteredSessions.filter { it.pinned } }
-    val recent = remember(filteredSessions) { filteredSessions.filterNot { it.pinned } }
+    val pinned = remember(filteredSessions) { filteredSessions.filter { it.archivedAt == null && it.pinned } }
+    val recent = remember(filteredSessions) { filteredSessions.filter { it.archivedAt == null && !it.pinned } }
+    val archived = remember(filteredSessions) { filteredSessions.filter { it.archivedAt != null }.sortedByDescending { it.archivedAt } }
+    var showArchive by remember(activeBackend, uiState.connection?.serverOrigin) { mutableStateOf(false) }
 
     ModalDrawerSheet(
         drawerState = drawerState,
@@ -351,6 +353,42 @@ fun ExpressiveSessionDrawer(
                             }
                         }
 
+                        if (archived.isNotEmpty()) {
+                            item(key = "hdr_archived") {
+                                TextButton(onClick = { showArchive = !showArchive }) {
+                                    Icon(SokamiIcons.Archive, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(stringResource(
+                                        if (showArchive) R.string.drawer_hide_archive else R.string.drawer_show_archive,
+                                        archived.size,
+                                    ))
+                                }
+                            }
+                            if (showArchive) {
+                                val offline = activeBackend == BackendKind.REMOTE && uiState.connection?.isConnected != true
+                                itemsIndexed(archived, key = { _, it -> "archive_${it.id}" }) { _, session ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(start = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            session.title.ifBlank { stringResource(R.string.drawer_untitled) },
+                                            modifier = Modifier.weight(1f),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        TextButton(
+                                            enabled = !offline,
+                                            onClick = { onArchiveSession(session.id, false) },
+                                        ) {
+                                            Text(stringResource(if (offline) R.string.drawer_restore_offline else R.string.drawer_restore))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         if (pinned.isNotEmpty()) {
                             item(key = "hdr_pinned") {
                                 SokamiSectionHeader(
@@ -374,7 +412,7 @@ fun ExpressiveSessionDrawer(
                                     onFork = { onForkSession(ses.id) },
                                     onCompact = { onCompactSession(ses.id) },
                                     onExport = onExportMarkdown,
-                                    onArchive = { onArchiveSession(ses.id) },
+                                    onArchive = { onArchiveSession(ses.id, true) },
                                     onDelete = { deleteTarget = ses },
                                     modifier = Modifier.animateItem(),
                                 )
@@ -403,7 +441,7 @@ fun ExpressiveSessionDrawer(
                                     onFork = { onForkSession(ses.id) },
                                     onCompact = { onCompactSession(ses.id) },
                                     onExport = onExportMarkdown,
-                                    onArchive = { onArchiveSession(ses.id) },
+                                    onArchive = { onArchiveSession(ses.id, true) },
                                     onDelete = { deleteTarget = ses },
                                     modifier = Modifier.animateItem(),
                                 )

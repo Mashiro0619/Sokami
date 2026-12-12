@@ -80,18 +80,15 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
             var nextActiveId: String? = null
             _state.update { cur ->
                 val without = cur.sessions.filterNot { it.id == summary.id }
-                val next = if (summary.archivedAt != null) {
-                    without
-                } else {
-                    sortSessions(without + summary)
-                }
+                val next = sortSessions(without + summary)
                 // Reset flags unconditionally on every CAS retry so stale state never leaks (P2-15).
                 archivedActive = summary.archivedAt != null && cur.activeSessionId == summary.id
-                nextActiveId = if (archivedActive) next.firstOrNull()?.id else null
+                nextActiveId = if (archivedActive) next.firstOrNull { it.archivedAt == null }?.id else null
                 cur.copy(sessions = next)
             }
             if (archivedActive) {
                 scope.launch {
+                    if (_state.value.activeSessionId != summary.id || pendingSelectTarget != null) return@launch
                     val target = nextActiveId
                     if (target != null) selectSession(target) else clearActiveSession()
                 }

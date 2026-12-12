@@ -504,18 +504,22 @@ fun SokamiAppShell(
                         }
                     },
                     onPinSession = { sid, pinned -> scope.launch { activeBackend.pinSession(sid, pinned) } },
-                    onArchiveSession = { sid ->
+                    onArchiveSession = { sid, archived ->
                         scope.launch {
-                            drawerState.close()
-                            val res = activeBackend.archiveSession(sid, archived = true)
-                            if (res.isSuccess) {
+                            if (archived) drawerState.close()
+                            val res = activeBackend.archiveSession(sid, archived)
+                            if (res.isFailure) {
+                                showNotice(context.getString(R.string.err_generic_failed))
+                            } else if (archived) {
                                 val action = snackbarHostState.showSnackbar(
                                     message = archivedToast,
                                     actionLabel = undoLabel,
                                     duration = SnackbarDuration.Short,
                                 )
                                 if (action == SnackbarResult.ActionPerformed) {
-                                    activeBackend.archiveSession(sid, archived = false)
+                                    activeBackend.archiveSession(sid, archived = false).onFailure {
+                                        showNotice(context.getString(R.string.err_generic_failed))
+                                    }
                                 }
                             }
                         }
@@ -845,7 +849,7 @@ private fun DrawerSliceHost(
     onNewSession: () -> Unit,
     onSelectSession: (sessionId: String, hit: SearchHit?) -> Unit,
     onPinSession: (sessionId: String, pinned: Boolean) -> Unit,
-    onArchiveSession: (sessionId: String) -> Unit,
+    onArchiveSession: (sessionId: String, archived: Boolean) -> Unit,
     onRenameSession: (com.mashiro.sokami.core.SessionSummary, String) -> Unit,
     onForkSession: (String) -> Unit,
     onCompactSession: (String) -> Unit,

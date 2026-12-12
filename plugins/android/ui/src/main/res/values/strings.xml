@@ -429,6 +429,10 @@
     <string name="drawer_unpin">Unpin</string>
     <string name="drawer_archive">Archive</string>
     <string name="drawer_archived_toast">Session archived</string>
+    <string name="drawer_show_archive">Show archived (%1$d)</string>
+    <string name="drawer_hide_archive">Hide archived (%1$d)</string>
+    <string name="drawer_restore">Restore</string>
+    <string name="drawer_restore_offline">Reconnect to restore</string>
     <string name="drawer_search_messages_empty">No matching messages found.</string>
     <string name="drawer_search_placeholder">Search sessions &amp; messages…</string>
     <string name="action_undo">Undo</string>

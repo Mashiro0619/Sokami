@@ -486,6 +486,27 @@ class LocalAgentPhase6UnitTest {
     }
 
     @Test
+    fun archivedSessionsRemainRestorableAndAreNeverSelectedAsTheNextActiveSession() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val (backend, ws, skills) = makeBackend(scope = scope)
+        try {
+            val first = backend.createSession(modelId = "m1").getOrThrow()
+            val second = backend.createSession(modelId = "m1").getOrThrow()
+            backend.archiveSession(second.id, true).getOrThrow()
+            assertEquals(first.id, backend.state.value.activeSessionId)
+            backend.archiveSession(first.id, true).getOrThrow()
+            assertNull(backend.state.value.activeSessionId)
+            assertEquals(2, backend.state.value.sessions.count { it.archivedAt != null })
+            backend.archiveSession(second.id, false).getOrThrow()
+            assertEquals(second.id, backend.state.value.sessions.single { it.archivedAt == null }.id)
+        } finally {
+            scope.cancel()
+            ws.deleteRecursively()
+            skills.deleteRecursively()
+        }
+    }
+
+    @Test
     fun mentionSearchPagesBeyondTheDirectoryPickerAndReachesDeepFiles() = runBlocking {
         val root = Files.createTempDirectory("sokami-mention").toFile()
         try {
