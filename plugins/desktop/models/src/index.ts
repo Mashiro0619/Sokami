@@ -53,9 +53,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     defaultModel: () => settings.get("models.defaultModel"),
     defaultProtocol: () => settings.get("models.defaultProtocol"),
     defaultReasoning: () => settings.get("models.defaultReasoning"),
-    saveDefaultModel: (id) => settings.set("models.defaultModel", id),
-    saveDefaultProtocol: (protocol) => settings.set("models.defaultProtocol", protocol),
-    saveDefaultReasoning: (level) => settings.set("models.defaultReasoning", level),
     sessionSelection: (id) => {
       const session = sessions.get(id);
       return session === undefined

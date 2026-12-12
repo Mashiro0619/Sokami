@@ -230,7 +230,7 @@ test("set saves a row, calls the listeners, then notifies", async (t) => {
   assert.deepEqual(h.trace, [
     { first: 8 },
     { second: 8 },
-    { notify: "settings/changed", payload: { key: "test.count", value: 8 } },
+    { notify: "settings/changed", payload: { values: { "test.count": 8 } } },
   ]);
   const rows = h.sql("SELECT key, value_json, updated_at FROM settings_entry");
   assert.equal(rows.length, 1);
@@ -277,7 +277,7 @@ test("a listener that throws is logged and stops nothing", async (t) => {
   });
   assert.ok(service !== undefined);
   service.set("test.count", 4);
-  assert.deepEqual(h.trace, [{ second: 4 }, { notify: "settings/changed", payload: { key: "test.count", value: 4 } }]);
+  assert.deepEqual(h.trace, [{ second: 4 }, { notify: "settings/changed", payload: { values: { "test.count": 4 } } }]);
   assert.equal(h.log.length, 1);
   assert.equal(h.log[0]?.level, "error");
   assert.equal(h.log[0]?.msg, "setting listener failed");
@@ -306,8 +306,8 @@ test("a listener that was removed is not called", async (t) => {
   service.set("test.count", 6);
   assert.deepEqual(h.trace, [
     { watcher: 5 },
-    { notify: "settings/changed", payload: { key: "test.count", value: 5 } },
-    { notify: "settings/changed", payload: { key: "test.count", value: 6 } },
+    { notify: "settings/changed", payload: { values: { "test.count": 5 } } },
+    { notify: "settings/changed", payload: { values: { "test.count": 6 } } },
   ]);
 });
 
@@ -453,7 +453,7 @@ test("settings/set saves a view key as it is and notifies only on change", async
   assert.deepEqual(h.call("settings/set", { key: "view.test.layout", value: { width: 240, open: true } }), {});
   assert.deepEqual(h.call("settings/set", { key: "view.test.layout", value: { width: 240, open: true } }), {});
   assert.deepEqual(h.trace, [
-    { notify: "settings/changed", payload: { key: "view.test.layout", value: { width: 240, open: true } } },
+    { notify: "settings/changed", payload: { values: { "view.test.layout": { width: 240, open: true } } } },
   ]);
   assert.deepEqual(values(h), { "view.test.layout": { width: 240, open: true } });
   assert.deepEqual(h.sql("SELECT key, value_json FROM settings_entry"), [
@@ -492,7 +492,7 @@ test("settings/set checks a Host key against its schema", async (t) => {
   assert.deepEqual(h.call("settings/set", { key: "test.count", value: 7 }), {});
   assert.deepEqual(h.trace, [
     { listener: 7 },
-    { notify: "settings/changed", payload: { key: "test.count", value: 7 } },
+    { notify: "settings/changed", payload: { values: { "test.count": 7 } } },
   ]);
   assert.deepEqual(values(h), { "test.count": 7 });
 });
@@ -565,8 +565,8 @@ test("reentrant settings.set inside a watch listener emits notifications in writ
   assert.deepEqual(h.trace, [
     { listener: 5 },
     { listener: 9 },
-    { notify: "settings/changed", payload: { key: "test.count", value: 5 } },
-    { notify: "settings/changed", payload: { key: "test.count", value: 9 } },
+    { notify: "settings/changed", payload: { values: { "test.count": 5 } } },
+    { notify: "settings/changed", payload: { values: { "test.count": 9 } } },
   ]);
 });
 
@@ -591,4 +591,31 @@ test("external plugin settings (ext.<id>.* and view.ext.<id>.*) work via declare
   assert.equal(svc.deleteByPrefix("ext.demo."), 1);
   assert.equal(svc.deleteByPrefix("view.ext.demo."), 1);
   assert.deepEqual(values(h), { "test.count": 11 });
+});
+
+test("a group update rolls back on a later SQLite error and publishes a coherent snapshot", async (t) => {
+  const h = await mount(t);
+  let service: Context["settings"] | undefined;
+  await h.plugin("test", (ctx) => {
+    service = ctx.settings;
+    ctx.settings.declare("test.count", { ...count, serviceOnly: true });
+    ctx.settings.declare("test.mode", mode);
+    ctx.settings.watch("test.count", () => h.trace.push(ctx.settings.get("test.mode")));
+  });
+  assert.ok(service);
+  sokamiError(() => h.call("settings/set", { key: "test.count", value: 5 }), SettingsErrorCode.invalidValue);
+  const update = { "test.count": 5, "test.mode": "dark" } as const;
+  h.sql(
+    "CREATE TRIGGER fail_second BEFORE INSERT ON settings_entry WHEN NEW.key='test.mode' BEGIN SELECT RAISE(ABORT, 'second failed'); END",
+  );
+  const settings = service;
+  assert.throws(() => settings.setMany(update), /second failed/);
+  assert.deepEqual(h.sql("SELECT key FROM settings_entry"), []);
+  assert.equal(settings.get("test.count"), 3);
+  assert.deepEqual(h.trace, []);
+  h.sql("DROP TRIGGER fail_second");
+  settings.setMany(update);
+  settings.setMany(update);
+  assert.deepEqual(h.trace, ["dark", { notify: "settings/changed", payload: { values: update } }]);
+  assert.deepEqual(values(h), update);
 });

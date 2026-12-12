@@ -133,10 +133,7 @@ function setup() {
     defaultModel: undefined as ModelId | null | undefined,
     defaultReasoning: undefined as ReasoningLevel | undefined,
     settingsOpened: 0,
-    /** Every write of a default setting, in order. */
-    saved: [] as (ModelId | ReasoningLevel)[],
-    /** The write of this value fails. */
-    saveFails: undefined as { value: ModelId | ReasoningLevel; error: RpcError } | undefined,
+    defaultProtocol: undefined as ModelSelection["protocol"],
     /** What the session summaries record. */
     sessions: new Map<SessionId, ModelSelection>(),
   };
@@ -164,17 +161,7 @@ function setup() {
     },
     defaultModel: () => env.defaultModel,
     defaultReasoning: () => env.defaultReasoning,
-    // What `ctx.settings.set` does: the value is there once the write succeeded.
-    saveDefaultModel: async (id) => {
-      env.saved.push(id);
-      if (env.saveFails?.value === id) throw env.saveFails.error;
-      env.defaultModel = id;
-    },
-    saveDefaultReasoning: async (level) => {
-      env.saved.push(level);
-      if (env.saveFails?.value === level) throw env.saveFails.error;
-      env.defaultReasoning = level;
-    },
+    defaultProtocol: () => env.defaultProtocol,
     sessionSelection: (id) => env.sessions.get(id),
     logWarn: (message) => logs.push({ level: "warn", message }),
     logError: (message) => logs.push({ level: "error", message }),
@@ -660,88 +647,62 @@ test("the selection source: one per place, told when the result changes, the sam
 
 // ---- The connection form ----
 
-test("select: a session is switched with session/setModel, and the choice becomes the default", async () => {
+test("select: the session must succeed before persisting all three defaults in one request", async () => {
   const h = setup();
   const sessionId: SessionId = newId("ses");
-  const modelId: ModelId = newId("mdl");
-  let done = false;
-  void h.model.select({ kind: "session", sessionId }, { modelId, reasoning: "high" }).then(() => {
-    done = true;
-  });
-  await settle();
-  assert.deepEqual(h.sent, [{ method: "session/setModel", params: { sessionId, modelId, reasoning: "high" } }]);
-  // Nothing is written before the Host has answered.
-  assert.deepEqual(h.env.saved, []);
-  assert.equal(done, false);
+  const selection = { modelId: newId("mdl"), protocol: "openai-responses", reasoning: "off" } as const;
+  const target = { kind: "session", sessionId } as const;
+  const done = h.model.select(target, selection);
+  assert.deepEqual(h.sent, [{ method: "session/setModel", params: { sessionId, ...selection } }]);
   await h.answer("session/setModel", { session: {} });
-  assert.equal(done, true);
-  assert.deepEqual(h.env.saved, [modelId, "high"]);
-
-  // The same choice again: the session is asked, the settings already hold it.
-  void h.model.select({ kind: "session", sessionId }, { modelId, reasoning: "high" });
-  await h.answer("session/setModel", { session: {} });
-  assert.deepEqual(h.env.saved, [modelId, "high"]);
+  assert.deepEqual(h.sent[1], { method: "model/setDefault", params: selection });
+  await h.answer("model/setDefault", {});
+  await done;
 });
 
-test("select: a failed session/setModel rejects and writes no default; a failed default only warns", async () => {
+test("select: a session error prevents a default write, and a failed default leaves the successful session intact", async () => {
   const h = setup();
-  const sessionId: SessionId = newId("ses");
-  const modelId: ModelId = newId("mdl");
-  const target = { kind: "session", sessionId } as const;
-
+  const target = { kind: "session", sessionId: newId("ses") } as const;
+  const selection = { modelId: newId("mdl"), reasoning: "low" } as const;
   const notFound = failure("model.not_found");
-  const refused = assert.rejects(h.model.select(target, { modelId, reasoning: "off" }), (error) => error === notFound);
+  const refused = assert.rejects(h.model.select(target, selection), (error) => error === notFound);
   await h.reject("session/setModel", notFound);
   await refused;
-  assert.deepEqual(h.env.saved, []);
-
-  // The model is written, the level is not: the switch stands, and one warning says so.
-  h.env.saveFails = { value: "low", error: failure("settings.write_failed") };
-  const switched = h.model.select(target, { modelId, reasoning: "low" });
+  assert.equal(h.sent.length, 1);
+  const done = h.model.select(target, selection);
   await h.answer("session/setModel", { session: {} });
-  await switched;
-  assert.deepEqual(h.env.saved, [modelId, "low"]);
+  await h.reject("model/setDefault", failure("settings.write_failed"));
+  await done;
   assert.deepEqual(h.logs, [{ level: "warn", message: "default selection save failed" }]);
-
-  // A connection that ended is not worth a line.
   h.logs.length = 0;
-  h.env.saveFails = { value: "low", error: closed() };
-  const again = h.model.select(target, { modelId, reasoning: "low" });
+  const again = h.model.select(target, selection);
   await h.answer("session/setModel", { session: {} });
+  await h.reject("model/setDefault", closed());
   await again;
   assert.deepEqual(h.logs, []);
 });
 
-test("select: a new-session place writes the two settings, the model first, and only what changes", async () => {
+test("select: new session writes one complete default, honors protocol-only changes and rejects an unconfirmed update", async () => {
   const h = setup();
-  const first: ModelId = newId("mdl", 1);
-  const second: ModelId = newId("mdl", 2);
   const target = { kind: "new", projectId: null } as const;
-  h.env.defaultModel = null;
+  const modelId = newId("mdl");
+  h.env.defaultModel = modelId;
+  h.env.defaultProtocol = "openai-responses";
   h.env.defaultReasoning = "off";
-
-  await h.model.select(target, { modelId: first, reasoning: "medium" });
-  assert.deepEqual(h.env.saved, [first, "medium"]);
-  await h.model.select(target, { modelId: second, reasoning: "medium" });
-  assert.deepEqual(h.env.saved, [first, "medium", second]);
-  await h.model.select(target, { modelId: second, reasoning: "off" });
-  assert.deepEqual(h.env.saved, [first, "medium", second, "off"]);
-  await h.model.select(target, { modelId: second, reasoning: "off" });
-  assert.deepEqual(h.env.saved, [first, "medium", second, "off"]);
-  // No request to the Host's sessions.
+  await h.model.select(target, { modelId, protocol: "openai-responses", reasoning: "off" });
   assert.deepEqual(h.sent, []);
-
-  // The first write fails: the second is not made. The second fails: the first stays written.
+  const cleared = h.model.select(target, { modelId, reasoning: "off" });
+  assert.deepEqual(h.sent, [{ method: "model/setDefault", params: { modelId, protocol: null, reasoning: "off" } }]);
+  await h.answer("model/setDefault", {});
+  await cleared;
   const error = failure("settings.write_failed");
-  h.env.saveFails = { value: first, error };
-  await assert.rejects(h.model.select(target, { modelId: first, reasoning: "high" }), (thrown) => thrown === error);
-  assert.deepEqual(h.env.saved.slice(4), [first]);
-  h.env.saveFails = { value: "high", error };
-  await assert.rejects(h.model.select(target, { modelId: first, reasoning: "high" }), (thrown) => thrown === error);
-  assert.deepEqual(h.env.saved.slice(4), [first, first, "high"]);
-  assert.equal(h.env.defaultModel, first);
+  const next = { modelId: newId("mdl"), reasoning: "high", protocol: "openai-completions" } as const;
+  const refused = assert.rejects(h.model.select(target, next), (cause) => cause === error);
+  await h.reject("model/setDefault", error);
+  await refused;
+  assert.deepEqual(h.sent[1], { method: "model/setDefault", params: next });
+  assert.equal(h.env.defaultModel, modelId);
   assert.equal(h.env.defaultReasoning, "off");
-  assert.deepEqual(h.logs, []);
 });
 
 test("form: every row of the validation table", () => {

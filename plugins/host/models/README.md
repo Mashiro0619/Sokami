@@ -166,7 +166,7 @@ type ModelPatch = Partial<Omit<ModelInput, "providerId">>;
 | `deleteProvider(id)` | 在同一事务内登记旧凭据回收、删除服务和关联模型。提交后逐条发 `model/removed`，再发 `modelProvider/removed`，清理已失效的默认选择，回收旧密文。 |
 | `createModel(input)` | 服务不存在 → `model.provider_not_found`；同一服务下 `modelId` 已存在 → `model.duplicate`。缺省的容量字段取 `adapter.describeModel(provider, modelId)` 的值；该协议没有适配器时取保守默认（`src/protocol.ts` 的常量 `ConservativeModelDefaults`，适配器不认识模型时给的也是它）：`contextWindow` 128000、`maxOutputTokens` 8192、`reasoningLevels` `[]`、`input` `["text"]`。补出的值与调用方给的值合在一起要满足[容量的约束](#容量的约束)。发通知 `model/updated`。 |
 | `updateModel(id, patch, revision)` | 模型不存在 → `model.not_found`；`revision` 校验同上（`model.conflict`）。改 `modelId` 撞上同服务的另一个模型 → `model.duplicate`。补丁与库里的值合并后不满足[容量的约束](#容量的约束) → `model.invalid_capacity`。发通知 `model/updated`。 |
-| `deleteModel(id)` | 删除这一行，发通知 `model/removed`。设置 `models.defaultModel` 正指向它时，在删除提交之后调用 `ctx.settings.set("models.defaultModel", null)`，由它引发 `settings/changed`。 |
+| `deleteModel(id)` | 删除这一行，发通知 `model/removed`。设置 `models.defaultModel` 正指向它时，在删除提交之后一并重置默认模型、协议和思考强度并通知本地窗口。 |
 | `exportConfig()` | 导出全部模型服务与模型的无密钥配置 JSON（`{ version: 1, providers }`），仅包含 `apiKeyEnv` 等环境变量引用，不含任何本地加密 API Key 明文或密文，并自动剥离自定义代理 URL 中的用户名与密码。 |
 | `importConfig(config)` | 按合并模式导入无密钥配置：按 `(name, protocol, baseUrl, fullUrl)` 匹配已有服务并补充其中尚未存在的 `modelId`（重复模型跳过不覆盖，已有本地 Key 保持不变）；未匹配的服务新建为无本地 Key 条目并统计 `needsApiKeyCount`（未设置本地 Key 且 `apiKeyEnv` 未解析）。全部落库后发出 `modelProvider/updated` 与 `model/updated` 通知。 |
 
@@ -413,6 +413,7 @@ interface ModelDefaults { contextWindow: number; maxOutputTokens: number; reason
 | `model/update` | `{ modelId, revision, patch: ModelPatch }` | `{ model: Model }` | `model.not_found`、`model.conflict`、`model.duplicate`、`model.invalid_capacity` | `model/updated` |
 | `model/check` | `{ modelId, protocol? }` | `CheckResult` | `model.not_found` | — |
 | `model/delete` | `{ modelId }` | `{}` | `model.not_found` | `model/removed`；它是默认模型时 `settings/changed` |
+| `model/setDefault` | `{ modelId, protocol, reasoning }` | `{}` | `model.not_found`、`model.protocol_unsupported`、`model.reasoning_unsupported` | 本地窗口收到一条 `settings/changed`，只包含实际变化项 |
 
 - 凭据的错误码来自 [`credentials`](../credentials/README.md#服务) 与 [`platform`](../platform/README.md#服务)，原样返回，含义与 `details` 同它们的定义。保存：`platform.encryption_unavailable`、`platform.unavailable`、`credential.write_failed`。
 - `modelProvider/check`、`model/check` 和 `modelProvider/listRemoteModels` 的连接或模型失败不是 RPC 错误，在返回值的 `type: "failed"` 里。GUI 取消等待（JSON-RPC 取消通知）会中止 Host 一侧的请求。
@@ -516,11 +517,13 @@ CREATE TABLE models_model (
 ) STRICT;
 ```
 
+默认选择的三项设置仅允许本机通过 `model/setDefault` 整体提交。Host 校验模型存在性、协议和思考强度，使用一次 `ctx.settings.setMany` 写入。单协议模型保存的协议覆盖为 `null`。定时任务、渠道和 Git 仍读取原有设置键。
+
 设置键。本插件在 `apply` 里用 `ctx.settings.declare()` 声明 schema 与默认值，类型登记在 `src/protocol.ts` 的 `SettingValues` 里，桌面的 `models` 由此得到同一份类型（[`settings`](../settings/README.md#服务)）：
 
 | 键 | 类型 | 默认值 | 含义 |
 |---|---|---|---|
-| `models.defaultModel` | `ModelId \| null` | `null` | 新会话默认使用的模型。桌面的 `models` 插件在用户选用模型时经 `settings/set` 写入；模型被删除时本插件置回 `null` |
+| `models.defaultModel` | `ModelId \| null` | `null` | 新会话默认使用的模型。本地经 `model/setDefault` 提交，模型被删除时重置整组 |
 | `models.defaultProtocol` | `ModelProtocol \| null` | `null` | 新会话在多协议模型上默认选用的线协议（单协议模型下不生效、为 `null`） |
 | `models.defaultReasoning` | `ReasoningLevel` | `"off"` | 新会话默认的思考强度，写入时机同上。所选模型不支持这个档位时由界面改用 `off` |
 | `models.retryMaxAttempts` | `number`（整数 0–100） | `3` | 瞬时错误（限流、5xx、网络、超时）的最大自动重试次数；`0` 表示关闭 |

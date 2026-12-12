@@ -117,14 +117,17 @@ export async function apply(ctx: Context, config: z.output<typeof Config>): Prom
     credentialCleanup,
   ]);
   settings.declare("models.defaultModel", {
+    serviceOnly: true,
     schema: z.custom<ModelId>((value) => isId("mdl", value)).nullable(),
     default: null,
   });
   settings.declare("models.defaultProtocol", {
+    serviceOnly: true,
     schema: z.enum(MODEL_PROTOCOLS).nullable(),
     default: null,
   });
   settings.declare("models.defaultReasoning", {
+    serviceOnly: true,
     schema: z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]),
     default: "off",
   });
@@ -181,8 +184,11 @@ export async function apply(ctx: Context, config: z.output<typeof Config>): Prom
     notifyModelRemoved: (modelId, providerId) => rpc.notify("model/removed", { modelId, providerId }),
     defaultModel: () => settings.get("models.defaultModel"),
     clearDefaultModel: () => {
-      settings.set("models.defaultModel", null);
-      if (settings.get("models.defaultProtocol") !== null) settings.set("models.defaultProtocol", null);
+      settings.setMany({
+        "models.defaultModel": null,
+        "models.defaultProtocol": null,
+        "models.defaultReasoning": "off",
+      });
     },
     warn: (message, fields) => logger.warn(message, fields),
   });

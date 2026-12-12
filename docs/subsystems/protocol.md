@@ -130,7 +130,8 @@ GUI 连接上的消息方向：
 
 | 范围 | 通知 | 发给谁 |
 |---|---|---|
-| 全局对象 | `settings/changed`、`project/updated`、`project/removed`、`modelProvider/updated`、`modelProvider/removed`、`model/updated`、`model/removed`、`session/updated`、`session/removed` | 所有完成握手的连接，不需要订阅 |
+| 本地设置 | `settings/changed` | 仅本地窗口，`{ values }` 包含同一事务的全部变化项，无需订阅 |
+| 全局对象 | `project/updated`、`project/removed`、`modelProvider/updated`、`modelProvider/removed`、`model/updated`、`model/removed`、`session/updated`、`session/removed` | 所有完成握手的连接，不需要订阅 |
 | 会话内容 | `turn/started`、`turn/completed`、`item/started`、`item/delta`、`item/completed` | 订阅了该会话的连接 |
 
 全局对象的初始值由 GUI 在握手后调用 `settings/get`、`project/list`、`modelProvider/list`、`session/list` 取得，之后随通知更新。会话摘要（标题、状态、最后活动时间）属于全局对象，所以侧栏不需要订阅任何会话就能显示哪个会话在运行。

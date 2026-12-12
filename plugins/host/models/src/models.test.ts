@@ -111,6 +111,9 @@ class FakeSettings extends Service {
   get(key: string): unknown {
     return this.values.get(key);
   }
+  setMany(values: Record<string, unknown>): void {
+    for (const [key, value] of Object.entries(values)) if (this.values.get(key) !== value) this.set(key, value);
+  }
   set(key: string, value: unknown): void {
     this.values.set(key, value);
     this.trace.push({ setting: key, value });
@@ -2070,4 +2073,33 @@ test("stream attaches monotonic ModelTiming (durationMs, ttftMs, decodeMs) and i
   assert.equal(out.outcome, "completed");
   // Backoff (5000ms) and first failed attempt (300ms) must NOT pollute final attempt timing!
   assert.deepEqual(out.timing, { durationMs: 1650, ttftMs: 450, decodeMs: 1200 });
+});
+
+test("model/setDefault validates the complete current selection and clears the entire group on deletion", async (t) => {
+  const h = await mount(t);
+  const { provider } = await providerWithModel(h);
+  const model = h.models.createModel({
+    providerId: provider.id,
+    modelId: "multi",
+    protocols: ["openai-completions", "openai-responses"],
+    reasoningLevels: ["high"],
+  });
+  const selected = { modelId: model.id, protocol: "openai-responses", reasoning: "high" };
+  const defaults = () =>
+    ["models.defaultModel", "models.defaultProtocol", "models.defaultReasoning"].map((key) =>
+      h.settings.values.get(key),
+    );
+  assert.equal(h.call("model/setDefault", { modelId: model.id }), INVALID);
+  assert.deepEqual(h.call("model/setDefault", selected), {});
+  assert.deepEqual(defaults(), [model.id, "openai-responses", "high"]);
+  assert.throws(() => h.call("model/setDefault", { ...selected, protocol: "anthropic-messages" }), {
+    code: "model.protocol_unsupported",
+  });
+  assert.throws(() => h.call("model/setDefault", { ...selected, reasoning: "low" }), {
+    code: "model.reasoning_unsupported",
+  });
+  assert.deepEqual(defaults(), [model.id, "openai-responses", "high"]);
+  h.models.deleteModel(model.id);
+  assert.deepEqual(defaults(), [null, null, "off"]);
+  assert.throws(() => h.call("model/setDefault", selected), { code: "model.not_found" });
 });

@@ -46,12 +46,6 @@ export interface ModelsModelOptions {
   defaultProtocol?: () => ModelProtocol | null | undefined;
   /** The setting `models.defaultReasoning`; `undefined` while it is not known. */
   defaultReasoning(): ReasoningLevel | undefined;
-  /** Writes the setting `models.defaultModel`; rejects with the `RpcError` of the failed write. */
-  saveDefaultModel(id: ModelId): Promise<void>;
-  /** Writes the setting `models.defaultProtocol`; rejects with the `RpcError` of the failed write. */
-  saveDefaultProtocol?: (protocol: ModelProtocol | null) => Promise<void>;
-  /** Writes the setting `models.defaultReasoning`; rejects with the `RpcError` of the failed write. */
-  saveDefaultReasoning(level: ReasoningLevel): Promise<void>;
   /** What the summary of a session records, from `ctx.sessions`; `undefined` when the session is not in the list. */
   sessionSelection(id: SessionId): ModelSelection | undefined;
   /** Optional predicate controlling whether switching an existing session's model also updates the global default. */
@@ -84,7 +78,7 @@ export interface ModelsModel {
   selectionInputsChanged(): void;
   /**
    * Chooses the model and reasoning level of a place. A session: `session/setModel`, then the choice becomes
-   * the default of new sessions; only the former can reject. A "new session" place: the two default settings,
+   * the default of new sessions; only the former can reject. A "new session" place: one atomic default selection,
    * and a failed write rejects.
    */
   select(target: Target, selection: ModelSelection): Promise<void>;
@@ -336,14 +330,15 @@ export function createModelsModel(options: ModelsModelOptions): ModelsModel {
     });
   const selections = createSelections(selectionFor);
 
-  /** Writes the default selection: the model first, one key at a time, and only the keys whose value changes. */
   const saveDefault = async ({ modelId, protocol, reasoning }: ModelSelection): Promise<void> => {
-    if (options.defaultModel() !== modelId) await options.saveDefaultModel(modelId);
-    const nextProtocol = protocol ?? null;
-    if (options.saveDefaultProtocol !== undefined && (options.defaultProtocol?.() ?? null) !== nextProtocol) {
-      await options.saveDefaultProtocol(nextProtocol);
-    }
-    if (options.defaultReasoning() !== reasoning) await options.saveDefaultReasoning(reasoning);
+    const selected = protocol ?? null;
+    if (
+      options.defaultModel() === modelId &&
+      (options.defaultProtocol?.() ?? null) === selected &&
+      options.defaultReasoning() === reasoning
+    )
+      return;
+    await request("model/setDefault", { modelId, protocol: selected, reasoning });
   };
   // The model's own stores live as long as it does: nothing to undo.
   list.subscribe(selections.refresh);

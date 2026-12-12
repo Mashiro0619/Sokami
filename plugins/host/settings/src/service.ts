@@ -7,6 +7,8 @@ import type { SettingsStore } from "./store.ts";
 
 /** What the owner of a Host key declares: the shape of its value and the value it has when nothing is saved. */
 export interface SettingDefinition<K extends SettingKey> {
+  /** Reject standalone settings/set writes when the owner validates a group together. */
+  serviceOnly?: boolean;
   schema: z.ZodType<SettingValues[K]>;
   default: SettingValues[K];
 }
@@ -43,6 +45,11 @@ export class SettingsService extends Service {
    */
   set<K extends SettingKey>(key: K, value: SettingValues[K]): void {
     this.store.set(key, value);
+  }
+
+  /** Commit all changed values before refreshing any listener or connected window. */
+  setMany(values: Partial<SettingValues>): void {
+    this.store.setMany(values);
   }
 
   /** Calls `listener` with the new value on every change, until the caller unloads. Not called on registration. */

@@ -10,7 +10,13 @@ import {
   SokamiError,
 } from "@sokami/contracts";
 import { z } from "zod";
-import { API_KEY_ENV_PATTERN, BASE_URL_MAX_LENGTH, isValidEndpointUrl, isValidProxyUrl } from "./endpoint.ts";
+import {
+  API_KEY_ENV_PATTERN,
+  BASE_URL_MAX_LENGTH,
+  isValidEndpointUrl,
+  isValidProxyUrl,
+  resolveModelProtocols,
+} from "./endpoint.ts";
 import { MODEL_PROTOCOLS, ModelLimits, type ModelProvider, type ProviderProxy } from "./protocol.ts";
 import type { ModelRequests } from "./requests.ts";
 import type { ConfigStore } from "./store.ts";
@@ -395,6 +401,29 @@ export function registerRpc(ctx: Context, store: ConfigStore, requests: ModelReq
     params: modelDeleteSchema,
     handler: ({ modelId: id }) => {
       store.deleteModel(id);
+      return {};
+    },
+  });
+  ctx.rpc.method("model/setDefault", {
+    params: z.strictObject({
+      modelId: modelKey,
+      protocol: protocol.nullable(),
+      reasoning: z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]),
+    }),
+    handler: ({ modelId, protocol, reasoning }) => {
+      const model = store.getModel(modelId);
+      const provider = model && store.getProvider(model.providerId);
+      if (!model || !provider) throw new SokamiError("model.not_found", "The selected model is no longer available");
+      const { supported } = resolveModelProtocols(provider.protocol, model);
+      if (protocol !== null && !supported.includes(protocol))
+        throw new SokamiError("model.protocol_unsupported", "The model does not support this protocol");
+      if (reasoning !== "off" && !model.reasoningLevels.includes(reasoning))
+        throw new SokamiError("model.reasoning_unsupported", "The model does not support this reasoning level");
+      ctx.settings.setMany({
+        "models.defaultModel": modelId,
+        "models.defaultProtocol": supported.length > 1 ? protocol : null,
+        "models.defaultReasoning": reasoning,
+      });
       return {};
     },
   });

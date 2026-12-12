@@ -55,6 +55,7 @@ ctx.settings.declare("models.defaultModel", { schema: modelIdSchema.nullable(), 
 | `declare(key, { schema, default })` | 声明一个键。返回撤销函数；声明挂在调用它的插件上，插件卸载时自动撤销。声明时就用 `schema` 检查库里已有的值（见[读出时的校验](#读出时的校验)） | 抛 `Error`，调用它的插件启动失败。三种情况见下 |
 | `get(key)` | 返回当前值：保存过并且通过校验的值，否则是默认值。不读库，值来自内存 | 键没有声明：抛 `Error` |
 | `set(key, value)` | 把值设成 `value`。与当前值相同（两者 `JSON.stringify` 的文本相同，与 `view.` 键的比较方式一样）时什么也不做；否则写库，然后依次调用这个键的监听、发 `settings/changed` | 键没有声明：抛 `Error`。写库失败时抛出 SQLite 的错误，内存里的值不变，不调用监听、不发通知 |
+| `setMany(values)` | 同一事务保存全部变化项，提交成功后先更新完整镜像，再调用各键监听，最终只发一条 `settings/changed` | 任一项写入失败时回滚全部写入，内存和监听保持不变 |
 | `watch(key, listener)` | 值变化时用新值调用 `listener`。登记时不调用。返回撤销函数；登记挂在调用方身上 | 键没有声明：抛 `Error` |
 
 `declare` 的失败（都是程序错误，`message` 里带键）：
@@ -99,7 +100,7 @@ declare module "@sokami/contracts" {
     "settings/set": { params: { key: string; value: JsonValue }; result: Record<string, never> };
   }
   interface Notifications {
-    "settings/changed": { key: string; value: JsonValue };
+    "settings/changed": { values: Record<string, JsonValue> };
   }
 }
 
@@ -117,7 +118,7 @@ export type SettingsErrorCode = (typeof SettingsErrorCode)[keyof typeof Settings
 
 | 通知 | 内容 | 何时 | 发给谁 |
 |---|---|---|---|
-| `settings/changed` | `{ key, value }`，`value` 是新的当前值 | 一个键的值变了：来自 `settings/set`，或来自 Host 里的 `ctx.settings.set()` | 所有完成握手的连接，包括发起修改的那一条 |
+| `settings/changed` | `{ values }`，只含本次提交中改变的键值 | `settings/set`、`ctx.settings.set()` 或 `ctx.settings.setMany()` 提交后 | 全部本地窗口，包括发起方 |
 
 参数 schema（`src/rpc.ts`，都是 `z.strictObject`）：
 
@@ -141,7 +142,7 @@ export type SettingsErrorCode = (typeof SettingsErrorCode)[keyof typeof Settings
 
 1. 键以 `view.` 开头：不校验值。与库里保存的值相同（序列化后的文本相同）时直接返回；否则写库、发 `settings/changed`。
 2. 否则，键没有声明：`settings.unknown_key`，`details` 是 `{ key }`。
-3. 用声明的 `schema` 校验值。失败：`settings.invalid_value`，`details` 是 `{ key, issues }`，`issues` 的每一项是 `{ path, message }`，不带值。
+3. 如果声明为 `serviceOnly: true`，要求通过拥有者插件的专用方法整体更新，单独设置会返回 `settings.invalid_value`。其余键用声明的 `schema` 校验值。失败：`settings.invalid_value`，`details` 是 `{ key, issues }`，`issues` 的每一项是 `{ path, message }`，不带值。
 4. 通过：效果与 `ctx.settings.set()` 相同，保存的是 `schema` 解析之后的值。与当前值相同时不写库、不通知。
 
 - 请求成功只表示“值现在是这个”。值没有变化时没有通知，发起方不要等通知来确认。

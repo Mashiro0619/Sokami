@@ -474,6 +474,10 @@ declare module "@sokami/contracts" {
     "model/create": { params: ModelInput; result: { model: Model } };
     "model/update": { params: { modelId: ModelId; revision: string; patch: ModelPatch }; result: { model: Model } };
     "model/delete": { params: { modelId: ModelId }; result: Record<string, never> };
+    "model/setDefault": {
+      params: { modelId: ModelId; protocol: ModelProtocol | null; reasoning: ReasoningLevel };
+      result: Record<string, never>;
+    };
     "model/check": { params: { modelId: ModelId; protocol?: ModelProtocol }; result: CheckResult };
   }
   interface Notifications {

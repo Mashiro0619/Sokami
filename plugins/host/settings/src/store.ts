@@ -17,6 +17,7 @@ const VIEW_PREFIX = "view.";
 
 /** A declaration with the value types erased; the typed surface is `SettingsService`. */
 export interface Definition {
+  serviceOnly?: boolean;
   schema: z.ZodType<unknown>;
   default: unknown;
 }
@@ -24,6 +25,7 @@ export interface Definition {
 type Listener = (value: unknown) => void;
 
 interface Declared {
+  serviceOnly: boolean;
   schema: z.ZodType<unknown>;
   /** The current value: the saved one when it passed the schema, the default otherwise. */
   value: unknown;
@@ -33,7 +35,7 @@ interface Declared {
 export interface StoreOptions {
   storage: StorageService;
   /** Sends `settings/changed` to every connection. */
-  notify(key: string, value: JsonValue): void;
+  notify(values: Record<string, JsonValue>): void;
   warn(message: string, fields: JsonObject): void;
   error(message: string, fields: { [key: string]: unknown }): void;
   now(): number;
@@ -45,6 +47,7 @@ export interface SettingsStore {
   declare(owner: string, key: string, definition: Definition): () => void;
   get(key: string): unknown;
   set(key: string, value: unknown): void;
+  setMany(values: Readonly<Record<string, unknown>>): void;
   /** Returns the function that removes the listener. */
   watch(key: string, listener: Listener): () => void;
   /** What `settings/get` returns: declared Host keys with their current values, and saved `view.` keys. */
@@ -76,14 +79,14 @@ export function createStore(options: StoreOptions): SettingsStore {
   }
   const declared = new Map<string, Declared>();
   /** FIFO queue ensuring reentrant `set()` calls inside watch listeners still emit `settings/changed` in DB write order. */
-  const notifyQueue: { key: string; value: JsonValue }[] = [];
+  const notifyQueue: Record<string, JsonValue>[] = [];
   let notifyDepth = 0;
 
   function flushNotifications(): void {
     if (notifyDepth > 0) return;
     while (notifyQueue.length > 0) {
       const next = notifyQueue.shift();
-      if (next !== undefined) notify(next.key, next.value);
+      if (next !== undefined) notify(next);
     }
   }
 
@@ -127,7 +130,12 @@ export function createStore(options: StoreOptions): SettingsStore {
           });
         }
       }
-      const entry: Declared = { schema: definition.schema, value, listeners: new Set() };
+      const entry: Declared = {
+        serviceOnly: definition.serviceOnly === true,
+        schema: definition.schema,
+        value,
+        listeners: new Set(),
+      };
       declared.set(key, entry);
       return () => {
         if (declared.get(key) === entry) declared.delete(key);
@@ -139,23 +147,44 @@ export function createStore(options: StoreOptions): SettingsStore {
     },
 
     set(key, value) {
-      const entry = entryOf(key);
-      const text = JSON.stringify(value);
-      if (text === JSON.stringify(entry.value)) return;
-      const written = write(key, text);
-      entry.value = value;
-      notifyQueue.push({ key, value: written });
-      notifyDepth += 1;
+      this.setMany({ [key]: value });
+    },
+
+    setMany(values) {
+      const updates: Array<{ key: string; entry: Declared; value: unknown; text: string; stored: JsonValue }> = [];
+      for (const [key, value] of Object.entries(values)) {
+        const entry = entryOf(key);
+        const text = JSON.stringify(value);
+        if (text === JSON.stringify(entry.value)) continue;
+        const stored: JsonValue = JSON.parse(text);
+        updates.push({ entry, key, value, text, stored });
+      }
+      if (!updates.length) return;
+      const timestamp = now();
+      storage.transaction(() => {
+        for (const { key, text } of updates) upsert.run(key, text, timestamp);
+      });
+      const changes: Record<string, JsonValue> = {};
+      for (const { key, entry, value, text, stored } of updates) {
+        saved.set(key, { text, value: stored });
+        entry.value = value;
+        changes[key] = stored;
+      }
+      notifyQueue.push(changes);
+      notifyDepth++;
       try {
-        for (const listener of [...entry.listeners]) {
-          try {
-            listener(value);
-          } catch (thrown) {
-            error("setting listener failed", { key, error: thrown });
+        for (const { key, entry, value } of updates) {
+          if (entry.value !== value) continue;
+          for (const listener of [...entry.listeners]) {
+            try {
+              listener(value);
+            } catch (thrown) {
+              error("setting listener failed", { key, error: thrown });
+            }
           }
         }
       } finally {
-        notifyDepth -= 1;
+        notifyDepth--;
         flushNotifications();
       }
     },
@@ -179,13 +208,17 @@ export function createStore(options: StoreOptions): SettingsStore {
       if (key.startsWith(VIEW_PREFIX)) {
         const text = JSON.stringify(value);
         if (saved.get(key)?.text === text) return;
-        notify(key, write(key, text));
+        notify({ [key]: write(key, text) });
         return;
       }
       const entry = declared.get(key);
       if (entry === undefined) {
         throw new SokamiError(SettingsErrorCode.unknownKey, `setting "${key}" is not declared`, { details: { key } });
       }
+      if (entry.serviceOnly)
+        throw new SokamiError(SettingsErrorCode.invalidValue, `setting "${key}" requires an update through its owner`, {
+          details: { key },
+        });
       const parsed = entry.schema.safeParse(value);
       if (!parsed.success) {
         const issues = parsed.error.issues.map((issue) => ({

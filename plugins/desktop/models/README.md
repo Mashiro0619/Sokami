@@ -3,7 +3,7 @@
 模型配置在界面一侧的全部内容：客户端模型 `ctx.models`，设置视图里的模型页（模型服务的列表与详情），输入区的模型选择器与思考强度，以及没有模型时的引导。用户在这里填一个接口地址和一个 API Key，添加模型，然后在输入区选用。
 
 - 依赖的服务：`host`（[connection](../connection/README.md)）、`slots`、`i18n`、`commands`、`settings`（[设置的客户端镜像](../settings/README.md)）、`sessions`（[会话的客户端模型](../sessions/README.md)，只读会话摘要）。
-- 消费的 Host 协议：[`@sokami/host-models`](../../host/models/README.md) 的全部方法（含按需解密查看 `modelProvider/revealApiKey`）与通知；[`@sokami/host-sessions`](../../host/sessions/README.md) 的 `session/setModel`；设置键 `models.defaultModel`、`models.defaultProtocol`、`models.defaultReasoning`（由 Host 的 `models` 声明，经 `ctx.settings` 读写）。只 `import type` 两个 Host 插件的 `./protocol`。
+- 消费的 Host 协议：[`@sokami/host-models`](../../host/models/README.md) 的全部方法（含按需解密查看 `modelProvider/revealApiKey`）与通知；[`@sokami/host-sessions`](../../host/sessions/README.md) 的 `session/setModel`；设置键 `models.defaultModel`、`models.defaultProtocol`、`models.defaultReasoning`（由 Host 的 `models` 声明，经 `ctx.settings` 读取，`model/setDefault` 写入）。只 `import type` 两个 Host 插件的 `./protocol`。
 - 模型服务、模型、思考强度、错误分类的含义见[模型层](../../../docs/subsystems/models.md)；`ModelProvider`、`Model`、`ModelProviderDraft`、`CheckResult`、`RemoteModelsResult`、`ModelError` 的字段见 [Host models 的 README](../../host/models/README.md)，本文直接使用这些名字。
 - 颜色、字号、基础组件见 [`@sokami/ui-desktop`](../../../packages/ui-desktop/README.md)；设置视图的框架（目录、内容列、返回）见 [settings](../settings/README.md)；输入区的结构见 [composer](../composer/README.md)。文中的界面文案是初稿，实现时写进词典，写法按[文案](../../../docs/design/copy.md)。
 - 代码分三次到位（[v0.1.0 的工作项](../../../docs/versions/v0.1.0.md#工作项)）。已经到位的（W06、W07）：客户端模型的镜像、`status`、写操作、`defaultSelection()`、`selectionFor()` 与 `selectionSource()`，视图 store，模型页，两个命令。W08 到位：`select()`（为 `session/setModel` 而 `import type` Host `sessions` 的协议），输入区三块界面的判断（`src/picker.ts`）、组件与注册。
@@ -605,7 +605,7 @@ interface ModelsClient {
 - 写方法失败时拒绝，错误是 `@sokami/rpc` 的 `RpcError`，由发起操作的界面用 `businessCode(error)` 取 `data.code` 后显示；请求不排队、不重发，连接不可用时立即以 `protocol.connection_closed` 拒绝；模型自身不保存操作级的错误。`model_provider.conflict`、`model.conflict` 的 `details` 只有当前的 `revision`（[并发修改](../../../docs/subsystems/protocol.md#并发修改)）：镜像里这个对象的 `revision` 与它相等时直接拒绝，引起冲突的那次修改的通知已经到了；不相等时先等一次 `reload()` 再拒绝。所以界面处理冲突时读到的镜像总是当前的内容。
 - `checkProvider()`、`checkModel()`、`listRemoteModels()` 的连接或模型失败不是拒绝，在返回值的 `type: "failed"` 里。`signal` 中止时经 `ctx.host` 取消请求，Promise 以取消拒绝，界面不把它当错误显示。
 - 三个源是 [`@sokami/store`](../../../packages/store/README.md) 的 `Source`。注册组件时经 `inject` 的 `sources` 交给渲染器，组件得到对应的钩子；`apply` 里的代码和别的插件直接读属性与方法（[组件拿数据的通道](../../../docs/subsystems/desktop-gui.md#组件拿数据的通道)）。
-- 位置选择的判断是 `src/selection.ts` 里的纯函数。`selectionSource(target)` 的快照就是 `selectionFor(target)` 的结果，在这些情况下更新：镜像或 `status` 变了；`models.defaultModel`、`models.defaultReasoning` 变了（`ctx.settings`）；这个会话摘要里的 `modelId` 或 `reasoning` 变了（`ctx.sessions`）。结果没变时保持同一个引用。位置按会话 ID 比较，“新会话”位置按项目 ID 比较。
+- 位置选择的判断是 `src/selection.ts` 里的纯函数。`selectionSource(target)` 的快照就是 `selectionFor(target)` 的结果，在这些情况下更新：镜像或 `status` 变了；`models.defaultModel`、`models.defaultProtocol`、`models.defaultReasoning` 变了（`ctx.settings`）；这个会话摘要里的 `modelId` 或 `reasoning` 变了（`ctx.sessions`）。结果没变时保持同一个引用。位置按会话 ID 比较，“新会话”位置按项目 ID 比较。
 - 快照不可变：每次变化产生新的数组，没变的模型服务和模型对象保持同一个引用。
 - 通知的登记与 `onConnected` 的监听经返回撤销函数的登记接口注册，插件卸载时撤销，并中止进行中的检查与获取。
 - API Key 的明文不进入这个模型：它只作为 `createProvider()`、`updateProvider()`、`checkProvider()` 的参数经过。
@@ -657,14 +657,10 @@ interface ModelsClient {
 
 | 位置 | 做什么 |
 |---|---|
-| 一个会话 | 调用 `session/setModel`，参数是 `sessionId`、`modelId`、`reasoning`。本插件不使用它的返回值：成功后会话摘要经 `session/updated` 更新，两个控件随之变化。然后把这次选择写成默认选择（见下一行） |
-| “新会话”位置 | 经 `ctx.settings.set()` 写 `models.defaultModel` 与 `models.defaultReasoning`：先模型、后思考强度，一次一个；值没有变的键不发请求。任何一次失败，返回的 Promise 以那个 `RpcError` 拒绝，后面的键不再写 |
+| 已建立的会话 | 经 `session/setModel` 更改会话模型、协议和思考强度，由 `session/updated` 刷新。成功后尝试更新全局默认值。子 Agent 或分屏中存在新会话草稿时跳过默认值更新 |
+| 新会话 | 用一次 `model/setDefault` 提交全部三项，选择没有变化时不写入 |
 
-- 所以新会话默认使用上一次选用的模型和思考强度，不论上一次是在哪个位置选的。
-- `session/setModel` 失败时不写默认选择。它的错误码是 `session.not_found` 与 `model.not_found`（模型的 ID 不存在）；思考强度不被模型支持是参数错误（`-32602`），界面在调用之前已经把不支持的档位换成 `off`，不会触发（[新建与修改](../../../docs/subsystems/sessions.md#新建与修改)）。会话位置上，写默认选择失败只记一条警告（`default selection save failed`，带异常；原因是 `protocol.connection_closed` 时不记），返回的 Promise 照常兑现：这次切换的结果由 `session/setModel` 决定。
-- “新会话”位置上，写设置就是切换本身，所以失败要让调用它的菜单知道：菜单保持打开并显示错误（[模型选择器](#模型选择器)的失败表，设置的错误走“其他”一行）。第一个键写成、第二个失败时不把第一个写回去：`selectionFor()` 按设置的实际值给出结果，是新模型加原来的档位，新模型不支持那个档位时按[默认选择](#新会话的默认选择)的规则是 `off`。界面显示的就是这个结果，用户可以再选一次。
-- 会话位置的选择以会话摘要的 `modelId` 与 `reasoning` 为准，不在本地先改。
-- 轮次运行中可以调用：进行中的请求不受影响，下一次请求（包括重试）用新的选择。
+已建立会话的切换失败时不写默认值。已成功切换的会话不会因后续默认值保存失败而回滚，写入异常记录到日志。新会话依赖全局默认值，保存失败时保留原组合并在菜单显示错误。
 
 ### 什么存在哪
 
@@ -672,7 +668,7 @@ interface ModelsClient {
 |---|---|
 | 模型服务、模型 | Host（`models_provider`、`models_model`），界面只读镜像 |
 | API Key | Host 的凭据文件。界面只知道是否已设置和末四位 |
-| 新会话的默认模型与思考强度 | 设置键 `models.defaultModel`、`models.defaultReasoning`，由 Host 的 `models` 声明 schema 与默认值 |
+| 新会话的默认模型与思考强度 | 设置键 `models.defaultModel`、`models.defaultProtocol`、`models.defaultReasoning`，由 Host 的 `models` 声明 schema 与默认值 |
 | 会话选定的模型与思考强度 | Host 的 `sessions`（会话摘要），本插件经 `session/setModel` 修改 |
 | 模型页显示列表、哪个模型服务的详情，还是添加表单 | 本插件的视图 store（`@sokami/store` 的 `defineStore`），仅内存。离开模型页或设置视图再回来时保持离开时的样子；`models.openSettings` 不带 `providerId` 时回到列表 |
 | 各模型服务未保存的表单内容、检查连接的结果、各模型的测试状态与结果 | 同一个视图 store，仅内存，分别按模型服务与模型保存。中止请求用的 `AbortController` 不进 store，留在 `apply` 的闭包里 |

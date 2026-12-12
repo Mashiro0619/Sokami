@@ -136,7 +136,7 @@ test("view keys: the default when nothing is stored or the stored value is inval
   // Nothing stored: the default. Declared after the read: the mirror already has the value.
   model.define("shell", "view.shell.sidebarWidth", { schema: z.number(), default: 260 });
   assert.equal(model.get("view.shell.sidebarWidth"), 260);
-  model.applyChange("view.sessions.lastOpened", "ses_1");
+  model.applyChanges({ "view.sessions.lastOpened": "ses_1" });
   model.define("sessions", "view.sessions.lastOpened", { schema: z.string().nullable(), default: null });
   assert.equal(model.get("view.sessions.lastOpened"), "ses_1");
 });
@@ -151,14 +151,14 @@ test("settings/changed: only that key's source notifies", async () => {
   const hostChanges = count(model.source("models.defaultModel"));
   const projects = model.get("view.projects.collapsed");
   const host = model.get("models.defaultModel");
-  model.applyChange("view.theme.mode", "dark");
+  model.applyChanges({ "view.theme.mode": "dark" });
   await tick();
   assert.equal(model.get("view.theme.mode"), "dark");
   assert.deepEqual([themeChanges.calls, projectChanges.calls, hostChanges.calls], [1, 0, 0]);
   assert.equal(model.get("view.projects.collapsed"), projects);
   assert.equal(model.get("models.defaultModel"), host);
   // The same value again is not a change.
-  model.applyChange("view.theme.mode", "dark");
+  model.applyChanges({ "view.theme.mode": "dark" });
   await tick();
   assert.equal(themeChanges.calls, 1);
 });
@@ -189,7 +189,7 @@ test("set: the request's arguments; the notification arrives before the response
   assert.deepEqual({ key: writes[0]?.key, value: writes[0]?.value }, { key: "view.theme.mode", value: "dark" });
   // Not optimistic.
   assert.equal(model.get("view.theme.mode"), "system");
-  model.applyChange("view.theme.mode", "dark");
+  model.applyChanges({ "view.theme.mode": "dark" });
   writes[0]?.resolve();
   await pending;
   assert.equal(model.get("view.theme.mode"), "dark");
@@ -257,7 +257,7 @@ test("only the latest read is used", async () => {
 
   // A notification before the first read is kept until the read replaces it.
   const other = setup();
-  other.model.applyChange("a.key", "notified");
+  other.model.applyChanges({ "a.key": "notified" });
   assert.equal(other.model.get("a.key"), undefined);
   await other.loadWith({ "a.key": "read" });
   assert.equal(other.model.get("a.key"), "read");
@@ -402,4 +402,25 @@ test("createPageGuardRegistry isolates duplicate registrations and discards only
   offSecond();
   assert.equal(registry.isDirty("prompts"), false);
   offClean();
+});
+
+test("the complete default selection is visible from the first key notification", async () => {
+  const { model, loadWith } = setup();
+  await loadWith({ "models.defaultModel": "before", "models.defaultProtocol": null, "models.defaultReasoning": "off" });
+  const changes: unknown[] = [];
+  const unsubscribe = model.source("models.defaultModel").subscribe(() => {
+    changes.push([
+      model.get("models.defaultModel"),
+      model.get("models.defaultProtocol"),
+      model.get("models.defaultReasoning"),
+    ]);
+  });
+  model.applyChanges({
+    "models.defaultModel": "after",
+    "models.defaultProtocol": "openai-responses",
+    "models.defaultReasoning": "high",
+  });
+  await Promise.resolve();
+  assert.deepEqual(changes, [["after", "openai-responses", "high"]]);
+  unsubscribe();
 });

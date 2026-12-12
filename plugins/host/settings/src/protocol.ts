@@ -8,7 +8,7 @@ declare module "@sokami/contracts" {
     "settings/set": { params: { key: string; value: JsonValue }; result: Record<string, never> };
   }
   interface Notifications {
-    "settings/changed": { key: string; value: JsonValue };
+    "settings/changed": { values: Record<string, JsonValue> };
   }
 }
 

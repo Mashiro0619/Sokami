@@ -35,7 +35,7 @@ export interface SettingsCore {
   /** The same object for the same key. */
   source(key: string): Source<unknown>;
   /** A `settings/changed` notification. */
-  applyChange(key: string, value: JsonValue): void;
+  applyChanges(values: Record<string, JsonValue>): void;
   /** Reads everything again. Never rejects. */
   load(): Promise<void>;
 }
@@ -147,9 +147,12 @@ export function createSettingsModel(options: ModelOptions): SettingsCore {
       return source;
     },
 
-    applyChange(key, value) {
-      // Also recorded before the first read arrived; the read's response then replaces it.
-      if (store(key, value)) refresh(key);
+    applyChanges(values) {
+      const changed = [];
+      for (const [key, value] of Object.entries(values)) {
+        if (store(key, value)) changed.push(key);
+      }
+      for (const key of changed) refresh(key);
     },
 
     async load() {

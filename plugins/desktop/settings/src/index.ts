@@ -56,7 +56,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   new SettingsService(ctx, model, guards.register);
   // The notification first: nothing that changes after the read's response is missed.
-  host.onNotification("settings/changed", ({ key, value }) => model.applyChange(key, value));
+  host.onNotification("settings/changed", ({ values }) => model.applyChanges(values));
   // The first read and the read after every reconnect are the same path.
   host.onConnected(() => model.load());
 

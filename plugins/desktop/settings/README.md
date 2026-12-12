@@ -358,7 +358,7 @@ ctx.settings.define("view.theme.mode", { schema: themeModeSchema, default: "syst
 
 ### 写入
 
-写入一律经 `settings/set`，镜像不做乐观更新：它只在 `settings/get` 的响应和 `settings/changed` 到达时改变。
+单个普通设置经 `settings/set` 写入。由 Host 插件整体管理的组合设置经该插件的专用方法写入。镜像不做乐观更新：它只在 `settings/get` 的响应和 `settings/changed` 到达时改变。
 
 1. `key` 是没有声明的 `view.` 键：同步抛 `Error`。
 2. 发 `settings/set`，参数 `{ key, value }`。`value` 不在界面一侧校验：调用方是带类型的同进程代码。
@@ -384,14 +384,14 @@ ctx.settings.define("view.theme.mode", { schema: themeModeSchema, default: "syst
 
 ```ts
 // 示意：plugins/desktop/settings/src/index.ts 的 apply 里
-ctx.host.onNotification("settings/changed", ({ key, value }) => model.applyChange(key, value));
+ctx.host.onNotification("settings/changed", ({ values }) => model.applyChanges(values));
 ctx.host.onConnected(() => model.load());
 ```
 
 - 先登记通知，再登记 [`ctx.host.onConnected()`](../connection/README.md#onconnected)。登记时连接已经建立，监听立刻被调用一次；之后每次重新握手成功再调用一次。
 - `load()` 发一次 `settings/get`，响应到达时用 `values` 整体替换镜像里的原始值。Host 的处理函数是同步的，响应反映的是它在消息序列中那个位置的状态，此后的变化由 `settings/changed` 逐条带来（[`settings/get`](../../host/settings/README.md#settingsget)），所以替换之后不需要再合并。
 - 替换时逐个键比较新旧原始值（`JSON.stringify` 的文本）：没有变的键保持原来的引用、它的源不通知；变了的、新出现的、消失的键各通知一次。
-- `settings/changed` 的 `{ key, value }` 替换这一个键的原始值。`status` 不是 `"ready"` 时收到的通知也照常记下，随后被 `settings/get` 的响应覆盖。
+- `settings/changed` 携带一次提交的 `{ values }`。先合入本次变更的全部键，再更新受影响的订阅。`status` 不是 `"ready"` 时收到的通知也照常记下，随后被 `settings/get` 的响应覆盖。
 - `load()` 自己接住失败，返回的 Promise 不拒绝：原因是 `protocol.connection_closed` 时什么也不改，等下一次重新连上；其余原因记一条 `error`（`settings load failed`，带异常），还没有取回过时把 `status` 改成 `"failed"`，已经取回过时保留原有的值。
 - 同一时刻只采用最近一次读取的结果：较早发出的读取后到时丢弃。
 - 连接断开期间镜像保留断开前的内容，`status` 不变。
@@ -441,7 +441,7 @@ export function createSettingsViewStore() {
 - 读取：`status` 从 `"loading"` 到 `"ready"`；`"ready"` 之前任何键都是 `undefined`；Host 的键原样给出，Host 没有给出的键是 `undefined`。
 - `define`：三种失败；撤销之后 `get` 抛错；没有声明就使用时抛错。
 - `view.` 键：没有保存过时是默认值；保存的值通不过 schema 时是默认值并记 `warn`；通过时是解析之后的值；同一个原始值只校验一次。
-- `settings/changed`：只有这个键的源通知，别的键的快照是同一个引用。
+- 收到 `settings/changed` 后只有被改变的键发出通知，其他键的快照引用不变。
 - 重读：没有变的键不通知、引用不变；变了的、新出现的、消失的键各通知一次。
 - `set`：请求的参数；通知先于响应到达时，兑现后 `get` 是新值；失败时以原来的错误拒绝、镜像不变；连接不可用时立即拒绝；没有声明的 `view.` 键同步抛错。
 - 读取失败：`protocol.connection_closed` 不改 `status`；其余原因是 `"failed"`，重新读取成功后是 `"ready"`；已经 `"ready"` 时失败保留原值。
