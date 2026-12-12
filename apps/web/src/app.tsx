@@ -19,7 +19,7 @@ import type {
   PlanDecision,
 } from "@sokami/host-permissions/protocol";
 import type { Project } from "@sokami/host-projects/protocol";
-import type { SessionSummary } from "@sokami/host-sessions/protocol";
+import type { SessionAction, SessionActionPolicy, SessionSummary } from "@sokami/host-sessions/protocol";
 import type { SwarmSnapshot, SwarmTaskStatus } from "@sokami/host-swarm/protocol";
 import { BOARD_PAGE_SIZE, createBoardDrafts, mergeBoard } from "@sokami/ui-desktop/lib/message-board";
 import {
@@ -212,6 +212,7 @@ export function App() {
   });
 
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [actions, setActions] = useState<SessionActionPolicy | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [providers, setProviders] = useState<ModelProvider[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<SessionId | null>(null);
@@ -313,6 +314,7 @@ export function App() {
     sendingRef.current = false;
     stoppingRef.current = false;
     setSessions([]);
+    setActions(null);
     setProjects([]);
     setProviders([]);
     setActiveSessionId(null);
@@ -545,6 +547,7 @@ export function App() {
             client.request("modelProvider/list", {}),
           ]);
           if (disposed || clientRef.current !== client || seq !== connectSeqRef.current) return;
+          setActions(sesRes.actions);
           const sorted = sortSessions(sesRes.sessions);
           const userNavigatedDuringSync = navSeq !== navSeqRef.current;
           const locallyCreatedId = locallyCreatedSessionIdRef.current;
@@ -616,6 +619,7 @@ export function App() {
       offConnected,
       client.onNotification("draft/updated", ({ sessionId, revision }) => drafts.updated(sessionId, revision)),
       client.onNotification("session/updated", ({ session }) => {
+        if (session.executor != null) setDeleteTarget((prev) => (prev?.id === session.id ? null : prev));
         setSessions((prev) => {
           const idx = prev.findIndex((s) => s.id === session.id);
           const next = idx === -1 ? [session, ...prev] : prev.map((s) => (s.id === session.id ? session : s));
@@ -914,6 +918,11 @@ export function App() {
 
   const connected = connState.phase === "connected";
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
+  const permits = (session: SessionSummary, action: SessionAction) =>
+    actions?.[session.executor == null ? "native" : "external"].includes(action) === true;
+  const activeCan = (action: SessionAction) =>
+    activeSession === null ? activeSessionId === null : permits(activeSession, action);
+  const externalReadOnly = activeSession?.executor != null && !activeCan("turn/start");
   const activeIsSubagent = activeSession?.kind === "subagent" || activeSession?.parentSessionId !== undefined;
   const activeModel = allModels.find((m) => m.model.id === activeSession?.modelId)?.model ?? null;
   const draftModel = allModels.find((m) => m.model.id === newModelId)?.model ?? null;
@@ -927,6 +936,7 @@ export function App() {
       : null;
   const effectiveMode = activeSessionId === null ? effectiveDraftPermMode : permMode;
   const draftBlocked =
+    !activeCan(runningTurn === null ? "turn/start" : "turn/enqueue") ||
     effectiveMode === null ||
     transfers.length > 0 ||
     !!draft.conflict ||
@@ -953,7 +963,7 @@ export function App() {
   const handleSend = async (mode: "normal" | "steer" | "queue" = "normal"): Promise<void> => {
     const client = clientRef.current;
     const targetInitial = activeSessionRef.current;
-    if (targetInitial !== activeSessionId) return;
+    if (targetInitial !== activeSessionId || !activeCan(runningTurn === null ? "turn/start" : "turn/enqueue")) return;
     const sourcePlaceKey = currentPlaceKey;
     const captured = drafts.read(sourcePlaceKey);
     const text = webDraftText(captured);
@@ -1079,6 +1089,7 @@ export function App() {
       client === null ||
       targetSession === null ||
       targetSession !== activeSessionId ||
+      !activeCan("turn/interrupt") ||
       runningTurn === null ||
       stoppingRef.current ||
       !connected
@@ -1108,7 +1119,8 @@ export function App() {
 
   const handleDeleteSession = async (target: SessionSummary): Promise<void> => {
     const client = clientRef.current;
-    if (client === null || deleting || !connected) return;
+    const latest = sessionsRef.current.find((s) => s.id === target.id);
+    if (client === null || deleting || !connected || !latest || !permits(latest, "session/delete")) return;
     setDeleting(true);
     try {
       await client.request("session/delete", { sessionId: target.id });
@@ -1235,14 +1247,16 @@ export function App() {
                       </span>
                     ) : null}
                   </button>
-                  <button
-                    type="button"
-                    aria-label={t("sidebar.deleteSession")}
-                    onClick={() => setDeleteTarget(session)}
-                    className="rounded p-1 text-muted opacity-70 transition hover:text-danger focus-visible:opacity-100 lg:opacity-0 lg:group-hover:opacity-100"
-                  >
-                    <Trash2 className="size-3" />
-                  </button>
+                  {permits(session, "session/delete") && (
+                    <button
+                      type="button"
+                      aria-label={t("sidebar.deleteSession")}
+                      onClick={() => setDeleteTarget(session)}
+                      className="rounded p-1 text-muted opacity-70 transition hover:text-danger focus-visible:opacity-100 lg:opacity-0 lg:group-hover:opacity-100"
+                    >
+                      <Trash2 className="size-3" />
+                    </button>
+                  )}
                 </div>
               );
             })}
@@ -1366,7 +1380,7 @@ export function App() {
                   </div>
                 ) : null}
 
-                {allModels.length > 0 ? (
+                {activeCan("session/setModel") && allModels.length > 0 ? (
                   <select
                     aria-label={t("newSession.model")}
                     disabled={!connected}
@@ -1403,7 +1417,7 @@ export function App() {
                   </select>
                 ) : null}
 
-                {activeModel && activeModel.reasoningLevels.length > 0 ? (
+                {activeCan("session/setModel") && activeModel && activeModel.reasoningLevels.length > 0 ? (
                   <select
                     aria-label={t("newSession.reasoning")}
                     disabled={!connected}
@@ -1430,56 +1444,58 @@ export function App() {
                   </select>
                 ) : null}
 
-                <select
-                  aria-label={t("chat.permissionMode")}
-                  disabled={!connected || permMode === null}
-                  value={permMode ?? ""}
-                  onChange={(e) => {
-                    const capturedId = activeSession.id;
-                    const next = e.target.value as PermissionMode;
-                    const client = clientRef.current;
-                    if (!client || !permissions?.allowedModes.includes(next) || next === permissions.mode) return;
-                    const seq = ++auxiliary.current.mode;
-                    setPermissions(undefined);
-                    void client.request("permission/setMode", { sessionId: capturedId, mode: next }).then(
-                      (result) => {
-                        if (
-                          clientRef.current === client &&
-                          activeSessionRef.current === capturedId &&
-                          seq === auxiliary.current.mode
-                        )
-                          setPermissions(result);
-                      },
-                      (err: unknown) => {
-                        if (
-                          clientRef.current !== client ||
-                          activeSessionRef.current !== capturedId ||
-                          seq !== auxiliary.current.mode
-                        )
-                          return;
-                        setBannerError(err instanceof Error ? err.message : String(err));
-                        readPermissions(client, capturedId);
-                      },
-                    );
-                  }}
-                  className="shrink-0 rounded-md border border-border bg-bg px-2 py-1 text-[11px] text-fg outline-none disabled:opacity-50"
-                >
-                  {permMode === null ? (
-                    <option value="" disabled>
-                      {t("chat.modeLoading")}
-                    </option>
-                  ) : null}
-                  {permissions?.allowedModes.map((m) => (
-                    <option key={m} value={m}>
-                      {t(PERM_KEYS[m])}
-                    </option>
-                  ))}
-                  {permMode !== null && !permissions?.allowedModes.includes(permMode) ? (
-                    <option value={permMode} disabled>
-                      {t(PERM_KEYS[permMode])}
-                    </option>
-                  ) : null}
-                </select>
+                {!externalReadOnly && (
+                  <select
+                    aria-label={t("chat.permissionMode")}
+                    disabled={!connected || permMode === null}
+                    value={permMode ?? ""}
+                    onChange={(e) => {
+                      const capturedId = activeSession.id;
+                      const next = e.target.value as PermissionMode;
+                      const client = clientRef.current;
+                      if (!client || !permissions?.allowedModes.includes(next) || next === permissions.mode) return;
+                      const seq = ++auxiliary.current.mode;
+                      setPermissions(undefined);
+                      void client.request("permission/setMode", { sessionId: capturedId, mode: next }).then(
+                        (result) => {
+                          if (
+                            clientRef.current === client &&
+                            activeSessionRef.current === capturedId &&
+                            seq === auxiliary.current.mode
+                          )
+                            setPermissions(result);
+                        },
+                        (err: unknown) => {
+                          if (
+                            clientRef.current !== client ||
+                            activeSessionRef.current !== capturedId ||
+                            seq !== auxiliary.current.mode
+                          )
+                            return;
+                          setBannerError(err instanceof Error ? err.message : String(err));
+                          readPermissions(client, capturedId);
+                        },
+                      );
+                    }}
+                    className="shrink-0 rounded-md border border-border bg-bg px-2 py-1 text-[11px] text-fg outline-none disabled:opacity-50"
+                  >
+                    {permMode === null ? (
+                      <option value="" disabled>
+                        {t("chat.modeLoading")}
+                      </option>
+                    ) : null}
+                    {permissions?.allowedModes.map((m) => (
+                      <option key={m} value={m}>
+                        {t(PERM_KEYS[m])}
+                      </option>
+                    ))}
+                    {permMode !== null && !permissions?.allowedModes.includes(permMode) ? (
+                      <option value={permMode} disabled>
+                        {t(PERM_KEYS[permMode])}
+                      </option>
+                    ) : null}
+                  </select>
+                )}
               </div>
             ) : (
               <div className="sw-no-scrollbar flex max-w-full flex-nowrap items-center gap-1.5 overflow-x-auto text-xs">
@@ -1736,7 +1752,9 @@ export function App() {
                         <Loader2 className="size-5 animate-spin text-muted" />
                       </div>
                     ) : (
-                      <p className="py-12 text-center text-xs text-muted">{t("chat.noMessages")}</p>
+                      <p className="py-12 text-center text-xs text-muted">
+                        {t(externalReadOnly ? "chat.externalEmpty" : "chat.noMessages")}
+                      </p>
                     )}
                   </div>
                 </div>
@@ -1762,205 +1780,211 @@ export function App() {
                 t={t}
               />
 
-              <div className="sw-safe-bottom bg-bg px-3 pt-1 sm:px-4">
-                <div className="mx-auto flex max-w-3xl flex-col gap-2 rounded-3xl bg-surface p-3 shadow-sm ring-1 ring-border transition-[box-shadow,ring-color] duration-150 focus-within:shadow-md focus-within:ring-muted/45">
-                  {draft.conflict && (
-                    <div role="alert" className="flex min-w-0 flex-col gap-2 text-sm">
-                      <strong>{t("draft.conflict")}</strong>
-                      <div className="max-h-28 overflow-auto whitespace-pre-wrap break-words">
-                        {draft.conflict.quotes?.map((q) => (
-                          <div key={q.id}>{q.markdown}</div>
-                        ))}
-                        {draft.conflict.text}
-                        {draft.conflict.attachments?.map((a) => (
-                          <div key={a.resourceId}>{a.filename ?? a.mimeType}</div>
-                        ))}
-                      </div>
-                      <div className="flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          className="rounded-md bg-surface-2 p-2"
-                          onClick={() => drafts.resolve(currentPlaceKey, "remote")}
-                        >
-                          {t("draft.remote")}
-                        </button>
-                        <button
-                          type="button"
-                          className="rounded-md bg-surface-2 p-2"
-                          onClick={() => drafts.resolve(currentPlaceKey, "local")}
-                        >
-                          {t("draft.local")}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                  {draft.quotes.length > 0 && (
-                    <div className="max-h-32 overflow-auto">
-                      {draft.quotes.map((q) => (
-                        <details key={q.id} className="min-w-0 break-words text-xs">
-                          <summary className="cursor-pointer break-all py-1">
-                            {q.label}
-                            {q.detail ? ` · ${q.detail}` : ""}
-                          </summary>
-                          <div className="whitespace-pre-wrap break-words">{q.markdown}</div>
+              {externalReadOnly ? (
+                <div role="status" className="sw-safe-bottom border-t border-border bg-surface p-3 text-sm text-muted">
+                  {t("chat.externalExecutor")}
+                </div>
+              ) : (
+                <div className="sw-safe-bottom bg-bg px-3 pt-1 sm:px-4">
+                  <div className="mx-auto flex max-w-3xl flex-col gap-2 rounded-3xl bg-surface p-3 shadow-sm ring-1 ring-border transition-[box-shadow,ring-color] duration-150 focus-within:shadow-md focus-within:ring-muted/45">
+                    {draft.conflict && (
+                      <div role="alert" className="flex min-w-0 flex-col gap-2 text-sm">
+                        <strong>{t("draft.conflict")}</strong>
+                        <div className="max-h-28 overflow-auto whitespace-pre-wrap break-words">
+                          {draft.conflict.quotes?.map((q) => (
+                            <div key={q.id}>{q.markdown}</div>
+                          ))}
+                          {draft.conflict.text}
+                          {draft.conflict.attachments?.map((a) => (
+                            <div key={a.resourceId}>{a.filename ?? a.mimeType}</div>
+                          ))}
+                        </div>
+                        <div className="flex flex-wrap gap-2">
                           <button
                             type="button"
                             className="rounded-md bg-surface-2 p-2"
-                            disabled={sending}
-                            onClick={() => drafts.removeQuote(currentPlaceKey, q.id)}
+                            onClick={() => drafts.resolve(currentPlaceKey, "remote")}
                           >
-                            {t("draft.removeQuote")}
+                            {t("draft.remote")}
                           </button>
-                        </details>
-                      ))}
-                    </div>
-                  )}
-                  {!!(draft.attachments.length || transfers.length) && (
-                    <div className="max-h-32 overflow-y-auto text-xs" aria-live="polite">
-                      {draft.attachments.map((a) => (
-                        <div className="flex items-center gap-2" key={a.resourceId}>
-                          <span className="min-w-0 flex-1 truncate">{a.filename ?? a.mimeType}</span>
                           <button
                             type="button"
-                            className="rounded p-2 text-muted hover:text-fg"
-                            disabled={sending}
-                            aria-label={t("upload.remove", { name: a.filename ?? a.mimeType })}
-                            onClick={() => drafts.removeAttachment(currentPlaceKey, a.resourceId)}
+                            className="rounded-md bg-surface-2 p-2"
+                            onClick={() => drafts.resolve(currentPlaceKey, "local")}
                           >
-                            <X className="size-4" aria-hidden="true" />
+                            {t("draft.local")}
                           </button>
                         </div>
-                      ))}
-                      {transfers.map((item) => (
-                        <div className="flex flex-wrap items-center gap-2" key={item.id}>
-                          <span className="min-w-12 flex-1 truncate">{item.file.name}</span>
-                          {item.problem ? (
-                            <>
-                              <span className="text-danger">{t(item.problem)}</span>
-                              <button
-                                type="button"
-                                className="rounded p-2"
-                                disabled={!connected || !!draft.conflict}
-                                onClick={() => void uploads.retry(item.id)}
-                              >
-                                {t("upload.retry")}
-                              </button>
-                            </>
-                          ) : (
-                            <span className="text-muted tabular-nums">
-                              {t("upload.progress", {
-                                percent: Math.floor((100 * item.uploaded) / Math.max(1, item.file.size)),
-                              })}
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            className="rounded p-2 text-muted hover:text-fg"
-                            onClick={() => uploads.cancel(item.id)}
-                            aria-label={t("upload.remove", { name: item.file.name })}
-                          >
-                            <X className="size-4" aria-hidden="true" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  {activeSessionId && draft.revision === null && connected && (
-                    <button type="button" onClick={() => void drafts.refresh(activeSessionId)}>
-                      {t("draft.retry")}
-                    </button>
-                  )}
-                  <textarea
-                    rows={2}
-                    readOnly={sending}
-                    onBlur={() => void drafts.save(currentPlaceKey)}
-                    aria-label={t("chat.composerLabel")}
-                    value={composer}
-                    onChange={(e) => setComposerForPlace(currentPlaceKey, e.target.value)}
-                    onKeyDown={handleComposerKeyDown}
-                    placeholder={t("chat.placeholder")}
-                    className="max-h-40 w-full resize-none bg-transparent px-1 text-sm text-fg outline-none placeholder:text-muted"
-                  />
-                  <div className="flex flex-wrap items-center justify-end gap-1.5">
-                    <input
-                      type="file"
-                      hidden
-                      multiple
-                      ref={filePicker}
-                      onChange={(event) => {
-                        const files = Array.from(event.currentTarget.files ?? []);
-                        event.currentTarget.value = "";
-                        if (!sendingRef.current && files.length) void uploads.add(currentPlaceKey, files);
-                      }}
-                    />
-                    <button
-                      type="button"
-                      className="mr-auto rounded-full p-2 text-muted hover:bg-surface-2 hover:text-fg disabled:opacity-40"
-                      aria-label={t("upload.add")}
-                      title={t("upload.add")}
-                      disabled={
-                        !connected ||
-                        sending ||
-                        !!draft.conflict ||
-                        (activeSessionId !== null && draft.revision === null)
-                      }
-                      onClick={() => filePicker.current?.click()}
-                    >
-                      <Paperclip className="size-4" aria-hidden="true" />
-                    </button>
-                    {queuedCount > 0 ? (
-                      <span className="mr-auto rounded-full bg-surface-2 px-2.5 py-0.5 text-xs text-muted tabular-nums">
-                        {t("chat.queuedCount", { count: queuedCount })}
-                      </span>
-                    ) : null}
-                    {runningTurn !== null ? (
-                      <>
-                        <button
-                          type="button"
-                          disabled={sending || draftBlocked || !hasInput || !connected}
-                          onClick={() => void handleSend("queue")}
-                          className="rounded-full bg-surface-2 px-3 py-1.5 text-xs text-fg transition hover:opacity-90 disabled:opacity-40"
-                        >
-                          {t("chat.queue")}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={sending || draftBlocked || !hasInput || !connected}
-                          onClick={() => void handleSend("steer")}
-                          className="rounded-full bg-surface-2 px-3 py-1.5 text-xs text-fg transition hover:opacity-90 disabled:opacity-40"
-                        >
-                          {t("chat.steer")}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={!connected || stopping}
-                          onClick={() => void handleStop()}
-                          className="inline-flex items-center gap-1 rounded-full bg-danger-bg px-3.5 py-1.5 text-xs text-danger transition hover:opacity-90 disabled:opacity-40"
-                        >
-                          <Square className="size-2.5 fill-current" aria-hidden="true" />
-                          <span>{stopping ? t("chat.stopping") : t("chat.stop")}</span>
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={
-                          sending ||
-                          draftBlocked ||
-                          !hasInput ||
-                          !connected ||
-                          (activeSession === null && allModels.length === 0)
-                        }
-                        onClick={() => void handleSend("normal")}
-                        className="inline-flex items-center gap-1.5 rounded-full bg-accent px-4 py-1.5 text-xs text-accent-fg shadow-xs transition hover:opacity-90 disabled:opacity-40"
-                      >
-                        <Send className="size-3.5" aria-hidden="true" />
-                        <span>{t("chat.send")}</span>
+                      </div>
+                    )}
+                    {draft.quotes.length > 0 && (
+                      <div className="max-h-32 overflow-auto">
+                        {draft.quotes.map((q) => (
+                          <details key={q.id} className="min-w-0 break-words text-xs">
+                            <summary className="cursor-pointer break-all py-1">
+                              {q.label}
+                              {q.detail ? ` · ${q.detail}` : ""}
+                            </summary>
+                            <div className="whitespace-pre-wrap break-words">{q.markdown}</div>
+                            <button
+                              type="button"
+                              className="rounded-md bg-surface-2 p-2"
+                              disabled={sending}
+                              onClick={() => drafts.removeQuote(currentPlaceKey, q.id)}
+                            >
+                              {t("draft.removeQuote")}
+                            </button>
+                          </details>
+                        ))}
+                      </div>
+                    )}
+                    {!!(draft.attachments.length || transfers.length) && (
+                      <div className="max-h-32 overflow-y-auto text-xs" aria-live="polite">
+                        {draft.attachments.map((a) => (
+                          <div className="flex items-center gap-2" key={a.resourceId}>
+                            <span className="min-w-0 flex-1 truncate">{a.filename ?? a.mimeType}</span>
+                            <button
+                              type="button"
+                              className="rounded p-2 text-muted hover:text-fg"
+                              disabled={sending}
+                              aria-label={t("upload.remove", { name: a.filename ?? a.mimeType })}
+                              onClick={() => drafts.removeAttachment(currentPlaceKey, a.resourceId)}
+                            >
+                              <X className="size-4" aria-hidden="true" />
+                            </button>
+                          </div>
+                        ))}
+                        {transfers.map((item) => (
+                          <div className="flex flex-wrap items-center gap-2" key={item.id}>
+                            <span className="min-w-12 flex-1 truncate">{item.file.name}</span>
+                            {item.problem ? (
+                              <>
+                                <span className="text-danger">{t(item.problem)}</span>
+                                <button
+                                  type="button"
+                                  className="rounded p-2"
+                                  disabled={!connected || !!draft.conflict}
+                                  onClick={() => void uploads.retry(item.id)}
+                                >
+                                  {t("upload.retry")}
+                                </button>
+                              </>
+                            ) : (
+                              <span className="text-muted tabular-nums">
+                                {t("upload.progress", {
+                                  percent: Math.floor((100 * item.uploaded) / Math.max(1, item.file.size)),
+                                })}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              className="rounded p-2 text-muted hover:text-fg"
+                              onClick={() => uploads.cancel(item.id)}
+                              aria-label={t("upload.remove", { name: item.file.name })}
+                            >
+                              <X className="size-4" aria-hidden="true" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {activeSessionId && draft.revision === null && connected && (
+                      <button type="button" onClick={() => void drafts.refresh(activeSessionId)}>
+                        {t("draft.retry")}
                       </button>
                     )}
+                    <textarea
+                      rows={2}
+                      readOnly={sending}
+                      onBlur={() => void drafts.save(currentPlaceKey)}
+                      aria-label={t("chat.composerLabel")}
+                      value={composer}
+                      onChange={(e) => setComposerForPlace(currentPlaceKey, e.target.value)}
+                      onKeyDown={handleComposerKeyDown}
+                      placeholder={t("chat.placeholder")}
+                      className="max-h-40 w-full resize-none bg-transparent px-1 text-sm text-fg outline-none placeholder:text-muted"
+                    />
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      <input
+                        type="file"
+                        hidden
+                        multiple
+                        ref={filePicker}
+                        onChange={(event) => {
+                          const files = Array.from(event.currentTarget.files ?? []);
+                          event.currentTarget.value = "";
+                          if (!sendingRef.current && files.length) void uploads.add(currentPlaceKey, files);
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="mr-auto rounded-full p-2 text-muted hover:bg-surface-2 hover:text-fg disabled:opacity-40"
+                        aria-label={t("upload.add")}
+                        title={t("upload.add")}
+                        disabled={
+                          !connected ||
+                          sending ||
+                          !!draft.conflict ||
+                          (activeSessionId !== null && draft.revision === null)
+                        }
+                        onClick={() => filePicker.current?.click()}
+                      >
+                        <Paperclip className="size-4" aria-hidden="true" />
+                      </button>
+                      {queuedCount > 0 ? (
+                        <span className="mr-auto rounded-full bg-surface-2 px-2.5 py-0.5 text-xs text-muted tabular-nums">
+                          {t("chat.queuedCount", { count: queuedCount })}
+                        </span>
+                      ) : null}
+                      {runningTurn !== null ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={sending || draftBlocked || !hasInput || !connected}
+                            onClick={() => void handleSend("queue")}
+                            className="rounded-full bg-surface-2 px-3 py-1.5 text-xs text-fg transition hover:opacity-90 disabled:opacity-40"
+                          >
+                            {t("chat.queue")}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={sending || draftBlocked || !hasInput || !connected}
+                            onClick={() => void handleSend("steer")}
+                            className="rounded-full bg-surface-2 px-3 py-1.5 text-xs text-fg transition hover:opacity-90 disabled:opacity-40"
+                          >
+                            {t("chat.steer")}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!connected || stopping || !activeCan("turn/interrupt")}
+                            onClick={() => void handleStop()}
+                            className="inline-flex items-center gap-1 rounded-full bg-danger-bg px-3.5 py-1.5 text-xs text-danger transition hover:opacity-90 disabled:opacity-40"
+                          >
+                            <Square className="size-2.5 fill-current" aria-hidden="true" />
+                            <span>{stopping ? t("chat.stopping") : t("chat.stop")}</span>
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={
+                            sending ||
+                            draftBlocked ||
+                            !hasInput ||
+                            !connected ||
+                            (activeSession === null && allModels.length === 0)
+                          }
+                          onClick={() => void handleSend("normal")}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-accent px-4 py-1.5 text-xs text-accent-fg shadow-xs transition hover:opacity-90 disabled:opacity-40"
+                        >
+                          <Send className="size-3.5" aria-hidden="true" />
+                          <span>{t("chat.send")}</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
+              )}
             </>
           )}
         </main>

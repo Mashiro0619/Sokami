@@ -78,7 +78,7 @@ interface SessionService {
 
 | 方法 | RPC 方法 | 语义 | 失败（按检查的先后） | 副作用 |
 |---|---|---|---|---|
-| `list()` | `session/list` | 全部会话的摘要，顺序不作保证 | 不失败 | 无 |
+| `list()` | `session/list` | 全部会话摘要与本连接的 `actions`。按最新摘要中的 `executor` 选择 `native` 或 `external` 动作列表，切换执行器时即时更新。远程外部执行器只支持重命名、置顶、归档和标签，不能更改工作树或驱动执行。授权不替代执行时的忙闲、历史轮次归属及执行器可用性校验 | 不失败 | 无 |
 | `create(input)` | `session/create` | 新建一个没有轮次的会话，返回它的摘要：标题为空串，`lastTurn` 为 `null` | `project.not_found`：`projectId` 不为 `null`，而 `ctx.projects.get()` 返回 `undefined` 或带 `removedAt` 的记录。`model.not_found`：`ctx.models.getModel()` 返回 `undefined`。`-32602`：`protocol` 不为 `null` 且不在该模型支持的协议列表里，或 `reasoning` 不是 `off` 且不在该模型的 `reasoningLevels` 里 | 一个事务：追加 `session.created`（`seq` 为 1），插入摘要行。通知 `session/updated` |
 | `rename(sessionId, title)` | `session/rename` | 改标题。`title` 是 schema 去掉首尾空白之后的值；与当前标题相同时不写库，原样返回摘要 | `session.not_found` | 标题变了时：追加 `session.renamed`（`source` 为 `user`），更新摘要的 `title`，通知 `session/updated`。此后这个会话不再自动生成标题 |
 | `setModel(sessionId, modelId, reasoning, protocol?)` | `session/setModel` | 改会话选定的模型、思考强度与显式线协议（`protocol` 省略时视为 `null`，即跟随模型默认）。三项都没变时不写库，原样返回摘要。轮次运行中可以调用，进行中的请求不受影响 | `session.not_found`；`model.not_found`；`-32602`（同 `create`） | 有变化时：追加 `session.model_changed`，更新摘要，通知 `session/updated` |

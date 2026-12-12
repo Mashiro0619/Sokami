@@ -5,6 +5,7 @@ import type {
   ApprovalId,
   ItemId,
   JsonObject,
+  Methods,
   ModelId,
   ModelProviderId,
   ProjectId,
@@ -613,6 +614,34 @@ export interface ExecutionStopReceipt {
   results: ExecutionStopResult[];
 }
 
+/** Session actions permitted by connection origin and executor. Runtime state and turn ownership are checked separately. */
+export const SESSION_ACTIONS = {
+  "session/rename": "metadata",
+  "session/updateMeta": "metadata",
+  "session/setModel": "drive",
+  "session/fork": "drive",
+  "session/rewind": "drive",
+  "session/delete": "drive",
+  "session/inspectContext": "drive",
+  "session/compact": "drive",
+  "session/refreshPrompt": "drive",
+  "turn/start": "drive",
+  "turn/interrupt": "drive",
+  "turn/retry": "native",
+  "turn/edit": "native",
+  "turn/enqueue": "drive",
+  "turn/queueRemove": "drive",
+  "turn/queuePromote": "drive",
+  "turn/queueUpdate": "local",
+} as const satisfies Partial<Record<keyof Methods, "metadata" | "drive" | "native" | "local">>;
+
+export type SessionAction = keyof typeof SESSION_ACTIONS;
+export interface SessionActionPolicy {
+  readonly native: readonly SessionAction[];
+  readonly external: readonly SessionAction[];
+  readonly externalRestriction: "local_only" | null;
+}
+
 declare module "@sokami/contracts" {
   interface SettingValues {
     "sessions.autoTitle": boolean;
@@ -627,7 +656,10 @@ declare module "@sokami/contracts" {
 
   interface Methods {
     "execution/stop": { params: ExecutionStopRequest; result: ExecutionStopReceipt };
-    "session/list": { params: Record<string, never>; result: { sessions: SessionSummary[] } };
+    "session/list": {
+      params: Record<string, never>;
+      result: { sessions: SessionSummary[]; actions: SessionActionPolicy };
+    };
     "session/create": {
       params: {
         projectId: ProjectId | null;

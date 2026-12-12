@@ -195,8 +195,9 @@ internal suspend fun RemoteDesktopBackend.hydrateAfterConnect(sock: SokamiRemote
                 if (live == null) snapshot.remove(id) else snapshot[id] = live
             }
             sessionListChanges = null
+            sessionActions = RemoteSessionActions(sesRes["actions"] as? JsonObject)
             val sessions = sortSessions(snapshot.values.mapNotNull {
-                RemoteProtocolCodec.parseSessionSummary(it as JsonObject)
+                sessionActions.summary(it as JsonObject)
             })
             _state.update { cur ->
                 val prevId = cur.activeSessionId

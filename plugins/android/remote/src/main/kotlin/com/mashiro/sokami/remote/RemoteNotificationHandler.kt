@@ -68,7 +68,7 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
             }
         }
         "session/updated" -> {
-            val summary = (params["session"] as? JsonObject)?.let(RemoteProtocolCodec::parseSessionSummary) ?: return
+            val summary = (params["session"] as? JsonObject)?.let(sessionActions::summary) ?: return
             val previous = _state.value.sessions.firstOrNull { it.id == summary.id }?.lastTurn
             val latest = summary.lastTurn
             if (latest != null && previous?.status == TurnStatus.RUNNING && previous.id == latest.id) {

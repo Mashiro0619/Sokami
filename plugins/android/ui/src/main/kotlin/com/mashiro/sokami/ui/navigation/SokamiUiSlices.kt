@@ -23,6 +23,7 @@ import com.mashiro.sokami.core.QueuedMessageItem
 import com.mashiro.sokami.core.ReasoningLevel
 import com.mashiro.sokami.core.RemoteConnectionSnapshot
 import com.mashiro.sokami.core.SessionContextUsage
+import com.mashiro.sokami.core.SessionAction
 import com.mashiro.sokami.core.SessionMarker
 import com.mashiro.sokami.core.SessionHistoryCursor
 import com.mashiro.sokami.core.SessionSummary
@@ -49,6 +50,7 @@ data class DrawerUiState(
 /** Narrow UI slice for the chat top bar — excludes streaming text deltas so TopBar recomposes 0× during generation! */
 @Immutable
 data class TopBarUiState(
+    val canPickModel: Boolean = true,
     val activeSessionTitle: String? = null,
     val activeModelId: String? = null,
     val activeReasoning: ReasoningLevel? = null,
@@ -65,6 +67,7 @@ data class TopBarUiState(
 /** Narrow UI slice for the composer bar — excludes streaming text deltas so Composer recomposes 0× during generation! */
 @Immutable
 data class ComposerUiState(
+    val externalReadOnly: Boolean = false,
     val activeSessionId: String? = null,
     val isRunning: Boolean = false,
     val readOnlyUnreadable: Boolean = false,
@@ -135,6 +138,7 @@ internal fun BackendUiState.toTopBarSlice(): TopBarUiState {
     val ses = activeSession
     val todoCount = content?.todos?.todos?.count { it.status != TodoStatus.COMPLETED } ?: 0
     return TopBarUiState(
+        canPickModel = ses == null || SessionAction.MODEL in ses.actions,
         activeSessionTitle = ses?.title?.takeIf { it.isNotBlank() },
         activeModelId = ses?.modelId,
         activeReasoning = ses?.reasoning,
@@ -150,6 +154,7 @@ internal fun BackendUiState.toTopBarSlice(): TopBarUiState {
 }
 
 internal fun BackendUiState.toComposerSlice(): ComposerUiState = ComposerUiState(
+    externalReadOnly = activeSession?.let { it.hasExternalExecutor && SessionAction.SEND !in it.actions } == true,
     activeSessionId = activeSessionId,
     isRunning = runningTurn != null,
     readOnlyUnreadable = content?.readOnlyUnreadable == true,
@@ -157,7 +162,7 @@ internal fun BackendUiState.toComposerSlice(): ComposerUiState = ComposerUiState
     ready = ready,
     permissionMode = permissionMode,
     allowedModes = allowedModes,
-    contextUsage = contextUsage,
+    contextUsage = contextUsage.takeIf { activeSession?.actions?.contains(SessionAction.CONTEXT) != false },
     queuedMessages = queuedMessages,
 )
 

@@ -182,6 +182,7 @@ fun ChatExpressiveTopBar(
                 1f
             }
             Surface(
+                enabled = state.canPickModel,
                 onClick = {
                     haptics.click()
                     onOpenModelPicker()
@@ -193,7 +194,7 @@ fun ChatExpressiveTopBar(
                 modifier = Modifier
                     .widthIn(max = 264.dp)
                     .animateContentSize()
-                    .sokamiPressScale(pillInteraction, pressedScale = 0.96f, reducedMotion = reducedMotion)
+                    .sokamiPressScale(pillInteraction, enabled = state.canPickModel, pressedScale = 0.96f, reducedMotion = reducedMotion)
                     .semantics(mergeDescendants = true) { contentDescription = pillDesc },
             ) {
                 Row(

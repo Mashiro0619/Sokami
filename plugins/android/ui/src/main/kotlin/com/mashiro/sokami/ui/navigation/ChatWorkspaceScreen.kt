@@ -570,6 +570,7 @@ private fun ChatBodySliceSlot(
                 ExpressiveMessageTimeline(
                     viewport = viewport,
                     turns = body.turns,
+                    sessionActions = body.activeSession?.actions.orEmpty(),
                     olderCursor = body.olderCursor,
                     historyReader = (activeBackend as? SessionHistoryReader)?.takeIf { body.connection?.isConnected == true },
                     onHistoryUnavailable = { showChatSnack(context.getString(R.string.history_read_failed)) },
@@ -800,11 +801,12 @@ private fun ChatComposerSliceSlot(
             it.origin == activeBackend.state.value.connection?.serverOrigin
     }?.items.orEmpty()
 
-    val readOnly = comp.readOnlyUnreadable || (backendKind == BackendKind.REMOTE && comp.isOfflineCache && !comp.ready)
+    val readOnly = comp.readOnlyUnreadable || comp.externalReadOnly || (backendKind == BackendKind.REMOTE && comp.isOfflineCache && !comp.ready)
     val readOnlyMsg = when {
         comp.readOnlyUnreadable -> stringResource(R.string.composer_readonly_banner)
         backendKind == BackendKind.REMOTE && comp.isOfflineCache && !comp.ready ->
             stringResource(R.string.remote_offline_cache_banner)
+        comp.externalReadOnly -> stringResource(R.string.composer_external_readonly)
         else -> null
     }
 

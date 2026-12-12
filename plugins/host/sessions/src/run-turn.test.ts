@@ -837,7 +837,11 @@ test("create saves session.created as seq 1 and announces the summary it returns
       body: { projectId: project.id, modelId: model.id, modelName: model.name, reasoning: "high" },
     },
   ]);
-  assert.deepEqual(h.call("session/list", {}), { sessions: [session] });
+  const listed = h.call("session/list", {});
+  assert.deepEqual(listed.sessions, [session]);
+  assert.ok(listed.actions.native.includes("turn/edit"));
+  assert.ok(listed.actions.external.includes("turn/start"));
+  assert.ok(!listed.actions.external.includes("turn/edit"));
 });
 
 test("create fails for a project or a model that is not there, and for a level the model lacks", async (t) => {
@@ -3570,6 +3574,23 @@ test("session/rewind keeps throughTurnId, removes subsequent turns via session.r
     reasoning: "off",
     executor: { kind: "acp", id: "codex" },
   });
+  const { actions } = h.call("session/list", {}, "con_r", "remote");
+  assert.deepEqual(actions.external, ["session/rename", "session/updateMeta"]);
+  assert.equal(actions.externalRestriction, "local_only");
+  assert.ok(actions.native.includes("turn/start"));
+  assert.ok(!actions.native.includes("turn/queueUpdate"));
+  const renamed = h.call("session/rename", { sessionId: extSession.id, title: "External" }, "con_r", "remote");
+  assert.equal(renamed.session.title, "External");
+  const pinned = h.call("session/updateMeta", { sessionId: extSession.id, pinned: true }, "con_r", "remote");
+  assert.equal(pinned.session.pinned, true);
+  assert.throws(
+    () => h.call("turn/start", { sessionId: extSession.id, input: { text: "Hello" } }, "con_r", "remote"),
+    code("permission.forbidden"),
+  );
+  await assert.rejects(
+    () => h.callAsync("session/delete", { sessionId: extSession.id }, "con_r", "remote"),
+    code("permission.forbidden"),
+  );
   assert.throws(
     () => h.call("session/rewind", { sessionId: extSession.id, throughTurnId: newId("trn") }, "con_r", "remote"),
     code("permission.forbidden"),

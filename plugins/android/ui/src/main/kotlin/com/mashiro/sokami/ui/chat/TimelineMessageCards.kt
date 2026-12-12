@@ -148,6 +148,8 @@ import java.util.Locale
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun UserMessageCard(
+    canEdit: Boolean,
+    canRetry: Boolean,
     turnId: String,
     item: ConversationItem.UserMessage,
     showToolbar: Boolean,
@@ -390,10 +392,10 @@ internal fun UserMessageCard(
                 ) {
                     Icon(SokamiIcons.Copy, contentDescription = stringResource(R.string.action_copy), modifier = Modifier.size(18.dp))
                 }
-                SokamiIconButton(onClick = onEdit) {
+                if (canEdit) SokamiIconButton(onClick = onEdit) {
                     Icon(SokamiIcons.Edit, contentDescription = stringResource(R.string.chat_action_edit), modifier = Modifier.size(18.dp))
                 }
-                SokamiIconButton(onClick = onRetry) {
+                if (canRetry) SokamiIconButton(onClick = onRetry) {
                     Icon(SokamiIcons.Refresh, contentDescription = stringResource(R.string.action_retry), modifier = Modifier.size(18.dp))
                 }
                 if (canRewind) {
@@ -412,6 +414,8 @@ internal fun UserMessageCard(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun AssistantMessageCard(
+    canRetry: Boolean,
+    canFork: Boolean,
     turnId: String,
     item: ConversationItem.AssistantMessage,
     isStreaming: Boolean,
@@ -581,7 +585,7 @@ internal fun AssistantMessageCard(
                         )
                     }
                 }
-                SokamiIconButton(
+                if (canRetry) SokamiIconButton(
                     onClick = onRetry,
                     modifier = Modifier.size(44.dp),
                 ) {
@@ -603,7 +607,7 @@ internal fun AssistantMessageCard(
                         modifier = Modifier.size(17.dp),
                     )
                 }
-                Box {
+                if (canFork || canRewind) Box {
                     SokamiIconButton(
                         onClick = { moreMenuOpen = true },
                         modifier = Modifier.size(44.dp),
@@ -621,7 +625,7 @@ internal fun AssistantMessageCard(
                         groups = listOf(
                             SokamiMenuGroup(
                                 actions = buildList {
-                                    add(
+                                    if (canFork) add(
                                         SokamiMenuAction(
                                             label = forkLabel,
                                             icon = SokamiIcons.Fork,

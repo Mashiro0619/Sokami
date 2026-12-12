@@ -1,6 +1,7 @@
 package com.mashiro.sokami.remote
 
 import com.mashiro.sokami.core.PermissionMode
+import com.mashiro.sokami.core.SessionAction
 import com.mashiro.sokami.core.ChatAttachment
 import com.mashiro.sokami.core.StopOutcome
 
@@ -24,7 +25,20 @@ import org.junit.Assert.assertFalse
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 
+internal const val REMOTE_TEST_ACTIONS = """{"native":["session/rename","session/updateMeta","session/setModel","session/fork","session/rewind","session/delete","session/inspectContext","session/compact","turn/start","turn/interrupt","turn/retry","turn/edit","turn/enqueue"],"external":["session/rename","session/updateMeta"],"externalRestriction":"local_only"}"""
+
 class RemoteSyncUnitTest {
+    @Test
+    fun executorChangesRebindTheActionListWithoutGrantingUnconfirmedChoices() {
+        val policy = RemoteSessionActions(Json.parseToJsonElement(REMOTE_TEST_ACTIONS).jsonObject)
+        val native = Json.parseToJsonElement("""{"id":"s"}""").jsonObject
+        val external = Json.parseToJsonElement("""{"id":"s","executor":{"kind":"acp","id":"example"}}""").jsonObject
+        assertEquals(emptySet<SessionAction>(), RemoteSessionActions().summary(native)?.actions)
+        assertEquals(setOf(SessionAction.RENAME, SessionAction.UPDATE_META), policy.summary(external)?.actions)
+        assertEquals(true, SessionAction.DELETE in policy.summary(native)!!.actions)
+        assertEquals(false, SessionAction.SEND in policy.summary(external)!!.actions)
+    }
+
     @Test
     fun attachmentFramesAreBoundedAndFailedOrCancelledTransfersKeepTheInput() = runBlocking {
         val requests = mutableListOf<String>()
@@ -76,6 +90,8 @@ class RemoteSyncUnitTest {
         )
         val offline = stopRemoteTargets(targets, emptyMap(), { false }) { _, _ -> error("Must not dispatch while offline") }
         assertEquals(5, offline.count { it.outcome == StopOutcome.OFFLINE && !it.confirmed })
+        val blocked = stopRemoteTargets(targets, emptyMap(), { true }, { false }) { _, _ -> error("Must not drive external sessions") }
+        assertEquals(5, blocked.count { it.outcome == StopOutcome.REJECTED && !it.confirmed })
     }
 
     @Test
@@ -95,7 +111,7 @@ class RemoteSyncUnitTest {
                 val sid = req["params"]?.jsonObject?.get("sessionId")?.jsonPrimitive?.content
                 val result = when (req["method"]?.jsonPrimitive?.content) {
                     "initialize" -> """{"protocolVersion":1,"hostVersion":"0.1.0","capabilities":{"swarm":false}}"""
-                    "session/list" -> """{"sessions":[{"id":"a","title":"A","modelId":"m","createdAt":1,"lastActivityAt":3},{"id":"b","title":"B","modelId":"m","createdAt":1,"lastActivityAt":2}]}"""
+                    "session/list" -> """{"actions":$REMOTE_TEST_ACTIONS,"sessions":[{"id":"a","title":"A","modelId":"m","createdAt":1,"lastActivityAt":3},{"id":"b","title":"B","modelId":"m","createdAt":1,"lastActivityAt":2}]}"""
                     "session/subscribe" -> {
                         subscriptions.incrementAndGet()
                         """{"sessionId":"$sid","seq":1,"subscriptionCursor":0,"turns":[{"turn":{"id":"turn_$sid","status":"completed","startedAt":1},"items":[]}]}"""
@@ -166,7 +182,7 @@ class RemoteSyncUnitTest {
                     "initialize" -> """{"protocolVersion":1,"hostVersion":"0.1.0","capabilities":{"swarm":false}}"""
                     "session/list" -> {
                         webSocket.send("""{"jsonrpc":"2.0","method":"session/removed","params":{"sessionId":"ses_gone"}}""")
-                        """{"sessions":[$session,${session.replace("ses_active", "ses_gone")}]}"""
+                        """{"actions":$REMOTE_TEST_ACTIONS,"sessions":[$session,${session.replace("ses_active", "ses_gone")}]}"""
                     }
                     "permission/getMode" -> """{"mode":"workspace_auto","allowedModes":["plan","ask","workspace_auto","auto_review"],"planMode":"workspace_auto"}"""
                     "search/sessionMessages" -> {

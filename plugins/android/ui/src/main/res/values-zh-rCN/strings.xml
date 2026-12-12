@@ -150,6 +150,7 @@
     <string name="plan_title_prefix">Plan 审阅</string>
     <string name="plan_approve_keep">批准并执行</string>
     <string name="plan_execution_mode">执行权限为%1$s</string>
+    <string name="composer_external_readonly">此会话由外部执行器接管，请在桌面发送消息或停止任务。</string>
     <string name="plan_execution_unavailable">当前权限无法执行计划</string>
     <string name="plan_approve_clear">批准（清空上下文）</string>
     <string name="plan_revise">退回修改</string>

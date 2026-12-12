@@ -173,7 +173,7 @@ internal suspend fun RemoteDesktopBackend.createSessionImpl(
             put("reasoning", reasoning.wireValue)
         },
     )
-    val summary = RemoteProtocolCodec.parseSessionSummary(res["session"]?.jsonObject ?: error("Missing session"))
+    val summary = sessionActions.summary(res["session"]?.jsonObject ?: error("Missing session"))
         ?: error("Malformed session")
     // Select only after confirmation. A missing acknowledgment does not prove the session is empty.
     val confirmed = sock.request(
@@ -220,7 +220,7 @@ internal suspend fun RemoteDesktopBackend.pinSessionImpl(sessionId: String, pinn
             put("pinned", pinned)
         },
     )
-    val updated = (res["session"] as? JsonObject)?.let(RemoteProtocolCodec::parseSessionSummary)
+    val updated = (res["session"] as? JsonObject)?.let(sessionActions::summary)
     if (updated != null) {
         cacheSessionChange(updated.id, res["session"] as JsonObject)
         _state.update { cur ->
@@ -238,7 +238,7 @@ internal suspend fun RemoteDesktopBackend.archiveSessionImpl(sessionId: String, 
         },
     )
     val raw = requireNotNull(res["session"] as? JsonObject)
-    val updated = requireNotNull(RemoteProtocolCodec.parseSessionSummary(raw))
+    val updated = requireNotNull(sessionActions.summary(raw))
     check(updated.id == sessionId && (updated.archivedAt != null) == archived) { "Host did not confirm archive state" }
     cacheSessionChange(sessionId, raw)
     var nextActiveId: String? = null

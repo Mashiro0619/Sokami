@@ -17,7 +17,13 @@ import { z } from "zod";
 import { draftQuotesSchema } from "./draft-quotes.ts";
 import { protocolSchema, reasoningSchema, sessionExecutorRefSchema, userAttachmentSchema } from "./events.ts";
 import { sessionTopic } from "./fold-events.ts";
-import { type DraftTarget, SessionLimits } from "./protocol.ts";
+import {
+  type DraftTarget,
+  SESSION_ACTIONS,
+  type SessionAction,
+  type SessionActionPolicy,
+  SessionLimits,
+} from "./protocol.ts";
 import type { SessionService } from "./service.ts";
 
 const sessionId = z.custom<SessionId>((value) => isId("ses", value));
@@ -204,13 +210,36 @@ export const draftSetSchema: z.ZodType<ParamsOf<"draft/set">> = z.strictObject({
   attachments: z.array(userAttachmentSchema).max(20).exactOptional(),
 });
 
-/** Registers all `session/*`, `turn/*`, and `draft/*` RPC methods. */
-function assertLocalIfExternalExecutor(
+function canInvoke(action: SessionAction, origin: "local" | "remote", external: boolean): boolean {
+  switch (SESSION_ACTIONS[action]) {
+    case "metadata":
+      return true;
+    case "local":
+      return origin === "local";
+    case "native":
+      return !external;
+    case "drive":
+      return origin === "local" || !external;
+  }
+}
+
+function actionPolicy(origin: "local" | "remote"): SessionActionPolicy {
+  const methods = Object.keys(SESSION_ACTIONS) as SessionAction[];
+  return {
+    native: methods.filter((action) => canInvoke(action, origin, false)),
+    external: methods.filter((action) => canInvoke(action, origin, true)),
+    externalRestriction: origin === "remote" ? "local_only" : null,
+  };
+}
+
+function assertRemoteAction(
   call: { origin: "local" | "remote" },
   sessions: SessionService,
   id: SessionId,
+  action: SessionAction,
 ): void {
-  if (call.origin === "remote" && (sessions.getSummary(id)?.executor ?? null) !== null) {
+  // Preserve the local service's specific errors for retry/edit on external turns.
+  if (call.origin === "remote" && !canInvoke(action, call.origin, sessions.getSummary(id)?.executor != null)) {
     throw new SokamiError(
       "permission.forbidden",
       "External executor sessions can only be driven from local connections",
@@ -218,6 +247,7 @@ function assertLocalIfExternalExecutor(
   }
 }
 
+/** Registers all `session/*`, `turn/*` and `draft/*` RPC methods. */
 export function registerRpc(ctx: Context, sessions: SessionService): void {
   const rpc = ctx.rpc;
   rpc.method("execution/stop", {
@@ -230,7 +260,7 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   rpc.method("session/list", {
     params: sessionListSchema,
     allowRemote: true,
-    handler: () => ({ sessions: sessions.list() }),
+    handler: (_params, call) => ({ sessions: sessions.list(), actions: actionPolicy(call.origin) }),
   });
   rpc.method("session/create", {
     params: sessionCreateSchema,
@@ -289,7 +319,7 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
     params: sessionSetModelSchema,
     allowRemote: true,
     handler: ({ sessionId: id, modelId: model, protocol, reasoning }, call) => {
-      assertLocalIfExternalExecutor(call, sessions, id);
+      assertRemoteAction(call, sessions, id, "session/setModel");
       return {
         session: sessions.setModel(id, model, reasoning, protocol ?? null),
       };
@@ -299,7 +329,7 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
     params: sessionForkSchema,
     allowRemote: true,
     handler: ({ sessionId: id, turnId: turn, cut, workspace }, call) => {
-      assertLocalIfExternalExecutor(call, sessions, id);
+      assertRemoteAction(call, sessions, id, "session/fork");
       return {
         session: sessions.fork(id, turn, cut, {
           origin: call.origin,
@@ -312,7 +342,7 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
     params: sessionRewindSchema,
     allowRemote: true,
     handler: ({ sessionId: id, throughTurnId }, call) => {
-      assertLocalIfExternalExecutor(call, sessions, id);
+      assertRemoteAction(call, sessions, id, "session/rewind");
       return sessions.rewind(id, throughTurnId, { origin: call.origin });
     },
   });
@@ -320,7 +350,7 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
     params: sessionDeleteSchema,
     allowRemote: true,
     handler: async ({ sessionId: id }, call) => {
-      assertLocalIfExternalExecutor(call, sessions, id);
+      assertRemoteAction(call, sessions, id, "session/delete");
       await sessions.delete(id);
       return {};
     },
@@ -357,7 +387,7 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
     params: sessionInspectContextSchema,
     allowRemote: true,
     handler: ({ sessionId: id }, call) => {
-      assertLocalIfExternalExecutor(call, sessions, id);
+      assertRemoteAction(call, sessions, id, "session/inspectContext");
       return sessions.inspectContext(id, { remote: call.origin === "remote" });
     },
   });
@@ -365,7 +395,7 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
     params: sessionCompactSchema,
     allowRemote: true,
     handler: async ({ sessionId: id, instructions }, call) => {
-      assertLocalIfExternalExecutor(call, sessions, id);
+      assertRemoteAction(call, sessions, id, "session/compact");
       return {
         compaction: await sessions.compact(id, instructions),
       };
@@ -375,7 +405,7 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
     params: sessionRefreshPromptSchema,
     allowRemote: true,
     handler: ({ sessionId: id }, call) => {
-      assertLocalIfExternalExecutor(call, sessions, id);
+      assertRemoteAction(call, sessions, id, "session/refreshPrompt");
       return sessions.refreshPrompt(id);
     },
   });
@@ -383,7 +413,7 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
     params: turnStartSchema,
     allowRemote: true,
     handler: ({ sessionId: id, input }, call) => {
-      assertLocalIfExternalExecutor(call, sessions, id);
+      assertRemoteAction(call, sessions, id, "turn/start");
       return sessions.hasBeforeUserMessageHooks()
         ? sessions.startTurnAsync(id, input).then((turnId) => ({ turnId }))
         : { turnId: sessions.startTurn(id, input) };
@@ -393,7 +423,7 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
     params: turnInterruptSchema,
     allowRemote: true,
     handler: async ({ sessionId: id, turnId: turn }, call) => {
-      assertLocalIfExternalExecutor(call, sessions, id);
+      assertRemoteAction(call, sessions, id, "turn/interrupt");
       await sessions.interruptTurn(id, turn);
       return {};
     },
@@ -402,7 +432,7 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
     params: turnRetrySchema,
     allowRemote: true,
     handler: ({ sessionId: id, turnId: turn, itemId: item }, call) => {
-      assertLocalIfExternalExecutor(call, sessions, id);
+      assertRemoteAction(call, sessions, id, "turn/retry");
       const options = { origin: call.origin, ...(item === undefined ? {} : { itemId: item }) };
       return sessions.hasBeforeUserMessageHooks()
         ? sessions.replayTurnAsync(id, turn, options)
@@ -413,7 +443,7 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
     params: turnEditSchema,
     allowRemote: true,
     handler: ({ sessionId: id, turnId: turn, itemId: item, input }, call) => {
-      assertLocalIfExternalExecutor(call, sessions, id);
+      assertRemoteAction(call, sessions, id, "turn/edit");
       const opts = { origin: call.origin, itemId: item } as const;
       return sessions.hasBeforeUserMessageHooks()
         ? sessions.replayTurnAsync(id, turn, opts, input)
@@ -424,7 +454,7 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
     params: turnEnqueueSchema,
     allowRemote: true,
     handler: ({ sessionId: id, text, attachments, mode }, call) => {
-      assertLocalIfExternalExecutor(call, sessions, id);
+      assertRemoteAction(call, sessions, id, "turn/enqueue");
       return {
         message: sessions.enqueueTurn(id, {
           text,
@@ -452,7 +482,7 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
     params: turnQueueRemoveSchema,
     allowRemote: true,
     handler: ({ sessionId: id, messageId }, call) => {
-      assertLocalIfExternalExecutor(call, sessions, id);
+      assertRemoteAction(call, sessions, id, "turn/queueRemove");
       sessions.removeQueue(id, messageId);
       return {};
     },
@@ -461,7 +491,7 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
     params: turnQueuePromoteSchema,
     allowRemote: true,
     handler: ({ sessionId: id, messageId, mode }, call) => {
-      assertLocalIfExternalExecutor(call, sessions, id);
+      assertRemoteAction(call, sessions, id, "turn/queuePromote");
       return { messages: sessions.promoteQueue(id, messageId, mode) };
     },
   });

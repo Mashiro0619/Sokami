@@ -106,6 +106,7 @@ import com.mashiro.sokami.core.SensitiveMeta
 import com.mashiro.sokami.core.SessionMarker
 import com.mashiro.sokami.core.SessionHistoryCursor
 import com.mashiro.sokami.core.SessionHistoryReader
+import com.mashiro.sokami.core.SessionAction
 import com.mashiro.sokami.core.SearchHit
 import com.mashiro.sokami.core.SessionTodoState
 import com.mashiro.sokami.core.TodoStatus
@@ -162,6 +163,7 @@ import java.util.Locale
 fun ExpressiveMessageTimeline(
     viewport: SessionViewport,
     turns: List<TurnEntry>,
+    sessionActions: Set<SessionAction>,
     todos: SessionTodoState?,
     fileBatches: List<FileOpBatch>,
     markdownScale: Float,
@@ -471,7 +473,9 @@ fun ExpressiveMessageTimeline(
                                         turnId = seg.turnId,
                                         item = item,
                                         showToolbar = activeToolbarKey == item.id,
-                                        canRewind = onRewindTurn != null && !isAnyTurnRunning && laterTurns > 0,
+                                        canEdit = SessionAction.EDIT in sessionActions && turns.getOrNull(tIdx)?.turn?.executorName == null,
+                                        canRetry = SessionAction.RETRY in sessionActions && turns.getOrNull(tIdx)?.turn?.executorName == null,
+                                        canRewind = SessionAction.REWIND in sessionActions && onRewindTurn != null && !isAnyTurnRunning && laterTurns > 0,
                                         remoteBitmapCache = remoteBitmapCache,
                                         onLoadRemoteImage = onLoadRemoteImageDataUrl,
                                         onToggleToolbar = {
@@ -505,7 +509,9 @@ fun ExpressiveMessageTimeline(
                                         isStreaming = seg.turnRunning && item.completedAt == null,
                                         renderMode = seg.renderMode,
                                         markdownScale = markdownScale,
-                                        canRewind = onRewindTurn != null && !isAnyTurnRunning && laterTurns > 0,
+                                        canFork = SessionAction.FORK in sessionActions,
+                                        canRetry = SessionAction.RETRY in sessionActions && turns.getOrNull(tIdx)?.turn?.executorName == null,
+                                        canRewind = SessionAction.REWIND in sessionActions && onRewindTurn != null && !isAnyTurnRunning && laterTurns > 0,
                                         onInspectThinking = { blockIndex ->
                                             traceInspectorTarget = TraceInspectorTarget.SingleThinking(item.id, blockIndex)
                                         },

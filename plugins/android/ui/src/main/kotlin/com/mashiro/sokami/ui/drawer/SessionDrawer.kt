@@ -63,6 +63,7 @@ import androidx.compose.material3.TextButton
 import com.mashiro.sokami.ui.navigation.MessageSearchUiState
 import com.mashiro.sokami.core.SearchHit
 import com.mashiro.sokami.core.SessionSummary
+import com.mashiro.sokami.core.SessionAction
 import com.mashiro.sokami.core.TurnStatus
 import com.mashiro.sokami.ui.R
 import com.mashiro.sokami.ui.navigation.DrawerUiState
@@ -379,7 +380,7 @@ fun ExpressiveSessionDrawer(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         TextButton(
-                                            enabled = !offline,
+                                            enabled = !offline && SessionAction.UPDATE_META in session.actions,
                                             onClick = { onArchiveSession(session.id, false) },
                                         ) {
                                             Text(stringResource(if (offline) R.string.drawer_restore_offline else R.string.drawer_restore))
@@ -679,7 +680,7 @@ private fun SessionDrawerRow(
 
     SwipeToDismissBox(
         state = dismissState,
-        enableDismissFromStartToEnd = true,
+        enableDismissFromStartToEnd = SessionAction.UPDATE_META in session.actions,
         enableDismissFromEndToStart = false,
         modifier = modifier
             .fillMaxWidth()
@@ -812,25 +813,25 @@ private fun SessionDrawerRow(
                             onDismissRequest = { menuOpen = false },
                             groups = listOf(
                                 SokamiMenuGroup(
-                                    actions = listOf(
-                                        SokamiMenuAction(label = pinLabel, icon = SokamiIcons.Pin, onClick = onPinToggle),
-                                        SokamiMenuAction(label = renameLabel, icon = SokamiIcons.Edit, onClick = onRename),
-                                    ),
+                                    actions = buildList {
+                                        if (SessionAction.UPDATE_META in session.actions) add(SokamiMenuAction(label = pinLabel, icon = SokamiIcons.Pin, onClick = onPinToggle))
+                                        if (SessionAction.RENAME in session.actions) add(SokamiMenuAction(label = renameLabel, icon = SokamiIcons.Edit, onClick = onRename))
+                                    },
                                 ),
                                 SokamiMenuGroup(
                                     actions = buildList {
-                                        add(SokamiMenuAction(label = forkLabel, icon = SokamiIcons.Fork, onClick = onFork))
-                                        add(SokamiMenuAction(label = compactLabel, icon = SokamiIcons.Compact, onClick = onCompact))
+                                        if (SessionAction.FORK in session.actions) add(SokamiMenuAction(label = forkLabel, icon = SokamiIcons.Fork, onClick = onFork))
+                                        if (SessionAction.COMPACT in session.actions) add(SokamiMenuAction(label = compactLabel, icon = SokamiIcons.Compact, onClick = onCompact))
                                         if (selected) {
                                             add(SokamiMenuAction(label = exportLabel, icon = SokamiIcons.Share, onClick = onExport))
                                         }
                                     },
                                 ),
                                 SokamiMenuGroup(
-                                    actions = listOf(
-                                        SokamiMenuAction(label = archiveLabel, icon = SokamiIcons.Archive, onClick = onArchive),
-                                        SokamiMenuAction(label = deleteLabel, icon = SokamiIcons.Delete, destructive = true, onClick = onDelete),
-                                    ),
+                                    actions = buildList {
+                                        if (SessionAction.UPDATE_META in session.actions) add(SokamiMenuAction(label = archiveLabel, icon = SokamiIcons.Archive, onClick = onArchive))
+                                        if (SessionAction.DELETE in session.actions) add(SokamiMenuAction(label = deleteLabel, icon = SokamiIcons.Delete, destructive = true, onClick = onDelete))
+                                    },
                                 ),
                             ),
                         )

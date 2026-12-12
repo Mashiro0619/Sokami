@@ -114,6 +114,7 @@ class RemoteDesktopBackend(
     internal val hydrateSeq = AtomicLong(0L)
     internal val subSeq = AtomicLong(0L)
     internal val permissionSeq = AtomicLong(0L)
+    @Volatile internal var sessionActions = RemoteSessionActions()
     @Volatile internal var draftPermission: PermissionMode? = null
     internal val swarmSeq = AtomicLong(0L)
     internal val contextUsageSeq = AtomicLong(0L)
@@ -332,6 +333,7 @@ class RemoteDesktopBackend(
     }
 
     private fun connectWith(creds: SavedRemoteCredentials) {
+        sessionActions = RemoteSessionActions()
         manuallyDisconnected = false
         hydrateSeq.incrementAndGet()
         subSeq.incrementAndGet()

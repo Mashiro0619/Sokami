@@ -292,7 +292,7 @@ class RemoteUnitTest {
                                     """{"jsonrpc":"2.0","id":$id,"result":{"host":{"version":"0.1.0"},"plugins":["sessions"]}}""",
                                 )
                                 "session/list" -> webSocket.send(
-                                    """{"jsonrpc":"2.0","id":$id,"result":{"sessions":[""" +
+                                    """{"jsonrpc":"2.0","id":$id,"result":{"actions":$REMOTE_TEST_ACTIONS,"sessions":[""" +
                                         """{"id":"s_live","title":"Live","modelId":"m1","createdAt":1,"lastActivityAt":20},""" +
                                         """{"id":"s_arch","title":"Archived","modelId":"m1","createdAt":1,"lastActivityAt":30,"archivedAt":40}]}}""",
                                 )
@@ -460,7 +460,7 @@ class RemoteUnitTest {
                             val method = obj["method"]?.jsonPrimitive?.contentOrNull ?: return
                             val resultJson = when (method) {
                                 "initialize" -> """{"protocolVersion":1,"hostVersion":"0.1.0","capabilities":{"swarm":false}}"""
-                                "session/list" -> """{"sessions":[{"id":"ses_q","title":"QueueTest","modelId":"m1","createdAt":1,"lastActivityAt":2}]}"""
+                                "session/list" -> """{"actions":$REMOTE_TEST_ACTIONS,"sessions":[{"id":"ses_q","title":"QueueTest","modelId":"m1","createdAt":1,"lastActivityAt":2}]}"""
                                 "project/list" -> """{"projects":[]}"""
                                 "modelProvider/list" -> """{"providers":[]}"""
                                 "approval/listPending" -> """{"approvals":[],"clarifications":[],"plans":[]}"""
@@ -538,7 +538,7 @@ class RemoteUnitTest {
                             capturedMethods.add(method to (obj["params"]?.toString() ?: "{}"))
                             val resultJson = when (method) {
                                 "initialize" -> """{"protocolVersion":1,"hostVersion":"0.1.0","capabilities":{"swarm":false}}"""
-                                "session/list" -> """{"sessions":[{"id":"ses_c","title":"Cached Session","modelId":"m1","protocol":"openai-responses","createdAt":1,"lastActivityAt":5}]}"""
+                                "session/list" -> """{"actions":$REMOTE_TEST_ACTIONS,"sessions":[{"id":"ses_c","title":"Cached Session","modelId":"m1","protocol":"openai-responses","createdAt":1,"lastActivityAt":5}]}"""
                                 "project/list" -> """{"projects":[]}"""
                                 "modelProvider/list" -> """{"providers":[]}"""
                                 "approval/listPending" -> """{"approvals":[],"clarifications":[],"plans":[]}"""
@@ -715,7 +715,7 @@ class RemoteUnitTest {
                             capturedMethods.add(method)
                             val resultJson = when (method) {
                                 "initialize" -> """{"protocolVersion":1,"hostVersion":"0.2.0","plugins":["sessions","changes"]}"""
-                                "session/list" -> """{"sessions":[{"id":"ses_1","title":"Main","modelId":"m1","createdAt":1,"lastActivityAt":10}]}"""
+                                "session/list" -> """{"actions":$REMOTE_TEST_ACTIONS,"sessions":[{"id":"ses_1","title":"Main","modelId":"m1","createdAt":1,"lastActivityAt":10}]}"""
                                 "project/list" -> """{"projects":[]}"""
                                 "modelProvider/list" -> """{"providers":[]}"""
                                 "approval/listPending" -> """{"approvals":[],"clarifications":[],"plans":[]}"""
@@ -921,7 +921,7 @@ class RemoteUnitTest {
                             captured.add(method to (obj["params"]?.toString() ?: "{}"))
                             val resultJson = when (method) {
                                 "initialize" -> """{"protocolVersion":1,"hostVersion":"0.2.0","plugins":["sessions"]}"""
-                                "session/list" -> """{"sessions":[{"id":"ses_r","title":"Remote","modelId":"m1","createdAt":1,"lastActivityAt":2}]}"""
+                                "session/list" -> """{"actions":$REMOTE_TEST_ACTIONS,"sessions":[{"id":"ses_r","title":"Remote","modelId":"m1","createdAt":1,"lastActivityAt":2}]}"""
                                 "project/list" -> """{"projects":[{"id":"prj_1","name":"Sokami","path":"D:/Project/Sokami"}]}"""
                                 "modelProvider/list" -> """{"providers":[]}"""
                                 "approval/listPending" -> """{"approvals":[],"clarifications":[],"plans":[]}"""
@@ -1097,7 +1097,7 @@ class RemoteUnitTest {
                                     """{"jsonrpc":"2.0","id":$id,"result":{"protocolVersion":1,"hostVersion":"0.2.0","plugins":["sessions","changes"]}}""",
                                 )
                                 "session/list" -> webSocket.send(
-                                    """{"jsonrpc":"2.0","id":$id,"result":{"sessions":[{"id":"ses_sync","title":"Reset","modelId":"m1","createdAt":1,"lastActivityAt":20}]}}""",
+                                    """{"jsonrpc":"2.0","id":$id,"result":{"actions":$REMOTE_TEST_ACTIONS,"sessions":[{"id":"ses_sync","title":"Reset","modelId":"m1","createdAt":1,"lastActivityAt":20}]}}""",
                                 )
                                 "project/list" -> webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{"projects":[]}}""")
                                 "modelProvider/list" -> webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{"providers":[]}}""")

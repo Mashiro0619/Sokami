@@ -13,6 +13,7 @@ import com.mashiro.sokami.core.PlanDecision
 import com.mashiro.sokami.core.QueueMode
 import com.mashiro.sokami.core.ReasoningLevel
 import com.mashiro.sokami.core.SessionSummary
+import com.mashiro.sokami.core.SessionAction
 import com.mashiro.sokami.core.SwarmTaskStatus
 import com.mashiro.sokami.core.TurnStatus
 import kotlinx.coroutines.CancellationException
@@ -48,17 +49,20 @@ internal suspend fun RemoteDesktopBackend.sendMessageImpl(
     val sock = requireConnected()
     val sid = _state.value.activeSessionId ?: error("No active session")
     check(_state.value.permissionMode != null) { "Session permission is unconfirmed" }
+    check(SessionAction.SEND in _state.value.activeSession?.actions.orEmpty()) { "Sending is unavailable for this session" }
     if (expectedSessionId != null && sid != expectedSessionId) {
         error("Active session changed before send completed")
     }
     val stagedRefs = sock.stageAttachments(sid, attachments).map { requireNotNull(it.remote).reference }
     // Re-check active session & running turn AFTER attachment uploads so stale pre-upload state never races.
     val postUploadSnap = _state.value
-    if (expectedSessionId != null && postUploadSnap.activeSessionId != expectedSessionId) {
+    if (postUploadSnap.activeSessionId != sid || postUploadSnap.permissionMode == null) {
         error("Active session changed before send completed")
     }
     val runningNow = postUploadSnap.runningTurn != null ||
         postUploadSnap.activeSession?.lastTurn?.status == TurnStatus.RUNNING
+    val action = if (runningNow) SessionAction.ENQUEUE else SessionAction.SEND
+    check(action in postUploadSnap.activeSession?.actions.orEmpty()) { "Sending is unavailable for this session" }
     if (runningNow) {
         val effectiveMode = queueMode ?: QueueMode.STEER
         sock.request(
@@ -95,6 +99,7 @@ internal suspend fun RemoteDesktopBackend.sendMessageImpl(
 internal suspend fun RemoteDesktopBackend.setSessionModelImpl(modelId: String, reasoning: ReasoningLevel): Result<Unit> = runRpc {
     val sock = requireConnected()
     val active = _state.value.activeSession ?: error("No active session")
+    check(SessionAction.MODEL in active.actions) { "Model selection is unavailable for this session" }
     val sid = active.id
     sock.request(
         "session/setModel",
@@ -145,7 +150,7 @@ internal suspend fun RemoteDesktopBackend.forkSessionImpl(sessionId: String): Re
             put("cut", "after")
         },
     )
-    val summary = RemoteProtocolCodec.parseSessionSummary(res["session"]?.jsonObject ?: error("Missing forked session"))
+    val summary = sessionActions.summary(res["session"]?.jsonObject ?: error("Missing forked session"))
         ?: error("Malformed forked session")
     _state.update { cur ->
         cur.copy(sessions = sortSessions(cur.sessions.filterNot { it.id == summary.id } + summary))
@@ -247,6 +252,7 @@ internal suspend fun RemoteDesktopBackend.interruptTurnImpl(): Result<Unit> = ru
     val turnId = snap.runningTurn?.id
         ?: snap.activeSession?.lastTurn?.takeIf { it.status == TurnStatus.RUNNING }?.id
         ?: return@runRpc
+    check(SessionAction.STOP in snap.activeSession?.actions.orEmpty()) { "Stopping is unavailable for this session" }
     sock.request(
         "turn/interrupt",
         buildJsonObject {
@@ -269,7 +275,12 @@ internal suspend fun RemoteDesktopBackend.interruptAllRunningAndAwaitImpl(timeou
         val turn = session.lastTurn
         if (turn?.status == TurnStatus.RUNNING) targets.putIfAbsent(session.id, turn.id)
     }
-    return stopRemoteTargets(targets, names, connected = { sock != null && client === sock && sock.snapshot.value.isConnected }) { sid, tid ->
+    val permitted = snap.sessions.filter { SessionAction.STOP in it.actions }.mapTo(hashSetOf()) { it.id }
+    return stopRemoteTargets(
+        targets, names,
+        connected = { sock != null && client === sock && sock.snapshot.value.isConnected },
+        permitted = permitted::contains,
+    ) { sid, tid ->
         checkNotNull(sock).request(
             "turn/interrupt",
             buildJsonObject {
@@ -285,6 +296,7 @@ internal suspend fun stopRemoteTargets(
     targets: Map<String, String>,
     names: Map<String, String>,
     connected: () -> Boolean,
+    permitted: (String) -> Boolean = { true },
     interrupt: suspend (String, String) -> Unit,
 ): List<StopResult> = supervisorScope {
     targets.map { (sid, tid) ->
@@ -292,6 +304,7 @@ internal suspend fun stopRemoteTargets(
             fun result(status: StopOutcome, detail: String? = null) =
                 StopResult(BackendKind.REMOTE, sid, names[sid].orEmpty(), status, detail)
             if (!connected()) return@async result(StopOutcome.OFFLINE)
+            if (!permitted(sid)) return@async result(StopOutcome.REJECTED)
             try {
                 interrupt(sid, tid)
                 result(StopOutcome.STOPPED)

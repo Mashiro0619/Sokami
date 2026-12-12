@@ -95,7 +95,7 @@ class RemoteHistoryUnitTest {
                 val id = req["id"] ?: return
                 val reply = when (req["method"]?.jsonPrimitive?.content) {
                     "initialize" -> """{"host":{"version":"v1"},"plugins":["sessions"]}"""
-                    "session/list" -> """{"sessions":[{"id":"s","title":"current"}]}"""
+                    "session/list" -> """{"actions":$REMOTE_TEST_ACTIONS,"sessions":[{"id":"s","title":"current"}]}"""
                     "permission/getMode" -> """{"mode":"workspace_auto","allowedModes":["plan","ask","workspace_auto","auto_review"],"planMode":"workspace_auto"}"""
                     "session/subscribe" -> {
                         if (subscribes.incrementAndGet() == 1) {

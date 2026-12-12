@@ -218,6 +218,19 @@ data class LastTurnSummary(
     val interruptReason: InterruptReason? = null,
 )
 
+/** RPC actions exposed by the current Host origin. Local sessions use their own backend rules. */
+enum class SessionAction(val method: String) {
+    SEND("turn/start"), ENQUEUE("turn/enqueue"), STOP("turn/interrupt"),
+    EDIT("turn/edit"), RETRY("turn/retry"), DELETE("session/delete"),
+    FORK("session/fork"), REWIND("session/rewind"), MODEL("session/setModel"),
+    COMPACT("session/compact"), CONTEXT("session/inspectContext"),
+    RENAME("session/rename"), UPDATE_META("session/updateMeta");
+
+    companion object {
+        val all = entries.toSet()
+    }
+}
+
 data class SessionSummary(
     val id: String,
     val projectId: String? = null,
@@ -236,6 +249,7 @@ data class SessionSummary(
     val tags: List<String> = emptyList(),
     val worktree: String? = null,
     val hasExternalExecutor: Boolean = false,
+    val actions: Set<SessionAction> = SessionAction.all,
     val protocol: ModelProtocol? = null,
 )
 

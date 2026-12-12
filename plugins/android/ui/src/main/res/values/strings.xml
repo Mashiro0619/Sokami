@@ -150,6 +150,7 @@
     <string name="plan_title_prefix">Plan review</string>
     <string name="plan_approve_keep">Approve &amp; execute</string>
     <string name="plan_execution_mode">Run with %1$s</string>
+    <string name="composer_external_readonly">An external executor runs this session. Use the desktop to send messages or stop tasks.</string>
     <string name="plan_execution_unavailable">Execution unavailable with the current permissions</string>
     <string name="plan_approve_clear">Approve (fresh context)</string>
     <string name="plan_revise">Request revision</string>

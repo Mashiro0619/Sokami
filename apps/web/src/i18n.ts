@@ -69,6 +69,8 @@ export const zhCN = {
   "chat.tabChat": "对话",
   "chat.tabSwarm": "Swarm 协作",
   "chat.permissionMode": "权限模式",
+  "chat.externalEmpty": "此会话暂无消息。",
+  "chat.externalExecutor": "此会话由外部执行器接管。请在桌面发送消息、停止任务或管理执行设置。",
   "chat.permissionRetry": "权限未知，重试读取",
   "plan.executeMode": "执行权限为{mode}",
   "plan.unavailable": "当前权限无法执行计划",
@@ -333,6 +335,9 @@ export const enUS: Record<WebMessageKey, string> = {
   "chat.tabChat": "Chat",
   "chat.tabSwarm": "Swarm",
   "chat.permissionMode": "Permission mode",
+  "chat.externalEmpty": "This session has no messages yet.",
+  "chat.externalExecutor":
+    "An external executor runs this session. Use the desktop to send messages, stop tasks or change execution settings.",
   "chat.permissionRetry": "Permission unknown · Retry",
   "plan.executeMode": "Run with {mode}",
   "plan.unavailable": "Execution unavailable with the current permissions",
