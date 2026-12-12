@@ -212,6 +212,60 @@ async function mountLoopHarness() {
   };
 }
 
+test("a fast parallel tool commits while the first call is pending and replays in declaration order", async () => {
+  const h = await mountLoopHarness();
+  const release = Promise.withResolvers<void>();
+  const fast = Promise.withResolvers<void>();
+  try {
+    h.ctx.tools.register({
+      name: "duration_read",
+      description: "Read with gate",
+      category: "read",
+      concurrency: "shared",
+      parameters: { type: "object", properties: { first: { type: "boolean" } } },
+      async execute(args) {
+        if (args.first) await release.promise;
+        else fast.resolve();
+        return { content: [{ type: "text", text: args.first ? "one" : "two" }], isError: false };
+      },
+    });
+    const session = h.ctx.sessions.create({ projectId: null, modelId: h.models.modelId, reasoning: "off" });
+    h.models.queue.push(
+      respondWith({
+        outcome: "completed",
+        blocks: [
+          { type: "toolCall", id: "slow", name: "duration_read", arguments: { first: true } },
+          { type: "toolCall", id: "fast", name: "duration_read", arguments: { first: false } },
+        ],
+      }),
+      respondWith({ outcome: "completed", blocks: [{ type: "text", text: "done" }] }),
+    );
+    const end = h.waitTurnCompleted();
+    h.ctx.sessions.startTurn(session.id, { text: "timing" });
+    await fast.promise;
+    await new Promise((r) => setImmediate(r));
+    const persisted = () =>
+      h.ctx.sessions
+        .getEvents(session.id)
+        .filter((e) => e.type === "tool.result")
+        .map((e) => e.body.callId);
+    assert.deepEqual(persisted(), ["fast"]);
+    release.resolve();
+    assert.equal((await end).status, "completed");
+    assert.deepEqual(persisted(), ["fast", "slow"]);
+    assert.deepEqual(
+      h.models.seenRequests
+        .at(-1)
+        ?.messages.filter((m) => m.role === "toolResult")
+        .map((m) => m.toolCallId),
+      ["slow", "fast"],
+    );
+  } finally {
+    release.resolve();
+    await h.cleanup();
+  }
+});
+
 test("multi-step loop runs shared tools concurrently, exclusive as barrier, creates scratch workspace, and guards repeats", async () => {
   const h = await mountLoopHarness();
   try {

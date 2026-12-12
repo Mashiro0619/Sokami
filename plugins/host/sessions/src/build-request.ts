@@ -377,7 +377,8 @@ export function historyProjection(
     | { kind: "clear_and_plan"; msg: ModelMessage; seq: number }
     | { kind: "tools"; tools: readonly ModelToolDefinition[] };
   let pendingCallIds = new Set<string>();
-  const activeCallIds = new Set<string>();
+  // The log preserves completion order; providers receive the assistant's original call order.
+  const resultsByCall = new Map<string, ModelMessage | undefined>();
   const deferred: DeferredAction[] = [];
 
   const resetTimelineForClear = (): void => {
@@ -409,7 +410,7 @@ export function historyProjection(
 
   const applyClearAndPlan = (msg: ModelMessage, seq: number, clearPending: boolean): void => {
     messages.length = 0;
-    activeCallIds.clear();
+    resultsByCall.clear();
     if (clearPending) pendingCallIds.clear();
     resetTimelineForClear();
     messages.push(msg);
@@ -417,6 +418,8 @@ export function historyProjection(
   };
 
   const flushDeferred = (): void => {
+    for (const result of resultsByCall.values()) if (result) messages.push(result);
+    resultsByCall.clear();
     if (deferred.length === 0) return;
     for (const action of deferred) {
       if (action.kind === "clear_and_plan") {
@@ -528,7 +531,7 @@ export function historyProjection(
       for (const block of sanitized.blocks) {
         if (block.type === "toolCall" && block.id !== "") {
           pendingCallIds.add(block.id);
-          activeCallIds.add(block.id);
+          resultsByCall.set(block.id, undefined);
         }
       }
     } else if (event.type === "executor.message") {
@@ -567,8 +570,8 @@ export function historyProjection(
     } else if (event.type === "tool.result") {
       if (superseded.has(event.turnId)) continue;
       // Drop orphaned tool results whose owning assistant(toolCall) is not in the active window!
-      if (!activeCallIds.has(event.body.callId)) continue;
-      messages.push({
+      if (!pendingCallIds.has(event.body.callId)) continue;
+      resultsByCall.set(event.body.callId, {
         role: "toolResult",
         toolCallId: event.body.callId,
         toolName: event.body.toolName,

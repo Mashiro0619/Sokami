@@ -1501,7 +1501,6 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     };
 
     const commitCallResult = (item: ToolCallItem, result: ToolResult, durationMs: number): void => {
-      entry.runningTools.delete(item.id);
       const outcome = result.outcome ?? (result.isError ? "error" : "completed");
       const writtenResult = store.write(sessionId, now(), (append) =>
         append({
@@ -1522,6 +1521,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
           },
         }),
       );
+      entry.runningTools.delete(item.id);
       const completed = completedToolCallItem(item, writtenResult.result);
       notifyHistoryItem(rpc, topic, "item/completed", {
         sessionId,
@@ -1530,7 +1530,10 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
         item: completed,
       });
       emitSessionStats(sessionId);
+    };
 
+    // Context and repeat detection follow declaration order, regardless of wall-clock completion.
+    const collectCallContext = (item: ToolCallItem, result: ToolResult) => {
       if (result.paths?.read !== undefined) pendingNestedRulePaths.push(...result.paths.read);
       if (result.paths?.modified !== undefined) {
         pendingNestedRulePaths.push(...result.paths.modified);
@@ -1647,44 +1650,42 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
             }
             const outcome = await runSingleCall(call);
             commitCallResult(outcome.callItem, outcome.result, outcome.durationMs);
+            collectCallContext(outcome.callItem, outcome.result);
           }
         } else {
-          // Bounded rolling pool (up to MAX_CONCURRENT_SHARED_TOOLS) with strictly ordered commits.
-          const results: (
-            | { skipped: false; callItem: ToolCallItem; result: ToolResult; durationMs: number }
-            | { skipped: true; call: ToolCallBlock; reason: string }
-            | undefined
-          )[] = Array.from({ length: group.calls.length }, () => undefined);
+          // Persist each outcome immediately; the group is still a barrier before any exclusive tool.
+          const results: Array<{ callItem: ToolCallItem; result: ToolResult } | undefined> = [];
+          let failed = false;
           let nextIdx = 0;
           const workers = Array.from(
             { length: Math.min(MAX_CONCURRENT_SHARED_TOOLS, group.calls.length) },
             async () => {
               while (true) {
                 const idx = nextIdx;
-                if (idx >= group.calls.length) return;
+                if (failed || idx >= group.calls.length) return;
                 nextIdx += 1;
                 const call = group.calls[idx];
                 if (call !== undefined) {
                   const callSkip = skipReason();
                   if (callSkip !== null) {
-                    results[idx] = { skipped: true, call, reason: callSkip };
+                    recordSkippedCall(call, callSkip);
                   } else {
-                    const outcome = await runSingleCall(call);
-                    results[idx] = { skipped: false, ...outcome };
+                    try {
+                      const outcome = await runSingleCall(call);
+                      commitCallResult(outcome.callItem, outcome.result, outcome.durationMs);
+                      results[idx] = outcome;
+                    } catch (error) {
+                      failed = true;
+                      throw error;
+                    }
                   }
                 }
               }
             },
           );
-          await Promise.all(workers);
-          for (const outcome of results) {
-            if (outcome === undefined) continue;
-            if (outcome.skipped) {
-              recordSkippedCall(outcome.call, outcome.reason);
-            } else {
-              commitCallResult(outcome.callItem, outcome.result, outcome.durationMs);
-            }
-          }
+          const finished = await Promise.allSettled(workers);
+          for (const worker of finished) if (worker.status === "rejected") throw worker.reason;
+          for (const outcome of results) if (outcome) collectCallContext(outcome.callItem, outcome.result);
         }
       }
     } finally {
