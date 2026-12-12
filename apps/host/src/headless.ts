@@ -23,6 +23,8 @@ import type { StartMessage } from "./messages.ts";
 const MAX_PLAINTEXT_LENGTH = 65_536;
 const MAX_CIPHERTEXT_LENGTH = 1_048_576;
 const SHUTDOWN_TIMEOUT_MS = 15_000;
+// An external plugin can stall before the manager's per-fiber mount timeout (e.g. module evaluation).
+const STARTUP_TIMEOUT_MS = 120_000;
 
 const encryptParamsSchema = z.strictObject({
   plaintext: z.string().min(1).max(MAX_PLAINTEXT_LENGTH),
@@ -43,7 +45,7 @@ export interface HeadlessHostOptions {
   readonly keyFile?: string;
   readonly initKeyFile?: boolean;
   readonly enableRemote?: boolean;
-  /** Assembly is complete. A requested listener is still being checked. */
+  /** First-party assembly is complete. Extension boot and listener readiness are separate. */
   readonly onAssembled?: (plugins: readonly string[]) => void;
   readonly remoteHost?: string;
   readonly remotePort?: number;
@@ -270,11 +272,9 @@ export async function startHeadlessHost(options: HeadlessHostOptions): Promise<H
 
   let messageListener: ((data: unknown, transports: readonly Transport[]) => void) | undefined;
   const openClients = new Set<Connection>();
-  let startFailedReject: ((error: Error) => void) | undefined;
-  const startFailedPromise = new Promise<never>((_resolve, reject) => {
-    startFailedReject = reject;
-  });
-  startFailedPromise.catch(() => {});
+  // Capture early completion, including safe mode and profiles without a plugin manager.
+  const boot = Promise.withResolvers<void>();
+  const startupFailure = Promise.withResolvers<never>();
 
   const [platformEndTransport, platformHostTransport] = createInProcessTransportPair();
   const platformConn = createConnection(platformEndTransport, {
@@ -313,9 +313,10 @@ export async function startHeadlessHost(options: HeadlessHostOptions): Promise<H
       throw new RpcError(RPC_CODE.methodNotFound, `Method not found: ${method}`);
     },
     onNotification(method, params) {
+      if (method === "host/bootStable") boot.resolve();
       if (method === "host/startFailed") {
         const failure = params as Partial<StartFailure> | undefined;
-        startFailedReject?.(new Error(failure?.message ?? "Headless Host failed to start"));
+        startupFailure.reject(new Error(failure?.message ?? "Headless Host failed to start"));
       }
     },
   });
@@ -323,6 +324,13 @@ export async function startHeadlessHost(options: HeadlessHostOptions): Promise<H
   try {
     runHost(
       {
+        onExternalBootFailure(error) {
+          startupFailure.reject(
+            new Error(`headless.boot_unavailable: ${redact(error instanceof Error ? error.message : String(error))}`, {
+              cause: error,
+            }),
+          );
+        },
         onMessage(listener) {
           messageListener = listener;
         },
@@ -373,13 +381,10 @@ export async function startHeadlessHost(options: HeadlessHostOptions): Promise<H
       openClients.delete(conn);
     });
     try {
-      const init = (await Promise.race([
-        conn.request("initialize", {
-          protocolVersion: PROTOCOL_VERSION,
-          client: { name: "sokami-headless", version: appVersion },
-        }),
-        startFailedPromise,
-      ])) as { plugins: string[] };
+      const init = (await conn.request("initialize", {
+        protocolVersion: PROTOCOL_VERSION,
+        client: { name: "sokami-headless", version: appVersion },
+      })) as { plugins: string[] };
       return { conn, plugins: init.plugins };
     } catch (error) {
       conn.close();
@@ -405,16 +410,22 @@ export async function startHeadlessHost(options: HeadlessHostOptions): Promise<H
     return shuttingDown;
   };
 
-  let plugins: string[] = [];
-  let adminConn: Connection | undefined;
-  try {
-    const opened = await connectRawClient();
-    adminConn = opened.conn;
-    plugins = opened.plugins;
-    options.onAssembled?.(plugins);
+  let plugins: string[];
+  const startupTimer = setTimeout(
+    () => startupFailure.reject(new Error("headless.boot_unavailable: Host startup timed out")),
+    STARTUP_TIMEOUT_MS,
+  );
+  void platformConn.closed.then(() =>
+    startupFailure.reject(new Error("headless.boot_unavailable: platform disconnected before startup completed")),
+  );
+  const prepare = async () => {
+    // Let initialize complete independently. Extensions may need first-party RPCs to mount.
+    const { conn: adminConn, plugins: assembled } = await connectRawClient();
+    options.onAssembled?.(assembled);
+    await boot.promise;
     let status: HeadlessRemoteSummary | null = null;
 
-    if (plugins.includes("remote")) {
+    if (assembled.includes("remote")) {
       // Wait for the initial reconcile (already using in-memory `config.overrides`) to finish before returning
       // so `--print-pairing-code` and `getRemoteStatus()` immediately observe the final bound listener.
       status = ((await adminConn.request("remote/updateConfig", {})) as { status: HeadlessRemoteSummary }).status;
@@ -422,14 +433,19 @@ export async function startHeadlessHost(options: HeadlessHostOptions): Promise<H
     if (options.enableRemote === true) requireRemote(status);
     adminConn.close();
     await adminConn.closed;
+    return assembled;
+  };
+  try {
+    plugins = await Promise.race([prepare(), startupFailure.promise]);
   } catch (error) {
-    adminConn?.close();
     const result = await shutdown();
     if (result.status !== "completed")
       throw new Error(`${error instanceof Error ? error.message : String(error)}. ${shutdownFailure(result)}`, {
         cause: error,
       });
     throw error;
+  } finally {
+    clearTimeout(startupTimer);
   }
 
   return {

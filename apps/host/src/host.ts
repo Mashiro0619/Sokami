@@ -25,6 +25,8 @@ export interface HostIo {
   /** Registers the receiver of process messages; ports arrive already wrapped as transports. */
   onMessage(listener: (data: unknown, transports: readonly Transport[]) => void): void;
   writeStdout(text: string): void;
+  /** For in-process hosts waiting on bootStable. Individual extension failures are isolated by the manager. */
+  onExternalBootFailure?(error: unknown): void;
 }
 
 function messageType(data: unknown): unknown {
@@ -175,6 +177,7 @@ export function runHost(io: HostIo, entries: readonly ProfileEntry[]): void {
         if (manager !== undefined) {
           void manager.bootExternalPlugins().catch((error: unknown) => {
             logger.error("external plugin boot failed", { error });
+            io.onExternalBootFailure?.(error);
           });
         } else {
           ctx.get("platform")?.notifyBootStable();

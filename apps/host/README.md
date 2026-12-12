@@ -9,7 +9,9 @@ Host 进程的入口。桌面上主进程用 `utilityProcess.fork` 运行它：�
 
 ## 无界面启动与退出
 
-`startHeadlessHost` 的 `onAssembled` 只报告已装配插件。显式要求 `--enable-remote` 时，启动会等待实际监听成功。插件未装载、端口占用或 TLS 配置无法启用监听会触发 `headless.remote_unavailable`，关闭 Host 并以 1 退出。单独使用 `--print-pairing-code` 不会擅自开启远程访问，也要求监听已经就绪。命令行仅在完成所请求的启动操作后输出 `sokami-headless: ready`，同时给出远程监听状态。未要求远程访问时，原有远程设置未能监听会单独告警。
+第一方插件装配完成后，`initialize` 与 `startHeadlessHost` 的 `onAssembled` 即可返回插件列表。此时扩展可能仍在注册 RPC。无界面入口还会等待 `host/bootStable`，确认已启用扩展完成启动尝试，才交付可供 `connectClient()` 使用的句柄。单个扩展失败可在 `plugin/list` 查看，不影响其余插件。插件管理器整体启动失败、启动期间平台连接断开或 120 秒内未完成握手、扩展启动及远程监听检查时，以 `headless.boot_unavailable` 失败并尝试关闭 Host。
+
+显式要求 `--enable-remote` 时，启动会等待实际监听成功。插件未装载、端口占用或 TLS 配置无法启用监听会触发 `headless.remote_unavailable`，关闭 Host 并以 1 退出。单独使用 `--print-pairing-code` 不会擅自开启远程访问，也要求监听已经就绪。命令行仅在完成所请求的启动操作后输出 `sokami-headless: ready`，同时给出远程监听状态。未要求远程访问时，原有远程设置未能监听会单独告警。
 
 `handle.shutdown()` 返回的结果以 `status` 区分完成（`completed`）、后台拒绝（`failed`）、等待 15 秒超时（`timeout`）和收到回执前断开（`connection_closed`）。重复请求复用同一个 Promise。只有完成时命令行按正常关闭退出，其他结果向标准错误报告原因并以 1 退出。所有路径都会关闭本地连接并清除凭据密钥。
 
@@ -110,7 +112,7 @@ const { result, mounted } = await assemble(ctx, [...fixed, ...resolveProfile(hos
 - `platform` 与 `rpc` 不在清单里：它们需要入口交来的运行时对象，停用它们没有意义。两者都不导出 `Config`，`apply(ctx, link)` 收到的就是入口给的那个对象本身，里面的函数、Promise 和 `AbortSignal` 原样可用（[组合](../../docs/subsystems/plugins.md#组合)）。用户补丁里写 `host.platform` 或 `host.rpc`，`resolveProfile` 按“`id` 不在清单里”报错。
 - 清单是 34 个条目（[Host 插件的清单](../../profiles/desktop/README.md)），加上固定挂载的两个（`platform`、`rpc`），装配的结果、失败报告和握手里的 `plugins` 覆盖全部 36 个。
 - 装配的先后只由各插件的 `inject` 决定。清单的顺序只在[退出](#退出)时有影响。
-- 入口不设任何时限。某个插件的 `apply` 一直不结束时装配一直没有结果（[装配的结果](../../docs/subsystems/plugins.md#装配的结果)），兜底是渲染入口等握手的时限（[`apps/desktop`](../desktop/README.md#渲染入口)）。
+- `runHost` 不设装配时限。某个插件的 `apply` 一直不结束时装配没有结果（[装配的结果](../../docs/subsystems/plugins.md#装配的结果)）。桌面由[渲染入口](../desktop/README.md#渲染入口)限制握手等待时间，无界面入口单独设置启动时限。
 
 ## 链接对象
 

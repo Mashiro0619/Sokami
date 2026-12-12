@@ -5,7 +5,10 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
+import { type Context, Service } from "@deepseek-ai/cordis";
+import { entry } from "@sokami/profile-desktop";
 import { CONNECTION_CLOSED, RPC_CODE, RpcError } from "@sokami/rpc";
+import { z } from "zod";
 import { consumeMasterKeyEnv, requestHeadlessShutdown, startHeadlessHost } from "./headless.ts";
 import { createHeadlessCredentialCrypto } from "./headless-crypto.ts";
 
@@ -138,6 +141,86 @@ describe("startHeadlessHost", () => {
     await assert.rejects(() => handle.connectClient(), /shutting down/);
   });
 
+  it("reports assembly before waiting for external RPCs and fails if the manager itself rejects", async () => {
+    const homeDir = makeTempDir("sokami-headless-external-");
+    const assembled = Promise.withResolvers<void>();
+    let mounted = false;
+    let disposed = false;
+    let fail = false;
+    class TestManager extends Service {
+      constructor(ctx: Context) {
+        super(ctx, "pluginManager");
+      }
+      async bootExternalPlugins() {
+        await assembled.promise;
+        if (fail) throw new Error("fixture boot failure");
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        mounted = true;
+        this.ctx.platform.notifyBootStable();
+      }
+      async disposeExternalPlugins() {
+        disposed = true;
+      }
+    }
+    const options = {
+      homeDir,
+      consoleLog: false,
+      entries: [
+        entry({
+          id: "manager",
+          plugin: {
+            name: "manager",
+            inject: ["platform"],
+            apply(ctx: Context) {
+              new TestManager(ctx);
+            },
+          },
+        }),
+      ],
+      onAssembled: () => assembled.resolve(),
+    };
+    const host = await startHeadlessHost(options);
+    try {
+      assert.equal(mounted, true);
+    } finally {
+      assert.deepEqual(await host.shutdown(), { status: "completed" });
+    }
+    fail = true;
+    disposed = false;
+    await assert.rejects(() => startHeadlessHost(options), /headless.boot_unavailable: fixture boot failure/);
+    assert.equal(disposed, true);
+  });
+  it("keeps the startup timeout active after bootStable while remote binding is pending", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let binding = false;
+    const remote = entry({
+      id: "remote",
+      plugin: {
+        name: "remote",
+        inject: ["rpc"],
+        apply(ctx: Context) {
+          ctx.rpc.method("remote/updateConfig", {
+            params: z.strictObject({}),
+            handler: () => {
+              binding = true;
+              t.mock.timers.tick(120_000);
+              return new Promise<never>(() => {});
+            },
+          });
+        },
+      },
+    });
+    await assert.rejects(
+      () =>
+        startHeadlessHost({
+          homeDir: makeTempDir("sokami-headless-remote-timeout-"),
+          consoleLog: false,
+          entries: [remote],
+        }),
+      /headless.boot_unavailable: Host startup timed out/,
+    );
+    assert.equal(binding, true);
+  });
   it("distinguishes a negative reply, timeout and premature connection closure", async () => {
     assert.deepEqual(
       await requestHeadlessShutdown(async () => {
