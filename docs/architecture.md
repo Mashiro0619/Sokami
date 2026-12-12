@@ -27,7 +27,7 @@
 
 两种连接都是 JSON-RPC 2.0，桌面上跑在 Electron 的 MessagePort 上；开启远程 Host 服务（`@sokami/host-remote`，默认关闭）后，浏览器轻量 Web 端（[`apps/web`](../apps/web/README.md)）与 Android 端（[`apps/android`](../apps/android/README.md)）也经 WebSocket/WSS 复用同一套 JSON-RPC 2.0 协议。连接、握手、错误、订阅见[通信协议](subsystems/protocol.md)，各进程的信任边界见[安全](subsystems/security.md)。
 
-桌面端支持多窗口共享同一个 Host 进程与可选系统托盘后台常驻。
+多个窗口共享一个 Host，每个窗口独立管理焦点、滚动位置和[工作区面板布局](../plugins/desktop/panel/README.md#布局与工作区)。宿主会话事件、草稿、权限、资源引用和工作树绑定由对应 Host 服务管理。跨插件操作需要共同成功时，由业务所有者统一协调，见[执行与回执边界](subsystems/plugins.md#需要共同成功的操作)。
 
 ## 万物皆插件
 
@@ -75,7 +75,7 @@ docs/            文档，分层见 docs/AGENTS.md
 
 ## 插件清单
 
-当前默认桌面组合包含 36 个 Host 插件和 37 个桌面 GUI 插件。其中四个是进程与外界的接口，由入口固定挂载：Host 的 `platform`、`rpc`，桌面的 `native`、`connection`；其余 34 + 35 个在[桌面应用的默认组合](../profiles/desktop/README.md)里（[组合](subsystems/plugins.md#组合)）。装配顺序只由各插件的 `inject` 决定，与表中的顺序无关；每个插件依赖哪些服务，见 [Host 插件](../plugins/host/README.md)与[桌面 GUI 插件](../plugins/desktop/README.md)两组的说明和各自的 README。外部插件另在第二阶段由 `plugin-manager` 动态装配，随应用捆绑的 3 款官方扩展见 [`extensions/acp`](../extensions/acp/README.md)、[`extensions/channels`](../extensions/channels/README.md)、[`extensions/schedules`](../extensions/schedules/README.md)。
+[Host 清单](../profiles/desktop/host.ts)和[桌面清单](../profiles/desktop/desktop.ts)定义默认组合。入口另固定挂载 Host 的 `platform`、`rpc` 和桌面的 `native`、`connection`。装配依赖见 [Host 插件](../plugins/host/README.md)与[桌面 GUI 插件](../plugins/desktop/README.md)。外部插件在第二阶段由 `plugin-manager` 动态装配。官方捆绑扩展包括 [ACP](../extensions/acp/README.md)、[Channels](../extensions/channels/README.md) 与 [Schedules](../extensions/schedules/README.md)。
 
 ### Host 插件
 
@@ -92,18 +92,18 @@ docs/            文档，分层见 docs/AGENTS.md
 | [`models`](../plugins/host/models/README.md) | `ctx.models` | 模型服务与模型的配置、模型请求的入口、适配器注册表 |
 | [`model-pi-ai`](../plugins/host/model-pi-ai/README.md) | —（向 `ctx.models` 注册适配器） | 用 pi-ai 实现四种模型协议（含工具调用、图片输入与跨模型回放守卫） |
 | [`tools`](../plugins/host/tools/README.md) | `ctx.tools` | Agent 工具注册表、统一执行管线、输出截断落盘、Windows 路径守卫与预执行守卫链 |
-| [`sandbox`](../plugins/host/sandbox/README.md) | `ctx.sandbox` | 零 UAC OS 写隔离沙箱（独立原生 `sokami-win-sandbox.exe` / Seatbelt / `bwrap`）、受保护敏感子路径拒绝写、每会话出口网络代理与凭证哨兵 |
+| [`sandbox`](../plugins/host/sandbox/README.md) | `ctx.sandbox` | 为 Shell、本机 stdio MCP 和命令 Hook 准备子进程写隔离与可选出站代理，见[适用边界](subsystems/security.md#执行入口与隔离) |
 | [`tool-files`](../plugins/host/tool-files/README.md) | —（向 `ctx.tools` 注册文件工具） | `read`、`list`、`glob`、`grep`、`write`、`edit` 六个文件与代码检索工具 |
 | [`tool-shell`](../plugins/host/tool-shell/README.md) | —（向 `ctx.tools` 注册命令工具） | Windows 优先 Shell 执行、Win32 Job Object 进程树强杀、超时自动后台化与任务管理 |
 | [`tool-web`](../plugins/host/tool-web/README.md) | —（向 `ctx.tools` 注册动态 `web_fetch`） | 可开关的内置网页抓取工具，含完整 IPv4/IPv6/Metadata/CGNAT 防 SSRF 与逐跳重定向 DNS 校验 |
 | [`tool-todo`](../plugins/host/tool-todo/README.md) | —（向 `ctx.tools` 注册 `todo_write`） | 无状态、纯事件溯源的会话内任务清单元工具（全量替换快照，零额外 DB 表） |
-| [`browser`](../plugins/host/browser/README.md) | —（向 `ctx.rpc` 与 `ctx.tools` 注册浏览器能力） | 隔离 `WebContentsView` 浏览器会话管理与 7 个 Agent 自动化工具（导航/点击/填表/读无障碍树/抓报错/截图） |
+| [`browser`](../plugins/host/browser/README.md) | —（向 `ctx.rpc` 与 `ctx.tools` 注册浏览器能力） | 隔离 `WebContentsView` 浏览器会话管理与 Agent 自动化工具（导航/点击/填表/读无障碍树/抓报错/截图） |
 | [`computer-use`](../plugins/host/computer-use/README.md) | `ctx.computerUse` | 基于 `agent-desktop` 的原生无障碍桌面操控（纯内存会话授权、硬防自点击与密码管理器黑名单、默认无头） |
 | [`permissions`](../plugins/host/permissions/README.md) | `ctx.permissions` | 5 档权限模式、fail-closed 命令语法解析、持久化规则、Guardian 自动审查、`ask_user` / `propose_plan` 与外部执行者审批通道（`askExternal`） |
 | [`prompts`](../plugins/host/prompts/README.md) | `ctx.prompts` | 三层可自定义提示词体系与 `AGENTS.md` / `CLAUDE.md` 规则自动发现 |
-| [`sessions`](../plugins/host/sessions/README.md) | `ctx.sessions` | 会话事件与投影、多步 Agent 循环、外部 `TurnExecutor` 扩展点、Steer/Queue、上下文检查与压缩、附件与草稿 |
-| [`changes`](../plugins/host/changes/README.md) | `ctx.changes` | DSH 加固双轨改动追踪（私有 Git 树快照 + 文件工具前捕获）、持久化快照与可反悔 Undo/Redo |
-| [`workspace`](../plugins/host/workspace/README.md) | `ctx.workspace` | 项目文件树目录列表、带 `baseHash` 乐观锁与编码保留读写、`chokidar` 局部监听与 `ripgrep` 文件搜索 |
+| [`sessions`](../plugins/host/sessions/README.md) | `ctx.sessions` | 会话事件、历史分页与订阅进度、执行停止协调、多步 Agent 循环、外部 `TurnExecutor` 扩展点、Steer/Queue、上下文检查与压缩、附件与草稿 |
+| [`changes`](../plugins/host/changes/README.md) | `ctx.changes` | 记录改动来源与快照，协调对话回退、用户选择的文件恢复和恢复前副本 |
+| [`workspace`](../plugins/host/workspace/README.md) | `ctx.workspace` | 目录分页、文件版本与编码保留、按需监听、文件名索引与搜索 |
 | [`terminals`](../plugins/host/terminals/README.md) | `ctx.terminals` | Windows 优先多标签交互式 PTY（`node-pty` + `@xterm/headless` 重连快照与进程树清理） |
 | [`git`](../plugins/host/git/README.md) | `ctx.git` | 完整 Git 工作流（状态、按文件/按块暂存与丢弃、AI 生成提交说明、分支、远程与 Worktree） |
 | [`diagnostics`](../plugins/host/diagnostics/README.md) | `ctx.diagnostics` | Tier 1 静态代码诊断（零配置 Biome/Oxlint/ESLint/Ruff/tsc/Cargo/Go 与自定义命令 + 编辑后自动注入） |
@@ -115,7 +115,7 @@ docs/            文档，分层见 docs/AGENTS.md
 | [`swarm`](../plugins/host/swarm/README.md) | `ctx.swarm` | 多 Agent Swarm 团队协作：共享消息板 `@mention` 广播唤醒、任务看板与切片、Worktree 隔离与停滞看门狗 |
 | [`memory`](../plugins/host/memory/README.md) | `ctx.memory` | 全局/项目透明 Markdown 分层记忆、`MEMORY.md` 索引、防复活墓碑与可选后台提炼 |
 | [`search`](../plugins/host/search/README.md) | `ctx.search` | 独立衍生 SQLite FTS5 中英全量检索（`<dataDir>/search-index.db`）与 `session_search` 动态工具 |
-| [`plugin-manager`](../plugins/host/plugin-manager/README.md) | `ctx.pluginManager` | 外部插件零构建编译（Rolldown）、双端 HMR 与回滚、依赖/Git 安装（`allowBuilds`）、安全模式与 8 个 `plugin_*` 工具 |
+| [`plugin-manager`](../plugins/host/plugin-manager/README.md) | `ctx.pluginManager` | Rolldown 编译、跨窗口部署与回滚、插件安装与安全模式、`plugin_inspect` 和 `plugin_manage` |
 | [`remote`](../plugins/host/remote/README.md) | `ctx.remote` | 默认关闭的远程 HTTP/WS(S) 服务：一次性配对码、设备 Bearer 令牌管理与撤销、`/api/health`、`/ws` RPC 接入与静态托管 Web 端 |
 
 ### 桌面 GUI 插件
@@ -128,7 +128,7 @@ docs/            文档，分层见 docs/AGENTS.md
 | [`slots`](../plugins/desktop/slots/README.md) | `ctx.slots` | 插槽注册表与 React 渲染器；渲染 `root` | — |
 | [`i18n`](../plugins/desktop/i18n/README.md) | `ctx.i18n` | 词典注册与取词 | — |
 | [`commands`](../plugins/desktop/commands/README.md) | `ctx.commands` | 命令注册表、自定义快捷键覆写与冲突检测；按钮、菜单、快捷键调用同一个命令 | — |
-| [`settings`](../plugins/desktop/settings/README.md) | `ctx.settings` | 设置的客户端镜像；设置视图的框架与目录。它自己不注册任何设置页 | `settings` |
+| [`settings`](../plugins/desktop/settings/README.md) | `ctx.settings` | 设置的客户端镜像；通过 `shell.overlay` 打开的设置弹窗与目录。它自己不注册任何设置页 | `settings` |
 | [`theme`](../plugins/desktop/theme/README.md) | — | 主题切换（跟随系统／深色／浅色）；同步标题栏按钮区的颜色；外观页 | — |
 | [`shell`](../plugins/desktop/shell/README.md) | `ctx.shell` | 窗口框架：标题栏、侧栏容器、主区容器、右侧工作台与底部终端抽屉分屏、顶层视图切换、窄窗浮层；断开提示条；关于页 | — |
 | [`projects`](../plugins/desktop/projects/README.md) | `ctx.projects` | 项目的客户端模型；侧栏的项目分组、添加项目、项目菜单 | `projects` |
@@ -174,7 +174,7 @@ docs/            文档，分层见 docs/AGENTS.md
 6. GUI 握手。渲染入口经 preload 拿到用户补丁里给桌面的一段，建立桌面的 Cordis 上下文，先挂载 `native` 与 `connection`（把 preload 桥交给它们），再把补丁叠加到 `profiles/desktop/desktop.ts` 上装配清单里的桌面插件；`connection` 取得 GUI 连接的端口并发出 `initialize`。Host 的装配有了结果之后握手才完成：成功时 Host 答复协议版本、Host 版本和已就绪的 Host 插件。
 7. GUI 装配。握手成功后 `ctx.host` 就绪，依赖它的插件随之启动：各客户端模型取初始数据（`settings/get`、`project/list`、`session/list`、`modelProvider/list`），`shell` 注册到 `root`，`slots` 渲染出工作台并取代启动视图。桌面插件 `sessions` 恢复上次打开的会话（设置键 `view.sessions.lastOpened`）；没有记录或那个会话已经不存在时显示新会话视图。
 
-两个入口用同一个办法判断装配完了没有、成功还是失败，见[装配的结果](subsystems/plugins.md#装配的结果)；用户补丁怎样叠加见[组合](subsystems/plugins.md#组合)。
+第一方装配和外部插件就绪是两个时间点。桌面握手先取得第一方插件列表。扩展启动尝试结束后 Host 发出 `host/bootStable`。无界面入口还要确认所请求的远程监听。详情见[装配的结果](subsystems/plugins.md#装配的结果)、[组合](subsystems/plugins.md#组合)与[无界面启动与退出](../apps/host/README.md#无界面启动与退出)。
 
 任何一步失败，用户都看到具体原因，不停在空白窗口上：
 
@@ -194,29 +194,13 @@ docs/            文档，分层见 docs/AGENTS.md
 
 ## 一条消息的路径
 
-用户在输入区按下发送，到回复显示出来：
+1. 桌面 [composer](../plugins/desktop/composer/README.md) 确定输入、附件和引用，按目标会话发起请求。运行中的会话可选择插话或排队。
+2. [Host RPC](../plugins/host/rpc/README.md) 核对请求来源与参数。[会话服务](../plugins/host/sessions/README.md) 校验工作区和模型配置，追加轮次事件并更新投影。接收消息与模型完成分别报告。
+3. [模型层](subsystems/models.md) 读取服务配置与凭据，选择协议适配器。模型请求工具时，Host 核对策略与授权，记录结果后再决定是否进入下一步。
+4. 客户端按订阅进度归并活动轮增量，用持久化条目核对终态。历史按游标向前读取。历史代次失效或订阅缺口触发重新同步。
+5. [桌面对话](../plugins/desktop/conversation/README.md) 显示用户消息、工具与回复。滚动位置由窗口维护，业务状态由 Host 提供。
 
-```text
-desktop composer       用户按 Enter 或点发送 → ctx.host.request("turn/start", { sessionId, input })
-desktop connection     把请求经 GUI 连接发给 Host
-host rpc               按方法名找到 sessions 注册的处理函数，用它的 schema 校验参数
-host sessions          校验会话与选定的模型，从会话事件构建这次的模型请求
-                       一个事务里追加 turn.started、user.message、step.started 三条会话事件，更新 sessions_summary
-                       发出 turn/started、item/started、session/updated → ctx.models.stream(request, signal)
-                       返回轮次 ID，请求到此结束，composer 清空输入框
-host models            读出模型与模型服务的配置，从 ctx.credentials 取 API Key，选出适配器
-host model-pi-ai       用 pi-ai 向模型服务发请求，把逐块收到的内容转成流事件
-host sessions          每段增量发一条 item/delta 通知，不落库
-                       流结束时在一个事务里追加 assistant.message、turn.completed，更新 sessions_summary
-                       发出 item/completed、turn/completed、session/updated
-host rpc               把 turn/*、item/* 通知发给订阅了这个会话的 GUI 连接，session/updated 发给所有 GUI 连接
-desktop sessions       客户端模型按通知更新当前会话的轮次与条目，以及侧栏里这个会话的状态
-desktop conversation   按条目渲染对话记录和轮次状态，跟随滚动
-```
-
-在新会话视图里发第一条消息时，`composer` 先调用 `session/create` 建出会话，再走上面的路径。
-
-落库的是事实：用户说了什么、这次请求用了哪些输入、模型最终回了什么、轮次怎么结束的。流式增量只是实时通知，丢了不影响最终状态。进入模型请求的内容都能从会话事件重建。事件类型、事务边界、停止、失败与重试见[会话](subsystems/sessions.md)；请求入口、流事件、错误分类见[模型层](subsystems/models.md)；表见[存储](subsystems/storage.md)。
+事件与事务边界见[会话](subsystems/sessions.md)和[存储](subsystems/storage.md)。跨端复用的是[通信协议](subsystems/protocol.md)，Android 本机后端在设备上自行执行。
 
 ## 新行为放在哪
 
@@ -256,13 +240,13 @@ desktop conversation   按条目渲染对话记录和轮次状态，跟随滚动
 
 ## 跨端技术栈与共享边界
 
-2026-11-26 由项目所有者拍板：**Windows 桌面端保持 `Electron + Node Host + React + TypeScript`；Android 端采用纯原生 `Kotlin + Jetpack Compose`，不在手机上运行 Node Host。** 两端通过开放标准（Skills、远程 MCP、提示词规范）和远程 JSON-RPC 协议互通。
+桌面使用 Electron、Node Host、React 和 TypeScript。Android 使用 Kotlin 与 Jetpack Compose，本机后端直接在设备上运行。远程模式通过 JSON-RPC 与电脑上的 Host 通信。
 
 | 部分 | Windows 桌面（现行） | Android（现行，纯原生） |
 |---|---|---|
 | 应用壳与界面 | Electron + `plugins/desktop/*`（React，Cordis 上下文） | 纯原生 Kotlin + [`plugins/android/*`](../plugins/android/README.md)（Jetpack Compose + Material 3，Gradle 编译期装配） |
 | 本地核心引擎 | `apps/host` + `plugins/host/*`（Node `utilityProcess` + Cordis） | 进程内纯 Kotlin 协程引擎（`ForegroundService` + OkHttp + 原生 SQLite/FTS5 + Keystore），无 Node |
-| 视觉系统 | [`packages/ui-desktop`](../packages/ui-desktop/README.md) | Android 原生 Material 3 Expressive 1.6 `:ui` 模块（动态取色 / 5 套色板 / AMOLED 纯黑 + 646 条双语资源） |
+| 视觉系统 | [`packages/ui-desktop`](../packages/ui-desktop/README.md) | `:ui` 使用 Material 3 Expressive，支持动态取色、主题和深色显示。界面文字见[默认资源](../plugins/android/ui/src/main/res/values/)和[简体中文资源](../plugins/android/ui/src/main/res/values-zh-rCN/) |
 | 本地设备与系统能力 | 主进程 preload 接口（`native`）与 Host 工具插件 | Kotlin 进程内直调（可撤销文件整理/SAF、SSRF 防护 `web_fetch`、无障碍、通知、剪贴板、Shizuku / 无线 ADB 探测） |
 | 远程协同 | `@sokami/host-remote`（默认关闭，WS/WSS JSON-RPC + 配对码/令牌）与 `apps/web` | 同一界面内置 `RemoteDesktopBackend`，经 `/api/pair` + `/ws` JSON-RPC 消费桌面 Host 协议 |
 
@@ -270,7 +254,7 @@ desktop conversation   按条目渲染对话记录和轮次状态，跟随滚动
 - 协议载荷保持纯 JSON 可序列化与传输无关，使 Web 端与 Android 端远程操控电脑端桌面 Host 时可直接复用现有 `session/*`、`turn/*`、`permission/*`、`swarm/*` 等方法与通知。
 - 两端直接共享标准 Markdown Skills、远程 MCP（Streamable HTTP）、三层提示词规范，以及统一的产品概念、状态与文案（[设计](design/README.md)）；桌面第三方 JS/TS 插件仅限桌面端。
 
-Android 端已落地于 [`apps/android/`](../apps/android/README.md) 与 [`plugins/android/`](../plugins/android/README.md)，设计记录见 [Android 架构记录](../.agents/notes/proposed/architecture/2026-11-16-android.md)。
+Android 的应用入口见 [`apps/android`](../apps/android/README.md)。[模块装配](../apps/android/settings.gradle.kts)、[应用版本与 SDK 要求](../apps/android/app/build.gradle.kts)、[依赖版本目录](../apps/android/gradle/libs.versions.toml)与[各模块契约](../plugins/android/README.md)分别维护。客户端版本与协议协商版本各自独立。
 
 ## 子系统页
 
@@ -283,6 +267,6 @@ Android 端已落地于 [`apps/android/`](../apps/android/README.md) 与 [`plugi
 | [会话](subsystems/sessions.md) | 会话、轮次、步骤、条目；会话事件；发送、停止、失败与重试、重开；上下文的构成；草稿 |
 | [模型层](subsystems/models.md) | 模型服务与模型、适配器、请求入口与流事件、助手输出、错误分类 |
 | [桌面 GUI](subsystems/desktop-gui.md) | 界面的三层、插槽、store 与客户端模型、命令、词典 |
-| [安全](subsystems/security.md) | 信任边界、渲染进程基线、凭据、依赖、网络 |
+| [安全](subsystems/security.md) | 信任边界、执行隔离、渲染进程基线、凭据、依赖、网络 |
 
 分步做法在 [cookbook](cookbook/README.md)，代码规范在 [conventions.md](conventions.md)，环境与命令在 [development.md](development.md)。

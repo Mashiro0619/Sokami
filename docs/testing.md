@@ -1,6 +1,18 @@
 # 测试
 
-Sokami 只给纯逻辑写针对性的自动化测试，界面和平台行为靠实际操作检查。没有 CI 门禁、覆盖率要求和 Git hooks：测试由做改动的人在改到相关代码时运行。这样选的理由和放弃的做法在 [Agent Note：针对性测试](../.agents/notes/implemented/testing/2026-11-16-targeted-tests.md)。一次改动该跑哪些检查见[开发](development.md#检查)。
+本地用针对性测试验证业务逻辑和插件协作，在真实界面和目标平台上检查交互与运行环境。一次改动的检查范围见[开发流程](development.md#检查)。
+
+## 本地检查、CI 与发布
+
+| 阶段 | 依据与范围 |
+|---|---|
+| 本地提交 | 按改动执行类型、边界、相关测试和人工检查。仓库没有统一的本地 Git hook 或覆盖率门槛。交付记录列出实际运行的命令与结果 |
+| 持续集成 | [CI 工作流](../.github/workflows/ci.yml)由推送到 `main`、拉取请求或手动运行触发。Windows、Linux、macOS 分别检查代码、类型、Node 测试和官方扩展，执行 Web 与桌面构建和许可证清单校验。Windows 作业额外检查文档链接 |
+| Android CI | 同一工作流的 Ubuntu 作业运行原生模块与应用的 Debug 单元测试，生成 Debug APK |
+| 合并条件 | 需要哪些检查、是否阻止合并由远端仓库规则决定。看对应提交的检查结果和目标分支设置 |
+| 发布验收 | [发布工作流](../.github/workflows/release.yml)与[发布要求](releases.md)分别描述构建和交付。安装、升级、签名、卸载与平台行为需要对应产物和实测记录，不能从普通 CI 结果推断 |
+
+本地通过、工作流配置、远端运行结果和实机验收分别记录。只有确认了具体提交、运行环境与结果，才把该项记为通过。
 
 ## 策略
 
@@ -12,8 +24,7 @@ Sokami 只给纯逻辑写针对性的自动化测试，界面和平台行为靠�
 | 需要真实模型服务的行为 | 人工：用真实连接发请求 |
 | Electron 的窗口、进程、打包产物 | 人工：启动、退出、运行产物 |
 
-- 维护者是没有跨会话记忆的 Agent，上一次人工检查过什么，下一次会话不知道。会被反复修改、改坏了在界面上不一定立刻看得出来的逻辑，必须有可重复执行的测试。
-- 不追求覆盖率。没有测试的纯逻辑是欠账；为了数字给界面胶水写测试不是目标。
+- 对高风险、反复修改和界面难以察觉的分支保留可重复运行的测试。临时探针记录输入、操作步骤和观察结果，不把大体积测试数据写入仓库。
 - 测试描述行为。行为变了，连同测试一起改，并在提交说明里写明；不为了让旧测试通过而保留旧行为。
 
 ## 必须有测试的逻辑
@@ -99,16 +110,18 @@ test("interrupted turn keeps the partial reply", () => {
 | 运行一个文件 | `node --test plugins/host/sessions/src/fold-events.test.ts` |
 | 只运行名字匹配的测试 | `node --test --test-name-pattern="interrupted turn" <文件>` |
 | 改代码时持续运行 | `node --test --watch <文件>` |
-| 运行全部 | `pnpm test` |
+| 运行根脚本覆盖的 Node 测试 | `pnpm test`，范围见[根脚本](../package.json) |
+| 单独运行捆绑扩展测试 | `node --test extensions/acp/src/acp.test.ts extensions/channels/src/channels.test.ts extensions/schedules/src/schedules.test.ts` |
+| Android 单元测试与 Debug APK | 按 [Android 工程说明](../apps/android/README.md)或 [CI](../.github/workflows/ci.yml) 调用 Gradle Wrapper |
 | 在 Electron 内嵌的 Node 上运行 | `pnpm test:electron "plugins/host/storage/**/*.test.ts"` |
 
 - 命令在[环境脚本](development.md#环境脚本)之后运行。
 - 改了测试文件就运行它，直到通过。改了被测文件就运行它的测试。
 - 不主动跑全量，除非改动范围很广或项目所有者要求（[规则](development.md#检查)）。
 - 测试文件也在 `pnpm typecheck` 的范围里：Host 一侧的测试在 Host 程序里检查，桌面一侧的测试由单独一份配置检查（[代码规范](conventions.md#typescript)）。测试里同样不用 `any` 和非空断言，例外是凭空构造品牌 ID 的 `as`。
-- 测试在开发用的 Node 上运行，Host 实际运行在 Electron 内嵌的 Node 上。两者是同一个版本（24.22.2，自带的 SQLite 都是 3.53.4，[为什么](development.md#需要的工具)），但不是同一份构建。所以依赖构建方式的地方有两道确认：`node:sqlite` 的测试用 `pnpm test:electron` 在 Electron 内嵌的 Node 上再跑一遍；功能在应用里实际走一遍。升级 Electron 时全部测试都这样跑一遍。`pnpm test:electron` 的做法实测过（Electron 45.3.2）：`ELECTRON_RUN_AS_NODE=1` 时 `electron.exe --test <文件或 glob>` 就是内嵌的那个 Node 的测试运行器，直接运行 `.ts`，`node:sqlite` 可用。
+- Host 在桌面端运行于 Electron 内嵌的 Node。涉及原生组件、`node:sqlite` 或环境差异时，用 `pnpm test:electron` 复核并在应用里走通对应流程。版本以[工具链说明](development.md#需要的工具)及实际运行环境为准。
 - Node 不能直接运行 `.tsx`（不含 JSX 的 `.tsx` 也不行），带 JSX 的文件进不了测试。
-- Electron 内嵌的 Node 把路径里以 `.asar` 结尾的一段当作归档（实测，Electron 45.3.2，`ELECTRON_RUN_AS_NODE=1`）：往一个不存在的 `x.asar` 写文件、对一个内容不是归档的 `x.asar` 调 `statSync`、`readFileSync`、`rm` 都报 `Invalid package`，`existsSync` 返回 `false`；内容是真归档的文件，`statSync` 说它是目录，`readdirSync` 列出归档里的条目，`rm` 报 `ERR_FS_EISDIR`。名字以 `.asar` 结尾的目录不受影响，`renameSync`、`unlinkSync` 也不受影响。开发用的 Node 上这些都是普通文件。进程里设 `process.noAsar = true` 或环境变量 `ELECTRON_NO_ASAR=1` 之后与开发用的 Node 相同。测试要造 `.asar` 文件时在文件开头设 `process.noAsar`（打包钩子的测试这样做）。
+- Electron 内嵌的 Node 对 `.asar` 文件启用归档语义。只需验证普通文件读写的用例可显式关闭归档处理。涉及实际打包行为时保留应用运行时配置。
 
 ## 替身
 
@@ -142,7 +155,7 @@ test("interrupted turn keeps the partial reply", () => {
 用了临时目录的测试，在同一个 `t.after()` 钩子里先关闭自己打开的东西（卸载插件、关闭文件或数据库），再删目录。
 
 - 一个测试的多个 `after` 钩子按登记的先后运行，先登记的“删目录”会跑在后登记的“卸载”之前。
-- Windows 上 `fs.rmSync` 删不掉里面有文件开着的目录，报 `ENOTEMPTY`（Node 24.22.2）。Node 26.13.1 删得掉：开发还用 Node 26 的时候，分开登记的写法在 `pnpm test` 里全部通过，只在 `pnpm test:electron` 里失败，Host `logger` 的测试就这样错过一次。
+- 临时目录清理失败时检查未关闭的数据库、文件句柄、Worker 和子进程。先确认资源已经释放，再处理仅由本次验证创建的目录。
 
 ## 界面的人工检查
 
@@ -159,15 +172,15 @@ test("interrupted turn keeps the partial reply", () => {
 
 ### 由脚本经调试协议操作应用
 
-没有人看窗口时，维护 Agent 用 Chromium 的调试协议操作构建出的应用：清掉 `ELECTRON_RUN_AS_NODE`，把 `SOKAMI_HOME` 指向 F 盘的一套数据，以 `electron.exe apps/desktop --remote-debugging-port=<端口> --remote-allow-origins=*` 启动，连上页面后读 DOM 的状态，用 `Input.dispatchMouseEvent` 与 `Input.dispatchKeyEvent` 发鼠标和按键事件。这样能确认行为（焦点在哪、文字是什么、发出了什么请求），确认不了观感；记录里写明没有人看过窗口。
+使用 Chromium 调试协议时，先载入[开发环境](development.md#环境脚本)，清除 `ELECTRON_RUN_AS_NODE`，将应用数据、Electron 用户配置、测试工程和输出文件都放在 `F:\work\sokami\<任务名>\`。只开放本机调试连接，不在用户默认数据上执行探针。
 
-- 窗口被最小化时页面得不到动画帧，Base UI 的浮层因此打不开或晚几秒才打开。实测（v0.1.0 W09）：最小化之后 `requestAnimationFrame` 在 300 毫秒里一次也不回调（平时约 70 次）；这时点项目选择器，400 毫秒后菜单还不在页面里，过两秒或者窗口恢复之后才出现。脚本里看上去是“点击没有生效”，随后的 `Esc` 也落在别处。这是环境造成的，不是应用的缺陷。
-- 每个场景开始前数一次动画帧，是 0 就先把窗口恢复出来（`ShowWindowAsync` 的 `SW_SHOWNOACTIVATE`），再数一次；仍是 0 时这一次看到的结果不算数。
-- 启动时另加 `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling --disable-features=CalculateNativeWinOcclusion`，为的是窗口被别的窗口完全遮住的情况。这些开关对最小化的窗口不起作用（实测）；对被遮住的窗口有没有用没有单独测过。
+- 同时检查实际渲染、控件命中、焦点、键盘与滚动。DOM 尺寸和截图各自只能说明一部分结果。
+- 先确认窗口是否可见、是否得到动画帧。最小化或被遮挡会影响时序。记录实际窗口、显示缩放和刷新率，以及是否使用离屏渲染或调整了后台节流。
+- 性能对照采用相同机型、数据量和场景。分开报告冷启动、热启动、并发和缓存命中。常规操作至少采样 30 次，列出中位数与 P95。
 
 ## 人工检查怎么记录
 
-人工检查的结果写进交付说明；完成一个工作项时同样的内容写进[版本记录](versions/README.md)的该工作项。每条记录有三部分：
+交付说明记录真实操作和未覆盖范围。影响当前状态的结论同步到[状态页](STATUS.md)。整改项目将对应编号、提交和可复核结果记入[追踪表](remediation.md)。
 
 | 部分 | 写什么 |
 |---|---|
@@ -175,13 +188,6 @@ test("interrupted turn keeps the partial reply", () => {
 | 动作 | 实际做的操作，按顺序 |
 | 结果 | 实际看到的，包括不符合预期的 |
 
-```text
-环境：pnpm dev，数据 default；OpenAI Responses 协议的真实连接；深色主题。
-动作：新建会话，发送“你好”；回复流到一半时点停止；再点重试。
-结果：停止后保留已收到的部分并显示“已停止”；重试后旧回复被替换，新的回复完整显示。
-未检查：Anthropic 协议（没有可用的 Key）。
-```
-
 - 只写实际做过的。没做的检查写明没做和原因，不写“应该没问题”。
-- 截图不是必需的。需要留证据时放 `F:\work\sokami\<任务名>\`，记录里写结论，路径只作出处。
+- 截图、探针、数据与原始日志仅放在 F 盘隔离目录。保留必要的结论和复现步骤，结束时清理本轮创建的临时目录。
 - 人工检查发现的缺陷如果出在纯逻辑里，修的时候补一个测试，让它以后由测试守住。
