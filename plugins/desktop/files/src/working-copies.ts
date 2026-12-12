@@ -34,12 +34,18 @@ export class WorkingCopy {
   saved: Text;
   doc: Text;
   revision = 0;
-  private recovered = false;
+  private needsConfirmation = false;
   restore(content: string) {
     this.doc = Text.of(content.split("\n"));
-    this.recovered = true;
+    this.needsConfirmation = true;
     this.revision++;
     this.publish();
+  }
+  merge(content: string) {
+    if (!this.conflict || this.saving) return;
+    // Even a merge back to the original base must survive closing: the file on disk is different.
+    this.needsConfirmation = true;
+    this.edit(Text.of(content.split("\n")));
   }
   saving: Promise<boolean> | null = null;
   conflict: SaveConflict | null = null;
@@ -59,7 +65,7 @@ export class WorkingCopy {
   }
   get dirty(): boolean {
     // Undo while a save is pending can make the old base dirty again once the save completes.
-    return this.recovered || this.saving !== null || !this.doc.eq(this.saved);
+    return this.needsConfirmation || this.saving !== null || !this.doc.eq(this.saved);
   }
   subscribe = (notify: () => void) => {
     this.listeners.add(notify);
@@ -76,7 +82,7 @@ export class WorkingCopy {
     for (const notify of this.listeners) notify();
   }
   edit(doc: Text) {
-    if (doc === this.doc) return;
+    if (doc.eq(this.doc)) return;
     const wasDirty = this.dirty;
     this.doc = doc;
     this.revision++;
@@ -85,7 +91,7 @@ export class WorkingCopy {
   discard() {
     if (this.saving !== null) return false;
     this.doc = this.saved;
-    this.recovered = false;
+    this.needsConfirmation = false;
     this.revision++;
     this.conflict = null;
     this.publish();
@@ -122,7 +128,7 @@ export class WorkingCopy {
         this.version = { kind: "file", hash: result.hash };
         this.format = format;
         this.saved = submitted;
-        this.recovered = false;
+        this.needsConfirmation = false;
         return this.revision === revision;
       })
       .finally(() => {

@@ -187,7 +187,6 @@ export function CodeEditorTab({
   const saveFnRef = useRef<() => Promise<boolean>>(async () => false);
   const lastReload = useRef(reloadNonce);
   const fieldId = useId();
-  const mergeRef = useRef<HTMLTextAreaElement>(null);
   const current = useRef(copy);
   current.current = copy;
   const updateTabRef = useRef(updateTab);
@@ -687,7 +686,7 @@ export function CodeEditorTab({
                 {t("files.conflict.local")}
                 <Textarea
                   id={`${fieldId}-local`}
-                  ref={mergeRef}
+                  onChange={(event) => copy.merge(event.currentTarget.value)}
                   className="h-56 resize-none font-mono text-xs"
                   spellCheck={false}
                   disabled={saving}
@@ -716,14 +715,7 @@ export function CodeEditorTab({
               <Button
                 variant="destructive"
                 disabled={saving || !connected}
-                onClick={() => {
-                  const text = mergeRef.current?.value;
-                  const view = viewRef.current;
-                  if (!view || text === undefined) return;
-                  if (text !== copy.doc.toString())
-                    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
-                  void handleSave(saveConflict);
-                }}
+                onClick={() => void handleSave(saveConflict)}
               >
                 {savingSlow ? <Spinner className="size-3.5" /> : null}
                 {t(

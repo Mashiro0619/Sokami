@@ -116,3 +116,37 @@ test("a discard only affects the inspected versions and scope", async () => {
   assert.equal(other.dirty, true);
   assert.equal(copies.dirty, true);
 });
+test("in-progress conflict edits belong to the working copy before save, export or dismissal", async () => {
+  const { copy, copies, written } = harness();
+  copy.edit(Text.of(["edited"]));
+  await copy.save(async () => ({
+    ok: false,
+    conflict: true,
+    diskVersion: { kind: "file", hash: "changed" },
+    diskContent: "external",
+    format: copy.format,
+    diskMtimeMs: 2,
+    path: copy.path,
+    relPath: copy.target.relPath,
+  }));
+  copy.merge("merged\ninput");
+  assert.equal(copy.exportText(), "\ufeffmerged\r\ninput");
+  const revision = copy.revision;
+  copy.edit(Text.of(["merged", "input"]));
+  assert.equal(copy.revision, revision);
+  copy.merge("base");
+  const confirmed = copy.conflict;
+  assert.ok(confirmed);
+  copy.dismissConflict();
+  assert.equal(copy.dirty, true);
+  assert.equal(copies.get("a"), copy);
+  assert.equal(
+    await copy.save(async (request) => {
+      assert.equal(request.content, "base");
+      assert.deepEqual(request.version, { kind: "file", hash: "changed" });
+      return written;
+    }, confirmed),
+    true,
+  );
+  assert.equal(copy.dirty, false);
+});
