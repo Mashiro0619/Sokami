@@ -12,6 +12,8 @@
 
 ## 执行协调
 
+外部执行器完成后，Host 先写入 `turn.completed` 再释放执行记录。写入失败会保留本次终态，再次停止或删除时只重试保存。原始执行和结束钩子都只运行一次。
+
 桌面本地调用 `execution/stop`。传 `{ scope: "session", sessionId, includeDescendants }` 停止指定范围，传 `{ scope: "all" }` 停止 Host 当前的所有 Agent 任务。Host 先固定目标，在该范围内阻止启动新轮次和派生子会话，再中止启动钩子、模型、外部执行器、手动压缩与插件登记的后台命令。用户自行打开的交互终端独立管理。未派发消息暂停并保留。
 
 响应携带 `operationId` 和逐项 `results`。每项记录会话、任务类型、任务 ID 与 `stopped`、`alreadyEnded`、`failed` 或 `unconfirmed`。五秒内未确认的任务单独列出。连接断开无回执时需重连核对，不能由请求发出推断停止成功。操作标识当前仅供本次回执关联。

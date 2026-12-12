@@ -407,3 +407,42 @@ test("recoverTurns: closes dangling executor.message_started and executor.activi
   assert.equal(transcript.length, 1);
   assert.equal(transcript[0]?.role, "user");
 });
+test("external completion remains owned after a failed commit and retries only the original end event", async (t) => {
+  const env = await createTestSessions(t);
+  let runs = 0;
+  env.service.registerTurnExecutor({
+    kind: "ext.failure",
+    runTurn: async () => {
+      runs++;
+      return { status: "completed" };
+    },
+  });
+  const session = env.service.create({
+    projectId: null,
+    modelId: MODEL_ID,
+    reasoning: "off",
+    executor: { kind: "ext.failure", id: "test" },
+  });
+  env.ctx.storage
+    .prepare(
+      "CREATE TRIGGER block_completion BEFORE INSERT ON sessions_event WHEN NEW.type='turn.completed' BEGIN SELECT RAISE(ABORT,'test write failure'); END",
+    )
+    .run();
+  const turnId = env.service.startTurn(session.id, { text: "run once" });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(env.service.isRunning(session.id), true);
+  assert.equal(env.store.requireSummary(session.id).lastTurn?.status, "running");
+  assert.throws(() => env.service.startTurn(session.id, { text: "must not replace the execution" }));
+  const stop = await env.service.stopExecutions({ scope: "session", sessionId: session.id, includeDescendants: false });
+  assert.equal(stop.results[0]?.state, "failed");
+  assert.equal(env.service.isRunning(session.id), true);
+  assert.equal(env.completed.length, 0);
+  env.ctx.storage.prepare("DROP TRIGGER block_completion").run();
+  await env.service.interruptTurn(session.id, turnId);
+  assert.equal(env.service.isRunning(session.id), false);
+  assert.equal(runs, 1);
+  assert.deepEqual(env.finishing, ["completed"]);
+  assert.deepEqual(env.completed, ["completed"]);
+  assert.equal(env.store.events(session.id).filter((e) => e.type === "turn.completed").length, 1);
+  assert.equal(env.topicNotes.filter((e) => e.method === "turn/completed").length, 1);
+});

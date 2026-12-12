@@ -197,6 +197,7 @@ interface ActiveExternalTurn {
   controller: AbortController;
   promise: Promise<void>;
   liveItems: Map<ItemId, Item>;
+  pendingSave?: () => void;
   interruptReason?: InterruptReason;
 }
 
@@ -293,7 +294,7 @@ export class SessionService extends Service {
           if (active.executorKind === executor.kind) {
             active.interruptReason ??= "host_shutdown";
             active.controller.abort();
-            awaiting.push(active.promise);
+            awaiting.push(active.pendingSave ? Promise.resolve().then(active.pendingSave) : active.promise);
           }
         }
         if (awaiting.length > 0) {
@@ -416,7 +417,7 @@ export class SessionService extends Service {
     await Promise.allSettled([
       ...activeStarts.map((item) => item.promise),
       ...[...this.abortedStartingTurns].map((item) => item.promise),
-      ...activeExternal.map((item) => item.promise),
+      ...activeExternal.map((item) => (item.pendingSave ? Promise.resolve().then(item.pendingSave) : item.promise)),
       ...activeCompactions.map((item) => item.promise),
       ...Array.from(this.checkpointLocks.values(), (lock) => lock.promise),
       ...this.removingWorktrees.values(),
@@ -1223,7 +1224,8 @@ export class SessionService extends Service {
         if (externalTurn !== undefined) {
           externalTurn.interruptReason ??= "user";
           externalTurn.controller.abort();
-          await externalTurn.promise.catch(() => {});
+          if (externalTurn.pendingSave) externalTurn.pendingSave();
+          else await externalTurn.promise;
           continue;
         }
         if (!runner.has(sessionId)) break;
@@ -2298,41 +2300,47 @@ export class SessionService extends Service {
         }
         if (store.summary(sessionId) === undefined) return;
 
-        const endWritten = store.write(sessionId, now(), (append) =>
-          append({
-            type: "turn.completed",
+        const saveEnd = () => {
+          const endWritten = store.write(sessionId, now(), (append) =>
+            append({
+              type: "turn.completed",
+              turnId,
+              body: {
+                status,
+                ...(status === "interrupted" ? { interruptReason: interruptReason ?? "user" } : {}),
+                ...(status === "failed" && errorMessage !== undefined ? { error: errorMessage } : {}),
+              },
+            }),
+          );
+          // After the commit, a notification error must not cause a second completion.
+          delete record.pendingSave;
+          if (status !== "completed" && store.pauseQueue(sessionId)) {
+            rpc.notify("session/queueUpdated", { sessionId, messages: store.listQueue(sessionId) });
+          }
+          if (this.activeExternalTurns.get(sessionId) === record) {
+            this.activeExternalTurns.delete(sessionId);
+          }
+          const doneTurn = completedTurn(turn, endWritten.result);
+          rpc.notifyTopic(topic, "turn/completed", { sessionId, seq: endWritten.result.seq, turn: doneTurn });
+          this.publish(endWritten.summary);
+          const hasQueuedMessages = store.peekNextQueued(sessionId) !== undefined;
+          this.parts.onTurnCompleted?.({
+            sessionId,
             turnId,
-            body: {
-              status,
-              ...(status === "interrupted" ? { interruptReason: interruptReason ?? "user" } : {}),
-              ...(status === "failed" && errorMessage !== undefined ? { error: errorMessage } : {}),
-            },
-          }),
-        );
-        if (status !== "completed" && store.pauseQueue(sessionId)) {
-          rpc.notify("session/queueUpdated", { sessionId, messages: store.listQueue(sessionId) });
-        }
-        if (this.activeExternalTurns.get(sessionId) === record) {
-          this.activeExternalTurns.delete(sessionId);
-        }
-        const doneTurn = completedTurn(turn, endWritten.result);
-        rpc.notifyTopic(topic, "turn/completed", { sessionId, seq: endWritten.result.seq, turn: doneTurn });
-        this.publish(endWritten.summary);
-        const hasQueuedMessages = store.peekNextQueued(sessionId) !== undefined;
-        this.parts.onTurnCompleted?.({
-          sessionId,
-          turnId,
-          cwd,
-          projectId,
-          status,
-          summary: endWritten.summary,
-          hasQueuedMessages,
-        });
-        if (status === "completed" && hasQueuedMessages) {
-          this.advanceQueuedTurnIfIdle(sessionId);
-        }
+            cwd,
+            projectId,
+            status,
+            summary: endWritten.summary,
+            hasQueuedMessages,
+          });
+          if (status === "completed" && hasQueuedMessages) {
+            this.advanceQueuedTurnIfIdle(sessionId);
+          }
+        };
+        record.pendingSave = saveEnd;
+        saveEnd();
       } finally {
-        if (this.activeExternalTurns.get(sessionId) === record) {
+        if (!record.pendingSave && this.activeExternalTurns.get(sessionId) === record) {
           this.activeExternalTurns.delete(sessionId);
           this.ctx.get("platform")?.notifyActivityChanged();
         }
@@ -2966,7 +2974,8 @@ export class SessionService extends Service {
       }
       activeExternal.interruptReason ??= "user";
       activeExternal.controller.abort();
-      await activeExternal.promise;
+      if (activeExternal.pendingSave) activeExternal.pendingSave();
+      else await activeExternal.promise;
       return;
     }
     await this.parts.runner.interrupt(sessionId, turnId);
@@ -3039,7 +3048,8 @@ export class SessionService extends Service {
     if (activeExternal !== undefined) {
       activeExternal.interruptReason ??= "user";
       activeExternal.controller.abort();
-      await activeExternal.promise;
+      if (activeExternal.pendingSave) activeExternal.pendingSave();
+      else await activeExternal.promise;
     }
     await this.parts.runner.stop(sessionId);
     await Promise.all(starting.map((item) => item.promise));
