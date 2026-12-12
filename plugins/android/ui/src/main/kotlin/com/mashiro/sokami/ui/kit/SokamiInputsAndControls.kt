@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -24,11 +25,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicSecureTextField
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.KeyboardActionHandler
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.maxLengthTrim
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Label
@@ -289,6 +292,7 @@ fun SokamiTonalTextField(
     focusRequester: FocusRequester? = null,
     errorText: String? = null,
     supportingText: String? = null,
+    maxLength: Int? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     val semantic = LocalSokamiColors.current
@@ -380,6 +384,7 @@ fun SokamiTonalTextField(
                     }
                     BasicTextField(
                         state = state,
+                        inputTransformation = remember(maxLength) { maxLength?.let { InputTransformation.maxLengthTrim(it) } },
                         interactionSource = interactionSource,
                         textStyle = baseTextStyle.copy(color = cs.onSurface),
                         cursorBrush = SolidColor(cs.primary),
@@ -398,13 +403,26 @@ fun SokamiTonalTextField(
             }
         }
         val footerText = errorText?.takeIf { it.isNotBlank() } ?: supportingText?.takeIf { it.isNotBlank() }
-        if (footerText != null) {
-            Text(
-                text = footerText,
-                style = MaterialTheme.typography.labelSmall,
-                color = if (hasError) semantic.danger else cs.onSurfaceVariant,
-                modifier = Modifier.padding(start = 6.dp),
-            )
+        if (footerText != null || maxLength != null) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
+                if (footerText != null) {
+                    Text(
+                        text = footerText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (hasError) semantic.danger else cs.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+                if (maxLength != null) {
+                    Text(
+                        text = "${state.text.length}/$maxLength",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+            }
         }
     }
 }

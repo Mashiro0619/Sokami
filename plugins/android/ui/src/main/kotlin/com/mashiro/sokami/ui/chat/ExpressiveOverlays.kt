@@ -45,6 +45,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -643,6 +644,10 @@ fun ExpressiveApprovalCard(
     }
 }
 
+// Match PromptTextLimits in @sokami/contracts. Compose and RPC count UTF-16 code units.
+private const val MAX_CLARIFICATION_TEXT = 4_000
+private const val MAX_PLAN_FEEDBACK = 8_000
+
 /** Expressive multi-question clarification card. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -655,7 +660,9 @@ fun ExpressiveClarificationCard(
     val haptics = LocalSokamiHaptics.current
     val reducedMotion = LocalReducedMotion.current
     val selectedMap = remember(clarification.id) { mutableStateMapOf<String, Set<String>>() }
-    val customMap = remember(clarification.id) { mutableStateMapOf<String, String>() }
+    val customFields = clarification.questions.filter { it.allowCustom || it.options.isEmpty() }.associate { q ->
+        q.id to key(clarification.id, q.id) { rememberTextFieldState() }
+    }
     var showRequiredError by remember(clarification.id) { mutableStateOf(false) }
 
     val semantic = LocalSokamiColors.current
@@ -714,15 +721,13 @@ fun ExpressiveClarificationCard(
                                 )
                             }
                         }
-                        if (q.allowCustom || q.options.isEmpty()) {
-                            val customState = rememberTextFieldState(customMap[q.id].orEmpty())
+                        customFields[q.id]?.let { customState ->
                             LaunchedEffect(customState.text) {
-                                val txt = customState.text.toString()
-                                customMap[q.id] = txt
-                                if (txt.isNotBlank()) showRequiredError = false
+                                if (customState.text.isNotBlank()) showRequiredError = false
                             }
                             SokamiTonalTextField(
                                 state = customState,
+                                maxLength = MAX_CLARIFICATION_TEXT,
                                 placeholder = stringResource(R.string.clarification_custom_hint),
                                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                             )
@@ -760,7 +765,7 @@ fun ExpressiveClarificationCard(
                     hapticOnClick = false,
                     onClick = {
                         val missing = clarification.questions.any { q ->
-                            q.required && selectedMap[q.id].orEmpty().isEmpty() && customMap[q.id].orEmpty().isBlank()
+                            q.required && selectedMap[q.id].orEmpty().isEmpty() && customFields[q.id]?.text.isNullOrBlank()
                         }
                         if (missing) {
                             haptics.reject()
@@ -773,7 +778,7 @@ fun ExpressiveClarificationCard(
                                     ClarificationAnswer(
                                         questionId = q.id,
                                         selected = selectedMap[q.id].orEmpty().toList(),
-                                        customText = customMap[q.id]?.trim()?.takeIf { it.isNotEmpty() },
+                                        customText = customFields[q.id]?.text?.toString()?.trim()?.takeIf { it.isNotEmpty() },
                                         skipped = false,
                                     )
                                 },
@@ -803,7 +808,7 @@ fun ExpressivePlanReviewCard(
     val cs = MaterialTheme.colorScheme
     val haptics = LocalSokamiHaptics.current
     val reducedMotion = LocalReducedMotion.current
-    val feedbackState = rememberTextFieldState()
+    val feedbackState = key(plan.id) { rememberTextFieldState() }
     val feedbackFocusRequester = remember { FocusRequester() }
     var showReviseBox by remember(plan.id) { mutableStateOf(false) }
     var feedbackErr by remember(plan.id) { mutableStateOf(false) }
@@ -866,6 +871,7 @@ fun ExpressivePlanReviewCard(
             ) {
                 SokamiTonalTextField(
                     state = feedbackState,
+                    maxLength = MAX_PLAN_FEEDBACK,
                     placeholder = stringResource(R.string.plan_feedback_hint),
                     errorText = if (feedbackErr) stringResource(R.string.plan_feedback_required) else null,
                     focusRequester = feedbackFocusRequester,
