@@ -1,5 +1,6 @@
 // SessionService: ctx.sessions. Sessions, their content, turns, compactions, audit events, queue and drafts.
 
+import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -86,6 +87,7 @@ import {
   sessionTopic,
   type TurnRunner,
 } from "./run-turn.ts";
+import type { StopJournal } from "./stop-journal.ts";
 import { type DraftKind, queuedMessageMatchesVersion, type SessionStore } from "./store.ts";
 import { type ProjectLookup, readSummary, registeredProject } from "./summary.ts";
 import { localDate, renderSystemPrompt, SYSTEM_PROMPT_VERSION } from "./system-prompt.ts";
@@ -117,6 +119,7 @@ interface MessageSelection {
 
 /** What the service is made of. All of it is created in `apply`. */
 export interface SessionServiceParts {
+  stopJournal?: StopJournal;
   store: SessionStore;
   runner: TurnRunner;
   titles: AutoTitle;
@@ -229,7 +232,7 @@ function workspaceKey(path: string): string {
 /** `ctx.sessions`: owns sessions, turns, compactions, queues, audit hooks and drafts. */
 export class SessionService extends Service {
   private readonly parts: SessionServiceParts;
-  private readonly executions = new ExecutionCoordinator();
+  private readonly executions: ExecutionCoordinator;
   private readonly inflightDeletes = new Map<SessionId, Promise<void>>();
   private readonly checkpointLocks = new Map<SessionId, { workspace: string; promise: Promise<void> }>();
   private readonly removingWorktrees = new Map<string, Promise<void>>();
@@ -256,6 +259,7 @@ export class SessionService extends Service {
   constructor(ctx: Context, parts: SessionServiceParts) {
     super(ctx, "sessions");
     this.parts = parts;
+    this.executions = new ExecutionCoordinator(parts.stopJournal);
   }
 
   private registerInList<T>(list: T[], item: T): () => void {
@@ -3066,7 +3070,14 @@ export class SessionService extends Service {
     return this.executions.register(provider);
   }
 
-  stopExecutions(request: ExecutionStopRequest) {
+  getStopReceipt(id: string) {
+    return this.executions.receipt(id);
+  }
+  async stopExecutions(request: ExecutionStopRequest) {
+    const key = request.scope === "all" ? "all" : JSON.stringify([request.sessionId, request.includeDescendants]);
+    const command = { id: request.operationId ?? randomUUID(), scope: key };
+    const existing = this.executions.receipt(command.id, key);
+    if (existing) return existing;
     let scope: Set<SessionId> | undefined;
     if (request.scope === "session") {
       this.parts.store.requireSummary(request.sessionId);
@@ -3074,10 +3085,10 @@ export class SessionService extends Service {
         ? executionTree(request.sessionId, this.parts.store.summaries())
         : new Set([request.sessionId]);
     }
-    return this.stopExecutionSet(scope);
+    return this.stopExecutionSet(scope, command);
   }
 
-  stopExecutionSet(scope?: ReadonlySet<SessionId>) {
+  stopExecutionSet(scope?: ReadonlySet<SessionId>, command?: { id: string; scope: string }) {
     const targets: ExecutionTarget[] = [];
     for (const sessionId of this.listRunningSessionIds()) {
       if (scope && !scope.has(sessionId)) continue;
@@ -3110,7 +3121,7 @@ export class SessionService extends Service {
         },
       });
     }
-    return this.executions.stop(targets, scope);
+    return this.executions.stop(targets, scope, undefined, command);
   }
 
   /** Stops the currently running or starting (UserPromptSubmit hook) turn on `sessionId`, if any. */

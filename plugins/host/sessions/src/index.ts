@@ -34,11 +34,13 @@ import { queueBlocked } from "./migrations/0013-queue-blocked.ts";
 import { sendReceipts } from "./migrations/0014-send-receipts.ts";
 import { historyTimeline } from "./migrations/0015-history-timeline.ts";
 import { eventOutline } from "./migrations/0016-event-outline.ts";
+import { executionStop } from "./migrations/0017-execution-stop.ts";
 import { SessionSettingsKey, type SessionSummary, type TurnStatus } from "./protocol.ts";
 import { recoverTurns } from "./recover-turns.ts";
 import { registerRpc } from "./rpc.ts";
 import { createTurnRunner } from "./run-turn.ts";
 import { SessionService } from "./service.ts";
+import { createStopJournal } from "./stop-journal.ts";
 import { createSessionStore } from "./store.ts";
 import { type ProjectLookup, readSummary, registeredProject } from "./summary.ts";
 
@@ -143,6 +145,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     sendReceipts,
     historyTimeline,
     eventOutline,
+    executionStop,
   ]);
   const store = createSessionStore(ctx.storage, {
     resolveModelName: (id) => ctx.models.getModel(id)?.name,
@@ -368,6 +371,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   });
   runnerRef = runner;
   const sessions = new SessionService(ctx, {
+    stopJournal: createStopJournal(ctx.storage),
     store,
     runner,
     titles,

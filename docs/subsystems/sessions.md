@@ -344,6 +344,8 @@ turn/start、turn/retry ─→ running ─┬─ 模型说完（outcome 为 comp
 
 ## 停止
 
+总览和会话树停止按 [Host 执行协调](../../plugins/host/sessions/README.md#执行协调) 固定目标。重连仅查原操作的回执，不重新计算目标。下述规则适用于单轮中断。
+
 `turn/interrupt` 的参数是 `sessionId` 和 `turnId`。它等轮次真正结束才返回。
 
 1. 校验。会话不存在返回 `session.not_found`；轮次不属于这个会话返回 `turn.not_found`；轮次已经结束返回 `turn.not_running`。

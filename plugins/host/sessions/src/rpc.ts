@@ -267,10 +267,19 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   const rpc = ctx.rpc;
   rpc.method("execution/stop", {
     params: z.discriminatedUnion("scope", [
-      z.strictObject({ scope: z.literal("all") }),
-      z.strictObject({ scope: z.literal("session"), sessionId, includeDescendants: z.boolean() }),
+      z.strictObject({ scope: z.literal("all"), operationId: operationId.exactOptional() }),
+      z.strictObject({
+        scope: z.literal("session"),
+        sessionId,
+        includeDescendants: z.boolean(),
+        operationId: operationId.exactOptional(),
+      }),
     ]),
     handler: (params) => sessions.stopExecutions(params),
+  });
+  rpc.method("execution/getStopReceipt", {
+    params: z.strictObject({ operationId }),
+    handler: (params) => ({ receipt: sessions.getStopReceipt(params.operationId) }),
   });
   rpc.method("session/list", {
     params: sessionListSchema,

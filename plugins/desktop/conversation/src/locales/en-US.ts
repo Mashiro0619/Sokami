@@ -364,7 +364,14 @@ export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"conversation
   "conversation.overview.stopAllDescription":
     "Stop agent turns, subagents, team members, compactions and background commands across all projects, including filtered tasks. Generated content and interactive terminals stay open.",
   "conversation.overview.noRunning": "No tasks are still running",
-  "conversation.overview.stopDisconnected": "Stop result unavailable. Reconnect and check task status.",
+  "conversation.overview.stopDisconnected": "Disconnected. The stop request will be checked after reconnecting.",
+  "conversation.overview.stopUnconfirmed": "The last stop could not be confirmed. Check the running tasks.",
+  "conversation.overview.stopAllFailed": "Could not complete the stop request.",
+  "conversation.overview.stopNotRecorded": "The stop receipt could not be saved. It will be unavailable after restart.",
+  "conversation.overview.stopRecovered": {
+    one: "Confirmed that the task from the last stop request has ended.",
+    other: "Confirmed that all {count} tasks from the last stop request have ended.",
+  },
   "conversation.overview.stopAllCancel": "Cancel",
   "conversation.overview.stopAllConfirm": "Stop All",
   "conversation.overview.stoppingAll": "Stopping…",

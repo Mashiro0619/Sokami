@@ -1,3 +1,4 @@
+import { errorText, isDisconnected } from "../errors.ts";
 // Multi-Session Overview card grid (`sessions.viewModeSource === "overview"`).
 
 import type { ModelId, ProjectId, SessionId } from "@sokami/contracts";
@@ -269,8 +270,9 @@ export function SessionOverview({ main }: { main: MainProps }) {
       } else if (stopped) {
         toast(t("conversation.overview.stoppedAllDone", { count: stopped }));
       } else toast(t("conversation.overview.noRunning"));
-    } catch {
-      toast.error(t("conversation.overview.stopDisconnected"));
+    } catch (error) {
+      if (isDisconnected(error)) toast.warning(t("conversation.overview.stopDisconnected"));
+      else toast.error(t("conversation.overview.stopAllFailed"), { description: errorText(error) });
     } finally {
       setStoppingAll(false);
     }

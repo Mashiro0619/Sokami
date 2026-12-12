@@ -355,7 +355,11 @@ export const zhCN = {
   "conversation.overview.stopAllDescription":
     "将停止所有项目的主会话、子 Agent、团队成员、上下文压缩和后台命令，包括当前筛选外的任务。保留已生成的内容和手动打开的终端。",
   "conversation.overview.noRunning": "没有仍在运行的任务",
-  "conversation.overview.stopDisconnected": "未收到停止结果，请重新连接并核对任务状态。",
+  "conversation.overview.stopDisconnected": "连接已断开，重连后将核对本次停止结果。",
+  "conversation.overview.stopUnconfirmed": "未能确认上次的停止结果，请核对当前任务。",
+  "conversation.overview.stopAllFailed": "无法完成全部停止请求。",
+  "conversation.overview.stopNotRecorded": "停止回执未能保存，重启后将无法查询。",
+  "conversation.overview.stopRecovered": "已确认上次停止请求中的 {count} 项任务均已结束。",
   "conversation.overview.stopAllCancel": "取消",
   "conversation.overview.stopAllConfirm": "停止全部",
   "conversation.overview.stoppingAll": "正在停止…",

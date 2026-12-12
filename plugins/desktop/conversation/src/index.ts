@@ -1,3 +1,4 @@
+import { createStopActions } from "./stop-actions.ts";
 // Desktop plugin `conversation`: the main area — the new-session view, the title bar and the transcript of a session.
 
 import type { Context } from "@deepseek-ai/cordis";
@@ -210,10 +211,36 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     },
   });
 
+  const stops = createStopActions({
+    storage: window.sessionStorage,
+    send: (request) => host.request("execution/stop", request),
+    lookup: async (operationId) => (await host.request("execution/getStopReceipt", { operationId })).receipt,
+    warn: (error) => logger.warn("Could not recover stop receipt", { error }),
+    report: (receipt) => {
+      if (!receipt || receipt.status === "interrupted") {
+        toast.warning(i18n.t("conversation.overview.stopUnconfirmed"));
+        return;
+      }
+      const failed = receipt.results.filter((r) => r.state === "failed" || r.state === "unconfirmed");
+      const stopped = receipt.results.filter((r) => r.state === "stopped").length;
+      if (failed.length)
+        toast.warning(i18n.t("conversation.overview.stoppedAllPartial", { stopped, failed: failed.length }), {
+          description: failed.map((r) => [r.id, r.reason].join(" · ")).join("\n"),
+        });
+      else toast(i18n.t("conversation.overview.stopRecovered", { count: receipt.results.length }));
+    },
+  });
+  ctx.effect(() => () => stops.dispose());
+  host.onConnected(() => void stops.reconnect());
+  const stop = async (request: Parameters<typeof stops.stop>[0]) => {
+    const receipt = await stops.stop(request);
+    if (receipt.durable === false) toast.warning(i18n.t("conversation.overview.stopNotRecorded"));
+    return receipt;
+  };
   const pinningSessions = new Set<SessionId>();
   const stopSessionRun = async (sessionId: SessionId): Promise<Outcome> => {
     try {
-      const { results } = await host.request("execution/stop", {
+      const { results } = await stop({
         scope: "session",
         sessionId,
         includeDescendants: true,
@@ -307,7 +334,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onToggleArchive: (sessionId, archived) =>
           void ctx.commands.run("sessions.toggleArchive", { sessionId, archived }),
         onStopTurn: stopSessionRun,
-        onStopAllTurns: () => host.request("execution/stop", { scope: "all" }),
+        onStopAllTurns: () => stop({ scope: "all" }),
         onCopy: copy,
         onInsertSuggestion: (projectId, text) => {
           if (composerService === undefined) return;

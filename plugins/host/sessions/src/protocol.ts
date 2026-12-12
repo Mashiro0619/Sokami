@@ -630,8 +630,8 @@ export type ItemDelta =
     };
 
 export type ExecutionStopRequest =
-  | { scope: "all" }
-  | { scope: "session"; sessionId: SessionId; includeDescendants: boolean };
+  | { scope: "all"; operationId?: string }
+  | { scope: "session"; sessionId: SessionId; includeDescendants: boolean; operationId?: string };
 export interface ExecutionStopResult {
   sessionId: SessionId;
   kind: "turn" | "compaction" | "job";
@@ -641,6 +641,9 @@ export interface ExecutionStopResult {
 }
 export interface ExecutionStopReceipt {
   operationId: string;
+  /** Settled only means that each target reported a result. Check individual states. */
+  status: "stopping" | "settled" | "interrupted";
+  durable?: false;
   results: ExecutionStopResult[];
 }
 
@@ -687,6 +690,7 @@ declare module "@sokami/contracts" {
 
   interface Methods {
     "execution/stop": { params: ExecutionStopRequest; result: ExecutionStopReceipt };
+    "execution/getStopReceipt": { params: { operationId: string }; result: { receipt: ExecutionStopReceipt | null } };
     "session/list": {
       params: Record<string, never>;
       result: { sessions: SessionSummary[]; actions: SessionActionPolicy };

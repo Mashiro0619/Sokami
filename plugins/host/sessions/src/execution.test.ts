@@ -17,6 +17,24 @@ test("a timeout does not count as a confirmed stop and other stop requests retai
   assert.equal((await other).results[0]?.state, "stopped");
   assert.equal(coordinator.stopping(sessionId), false);
 });
+
+test("a sole timeout keeps the scope locked until the target actually exits", async () => {
+  const sessionId = newId("ses"),
+    gate = Promise.withResolvers<boolean>();
+  const coordinator = new ExecutionCoordinator();
+  const expired = await coordinator.stop(
+    [{ sessionId, kind: "job", id: "background", stop: () => gate.promise }],
+    undefined,
+    5,
+  );
+  assert.equal(expired.status, "stopping");
+  assert.equal(expired.results[0]?.state, "unconfirmed");
+  assert.equal(coordinator.stopping(sessionId), true);
+  gate.resolve(true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(coordinator.stopping(sessionId), false);
+  assert.equal(expired.results[0]?.state, "unconfirmed");
+});
 test("membership cycles terminate and unrelated sessions are excluded", () => {
   const root = newId("ses"),
     child = newId("ses"),

@@ -30,6 +30,7 @@ import { queueBlocked } from "./migrations/0013-queue-blocked.ts";
 import { sendReceipts } from "./migrations/0014-send-receipts.ts";
 import { historyTimeline } from "./migrations/0015-history-timeline.ts";
 import { eventOutline } from "./migrations/0016-event-outline.ts";
+import { executionStop } from "./migrations/0017-execution-stop.ts";
 import { sessionCreateSchema } from "./rpc.ts";
 import { createTurnRunner } from "./run-turn.ts";
 import { SessionService } from "./service.ts";
@@ -76,6 +77,7 @@ test("worktree ownership migration recovers known borrowers and refuses uncertai
     db.exec(sendReceipts.sql);
     db.exec(historyTimeline.sql);
     db.exec(eventOutline.sql);
+    db.exec(executionStop.sql);
     const draft = db.prepare("SELECT * FROM sessions_draft WHERE target_id='owner'").get();
     assert.equal(draft?.revision, 5);
     assert.equal(draft?.text, "pending");
@@ -351,6 +353,7 @@ test("TurnRunner + SessionService enforce post-step subagent delivery, StopGate 
     sendReceipts,
     historyTimeline,
     eventOutline,
+    executionStop,
   ]);
   const store = createSessionStore(ctx.storage);
 
@@ -561,6 +564,7 @@ test("SessionService drains steer enqueued during onTurnFinishing, allows enqueu
     sendReceipts,
     historyTimeline,
     eventOutline,
+    executionStop,
   ]);
   const store = createSessionStore(ctx.storage);
 
@@ -780,6 +784,7 @@ test("auto-started steer keeps Step 1 tools enabled, blocked steer does not drop
     sendReceipts,
     historyTimeline,
     eventOutline,
+    executionStop,
   ]);
   const store = createSessionStore(ctx.storage);
 

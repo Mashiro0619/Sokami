@@ -31,6 +31,7 @@ import { queueBlocked } from "./migrations/0013-queue-blocked.ts";
 import { sendReceipts } from "./migrations/0014-send-receipts.ts";
 import { historyTimeline } from "./migrations/0015-history-timeline.ts";
 import { eventOutline } from "./migrations/0016-event-outline.ts";
+import { executionStop } from "./migrations/0017-execution-stop.ts";
 import { createSessionStore } from "./store.ts";
 
 function baseRequest(overrides: Partial<ModelRequest> = {}): ModelRequest {
@@ -259,6 +260,7 @@ test("warm compaction accounts for usage before adoption without changing the ac
     sendReceipts,
     historyTimeline,
     eventOutline,
+    executionStop,
   ]);
   const store = createSessionStore(ctx.storage);
   const providerId = newId("mpr", 1);
@@ -455,6 +457,7 @@ test("store.fork strips inherited session.forked/worktree/meta_updated, projects
     sendReceipts,
     historyTimeline,
     eventOutline,
+    executionStop,
   ]);
   const store = createSessionStore(ctx.storage);
   const parentId = newId("ses", 10);

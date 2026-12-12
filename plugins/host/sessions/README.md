@@ -30,7 +30,9 @@ Hook 拦截的 Steer 或排队消息保留原 ID、正文、附件及 `blockedRe
 
 桌面本地调用 `execution/stop`。传 `{ scope: "session", sessionId, includeDescendants }` 停止指定范围，传 `{ scope: "all" }` 停止 Host 当前的所有 Agent 任务。Host 先固定目标，在该范围内阻止启动新轮次和派生子会话，再中止启动钩子、模型、外部执行器、手动压缩与插件登记的后台命令。用户自行打开的交互终端独立管理。未派发消息暂停并保留。
 
-响应携带 `operationId` 和逐项 `results`。每项记录会话、任务类型、任务 ID 与 `stopped`、`alreadyEnded`、`failed` 或 `unconfirmed`。五秒内未确认的任务单独列出。连接断开无回执时需重连核对，不能由请求发出推断停止成功。操作标识当前仅供本次回执关联。
+可传 UUID 形式的 `operationId`。同 ID 同范围再次请求只能取回原先的结果，不能停止后来创建的任务。范围不符返回 `execution.operation_conflict`。本地客户端也可以用 `execution/getStopReceipt` 传入该 ID，只读查询 `{ receipt }`。未知 ID 返回 null。
+
+回执中的 `status` 为 stopping、settled 或 interrupted。逐项 `results` 记录会话、任务类型、任务 ID 与 stopped、alreadyEnded、failed 或 unconfirmed。超过五秒先返回当前结果，继续等待实际退出并更新原回执。全部返回结果后才释放范围锁，settled 仍可能含失败项。Host 重启后未完成的记录转为 interrupted，不能据此认定外部进程退出。回执落库失败时仍尝试停止，返回 `durable: false`，仅在当前进程中暂存最近 256 份这类结果。
 
 ## 服务
 

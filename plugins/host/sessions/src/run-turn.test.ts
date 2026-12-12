@@ -937,6 +937,93 @@ test("the params schemas hold the documented limits", async (t) => {
   );
 });
 
+test("a lost stop reply cannot capture later jobs and is recoverable through restart", async (t) => {
+  const h = await mount(t);
+  const session = h.create(h.addModel());
+  const operationId = crypto.randomUUID(),
+    request = { scope: "all", operationId };
+  let invoked = 0;
+  const gate = Promise.withResolvers<boolean>();
+  const off = h.ctx.sessions.registerExecutionProvider(() => [
+    {
+      kind: "job",
+      id: "one",
+      sessionId: session.id,
+      stop: async () => {
+        invoked++;
+        return gate.promise;
+      },
+    },
+  ]);
+  const work = h.callAsync("execution/stop", request);
+  const pending = h.call("execution/getStopReceipt", { operationId }).receipt;
+  assert.equal(pending?.status, "stopping");
+  assert.equal(pending?.results[0]?.id, "one");
+  assert.deepEqual(await h.callAsync("execution/stop", request), pending);
+  assert.equal(invoked, 1);
+  gate.resolve(true);
+  const receipt = await work;
+  assert.equal(receipt.status, "settled");
+  assert.equal(receipt.results[0]?.state, "stopped");
+  off();
+  h.ctx.sessions.registerExecutionProvider(() => [
+    {
+      kind: "job",
+      id: "new",
+      sessionId: session.id,
+      stop: async () => {
+        invoked++;
+        return true;
+      },
+    },
+  ]);
+  assert.deepEqual(await h.callAsync("execution/stop", request), receipt);
+  assert.equal(invoked, 1);
+  await assert.rejects(
+    h.callAsync("execution/stop", { scope: "session", operationId, sessionId: session.id, includeDescendants: false }),
+    { code: "execution.operation_conflict" },
+  );
+  const interruptedId = crypto.randomUUID();
+  h.ctx.storage
+    .prepare("INSERT INTO sessions_execution_stop VALUES (?, 'all', 1, 'stopping', ?)")
+    .run(interruptedId, JSON.stringify(pending?.results));
+  await h.dispose();
+  const fresh = await mount(t, { root: h.root });
+  assert.deepEqual(fresh.call("execution/getStopReceipt", { operationId }).receipt, receipt);
+  const interrupted = fresh.call("execution/getStopReceipt", { operationId: interruptedId }).receipt;
+  assert.equal(interrupted?.status, "interrupted");
+  assert.equal(interrupted?.results[0]?.state, "unconfirmed");
+  assert.equal(interrupted?.results[0]?.reason, "host_restarted");
+  assert.notEqual(fresh.rpc.methods.get("execution/getStopReceipt")?.allowRemote, true);
+});
+
+test("unavailable receipt storage never prevents the stop itself", async (t) => {
+  const h = await mount(t),
+    session = h.create(h.addModel());
+  const operationId = crypto.randomUUID();
+  h.exec(
+    "CREATE TRIGGER no_journal BEFORE INSERT ON sessions_execution_stop BEGIN SELECT RAISE(ABORT,'disk full'); END",
+  );
+  let calls = 0;
+  h.ctx.sessions.registerExecutionProvider(() => [
+    {
+      kind: "job",
+      sessionId: session.id,
+      id: "job",
+      stop: async () => {
+        calls++;
+        return true;
+      },
+    },
+  ]);
+  const request = { operationId, scope: "all" };
+  const receipt = await h.callAsync("execution/stop", request);
+  assert.equal(receipt.durable, false);
+  assert.equal(receipt.results[0]?.state, "stopped");
+  assert.deepEqual(await h.callAsync("execution/stop", request), receipt);
+  assert.equal(calls, 1);
+});
+
 test("execution stop freezes the full session tree, reports individual failures and excludes other roots", async (t) => {
   const h = await mount(t);
   const model = h.addModel();
