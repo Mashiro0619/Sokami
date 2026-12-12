@@ -29,19 +29,17 @@ import {
   type ManagedWorktreeCreateResult,
   type ManagedWorktreeInspectResult,
   type ManagedWorktreeIntegrateResult,
+  type WorktreeRemoval,
 } from "./protocol.ts";
 import { runGit } from "./runner.ts";
 import { stagedMessageContext, stagedSnapshot, verifyStagedSnapshot } from "./staged-message.ts";
 import {
-  backupWorktreeRef,
   checkBranchIntegrated,
   computeWorktreeHashPort,
   copyWorktreeIgnoredFiles,
   deleteBranchCas,
-  drainWorktreeTrash,
-  stageWorktreeToTrash,
-  stopFsmonitorDaemon,
 } from "./worktree-extras.ts";
+import { removeRegisteredWorktree } from "./worktree-removal.ts";
 
 const MAX_UNTRACKED_DIFF_BYTES = 2 * 1024 * 1024;
 
@@ -1114,10 +1112,10 @@ export class GitService extends Service {
     return result;
   }
 
-  async removeWorktree(projectId: ProjectId, targetPath: string, force = false): Promise<void> {
+  async removeWorktree(projectId: ProjectId, targetPath: string, force = false): Promise<WorktreeRemoval> {
     const root = await this.requireRepoRoot(projectId);
     const commonDir = await this.resolveRepoCommonDir(root);
-    await this.withRepoLease(canonicalFsKey(commonDir), async () => {
+    return this.withRepoLease(canonicalFsKey(commonDir), async () => {
       const knownWorktrees = await this.worktrees(projectId);
       const targetKey = canonicalFsKey(targetPath);
       const matched = knownWorktrees.find((item) => canonicalFsKey(item.path) === targetKey);
@@ -1131,17 +1129,10 @@ export class GitService extends Service {
         throw new SokamiError(GitErrorCode.invalidArgs, "Cannot remove the main or active project repository worktree");
       }
 
-      await this.withRemovalLease(projectId, matched.path, undefined, async (markRemoved, check) => {
-        await stopFsmonitorDaemon(matched.path);
-        check();
-        const args = force
-          ? ["--git-dir", commonDir, "worktree", "remove", "--force", "--", matched.path]
-          : ["--git-dir", commonDir, "worktree", "remove", "--", matched.path];
-        const res = await runGit(args, { cwd: commonDir });
-        if (res.code !== 0) {
-          throw new SokamiError(GitErrorCode.commandFailed, cleanGitErr(res.stderr, "git worktree remove failed"));
-        }
+      return this.withRemovalLease(projectId, matched.path, undefined, async (markRemoved, check) => {
+        const result = await removeRegisteredWorktree(commonDir, matched, force, false, check);
         markRemoved();
+        return result;
       });
     });
   }
@@ -1157,7 +1148,6 @@ export class GitService extends Service {
     const mainRoot = await this.requireRepoRoot(projectId);
     const commonDir = await this.resolveRepoCommonDir(mainRoot);
     const leaseKey = canonicalFsKey(commonDir);
-    void drainWorktreeTrash(commonDir);
 
     const created = await this.withRepoLease(leaseKey, async () => {
       const mainStatus = await this.status(projectId);
@@ -2347,7 +2337,7 @@ export class GitService extends Service {
   /**
    * Removes a managed worktree with strict pool ownership & symlink/junction guards: verifies non-main registration
    * strictly inside the managed pool, checks all ancestors for symlinks, verifies clean status (unless `force`),
-   * runs via `--git-dir <commonDir>` from `commonDir` to avoid Windows handle locks, prunes, and only deletes
+   * backs up forced removal and only deletes
    * `sokami/*` branches.
    */
   async cleanupManagedWorktree(
@@ -2360,10 +2350,9 @@ export class GitService extends Service {
       forceDeleteBranch?: boolean;
       baseBranch?: string;
     },
-  ): Promise<{ ok: true; branchDeleted: boolean; backupRef?: string; integrationReason?: string }> {
+  ): Promise<WorktreeRemoval & { branchDeleted: boolean; integrationReason?: string }> {
     const mainRoot = await this.requireRepoRoot(projectId);
     const commonDir = await this.resolveRepoCommonDir(mainRoot);
-    void drainWorktreeTrash(commonDir);
     return this.withRepoLease(canonicalFsKey(commonDir), async () => {
       const knownWorktrees = await this.worktrees(projectId);
       const targetKey = canonicalFsKey(input.path);
@@ -2395,77 +2384,20 @@ export class GitService extends Service {
       return this.withRemovalLease(projectId, matched.path, input.ownerSessionId, async (markRemoved, check) => {
         // Ancestor + leaf NTFS junction / symbolic link guard: never recursively delete through a symlink!
         await assertNoSymlinkBetween(poolRoot, matched.path);
-        const lst = await lstat(matched.path).catch(() => null);
-
-        if (input.force !== true && lst !== null) {
-          const wtStatus = await this.status(projectId, matched.path);
-          const dirtyCount =
-            wtStatus.staged.length + wtStatus.unstaged.length + wtStatus.untracked.length + wtStatus.conflicted.length;
-          if (dirtyCount > 0) {
-            throw new SokamiError(
-              GitErrorCode.dirtyWorktree,
-              `Worktree has ${dirtyCount} uncommitted or untracked file(s); commit, integrate, or pass force=true`,
-            );
-          }
-        }
-
-        // Record recoverable safety ref before `--force` removal/branch discard.
-        let backupRef: string | undefined;
-        if (
-          (input.force === true || input.forceDeleteBranch === true) &&
-          matched.branch !== null &&
-          matched.branch.startsWith("sokami/")
-        ) {
-          const saved = await backupWorktreeRef(commonDir, matched.branch).catch(() => null);
-          if (saved !== null) backupRef = saved;
-        }
-
-        // Stop Git fsmonitor daemon before staging or deleting directory on Windows.
-        if (lst !== null) {
-          await stopFsmonitorDaemon(matched.path);
-        }
-
-        // Unlock locked worktree before trashing/removing/pruning when `force: true` so `git worktree prune` cleans it.
-        let unlockOk = !matched.locked;
-        if (matched.locked && input.force === true) {
-          const unlockRes = await runGit(["--git-dir", commonDir, "worktree", "unlock", "--", matched.path], {
-            cwd: commonDir,
-          }).catch(() => ({ code: 1, stdout: "", stderr: "" }));
-          unlockOk = unlockRes.code === 0;
-        }
-
-        // Fast same-volume atomic rename into `<commonDir>/sokami-trash/` + async drain; fall back to `git worktree remove`.
-        // Never trash a still-locked worktree directly, or `git worktree prune` will leave orphaned locked metadata.
-        check();
-        const staged =
-          unlockOk && lst !== null
-            ? await stageWorktreeToTrash(commonDir, matched.path, basename(matched.path))
-            : false;
-        if (!staged) {
-          const removeArgs =
-            input.force === true
-              ? ["--git-dir", commonDir, "worktree", "remove", "--force", "--force", "--", matched.path]
-              : ["--git-dir", commonDir, "worktree", "remove", "--", matched.path];
-          check();
-          const remRes = await runGit(removeArgs, { cwd: commonDir, timeoutMs: 60_000 });
-          if (remRes.code !== 0) {
-            throw new SokamiError(GitErrorCode.commandFailed, cleanGitErr(remRes.stderr, "git worktree remove failed"));
-          }
-        }
+        const result = await removeRegisteredWorktree(
+          commonDir,
+          matched,
+          input.force === true,
+          input.deleteBranch === true && input.forceDeleteBranch === true,
+          check,
+        );
         markRemoved();
-        await runGit(["--git-dir", commonDir, "worktree", "prune"], { cwd: commonDir }).catch(() => {});
 
         let branchDeleted = false;
         let integrationReason: string | undefined;
         if (input.deleteBranch === true && matched.branch !== null && matched.branch.startsWith("sokami/")) {
           if (input.force === true || input.forceDeleteBranch === true) {
-            branchDeleted = await deleteBranchCas(commonDir, matched.branch);
-            if (!branchDeleted) {
-              const brRes = await runGit(["--git-dir", commonDir, "branch", "-D", "--", matched.branch], {
-                cwd: commonDir,
-              });
-              branchDeleted = brRes.code === 0;
-            }
+            branchDeleted = await deleteBranchCas(commonDir, matched.branch, matched.head);
           } else {
             // Worktrunk 6-step squash-aware integration cascade -> atomic CAS branch delete!
             const mainStatus = await this.status(projectId);
@@ -2476,21 +2408,15 @@ export class GitService extends Service {
                   ? mainStatus.branch
                   : (mainStatus.headSha ?? "HEAD");
             const check = await checkBranchIntegrated(commonDir, matched.branch, targetRef);
-            if (check.integrated) {
+            if (check.integrated && check.branchSha === matched.head) {
               integrationReason = check.reason;
               branchDeleted = await deleteBranchCas(commonDir, matched.branch, check.branchSha);
-            } else {
-              const brRes = await runGit(["--git-dir", commonDir, "branch", "-d", "--", matched.branch], {
-                cwd: commonDir,
-              });
-              branchDeleted = brRes.code === 0;
             }
           }
         }
         return {
-          ok: true,
+          ...result,
           branchDeleted,
-          ...(backupRef !== undefined ? { backupRef } : {}),
           ...(integrationReason !== undefined ? { integrationReason } : {}),
         };
       });

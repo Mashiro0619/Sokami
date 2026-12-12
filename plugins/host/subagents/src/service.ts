@@ -1264,7 +1264,7 @@ export class SubagentService extends Service {
             force: {
               type: "boolean",
               description:
-                "Force removal even if the worktree has uncommitted/untracked files or unmerged commits (default false).",
+                "Back up HEAD, index and working files before removing a dirty or unmerged worktree. Fails if backup is unavailable (default false).",
             },
           },
         },
@@ -1314,6 +1314,8 @@ export class SubagentService extends Service {
             worktreePath: wt.path,
             branch: wt.branch,
             branchDeleted: res.branchDeleted,
+            ...(res.backupPath ? { backupPath: res.backupPath } : {}),
+            ...(res.backupRef ? { backupRef: res.backupRef } : {}),
           };
           return {
             content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],

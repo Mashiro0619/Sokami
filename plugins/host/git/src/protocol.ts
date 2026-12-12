@@ -82,6 +82,12 @@ export interface GitWorktreeInfo {
   readonly prunable: boolean;
 }
 
+export interface WorktreeRemoval {
+  readonly ok: true;
+  readonly backupRef?: string;
+  readonly backupPath?: string;
+}
+
 export type GitIntegrateStrategy = "merge" | "squash" | "cherry_pick" | "patch";
 
 export interface ManagedWorktreeCreateResult {
@@ -192,7 +198,7 @@ declare module "@sokami/contracts" {
     };
     "git/removeWorktree": {
       params: { projectId: ProjectId; path: string; force?: boolean };
-      result: { ok: true };
+      result: WorktreeRemoval;
     };
     "git/createManagedWorktree": {
       params: { projectId: ProjectId; baseRef?: string; slug?: string };
@@ -221,7 +227,7 @@ declare module "@sokami/contracts" {
         forceDeleteBranch?: boolean;
         baseBranch?: string;
       };
-      result: { ok: true; branchDeleted: boolean; backupRef?: string; integrationReason?: string };
+      result: WorktreeRemoval & { branchDeleted: boolean; integrationReason?: string };
     };
   }
 }

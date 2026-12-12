@@ -298,10 +298,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
   ctx.rpc.method("git/removeWorktree", {
     params: removeWorktreeSchema,
-    handler: async ({ projectId, path, force }) => {
-      await service.removeWorktree(projectId, path, force);
-      return { ok: true as const };
-    },
+    handler: ({ projectId, path, force }) => service.removeWorktree(projectId, path, force),
   });
   ctx.rpc.method("git/createManagedWorktree", {
     params: createManagedWorktreeSchema,

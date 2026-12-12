@@ -231,7 +231,7 @@ export function SubagentHeader({
       if (cleanupAfter) {
         try {
           // `patch` preserves uncommitted edits in the worktree directory (requires `force: true` to remove after applying);
-          // `squash` / `cherry_pick` / `patch` leave a non-ancestor `sokami/*` branch that requires `git branch -D`.
+          // For non-ancestor results, ask the Host to pin the source commit before conditional branch deletion.
           const cleaned = await onCleanupWorktree(
             session.id,
             projectId,

@@ -15,6 +15,7 @@ import type { GitIntegrateStrategy } from "@sokami/host-git/protocol";
 import type {} from "@sokami/host-sessions/protocol";
 import type { SubagentInfo } from "@sokami/host-subagents/protocol";
 import { createStore, type Source } from "@sokami/store";
+import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
 import { SubagentApprovalNotice, SubagentHeader } from "./components/subagent-bar.tsx";
 import { type SubagentsSettingsInjected, SubagentsSettingsSection } from "./components/subagents-settings-section.tsx";
@@ -189,6 +190,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
             force,
             ...(forceDeleteBranch === undefined ? {} : { forceDeleteBranch }),
           });
+          if (result.backupPath)
+            toast.info(ctx.i18n.t("subagents.worktree.backup", { path: result.backupPath }), {
+              duration: 15000,
+              closeButton: true,
+            });
           return { branchDeleted: result.branchDeleted };
         },
       }),

@@ -1,10 +1,10 @@
 // Worktrunk-grade Git worktree helpers: deterministic hash ports, `.worktreeinclude` COW copy with mtime preservation,
-// fsmonitor daemon shutdown, same-volume atomic trash staging + async drain, `--force` safety ref backups,
+// fsmonitor daemon shutdown,
 // 6-step squash-aware integration detection, atomic CAS branch deletion, and SHA-256 approved worktree hooks.
 
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { copyFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, utimes } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readdir, readFile, realpath, utimes } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { runGit } from "./runner.ts";
 
@@ -12,7 +12,6 @@ const WORKTREE_PORT_MIN = 10_000;
 const WORKTREE_PORT_RANGE = 10_000;
 const MAX_PATCH_ID_COMMITS = 500;
 const MAX_COPY_IGNORED_FILES = 20_000;
-const TRASH_DIR_NAME = "sokami-trash";
 const VCS_EXCLUDED_SEGMENTS = new Set([".git", ".hg", ".svn", ".sokami-worktrees"]);
 
 /**
@@ -217,76 +216,6 @@ export async function stopFsmonitorDaemon(worktreePath: string): Promise<void> {
   }).catch(() => {});
 }
 
-/**
- * Atomically moves `worktreePath` into `<commonDir>/sokami-trash/<label>-<ts>-<rand>` (instant on same volume)
- * and kicks off an unref'd background drain so worktree cleanup never blocks on giant `node_modules/` deletion.
- * Returns `false` if rename fails (e.g. cross-volume legacy pool or open file lock) so caller falls back to `git worktree remove`.
- */
-export async function stageWorktreeToTrash(commonDir: string, worktreePath: string, label: string): Promise<boolean> {
-  const trashRoot = join(commonDir, TRASH_DIR_NAME);
-  await mkdir(trashRoot, { recursive: true });
-  const safeLabel =
-    label
-      .replace(/[^a-zA-Z0-9._-]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 32) || "wt";
-  const stagedPath = join(trashRoot, `${safeLabel}-${Date.now()}-${randomBytes(4).toString("hex")}`);
-  try {
-    await rename(worktreePath, stagedPath);
-  } catch {
-    return false;
-  }
-
-  // Drain staged directory (and any lingering trash entries) asynchronously without keeping the event loop alive.
-  const timer = setTimeout(() => {
-    void drainWorktreeTrash(commonDir);
-  }, 0);
-  timer.unref?.();
-  return true;
-}
-
-export async function drainWorktreeTrash(commonDir: string, attempt = 0): Promise<void> {
-  const trashRoot = join(commonDir, TRASH_DIR_NAME);
-  const entries = await readdir(trashRoot).catch(() => [] as string[]);
-  let retryableFailure = false;
-  for (const entry of entries) {
-    const abs = join(trashRoot, entry);
-    try {
-      await rm(abs, { recursive: true, force: true });
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException)?.code;
-      if (code === "EBUSY" || code === "EPERM" || code === "ENOTEMPTY") {
-        retryableFailure = true;
-      }
-    }
-  }
-  if (retryableFailure && attempt < 3) {
-    const timer = setTimeout(
-      () => {
-        void drainWorktreeTrash(commonDir, attempt + 1);
-      },
-      500 * (attempt + 1),
-    );
-    timer.unref?.();
-  }
-}
-
-/**
- * Records a recoverable ref under `refs/sokami-backup/<branch>` before `--force` removal/discard of a managed worktree.
- */
-export async function backupWorktreeRef(commonDir: string, branch: string): Promise<string | null> {
-  const shaRes = await runGit(["--git-dir", commonDir, "rev-parse", "--verify", `refs/heads/${branch}`], {
-    cwd: commonDir,
-    readOnly: true,
-  });
-  if (shaRes.code !== 0) return null;
-  const sha = shaRes.stdout.trim();
-  if (!/^[0-9a-f]{40,64}$/i.test(sha)) return null;
-  const backupRef = `refs/sokami-backup/${branch}`;
-  const upd = await runGit(["--git-dir", commonDir, "update-ref", backupRef, sha], { cwd: commonDir });
-  return upd.code === 0 ? backupRef : null;
-}
-
 export type BranchIntegrationReason =
   | "same_commit"
   | "ancestor"
@@ -444,18 +373,10 @@ export async function checkBranchIntegrated(
 }
 
 /**
- * Atomic Compare-And-Swap branch ref deletion: deletes `refs/heads/<branch>` ONLY if it still points to `expectedSha`.
+ * Atomic Compare-And-Swap branch ref deletion: deletes `refs/heads/<branch>` ONLY if it still points to the verified commit.
  */
-export async function deleteBranchCas(commonDir: string, branch: string, expectedSha?: string): Promise<boolean> {
-  let sha = expectedSha;
-  if (sha === undefined || !/^[0-9a-f]{40,64}$/i.test(sha)) {
-    const rev = await runGit(["--git-dir", commonDir, "rev-parse", "--verify", `refs/heads/${branch}`], {
-      cwd: commonDir,
-      readOnly: true,
-    });
-    if (rev.code !== 0) return false;
-    sha = rev.stdout.trim();
-  }
+export async function deleteBranchCas(commonDir: string, branch: string, sha: string): Promise<boolean> {
+  if (!/^[0-9a-f]{40,64}$/i.test(sha)) return false;
   const del = await runGit(["--git-dir", commonDir, "update-ref", "-d", `refs/heads/${branch}`, sha], {
     cwd: commonDir,
   });

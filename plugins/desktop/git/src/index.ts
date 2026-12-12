@@ -11,6 +11,7 @@ import type {} from "@sokami/desktop-sessions";
 import type {} from "@sokami/host-changes/protocol";
 import type {} from "@sokami/host-git/protocol";
 import type {} from "@sokami/host-workspace/protocol";
+import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
 import { createCommitDrafts } from "./commit-drafts.ts";
 import { type GitPanelActions, GitPanelTab, type GitPanelTabDeps } from "./components/git-panel-tab.tsx";
@@ -141,7 +142,16 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     worktrees: async (projectId) => (await host.request("git/worktrees", { projectId })).worktrees,
     createWorktree: (projectId, input) => host.request("git/createWorktree", { projectId, ...input }),
     removeWorktree: async (projectId, path, force) => {
-      await host.request("git/removeWorktree", { projectId, path, ...(force !== undefined ? { force } : {}) });
+      const result = await host.request("git/removeWorktree", {
+        projectId,
+        path,
+        ...(force !== undefined ? { force } : {}),
+      });
+      if (result.backupPath)
+        toast.info(i18n.t("git.toast.worktreeBackup", { path: result.backupPath }), {
+          duration: 15000,
+          closeButton: true,
+        });
     },
     openExternal: (path) => panel.openInPreferredIde(path),
     openInEditor: (projectId, relPath) => {

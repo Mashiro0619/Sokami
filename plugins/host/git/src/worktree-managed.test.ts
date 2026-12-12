@@ -58,7 +58,7 @@ describe("host-git managed worktrees", () => {
       assert.match(created.branch, /^sokami\/feature-x-/);
       assert.ok(existsSync(created.path));
 
-      // Force can discard Git changes but cannot release a live workspace holder.
+      // Forced removal must never release a live workspace holder.
       const released: boolean[] = [];
       const off = ctx.on("git/prepareWorktreeRemoval", ({ contains, block, onRelease }) => {
         if (contains(join(created.path, "nested"))) block("active terminal");
@@ -179,7 +179,18 @@ describe("host-git managed worktrees", () => {
         () => service.cleanupManagedWorktree(projectId, { path: manualWt, deleteBranch: true, force: true }),
         /outside Sokami managed pool/,
       );
-      await service.removeWorktree(projectId, manualWt, true);
+      git(repo, "update-ref", "refs/sokami-backup", "HEAD");
+      await assert.rejects(() => service.removeWorktree(projectId, manualWt, true), /sokami-backup/);
+      assert.equal(readFileSync(join(manualWt, "uncommitted-manual.txt"), "utf8"), "keep user branch safe\n");
+      assert.equal(git(manualWt, "branch", "--show-current"), "user-feature");
+      git(repo, "update-ref", "-d", "refs/sokami-backup");
+      const manual = await service.removeWorktree(projectId, manualWt, true);
+      assert.ok(manual.backupPath);
+      assert.equal(
+        readFileSync(join(manual.backupPath, "files", "uncommitted-manual.txt"), "utf8"),
+        "keep user branch safe\n",
+      );
+      assert.equal(existsSync(manualWt), false);
 
       // 2. Dirty managed `sokami/*` worktree:
       //    - `patch` extracts committed + uncommitted + untracked edits directly without mutating the worktree.
@@ -429,7 +440,8 @@ describe("host-git managed worktrees", () => {
       writeFileSync(join(repo, "secret.ignored"), "do-not-copy\n", "utf8");
 
       const projectId = newId("prj", Date.now());
-      const service = new GitService(new Context(), {
+      const ctx = new Context();
+      const service = new GitService(ctx, {
         projects: {
           get: (id) =>
             id === projectId
@@ -484,19 +496,53 @@ describe("host-git managed worktrees", () => {
         `unexpected integrationReason: ${String(cleaned.integrationReason)}`,
       );
 
-      // Force cleanup records recoverable backup ref `refs/sokami-backup/<branch>`.
+      // Index, ignored and working files remain independently recoverable even when the branch is removed.
       const wtForce = await service.createManagedWorktree(projectId, { slug: "force-backup" });
       writeFileSync(join(wtForce.path, "unmerged.txt"), "discarded work\n", "utf8");
       await service.stage(projectId, { all: true, cwd: wtForce.path });
       await service.commit(projectId, "unmerged commit", false, wtForce.path);
       const expectedSha = git(wtForce.path, "rev-parse", "HEAD");
+      writeFileSync(join(wtForce.path, "unmerged.txt"), "staged version\n");
+      git(wtForce.path, "add", "--", "unmerged.txt");
+      writeFileSync(join(wtForce.path, "unmerged.txt"), "working version\r\n");
+      writeFileSync(join(wtForce.path, "secret.ignored"), "never stage me");
+      writeFileSync(join(wtForce.path, "untouched.bin"), Buffer.from([0, 255, 1]));
+      const indexLock = join(git(wtForce.path, "rev-parse", "--absolute-git-dir"), "index.lock");
+      writeFileSync(indexLock, "locked");
+      await assert.rejects(
+        () => service.cleanupManagedWorktree(projectId, { path: wtForce.path, force: true, deleteBranch: true }),
+        /index|lock/i,
+      );
+      assert.equal(readFileSync(join(wtForce.path, "unmerged.txt"), "utf8"), "working version\r\n");
+      rmSync(indexLock);
+      const changed = ctx.on("git/prepareWorktreeRemoval", ({ onCheck, block }) => {
+        onCheck(() => {
+          if (!existsSync(wtForce.path)) block("late occupant");
+        });
+      });
+      await assert.rejects(
+        () => service.cleanupManagedWorktree(projectId, { path: wtForce.path, force: true, deleteBranch: true }),
+        /late occupant/,
+      );
+      changed();
+      assert.equal(git(wtForce.path, "show", ":unmerged.txt"), "staged version");
+      assert.equal(readFileSync(join(wtForce.path, "unmerged.txt"), "utf8"), "working version\r\n");
       const forceCleaned = await service.cleanupManagedWorktree(projectId, {
         path: wtForce.path,
         deleteBranch: true,
         force: true,
       });
       assert.equal(forceCleaned.branchDeleted, true);
-      assert.equal(forceCleaned.backupRef, `refs/sokami-backup/${wtForce.branch}`);
+      assert.ok(forceCleaned.backupRef && forceCleaned.backupPath);
+      const manifest = JSON.parse(readFileSync(join(forceCleaned.backupPath, "backup.json"), "utf8"));
+      assert.equal(manifest.backupRef, forceCleaned.backupRef);
+      assert.equal(git(repo, "show", `${manifest.indexRef}:unmerged.txt`), "staged version");
+      const files = join(forceCleaned.backupPath, "files");
+      assert.equal(existsSync(join(files, ".git")), false);
+      assert.equal(readFileSync(join(files, "unmerged.txt"), "utf8"), "working version\r\n");
+      assert.equal(readFileSync(join(files, "secret.ignored"), "utf8"), "never stage me");
+      assert.deepEqual(readFileSync(join(files, "untouched.bin")), Buffer.from([0, 255, 1]));
+      assert.equal(existsSync(wtForce.path), false);
       assert.equal(git(repo, "rev-parse", forceCleaned.backupRef), expectedSha);
     } finally {
       rmSync(root, { recursive: true, force: true });
