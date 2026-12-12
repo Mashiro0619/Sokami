@@ -29,6 +29,7 @@ export interface WorkspaceListResult {
 }
 
 export type WorkspaceReadFileResult =
+  | { readonly kind: "missing"; readonly relPath: string; readonly path: string }
   | {
       readonly kind: "text";
       readonly relPath: string;

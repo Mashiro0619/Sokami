@@ -341,7 +341,7 @@ export class WorkspaceService extends Service {
   ): Promise<WorkspaceReadFileResult> {
     const target = this.resolveInsideProject(projectId, relPath, sessionId);
     if (!target.exists) {
-      throw new SokamiError(WorkspaceErrorCode.notFound, `File "${relPath}" does not exist`);
+      return { kind: "missing", relPath: target.relPath, path: toForwardSlashes(target.realPath) };
     }
     const canonicalPath = toForwardSlashes(target.realPath);
     const read = await readBoundedRegularFile(target.realPath, relPath, this.maxReadBytes);

@@ -318,7 +318,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       });
       focusWorkspace?.(row);
       openWorkspaceFile(projectId, relPath, sessionId ? { sessionId } : undefined);
-      copy.restore(row.content);
+      copy.restore(row.content, row.mtimeMs);
       await backups.flush();
     } else if (action === "export") {
       const content =

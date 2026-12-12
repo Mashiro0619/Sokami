@@ -13,6 +13,7 @@ const recordSchema = z
     hash: z.string().regex(/^[0-9a-f]{64}$/),
     bom: z.boolean(),
     lineEnding: z.enum(["lf", "crlf"]),
+    mtimeMs: z.number().exactOptional(),
     saved: z.string(),
     content: z.string(),
   })
@@ -163,6 +164,7 @@ export class DocumentBackups {
       ...copy.format,
       path: copy.path,
       hash: copy.version.hash,
+      ...(copy.mtimeMs !== undefined ? { mtimeMs: copy.mtimeMs } : {}),
       saved: copy.saved.toString(),
       content: copy.doc.toString(),
     };

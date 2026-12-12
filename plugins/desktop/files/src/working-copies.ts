@@ -34,8 +34,10 @@ export class WorkingCopy {
   saved: Text;
   doc: Text;
   revision = 0;
+  mtimeMs: number | undefined;
   private needsConfirmation = false;
-  restore(content: string) {
+  restore(content: string, mtimeMs?: number) {
+    this.mtimeMs = mtimeMs;
     this.doc = Text.of(content.split("\n"));
     this.needsConfirmation = true;
     this.revision++;
@@ -57,6 +59,7 @@ export class WorkingCopy {
     this.key = key;
     this.target = target;
     this.path = file.path;
+    this.mtimeMs = file.mtimeMs;
     this.saved = Text.of(file.text.split("\n"));
     this.doc = this.saved;
     this.format = { bom: file.bom, lineEnding: file.lineEnding };
@@ -97,6 +100,19 @@ export class WorkingCopy {
     this.publish();
     return true;
   }
+  prepareRecreation() {
+    this.conflict = {
+      ok: false,
+      conflict: true,
+      diskVersion: { kind: "missing" },
+      path: this.path,
+      relPath: this.target.relPath,
+      diskContent: "",
+      diskMtimeMs: 0,
+      format: this.format,
+    };
+    this.publish();
+  }
   dismissConflict() {
     this.conflict = null;
     this.publish();
@@ -126,6 +142,7 @@ export class WorkingCopy {
         }
         this.conflict = null;
         this.version = { kind: "file", hash: result.hash };
+        this.mtimeMs = result.mtimeMs;
         this.format = format;
         this.saved = submitted;
         this.needsConfirmation = false;

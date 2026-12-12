@@ -10,3 +10,5 @@
 - 读写编码：复用 `@sokami/text-io` 保持原文件 UTF-8 BOM 与 CRLF/LF 行尾，`readFile` 与 `writeFile` 均经 `lstat` + `O_NOFOLLOW` + `fstat` 分块有界读取（上限 `maxReadBytes`，默认 2 MiB），`writeFile` 同时校验保存前文件与待写入字节数不超过 `maxReadBytes` 防止自锁；编辑器必须提供读入时的规范绝对路径 `expectedPath`、原格式 `format` 与 `version`（文件字节 SHA-256 或已确认不存在）。路径变化拒写，内容或存在性不符返回含 `diskVersion` 和磁盘正文的冲突。同一规范路径的编辑器、文件工具和检查点写入共享进程内锁。确认覆盖时仍复核用户看到的版本，文件被删除后需明确选择重新创建。
 - 监听策略：仅对前端已展开目录与当前打开编辑器的父目录建立 `chokidar` 浅层监听（`depth: 0`），按完整路径段过滤越界路径（兼容 `..*` 文件名），绝不递归全量监听 `node_modules` 等大目录；按 120ms 防抖批量推送 `workspace/changed` 通知（携带 `projectId` 与可选 `sessionId`）。
 - 导出独立工作区：`workspace/exportSession` 将 `<dataDir>/workspaces/<sessionId>` 以 `verbatimSymlinks: true` 安全复制到用户选定的外部空目录，拒绝自我/父子嵌套及非空目标目录，避免删除原会话时误删已注册项目。
+
+`workspace/readFile` 在合法工作区内区分 `text`、`binary`、`too_large` 和 `missing`。文件消失时返回原相对路径和规范绝对目标，工作区不可访问与实际读取失败仍返回错误。

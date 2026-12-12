@@ -178,7 +178,10 @@ function CodeEditorTabView({
   const saving = Boolean(copy?.saving);
   const savingSlow = useLasting(saving);
   const saveConflict = copy?.conflict ?? null;
-  const [diskChangedNotice, setDiskChangedNotice] = useState(false);
+  const [diskNotice, setDiskNotice] = useState<
+    "changed" | "missing" | "binary" | "too_large" | "unreadable" | "moved" | null
+  >(null);
+  const [checkNonce, setCheckNonce] = useState(0);
   const [reloadConfirmOpen, setReloadConfirmOpen] = useState(false);
   const dirtyCloseCancelRef = useRef<HTMLButtonElement>(null);
   const [cursor, setCursor] = useState({ line: 1, col: 1, hasSelection: false });
@@ -234,21 +237,25 @@ function CodeEditorTabView({
       const existing = deps.copies.get(tabKey) ?? current.current;
       if (existing) {
         if (existing.saving || existing.path !== res.path || res.kind !== "text") {
-          setDiskChangedNotice(true);
+          setDiskNotice(existing.path !== res.path ? "moved" : res.kind !== "text" ? res.kind : "changed");
           return;
         }
         const unchanged = existing.version.kind === "file" && existing.version.hash === res.hash;
-        if (!discard && (unchanged || existing.dirty)) {
-          setDiskChangedNotice(!unchanged);
+        if (!discard && (unchanged || existing.dirty || existing.conflict)) {
+          setDiskNotice(unchanged ? null : "changed");
           return;
         }
         if (existing !== before || existing.revision !== revision) {
-          setDiskChangedNotice(!unchanged);
+          setDiskNotice(unchanged ? null : "changed");
           return;
         }
         if (discard) existing.discard();
       }
-      setDiskChangedNotice(false);
+      setDiskNotice(null);
+      if (res.kind === "missing") {
+        setLoaded({ status: "error", message: t("files.editor.disk.missing") });
+        return;
+      }
       if (res.kind !== "text") {
         setLoaded(res.kind === "binary" ? { ...res, status: "binary" } : { ...res, status: "too_large" });
         return;
@@ -264,7 +271,7 @@ function CodeEditorTabView({
       if (cancelled) return;
       const message = error instanceof Error ? error.message : String(error);
       if (current.current) {
-        setDiskChangedNotice(true);
+        setDiskNotice("unreadable");
         if (discard) deps.notifyReadError(message);
       } else setLoaded({ status: "error", message });
     });
@@ -281,6 +288,8 @@ function CodeEditorTabView({
     tabKey,
     activeWorkspacePath,
     reloadNonce,
+    checkNonce,
+    t,
     externalRev,
     deps,
   ]);
@@ -295,13 +304,19 @@ function CodeEditorTabView({
     };
   }, [active, connected, hasTarget, projectId, sessionId, relPath, activeWorkspacePath, deps]);
 
+  const incompatible = diskNotice === "binary" || diskNotice === "too_large" || diskNotice === "moved";
   const handleSave = useCallback(
     async (confirmed?: SaveConflict): Promise<boolean> => {
-      if (!copy || !connected || !hasTarget || copy.saving || (!copy.dirty && !confirmed)) return false;
+      if (!copy || !connected || !hasTarget || copy.saving || incompatible) return false;
+      if (!confirmed && diskNotice === "missing") {
+        copy.prepareRecreation();
+        return false;
+      }
+      if (!copy.dirty && !confirmed) return false;
       try {
         const clean = await copy.save(deps.writeFile, confirmed);
         if (clean) {
-          setDiskChangedNotice(false);
+          setDiskNotice(null);
           deps.notifySaved(relPath);
         }
         return clean;
@@ -310,7 +325,7 @@ function CodeEditorTabView({
         return false;
       }
     },
-    [copy, connected, hasTarget, deps, relPath],
+    [copy, connected, hasTarget, deps, relPath, diskNotice, incompatible],
   );
   saveFnRef.current = handleSave;
 
@@ -513,7 +528,7 @@ function CodeEditorTabView({
                 <TooltipContent>{t("files.editor.quoteSelection")}</TooltipContent>
               </Tooltip>
 
-              {dirty || diskChangedNotice ? (
+              {dirty || diskNotice ? (
                 <Button type="button" variant="ghost" size="xs" onClick={saveAs}>
                   {t("files.editor.saveAs")}
                 </Button>
@@ -522,11 +537,15 @@ function CodeEditorTabView({
                 type="button"
                 variant={dirty ? "default" : "outline"}
                 size="xs"
-                disabled={!connected || saving || !dirty}
+                disabled={!connected || saving || incompatible || (!dirty && diskNotice !== "missing")}
                 onClick={() => void handleSave()}
               >
                 {savingSlow ? <Spinner className="size-3" /> : <Save className="size-3" />}
-                <span>{saving ? t("files.editor.saving") : t("files.editor.save")}</span>
+                <span>
+                  {saving
+                    ? t("files.editor.saving")
+                    : t(diskNotice === "missing" ? "files.conflict.recreate" : "files.editor.save")}
+                </span>
               </Button>
             </>
           ) : null}
@@ -545,27 +564,39 @@ function CodeEditorTabView({
       </div>
 
       {/* External disk update notice while local buffer is dirty */}
-      {diskChangedNotice ? (
+      {diskNotice ? (
         <Alert variant="warning" className="rounded-none border-x-0 border-t-0 py-1.5">
           <AlertTriangle aria-hidden="true" />
           <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="text-foreground">{t("files.editor.diskChangedBanner")}</span>
+            <span className="min-w-0 break-words text-foreground">
+              {t(`files.editor.disk.${diskNotice}`)}
+              {copy?.mtimeMs !== undefined ? (
+                <span className="ml-1 text-muted-foreground">
+                  {t("files.editor.disk.baseTime", {
+                    time: new Date(copy.mtimeMs).toLocaleString(document.documentElement.lang || undefined),
+                  })}
+                </span>
+              ) : null}
+            </span>
             <div className="flex shrink-0 items-center gap-1">
               <Button
                 type="button"
                 variant="outline"
                 size="xs"
                 onClick={() => {
-                  if (dirty) setReloadConfirmOpen(true);
+                  if (diskNotice !== "changed") setCheckNonce((n) => n + 1);
+                  else if (dirty) setReloadConfirmOpen(true);
                   else setReloadNonce((n) => n + 1);
                 }}
               >
                 <RefreshCw className="size-3" />
-                <span>{t("files.editor.reload")}</span>
+                <span>{t(diskNotice === "changed" ? "files.editor.reload" : "files.tree.retry")}</span>
               </Button>
-              <Button type="button" variant="ghost" size="xs" onClick={() => setDiskChangedNotice(false)}>
-                {t("files.editor.ignore")}
-              </Button>
+              {diskNotice === "changed" ? (
+                <Button type="button" variant="ghost" size="xs" onClick={() => setDiskNotice(null)}>
+                  {t("files.editor.ignore")}
+                </Button>
+              ) : null}
             </div>
           </AlertDescription>
         </Alert>
@@ -722,7 +753,7 @@ function CodeEditorTabView({
               ) : null}
               <Button
                 variant="destructive"
-                disabled={saving || !connected}
+                disabled={saving || !connected || incompatible}
                 onClick={() => void handleSave(saveConflict)}
               >
                 {savingSlow ? <Spinner className="size-3.5" /> : null}
@@ -746,7 +777,7 @@ function CodeEditorTabView({
         confirmVariant="destructive"
         className="sm:max-w-md"
         onConfirm={() => {
-          setDiskChangedNotice(false);
+          setDiskNotice(null);
           setReloadNonce((n) => n + 1);
         }}
       />

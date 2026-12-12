@@ -150,3 +150,36 @@ test("in-progress conflict edits belong to the working copy before save, export 
   );
   assert.equal(copy.dirty, false);
 });
+
+test("working copies retain the original file timestamp until a save is confirmed", async () => {
+  const { copy, written } = harness();
+  assert.equal(copy.mtimeMs, 1);
+  copy.restore("recovered", 456);
+  await assert.rejects(
+    copy.save(async () => {
+      throw new Error("locked");
+    }),
+    /locked/,
+  );
+  assert.equal(copy.mtimeMs, 456);
+  await copy.save(async () => written);
+  assert.equal(copy.mtimeMs, written.mtimeMs);
+});
+
+test("a clean deleted document needs explicit absent-file confirmation", async () => {
+  const { copy, written } = harness();
+  assert.equal(copy.dirty, false);
+  copy.prepareRecreation();
+  const shown = copy.conflict;
+  assert.ok(shown);
+  assert.equal(shown.diskVersion.kind, "missing");
+  assert.equal(copy.dirty, false);
+  assert.equal(
+    await copy.save(async (request) => {
+      assert.equal(request.version.kind, "missing");
+      assert.equal(request.content, "base");
+      return written;
+    }, shown),
+    true,
+  );
+});

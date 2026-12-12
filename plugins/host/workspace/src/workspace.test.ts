@@ -235,6 +235,11 @@ test("workspace/writeFile detects externally deleted files on document version a
       assert.equal(readRes.text.includes("\r"), false);
       // Externally delete the file, then save with previous document version -> must report conflict!
       await import("node:fs/promises").then(({ unlink }) => unlink(mixedPath));
+      assert.deepEqual(await h.service.readFile(h.projectId, "src/mixed.ts"), {
+        kind: "missing",
+        relPath: "src/mixed.ts",
+        path: readRes.path,
+      });
       const conflictRes = await h.service.writeFile(h.projectId, "src/mixed.ts", "updated\n", {
         version: { kind: "file", hash: readRes.hash },
       });
@@ -243,7 +248,7 @@ test("workspace/writeFile detects externally deleted files on document version a
         assert.equal(conflictRes.conflict, true);
         assert.equal(conflictRes.diskVersion.kind, "missing");
       }
-      // Forced save recreates the file cleanly.
+      // Only a confirmed absent-file write can recreate the file.
       const forcedRes = await h.service.writeFile(h.projectId, "src/mixed.ts", "updated\n", {
         version: { kind: "missing" },
         format: { lineEnding: "crlf", bom: true },
