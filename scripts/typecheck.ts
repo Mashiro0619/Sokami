@@ -1,12 +1,13 @@
-// Type-checks the five TypeScript programs and reports the errors of all of them, not only of the first to fail.
+// Type-checks the six TypeScript programs and reports the errors of all of them, not only of the first to fail.
 // Usage: node scripts/typecheck.ts
 
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 
-// The Host program, the desktop program, the desktop tests, the web client and the preload (docs/conventions.md).
+// The Host, bundled extensions, desktop, desktop tests, web client and preload programs (docs/conventions.md).
 const PROJECTS = [
   "tsconfig.host.json",
+  "tsconfig.extensions.json",
   "tsconfig.desktop.json",
   "tsconfig.desktop-test.json",
   "tsconfig.web.json",

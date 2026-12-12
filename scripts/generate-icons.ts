@@ -1,7 +1,10 @@
-// Generates Windows multi-resolution `.ico` assets from the pure-code SVG sources in `apps/desktop/build/`:
+// Generates Windows `.ico` and macOS/Linux `.png` assets from the pure-code SVG sources in `apps/desktop/build/`:
 // - `icon.ico`          (16, 24, 32, 48, 64, 128, 256 px — frameless porcelain-white squircle + obsidian `>_<`)
+// - `icon.png`          (512×512 px RGBA PNG — Linux AppImage/DEB & macOS `.icns` auto-conversion source)
 // - `tray-on-dark.ico`  (16, 20, 24, 32, 40, 48, 64 px   — boxless white `>_<` for dark Windows taskbar)
 // - `tray-on-light.ico` (16, 20, 24, 32, 40, 48, 64 px   — boxless obsidian `>_<` for light Windows taskbar)
+// - `tray-on-dark.png`  (32×32 px RGBA PNG — macOS/Linux dark tray)
+// - `tray-on-light.png` (32×32 px RGBA PNG — macOS/Linux light tray)
 //
 // Frames smaller than 256px are stored as 32-bit BGRA DIB + 1bpp AND mask (full 8-bit alpha, strict NSIS &
 // Win32 Shell compatibility); 256px is stored as compressed RGBA PNG.
@@ -439,9 +442,11 @@ export function generateDesktopIcons(buildDir: string): void {
     placements.push({ id: `tray-light-${size}`, svg: trayLightSvg, x: cursorX, y: row3Y, size });
     cursorX += size + gap;
   }
+  const row4Y = row3Y + 64 + gap;
+  placements.push({ id: "app-512", svg: masterSvg, x: gap, y: row4Y, size: 512 });
 
   const sheetWidth = 800;
-  const sheetHeight = row3Y + 64 + gap;
+  const sheetHeight = row4Y + 512 + gap;
   const sheet = renderSpriteSheet(placements, sheetWidth, sheetHeight);
 
   const byId = new Map<string, RgbaImage>();
@@ -451,22 +456,32 @@ export function generateDesktopIcons(buildDir: string): void {
     byId.set(p.id, cropped);
   }
 
-  const getFrame = (id: string, asPng = false): IcoFrameInput => {
+  const getImg = (id: string): RgbaImage => {
     const img = byId.get(id);
     if (img === undefined) throw new Error(`Missing rendered frame "${id}".`);
+    return img;
+  };
+  const getFrame = (id: string, asPng = false): IcoFrameInput => {
+    const img = getImg(id);
     return { width: img.width, height: img.height, data: img.data, asPng };
   };
 
   const iconIco = encodeIco(appSizes.map((s) => getFrame(`app-${s}`, s === 256)));
   const trayDarkIco = encodeIco(traySizes.map((s) => getFrame(`tray-dark-${s}`)));
   const trayLightIco = encodeIco(traySizes.map((s) => getFrame(`tray-light-${s}`)));
+  const iconPng = encodePngRgba(getImg("app-512"));
+  const trayDarkPng = encodePngRgba(getImg("tray-dark-32"));
+  const trayLightPng = encodePngRgba(getImg("tray-light-32"));
 
   writeFileSync(join(buildDir, "icon.ico"), iconIco);
+  writeFileSync(join(buildDir, "icon.png"), iconPng);
   writeFileSync(join(buildDir, "tray-on-dark.ico"), trayDarkIco);
   writeFileSync(join(buildDir, "tray-on-light.ico"), trayLightIco);
+  writeFileSync(join(buildDir, "tray-on-dark.png"), trayDarkPng);
+  writeFileSync(join(buildDir, "tray-on-light.png"), trayLightPng);
 
   console.log(
-    `Generated icon.ico (${iconIco.byteLength} B, ${appSizes.length} frames), tray-on-dark.ico (${trayDarkIco.byteLength} B, ${traySizes.length} frames), tray-on-light.ico (${trayLightIco.byteLength} B, ${traySizes.length} frames)`,
+    `Generated icon.ico (${iconIco.byteLength} B, ${appSizes.length} frames), icon.png (${iconPng.byteLength} B, 512px), tray-on-dark.ico/.png (${trayDarkIco.byteLength}/${trayDarkPng.byteLength} B), tray-on-light.ico/.png (${trayLightIco.byteLength}/${trayLightPng.byteLength} B)`,
   );
 }
 

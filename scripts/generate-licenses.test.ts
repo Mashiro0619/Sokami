@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import {
+  generateLicenseManifest,
   inferLicenseFromText,
   isAcceptableLicenseExpression,
   readLicenseText,
@@ -99,6 +100,13 @@ describe("scripts/generate-licenses.ts", () => {
     assert.equal(isAcceptableLicenseExpression("SEE LICENSE IN LICENSE.md"), false);
     assert.equal(isAcceptableLicenseExpression("GPL-3.0-only"), false);
     assert.equal(isAcceptableLicenseExpression("GPL-3.0-only AND Apache-2.0"), false);
+    assert.equal(isAcceptableLicenseExpression("(MIT OR BSD-2-Clause) AND GPL-3.0-only"), false);
+    assert.equal(isAcceptableLicenseExpression("GPL-3.0-only AND (MIT OR Apache-2.0)"), false);
+    assert.equal(isAcceptableLicenseExpression("(MIT AND Apache-2.0) OR GPL-3.0-only"), true);
+    assert.equal(isAcceptableLicenseExpression("Elastic-2.0"), false);
+    assert.equal(isAcceptableLicenseExpression("MIT AND Elastic-2.0"), false);
+    assert.equal(isAcceptableLicenseExpression("MIT OR Elastic-2.0"), true);
+    assert.equal(isAcceptableLicenseExpression("((MIT)"), false);
 
     const issues = validateLicenseManifest({
       generatedAt: "2026-12-07T00:00:00.000Z",
@@ -111,5 +119,15 @@ describe("scripts/generate-licenses.ts", () => {
     });
     assert.equal(issues.length, 1);
     assert.match(issues[0] ?? "", /bad@2\.0\.0/u);
+  });
+
+  it("filters out foreign-platform native packages when generating for another OS/arch", () => {
+    const manifest = generateLicenseManifest(process.cwd(), { platform: "darwin", arch: "arm64" });
+    const names = manifest.packages.map((p) => p.name);
+    assert.equal(
+      names.some((n) => n.includes("win32-x64")),
+      false,
+      `darwin/arm64 manifest must not contain win32-x64 native packages: ${names.filter((n) => n.includes("win32-x64")).join(", ")}`,
+    );
   });
 });

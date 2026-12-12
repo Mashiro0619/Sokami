@@ -201,22 +201,26 @@ export function resolveSafeSubprocessLaunch(
     const nodeMatch =
       NODE_CMD_SHIM_RE.exec(text) ?? (NPM_PROG_NODE_DECL_RE.test(text) ? NPM_PROG_CMD_SHIM_RE.exec(text) : null);
     if (nodeMatch?.[1] !== undefined) {
-      const scriptPath = resolve(binDir, nodeMatch[1]);
+      const scriptPath = resolve(binDir, nodeMatch[1].replaceAll("\\", "/"));
       if (existsSync(scriptPath)) {
         const localNode = join(binDir, "node.exe");
-        const nodeExe = existsSync(localNode) ? localNode : process.execPath;
-        const withNodePath = applyShimNodePath(text, binDir, safeEnv);
-        const env =
-          nodeExe === process.execPath && "electron" in process.versions
-            ? { ...withNodePath, ELECTRON_RUN_AS_NODE: "1" }
-            : withNodePath;
-        return { command: nodeExe, args: [scriptPath, ...args], env };
+        // Never substitute Electron's `process.execPath` with `ELECTRON_RUN_AS_NODE=1` because packaged builds
+        // disable `electronFuses.runAsNode` (causing Electron to spawn a second GUI instance and exit 0 silently).
+        const nodeExe = existsSync(localNode)
+          ? localNode
+          : "electron" in process.versions
+            ? findExecutableOnPath("node.exe")
+            : process.execPath;
+        if (nodeExe !== null) {
+          const withNodePath = applyShimNodePath(text, binDir, safeEnv);
+          return { command: nodeExe, args: [scriptPath, ...args], env: withNodePath };
+        }
       }
     }
 
     const exeMatch = EXE_CMD_SHIM_RE.exec(text);
     if (exeMatch?.[1] !== undefined) {
-      const exePath = resolve(binDir, exeMatch[1]);
+      const exePath = resolve(binDir, exeMatch[1].replaceAll("\\", "/"));
       if (existsSync(exePath)) return { command: exePath, args, env: safeEnv };
     }
   } catch {

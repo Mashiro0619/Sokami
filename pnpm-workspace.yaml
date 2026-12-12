@@ -14,3 +14,5 @@ allowBuilds:
   tree-sitter-bash: false
   tree-sitter-powershell: false
   node-pty: true
+minimumReleaseAgeExclude:
+  - '@agentclientprotocol/sdk@2.13.0'

@@ -10,6 +10,7 @@
     "apps/desktop/src/shared/bridge.ts",
     "plugins/desktop/*/src",
     "profiles/desktop/desktop.ts",
+    "packages/plugin-sdk/src",
     "packages/ui-desktop/src",
     "packages/store/src"
   ],

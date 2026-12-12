@@ -129,6 +129,16 @@ describe("i18n zh-CN / en-US dictionary parity", () => {
 
       const indexPath = join(DESKTOP_PLUGINS_DIR, name, "src", "index.ts");
       const indexSource = readFileSync(indexPath, "utf8");
+      const nameMatch = /export\s+const\s+name\s*=\s*["']([^"']+)["']/.exec(indexSource);
+      assert.ok(nameMatch?.[1], `plugins/desktop/${name}/src/index.ts must export const name = "..."`);
+      const pluginName = nameMatch[1];
+      const expectedPrefix = `${pluginName}.`;
+      const foreignKeys = Object.keys(zhMod.zhCN).filter((key) => !key.startsWith(expectedPrefix));
+      assert.deepEqual(
+        foreignKeys,
+        [],
+        `plugins/desktop/${name}: dictionary keys must start with "${expectedPrefix}" (would throw i18n.foreign_key at boot): ${foreignKeys.join(", ")}`,
+      );
       assert.match(
         indexSource,
         /register\(\s*(?:name\s*,\s*)?["']en-US["']\s*,\s*enUS\s*\)/,
@@ -157,14 +167,27 @@ describe("i18n zh-CN / en-US dictionary parity", () => {
     );
   });
 
-  it("keeps bundled extensions/acp ZH_CN and EN_US dictionaries aligned (keys, values, placeholders)", () => {
-    const fileLabel = "extensions/acp/src/desktop.tsx";
-    const src = readFileSync(join(REPO_ROOT, "extensions", "acp", "src", "desktop.tsx"), "utf8");
-    const zh = extractStringRecordBlock(src, "const ZH_CN: Record<string, string> = {", fileLabel);
-    const en = extractStringRecordBlock(src, "const EN_US: Record<string, string> = {", fileLabel);
-    assert.ok(Object.keys(zh).length > 50, "expected ext.acp keys");
-    assertTablesMatch(fileLabel, zh, en);
-    assert.match(src, /ctx\.i18n\.register\("en-US",\s*EN_US\)/);
+  it("keeps bundled extensions/acp, channels, and schedules ZH/EN dictionaries aligned (keys, values, placeholders, prefixes)", () => {
+    const acpLabel = "extensions/acp/src/desktop.tsx";
+    const acpSrc = readFileSync(join(REPO_ROOT, "extensions", "acp", "src", "desktop.tsx"), "utf8");
+    const acpZh = extractStringRecordBlock(acpSrc, "const ZH_CN: Record<string, string> = {", acpLabel);
+    const acpEn = extractStringRecordBlock(acpSrc, "const EN_US: Record<string, string> = {", acpLabel);
+    assert.ok(Object.keys(acpZh).length > 50, "expected ext.acp keys");
+    assertTablesMatch(acpLabel, acpZh, acpEn);
+    assert.match(acpSrc, /ctx\.i18n\.register\("en-US",\s*EN_US\)/);
+
+    for (const extId of ["channels", "schedules"] as const) {
+      const fileLabel = `extensions/${extId}/src/desktop.tsx`;
+      const src = readFileSync(join(REPO_ROOT, "extensions", extId, "src", "desktop.tsx"), "utf8");
+      const zh = extractStringRecordBlock(src, "const zhCN: Record<string, string> = {", fileLabel);
+      const en = extractStringRecordBlock(src, "const enUS: Record<string, string> = {", fileLabel);
+      assert.ok(Object.keys(zh).length >= 15, `expected ext.${extId} keys`);
+      const prefix = `ext.${extId}.`;
+      const foreign = Object.keys(zh).filter((k) => !k.startsWith(prefix));
+      assert.deepEqual(foreign, [], `${fileLabel}: all keys must start with "${prefix}"`);
+      assertTablesMatch(fileLabel, zh, en);
+      assert.match(src, /ctx\.i18n\.register\("en-US",\s*enUS\)/);
+    }
   });
 
   it("keeps apps/web/src/i18n.ts zhCN and enUS dictionaries aligned without untranslated CJK", async () => {

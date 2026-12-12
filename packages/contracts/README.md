@@ -149,7 +149,7 @@ Host 插件用它表示业务失败：`throw new SokamiError("session.not_found"
 
 ### redact
 
-`redact(value, options?)` 返回 `value` 的一份脱敏后的拷贝，不修改传入的值。它按形状尽力而为：挡住常见的泄露方式，不保证认出一切形式的密钥。所以它是第二道防线，第一道是不把凭据和正文交给日志与错误（[代码规范](../../docs/conventions.md#日志)）。做法取自 Codex 的 [`sanitizer.rs`](../../.references/codex/codex-rs/secrets/src/sanitizer.rs)。
+`redact(value, options?)` 返回 `value` 的一份脱敏后的拷贝，不修改传入的值。它按形状尽力而为：挡住常见的泄露方式，不保证认出一切形式的密钥。所以它是第二道防线，第一道是不把凭据和正文交给日志与错误（[代码规范](../../docs/conventions.md#日志)）。做法取自 Codex 的 `sanitizer.rs`（`.references/codex/codex-rs/secrets/src/sanitizer.rs`，见[参考项目](../../docs/references.md)）。
 
 规则：
 

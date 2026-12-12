@@ -31,7 +31,9 @@ test("any other argument is rejected", () => {
   assert.throws(() => parseArgs(["dev", "extra"]), /unknown argument: extra/);
 });
 
-const ROOT = "F:\\work\\sokami\\dev";
+const ROOT = process.platform === "win32" ? "F:\\work\\sokami\\dev" : "/tmp/sokami-dev";
+const ELSEWHERE = process.platform === "win32" ? "F:\\elsewhere" : "/tmp/sokami-elsewhere";
+const RELATIVE = process.platform === "win32" ? "relative\\dir" : "relative/dir";
 
 test("without --data the directory is <dev data root>/default", () => {
   assert.equal(resolveDataDir(undefined, { SOKAMI_DEV_DATA_ROOT: ROOT }), join(ROOT, "default"));
@@ -39,23 +41,17 @@ test("without --data the directory is <dev data root>/default", () => {
 
 test("--data picks another directory under the dev data root, also when SOKAMI_HOME is set", () => {
   assert.equal(resolveDataDir("empty", { SOKAMI_DEV_DATA_ROOT: ROOT }), join(ROOT, "empty"));
-  assert.equal(
-    resolveDataDir("empty", { SOKAMI_DEV_DATA_ROOT: ROOT, SOKAMI_HOME: "F:\\elsewhere" }),
-    join(ROOT, "empty"),
-  );
+  assert.equal(resolveDataDir("empty", { SOKAMI_DEV_DATA_ROOT: ROOT, SOKAMI_HOME: ELSEWHERE }), join(ROOT, "empty"));
 });
 
 test("a SOKAMI_HOME that is already set is used as it is when no name is given", () => {
-  assert.equal(resolveDataDir(undefined, { SOKAMI_HOME: "F:\\elsewhere" }), "F:\\elsewhere");
-  assert.equal(
-    resolveDataDir(undefined, { SOKAMI_HOME: "F:\\elsewhere", SOKAMI_DEV_DATA_ROOT: ROOT }),
-    "F:\\elsewhere",
-  );
-  assert.throws(() => resolveDataDir(undefined, { SOKAMI_HOME: "relative\\dir" }), /absolute path/);
+  assert.equal(resolveDataDir(undefined, { SOKAMI_HOME: ELSEWHERE }), ELSEWHERE);
+  assert.equal(resolveDataDir(undefined, { SOKAMI_HOME: ELSEWHERE, SOKAMI_DEV_DATA_ROOT: ROOT }), ELSEWHERE);
+  assert.throws(() => resolveDataDir(undefined, { SOKAMI_HOME: RELATIVE }), /absolute path/);
 });
 
 test("with neither variable the script fails instead of using the installed app's data", () => {
   assert.throws(() => resolveDataDir(undefined, {}), /SOKAMI_DEV_DATA_ROOT is not set/);
-  assert.throws(() => resolveDataDir("empty", { SOKAMI_HOME: "F:\\elsewhere" }), /SOKAMI_DEV_DATA_ROOT is not set/);
+  assert.throws(() => resolveDataDir("empty", { SOKAMI_HOME: ELSEWHERE }), /SOKAMI_DEV_DATA_ROOT is not set/);
   assert.throws(() => resolveDataDir(undefined, { SOKAMI_DEV_DATA_ROOT: "relative" }), /absolute path/);
 });
