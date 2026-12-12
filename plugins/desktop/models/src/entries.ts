@@ -22,7 +22,8 @@ import type { ProviderForm } from "./form.ts";
 import type { ModelsState } from "./model.ts";
 import type { ModelForm } from "./model-form.ts";
 import type { SwitchFailure } from "./picker.ts";
-import type { ModelSelection, ResolvedSelection } from "./selection.ts";
+import type { ResolvedSelection } from "./selection.ts";
+import type { ModelChoice } from "./types.ts";
 import type { FormTarget, ModelsViewStore } from "./view-store.ts";
 
 /**
@@ -128,12 +129,8 @@ export interface ControlInjected {
     /** `ctx.models.selectionSource`. */
     selection: (target: Target) => Source<ResolvedSelection>;
   };
-  /** `ctx.models.select()`. Never rejects: `null` when the choice took effect, else how it failed. */
-  onSelect(
-    target: Target,
-    selection: ModelSelection,
-    control: "model" | "protocol" | "reasoning",
-  ): Promise<SwitchFailure | null>;
+  /** Apply one picker change to the latest selection. */
+  onSelect(target: Target, choice: ModelChoice): Promise<SwitchFailure | null>;
   /** Runs the command `models.openSettings`. */
   onManage(): void;
   /** Runs the command `composer.focus`. */

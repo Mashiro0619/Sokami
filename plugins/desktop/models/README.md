@@ -78,7 +78,7 @@
 
 - 顺序与模型页一致：模型服务按添加时间升序，服务内的模型按添加时间升序。
 - 搜索匹配模型的显示名、模型 ID 和模型服务名，不区分大小写；按空格分开的每个词都要匹配。没有匹配项的分组隐藏；全部不匹配时显示“没有匹配的模型。”。搜索内容变化后高亮第一个结果；重新打开时搜索框为空，高亮当前选定的模型。
-- 选一个模型：调用 `ctx.models.select(target, { modelId, reasoning })`。`reasoning` 沿用这个位置记录的档位；新模型不支持这个档位时改为 `off`。
+- 选一个模型：调用 `ctx.models.pick(target, { kind: "model", modelId })`。`reasoning` 沿用这个位置记录的档位；新模型不支持这个档位时改为 `off`。
 - 请求返回前弹出层保持打开，被选的那一行在超过 300ms 后用 Spinner 代替对勾，其余行不可选。成功后弹出层关闭，焦点进入输入区的文本区（执行 `composer.focus`）。
 - 失败：弹出层保持打开，“管理模型…”的上方显示一行 `--destructive` 的错误，保留到下一次选择或弹出层关闭。文案按 `data.code` 取：
 
@@ -98,7 +98,7 @@
 控件行里模型选择器与思考强度之间的一个 `ghost`、高 28px 的 DropdownMenu Button（`order: 15`），文字是当前协议简短名（`OpenAI Chat` / `Responses` / `Anthropic` / `Gemini`）。
 
 - **按需渲染条件**：仅当 `selectionFor(target)` 的 `supportedProtocols.length > 1`（当前模型配置了 ≥ 2 种协议），或 `state === "protocol_unsupported"`（会话记录的协议后来被模型取消勾选）时渲染；单协议模型完全不占位。
-- 选一个协议：调用 `ctx.models.select(target, { modelId, protocol, reasoning })`。`"protocol_unsupported"` 时按钮带警告图标和 `--warning`，发送不可用，直到改选一个当前支持的协议。
+- 选一个协议：调用 `ctx.models.pick(target, { kind: "protocol", modelId, protocol })`。`"protocol_unsupported"` 时按钮带警告图标和 `--warning`，发送不可用，直到改选一个当前支持的协议。
 
 ### 思考强度
 
@@ -117,7 +117,7 @@
 | `xhigh` | `Extra High` |
 | `max` | `Max` |
 
-- 选一个档位：调用 `ctx.models.select(target, { modelId, reasoning })`，`modelId` 是当前选定的模型。请求返回前菜单保持打开、其余项不可选；成功后关闭，焦点进入文本区。失败时菜单保持打开，底部一行 `--destructive` 的错误，文案同模型选择器的失败表，只是“其他”一行是“无法切换思考强度。”。
+- 选一个档位：调用 `ctx.models.pick(target, { kind: "reasoning", modelId, reasoning })`，`modelId` 是当前选定的模型。请求返回前菜单保持打开、其余项不可选；成功后关闭，焦点进入文本区。失败时菜单保持打开，底部一行 `--destructive` 的错误，文案同模型选择器的失败表，只是“其他”一行是“无法切换思考强度。”。
 - `"reasoning_unsupported"`（模型的思考档位在会话选用之后被改过）：按钮文字照常显示记录的档位，加警告图标和 `--warning`，提示“这个模型不支持“{档位名}”。重新选择一个档位。”。菜单里是“关闭”和模型现在支持的档位，没有对勾。此时发送不可用（见 [composer](../composer/README.md#发送按钮)），选一个档位后恢复。
 - 可访问名称是“思考强度：{档位名}”。与 Host 的连接断开时不可点。
 
@@ -572,6 +572,7 @@ interface ModelsClient {
   // 选择
   defaultSelection(): ModelSelection | null;             // 新会话的默认选择；一个模型都没有时为 null
   selectionFor(target: Target): ResolvedSelection;       // 一个位置当前的选择，以及它能不能用
+  pick(target: Target, choice: ModelChoice): Promise<void>;
   select(target: Target, selection: ModelSelection): Promise<void>;
 
   // 配置的写操作，与 Host 的方法一一对应
@@ -653,7 +654,7 @@ interface ModelsClient {
 
 第 2、3 步的回落只是算出来的结果，不写回设置。设置键只在用户自己选择时写入。
 
-`select(target, selection)` 是模型选择器与思考强度共用的入口：
+模型、协议、思考强度控件与命令面板统一调用 `pick(target, choice)`。只传入用户更改的维度，由服务根据最新选择计算完整组合。点选当前项没有副作用。切换到其他模型时，沿用受支持的思考档位和多协议覆盖，已关闭的思考保持关闭。若当前模型已被另一窗口切换，旧协议或档位请求会被拒绝。完整组合通过 `select(target, selection)` 写入。
 
 | 位置 | 做什么 |
 |---|---|

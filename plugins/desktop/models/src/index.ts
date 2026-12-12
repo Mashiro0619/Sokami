@@ -22,7 +22,7 @@ import { createModelsViewStore, hasUnsavedChanges } from "./view-store.ts";
 
 export type { ModelsState, ModelsStatus } from "./model.ts";
 export type { ModelSelection, ResolvedSelection } from "./selection.ts";
-export type { ModelsClient } from "./types.ts";
+export type { ModelChoice, ModelsClient } from "./types.ts";
 
 declare module "@deepseek-ai/cordis" {
   interface Context {
@@ -241,11 +241,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       sessions: sessions.listSource,
       selection: (target) => model.selectionSource(target),
     },
-    onSelect: async (target, selection, control) => {
+    onSelect: async (target, choice) => {
       try {
-        await model.select(target, selection);
+        await model.pick(target, choice);
       } catch (error) {
-        return switchFailure(error, control);
+        return switchFailure(error, choice.kind);
       }
       return null;
     },

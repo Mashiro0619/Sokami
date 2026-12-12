@@ -2308,3 +2308,36 @@ test("isNewProviderFormDirty treats protocol switches away from default as dirty
   assert.equal(isNewProviderFormDirty({ ...initial, protocol: "anthropic-messages" }), true);
   assert.equal(isNewProviderFormDirty({ ...initial, apiKey: { mode: "replace", value: "sk-test" } }), true);
 });
+
+test("picker and command palette preserve off, supported protocol overrides and do nothing for the current model", async () => {
+  const h = setup();
+  const provider = aProvider("Dual");
+  const config: Partial<Model> = { protocols: ["openai-completions", "openai-responses"], reasoningLevels: ["high"] };
+  const first = aModel(provider.id, "first", config);
+  const second = aModel(provider.id, "second", config);
+  const other = aModel(provider.id, "other", { protocol: "anthropic-messages" });
+  await h.load([{ ...provider, models: [first, second, other] }]);
+  const sessionId = newId("ses");
+  const target = { kind: "session", sessionId } as const;
+  h.env.sessions.set(sessionId, { modelId: first.id, protocol: "openai-responses", reasoning: "off" });
+  await h.model.pick(target, { kind: "model", modelId: first.id });
+  await h.model.pick(target, { kind: "reasoning", modelId: first.id, reasoning: "off" });
+  assert.deepEqual(
+    h.sent.map((c) => c.method),
+    ["modelProvider/list"],
+  );
+  const next = h.model.pick(target, { kind: "model", modelId: second.id });
+  const request = await h.answer("session/setModel", { session: {} });
+  assert.deepEqual(request.params, { sessionId, modelId: second.id, reasoning: "off", protocol: "openai-responses" });
+  await h.answer("model/setDefault", {});
+  await next;
+  const high = h.model.pick(target, { kind: "reasoning", modelId: first.id, reasoning: "high" });
+  const reasoning = await h.answer("session/setModel", { session: {} });
+  assert.deepEqual(reasoning.params, { sessionId, modelId: first.id, reasoning: "high", protocol: "openai-responses" });
+  await h.answer("model/setDefault", {});
+  await high;
+  h.env.sessions.set(sessionId, { modelId: other.id, protocol: null, reasoning: "off" });
+  await assert.rejects(h.model.pick(target, { kind: "reasoning", modelId: first.id, reasoning: "high" }), {
+    code: "model.conflict",
+  });
+});

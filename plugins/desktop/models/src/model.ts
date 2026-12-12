@@ -1,6 +1,7 @@
 // The client model of model configuration: the interface's mirror of the Host's providers and models. No React, no Cordis.
 
 import type { MethodName, ModelId, ModelProviderId, ParamsOf, ResultOf, SessionId } from "@sokami/contracts";
+import { SokamiError } from "@sokami/contracts";
 import type { Target } from "@sokami/desktop-sessions";
 import type {
   CheckResult,
@@ -22,7 +23,9 @@ import type {} from "@sokami/host-sessions/protocol";
 import { businessCode, CONNECTION_CLOSED, type RpcError, toRpcError } from "@sokami/rpc";
 import { createStore, type Source } from "@sokami/store";
 import { resolveModelProtocols } from "./form.ts";
+import { levelFor, protocolFor } from "./picker.ts";
 import { createSelections, type ModelSelection, type ResolvedSelection, resolveSelection } from "./selection.ts";
+import type { ModelChoice } from "./types.ts";
 
 /** Whether the configuration has been read. `ready` is never left again. */
 export type ModelsStatus = "loading" | "ready" | "error";
@@ -82,6 +85,7 @@ export interface ModelsModel {
    * and a failed write rejects.
    */
   select(target: Target, selection: ModelSelection): Promise<void>;
+  pick(target: Target, choice: ModelChoice): Promise<void>;
   createProvider(input: ModelProviderInput): Promise<ModelProvider>;
   updateProvider(id: ModelProviderId, revision: string, patch: ModelProviderPatch): Promise<ModelProvider>;
   deleteProvider(id: ModelProviderId): Promise<void>;
@@ -357,6 +361,27 @@ export function createModelsModel(options: ModelsModelOptions): ModelsModel {
     selectionFor,
     selectionSource: selections.source,
     selectionInputsChanged: selections.refresh,
+
+    async pick(target, choice) {
+      const current = selectionFor(target);
+      const model = getModel(choice.modelId);
+      const provider = model && getProvider(model.providerId);
+      if (!model || !provider || current.state === "none")
+        throw new SokamiError("model.not_found", "The selected model is unavailable");
+      if (choice.kind === "model") {
+        if (current.state !== "model_missing" && current.model.id === model.id) return;
+      } else {
+        if (current.state === "model_missing" || current.model.id !== model.id)
+          throw new SokamiError("model.conflict", "The current model changed");
+        if (choice.kind === "reasoning" && choice.reasoning === current.reasoning) return;
+        if (choice.kind === "protocol" && choice.protocol === current.protocol) return;
+      }
+      const carried =
+        current.state === "model_missing" || current.supportedProtocols.length > 1 ? current.protocol : null;
+      const protocol = choice.kind === "protocol" ? choice.protocol : protocolFor(model, provider.protocol, carried);
+      const reasoning = choice.kind === "reasoning" ? choice.reasoning : levelFor(model, current.reasoning);
+      await this.select(target, { modelId: model.id, protocol, reasoning });
+    },
 
     async select(target, selection) {
       if (target.kind === "new") return saveDefault(selection);

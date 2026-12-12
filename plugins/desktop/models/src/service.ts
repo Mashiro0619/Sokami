@@ -21,7 +21,7 @@ import type { RpcError } from "@sokami/rpc";
 import type { Source } from "@sokami/store";
 import type { ModelsModel, ModelsState, ModelsStatus } from "./model.ts";
 import type { ModelSelection, ResolvedSelection } from "./selection.ts";
-import type { ModelsClient } from "./types.ts";
+import type { ModelChoice, ModelsClient } from "./types.ts";
 
 /** `ctx.models`. */
 export class ModelsService extends Service implements ModelsClient {
@@ -74,6 +74,10 @@ export class ModelsService extends Service implements ModelsClient {
 
   selectionSource(target: Target): Source<ResolvedSelection> {
     return this.model.selectionSource(target);
+  }
+
+  pick(target: Target, choice: ModelChoice): Promise<void> {
+    return this.model.pick(target, choice);
   }
 
   select(target: Target, selection: ModelSelection): Promise<void> {

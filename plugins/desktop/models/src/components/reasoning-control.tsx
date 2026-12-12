@@ -13,7 +13,7 @@ export function ReasoningControl({ target, t, useConnection, useSelection, onSel
   const config = !visible
     ? null
     : (() => {
-        const { model, reasoning, supportedProtocols } = selection;
+        const { model, reasoning } = selection;
         const unsupported = selection.state === "reasoning_unsupported";
         const levelName = t(`models.reasoning.${reasoning}`);
         return {
@@ -28,20 +28,8 @@ export function ReasoningControl({ target, t, useConnection, useSelection, onSel
             : t("models.level.label", { level: levelName }),
           menuMinWidthClass: "min-w-36",
           optionLabel: (level: ReasoningLevel) => t(`models.reasoning.${level}`),
-          onCommit: (level: ReasoningLevel) => {
-            const defaultProtocol =
-              model.protocol !== null && supportedProtocols.includes(model.protocol)
-                ? model.protocol
-                : (supportedProtocols[0] ?? null);
-            // Never echo an unsupported protocol back to `session/setModel`; recover to the model's valid default.
-            const nextProtocol =
-              supportedProtocols.length <= 1
-                ? null
-                : selection.state === "protocol_unsupported"
-                  ? defaultProtocol
-                  : selection.protocol;
-            return onSelect(target, { modelId: model.id, protocol: nextProtocol, reasoning: level }, "reasoning");
-          },
+          onCommit: (reasoning: ReasoningLevel) =>
+            onSelect(target, { kind: "reasoning", modelId: model.id, reasoning }),
         };
       })();
 

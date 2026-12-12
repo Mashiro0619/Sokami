@@ -3,7 +3,7 @@
 
 import type { ModelProtocol } from "@sokami/host-models/protocol";
 import type { ControlProps } from "../entries.ts";
-import { levelFor, showsProtocol } from "../picker.ts";
+import { showsProtocol } from "../picker.ts";
 import { RadioOptionControl } from "./radio-option-control.tsx";
 
 /** Hidden for single-protocol models so the input bar stays uncluttered. */
@@ -13,7 +13,7 @@ export function ProtocolControl({ target, t, useConnection, useSelection, onSele
   const config = !visible
     ? null
     : (() => {
-        const { model, protocol, supportedProtocols, reasoning } = selection;
+        const { model, protocol, supportedProtocols } = selection;
         const unsupported = selection.state === "protocol_unsupported";
         const fullName = t(`models.protocol.${protocol}`);
         return {
@@ -28,17 +28,7 @@ export function ProtocolControl({ target, t, useConnection, useSelection, onSele
             : t("models.protocolControl.label", { protocol: fullName }),
           menuMinWidthClass: "min-w-44",
           optionLabel: (item: ModelProtocol) => t(`models.protocol.${item}`),
-          onCommit: (next: ModelProtocol) =>
-            onSelect(
-              target,
-              {
-                modelId: model.id,
-                protocol: supportedProtocols.length > 1 ? next : null,
-                // Clamp unsupported reasoning to `off` so recovering protocol never deadlocks.
-                reasoning: levelFor(model, reasoning),
-              },
-              "protocol",
-            ),
+          onCommit: (protocol: ModelProtocol) => onSelect(target, { kind: "protocol", modelId: model.id, protocol }),
         };
       })();
 

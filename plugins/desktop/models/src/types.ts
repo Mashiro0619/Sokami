@@ -14,12 +14,19 @@ import type {
   ModelProviderDraft,
   ModelProviderInput,
   ModelProviderPatch,
+  ReasoningLevel,
   RemoteModelsResult,
 } from "@sokami/host-models/protocol";
 import type { RpcError } from "@sokami/rpc";
 import type { Source } from "@sokami/store";
 import type { ModelsState, ModelsStatus } from "./model.ts";
 import type { ModelSelection, ResolvedSelection } from "./selection.ts";
+
+/** A picker action carries only the setting the user chose. */
+export type ModelChoice =
+  | { kind: "model"; modelId: ModelId }
+  | { kind: "protocol"; modelId: ModelId; protocol: ModelProtocol }
+  | { kind: "reasoning"; modelId: ModelId; reasoning: ReasoningLevel };
 
 /**
  * `ctx.models`: the mirror of the Host's model configuration and the operations on it. Write methods reject
@@ -54,6 +61,7 @@ export interface ModelsClient {
    * sessions; a failure of that write is logged, not thrown.
    */
   select(target: Target, selection: ModelSelection): Promise<void>;
+  pick(target: Target, choice: ModelChoice): Promise<void>;
   createProvider(input: ModelProviderInput): Promise<ModelProvider>;
   /** On a conflict the mirror is current by the time this rejects. */
   updateProvider(id: ModelProviderId, revision: string, patch: ModelProviderPatch): Promise<ModelProvider>;

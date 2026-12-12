@@ -1,18 +1,18 @@
 // Desktop plugin `palette`: global `Ctrl+K` Command Palette and `shortcuts` Settings page.
 
 import type { Context } from "@deepseek-ai/cordis";
-import type { ModelId, ProjectId, SessionId } from "@sokami/contracts";
+import type { ProjectId, SessionId } from "@sokami/contracts";
 // Type only: brings in desktop services, commands, and slots.
 import type { CommandId } from "@sokami/desktop-commands";
 import type {} from "@sokami/desktop-connection";
 import type {} from "@sokami/desktop-i18n";
-import type { ModelsClient } from "@sokami/desktop-models";
+import type { ModelChoice, ModelsClient } from "@sokami/desktop-models";
 import type {} from "@sokami/desktop-projects";
 import type { Target } from "@sokami/desktop-sessions";
 import type {} from "@sokami/desktop-settings";
 import type {} from "@sokami/desktop-shell";
 import type {} from "@sokami/desktop-slots";
-import type { ModelProtocol, ModelProvider, ReasoningLevel } from "@sokami/host-models/protocol";
+import type { ModelProvider } from "@sokami/host-models/protocol";
 import type { PermissionMode } from "@sokami/host-permissions/protocol";
 import { createStore } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
@@ -39,7 +39,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const providersStore = createStore<readonly ModelProvider[]>([]);
   const connectedStore = createStore<boolean>(false);
 
-  let modelsClient: Pick<ModelsClient, "providersSource" | "selectionFor" | "select"> | undefined;
+  let modelsClient: Pick<ModelsClient, "providersSource" | "selectionFor" | "pick"> | undefined;
   let hostClient: Pick<Context["host"], "connection" | "request"> | undefined;
 
   ctx.plugin({
@@ -145,22 +145,15 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onRunCommand: (id: string) => runCommandAny(id),
         onOpenSettingsPage: (page: string) => runCommandAny("settings.open", { page }),
         onOpenSearch: (initialQuery: string) => runCommandAny("search.open", { initialQuery }),
-        onSelectModel: (
-          target: Target,
-          modelId: ModelId,
-          reasoning: ReasoningLevel,
-          protocol?: ModelProtocol | null,
-        ) => {
+        onSelectModel: (target: Target, choice: ModelChoice) => {
           if (modelsClient === undefined) return;
-          void modelsClient
-            .select(target, { modelId, reasoning, ...(protocol === undefined ? {} : { protocol }) })
-            .catch((error: unknown) => {
-              toast.error(
-                ctx.i18n.t("palette.dialog.actionFailed", {
-                  message: error instanceof Error ? error.message : String(error),
-                }),
-              );
-            });
+          void modelsClient.pick(target, choice).catch((error: unknown) => {
+            toast.error(
+              ctx.i18n.t("palette.dialog.actionFailed", {
+                message: error instanceof Error ? error.message : String(error),
+              }),
+            );
+          });
         },
         onSetPermissionMode: (sessionId: SessionId, mode: PermissionMode) => {
           if (hostClient === undefined) return;

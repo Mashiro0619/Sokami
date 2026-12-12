@@ -1,13 +1,13 @@
 // Unified `Ctrl+K` Command Palette mounted in `shell.overlay`.
 
-import type { ModelId, ProjectId, SessionId } from "@sokami/contracts";
+import type { ProjectId, SessionId } from "@sokami/contracts";
 import type { CommandDescriptor, CommandState } from "@sokami/desktop-commands";
 import type { Translate } from "@sokami/desktop-i18n";
-import type { ResolvedSelection } from "@sokami/desktop-models";
+import type { ModelChoice, ResolvedSelection } from "@sokami/desktop-models";
 import type { CurrentState, Target } from "@sokami/desktop-sessions";
 import type { SettingsPageMeta } from "@sokami/desktop-settings";
 import type { SourceHook } from "@sokami/desktop-slots";
-import type { ModelProtocol, ModelProvider, ReasoningLevel } from "@sokami/host-models/protocol";
+import type { ModelProvider, ReasoningLevel } from "@sokami/host-models/protocol";
 import type { PermissionMode } from "@sokami/host-permissions/protocol";
 import type { Project } from "@sokami/host-projects/protocol";
 import type { SessionSummary } from "@sokami/host-sessions/protocol";
@@ -128,7 +128,7 @@ export interface CommandPaletteProps {
   onRunCommand(id: string): void;
   onOpenSettingsPage(page: string): void;
   onOpenSearch(initialQuery: string): void;
-  onSelectModel(target: Target, modelId: ModelId, reasoning: ReasoningLevel, protocol?: ModelProtocol | null): void;
+  onSelectModel(target: Target, choice: ModelChoice): void;
   onSetPermissionMode(sessionId: SessionId, mode: PermissionMode): void;
   onRenameSession(sessionId: SessionId): void;
   onToggleArchiveSession(sessionId: SessionId, archived: boolean): void;
@@ -228,15 +228,12 @@ export function CommandPalette({
     activeTarget?.kind === "session" ? sessions.find((s) => s.id === activeTarget.sessionId) : undefined;
   const allModels = populated ? providers.flatMap((p) => p.models) : [];
   const activeSelection = activeTarget !== null ? getSelection(activeTarget) : null;
-  const activeModelId = activeSelection !== null && "modelId" in activeSelection ? activeSelection.modelId : null;
-  const activeProtocol =
-    activeSelection !== null && "protocol" in activeSelection
-      ? (activeSelection.protocol as ModelProtocol | null)
-      : undefined;
-  const activeReasoning =
-    activeSelection !== null && "reasoning" in activeSelection ? activeSelection.reasoning : ("off" as ReasoningLevel);
-  const activeModel = activeModelId !== null ? allModels.find((m) => m.id === activeModelId) : undefined;
-  const reasoningChoices = activeModel?.reasoningLevels ?? [];
+  const activeModel = activeSelection && "model" in activeSelection ? activeSelection.model : undefined;
+  const activeModelId = activeModel?.id;
+  const activeReasoning = activeSelection && "reasoning" in activeSelection ? activeSelection.reasoning : "off";
+  const reasoningChoices: ReasoningLevel[] = activeModel?.reasoningLevels.length
+    ? ["off", ...activeModel.reasoningLevels]
+    : [];
   const hasSearchCommand = allRegisteredCommands.some((cmd) => cmd.id === "search.open");
 
   const runSafely = (fn: () => void): void => {
@@ -404,15 +401,13 @@ export function CommandPalette({
               <CommandGroup heading={t("palette.dialog.groupModels")}>
                 {allModels.map((model) => {
                   const isCurrent = model.id === activeModelId;
-                  const nextReasoning: ReasoningLevel =
-                    activeReasoning !== "off" && model.reasoningLevels.includes(activeReasoning)
-                      ? activeReasoning
-                      : (model.reasoningLevels[0] ?? "off");
                   return (
                     <CommandItem
                       key={`mdl:${model.id}`}
                       value={`${t("palette.dialog.kw.model")} ${model.name} ${model.modelId} ${model.id}`}
-                      onSelect={() => runSafely(() => onSelectModel(activeTarget, model.id, nextReasoning))}
+                      onSelect={() =>
+                        runSafely(() => onSelectModel(activeTarget, { kind: "model", modelId: model.id }))
+                      }
                     >
                       <Cpu className="size-3.5 text-muted-foreground" aria-hidden="true" />
                       <span className="truncate">{t("palette.dialog.switchModel", { name: model.name })}</span>
@@ -443,7 +438,9 @@ export function CommandPalette({
                       key={`rsn:${level}`}
                       value={`${t("palette.dialog.kw.reasoning")} ${level} ${levelLabel}`}
                       onSelect={() =>
-                        runSafely(() => onSelectModel(activeTarget, activeModel.id, level, activeProtocol))
+                        runSafely(() =>
+                          onSelectModel(activeTarget, { kind: "reasoning", modelId: activeModel.id, reasoning: level }),
+                        )
                       }
                     >
                       <Brain className="size-3.5 text-muted-foreground" aria-hidden="true" />
