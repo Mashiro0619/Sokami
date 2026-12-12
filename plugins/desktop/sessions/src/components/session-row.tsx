@@ -94,6 +94,7 @@ export function SessionRow(props: SessionRowProps) {
   const title = props.title === "" ? t("sessions.row.untitled") : props.title;
   // While a menu of the row is open the "more" button stays, whatever the pointer does.
   const showMore = menuOpen || contextOpen;
+  const activePane = current || props.inSplit === true;
 
   // Focus is the browser's: taken when the list asks for it, once the row is in the document.
   const onFocusHandled = props.onFocusHandled;
@@ -155,6 +156,7 @@ export function SessionRow(props: SessionRowProps) {
             tabIndex={-1}
             aria-current={current ? "true" : undefined}
             aria-selected={current}
+            aria-keyshortcuts="Shift+F10"
             data-session-id={sessionId}
           />
         }
@@ -222,8 +224,10 @@ export function SessionRow(props: SessionRowProps) {
                 <span
                   aria-hidden="true"
                   className={cn(
-                    "whitespace-nowrap text-xs text-muted-foreground tabular-nums transition-opacity duration-100 group-focus-within/row:opacity-0 group-hover/row:opacity-0 [@media(hover:none)]:opacity-0",
-                    showMore && "opacity-0",
+                    "min-w-6 text-right whitespace-nowrap text-xs text-muted-foreground tabular-nums",
+                    !activePane &&
+                      "transition-opacity duration-100 group-focus-within/row:opacity-0 group-hover/row:opacity-0 [@media(hover:none)]:hidden",
+                    !activePane && showMore && "opacity-0",
                   )}
                 >
                   {props.age}
@@ -244,10 +248,13 @@ export function SessionRow(props: SessionRowProps) {
                             // The list is one Tab stop: from the keyboard the menu opens with Shift+F10.
                             tabIndex={-1}
                             className={cn(
-                              status === null
-                                ? "pointer-events-none absolute top-1/2 right-0 size-6 -translate-y-1/2 opacity-0 transition-opacity duration-100 hover:bg-foreground/10 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 group-hover/row:pointer-events-auto group-hover/row:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:static [@media(hover:none)]:ml-0.5 [@media(hover:none)]:translate-y-0 [@media(hover:none)]:opacity-100"
-                                : "hidden size-6 hover:bg-foreground/10 group-focus-within/row:inline-flex group-hover/row:inline-flex [@media(hover:none)]:inline-flex",
-                              showMore && (status === null ? "pointer-events-auto opacity-100" : "inline-flex"),
+                              "size-6 transition-opacity duration-100 hover:bg-foreground/10",
+                              !activePane &&
+                                status === null &&
+                                "absolute top-1/2 right-0 -translate-y-1/2 [@media(hover:none)]:static [@media(hover:none)]:translate-y-0",
+                              !activePane &&
+                                !showMore &&
+                                "pointer-events-none opacity-0 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 group-hover/row:pointer-events-auto group-hover/row:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100",
                             )}
                             // The button's click is not the row's: it does not open the session.
                             onClick={(event) => event.stopPropagation()}

@@ -49,8 +49,7 @@ export interface ProjectRowProps {
   children: ReactNode;
 }
 
-// The buttons at the end of a row show when the pointer is on the row, the focus is inside it, the row's menu
-// is open, or the device cannot hover. Their place is always taken.
+// Keep room for both actions. Only the expanded project's menu stays visible at rest.
 const ROW_BUTTON =
   "pointer-events-none opacity-0 transition-opacity duration-100 hover:bg-foreground/10 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-has-aria-expanded/row:pointer-events-auto group-has-aria-expanded/row:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100";
 
@@ -109,6 +108,7 @@ export function ProjectRow(props: ProjectRowProps) {
               role="treeitem"
               tabIndex={-1}
               aria-expanded={!collapsed}
+              aria-keyshortcuts="Shift+F10"
               aria-owns={collapsed ? undefined : props.groupId}
               aria-selected={false}
               data-project-id={project.id}
@@ -211,7 +211,7 @@ export function ProjectRow(props: ProjectRowProps) {
                             aria-label={t("projects.row.more")}
                             // The tree is one Tab stop: from the keyboard the menu opens with Shift+F10.
                             tabIndex={-1}
-                            className={ROW_BUTTON}
+                            className={cn(ROW_BUTTON, (!collapsed || missing) && "pointer-events-auto opacity-75")}
                             // The button's click is not the row's: it does not collapse the group.
                             onClick={(event) => event.stopPropagation()}
                           />

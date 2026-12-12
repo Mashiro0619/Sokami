@@ -464,7 +464,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const rewindDialogueOnly = async (sessionId: SessionId, throughTurnId: TurnId): Promise<boolean> => {
     try {
       const res = await host.request("session/rewind", { sessionId, throughTurnId });
-      toast(i18n.t("changes.checkpoint.toastRestoredDialogue", { turns: res.removedTurnIds.length }));
+      toast(
+        i18n.t("changes.checkpoint.toastRestoredDialogue", {
+          turns: i18n.t("changes.checkpoint.turnCount", { count: res.removedTurnIds.length }),
+        }),
+      );
       return true;
     } catch (error: unknown) {
       const reason = error instanceof Error ? error.message : String(error);
@@ -507,8 +511,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       const result = await host.request("changes/restoreCheckpoint", { sessionId, throughTurnId, revision, force });
       toast(
         i18n.t("changes.checkpoint.toastRestoredBoth", {
-          turns: result.removedTurnIds.length,
-          files: result.paths.length,
+          turns: i18n.t("changes.checkpoint.turnCount", { count: result.removedTurnIds.length }),
+          files: i18n.t("changes.review.filesCount", { count: result.paths.length }),
         }),
       );
       return true;

@@ -157,6 +157,11 @@ function GitFileRow({
   onDiscard,
   onOpenEditor,
 }: FileRowProps) {
+  const secondaryAction = cn(
+    "text-muted-foreground transition-opacity duration-100 hover:text-foreground",
+    !selected &&
+      "pointer-events-none opacity-0 group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100",
+  );
   const letter = statusLetter(entry.status);
   const label = statusLabel(t, entry.status);
   const slash = Math.max(entry.path.lastIndexOf("/"), entry.path.lastIndexOf("\\"));
@@ -203,9 +208,14 @@ function GitFileRow({
         </Button>
       </ItemContent>
 
-      <ItemActions className="shrink-0 gap-0.5 opacity-85 group-hover/row:opacity-100">
+      <ItemActions className="shrink-0 gap-0.5">
         {entry.status !== "deleted" ? (
-          <IconActionButton tooltip={t("git.action.openFile")} size="icon-xs" className="size-5" onClick={onOpenEditor}>
+          <IconActionButton
+            tooltip={t("git.action.openFile")}
+            size="icon-xs"
+            className={secondaryAction}
+            onClick={onOpenEditor}
+          >
             <ExternalLink className="size-3" />
           </IconActionButton>
         ) : null}
@@ -213,7 +223,7 @@ function GitFileRow({
           <IconActionButton
             tooltip={t("git.action.discardFile")}
             size="icon-xs"
-            className="size-5 text-muted-foreground hover:text-destructive"
+            className={cn(secondaryAction, "hover:text-destructive")}
             disabled={!connected || busy}
             onClick={onDiscard}
           >
@@ -223,7 +233,6 @@ function GitFileRow({
         <IconActionButton
           tooltip={staged ? t("git.action.unstageFile") : t("git.action.stageFile")}
           size="icon-xs"
-          className="size-5"
           disabled={!connected || busy}
           onClick={onToggleStage}
         >

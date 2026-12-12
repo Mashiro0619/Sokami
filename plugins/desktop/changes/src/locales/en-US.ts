@@ -1,12 +1,12 @@
 // English (`en-US`) dictionary for `@sokami/desktop-changes`.
 
-import type { Dictionary } from "@sokami/desktop-i18n";
+import type { Dictionary, Message } from "@sokami/desktop-i18n";
 import type { zhCN } from "./zh-CN.ts";
 
-export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"changes"> = {
+export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"changes"> = {
   "changes.card.trackingFailed":
     "Git snapshot tracking failed. Changes may be missing and joint restore is unavailable. Review the working tree.",
-  "changes.card.title": "Modified {count} file(s)",
+  "changes.card.title": { one: "Modified {count} file", other: "Modified {count} files" },
   "changes.card.revertedAll": "Reverted",
   "changes.card.revertedPartial": "Partially reverted",
   "changes.card.viewDiff": "View Diff",
@@ -14,7 +14,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"changes"> = {
   "changes.card.redo": "Redo Turn",
   "changes.card.undoing": "Undoing…",
   "changes.card.redoing": "Redoing…",
-  "changes.card.showMore": "Show {count} more file(s)",
+  "changes.card.showMore": { one: "Show {count} more file", other: "Show {count} more files" },
   "changes.card.showLess": "Collapse file list",
   "changes.card.viewTree": "Switch to folder tree",
   "changes.card.viewFlat": "Switch to flat list",
@@ -36,7 +36,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"changes"> = {
   "changes.review.resizeFileListHeight": "Resize changed files height",
   "changes.review.moveFileListRight": "Move file list to right",
   "changes.review.moveFileListLeft": "Move file list to left",
-  "changes.review.filesCount": "{count} file(s)",
+  "changes.review.filesCount": { one: "{count} file", other: "{count} files" },
   "changes.review.modeUnified": "Unified",
   "changes.review.modeSplit": "Split",
   "changes.review.wrap": "Word wrap",
@@ -79,7 +79,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"changes"> = {
   "changes.review.pathOnly":
     "The line is too long to include. Only a file reference is attached. The file on disk may differ from the reviewed version.",
   "changes.review.commentRemove": "Remove comment",
-  "changes.review.pendingComments": "{count} comment(s) pending",
+  "changes.review.pendingComments": { one: "{count} comment pending", other: "{count} comments pending" },
   "changes.review.focusComposer": "Go to Composer",
   "changes.review.sideOld": "Old",
   "changes.review.sideNew": "New",
@@ -102,13 +102,21 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"changes"> = {
   "changes.conflict.reasonCreated": "Recreated externally",
   "changes.conflict.reasonChanged": "Content changed",
 
-  "changes.toast.undoDone": "Reverted changes in {count} file(s)",
-  "changes.toast.undoDoneWithBackup": "Reverted {count} file(s); overwritten content backed up for Redo",
-  "changes.toast.redoDone": "Restored changes in {count} file(s)",
+  "changes.toast.undoDone": { one: "Reverted changes in {count} file", other: "Reverted changes in {count} files" },
+  "changes.toast.undoDoneWithBackup": {
+    one: "Reverted {count} file. Overwritten content was backed up for Redo.",
+    other: "Reverted {count} files. Overwritten content was backed up for Redo.",
+  },
+  "changes.toast.redoDone": { one: "Restored changes in {count} file", other: "Restored changes in {count} files" },
   "changes.toast.nothingChanged": "No files needed changes",
-  "changes.toast.backupAborted":
-    "Could not back up current contents (snapshot budget exceeded). Left {count} original file(s) untouched.",
-  "changes.toast.partialUnavailable": "{count} file(s) were left untouched because snapshots were unavailable.",
+  "changes.toast.backupAborted": {
+    one: "Could not back up current contents (snapshot budget exceeded). Left {count} original file untouched.",
+    other: "Could not back up current contents (snapshot budget exceeded). Left {count} original files untouched.",
+  },
+  "changes.toast.partialUnavailable": {
+    one: "{count} file was left untouched because snapshots were unavailable.",
+    other: "{count} files were left untouched because snapshots were unavailable.",
+  },
   "changes.toast.turnRunning": "Wait for the current turn to finish before undoing or redoing.",
   "changes.toast.actionFailed": "Action failed: {reason}",
   "changes.toast.commentAdded": "Added inline comment to composer",
@@ -124,7 +132,8 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"changes"> = {
   "changes.settings.autoOpenDesc": "Automatically expand the right review panel when a turn modifies workspace files.",
   "changes.settings.saveFailed": "Could not save settings.",
 
-  "changes.checkpoint.label": "Checkpoint · {count} file(s)",
+  "changes.checkpoint.label": { one: "Checkpoint · {count} file", other: "Checkpoint · {count} files" },
+  "changes.checkpoint.turnCount": { one: "{count} turn", other: "{count} turns" },
   "changes.checkpoint.fork": "Fork",
   "changes.checkpoint.forkHint": "Fork into a new session from this checkpoint",
   "changes.checkpoint.restore": "Restore",
@@ -155,18 +164,21 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"changes"> = {
   "changes.checkpoint.recoverDesc":
     "Restore these files to their previous state and keep the conversation unchanged. New edits will stop recovery and keep the backups available.",
   "changes.checkpoint.recoverConfirm": "Recover files",
-  "changes.checkpoint.recovered": "Recovered the previous state of {count} file(s).",
+  "changes.checkpoint.recovered": {
+    one: "Recovered the previous state of {count} file.",
+    other: "Recovered the previous state of {count} files.",
+  },
   "changes.checkpoint.dialogDescWithFiles":
-    "Rewind {turns} subsequent turn(s). Keep files as they are by default, or also restore the {files} file(s) listed below.",
+    "This removes {turns} after the checkpoint. Files stay as they are unless you also restore the {files} listed below.",
   "changes.checkpoint.dialogDescTurnsOnly":
-    "This removes {turns} subsequent turn(s). Files on disk are left untouched.",
+    "This removes {turns} after the checkpoint. Files on disk will stay as they are.",
   "changes.checkpoint.restoreBoth": "Restore conversation & files",
   "changes.checkpoint.restoreDialogueOnly": "Rewind conversation only",
   "changes.checkpoint.restoring": "Restoring…",
   "changes.checkpoint.cancel": "Cancel",
   "changes.checkpoint.conflictDialogueOnly": "Rewind conversation only (keep files)",
-  "changes.checkpoint.toastRestoredBoth": "Restored checkpoint (removed {turns} turn(s), reverted {files} file(s))",
-  "changes.checkpoint.toastRestoredDialogue": "Rewound conversation to checkpoint (removed {turns} turn(s))",
+  "changes.checkpoint.toastRestoredBoth": "Restored checkpoint. Removed {turns} and reverted {files}.",
+  "changes.checkpoint.toastRestoredDialogue": "Rewound the conversation and removed {turns}.",
   "changes.checkpoint.toastForkFailed": "Could not fork from this checkpoint.",
   "changes.checkpoint.toastRestoreFailed": "Could not restore checkpoint: {reason}",
 };

@@ -117,6 +117,7 @@ export const zhCN = {
   "changes.settings.saveFailed": "无法保存设置。",
 
   "changes.checkpoint.label": "检查点 · 改动 {count} 个文件",
+  "changes.checkpoint.turnCount": "{count} 轮",
   "changes.checkpoint.fork": "分叉",
   "changes.checkpoint.forkHint": "从此检查点分叉为新会话",
   "changes.checkpoint.restore": "恢复",
@@ -146,16 +147,15 @@ export const zhCN = {
     "仅将以下文件还原到操作前的状态，对话保持不变。若文件已有其他改动，会停止写入并保留副本。",
   "changes.checkpoint.recoverConfirm": "找回文件",
   "changes.checkpoint.recovered": "已找回 {count} 个文件的原有状态。",
-  "changes.checkpoint.dialogDescWithFiles":
-    "将移除之后的 {turns} 轮对话。默认保留磁盘文件，也可以同时还原以下 {files} 个文件。",
-  "changes.checkpoint.dialogDescTurnsOnly": "将移除之后的 {turns} 轮对话，当前磁盘文件不受影响。",
+  "changes.checkpoint.dialogDescWithFiles": "将移除之后的 {turns}对话。默认保留磁盘文件，也可以同时还原以下 {files}。",
+  "changes.checkpoint.dialogDescTurnsOnly": "将移除之后的 {turns}对话，当前磁盘文件不受影响。",
   "changes.checkpoint.restoreBoth": "恢复对话与文件",
   "changes.checkpoint.restoreDialogueOnly": "仅回退对话",
   "changes.checkpoint.restoring": "正在恢复…",
   "changes.checkpoint.cancel": "取消",
   "changes.checkpoint.conflictDialogueOnly": "仅回退对话（保留磁盘文件）",
-  "changes.checkpoint.toastRestoredBoth": "已恢复到此检查点（移除 {turns} 轮，还原 {files} 个文件）",
-  "changes.checkpoint.toastRestoredDialogue": "已回退对话到此检查点（移除 {turns} 轮）",
+  "changes.checkpoint.toastRestoredBoth": "已恢复到此检查点（移除 {turns}，还原 {files}）",
+  "changes.checkpoint.toastRestoredDialogue": "已回退对话到此检查点（移除 {turns}）",
   "changes.checkpoint.toastForkFailed": "从此检查点分叉失败。",
   "changes.checkpoint.toastRestoreFailed": "恢复检查点失败：{reason}",
 } satisfies Dictionary<"changes">;

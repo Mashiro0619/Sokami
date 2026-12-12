@@ -105,7 +105,9 @@ export function CheckpointMarker({
   const busy = forkBusy || restoreBusy;
   const forkDisabled = !connected || busy;
   const restoreDisabled = !connected || sessionRunning || busy || info.blockedByCompaction;
-  const removedLabelCount = Math.max(1, info.visibleSubsequentCount);
+  const removedTurns = t("changes.checkpoint.turnCount", {
+    count: plan?.turnIds.length ?? Math.max(1, info.visibleSubsequentCount),
+  });
 
   const handleFork = async (): Promise<void> => {
     if (forkDisabled) return;
@@ -236,17 +238,17 @@ export function CheckpointMarker({
         <div
           data-slot="checkpoint-marker"
           data-turn-id={turn.id}
-          className="group/checkpoint relative mt-1.5 flex items-center select-none"
+          className="group/checkpoint @container/checkpoint mt-1.5 flex min-h-6 items-center gap-1 select-none"
         >
-          <Marker variant="separator" className="w-full">
+          <Marker variant="separator" className="min-w-0 flex-1">
             <MarkerIcon>
               <Bookmark className="size-3.5" />
             </MarkerIcon>
-            <MarkerContent className="tabular-nums">
+            <MarkerContent className="truncate tabular-nums group-data-[variant=separator]/marker:flex-initial">
               {t("changes.checkpoint.label", { count: turnChanges.files.length })}
             </MarkerContent>
           </Marker>
-          <span className="pointer-events-none absolute right-0 inline-flex items-center gap-0.5 rounded-md bg-background pl-1.5 opacity-0 transition-opacity duration-150 group-focus-within/checkpoint:pointer-events-auto group-focus-within/checkpoint:opacity-100 group-hover/checkpoint:pointer-events-auto group-hover/checkpoint:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:static pointer-coarse:opacity-100">
+          <span className="inline-flex shrink-0 items-center gap-0.5">
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -255,13 +257,14 @@ export function CheckpointMarker({
                     variant="ghost"
                     size="xs"
                     disabled={forkDisabled}
-                    className="h-5 gap-1 px-1.5 text-xs font-normal text-muted-foreground hover:text-foreground"
+                    aria-label={t("changes.checkpoint.fork")}
+                    className="pointer-events-none min-w-6 gap-1 px-1.5 text-xs font-normal text-muted-foreground opacity-0 transition-opacity duration-100 group-focus-within/checkpoint:pointer-events-auto group-focus-within/checkpoint:opacity-100 group-hover/checkpoint:pointer-events-auto group-hover/checkpoint:opacity-100 hover:text-foreground pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100"
                     onClick={() => void handleFork()}
                   />
                 }
               >
                 <GitFork className="size-3" aria-hidden="true" />
-                <span>{t("changes.checkpoint.fork")}</span>
+                <span className="hidden @[22rem]/checkpoint:inline">{t("changes.checkpoint.fork")}</span>
               </TooltipTrigger>
               <TooltipContent className="text-xs">{t("changes.checkpoint.forkHint")}</TooltipContent>
             </Tooltip>
@@ -274,7 +277,9 @@ export function CheckpointMarker({
                     variant="ghost"
                     size="xs"
                     disabled={restoreDisabled}
-                    className="h-5 gap-1 px-1.5 text-xs font-normal text-muted-foreground hover:text-foreground"
+                    aria-label={t("changes.checkpoint.restore")}
+                    focusableWhenDisabled={info.blockedByCompaction}
+                    className="min-w-6 gap-1 px-1.5 text-xs font-normal text-muted-foreground hover:text-foreground"
                     onClick={() => {
                       setPlan(undefined);
                       setConfirmOpen(true);
@@ -283,7 +288,7 @@ export function CheckpointMarker({
                 }
               >
                 <History className="size-3" aria-hidden="true" />
-                <span>{t("changes.checkpoint.restore")}</span>
+                <span className="hidden @[18rem]/checkpoint:inline">{t("changes.checkpoint.restore")}</span>
               </TooltipTrigger>
               <TooltipContent className="text-xs">
                 {info.blockedByCompaction
@@ -310,10 +315,10 @@ export function CheckpointMarker({
             <AlertDialogDescription>
               {included.length > 0
                 ? t("changes.checkpoint.dialogDescWithFiles", {
-                    turns: plan?.turnIds.length ?? removedLabelCount,
-                    files: included.length,
+                    turns: removedTurns,
+                    files: t("changes.review.filesCount", { count: included.length }),
                   })
-                : t("changes.checkpoint.dialogDescTurnsOnly", { turns: plan?.turnIds.length ?? removedLabelCount })}
+                : t("changes.checkpoint.dialogDescTurnsOnly", { turns: removedTurns })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           {plan === undefined ? (
