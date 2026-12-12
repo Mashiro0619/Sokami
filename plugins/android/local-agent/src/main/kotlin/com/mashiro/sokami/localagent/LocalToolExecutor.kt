@@ -206,18 +206,16 @@ internal suspend fun LocalAndroidBackend.executeSingleToolCall(
             return
         }
 
-        // Remote MCP tool: resolved via sanitized <=64-char alias map (falling back to `mcp__<serverId>__<tool>`).
-        val mappedMcp = mcpAliasMap[call.name]
-        if (mappedMcp != null || call.name.startsWith("mcp__")) {
-            val (serverId, remoteTool) = mappedMcp ?: run {
-                val parts = call.name.removePrefix("mcp__").split("__", limit = 2)
-                parts.getOrNull(0).orEmpty() to parts.getOrNull(1).orEmpty()
-            }
-            val server = store.listMcpServers().firstOrNull { it.id == serverId }
-            if (server == null || !server.enabled || mcpClient == null) {
-                completeToolItem(sessionId, turnId, initial, "MCP server unavailable or disabled: $serverId", isError = true, status = ToolCallStatus.ERROR)
+        // Only names actually advertised by this backend can reach the corresponding endpoint.
+        if (call.name.startsWith("mcp__")) {
+            val binding = mcpCatalog.tools[call.name]
+            if (binding == null || mcpClient == null) {
+                completeToolItem(sessionId, turnId, initial, "MCP tool unavailable. Refresh the server's tools.", isError = true, status = ToolCallStatus.ERROR)
                 return
             }
+            val server = binding.endpoint.server
+            val serverId = server.id
+            val remoteTool = binding.tool.name
             if (mode == PermissionMode.PLAN) {
                 completeToolItem(sessionId, turnId, initial, "Blocked in Plan mode.", isError = true, status = ToolCallStatus.DENIED)
                 return
@@ -235,7 +233,7 @@ internal suspend fun LocalAndroidBackend.executeSingleToolCall(
                         turnId = turnId,
                         toolName = call.name,
                         summary = "Call remote MCP tool '$remoteTool' on ${server.name}",
-                        mcpServer = server.name,
+                        mcpServer = "${server.name} · ${server.url.substringBefore('?').substringAfter("://").substringBefore('/')}",
                         riskLevel = RiskLevel.MEDIUM,
                         reason = "Remote MCP Streamable HTTP call",
                         // Non-readOnly remote MCP tools never qualify for permanent `allow_always` (P1-26).
@@ -248,6 +246,11 @@ internal suspend fun LocalAndroidBackend.executeSingleToolCall(
                     completeToolItem(sessionId, turnId, initial, "MCP request not approved.", isError = true, status = ToolCallStatus.DENIED)
                     return
                 }
+            }
+            if (mcpCatalog.tools[call.name] !== binding) {
+                sessionAllowedTools[sessionId]?.remove(call.name)
+                completeToolItem(sessionId, turnId, initial, "MCP configuration changed during approval.", isError = true, status = ToolCallStatus.DENIED)
+                return
             }
             val encAuth = store.getEncryptedMcpAuth(serverId)
             val auth = if (encAuth != null) {
@@ -265,7 +268,7 @@ internal suspend fun LocalAndroidBackend.executeSingleToolCall(
                     return
                 }
             } else null
-            val res = mcpClient.callTool(server, remoteTool, argsObj, auth)
+            val res = mcpClient.callTool(server, remoteTool, argsObj, auth) { mcpCatalog.tools[call.name] === binding }
             completeToolItem(
                 sessionId,
                 turnId,

@@ -24,7 +24,6 @@ import com.mashiro.sokami.core.MarkdownSkillLoader
 import com.mashiro.sokami.core.McpImportResult
 import com.mashiro.sokami.core.McpJsonImporter
 import com.mashiro.sokami.core.McpServerConfig
-import com.mashiro.sokami.core.McpToolSpec
 import com.mashiro.sokami.core.MemoryDocument
 import com.mashiro.sokami.core.MemoryType
 import com.mashiro.sokami.core.ModelConfig
@@ -216,8 +215,7 @@ class LocalAndroidBackend(
     internal val clarificationWaiters = ConcurrentHashMap<String, Pair<String, CompletableDeferred<Pair<List<ClarificationAnswer>, Boolean>>>>()
     internal val planWaiters = ConcurrentHashMap<String, Pair<String, CompletableDeferred<Pair<PlanDecision, String?>>>>()
 
-    internal val cachedMcpTools = ConcurrentHashMap<String, List<McpToolSpec>>()
-    internal val mcpAliasMap = ConcurrentHashMap<String, Pair<String, String>>()
+    internal val mcpCatalog = McpToolCatalog()
 
     internal sealed interface ResolvedModel {
         data class Ok(val provider: ModelProviderConfig, val model: ModelConfig, val apiKey: String?) : ResolvedModel
@@ -267,13 +265,7 @@ class LocalAndroidBackend(
         val sessions = store.listSessions()
         val batches = store.listFileBatches()
         _skills.value = MarkdownSkillLoader.loadFromDirectory(skillsDir)
-        val servers = store.listMcpServers()
-        _mcpServers.value = servers
-        for (srv in servers) {
-            if (srv.discoveredTools.isNotEmpty() && !cachedMcpTools.containsKey(srv.id)) {
-                cachedMcpTools[srv.id] = srv.discoveredTools
-            }
-        }
+        reloadMcpServers()
         _alwaysAllowTools.value = store.listAlwaysAllowTools()
         _memories.value = store.listMemories()
         _promptSettings.value = loadPromptSettingsFromStore()
@@ -493,7 +485,6 @@ class LocalAndroidBackend(
 
     internal fun rebuildMessagesFromStore(sessionId: String): List<LlmMessage>? = rebuildMessagesFromStoreImpl(sessionId)
 
-    internal fun registerMcpAlias(serverId: String, remoteToolName: String): String = registerMcpAliasImpl(serverId, remoteToolName)
 
     internal fun hydrateSessionContent(sessionId: String, raw: SessionContent): SessionContent =
         attachmentStorage.hydrateSessionContent(sessionId, raw)

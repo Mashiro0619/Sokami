@@ -263,7 +263,7 @@ internal fun LocalAndroidBackend.saveMcpServerSync(
     askBeforeCall: Boolean? = null,
     customHeaders: Map<String, String>? = null,
     clearAuth: Boolean = false,
-): McpServerConfig {
+): McpServerConfig = synchronized(mcpCatalog) {
     val cleanName = name.trim().take(64)
     require(cleanName.isNotEmpty()) { "Server name is required" }
     val cleanUrl = url.trim()
@@ -272,8 +272,12 @@ internal fun LocalAndroidBackend.saveMcpServerSync(
     val existing = store.listMcpServers().firstOrNull { it.id == sid }
     val trimmedAuth = authHeader?.trim()?.takeIf { it.isNotEmpty() }
     val enc = trimmedAuth?.let(secrets::encrypt)
+    val endpointChanged = existing != null && existing.url != cleanUrl
+    val dropAuth = clearAuth || endpointChanged && trimmedAuth == null
+    val headers = customHeaders ?: existing?.takeUnless { endpointChanged }?.customHeaders.orEmpty()
+    val invalidateTools = endpointChanged || dropAuth || trimmedAuth != null || headers != existing?.customHeaders
     val hint = when {
-        clearAuth -> null
+        dropAuth -> null
         trimmedAuth != null -> SecretStore.lastFourHint(trimmedAuth)
         else -> existing?.authHeaderHint
     }
@@ -283,28 +287,23 @@ internal fun LocalAndroidBackend.saveMcpServerSync(
         url = cleanUrl,
         enabled = enabled ?: existing?.enabled ?: true,
         authHeaderHint = hint,
-        askBeforeCall = askBeforeCall ?: existing?.askBeforeCall ?: true,
-        customHeaders = customHeaders ?: existing?.customHeaders.orEmpty(),
-        discoveredTools = existing?.discoveredTools.orEmpty(),
+        askBeforeCall = askBeforeCall ?: existing?.takeUnless { endpointChanged }?.askBeforeCall ?: true,
+        customHeaders = headers,
+        discoveredTools = if (invalidateTools) emptyList() else existing.discoveredTools,
     )
-    store.saveMcpServer(cfg, enc, clearAuth)
-    mcpClient?.invalidateSession(sid)
-    _mcpServers.value = store.listMcpServers()
+    store.saveMcpServer(cfg, enc, dropAuth)
+    reloadMcpServers(sid)
     refreshActiveContextUsage()
-    return cfg
+    cfg
 }
 
 internal suspend fun LocalAndroidBackend.toggleMcpServerImpl(serverId: String, enabled: Boolean) {
     withContext(Dispatchers.IO) {
-        val existing = store.listMcpServers().firstOrNull { it.id == serverId } ?: return@withContext
-        store.saveMcpServer(existing.copy(enabled = enabled), encryptedAuthHeader = null)
-        if (!enabled) {
-            cachedMcpTools.remove(serverId)
-            mcpClient?.invalidateSession(serverId)
-        } else if (existing.discoveredTools.isNotEmpty()) {
-            cachedMcpTools[serverId] = existing.discoveredTools
+        synchronized(mcpCatalog) {
+            val existing = store.listMcpServers().firstOrNull { it.id == serverId } ?: return@withContext
+            store.saveMcpServer(existing.copy(enabled = enabled), encryptedAuthHeader = null)
+            reloadMcpServers(serverId)
         }
-        _mcpServers.value = store.listMcpServers()
         refreshActiveContextUsage()
     }
 }
@@ -312,9 +311,8 @@ internal suspend fun LocalAndroidBackend.toggleMcpServerImpl(serverId: String, e
 internal suspend fun LocalAndroidBackend.importMcpJsonImpl(rawJson: String): Result<McpImportResult> = suspendRunCatching {
     withContext(Dispatchers.IO) {
         val parsed = McpJsonImporter.parse(rawJson).getOrThrow()
-        val existing = store.listMcpServers()
         for (entry in parsed.imported) {
-            val match = existing.firstOrNull { it.name.equals(entry.name, ignoreCase = true) || it.url == entry.url }
+            val match = store.listMcpServers().firstOrNull { it.url == entry.url }
             saveMcpServerSync(
                 id = match?.id,
                 name = entry.name,
@@ -330,10 +328,10 @@ internal suspend fun LocalAndroidBackend.importMcpJsonImpl(rawJson: String): Res
 
 internal suspend fun LocalAndroidBackend.deleteMcpServerImpl(serverId: String) {
     withContext(Dispatchers.IO) {
-        store.deleteMcpServer(serverId)
-        cachedMcpTools.remove(serverId)
-        mcpClient?.invalidateSession(serverId)
-        _mcpServers.value = store.listMcpServers()
+        synchronized(mcpCatalog) {
+            store.deleteMcpServer(serverId)
+            reloadMcpServers(serverId)
+        }
         refreshActiveContextUsage()
     }
 }
@@ -341,15 +339,14 @@ internal suspend fun LocalAndroidBackend.deleteMcpServerImpl(serverId: String) {
 internal suspend fun LocalAndroidBackend.refreshMcpToolsImpl(serverId: String): Result<Int> {
     val client = mcpClient ?: return Result.failure(IllegalStateException("MCP client unavailable"))
     val loaded = withContext(Dispatchers.IO) {
-        val server = store.listMcpServers().firstOrNull { it.id == serverId } ?: return@withContext null
-        val encAuth = store.getEncryptedMcpAuth(serverId)
-        server to encAuth
+        synchronized(mcpCatalog) {
+            val endpoint = mcpCatalog.endpoint(serverId) ?: return@withContext null
+            endpoint to store.getEncryptedMcpAuth(serverId)
+        }
     } ?: return Result.failure(IllegalArgumentException("Server not found"))
-    val (server, encAuth) = loaded
-    if (!server.enabled) {
-        cachedMcpTools.remove(serverId)
-        return Result.failure(IllegalStateException("MCP server is disabled"))
-    }
+    val (endpoint, encAuth) = loaded
+    val server = endpoint.server
+    if (!server.enabled) return Result.failure(IllegalStateException("MCP server is disabled"))
     val auth = if (encAuth != null) {
         withContext(Dispatchers.IO) {
             try {
@@ -361,11 +358,14 @@ internal suspend fun LocalAndroidBackend.refreshMcpToolsImpl(serverId: String): 
             }
         }.getOrElse { return Result.failure(it) }
     } else null
-    return client.listTools(server, auth).map { tools ->
-        cachedMcpTools[serverId] = tools
+    return suspendRunCatching {
+        val tools = client.listTools(server, auth) { mcpCatalog.endpoint(serverId) === endpoint }.getOrThrow()
         withContext(Dispatchers.IO) {
-            store.saveMcpCachedTools(serverId, tools)
-            _mcpServers.value = store.listMcpServers()
+            synchronized(mcpCatalog) {
+                check(mcpCatalog.endpoint(serverId) === endpoint) { "MCP configuration changed during discovery" }
+                store.saveMcpCachedTools(serverId, tools)
+                reloadMcpServers()
+            }
             refreshActiveContextUsage()
         }
         tools.size

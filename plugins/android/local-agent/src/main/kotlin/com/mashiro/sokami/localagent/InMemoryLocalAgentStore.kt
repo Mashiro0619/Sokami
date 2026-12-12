@@ -468,7 +468,7 @@ class InMemoryLocalAgentStore : LocalAgentStore {
     }
     @Synchronized override fun saveMcpServer(server: McpServerConfig, encryptedAuthHeader: String?, clearAuth: Boolean) {
         mcpServers[server.id] = server
-        if (server.discoveredTools.isNotEmpty()) mcpCachedTools[server.id] = server.discoveredTools
+        mcpCachedTools[server.id] = server.discoveredTools
         if (clearAuth) mcpAuthEnc.remove(server.id) else if (encryptedAuthHeader != null) mcpAuthEnc[server.id] = encryptedAuthHeader
     }
     @Synchronized override fun saveMcpCachedTools(serverId: String, tools: List<McpToolSpec>) {

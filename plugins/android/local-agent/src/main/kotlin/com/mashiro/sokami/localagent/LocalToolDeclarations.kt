@@ -8,7 +8,6 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
-import java.security.MessageDigest
 
 internal fun LocalAndroidBackend.handleTodoWrite(args: JsonObject): Pair<String, Boolean> {
     val allowedKeys = setOf("todos", "explanation")
@@ -262,45 +261,20 @@ internal fun LocalAndroidBackend.buildActiveToolDeclarations(mode: PermissionMod
         )
     }
     if (mode != PermissionMode.PLAN) {
-        val enabledServerIds = store.listMcpServers().filter { it.enabled }.map { it.id }.toSet()
-        for ((serverId, tools) in cachedMcpTools) {
-            if (serverId !in enabledServerIds) continue
-            for (t in tools) {
-                val alias = registerMcpAliasImpl(serverId, t.name)
-                list.add(
-                    ToolDeclaration(
-                        name = alias,
-                        description = "[MCP: ${t.serverName}] ${t.description}",
-                        parameters = t.inputSchema,
-                    ),
-                )
-            }
+        for ((alias, binding) in mcpCatalog.tools) {
+            val tool = binding.tool
+            list.add(
+                ToolDeclaration(
+                    name = alias,
+                    description = "[MCP: ${binding.endpoint.server.name}] ${tool.description}",
+                    parameters = tool.inputSchema,
+                ),
+            )
         }
     }
     return list
 }
 
-/** Produces a deterministic sanitized `<= 64`-char tool name (`[A-Za-z0-9_-]`) for remote MCP tools (P2-35). */
-internal fun LocalAndroidBackend.registerMcpAliasImpl(serverId: String, remoteToolName: String): String {
-    val safeSrv = serverId.replace(LocalAndroidBackend.MCP_INVALID_CHAR_REGEX, "_").trim('_').ifEmpty { "srv" }
-    val safeTool = remoteToolName.replace(LocalAndroidBackend.MCP_INVALID_CHAR_REGEX, "_").trim('_').ifEmpty { "tool" }
-    val raw = "mcp__${safeSrv}__${safeTool}"
-    val alias = if (raw.length <= 64 && safeSrv == serverId && safeTool == remoteToolName) {
-        raw
-    } else {
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest("$serverId\u0000$remoteToolName".toByteArray(Charsets.UTF_8))
-            .take(4)
-            .joinToString("") { "%02x".format(it) }
-        val srvPart = safeSrv.take(16)
-        val toolPart = safeTool.take(64 - 4 - 2 - srvPart.length - 2 - 1 - 8).ifEmpty { "t" }
-        "mcp__${srvPart}__${toolPart}_$digest".take(64)
-    }
-    mcpAliasMap[alias] = serverId to remoteToolName
-    return alias
-}
-
-
 internal fun LocalAndroidBackend.isUntrustedOutputTool(toolName: String): Boolean =
-    toolName in LocalAndroidBackend.UNTRUSTED_OUTPUT_TOOLS || toolName.startsWith("mcp__") || mcpAliasMap.containsKey(toolName)
+    toolName in LocalAndroidBackend.UNTRUSTED_OUTPUT_TOOLS || toolName.startsWith("mcp__")
 

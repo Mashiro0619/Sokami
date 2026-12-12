@@ -470,15 +470,10 @@ class SqliteLocalAgentStore(
                 if (clearAuth || server.authHeaderHint == null) putNull("auth_hint") else put("auth_hint", server.authHeaderHint)
                 put("ask_before_call", if (server.askBeforeCall) 1 else 0)
                 put("headers_json", storeJson.encodeToString(server.customHeaders))
-                if (storedTools.isNotEmpty()) {
-                    put("cached_tools_json", storeJson.encodeToString(storedTools))
-                }
+                put("cached_tools_json", storeJson.encodeToString(storedTools))
             }
             val updated = db.update("mcp_servers", cv, "id = ?", arrayOf(server.id))
             if (updated == 0) {
-                if (!cv.containsKey("cached_tools_json")) {
-                    cv.put("cached_tools_json", "[]")
-                }
                 db.insertOrThrow("mcp_servers", null, cv)
             }
             db.setTransactionSuccessful()

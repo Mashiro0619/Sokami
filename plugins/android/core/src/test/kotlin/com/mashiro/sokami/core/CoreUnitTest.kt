@@ -1,9 +1,14 @@
 package com.mashiro.sokami.core
 
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
@@ -236,74 +241,85 @@ class CoreUnitTest {
     @Test
     fun streamableHttpMcpListsAndCallsTools() = runTest {
         val server = MockWebServer()
+        val handshake = """{"protocolVersion":"2025-03-26","serverInfo":{"name":"lab","version":"1"},"capabilities":{"tools":{}}}"""
+        val replies = java.util.concurrent.ConcurrentLinkedQueue<(String) -> MockResponse>()
+        fun reply(result: String, session: String? = null, sse: Boolean = false) {
+            replies.add { id ->
+                val payload = """{"jsonrpc":"2.0","id":$id,"result":$result}"""
+                MockResponse().apply {
+                    session?.let { setHeader("Mcp-Session-Id", it) }
+                    if (sse) {
+                        setHeader("Content-Type", "text/event-stream")
+                        setBody("data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}\n\ndata: $payload\n\n")
+                    } else setBody(payload).setHeader("Content-Type", "application/json")
+                }
+            }
+        }
+        fun initialize(id: String) {
+            reply(handshake, id)
+            replies.add { MockResponse().setResponseCode(202) }
+        }
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val id = Json.parseToJsonElement(request.body.clone().readUtf8()).jsonObject["id"]
+                return replies.poll()?.invoke(id.toString()) ?: MockResponse().setResponseCode(500)
+            }
+        }
         server.start()
         try {
-            server.enqueue(
-                MockResponse()
-                    .setHeader("Content-Type", "application/json")
-                    .setHeader("Mcp-Session-Id", "sess-1")
-                    .setBody("""{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}"""),
-            )
-            // notifications/initialized
-            server.enqueue(MockResponse().setResponseCode(202))
-            server.enqueue(
-                MockResponse()
-                    .setHeader("Content-Type", "text/event-stream")
-                    .setBody(
-                        "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}\n\n" +
-                            "data: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"ping\",\"description\":\"Ping\",\"inputSchema\":{\"type\":\"object\"}}]}}\n\n",
-                    ),
-            )
-            // Default client MUST block loopback SSRF and public cleartext HTTP before dialing
             val strictClient = StreamableHttpMcpClient(OkHttpClient(), "test-build")
             val loopbackCfg = McpServerConfig("srv0", "Loop", "http://127.0.0.1:${server.port}/mcp")
-            val blocked = strictClient.listTools(loopbackCfg)
-            assertTrue("Default MCP client must block loopback", blocked.isFailure)
-            val cleartextBlocked = strictClient.listTools(McpServerConfig("srv_pub", "Pub", "http://example.com/mcp"))
-            assertTrue("Default MCP client must block public cleartext HTTP", cleartextBlocked.isFailure)
+            assertTrue(strictClient.listTools(loopbackCfg).isFailure)
+            assertTrue(strictClient.listTools(McpServerConfig("srv_pub", "Pub", "http://example.com/mcp")).isFailure)
             assertEquals(0, server.requestCount)
 
             val client = StreamableHttpMcpClient(OkHttpClient(), "test-build", allowPrivateAddresses = true)
             val cfg = McpServerConfig("srv1", "Demo", server.url("/mcp").toString())
+            initialize("sess-1")
+            reply("""{"tools":[{"name":"ping","description":"Ping","inputSchema":{"type":"object","additionalProperties":false}}],"nextCursor":"page2"}""", sse = true)
+            reply("""{"tools":[{"name":"other","inputSchema":{"type":"object"}}]}""")
             val tools = client.listTools(cfg).getOrThrow()
-            assertEquals(1, tools.size)
-            assertEquals("ping", tools[0].name)
+            assertEquals(listOf("ping", "other"), tools.map { it.name })
+            assertEquals(JsonPrimitive(false), tools.first().inputSchema["additionalProperties"])
 
             val initialize = server.takeRequest().body.readUtf8()
             assertTrue(initialize.contains("\"version\":\"test-build\""))
-            assertTrue(initialize.contains("\"protocolVersion\":\"2025-03-26\""))
-            val notifReq = server.takeRequest().body.readUtf8()
-            assertTrue("Expected notifications/initialized", notifReq.contains("notifications/initialized"))
-            server.takeRequest() // tools/list
+            assertTrue(initialize.contains("\"protocolVersion\":\"2025-11-25\""))
+            assertTrue(server.takeRequest().body.readUtf8().contains("notifications/initialized"))
+            assertEquals("2025-03-26", server.takeRequest().getHeader("MCP-Protocol-Version"))
+            assertTrue(server.takeRequest().body.readUtf8().contains("\"cursor\":\"page2\""))
 
-            // Cached session ID `sess-1` is reused directly without redundant initialize!
-            server.enqueue(
-                MockResponse()
-                    .setHeader("Content-Type", "application/json")
-                    .setBody("""{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"pong!"}]}}"""),
-            )
-            val out = client.callTool(cfg, "ping", buildJsonObject { put("x", 1) }).getOrThrow()
-            assertEquals("pong!", out)
+            reply("""{"content":[{"type":"text","text":"pong!"}]}""")
+            assertEquals("pong!", client.callTool(cfg, "ping", buildJsonObject { put("x", 1) }).getOrThrow())
             val reusedReq = server.takeRequest()
             assertEquals("sess-1", reusedReq.getHeader("Mcp-Session-Id"))
             assertTrue(reusedReq.body.readUtf8().contains("\"method\":\"tools/call\""))
 
-            // Expired cached session (HTTP 404) triggers transparent re-initialize + retry!
-            server.enqueue(MockResponse().setResponseCode(404).setBody("session expired"))
-            server.enqueue(
-                MockResponse()
-                    .setHeader("Content-Type", "application/json")
-                    .setHeader("Mcp-Session-Id", "sess-2")
-                    .setBody("""{"jsonrpc":"2.0","id":5,"result":{"protocolVersion":"2025-03-26"}}"""),
-            )
-            server.enqueue(MockResponse().setResponseCode(202))
-            server.enqueue(
-                MockResponse()
-                    .setHeader("Content-Type", "application/json")
-                    .setBody("""{"jsonrpc":"2.0","id":6,"result":{"content":[{"type":"text","text":"pong-2!"}]}}"""),
-            )
-            val out2 = client.callTool(cfg, "ping", buildJsonObject { put("x", 2) }).getOrThrow()
-            assertEquals("pong-2!", out2)
+            replies.add { MockResponse().setResponseCode(404) }
+            initialize("sess-2")
+            reply("""{"content":[{"type":"text","text":"pong-2!"}]}""")
+            assertEquals("pong-2!", client.callTool(cfg, "ping", buildJsonObject {}).getOrThrow())
+            assertEquals("sess-1", server.takeRequest().getHeader("Mcp-Session-Id"))
+            assertNull(server.takeRequest().getHeader("Mcp-Session-Id"))
+            server.takeRequest()
+            assertEquals("sess-2", server.takeRequest().getHeader("Mcp-Session-Id"))
+
+            val before = server.requestCount
+            replies.add { MockResponse().setResponseCode(400) }
+            assertTrue(client.callTool(cfg, "ping", buildJsonObject {}).isFailure)
+            assertEquals(before + 1, server.requestCount)
+            server.takeRequest()
+            initialize("new-auth")
+            reply("""{"tools":[],"nextCursor":"same"}""")
+            reply("""{"tools":[],"nextCursor":"same"}""")
+            assertTrue(client.listTools(cfg, "new-token").isFailure)
+            val changed = server.takeRequest()
+            assertNull(changed.getHeader("Mcp-Session-Id"))
+            assertEquals("new-token", changed.getHeader("Authorization"))
+            assertTrue(changed.body.readUtf8().contains("\"initialize\""))
+            replies.add { MockResponse().setBody("""{"jsonrpc":"2.0","id":"wrong","result":{"tools":[]}}""") }
+            assertTrue(client.listTools(cfg, "new-token").isFailure)
+            client.invalidateSession(cfg.id)
         } finally {
             server.shutdown()
         }
@@ -407,7 +423,7 @@ class CoreUnitTest {
             pipedOut.write(payload)
             pipedOut.flush()
             // Intentionally keep pipedOut OPEN (no EOF!) — readMatchingSseJson must return immediately on id=7.
-            val obj = client.readMatchingSseJson(pipedIn, expectedId = 7, maxChars = 65_536)
+            val obj = client.readMatchingSseJson(pipedIn, expectedId = JsonPrimitive(7), maxChars = 65_536)
             assertEquals("7", obj["id"].toString())
         } finally {
             runCatching { pipedIn.close() }

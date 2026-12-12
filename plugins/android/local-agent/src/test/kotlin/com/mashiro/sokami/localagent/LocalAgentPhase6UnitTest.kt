@@ -4,6 +4,7 @@ import com.mashiro.sokami.core.AssistantBlock
 import com.mashiro.sokami.core.ChatAttachment
 import com.mashiro.sokami.core.ConversationItem
 import com.mashiro.sokami.core.InMemorySecretStore
+import com.mashiro.sokami.core.McpToolSpec
 import com.mashiro.sokami.core.ModelConfig
 import com.mashiro.sokami.core.ModelProtocol
 import com.mashiro.sokami.core.ModelProviderConfig
@@ -41,6 +42,53 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class LocalAgentPhase6UnitTest {
     private val client = MultiProtocolModelClient(OkHttpClient(), maxRetries = 0)
+
+    @Test
+    fun mcpEndpointChangesInvalidateTheCatalogAndGrantsWithoutReusingCredentials() = runBlocking {
+        val store = InMemoryLocalAgentStore()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val (backend, ws, skills) = makeBackend(store, scope)
+        try {
+            val first = backend.saveMcpServer(
+                null, "Demo", "https://a.example.org/mcp", "Bearer old-token", askBeforeCall = false,
+                customHeaders = mapOf("X-Lab" to "first"),
+            ).getOrThrow()
+            val tool = McpToolSpec(first.id, "Demo", "ping", "", kotlinx.serialization.json.buildJsonObject {})
+            store.saveMcpCachedTools(first.id, listOf(tool))
+            backend.reloadMcpServers()
+            val alias = backend.mcpCatalog.tools.keys.single()
+            assertTrue(alias.length <= 64)
+            backend.sessionAllowedTools["session"] = mutableSetOf(alias)
+            backend.importMcpJson("""{"mcpServers":{"Demo":{"url":"https://b.example.org/mcp"}}}""").getOrThrow()
+            val imported = store.listMcpServers().single { it.url.contains("b.example.org") }
+            assertTrue(imported.id != first.id)
+            assertNull(store.getEncryptedMcpAuth(imported.id))
+            assertNotNull(store.getEncryptedMcpAuth(first.id))
+            assertTrue(alias in backend.mcpCatalog.tools)
+            backend.saveMcpServer(first.id, "Demo", "https://c.example.org/mcp").getOrThrow()
+            assertNull(store.getEncryptedMcpAuth(first.id))
+            val changed = store.listMcpServers().single { it.id == first.id }
+            assertTrue(changed.askBeforeCall)
+            assertTrue(changed.customHeaders.isEmpty())
+            assertTrue(changed.discoveredTools.isEmpty())
+            assertFalse(alias in backend.mcpCatalog.tools)
+            assertTrue(backend.sessionAllowedTools.getValue("session").isEmpty())
+            store.saveMcpCachedTools(first.id, listOf(tool))
+            backend.reloadMcpServers()
+            val newAlias = backend.mcpCatalog.tools.keys.single()
+            assertTrue(alias != newAlias)
+            backend.toggleMcpServer(first.id, false)
+            assertTrue(backend.mcpCatalog.tools.isEmpty())
+            backend.toggleMcpServer(first.id, true)
+            assertTrue(newAlias !in backend.mcpCatalog.tools)
+            backend.saveMcpServer(first.id, "Demo", changed.url, "Bearer rotated").getOrThrow()
+            assertTrue(backend.mcpCatalog.tools.isEmpty())
+        } finally {
+            scope.cancel()
+            ws.deleteRecursively()
+            skills.deleteRecursively()
+        }
+    }
 
     private fun makeBackend(
         store: InMemoryLocalAgentStore = InMemoryLocalAgentStore(),
