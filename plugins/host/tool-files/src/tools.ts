@@ -194,7 +194,7 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
     ctx: ToolExecutionContext,
     apply: (
       target: Extract<ReturnType<typeof resolveTarget>, { ok: true }>,
-      publish: (text: string, base?: Buffer) => Promise<void>,
+      publish: (text: string, base?: Buffer) => Promise<string | null>,
     ) => Promise<ToolResult>,
   ): Promise<ToolResult> => {
     const before = resolveTarget(path, ctx);
@@ -225,6 +225,7 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
               ctx.signal.throwIfAborted();
             },
           });
+          return expected;
         });
       } catch (error) {
         if (error === conflict) return errResult(conflict.message);
@@ -722,7 +723,7 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
           if (!info.isFile()) return errResult(`Cannot overwrite non-regular file "${parsed.data.path}".`);
         }
 
-        await publish(parsed.data.content);
+        const beforeWriteHash = await publish(parsed.data.content);
         const afterInfo = await stat(validated.realPath).catch(() => undefined);
         if (afterInfo !== undefined) {
           recordReadSnapshot(ctx.sessionId, validated.realPath, { mtimeMs: afterInfo.mtimeMs, size: afterInfo.size });
@@ -741,6 +742,7 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
             created: !validated.exists,
             lines: lineCount,
             bytes: byteCount,
+            beforeWriteHash,
             writtenHash: sha256Hex(parsed.data.content),
           },
         };
@@ -808,7 +810,7 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
         const applied = applyEditsToText(originalRaw, hunks, rel);
         if (!applied.ok) return errResult(applied.error);
 
-        await publish(applied.updated, rawBuf);
+        const beforeWriteHash = await publish(applied.updated, rawBuf);
         const afterInfo = await stat(validated.realPath).catch(() => undefined);
         if (afterInfo !== undefined) {
           recordReadSnapshot(ctx.sessionId, validated.realPath, { mtimeMs: afterInfo.mtimeMs, size: afterInfo.size });
@@ -818,6 +820,7 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
           path: rel,
           replacements: applied.replacements,
           fuzzyUsed: applied.fuzzyUsed,
+          beforeWriteHash,
           writtenHash: sha256Hex(applied.updated),
           addedLines: applied.addedLines,
           removedLines: applied.removedLines,

@@ -130,6 +130,85 @@ function makeExecCtx(sessionId: SessionId, turnId: TurnId, cwd: string) {
   };
 }
 
+test("interleaved edits and parallel commands require continuous write versions to claim a file", async () => {
+  const h = makeHarness();
+  try {
+    const cwd = join(h.root, "concurrent");
+    mkdirSync(cwd);
+    execFileSync("git", ["init", "-q"], { cwd });
+    h.rewind.cwd = cwd;
+    const a = makeExecCtx(newId("ses"), newId("trn"), cwd);
+    const b = makeExecCtx(newId("ses"), newId("trn"), cwd);
+    for (const ctx of [a, b]) {
+      h.addSession(ctx.sessionId);
+      h.service.onTurnStarted(ctx);
+    }
+    for (const path of ["mixed", "reset", "clean", "command", "unrelated"]) writeFileSync(join(cwd, path), "base");
+    const capture = (ctx: typeof a, paths: string[]) =>
+      h.service.onBeforeToolExecute({
+        toolName: "edit",
+        category: "write",
+        target: { kind: "write_file", paths, summary: "edit" },
+        ctx,
+      });
+    const write = (ctx: typeof a, path: string, content: string, name = "edit") => {
+      const file = join(cwd, path);
+      const base = sha256Hex(readFileSync(file));
+      writeFileSync(file, content);
+      h.service.onToolWritten(ctx, name, file, base, sha256Hex(content));
+    };
+    await Promise.all([
+      capture(a, ["mixed", "reset", "clean"]),
+      h.service.onBeforeToolExecute({
+        toolName: "shell",
+        category: "execute",
+        target: { kind: "shell_command", command: "format", summary: "test" },
+        ctx: b,
+      }),
+    ]);
+    write(a, "mixed", "first");
+    write(b, "mixed", "second", "formatter");
+    write(a, "mixed", "third");
+    write(a, "mixed", "fourth");
+    write(a, "reset", "first");
+    write(a, "reset", "base");
+    write(a, "clean", "first");
+    write(a, "clean", "second");
+    write(b, "command", "formatted", "formatter");
+    writeFileSync(join(cwd, "unrelated"), "local edit");
+    writeFileSync(join(cwd, "late"), "new manual file");
+    await capture(a, ["late"]);
+    write(a, "late", "tool change");
+    await Promise.all([h.service.onTurnFinishing(a), h.service.onTurnFinishing(b)]);
+    const left = h.service.list(a.sessionId, a.turnId).files;
+    const right = h.service.list(b.sessionId, b.turnId).files;
+    for (const files of [left, right]) {
+      assert.equal(files.find((f) => f.display === "mixed")?.origin, "unknown");
+      assert.equal(files.find((f) => f.display === "unrelated")?.origin, "unknown");
+      assert.equal(
+        files.some((f) => f.display === "reset"),
+        false,
+      );
+    }
+    assert.equal(left.find((f) => f.display === "clean")?.origin, "fileTool");
+    assert.equal(right.find((f) => f.display === "clean")?.origin, "unknown");
+    assert.equal(left.find((f) => f.display === "command")?.origin, "unknown");
+    assert.equal(right.find((f) => f.display === "command")?.origin, "command");
+    assert.equal(left.find((f) => f.display === "late")?.status, "modified");
+    h.rewind.turnIds = [a.turnId];
+    const anchor = newId("trn");
+    const plan = await h.service.prepareRestore(a.sessionId, anchor);
+    assert.equal(plan.files.find((f) => f.display === "mixed")?.state, "excluded");
+    await h.service.restoreCheckpoint(a.sessionId, anchor, plan.revision);
+    assert.equal(readFileSync(join(cwd, "mixed"), "utf8"), "fourth");
+    assert.equal(readFileSync(join(cwd, "clean"), "utf8"), "base");
+    assert.equal(readFileSync(join(cwd, "late"), "utf8"), "new manual file");
+    assert.equal(readFileSync(join(cwd, "command"), "utf8"), "formatted");
+  } finally {
+    h.cleanup();
+  }
+});
+
 test("a failed Git comparison stays visible and blocks checkpoint file restoration", async () => {
   const h = makeHarness();
   try {
@@ -1872,9 +1951,17 @@ test("checkpoint restore binds confirmation to file versions, compensates failed
     writeFileSync(foo, "v2\n", "utf8");
     writeFileSync(bar, "b2\n", "utf8");
     writeFileSync(added, "new\n", "utf8");
-    const attest = (turnId: TurnId, path: string) =>
-      h.service.onToolWritten(makeExecCtx(sid, turnId, dir), "write", path, sha256Hex(readFileSync(path)));
-    for (const path of [foo, bar, added]) attest(t2, path);
+    const attest = (turnId: TurnId, path: string, before: string | null) =>
+      h.service.onToolWritten(
+        makeExecCtx(sid, turnId, dir),
+        "write",
+        path,
+        before === null ? null : sha256Hex(before),
+        sha256Hex(readFileSync(path)),
+      );
+    attest(t2, foo, "v1\n");
+    attest(t2, bar, "b1\n");
+    attest(t2, added, null);
     await h.service.onTurnFinishing({ sessionId: sid, turnId: t2, cwd: dir });
 
     // Turn 3: foo v2->v3 (same file modified again)
@@ -1886,7 +1973,7 @@ test("checkpoint restore binds confirmation to file versions, compensates failed
       ctx: makeExecCtx(sid, t3, dir),
     });
     writeFileSync(foo, "v3\n", "utf8");
-    attest(t3, foo);
+    attest(t3, foo, "v2\n");
     await h.service.onTurnFinishing({ sessionId: sid, turnId: t3, cwd: dir });
 
     // External edit to bar.txt -> atomic preflight MUST abort with ZERO disk mutations (foo.txt stays v3, created.txt stays)!
@@ -1937,7 +2024,7 @@ test("checkpoint restore binds confirmation to file versions, compensates failed
       ctx: makeExecCtx(sid, t4, dir),
     });
     writeFileSync(foo, "v4\n", "utf8");
-    attest(t4, foo);
+    attest(t4, foo, "v1\n");
     await h.service.onTurnFinishing({ sessionId: sid, turnId: t4, cwd: dir });
 
     // User manually edits foo between turns t4 and t5.
@@ -1950,7 +2037,7 @@ test("checkpoint restore binds confirmation to file versions, compensates failed
       ctx: makeExecCtx(sid, t5, dir),
     });
     writeFileSync(foo, "v5\n", "utf8");
-    attest(t5, foo);
+    attest(t5, foo, "v4-user\n");
     await h.service.onTurnFinishing({ sessionId: sid, turnId: t5, cwd: dir });
 
     h.rewind.turnIds = [t4, t5];
@@ -2010,7 +2097,7 @@ test("checkpoint preflight keeps unrelated edits and blocks incomplete snapshots
     });
     for (const path of [tracked, external]) {
       writeFileSync(path, "tool");
-      h.service.onToolWritten(ctx, "write", path, sha256Hex("tool"));
+      h.service.onToolWritten(ctx, "write", path, path === tracked ? sha256Hex("before") : null, sha256Hex("tool"));
     }
     writeFileSync(external, "user edit during the turn");
     await h.service.onTurnFinishing({ sessionId: sid, turnId, cwd: dir });

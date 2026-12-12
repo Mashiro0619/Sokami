@@ -137,6 +137,7 @@ test("read, list, glob, grep, write and edit work end-to-end through ctx.tools",
     // write
     const written = await ctx.tools.execute("write", { path: "notes/new.md", content: "# Hello\n" }, execCtx);
     assert.equal(written.isError, false);
+    assert.equal(written.details?.beforeWriteHash, null);
     assert.equal(written.details?.writtenHash, createHash("sha256").update("# Hello\n").digest("hex"));
     assert.equal(readFileSync(join(dir, "notes", "new.md"), "utf8"), "# Hello\n");
 
@@ -154,12 +155,16 @@ test("read, list, glob, grep, write and edit work end-to-end through ctx.tools",
     assert.equal(missingEditArgs.isError, true);
 
     // edit
+    const originalHash = createHash("sha256")
+      .update(readFileSync(join(dir, "src", "alpha.ts")))
+      .digest("hex");
     const edited = await ctx.tools.execute(
       "edit",
       { path: "src/alpha.ts", oldText: "answer = 42", newText: "answer = 99" },
       execCtx,
     );
     assert.equal(edited.isError, false);
+    assert.equal(edited.details?.beforeWriteHash, originalHash);
     assert.equal(
       edited.details?.writtenHash,
       createHash("sha256")

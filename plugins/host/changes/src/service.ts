@@ -33,6 +33,7 @@ import {
   type ChangeActionItemResult,
   type ChangeActionResult,
   type ChangedFileStatus,
+  type ChangeOrigin,
   ChangesErrorCode,
   ChangesLimits,
   type ChangeTrackSource,
@@ -67,7 +68,7 @@ interface ActiveTurnTrack {
   trackingFailure?: "baseline" | "comparison";
   readonly toolBefores: Map<string, ToolCapturedBefore>;
   capturedBytes: number;
-  readonly writes: Map<string, { origin: "fileTool" | "command"; hash: string }>;
+  readonly writes: Map<string, { origin: ChangeOrigin; initialHash: string | null; hash: string }>;
 }
 
 export interface ChangesServiceDeps {
@@ -238,12 +239,18 @@ export class ChangesService extends Service {
     }
   }
 
-  /** A tool's target or a concurrent Git diff alone cannot prove ownership of the final bytes. */
-  onToolWritten(ctx: ToolExecutionContext, toolName: string, path: string, hash: string) {
+  /** Compare versions observed under the file lock. A gap in the chain remains mixed even
+   * when the final bytes match the final tool result. */
+  onToolWritten(ctx: ToolExecutionContext, toolName: string, path: string, before: string | null, hash: string) {
     const track = this.activeTurns.get(this.turnKey(ctx.sessionId, ctx.turnId));
     if (!track) return;
-    track.writes.set(pathMapKey(canonicalChangePath(resolve(ctx.cwd, path))), {
-      origin: toolName === "write" || toolName === "edit" ? "fileTool" : "command",
+    const key = pathMapKey(canonicalChangePath(resolve(ctx.cwd, path)));
+    const prior = track.writes.get(key);
+    const mixed = prior !== undefined && (prior.origin === "unknown" || prior.hash !== before);
+    const command = prior?.origin === "command" || (toolName !== "write" && toolName !== "edit");
+    track.writes.set(key, {
+      initialHash: prior === undefined ? before : prior.initialHash,
+      origin: mixed ? "unknown" : command ? "command" : "fileTool",
       hash,
     });
   }
@@ -301,7 +308,7 @@ export class ChangesService extends Service {
             additions: null,
             deletions: null,
             source: item.source,
-            origin: write?.origin ?? "unknown",
+            origin: "unknown",
             state: "applied",
           });
           return;
@@ -366,9 +373,7 @@ export class ChangesService extends Service {
           deletions,
           source: item.source,
           origin:
-            write && write.hash === (afterHash ?? (item.afterBuf === null ? null : sha256Hex(item.afterBuf)))
-              ? write.origin
-              : "unknown",
+            stored && write && write.initialHash === beforeHash && write.hash === afterHash ? write.origin : "unknown",
           state: "applied",
         });
       };
@@ -432,7 +437,12 @@ export class ChangesService extends Service {
             let beforeBuf: Uint8Array | null = null;
             let beforeOversized = false;
             let beforeIncomplete = false;
-            if (entry.beforeOid !== null) {
+            if (entry.beforeOid === null && trustedToolBefore) {
+              // A user may have created the file after the turn's Git baseline. Undo must
+              // restore the bytes actually replaced by the first tool, never delete them.
+              beforeBuf = trustedToolBefore.beforeBuf;
+              beforeOversized = trustedToolBefore.oversized;
+            } else if (entry.beforeOid !== null) {
               if (trustedToolBefore?.oversized) {
                 // File on disk before the turn exceeded `maxFileBytes` (e.g. smudged LFS binary whose index blob is 130B).
                 beforeOversized = true;
@@ -543,7 +553,7 @@ export class ChangesService extends Service {
             await persist(mapKey, {
               path: canonical,
               source: "git",
-              status: entry.status,
+              status: entry.status === "added" && beforeBuf !== null ? "modified" : entry.status,
               beforeBuf: oversized ? null : beforeBuf,
               afterBuf: oversized ? null : afterBuf,
               ...(oversized ? { unstoredReason: "oversized" as const } : {}),

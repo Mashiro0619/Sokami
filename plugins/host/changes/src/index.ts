@@ -159,10 +159,17 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   });
 
   ctx.tools.addPostExecuteHook(({ tool, result, ctx: execCtx }) => {
+    const before = result.details?.beforeWriteHash;
     const hash = result.details?.writtenHash;
     const modified = result.paths?.modified;
-    if (!result.isError && typeof hash === "string" && modified?.length === 1 && modified[0]) {
-      service.onToolWritten(execCtx, tool.name, modified[0], hash);
+    if (
+      !result.isError &&
+      typeof hash === "string" &&
+      (before === null || typeof before === "string") &&
+      modified?.length === 1 &&
+      modified[0]
+    ) {
+      service.onToolWritten(execCtx, tool.name, modified[0], before, hash);
     }
     return undefined;
   });
