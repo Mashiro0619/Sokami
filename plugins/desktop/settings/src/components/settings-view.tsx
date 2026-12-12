@@ -10,7 +10,7 @@ import {
 } from "@sokami/ui-desktop/components/breadcrumb";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@sokami/ui-desktop/components/dialog";
-import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@sokami/ui-desktop/components/empty";
+import { Empty, EmptyHeader, EmptyTitle } from "@sokami/ui-desktop/components/empty";
 import {
   InputGroup,
   InputGroupAddon,
@@ -42,27 +42,35 @@ import { Details } from "@sokami/ui-desktop/composed/details";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { CircleAlert, Search, X } from "lucide-react";
-import { type CSSProperties, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { scoreSetting, searchSettings, settingsDirectory } from "../directory.ts";
 import type { SettingsViewProps } from "../entries.ts";
 import { pageIcons } from "../icons.ts";
 
 const TAB_ID = "sokami-settings-tab-";
 
-const SETTINGS_GROUPS = [
-  { id: "general", labelKey: "settings.view.group.general", keys: ["appearance", "notifications", "shortcuts"] },
-  { id: "conversation", labelKey: "settings.view.group.conversation", keys: ["chat", "models", "prompts", "memory"] },
-  {
-    id: "workspace",
-    labelKey: "settings.view.group.workspace",
-    keys: ["workbench", "permissions", "computer-use", "skills", "mcp", "hooks", "plugins", "remote"],
-  },
-  { id: "extensions", labelKey: "settings.view.group.extensions", keys: [] },
-  { id: "system", labelKey: "settings.view.group.system", keys: ["archived", "about"] },
-] as const;
+const RESULT_LIST_ID = "sokami-settings-matches";
 
-const GROUP_BY_KEY = new Map<string, (typeof SETTINGS_GROUPS)[number]["id"]>(
-  SETTINGS_GROUPS.flatMap((group) => group.keys.map((key) => [key, group.id] as const)),
-);
+function revealSetting(panel: HTMLElement, query: string): void {
+  let best: HTMLElement = panel;
+  let weight = 0;
+  for (const target of panel.querySelectorAll<HTMLElement>('[data-slot="setting-group"],[data-slot="setting-row"]')) {
+    const group = target.dataset.slot === "setting-group";
+    const heading = group
+      ? target.getAttribute("aria-label")
+      : target.querySelector('[data-slot="item-title"]')?.textContent;
+    const parent = group ? null : target.closest('[data-slot="setting-group"]')?.getAttribute("aria-label");
+    const hint = group ? null : target.querySelector('[data-slot="item-description"]')?.textContent;
+    const score = scoreSetting(query, heading ?? "", parent ?? "", hint ?? "");
+    if (score > weight && target.getClientRects().length > 0) {
+      best = target;
+      weight = score;
+    }
+  }
+  if (best !== panel) best.scrollIntoView({ block: "start", behavior: "instant" });
+  else panel.querySelector("[data-slot=scroll-area-viewport]")?.scrollTo({ top: 0 });
+  best.focus({ preventScroll: true });
+}
 
 function isEditable(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
@@ -94,83 +102,70 @@ export function SettingsView({
   const status = useStatus();
   const loadError = useLoadError();
   const [query, setQuery] = useState("");
+  const [highlight, setHighlight] = useState(0);
+  const [jump, setJump] = useState<{ page: string; query: string } | null>(null);
+  const pendingJump = useRef<{ page: string; query: string } | null>(null);
+  const changeQuery = (value: string) => {
+    setQuery(value);
+    setHighlight(0);
+  };
   const [navOpen, setNavOpen] = useState(!narrow);
   const searchRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
-  // Reset search text each time the dialog closes so reopening starts clean.
+  // Filtering must never mount another page or change the owner of a dirty form.
+  const page = pages.find((item) => item.key === wanted) ?? pages[0];
+  const groupedPages = settingsDirectory(pages, t);
+  const searching = query.trim() !== "";
+  const matches = searching ? searchSettings(groupedPages, query, t) : [];
+  const selectedIndex = Math.min(highlight, Math.max(0, matches.length - 1));
+  const slowRead = useLasting(open && status === "loading");
+  const title = page ? t(page.meta.title) : null;
+  const pageKey = page?.key;
   useEffect(() => {
     if (!open) {
       setQuery("");
+      setHighlight(0);
+      setJump(null);
+      pendingJump.current = null;
     }
   }, [open]);
+  useEffect(() => {
+    if (!open || !searching || !navOpen) return;
+    document.getElementById(`${RESULT_LIST_ID}-${selectedIndex}`)?.scrollIntoView({ block: "nearest" });
+  }, [open, searching, navOpen, selectedIndex]);
 
-  const normalized = query.trim().toLowerCase();
-  const visiblePages = useMemo(() => {
-    if (normalized === "") return pages;
-    const terms = normalized.split(/\s+/);
-    return pages.filter((item) => {
-      const haystack = [t(item.meta.title), item.key, item.meta.keywords === undefined ? "" : t(item.meta.keywords)]
-        .join(" ")
-        .toLowerCase();
-      return terms.every((term) => haystack.includes(term));
+  useEffect(() => {
+    if (!jump || jump.page !== pageKey || !open || status !== "ready") return;
+    const frame = requestAnimationFrame(() => {
+      if (panelRef.current) revealSetting(panelRef.current, jump.query);
+      setJump(null);
     });
-  }, [pages, normalized, t]);
+    return () => cancelAnimationFrame(frame);
+  }, [jump, pageKey, open, status]);
 
-  const groupedVisiblePages = useMemo(() => {
-    const buckets = new Map<string, (typeof visiblePages)[number][]>();
-    for (const group of SETTINGS_GROUPS) buckets.set(group.id, []);
-    for (const item of visiblePages) {
-      const groupId = GROUP_BY_KEY.get(item.key) ?? "extensions";
-      buckets.get(groupId)?.push(item);
+  const hasUnsavedActive = (): boolean => page !== undefined && isPageDirty(page.key);
+  const showPage = (key: string | null) => {
+    const intent = pendingJump.current;
+    // A collapsed search unmounts the focused input. Keep focus inside this panel until we reveal its row.
+    if (narrow && intent?.page === pageKey && key === pageKey) panelRef.current?.focus({ preventScroll: true });
+    actions.showPage(key);
+    pendingJump.current = null;
+    changeQuery("");
+    if (intent?.page === key) {
+      if (narrow) setNavOpen(false);
+      setJump(intent);
     }
-    return SETTINGS_GROUPS.map((group) => {
-      const items = buckets.get(group.id) ?? [];
-      items.sort((a, b) => {
-        const ai = (group.keys as readonly string[]).indexOf(a.key);
-        const bi = (group.keys as readonly string[]).indexOf(b.key);
-        if (ai !== -1 && bi !== -1) return ai - bi;
-        if (ai !== -1) return -1;
-        if (bi !== -1) return 1;
-        return 0;
-      });
-      return { ...group, items };
-    }).filter((group) => group.items.length > 0);
-  }, [visiblePages]);
-
-  const firstGroupedVisible = groupedVisiblePages[0]?.items[0] ?? visiblePages[0];
-  const committedPage = pages.find((item) => item.key === wanted) ?? pages[0];
-  const committedDirty = committedPage !== undefined && isPageDirty(committedPage.key);
-  const noSearchMatch = !committedDirty && normalized !== "" && visiblePages.length === 0;
-  // Never auto-switch or unmount a dirty page while typing in the search filter; only filter the nav rail
-  // so unsaved local state cannot be silently discarded. When clean, preview the first matching page.
-  const page = committedDirty
-    ? committedPage
-    : noSearchMatch
-      ? undefined
-      : normalized !== ""
-        ? (visiblePages.find((item) => item.key === wanted) ?? firstGroupedVisible)
-        : committedPage;
-  const slowRead = useLasting(open && status === "loading");
-  const title = page === undefined ? null : t(page.meta.title);
-
-  const hasUnsavedActive = (): boolean =>
-    (page !== undefined && isPageDirty(page.key)) || (committedPage !== undefined && isPageDirty(committedPage.key));
-
-  const requestPageChange = (nextKey: string): void => {
-    if (nextKey === "") return;
-    if (nextKey === page?.key) {
-      // Commit an auto-previewed search hit into `wanted` so clearing search keeps the selected page.
-      if (wanted !== nextKey) actions.showPage(nextKey);
-      return;
-    }
-    if (hasUnsavedActive()) {
+  };
+  const requestPageChange = (nextKey: string, search = ""): void => {
+    if (!nextKey) return;
+    pendingJump.current = search ? { page: nextKey, query: search } : null;
+    if (nextKey !== pageKey && hasUnsavedActive()) {
       actions.requestLeave({ kind: "page", key: nextKey });
       return;
     }
-    actions.showPage(nextKey);
+    showPage(nextKey);
   };
-
   const requestClose = (): void => {
     if (hasUnsavedActive()) {
       actions.requestLeave({ kind: "close" });
@@ -182,13 +177,12 @@ export function SettingsView({
   const confirmLeave = (): void => {
     const pending = pendingLeave;
     if (page !== undefined) discardPage(page.key);
-    if (committedPage !== undefined && committedPage.key !== page?.key) discardPage(committedPage.key);
     if (pending === null) {
       actions.clearPendingLeave();
       return;
     }
     if (pending.kind === "close") actions.close();
-    else actions.showPage(pending.key);
+    else showPage(pending.key);
   };
 
   const onDialogKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
@@ -260,23 +254,31 @@ export function SettingsView({
                     </InputGroupAddon>
                     <InputGroupInput
                       ref={searchRef}
+                      role="combobox"
+                      aria-autocomplete="list"
+                      aria-expanded={searching}
+                      aria-controls={searching ? RESULT_LIST_ID : undefined}
+                      aria-activedescendant={matches.length ? `${RESULT_LIST_ID}-${selectedIndex}` : undefined}
                       value={query}
                       placeholder={t("settings.view.search")}
                       aria-label={t("settings.view.search")}
                       spellCheck={false}
-                      onChange={(event) => setQuery(event.target.value)}
+                      onChange={(event) => changeQuery(event.target.value)}
                       onKeyDown={(event) => {
                         if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                         if (event.key === "Escape" && query !== "") {
                           event.preventDefault();
                           event.stopPropagation();
-                          setQuery("");
-                        } else if (event.key === "Enter" && visiblePages.length > 0) {
+                          changeQuery("");
+                        } else if (matches.length && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
                           event.preventDefault();
-                          const first = groupedVisiblePages[0]?.items[0] ?? visiblePages[0];
-                          if (first !== undefined) {
-                            requestPageChange(first.key);
-                          }
+                          setHighlight(
+                            (selectedIndex + (event.key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length,
+                          );
+                        } else if (event.key === "Enter" && searching) {
+                          event.preventDefault();
+                          const hit = matches[selectedIndex];
+                          if (hit) requestPageChange(hit.page.key, query);
                         }
                       }}
                     />
@@ -330,32 +332,51 @@ export function SettingsView({
               </SidebarHeader>
 
               <SidebarContent className="min-h-0 flex-1 overflow-hidden">
-                {visiblePages.length === 0 ? (
-                  navOpen ? (
-                    <p className="px-3 py-2 text-xs text-muted-foreground">{t("settings.view.noMatch")}</p>
-                  ) : (
-                    <div className="flex justify-center py-2">
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={
-                            <Button
+                {searching ? (
+                  <ScrollArea className="min-h-0 flex-1">
+                    <SidebarMenu
+                      role="listbox"
+                      aria-label={t("settings.view.search")}
+                      id={RESULT_LIST_ID}
+                      className="px-2 py-1.5"
+                    >
+                      {matches.map(({ page: hit, title: label, group }, index) => {
+                        const Icon = Object.hasOwn(pageIcons, hit.meta.icon)
+                          ? pageIcons[hit.meta.icon]
+                          : pageIcons.Puzzle;
+                        return (
+                          <SidebarMenuItem key={hit.key} role="presentation">
+                            <SidebarMenuButton
                               type="button"
-                              variant="ghost"
-                              size="icon-sm"
-                              aria-label={t("settings.view.clearSearch")}
-                              onClick={() => {
-                                setQuery("");
-                                requestAnimationFrame(() => panelRef.current?.focus());
-                              }}
-                            />
-                          }
-                        >
-                          <X className="size-4 text-muted-foreground" aria-hidden="true" />
-                        </TooltipTrigger>
-                        <TooltipContent side="right">{t("settings.view.clearSearch")}</TooltipContent>
-                      </Tooltip>
-                    </div>
-                  )
+                              role="option"
+                              tabIndex={-1}
+                              aria-selected={selectedIndex === index}
+                              aria-label={`${group} / ${label}`}
+                              id={`${RESULT_LIST_ID}-${index}`}
+                              isActive={selectedIndex === index}
+                              tooltip={label}
+                              onClick={() => requestPageChange(hit.key, query)}
+                              className="h-auto rounded-lg py-1.5 text-ui-sm group-data-[collapsible=icon]:justify-center"
+                            >
+                              <Icon aria-hidden="true" />
+                              {navOpen ? (
+                                <span className="flex min-w-0 flex-col gap-0.5">
+                                  <span className="truncate">{label}</span>
+                                  <span className="truncate text-xs text-muted-foreground">{group}</span>
+                                </span>
+                              ) : null}
+                            </SidebarMenuButton>
+                          </SidebarMenuItem>
+                        );
+                      })}
+                    </SidebarMenu>
+                    {matches.length === 0 && navOpen ? (
+                      <div role="status" className="space-y-1 px-3 py-2 text-xs">
+                        <p>{t("settings.view.noMatchTitle")}</p>
+                        <p className="text-muted-foreground">{t("settings.view.noMatchDescription")}</p>
+                      </div>
+                    ) : null}
+                  </ScrollArea>
                 ) : (
                   <ScrollArea className="min-h-0 flex-1">
                     <TabsList
@@ -363,13 +384,13 @@ export function SettingsView({
                       aria-label={t("settings.view.label")}
                       className="w-full flex-col items-stretch justify-start gap-0 bg-transparent p-0"
                     >
-                      {groupedVisiblePages.map((group) => (
+                      {groupedPages.map((group) => (
                         <SidebarGroup
                           key={group.id}
                           className="px-2 py-1.5 group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:px-1.5"
                         >
-                          <SidebarGroupLabel className="h-6 px-2.5 text-[11px] font-normal">
-                            {t(group.labelKey)}
+                          <SidebarGroupLabel className="h-6 px-2.5 text-xs font-medium text-muted-foreground">
+                            {group.label}
                           </SidebarGroupLabel>
                           <SidebarGroupContent>
                             <SidebarMenu role="presentation">
@@ -470,30 +491,7 @@ export function SettingsView({
               >
                 <ScrollArea className="min-h-0 flex-1">
                   <div className="mx-auto flex w-full max-w-[820px] flex-col gap-5 px-6 py-5 lg:px-8 lg:py-6">
-                    {noSearchMatch ? (
-                      <Empty className="py-16">
-                        <EmptyHeader>
-                          <EmptyTitle>{t("settings.view.noMatchTitle")}</EmptyTitle>
-                          <EmptyDescription>{t("settings.view.noMatchDescription")}</EmptyDescription>
-                        </EmptyHeader>
-                        <EmptyContent>
-                          <Button
-                            type="button"
-                            variant="secondary"
-                            size="sm"
-                            onClick={() => {
-                              setQuery("");
-                              requestAnimationFrame(() => {
-                                if (searchRef.current !== null) searchRef.current.focus();
-                                else panelRef.current?.focus();
-                              });
-                            }}
-                          >
-                            {t("settings.view.clearSearch")}
-                          </Button>
-                        </EmptyContent>
-                      </Empty>
-                    ) : page === undefined || title === null ? (
+                    {page === undefined || title === null ? (
                       <Empty>
                         <EmptyHeader>
                           <EmptyTitle>{t("settings.view.empty")}</EmptyTitle>
@@ -542,7 +540,10 @@ export function SettingsView({
           pendingLeave?.kind === "close" ? t("settings.view.unsavedClose") : t("settings.view.unsavedLeave")
         }
         onOpenChange={(next) => {
-          if (!next) actions.clearPendingLeave();
+          if (!next) {
+            actions.clearPendingLeave();
+            pendingJump.current = null;
+          }
         }}
         onConfirm={confirmLeave}
       />

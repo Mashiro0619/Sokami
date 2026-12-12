@@ -593,8 +593,9 @@ interface SettingRowProps {
 }
 ```
 
-- `SettingGroup` 是一个 `section`：有标题时标题在卡片上方 8px 处（`text-xs`、`text-muted-foreground`），下面是一张 `card`，卡片自身没有内边距。页面把几个分组纵向排列，相隔 24px，间距由页面给。
-- `SettingRow` 的内边距是左右 16px、上下 12px，内容区最小高 32px，合计最小高 56px。左边是名称（`text-sm`）和说明（`text-xs`、`text-muted-foreground`，可以折行），右边是控件，垂直居中、靠右，不被挤压。
+- `SettingGroup` 用 `section` 包含分组标题和无阴影的卡片。可选标题位于卡片上方 8px，使用 `text-sm font-medium text-foreground`，同时作为分组的可访问名称。组间距由页面控制。
+- `SettingRow` 左右内边距 16px、上下 12px，最小高 56px。左边是名称与可换行的次要说明，右侧控件在空间不足时换行。
+- [设置目录](../../plugins/desktop/settings/README.md#目录)通过 `data-slot="setting-group"` 和 `data-slot="setting-row"` 定位匹配项。两者可接收程序化焦点，键盘定位有焦点环，不增加 Tab 停靠点。
 - 同一张卡片里第二行起，行的上边有一条 1px 的 `--border`，左右各缩进 16px。
 - `below` 渲染在行的内边距之内、内容区的下方，所以 `RowError` 的左边与名称对齐。
 - 它们没有状态，不读设置：值、禁用、错误都由页面传入。

@@ -6,6 +6,7 @@ import type { JsonValue } from "@sokami/contracts";
 import { CONNECTION_CLOSED, RpcError } from "@sokami/rpc";
 import { z } from "zod";
 import { createSettingsCommands } from "./commands.ts";
+import { scoreSetting, searchSettings, settingsDirectory } from "./directory.ts";
 import { createPageGuardRegistry } from "./guards.ts";
 import { createSettingsModel } from "./model.ts";
 import { createSettingsViewStore } from "./view-store.ts";
@@ -423,4 +424,39 @@ test("the complete default selection is visible from the first key notification"
   await Promise.resolve();
   assert.deepEqual(changes, [["after", "openai-responses", "high"]]);
   unsubscribe();
+});
+
+test("settings organize contributions by task, rank page names and locate matching rows", () => {
+  const page = (key: string) => ({
+    key,
+    plugin: "test",
+    order: 1,
+    meta: { icon: "Puzzle" as const, title: "settings.view.label" as const, keywords: "settings.view.search" as const },
+  });
+  const t = (key: string) =>
+    key === "settings.view.search" ? "profile Shell terminal" : key === "settings.view.group.access" ? "Access" : key;
+  const groups = settingsDirectory(["extra-B", "permissions", "workbench", "remote", "hooks", "extra-A"].map(page), t);
+  assert.deepEqual(
+    groups.map((g) => [g.id, g.items.map((i) => i.key)]),
+    [
+      ["workspace", ["workbench"]],
+      ["access", ["permissions", "remote"]],
+      ["extensions", ["hooks", "extra-B", "extra-A"]],
+    ],
+  );
+  assert.deepEqual(
+    searchSettings(groups, "ＡＣＣＥＳＳ", t).map((i) => i.page.key),
+    ["permissions", "remote"],
+  );
+  assert.deepEqual(
+    searchSettings(groups, "workbench sHEll", t).map((i) => i.page.key),
+    ["workbench"],
+  );
+  assert.equal(searchSettings(groups, "remote", t)[0]?.page.key, "remote");
+  assert.equal(searchSettings(groups, "no match", t).length, 0);
+  assert.ok(
+    scoreSetting("终端 Shell", "交互终端默认 Shell", "内置终端", "") >
+      scoreSetting("终端 Shell", "停靠位置", "内置终端", ""),
+  );
+  assert.ok(scoreSetting("Ctrl+Enter", "Send", "Input", "Press Ctrl+Enter to send") > 0);
 });

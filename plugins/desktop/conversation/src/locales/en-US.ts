@@ -226,7 +226,7 @@ export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"conversation
   "conversation.command.revealTurn": "Jump to Turn",
   "conversation.settings.title": "Chat",
   "conversation.settings.keywords":
-    "chat input send enter ctrl steer queue edit fork thinking trace icons auto title compact context usage cache token",
+    "chat input send enter ctrl steer queue edit fork thinking trace icons auto title compact context usage cache token messages history reasoning chain thought compression compaction summary tokens shortcut search index full-text subagents subagent concurrency depth",
   "conversation.settings.messageGroup": "Message Editing",
   "conversation.settings.editMessageMode": "Edit sent message",
   "conversation.settings.editMessageModeHint.in_place":

@@ -219,7 +219,7 @@ export const zhCN = {
   "conversation.command.revealTurn": "定位到指定轮次",
   "conversation.settings.title": "对话",
   "conversation.settings.keywords":
-    "输入 发送 快捷键 Enter Ctrl 立即发送 排队 编辑 修改 分叉 思考 过程 图标 步骤 自动标题 压缩 上下文 摘要 性能 用量 速度 缓存 token 统计",
+    "输入 发送 快捷键 Enter Ctrl 立即发送 排队 编辑 修改 分叉 思考 过程 图标 步骤 自动标题 压缩 上下文 摘要 性能 用量 速度 缓存 token 统计 消息编辑 上下文压缩 缓存命中 发送快捷键 输入框 全文搜索 搜索索引 历史检索 子智能体 子 Agent 子代理 并发 深度",
   "conversation.settings.messageGroup": "消息编辑",
   "conversation.settings.editMessageMode": "编辑已发消息",
   "conversation.settings.editMessageModeHint.in_place": "在原消息旁编辑，发送时自动分叉，保留原会话。",

@@ -23,9 +23,17 @@ export interface SettingGroupProps {
 /** One group is one card. Rows are separated by lines inset on both sides. */
 export function SettingGroup({ title, children, className }: SettingGroupProps) {
   return (
-    <section className={cn("flex flex-col gap-2", className)}>
-      {title === undefined ? null : <h2 className="px-1 text-xs font-normal text-muted-foreground">{title}</h2>}
-      <Card className="gap-0 rounded-2xl bg-secondary/35 py-0 shadow-none ring-1 ring-foreground/5 dark:bg-card/85 dark:ring-foreground/7 *:data-[slot=setting-row]:not-first:before:absolute *:data-[slot=setting-row]:not-first:before:inset-x-4 *:data-[slot=setting-row]:not-first:before:top-0 *:data-[slot=setting-row]:not-first:before:h-px *:data-[slot=setting-row]:not-first:before:bg-border/60">
+    <section
+      data-slot="setting-group"
+      tabIndex={-1}
+      aria-label={title}
+      className={cn(
+        "flex flex-col gap-2 rounded-xl scroll-mt-4 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+        className,
+      )}
+    >
+      {title === undefined ? null : <h2 className="px-0.5 text-sm font-medium text-foreground">{title}</h2>}
+      <Card className="gap-0 rounded-xl bg-secondary/25 py-0 shadow-none ring-1 ring-border/80 dark:bg-card/55 dark:ring-border/90 *:data-[slot=setting-row]:not-first:before:absolute *:data-[slot=setting-row]:not-first:before:inset-x-4 *:data-[slot=setting-row]:not-first:before:top-0 *:data-[slot=setting-row]:not-first:before:h-px *:data-[slot=setting-row]:not-first:before:bg-border/60">
         {children}
       </Card>
     </section>
@@ -49,7 +57,11 @@ export function SettingRow({ title, description, children, below, className }: S
   return (
     <Item
       data-slot="setting-row"
-      className={cn("relative min-h-14 gap-x-4 gap-y-2 rounded-none border-0 px-4 py-3", className)}
+      tabIndex={-1}
+      className={cn(
+        "relative min-h-14 scroll-mt-4 first:scroll-mt-10 gap-x-4 gap-y-2 rounded-none border-0 px-4 py-3 outline-none focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+        className,
+      )}
     >
       <ItemContent className="min-w-44 gap-0.5">
         <ItemTitle className="line-clamp-none w-full font-normal">{title}</ItemTitle>
@@ -64,7 +76,9 @@ export function SettingRow({ title, description, children, below, className }: S
           </div>
         )}
       </ItemContent>
-      {children === undefined ? null : <ItemActions className="min-w-0 max-w-full shrink-0">{children}</ItemActions>}
+      {children === undefined ? null : (
+        <ItemActions className="min-w-0 max-w-full shrink-0 flex-wrap">{children}</ItemActions>
+      )}
       {below === undefined || below === null ? null : (
         <ItemFooter className="block [&>[role=alert]]:mt-0">{below}</ItemFooter>
       )}

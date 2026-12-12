@@ -60,7 +60,7 @@ export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"panel"> = {
   "panel.overview.mcpEmpty": "None",
   "panel.settings.title": "Workbench",
   "panel.settings.keywords":
-    "workbench panel external editor IDE VS Code Cursor Windsurf Antigravity JetBrains terminal diff review diagnostics",
+    "workbench panel external editor IDE VS Code Cursor Windsurf Antigravity JetBrains terminal diff review diagnostics default command template shell PowerShell CMD pwsh Git Bash WSL timeout background dock position changes code automatic checks custom checker",
   "panel.settings.ideGroup": "External Editor",
   "panel.settings.preferredIde": "Default editor",
   "panel.settings.preferredIdeDesc": "Used when clicking “Open” or jumping out from the file tree and editor.",
