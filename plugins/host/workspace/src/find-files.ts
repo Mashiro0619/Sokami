@@ -60,10 +60,12 @@ export interface IndexOptions {
   budgetBytes: number;
   maxRoots: number;
   timeoutMs: number;
+  idleMs: number;
 }
 
 export class WorkspaceFileIndex {
   private worker: Worker | undefined;
+  private idle: NodeJS.Timeout | undefined;
   private next = 0;
   private readonly pending = new Map<number, Pending>();
   private readonly options: IndexOptions;
@@ -74,6 +76,7 @@ export class WorkspaceFileIndex {
       budgetBytes: 320 * 1024 * 1024,
       maxRoots: 6,
       timeoutMs: 30000,
+      idleMs: 30000,
       ...limits,
     };
   }
@@ -105,6 +108,7 @@ export class WorkspaceFileIndex {
     signal?: AbortSignal,
   ): Promise<FileIndexResult> {
     signal?.throwIfAborted();
+    clearTimeout(this.idle);
     const worker = this.start();
     const id = ++this.next;
     const cancelled = new Int32Array(new SharedArrayBuffer(4));
@@ -113,7 +117,16 @@ export class WorkspaceFileIndex {
       const finish = () => {
         signal?.removeEventListener("abort", abort);
         this.pending.delete(id);
-        if (!this.pending.size) worker.unref();
+        if (!this.pending.size && this.worker === worker) {
+          worker.unref();
+          // Closing a database alone leaves V8's allocated heap in a long-lived worker.
+          this.idle = setTimeout(() => {
+            if (this.worker !== worker || this.pending.size) return;
+            this.worker = undefined;
+            worker.postMessage({ type: "close" } satisfies IndexMessage);
+          }, this.options.idleMs);
+          this.idle.unref();
+        }
       };
       const abort = () => {
         Atomics.store(cancelled, 0, 1);
@@ -138,6 +151,7 @@ export class WorkspaceFileIndex {
   }
 
   async dispose(): Promise<void> {
+    clearTimeout(this.idle);
     const worker = this.worker;
     if (!worker) return;
     worker.ref();

@@ -64,15 +64,7 @@ class Snapshot {
     child.stdout.on("data", (chunk: Buffer) => {
       if (this.closed || this.partial || this.error) return;
       try {
-        let count = 0;
-        for (const path of decoder.push(chunk)) {
-          this.catalog.addFile(path);
-          if ((++count % 128 === 0 || this.catalog.bytes > limits.budgetBytes) && !makeRoom(this)) {
-            stop("budget");
-            return;
-          }
-        }
-        if (!makeRoom(this)) stop("budget");
+        if (!this.catalog.addBatch(decoder.push(chunk), () => makeRoom(this), limits.budgetBytes)) stop("budget");
         if (this.catalog.bytes >= 1024 * 1024) this.preview.resolve();
       } catch (error) {
         this.error = error instanceof Error ? error.message : String(error);
@@ -90,6 +82,10 @@ class Snapshot {
       this.expires = Date.now() + MAX_AGE_MS;
       this.done.resolve();
       if (this.error) this.drop();
+      else if (!this.closed) {
+        clearTimeout(this.idle);
+        this.idle = setTimeout(() => this.drop(), MAX_AGE_MS);
+      }
     });
   }
 
@@ -136,7 +132,7 @@ function acquire(request: Request): Snapshot {
   cache.set(root, entry);
   if (project) entry.projects.add(project);
   if (session) entry.sessions.add(session);
-  clearTimeout(entry.idle);
+  if (!entry.expires) clearTimeout(entry.idle);
   entry.users++;
   return entry;
 }

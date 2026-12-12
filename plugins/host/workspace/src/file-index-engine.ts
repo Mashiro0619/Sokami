@@ -60,10 +60,10 @@ function scoreFile(lower: string, base: string, inHiddenDir: boolean, query: str
   // so abbreviations such as `cpal` -> `command-palette.tsx` match cleanly while noisy mid-word spans are rejected.
   const hasSlash = query.includes("/");
   const target = hasSlash ? lower : base;
-  const firstChar = query[0];
+  if (query.length >= target.length) return -1;
+  const firstChar = query.charAt(0);
   let best = -1;
-  for (let start = 0; start < target.length; start += 1) {
-    if (target[start] !== firstChar) continue;
+  for (let start = target.indexOf(firstChar); start >= 0; start = target.indexOf(firstChar, start + 1)) {
     let qi = 0;
     let score = 100;
     let prevMatch = -1;
@@ -119,7 +119,20 @@ function scoreReference(pathLower: string, baseLower: string, inHiddenDir: boole
   return qi === q.length ? Math.max(1, score - pathLower.length * 0.2 - hiddenPenalty) : -1;
 }
 
+// Every possible match contains every query character, even for an ordered subsequence.
+// Keep digits separate because numbered files and paths often share the same stem.
+// Hash collisions only let extra paths reach the regular scorer.
+function characterMask(text: string): number {
+  let mask = 0;
+  for (let i = 0; i < text.length; i++) {
+    const value = text.charCodeAt(i);
+    mask |= 1 << (value >= 48 && value <= 57 ? value - 48 : 10 + (value % 22));
+  }
+  return mask;
+}
+
 interface Row extends IndexedPath {
+  mask: number;
   lower: string;
   base: string;
   hidden: boolean;
@@ -164,7 +177,24 @@ export class FileCatalog {
   }
 
   close(): void {
+    this.rows.length = 0;
+    this.dirs.clear();
     this.db.close();
+  }
+
+  /** Commit a decoded pipe chunk at once. Preview readers run between chunks. */
+  addBatch(paths: Iterable<string>, withinBudget: () => boolean, budgetBytes = Infinity): boolean {
+    this.db.exec("BEGIN");
+    try {
+      let count = 0;
+      for (const path of paths) {
+        this.addFile(path);
+        if ((++count % 128 === 0 || this.bytes > budgetBytes) && !withinBudget()) return false;
+      }
+      return withinBudget();
+    } finally {
+      this.db.exec("COMMIT");
+    }
   }
 
   // A directory never precedes one of its children in rg output. Derive it exactly once.
@@ -189,12 +219,13 @@ export class FileCatalog {
       kind,
       path,
       lower,
+      mask: characterMask(lower),
       base: lower.slice(slash + 1),
       hidden: isHidden(lower, slash),
       mentionable: !HIDDEN_FROM_MENTIONS.test(kind === "dir" ? `${normalized}/` : normalized),
     });
     // Account for SQLite's path, the original and folded strings, slots, object and directory-set overhead.
-    this.bytes += 192 + path.length * 7;
+    this.bytes += 200 + path.length * 7;
   }
 
   removePath(path: string): void {
@@ -214,12 +245,13 @@ export class FileCatalog {
     const dir = input.dirPrefix?.replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
     const prefix = dir ? `${dir}/` : "";
     const foldedPrefix = prefix.toLowerCase();
+    const required = characterMask(q);
     const top: Match[] = [];
     let total = 0;
     for (let i = 0; i < this.rows.length; i++) {
       if ((i & 511) === 0 && Atomics.load(cancelled, 0)) throw new Error("Query cancelled");
       const row = this.rows[i];
-      if (!row) continue;
+      if (!row || (row.mask & required) !== required || q.length > row.lower.length) continue;
       let score: number;
       if (input.kind === "quick") {
         if (row.kind !== "file") continue;

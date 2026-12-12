@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { FileCatalog, FileNameDecoder } from "./file-index-engine.ts";
+import { FileCatalog, FileNameDecoder, scoreFileMatch } from "./file-index-engine.ts";
 import { WorkspaceFileIndex } from "./find-files.ts";
 
 test("NUL framing retains whitespace, embedded line breaks and split Unicode, never an unfinished path", () => {
@@ -16,6 +16,71 @@ test("NUL framing retains whitespace, embedded line breaks and split Unicode, ne
   ];
   assert.deepEqual(paths, [" 名字 \n\t", "folder/other "]);
   assert.equal(decoder.complete(), false);
+});
+
+test("character prefilter preserves ranked results for Unicode, hidden paths, repeated characters and digits", () => {
+  const names = [
+    "pkg000/sample000100.ts",
+    "中文/测试.ts",
+    "src/İnput.ts",
+    "lib/🙂🚀.ts",
+    ".hidden/motion.ts",
+    "src/project-tree.tsx",
+    "package/a-7b8c.ts",
+    "abc/abc",
+    "z/z/ab",
+    "a/try/abc",
+    "x/y/888.js",
+  ];
+  const catalog = new FileCatalog();
+  try {
+    assert.equal(
+      catalog.addBatch(names, () => true),
+      true,
+    );
+    for (const q of [
+      "",
+      "中文",
+      "测",
+      "🙂",
+      "🚀",
+      "İN",
+      "i",
+      "abc",
+      "a/b",
+      "a-7b",
+      "888",
+      "abc/abc",
+      "pkg000/",
+      "sample000100.ts",
+      ".",
+      "tree",
+      "missing",
+      "0001",
+    ]) {
+      const expected = names
+        .map((path) => ({ path, score: scoreFileMatch(path, q) }))
+        .filter((m) => m.score >= 0)
+        .sort((a, b) => b.score - a.score || (a.path < b.path ? -1 : 1))
+        .map((m) => m.path);
+      const actual = catalog.search({ kind: "quick", query: q, limit: 20 }, new Int32Array(1));
+      assert.deepEqual(
+        actual.entries.map((e) => e.path),
+        expected,
+        q,
+      );
+    }
+    for (const path of names.filter((p) => !p.startsWith("."))) {
+      const q = path.split("/").at(-1) ?? "";
+      const found = catalog.search({ kind: "mention", query: q, limit: 20 }, new Int32Array(1));
+      assert.ok(
+        found.entries.some((e) => e.path === path),
+        q,
+      );
+    }
+  } finally {
+    catalog.close();
+  }
 });
 
 test("ranking retains bounded deterministic ties, exact prefixes and hidden directory penalty", () => {
@@ -101,6 +166,22 @@ test("one workspace powers both searches with distinct visibility, ignores, incr
     assert.ok(
       (await index.search(root, scope, { ...quick, refresh: true })).entries.some((row) => row.path === "manual.ts"),
     );
+  } finally {
+    await index.dispose();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an idle index releases the worker and the next request enumerates again", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sokami-idle-"));
+  const index = new WorkspaceFileIndex({ idleMs: 10 });
+  const query = { kind: "quick", query: "", limit: 2 } as const;
+  try {
+    writeFileSync(join(root, "original"), "");
+    assert.equal((await index.search(root, { project: null }, query)).entries.length, 1);
+    writeFileSync(join(root, "added"), "");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal((await index.search(root, { project: null }, query)).entries.length, 2);
   } finally {
     await index.dispose();
     rmSync(root, { recursive: true, force: true });
