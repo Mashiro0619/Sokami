@@ -28,6 +28,7 @@ import type {
   PanelShellInjected,
   WorkbenchSettingsInjected,
 } from "./entries.ts";
+import { splitLegacyLayout, WindowLayouts } from "./layouts.ts";
 import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import {
@@ -51,7 +52,7 @@ import {
   preferredIdeSchema,
 } from "./settings.ts";
 import { WORKBENCH_SETTINGS_CHILDREN } from "./slots.ts";
-import { createPanelModel, NEW_TAB_KEY, NEW_TAB_KIND } from "./store.ts";
+import { createPanelModel, NEW_TAB_KEY, NEW_TAB_KIND, panelScopeId, retainScope } from "./store.ts";
 import type { PanelScope, PanelService as PanelServiceContract } from "./types.ts";
 
 export type {
@@ -117,12 +118,19 @@ function resolveActiveScope(ctx: Context, dataDir: string | null): PanelScope {
   if (projectId === null) {
     const workspacePath =
       sessionId !== null && dataDir !== null ? joinWorkspacePath(dataDir, "workspaces", sessionId) : null;
-    return { scopeId: "global", projectId: null, projectPath: null, projectName: null, workspacePath, sessionId };
+    return {
+      scopeId: panelScopeId(null, sessionId),
+      projectId: null,
+      projectPath: null,
+      projectName: null,
+      workspacePath,
+      sessionId,
+    };
   }
   const project = ctx.projects.get(projectId);
   const projectPath = project?.path ?? null;
   return {
-    scopeId: projectId,
+    scopeId: panelScopeId(projectId, sessionId, sessionId ? ctx.sessions.get(sessionId)?.worktree?.id : undefined),
     projectId,
     projectPath,
     projectName: project?.name ?? null,
@@ -155,6 +163,14 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   let syncingScopeAside = false;
   let dataDir: string | null = null;
 
+  const scopeIdFor: PanelServiceContract["scopeIdFor"] = (projectId, sessionId) =>
+    panelScopeId(projectId, sessionId, sessionId ? sessions.get(sessionId)?.worktree?.id : undefined);
+  const layouts = new WindowLayouts();
+  ctx.effect(() => () => layouts.dispose());
+  const layoutError = (error: unknown) => {
+    logger.warn("window layout persistence failed", { error });
+    toast.error(i18n.t("panel.layoutUnavailable"), { id: "panel.persistence" });
+  };
   const model = createPanelModel({
     onReveal: () => {
       asideOpenByScope.set(model.scopeSource.getSnapshot().scopeId, true);
@@ -164,15 +180,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       asideOpenByScope.set(model.scopeSource.getSnapshot().scopeId, false);
       shell.setAsideOpen(false);
     },
-    onLayoutChanged: (layout) => {
-      settings.set(PANEL_LAYOUT_KEY, layout).catch((error: unknown) => {
-        logger.warn("panel layout not saved", { error });
-      });
+    onLayoutChanged: (id, layout) => {
+      void layouts.save(id, layout).catch(layoutError);
     },
     logWarn: (message, fields) => logger.warn(message, fields),
   });
   let openInPreferredIdeImpl: (path: string, line?: number, col?: number) => void = () => {};
-  new PanelService(ctx, model, (targetPath, line, col) => openInPreferredIdeImpl(targetPath, line, col));
+  new PanelService(ctx, model, scopeIdFor, (targetPath, line, col) => openInPreferredIdeImpl(targetPath, line, col));
 
   // Sync active scope from `ctx.sessions` and `ctx.projects`, remembering `asideOpen` per scope.
   const syncScope = (): void => {
@@ -217,7 +231,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         const valid = new Set(projects.list().map((project) => project.id));
         model.pruneProjects(valid);
         for (const key of asideOpenByScope.keys()) {
-          if (key !== "global" && !valid.has(key as ProjectId)) asideOpenByScope.delete(key);
+          if (!retainScope(key, valid)) asideOpenByScope.delete(key);
         }
       }
     });
@@ -235,23 +249,42 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     };
   });
 
-  // Hydrate saved per-project tab layout once when settings arrive.
-  const tryHydrate = (): void => {
-    const saved = layoutSetting.getSnapshot();
-    if (saved !== undefined) {
-      model.hydrateLayout(saved);
-      if (projects.status === "ready") {
-        model.pruneProjects(new Set(projects.list().map((project) => project.id)));
-      }
-    }
+  // Import the former shared setting once. All subsequent writes target a single window/workspace pair.
+  let loaded = true;
+  let hydrating = false;
+  const tryHydrate = () => {
+    if (hydrating) return;
+    const legacy = layoutSetting.getSnapshot();
+    if (
+      legacy === undefined ||
+      (Object.keys(legacy).length > 0 && sessions.listStateSource.getSnapshot().status === "loading")
+    )
+      return;
+    hydrating = true;
+    void layouts
+      .load(() => splitLegacyLayout(legacy, scopeIdFor))
+      .then((saved) => {
+        if (!loaded) return;
+        model.hydrateLayout(saved);
+        if (projects.status === "ready") model.pruneProjects(new Set(projects.list().map((project) => project.id)));
+      })
+      .catch((error) => {
+        if (!loaded) return;
+        layoutError(error);
+        model.hydrateLayout(legacy);
+      });
   };
   tryHydrate();
   ctx.effect(() => layoutSetting.subscribe(tryHydrate));
+  ctx.effect(() => sessions.listStateSource.subscribe(tryHydrate));
+  host.onNotification("session/removed", ({ sessionId }) => {
+    model.removeScope(sessionId);
+    asideOpenByScope.delete(sessionId);
+  });
 
   // External IDE detection state.
   const idesStore = createStore<readonly ExternalIde[]>([]);
   const detectingStore = createStore<boolean>(false);
-  let loaded = true;
   ctx.effect(() => () => {
     loaded = false;
   });

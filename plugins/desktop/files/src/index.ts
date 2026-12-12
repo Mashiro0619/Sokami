@@ -121,7 +121,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       false,
     );
     store.actions.setDirty(copy.key, dirty);
-    panel.updateTab(EDITOR_TAB_KIND, copy.key, { dirty }, copy.target.projectId ?? "global");
+    panel.updateTab(
+      EDITOR_TAB_KIND,
+      copy.key,
+      { dirty },
+      panel.scopeIdFor(copy.target.projectId, copy.target.sessionId),
+    );
   });
   host.onConnected(() => {
     reportClaims(
@@ -273,7 +278,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         ...(sessionId !== undefined ? { sessionId } : {}),
         relPath: normalizedRel,
       },
-      scopeId: projectId ?? "global",
+      scopeId: panel.scopeIdFor(projectId, sessionId),
       reveal: options?.reveal ?? true,
     });
     if (options?.line !== undefined) {
@@ -345,7 +350,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   );
 
   const openTree = (projectId?: ProjectId, focusSearch = false): void => {
-    const scopeId = projectId ?? panel.scopeSource.getSnapshot().scopeId;
+    const active = panel.scopeSource.getSnapshot();
+    const scopeId =
+      projectId === undefined || projectId === active.projectId ? active.scopeId : panel.scopeIdFor(projectId);
     panel.open({
       kind: TREE_TAB_KIND,
       key: TREE_TAB_KEY,

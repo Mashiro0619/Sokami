@@ -13,6 +13,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@sokami/ui-desktop/components/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
+import { useVirtualRows } from "@sokami/ui-desktop/hooks/use-virtual-rows";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
   AlertTriangle,
@@ -34,12 +35,13 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { PanelShellProps } from "../entries.ts";
 import { usePanelSource } from "../source-hook.ts";
 import { NEW_TAB_KIND, panelTabId } from "../store.ts";
 import type { PanelIconName, PanelScope, PanelTab, StoredPanelKindDefinition } from "../types.ts";
 
+const TAB_WIDTH = 144;
 const PANEL_ICONS: Record<PanelIconName, LucideIcon> = {
   AlertTriangle,
   AppWindow,
@@ -198,17 +200,47 @@ export function PanelShell({
   const activeId = activeTab === null ? null : panelTabId(activeTab.kind, activeTab.key);
   const tabListRef = useRef<HTMLDivElement>(null);
 
-  // Keep the active tab scrolled into view when opening or switching tabs in an overflowing tab strip.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-center whenever the active tab or tab count changes.
-  useEffect(() => {
-    if (activeId === null) return;
+  const virtualized = tabs.length > 12;
+  const activeIndex = activeTab ? tabs.indexOf(activeTab) : -1;
+  const focusAfterMove = useRef(false);
+  const getScrollElement = useCallback(() => tabListRef.current, []);
+  const getKey = useCallback(
+    (index: number) => {
+      const tab = tabs[index];
+      return tab ? panelTabId(tab.kind, tab.key) : String(index);
+    },
+    [tabs],
+  );
+  const strip = useVirtualRows({
+    count: tabs.length,
+    getScrollElement,
+    getKey,
+    rowHeight: TAB_WIDTH,
+    horizontal: true,
+    pinnedIndex: activeIndex,
+    enabled: virtualized,
+    overscan: 3,
+  });
+  const virtualItems = strip.getVirtualItems();
+  const visibleIndices = virtualized
+    ? virtualItems.length
+      ? virtualItems.map((item) => item.index)
+      : [activeIndex]
+    : tabs.map((_tab, index) => index);
+
+  // Keep the active item mounted even when scrolling to an off-screen tab with the keyboard.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: changing the tab count can resize the visible strip.
+  useLayoutEffect(() => {
     const container = tabListRef.current;
-    if (container === null) return;
-    const activeEl = [...container.querySelectorAll<HTMLElement>("[data-panel-tab-id]")].find(
-      (el) => el.dataset.panelTabId === activeId,
-    );
-    activeEl?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [activeId, tabs.length]);
+    if (activeIndex < 0 || !container) return;
+    if (virtualized) strip.scrollToIndex(activeIndex, { align: "auto" });
+    const trigger = container.querySelector<HTMLElement>(`[data-panel-index="${activeIndex}"] [role=tab]`);
+    if (!virtualized) trigger?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (focusAfterMove.current) {
+      focusAfterMove.current = false;
+      trigger?.focus({ preventScroll: true });
+    }
+  }, [activeIndex, activeId, tabs.length, virtualized, strip]);
 
   // Attach non-passive wheel listener so vertical wheel scrolls the horizontal tab strip without console warnings.
   // Re-run whenever `hasTabs` toggles (`0 -> 1` tabs mounts `<TabsList>` for the first time or creates a fresh DOM node).
@@ -260,73 +292,127 @@ export function PanelShell({
               variant="pill"
               size="auto"
               aria-label={t("panel.tabsLabel")}
-              className="w-auto max-w-full min-w-0 shrink justify-start gap-1 overflow-x-auto scroll-fade-x no-scrollbar p-0 py-1"
+              onKeyDownCapture={(event) => {
+                if (
+                  !virtualized ||
+                  event.altKey ||
+                  event.ctrlKey ||
+                  event.metaKey ||
+                  event.nativeEvent.isComposing ||
+                  !(event.target as HTMLElement).closest("[role=tab]")
+                )
+                  return;
+                let index: number;
+                switch (event.key) {
+                  case "Home":
+                    index = 0;
+                    break;
+                  case "End":
+                    index = tabs.length - 1;
+                    break;
+                  case "ArrowLeft":
+                    index = (activeIndex + tabs.length - 1) % tabs.length;
+                    break;
+                  case "ArrowRight":
+                    index = (activeIndex + 1) % tabs.length;
+                    break;
+                  default:
+                    return;
+                }
+                event.preventDefault();
+                event.stopPropagation();
+                const next = tabs[index];
+                if (next && index !== activeIndex) {
+                  focusAfterMove.current = true;
+                  onActivate(next.kind, next.key);
+                }
+              }}
+              className={cn(
+                "w-auto max-w-full min-w-0 shrink justify-start gap-1 overflow-x-auto scroll-fade-x no-scrollbar p-0 py-1",
+                virtualized && "flex-1",
+              )}
             >
-              {tabs.map((tab) => {
-                const id = panelTabId(tab.kind, tab.key);
-                const isActive = id === activeId;
-                const isNewTab = tab.kind === NEW_TAB_KIND;
-                const def = isNewTab ? undefined : kindMap.get(tab.kind);
-                const Icon = isNewTab ? PanelRight : def === undefined ? Layers : PANEL_ICONS[def.icon];
-                const title = isNewTab
-                  ? t("panel.newTabTitle")
-                  : (tab.title ?? (def === undefined ? tab.kind : def.title(tab.params)));
-                return (
-                  <div
-                    key={id}
-                    data-panel-tab-id={id}
-                    className="group/tab relative flex max-w-44 shrink-0 items-center"
-                  >
-                    <TabsTrigger
-                      value={id}
-                      onMouseDown={(event) => {
-                        if (event.button === 1) event.preventDefault();
-                      }}
-                      onAuxClick={(event) => {
-                        if (event.button !== 1) return;
-                        event.preventDefault();
-                        onCloseTab(tab.kind, tab.key);
-                      }}
-                      className={cn(
-                        "h-7 w-full min-w-0 flex-none cursor-pointer gap-1 overflow-hidden rounded-lg pl-2 text-xs font-normal transition-[background-color,color,padding] duration-150 not-data-active:group-hover/tab:bg-secondary/75",
-                        isActive ? "pr-6" : "pr-2 group-hover/tab:pr-6 group-focus-within/tab:pr-6",
-                      )}
+              <div
+                className={virtualized ? "relative h-7 shrink-0" : "contents"}
+                style={virtualized ? { width: strip.getTotalSize() } : undefined}
+              >
+                {visibleIndices.map((index) => {
+                  const tab = tabs[index];
+                  if (!tab) return null;
+                  const id = panelTabId(tab.kind, tab.key);
+                  const isActive = id === activeId;
+                  const isNewTab = tab.kind === NEW_TAB_KIND;
+                  const def = isNewTab ? undefined : kindMap.get(tab.kind);
+                  const Icon = isNewTab ? PanelRight : def === undefined ? Layers : PANEL_ICONS[def.icon];
+                  const title = isNewTab
+                    ? t("panel.newTabTitle")
+                    : (tab.title ?? (def === undefined ? tab.kind : def.title(tab.params)));
+                  return (
+                    <div
+                      key={id}
+                      data-panel-tab-id={id}
+                      data-panel-index={index}
+                      style={
+                        virtualized
+                          ? { position: "absolute", left: index * TAB_WIDTH, width: TAB_WIDTH - 4 }
+                          : undefined
+                      }
+                      className="group/tab relative flex max-w-44 shrink-0 items-center"
                     >
-                      <Icon className="size-3.5 shrink-0 opacity-80" aria-hidden="true" />
-                      <span className="min-w-0 truncate">{title}</span>
-                      {tab.dirty === true ? (
-                        <>
-                          <span className="size-1.5 shrink-0 rounded-full bg-foreground/70" aria-hidden="true" />
-                          <span className="sr-only">{t("panel.unsaved")}</span>
-                        </>
-                      ) : null}
-                      {tab.badge !== undefined && tab.badge > 0 ? (
-                        <Badge variant="secondary" className="px-1.5 tabular-nums">
-                          {tab.badge > 99 ? "99+" : tab.badge}
-                        </Badge>
-                      ) : null}
-                    </TabsTrigger>
-                    <IconActionButton
-                      tooltip={t("panel.closeTab")}
-                      side="bottom"
-                      size="icon-xs"
-                      tabIndex={isActive ? 0 : -1}
-                      className={cn(
-                        "absolute right-0.5 z-10 size-5 text-muted-foreground transition-opacity hover:text-foreground group-focus-within/tab:opacity-100 pointer-coarse:opacity-100",
-                        isActive
-                          ? "opacity-75 hover:bg-background/70 hover:opacity-100"
-                          : "pointer-events-none opacity-0 group-hover/tab:pointer-events-auto group-hover/tab:opacity-75 group-focus-within/tab:pointer-events-auto group-focus-within/tab:opacity-75 hover:bg-accent hover:opacity-100 focus-visible:opacity-100 pointer-coarse:pointer-events-auto",
-                      )}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        onCloseTab(tab.kind, tab.key);
-                      }}
-                    >
-                      <X className="size-3" />
-                    </IconActionButton>
-                  </div>
-                );
-              })}
+                      <TabsTrigger
+                        value={id}
+                        aria-posinset={index + 1}
+                        aria-setsize={tabs.length}
+                        title={title}
+                        onMouseDown={(event) => {
+                          if (event.button === 1) event.preventDefault();
+                        }}
+                        onAuxClick={(event) => {
+                          if (event.button !== 1) return;
+                          event.preventDefault();
+                          onCloseTab(tab.kind, tab.key);
+                        }}
+                        className={cn(
+                          "h-7 w-full min-w-0 flex-none cursor-pointer gap-1 overflow-hidden rounded-lg pl-2 text-xs font-normal transition-[background-color,color,padding] duration-150 not-data-active:group-hover/tab:bg-secondary/75",
+                          "pr-6",
+                        )}
+                      >
+                        <Icon className="size-3.5 shrink-0 opacity-80" aria-hidden="true" />
+                        <span className="min-w-0 truncate">{title}</span>
+                        {tab.dirty === true ? (
+                          <>
+                            <span className="size-1.5 shrink-0 rounded-full bg-foreground/70" aria-hidden="true" />
+                            <span className="sr-only">{t("panel.unsaved")}</span>
+                          </>
+                        ) : null}
+                        {tab.badge !== undefined && tab.badge > 0 ? (
+                          <Badge variant="secondary" className="px-1.5 tabular-nums">
+                            {tab.badge > 99 ? "99+" : tab.badge}
+                          </Badge>
+                        ) : null}
+                      </TabsTrigger>
+                      <IconActionButton
+                        tooltip={t("panel.closeTab")}
+                        side="bottom"
+                        size="icon-xs"
+                        tabIndex={isActive ? 0 : -1}
+                        className={cn(
+                          "absolute right-0.5 z-10 size-5 text-muted-foreground transition-opacity hover:text-foreground group-focus-within/tab:opacity-100 pointer-coarse:opacity-100",
+                          isActive
+                            ? "opacity-75 hover:bg-background/70 hover:opacity-100"
+                            : "pointer-events-none opacity-0 group-hover/tab:pointer-events-auto group-hover/tab:opacity-75 group-focus-within/tab:pointer-events-auto group-focus-within/tab:opacity-75 hover:bg-accent hover:opacity-100 focus-visible:opacity-100 pointer-coarse:pointer-events-auto",
+                        )}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onCloseTab(tab.kind, tab.key);
+                        }}
+                      >
+                        <X className="size-3" />
+                      </IconActionButton>
+                    </div>
+                  );
+                })}
+              </div>
             </TabsList>
 
             <IconActionButton
@@ -369,57 +455,54 @@ export function PanelShell({
             />
           ) : null
         ) : (
-          tabs.map((tab) => {
-            const id = panelTabId(tab.kind, tab.key);
-            const isActive = id === activeId;
-            const isNewTab = tab.kind === NEW_TAB_KIND;
-            const def = isNewTab ? undefined : kindMap.get(tab.kind);
-            return (
-              <TabsContent
-                key={`${scope.scopeId}\0${id}`}
-                value={id}
-                keepMounted
-                className={cn("size-full overflow-hidden", !isActive && "hidden")}
-              >
-                {isNewTab ? (
-                  <PanelLauncherHome
-                    scope={scope}
-                    tabs={tabs}
-                    enabledLaunchers={enabledLaunchers}
-                    t={t}
-                    onFocusTab={onFocusTab}
-                    onLaunch={onLaunch}
-                    onOpenPreferredIde={onOpenPreferredIde}
-                  />
-                ) : def === undefined ? (
-                  <div className="flex size-full items-center justify-center overflow-y-auto p-6">
-                    <Empty>
-                      <EmptyHeader>
-                        <EmptyTitle>{t("panel.unknownKindTitle")}</EmptyTitle>
-                        <EmptyDescription>{t("panel.unknownKindDescription", { kind: tab.kind })}</EmptyDescription>
-                      </EmptyHeader>
-                      <EmptyContent>
-                        <Button variant="outline" size="sm" onClick={() => onCloseTab(tab.kind, tab.key)}>
-                          {t("panel.closeTab")}
-                        </Button>
-                      </EmptyContent>
-                    </Empty>
-                  </div>
-                ) : (
-                  <def.component
-                    tab={tab}
-                    scope={scope}
-                    active={isActive}
-                    t={t}
-                    close={() => onCloseTab(tab.kind, tab.key)}
-                    updateTab={(patch) => onUpdateTab(tab.kind, tab.key, patch)}
-                    useSource={usePanelSource}
-                    deps={def.deps}
-                  />
-                )}
-              </TabsContent>
-            );
-          })
+          <TabsContent value={activeId ?? ""} keepMounted className="size-full overflow-hidden">
+            {tabs.map((tab) => {
+              const id = panelTabId(tab.kind, tab.key);
+              const isActive = id === activeId;
+              const isNewTab = tab.kind === NEW_TAB_KIND;
+              const def = isNewTab ? undefined : kindMap.get(tab.kind);
+              return (
+                <div key={`${scope.scopeId}\0${id}`} className={cn("size-full overflow-hidden", !isActive && "hidden")}>
+                  {isNewTab ? (
+                    <PanelLauncherHome
+                      scope={scope}
+                      tabs={tabs}
+                      enabledLaunchers={enabledLaunchers}
+                      t={t}
+                      onFocusTab={onFocusTab}
+                      onLaunch={onLaunch}
+                      onOpenPreferredIde={onOpenPreferredIde}
+                    />
+                  ) : def === undefined ? (
+                    <div className="flex size-full items-center justify-center overflow-y-auto p-6">
+                      <Empty>
+                        <EmptyHeader>
+                          <EmptyTitle>{t("panel.unknownKindTitle")}</EmptyTitle>
+                          <EmptyDescription>{t("panel.unknownKindDescription", { kind: tab.kind })}</EmptyDescription>
+                        </EmptyHeader>
+                        <EmptyContent>
+                          <Button variant="outline" size="sm" onClick={() => onCloseTab(tab.kind, tab.key)}>
+                            {t("panel.closeTab")}
+                          </Button>
+                        </EmptyContent>
+                      </Empty>
+                    </div>
+                  ) : (
+                    <def.component
+                      tab={tab}
+                      scope={scope}
+                      active={isActive}
+                      t={t}
+                      close={() => onCloseTab(tab.kind, tab.key)}
+                      updateTab={(patch) => onUpdateTab(tab.kind, tab.key, patch)}
+                      useSource={usePanelSource}
+                      deps={def.deps}
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </TabsContent>
         )}
       </div>
     </Tabs>

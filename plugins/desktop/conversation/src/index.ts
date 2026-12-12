@@ -442,7 +442,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
       innerSessions.registerSubagentViewer((sessionId, rootSessionId) => {
         const rootProjectId = innerSessions.get(rootSessionId)?.projectId ?? null;
-        const scopeId = rootProjectId ?? "global";
+        const scopeId = panel.scopeIdFor(rootProjectId, rootSessionId);
         const params = { sessionId, rootSessionId };
         panel.open({
           kind: SUBAGENTS_TAB_KIND,

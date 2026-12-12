@@ -17,14 +17,21 @@ import type {
 
 /** `ctx.panel`. */
 export class PanelService extends Service implements PanelServiceContract {
+  readonly scopeIdFor: PanelServiceContract["scopeIdFor"];
   readonly scopeSource: Source<PanelScope>;
   readonly activeTabSource: Source<PanelTab | null>;
   private readonly model: PanelModel;
   private readonly openIde: (path: string, line?: number, col?: number) => void;
 
-  constructor(ctx: Context, model: PanelModel, openIde: (path: string, line?: number, col?: number) => void) {
+  constructor(
+    ctx: Context,
+    model: PanelModel,
+    scopeIdFor: PanelServiceContract["scopeIdFor"],
+    openIde: (path: string, line?: number, col?: number) => void,
+  ) {
     super(ctx, "panel");
     this.model = model;
+    this.scopeIdFor = scopeIdFor;
     this.openIde = openIde;
     this.scopeSource = model.scopeSource;
     this.activeTabSource = model.activeTabSource;

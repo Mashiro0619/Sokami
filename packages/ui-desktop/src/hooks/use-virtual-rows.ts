@@ -6,7 +6,9 @@ export function useVirtualRows(options: {
   count: number;
   getScrollElement: () => HTMLElement | null;
   getKey: (index: number) => string;
+  /** Fixed extent on the scroll axis (width for a horizontal strip). */
   rowHeight: number;
+  horizontal?: boolean;
   pinnedIndex?: number;
   overscan?: number;
   enabled?: boolean;
@@ -24,6 +26,7 @@ export function useVirtualRows(options: {
   );
   return useVirtualizer<HTMLElement, HTMLDivElement>({
     count: options.count,
+    horizontal: options.horizontal ?? false,
     getScrollElement: options.getScrollElement,
     getItemKey: options.getKey,
     estimateSize,

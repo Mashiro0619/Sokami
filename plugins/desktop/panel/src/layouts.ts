@@ -1,0 +1,129 @@
+// Window-local panel layouts. Live windows never share a slot. A crashed renderer releases its Web Lock automatically.
+import { isId, type ProjectId, type SessionId } from "@sokami/contracts";
+import { z } from "zod";
+import {
+  type PersistedPanelLayout,
+  type PersistedPanelTab,
+  type PersistedScopeLayout,
+  persistedScopeSchema,
+} from "./settings.ts";
+import type { PanelScopeId } from "./types.ts";
+
+const storedRow = z.strictObject({ id: z.string().min(1).max(128), layout: persistedScopeSchema });
+const preferredSlotKey = "sokami.panel.window";
+
+export async function claimSlot(locks: Pick<LockManager, "request">, released: Promise<void>, preferred?: number) {
+  const available = async (slot: number) => {
+    const acquired = Promise.withResolvers<boolean>();
+    void locks
+      .request(`sokami.panel.window:${slot}`, { ifAvailable: true }, (lock) => {
+        acquired.resolve(Boolean(lock));
+        if (lock) return released;
+      })
+      .catch(acquired.reject);
+    return acquired.promise;
+  };
+  if (preferred !== undefined && Number.isSafeInteger(preferred) && preferred >= 0 && (await available(preferred)))
+    return preferred;
+  // A renderer reload can overlap plugin teardown. Re-check a previously busy slot in this pass.
+  for (let slot = 0; ; slot++) if (await available(slot)) return slot;
+}
+
+function openDatabase(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open("sokami-panel-layouts", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("scopes");
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function completed(transaction: IDBTransaction) {
+  return new Promise<void>((resolve, reject) => {
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = () => reject(transaction.error ?? new Error("Could not commit panel layout"));
+  });
+}
+
+export function splitLegacyLayout(
+  legacy: PersistedPanelLayout,
+  resolve: (projectId: ProjectId | null, sessionId: SessionId) => PanelScopeId,
+): PersistedPanelLayout {
+  const groups: Record<string, { tabs: PersistedPanelTab[]; active: PersistedScopeLayout["active"] }> = {};
+  for (const [id, group] of Object.entries(legacy)) {
+    if (id !== "global" && !isId("prj", id)) continue;
+    for (const tab of group.tabs) {
+      const sessionId = tab.params.sessionId;
+      const target = isId("ses", sessionId) ? resolve(id === "global" ? null : id, sessionId) : id;
+      groups[target] ??= { tabs: [], active: null };
+      const next = groups[target];
+      next.tabs.push(tab);
+      if (group.active?.kind === tab.kind && group.active.key === tab.key) next.active = group.active;
+    }
+  }
+  return groups;
+}
+
+export class WindowLayouts {
+  private readonly release = Promise.withResolvers<void>();
+  private readonly pending = new Set<Promise<void>>();
+  private readonly ready: Promise<{ db: IDBDatabase; slot: number }>;
+
+  constructor() {
+    this.ready = this.connect();
+    // Registration starts before Host settings arrive. load() surfaces the error to the plugin.
+    void this.ready.catch(() => {});
+  }
+  private async connect() {
+    const preferred = sessionStorage.getItem(preferredSlotKey);
+    const slot = await claimSlot(
+      navigator.locks,
+      this.release.promise,
+      preferred === null ? undefined : Number(preferred),
+    );
+    sessionStorage.setItem(preferredSlotKey, String(slot));
+    return { db: await openDatabase(), slot };
+  }
+  async load(legacy: () => PersistedPanelLayout): Promise<PersistedPanelLayout> {
+    const { db, slot } = await this.ready;
+    const tx = db.transaction("scopes", "readonly");
+    const store = tx.objectStore("scopes");
+    const imported = store.get("imported");
+    const records = store.getAll(IDBKeyRange.bound([slot, ""], [slot, "\uffff"]));
+    await completed(tx);
+    const out: Record<string, PersistedScopeLayout> = {};
+    for (const value of records.result) {
+      const row = storedRow.safeParse(value);
+      if (row.success) out[row.data.id] = row.data.layout;
+    }
+    if (slot === 0 && !imported.result) {
+      const migrate = db.transaction("scopes", "readwrite");
+      const target = migrate.objectStore("scopes");
+      for (const [id, layout] of Object.entries(legacy())) {
+        if (out[id]) continue;
+        out[id] = layout;
+        target.put({ id, layout }, [slot, id]);
+      }
+      target.put(true, "imported");
+      await completed(migrate);
+    }
+    return out;
+  }
+  save(id: string, layout: PersistedScopeLayout | null) {
+    const task = this.ready.then(async ({ db, slot }) => {
+      const tx = db.transaction("scopes", "readwrite");
+      const store = tx.objectStore("scopes");
+      if (layout) store.put({ id, layout }, [slot, id]);
+      else store.delete([slot, id]);
+      await completed(tx);
+    });
+    this.pending.add(task);
+    return task.finally(() => this.pending.delete(task));
+  }
+  dispose() {
+    void Promise.allSettled(this.pending).then(() => {
+      void this.ready.then(({ db }) => db.close()).catch(() => {});
+      this.release.resolve();
+    });
+  }
+}

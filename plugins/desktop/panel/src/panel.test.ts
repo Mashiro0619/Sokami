@@ -2,9 +2,10 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { ProjectId } from "@sokami/contracts";
-import { MAX_TAB_PARAMS_BYTES, type PersistedPanelLayout, sanitizePersistedParams } from "./settings.ts";
-import { createPanelModel, NEW_TAB_KEY, NEW_TAB_KIND, panelTabId, parsePanelTabId } from "./store.ts";
+import { newId, type ProjectId } from "@sokami/contracts";
+import { claimSlot, splitLegacyLayout } from "./layouts.ts";
+import { MAX_TAB_PARAMS_BYTES, type PersistedScopeLayout, panelLayoutSchema } from "./settings.ts";
+import { createPanelModel, NEW_TAB_KEY, NEW_TAB_KIND, panelScopeId, panelTabId, parsePanelTabId } from "./store.ts";
 import type { PanelKindDefinition, PanelScope } from "./types.ts";
 
 const PRJ_A = "prj_01aaaaaaaaaaaaaaaaaaaaaaaaaa" as ProjectId;
@@ -138,9 +139,9 @@ test("closing the last tab in the active scope triggers onDismiss, while non-las
 });
 
 test("new-tab page replaces itself in-place on launch, cleans up when focusing an existing tab, and is never persisted", () => {
-  const savedLayouts: PersistedPanelLayout[] = [];
+  const savedLayouts: { id: string; layout: PersistedScopeLayout | null }[] = [];
   const model = createPanelModel({
-    onLayoutChanged: (layout) => savedLayouts.push(layout),
+    onLayoutChanged: (id, layout) => savedLayouts.push({ id, layout }),
   });
   model.hydrateLayout({});
   model.setScope(SCOPE_A);
@@ -157,12 +158,13 @@ test("new-tab page replaces itself in-place on launch, cleans up when focusing a
   );
   assert.equal(model.activeTabSource.getSnapshot()?.kind, NEW_TAB_KIND);
   assert.equal(savedLayouts.length, savesAfterA);
-  // Trigger a fresh layout save from SCOPE_B while NEW_TAB_KIND stays open in PRJ_A so `serializePanelLayout` runs over PRJ_A.
+  // Changing B writes only B. The transient new tab in A stays out of storage.
   model.setScope(SCOPE_B);
   model.open({ kind: "files.editor", key: "other.ts", params: { name: "other.ts" } });
   assert.ok(savedLayouts.length > savesAfterA);
+  assert.equal(savedLayouts.at(-1)?.id, PRJ_B);
   assert.deepEqual(
-    savedLayouts.at(-1)?.[PRJ_A]?.tabs.map((t) => t.key),
+    savedLayouts.at(-2)?.layout?.tabs.map((t) => t.key),
     ["a.ts"],
   );
   model.setScope(SCOPE_A);
@@ -186,10 +188,10 @@ test("new-tab page replaces itself in-place on launch, cleans up when focusing a
   assert.deepEqual(model.activeTabSource.getSnapshot()?.params, { name: "a.ts" });
 });
 
-test("layout persistence clamps oversized params (> 2 KiB), hydrates once, and prunes removed projects", () => {
-  const savedLayouts: PersistedPanelLayout[] = [];
+test("layout persistence skips invalid entries only, hydrates once and prunes removed projects", () => {
+  const savedLayouts: { id: string; layout: PersistedScopeLayout | null }[] = [];
   const model = createPanelModel({
-    onLayoutChanged: (layout) => savedLayouts.push(layout),
+    onLayoutChanged: (id, layout) => savedLayouts.push({ id, layout }),
   });
 
   model.hydrateLayout({
@@ -210,16 +212,121 @@ test("layout persistence clamps oversized params (> 2 KiB), hydrates once, and p
 
   // Oversized params are stripped during serialization.
   const huge = "x".repeat(MAX_TAB_PARAMS_BYTES + 100);
-  assert.deepEqual(sanitizePersistedParams({ blob: huge }), {});
   model.open({ kind: "files.editor", key: "huge.ts", params: { blob: huge } });
   const latest = savedLayouts.at(-1);
   assert.ok(latest !== undefined);
-  assert.deepEqual(latest[PRJ_A]?.tabs[1]?.params, {});
+  assert.equal(latest.id, PRJ_A);
+  assert.deepEqual(
+    latest.layout?.tabs.map((tab) => tab.key),
+    ["a.ts"],
+  );
 
   // Pruning removed project B drops its tab group and persists.
   model.pruneProjects(new Set([PRJ_A]));
   const afterPrune = savedLayouts.at(-1);
   assert.ok(afterPrune !== undefined);
-  assert.equal(afterPrune[PRJ_B], undefined);
-  assert.ok(afterPrune[PRJ_A] !== undefined);
+  assert.deepEqual(afterPrune, { id: PRJ_B, layout: null });
+});
+
+test("long Unicode paths and a hundred editor tabs preserve the active document even past the former settings budget", () => {
+  const saved: PersistedScopeLayout[] = [];
+  const model = createPanelModel({
+    onLayoutChanged: (_id, layout) => {
+      if (layout) saved.push(layout);
+    },
+  });
+  model.hydrateLayout({});
+  model.setScope(SCOPE_A);
+  for (let i = 0; i < 100; i++) {
+    const key = `dir/${"长".repeat(1200)}/${i}.ts`;
+    model.open({ kind: "files.editor", key, params: { relPath: key } });
+  }
+  const last = saved.at(-1);
+  assert.ok(last);
+  assert.equal(last.tabs.length, 100);
+  assert.equal(last.active?.key, last.tabs[99]?.key);
+  assert.ok(JSON.stringify(last).length > 65536);
+  const result = panelLayoutSchema.parse({
+    [PRJ_A]: { ...last, tabs: [...last.tabs, { kind: "x", key: "a".repeat(10000), params: {} }] },
+  });
+  assert.equal(result[PRJ_A]?.tabs.length, 100);
+  const restored = createPanelModel();
+  restored.hydrateLayout(result);
+  restored.setScope(SCOPE_A);
+  assert.equal(restored.activeTabSource.getSnapshot()?.key, last.active?.key);
+});
+
+test("shared worktrees share a group, separate roots and standalone sessions do not", () => {
+  const session = newId("ses"),
+    borrower = newId("ses"),
+    wt = newId("wkt");
+  const id = panelScopeId(PRJ_A, session, wt);
+  assert.equal(panelScopeId(PRJ_A, borrower, wt), id);
+  assert.notEqual(panelScopeId(PRJ_A, borrower, newId("wkt")), id);
+  assert.equal(panelScopeId(PRJ_A, session), PRJ_A);
+  assert.notEqual(panelScopeId(null, session), panelScopeId(null, borrower));
+  const project = newId("prj");
+  const migrated = splitLegacyLayout(
+    {
+      [project]: {
+        tabs: [{ kind: "files.editor", key: "old", params: { sessionId: session } }],
+        active: { kind: "files.editor", key: "old" },
+      },
+    },
+    (projectId, sessionId) => panelScopeId(projectId, sessionId, wt),
+  );
+  assert.equal(migrated[panelScopeId(project, session, wt)]?.active?.key, "old");
+  const model = createPanelModel();
+  model.hydrateLayout({});
+  model.setScope({ ...SCOPE_A, scopeId: id, sessionId: session });
+  model.open({ kind: "files.editor", key: "worktree" });
+  model.setScope(SCOPE_A);
+  assert.equal(model.tabsSource.getSnapshot().length, 0);
+  model.pruneProjects(new Set([PRJ_A]));
+  model.setScope({ ...SCOPE_A, scopeId: id, sessionId: borrower });
+  assert.equal(model.activeTabSource.getSnapshot()?.key, "worktree");
+  model.pruneProjects(new Set());
+  assert.equal(model.tabsSource.getSnapshot().length, 0);
+});
+
+test("simultaneous windows cannot claim the same slot, and a released slot is reusable", async () => {
+  const occupied = new Set<string>();
+  const locks = {
+    request: async (name: string, _options: unknown, run: (lock: unknown) => Promise<void> | undefined) => {
+      if (occupied.has(name)) return run(null);
+      occupied.add(name);
+      try {
+        await run({ name });
+      } finally {
+        occupied.delete(name);
+      }
+    },
+  } as unknown as Pick<LockManager, "request">;
+  const primary = Promise.withResolvers<void>();
+  const secondary = Promise.withResolvers<void>();
+  const ids = await Promise.all([claimSlot(locks, primary.promise, 0), claimSlot(locks, secondary.promise, 0)]);
+  assert.deepEqual(ids, [0, 1]);
+  primary.resolve();
+  await Promise.resolve();
+  assert.equal(await claimSlot(locks, Promise.resolve()), 0);
+  secondary.resolve();
+});
+
+test("initial restoration preserves concurrent opens and closes and ignores stale active identifiers", async () => {
+  const model = createPanelModel();
+  model.setScope(SCOPE_A);
+  model.open({ kind: "files.editor", key: "closed.ts" });
+  await model.close("files.editor", "closed.ts");
+  model.open({ kind: "files.editor", key: "new.ts" });
+  model.hydrateLayout({
+    [PRJ_A]: {
+      tabs: ["old.ts", "closed.ts", "old.ts", "new.ts"].map((key) => ({ kind: "files.editor", key, params: {} })),
+      active: { kind: "files.editor", key: "closed.ts" },
+    },
+  });
+  assert.deepEqual(
+    model.tabsSource.getSnapshot().map((tab) => tab.key),
+    ["old.ts", "new.ts"],
+  );
+  assert.equal(model.activeTabSource.getSnapshot()?.key, "new.ts");
 });

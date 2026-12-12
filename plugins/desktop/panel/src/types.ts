@@ -1,6 +1,6 @@
 // Public types of the desktop plugin `panel`: scopes, tabs, kinds, close guards, and `ctx.panel`.
 
-import type { JsonObject, ProjectId, SessionId } from "@sokami/contracts";
+import type { JsonObject, ProjectId, SessionId, WorktreeId } from "@sokami/contracts";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { Source } from "@sokami/store";
 import type { ComponentType } from "react";
@@ -8,8 +8,8 @@ import type { PanelUseSource } from "./source-hook.ts";
 
 export type { PanelUseSource };
 
-/** Scope key for a tab group: one per project, plus `"global"` for sessions without a project. */
-export type PanelScopeId = ProjectId | "global";
+/** Shared project, managed worktree, standalone session, or the no-project new-session surface. */
+export type PanelScopeId = ProjectId | SessionId | `${ProjectId}:${WorktreeId}` | "global";
 
 /** Resolved context of the currently active workspace scope. */
 export interface PanelScope {
@@ -121,6 +121,7 @@ export interface OpenPanelTabOptions {
 
 /** `ctx.panel`: per-project workbench tab manager. */
 export interface PanelService {
+  scopeIdFor(projectId: ProjectId | null, sessionId?: SessionId | null): PanelScopeId;
   registerKind<TDeps = undefined>(definition: PanelKindDefinition<TDeps>): () => void;
   registerBeforeClose(kind: string, guard: PanelBeforeCloseGuard): () => void;
   open(options: OpenPanelTabOptions): void;

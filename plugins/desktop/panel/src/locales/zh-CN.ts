@@ -3,6 +3,7 @@
 import type { Dictionary } from "@sokami/desktop-i18n";
 
 export const zhCN = {
+  "panel.layoutUnavailable": "无法读取或保存本窗口的工作台布局。",
   "panel.title": "工作台",
   "panel.backToChat": "返回对话",
   "panel.closePanel": "收起工作台",

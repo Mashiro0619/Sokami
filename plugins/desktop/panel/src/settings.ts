@@ -9,9 +9,9 @@ export const PREFERRED_IDE_KEY = "view.panel.preferredIde";
 export const CUSTOM_IDE_COMMAND_KEY = "view.panel.customIdeCommand";
 
 /** Maximum UTF-8 byte length of a persisted tab's serialized `params` object. */
-export const MAX_TAB_PARAMS_BYTES = 2048;
-const MAX_TABS_PER_SCOPE = 32;
-const MAX_SCOPES = 64;
+export const MAX_TAB_PARAMS_BYTES = 32 * 1024;
+const MAX_TAB_KEY_LENGTH = 8192;
+const MAX_GROUP_BYTES = 1024 * 1024;
 
 const jsonValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
   z.union([
@@ -41,23 +41,30 @@ export type PersistedPanelLayout = Readonly<Record<string, PersistedScopeLayout>
 
 const persistedTabSchema = z.strictObject({
   kind: z.string().min(1).max(128),
-  key: z.string().min(1).max(1024),
+  key: z.string().min(1).max(MAX_TAB_KEY_LENGTH),
   params: jsonObjectSchema,
 });
 
-const persistedScopeSchema = z.strictObject({
-  tabs: z.array(persistedTabSchema).max(MAX_TABS_PER_SCOPE),
+export const persistedScopeSchema = z.strictObject({
+  tabs: z.array(z.unknown()).transform((entries) =>
+    entries.flatMap((entry) => {
+      const result = persistedTabSchema.safeParse(entry);
+      return result.success ? [result.data] : [];
+    }),
+  ),
   active: z
     .strictObject({
       kind: z.string().min(1).max(128),
-      key: z.string().min(1).max(1024),
+      key: z.string().min(1).max(MAX_TAB_KEY_LENGTH),
     })
-    .nullable(),
+    .nullable()
+    .catch(null),
 });
 
-export const panelLayoutSchema: z.ZodType<PersistedPanelLayout> = z
-  .record(z.string().min(1).max(128), persistedScopeSchema)
-  .refine((record) => Object.keys(record).length <= MAX_SCOPES, "too many panel scopes");
+export const panelLayoutSchema: z.ZodType<PersistedPanelLayout> = z.record(
+  z.string().min(1).max(128),
+  persistedScopeSchema,
+);
 
 export const preferredIdeSchema = z.string().max(128);
 export const customIdeCommandSchema = z.string().max(1024);
@@ -75,43 +82,43 @@ export function utf8ByteLength(text: string): number {
   return new TextEncoder().encode(text).byteLength;
 }
 
-/** Sanitizes params for persistence, returning `{}` if serialization fails or exceeds 2 KiB. */
-export function sanitizePersistedParams(params: JsonObject): JsonObject {
-  try {
-    const encoded = JSON.stringify(params);
-    if (encoded === undefined || utf8ByteLength(encoded) > MAX_TAB_PARAMS_BYTES) return {};
-    return params;
-  } catch {
-    return {};
-  }
-}
-
-/** Serializes in-memory tab groups into the bounded persisted layout shape, omitting ephemeral tabs. */
-export function serializePanelLayout(
-  groups: ReadonlyMap<string, { readonly tabs: readonly PanelTab[]; readonly activeId: string | null }>,
+/** Never retain an invalid tab with empty parameters: it may need those parameters to resolve a file. */
+export function serializeScopeLayout(
+  group: { readonly tabs: readonly PanelTab[]; readonly activeId: string | null },
   parseId: (id: string) => { readonly kind: string; readonly key: string } | null,
-  ephemeralKind?: string,
-): PersistedPanelLayout {
-  const out: Record<string, PersistedScopeLayout> = {};
-  let scopeCount = 0;
-  for (const [scopeId, group] of groups) {
-    const persisted = ephemeralKind === undefined ? group.tabs : group.tabs.filter((tab) => tab.kind !== ephemeralKind);
-    if (persisted.length === 0) continue;
-    if (scopeCount >= MAX_SCOPES) break;
-    const tabs: PersistedPanelTab[] = persisted.slice(0, MAX_TABS_PER_SCOPE).map((tab) => ({
-      kind: tab.kind,
-      key: tab.key,
-      params: sanitizePersistedParams(tab.params),
-    }));
-    const activeParsed = group.activeId === null ? null : parseId(group.activeId);
-    const active =
-      activeParsed !== null && tabs.some((tab) => tab.kind === activeParsed.kind && tab.key === activeParsed.key)
-        ? activeParsed
-        : tabs[0] !== undefined
-          ? { kind: tabs[0].kind, key: tabs[0].key }
-          : null;
-    out[scopeId] = { tabs, active };
-    scopeCount += 1;
+  ephemeralKind: string,
+): PersistedScopeLayout | null {
+  const active = group.activeId === null ? null : parseId(group.activeId);
+  const entries: PersistedPanelTab[] = [];
+  const activeIndex = group.tabs.findIndex((tab) => tab.kind === active?.kind && tab.key === active.key);
+  let remaining = MAX_GROUP_BYTES;
+  function keep(index: number) {
+    const tab = group.tabs[index];
+    if (
+      !tab ||
+      tab.kind === ephemeralKind ||
+      !tab.kind ||
+      tab.kind.length > 128 ||
+      !tab.key ||
+      tab.key.length > MAX_TAB_KEY_LENGTH
+    )
+      return;
+    const { kind, key, params } = tab;
+    try {
+      const bytes = utf8ByteLength(JSON.stringify(params));
+      const size = bytes + utf8ByteLength(JSON.stringify([kind, key]));
+      if (bytes > MAX_TAB_PARAMS_BYTES || size > remaining) return;
+      remaining -= size;
+      entries[index] = { kind, key, params };
+    } catch {
+      // A malformed external tab cannot invalidate other editors' saved positions.
+    }
   }
-  return out;
+  // Prefer the active document and the newest tabs under pressure. Restore their original display order.
+  keep(activeIndex);
+  for (let i = group.tabs.length - 1; i >= 0; i--) if (i !== activeIndex) keep(i);
+  const tabs = entries.filter(Boolean);
+  const first = tabs[0];
+  if (!first) return null;
+  return { tabs, active: entries[activeIndex] !== undefined ? active : { kind: first.kind, key: first.key } };
 }

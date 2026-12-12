@@ -4,6 +4,7 @@ import type { Dictionary } from "@sokami/desktop-i18n";
 import type { zhCN } from "./zh-CN.ts";
 
 export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"panel"> = {
+  "panel.layoutUnavailable": "Could not load or save this window’s workbench layout.",
   "panel.title": "Workbench",
   "panel.backToChat": "Back to Chat",
   "panel.closePanel": "Collapse workbench",

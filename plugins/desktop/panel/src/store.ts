@@ -1,8 +1,8 @@
 // Pure reactive model for `@sokami/desktop-panel`: per-project tab groups, close guards, kind registry, and persistence.
 
-import type { ProjectId } from "@sokami/contracts";
+import type { ProjectId, SessionId, WorktreeId } from "@sokami/contracts";
 import { createStore, type Source } from "@sokami/store";
-import { type PersistedPanelLayout, serializePanelLayout } from "./settings.ts";
+import { type PersistedPanelLayout, type PersistedScopeLayout, serializeScopeLayout } from "./settings.ts";
 import type {
   OpenPanelTabOptions,
   PanelBeforeCloseGuard,
@@ -29,6 +29,18 @@ export function parsePanelTabId(id: string): { readonly kind: string; readonly k
   return { kind: id.slice(0, sep), key: id.slice(sep + 1) };
 }
 
+export function panelScopeId(
+  projectId: ProjectId | null,
+  sessionId?: SessionId | null,
+  worktreeId?: WorktreeId,
+): PanelScopeId {
+  if (projectId === null) return sessionId ?? "global";
+  return worktreeId ? `${projectId}:${worktreeId}` : projectId;
+}
+export function retainScope(scopeId: string, projects: ReadonlySet<ProjectId>): boolean {
+  return scopeId === "global" || scopeId.startsWith("ses_") || projects.has(scopeId.split(":", 1)[0] as ProjectId);
+}
+
 interface ScopeGroup {
   tabs: PanelTab[];
   activeId: string | null;
@@ -49,7 +61,7 @@ export interface PanelModelOptions {
   /** Called when closing a tab leaves the active scope with no remaining tabs. */
   onDismiss?(): void;
   /** Called whenever persisted layout changes due to user/plugin mutations (not during initial hydration). */
-  onLayoutChanged?(layout: PersistedPanelLayout): void;
+  onLayoutChanged?(scopeId: string, layout: PersistedScopeLayout | null): void;
   logWarn?(message: string, fields: Record<string, unknown>): void;
 }
 
@@ -67,6 +79,7 @@ export interface PanelModel {
   updateTab(kind: string, key: string, patch: PanelTabPatch, scopeId?: PanelScopeId): void;
   hydrateLayout(saved: PersistedPanelLayout): void;
   pruneProjects(validProjectIds: ReadonlySet<ProjectId>): void;
+  removeScope(scopeId: PanelScopeId): void;
 }
 
 export function createPanelModel(options: PanelModelOptions = {}): PanelModel {
@@ -80,7 +93,8 @@ export function createPanelModel(options: PanelModelOptions = {}): PanelModel {
   const kindsStore = createStore<readonly StoredPanelKindDefinition[]>([]);
 
   let hydrated = false;
-  let dirtyBeforeHydrate = false;
+  const dirtyBeforeHydrate = new Set<string>();
+  const closedBeforeHydrate = new Map<string, Set<string>>();
 
   const ensureGroup = (scopeId: string): ScopeGroup => {
     let group = groups.get(scopeId);
@@ -108,12 +122,13 @@ export function createPanelModel(options: PanelModelOptions = {}): PanelModel {
     activeTabStore.set(active);
   };
 
-  const emitLayout = (): void => {
+  const emitLayout = (id: string) => {
     if (!hydrated) {
-      dirtyBeforeHydrate = true;
+      dirtyBeforeHydrate.add(id);
       return;
     }
-    options.onLayoutChanged?.(serializePanelLayout(groups, parsePanelTabId, NEW_TAB_KIND));
+    const group = groups.get(id);
+    options.onLayoutChanged?.(id, group ? serializeScopeLayout(group, parsePanelTabId, NEW_TAB_KIND) : null);
   };
 
   const syncKinds = (): void => {
@@ -218,7 +233,7 @@ export function createPanelModel(options: PanelModelOptions = {}): PanelModel {
 
       if (scopeId === scopeStore.getSnapshot().scopeId) syncActiveScopeSources();
       if (openOptions.reveal !== false) options.onReveal?.();
-      if (changedLayout) emitLayout();
+      if (changedLayout) emitLayout(scopeId);
     },
 
     activate(kind, key, scopeId) {
@@ -230,7 +245,7 @@ export function createPanelModel(options: PanelModelOptions = {}): PanelModel {
       if (group.activeId === id) return;
       group.activeId = id;
       if (targetScope === scopeStore.getSnapshot().scopeId) syncActiveScopeSources();
-      emitLayout();
+      emitLayout(targetScope);
     },
 
     async close(kind, key, scopeId) {
@@ -259,6 +274,11 @@ export function createPanelModel(options: PanelModelOptions = {}): PanelModel {
       // Re-find after async guards in case tabs shifted while awaiting confirmation.
       const latestIdx = group.tabs.findIndex((entry) => panelTabId(entry.kind, entry.key) === id);
       if (latestIdx === -1) return false;
+      if (!hydrated) {
+        const closed = closedBeforeHydrate.get(targetScope) ?? new Set<string>();
+        closed.add(id);
+        closedBeforeHydrate.set(targetScope, closed);
+      }
       group.tabs.splice(latestIdx, 1);
       const becameEmpty = group.tabs.length === 0;
       if (becameEmpty) {
@@ -271,7 +291,7 @@ export function createPanelModel(options: PanelModelOptions = {}): PanelModel {
 
       const isActiveScope = targetScope === scopeStore.getSnapshot().scopeId;
       if (isActiveScope) syncActiveScopeSources();
-      emitLayout();
+      emitLayout(targetScope);
       if (becameEmpty && isActiveScope) options.onDismiss?.();
       return true;
     },
@@ -294,7 +314,7 @@ export function createPanelModel(options: PanelModelOptions = {}): PanelModel {
       };
       group.tabs[idx] = next;
       if (targetScope === scopeStore.getSnapshot().scopeId) syncActiveScopeSources();
-      if (patch.params !== undefined) emitLayout();
+      if (patch.params !== undefined) emitLayout(targetScope);
     },
 
     hydrateLayout(saved) {
@@ -303,43 +323,46 @@ export function createPanelModel(options: PanelModelOptions = {}): PanelModel {
       for (const [scopeId, savedGroup] of Object.entries(saved)) {
         // Keep any tabs the user already opened before settings arrived.
         const existing = groups.get(scopeId);
-        if (existing !== undefined && existing.tabs.length > 0) continue;
-        const tabs: PanelTab[] = savedGroup.tabs
-          .filter((item) => item.kind !== NEW_TAB_KIND)
-          .map((item) => ({
-            kind: item.kind,
-            key: item.key,
-            params: item.params,
-          }));
-        if (tabs.length === 0) continue;
+        const live = existing?.tabs ?? [];
+        const seen = new Set(live.map((tab) => panelTabId(tab.kind, tab.key)));
+        const restored = savedGroup.tabs.filter((tab) => {
+          if (tab.kind === NEW_TAB_KIND) return false;
+          const id = panelTabId(tab.kind, tab.key);
+          if (seen.has(id) || closedBeforeHydrate.get(scopeId)?.has(id)) return false;
+          seen.add(id);
+          return true;
+        });
+        const tabs: PanelTab[] = [...restored, ...live];
+        const first = tabs[0];
+        if (!first) continue;
+        const savedActive = savedGroup.active ? panelTabId(savedGroup.active.kind, savedGroup.active.key) : null;
         const activeId =
-          savedGroup.active !== null && savedGroup.active.kind !== NEW_TAB_KIND
-            ? panelTabId(savedGroup.active.kind, savedGroup.active.key)
-            : tabs[0] !== undefined
-              ? panelTabId(tabs[0].kind, tabs[0].key)
-              : null;
+          existing?.activeId ??
+          (savedActive && seen.has(savedActive) ? savedActive : panelTabId(first.kind, first.key));
         groups.set(scopeId, { tabs, activeId });
       }
       syncActiveScopeSources();
-      if (dirtyBeforeHydrate) {
-        dirtyBeforeHydrate = false;
-        options.onLayoutChanged?.(serializePanelLayout(groups, parsePanelTabId, NEW_TAB_KIND));
-      }
+      for (const id of dirtyBeforeHydrate) emitLayout(id);
+      dirtyBeforeHydrate.clear();
+      closedBeforeHydrate.clear();
+    },
+
+    removeScope(id) {
+      if (!groups.delete(id)) return;
+      if (scopeStore.getSnapshot().scopeId === id) syncActiveScopeSources();
+      emitLayout(id);
     },
 
     pruneProjects(validProjectIds) {
       let pruned = false;
       for (const scopeId of [...groups.keys()]) {
-        if (scopeId === "global") continue;
-        if (!validProjectIds.has(scopeId as ProjectId)) {
+        if (!retainScope(scopeId, validProjectIds)) {
           groups.delete(scopeId);
+          emitLayout(scopeId);
           pruned = true;
         }
       }
-      if (pruned) {
-        syncActiveScopeSources();
-        emitLayout();
-      }
+      if (pruned) syncActiveScopeSources();
     },
   };
 }
