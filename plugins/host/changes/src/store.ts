@@ -233,6 +233,9 @@ export function createChangesStore(options: ChangesStoreOptions) {
   const selectFilesByTurnStmt = storage.prepare(
     `SELECT * FROM changes_file WHERE session_id = ? AND turn_id = ? ORDER BY display ASC`,
   );
+  const selectOverrides = storage.prepare(
+    "SELECT * FROM changes_file WHERE session_id = ? AND turn_id = ? AND override_hash IS NOT NULL",
+  );
   const selectFileStmt = storage.prepare(
     `SELECT * FROM changes_file WHERE session_id = ? AND turn_id = ? AND path = ?`,
   );
@@ -388,24 +391,32 @@ export function createChangesStore(options: ChangesStoreOptions) {
       readonly overrideHash: string | null;
     }[],
     now: number,
+    recoveryId?: string,
   ): void {
-    if (updates.length === 0) return;
-    storage.transaction(() => {
-      for (const item of updates) {
-        updateFileStateStmt.run(item.state, item.overrideHash, now, sessionId, turnId, item.path);
-      }
-      const seqRow = maxActionSeqStmt.get(sessionId) as { max_seq?: number } | undefined;
-      const nextSeq = Number(seqRow?.max_seq ?? 0) + 1;
-      insertActionStmt.run(
-        sessionId,
-        nextSeq,
-        turnId,
-        action,
-        forced ? 1 : 0,
-        JSON.stringify(updates.map((u) => u.path)),
-        now,
-      );
-    });
+    try {
+      storage.transaction(() => {
+        for (const item of updates) {
+          const result = updateFileStateStmt.run(item.state, item.overrideHash, now, sessionId, turnId, item.path);
+          if (result.changes !== 1) throw new Error("The change entry was removed before the backup could be linked");
+        }
+        if (recoveryId) restore.commitAction(recoveryId, action);
+        if (!updates.length) return;
+        const seqRow = maxActionSeqStmt.get(sessionId) as { max_seq?: number } | undefined;
+        const nextSeq = Number(seqRow?.max_seq ?? 0) + 1;
+        insertActionStmt.run(
+          sessionId,
+          nextSeq,
+          turnId,
+          action,
+          forced ? 1 : 0,
+          JSON.stringify(updates.map((u) => u.path)),
+          now,
+        );
+      });
+    } catch (error) {
+      if (recoveryId) restore.setState(recoveryId, "interrupted");
+      throw error;
+    }
   }
 
   const selectReferencedHashesStmt = storage.prepare(`
@@ -448,7 +459,26 @@ export function createChangesStore(options: ChangesStoreOptions) {
     const removed: TurnId[] = [];
     storage.transaction(() => {
       for (const turnId of turnIds) {
-        if (anchorId !== undefined) restore.reanchor(sessionId, turnId, anchorId);
+        if (anchorId !== undefined) {
+          restore.reanchor(sessionId, turnId, anchorId);
+          const overrides = selectOverrides.all(sessionId, turnId).map(mapFileRow);
+          if (overrides.length) {
+            const turn = getTurnRow(sessionId, turnId);
+            if (!turn) throw new Error("Cannot transfer a recovery without its original workspace");
+            restore.retainOverrides(
+              sessionId,
+              anchorId,
+              turn.cwd,
+              overrides.map((row) => ({
+                path: row.path,
+                display: row.display,
+                previousHash: row.overrideHash === OVERRIDE_ABSENT_SENTINEL ? null : row.overrideHash,
+                targetHash: row.beforeHash,
+              })),
+              overrides.reduce((time, row) => Math.max(time, row.updatedAt), 0),
+            );
+          }
+        }
         deleteFilesByTurnStmt.run(sessionId, turnId);
         deleteActionsByTurnStmt.run(sessionId, turnId);
         const res = deleteTurnByIdStmt.run(sessionId, turnId);

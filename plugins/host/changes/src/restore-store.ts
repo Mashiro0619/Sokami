@@ -36,6 +36,7 @@ export function createRestoreStore(storage: Pick<StorageService, "prepare" | "tr
   const update = storage.prepare("UPDATE changes_restore SET state=? WHERE id=?");
   const remove = storage.prepare("DELETE FROM changes_restore WHERE id=?");
   const removeFiles = storage.prepare("DELETE FROM changes_restore_file WHERE restore_id=?");
+  const removeUnattempted = storage.prepare("DELETE FROM changes_restore_file WHERE restore_id=? AND attempted=0");
   const selectFiles = storage.prepare(`SELECT path, display, previous_hash AS previousHash, target_hash AS targetHash
     FROM changes_restore_file WHERE restore_id=? AND attempted=1 ORDER BY rowid`);
   const select = storage.prepare(`SELECT id, anchor_id AS anchorId, created_at AS createdAt, state, cwd
@@ -53,14 +54,31 @@ export function createRestoreStore(storage: Pick<StorageService, "prepare" | "tr
   );
   const records = (sessionId: SessionId) => select.all(sessionId).map((row) => recordRow.parse(row));
   const attemptedFiles = (id: string) => selectFiles.all(id).map((row) => fileRow.parse(row));
+  const insert = (sessionId: SessionId, anchorId: TurnId, cwd: string, files: readonly RecoveryFile[], now: number) => {
+    const id = randomUUID();
+    begin.run(id, sessionId, anchorId, cwd, now);
+    for (const file of files) addFile.run(id, file.path, file.display, file.previousHash, file.targetHash);
+    return id;
+  };
   return {
     begin(sessionId: SessionId, anchorId: TurnId, cwd: string, files: readonly RecoveryFile[], now: number) {
-      const id = randomUUID();
-      storage.transaction(() => {
-        begin.run(id, sessionId, anchorId, cwd, now);
-        for (const file of files) addFile.run(id, file.path, file.display, file.previousHash, file.targetHash);
-      });
-      return id;
+      return storage.transaction(() => insert(sessionId, anchorId, cwd, files, now));
+    },
+    /** Called in the same transaction as the changes_file updates. Undo transfers ownership
+     * to override_hash, whereas redo has no next redo slot and keeps its own recovery. */
+    commitAction(id: string, action: "undo" | "redo") {
+      removeUnattempted.run(id);
+      if (action === "redo" && attemptedFiles(id).length > 0) update.run("available", id);
+      else {
+        removeFiles.run(id);
+        remove.run(id);
+      }
+    },
+    /** Move a pruned turn's redo-only copies to the surviving checkpoint before deleting its rows. */
+    retainOverrides(sessionId: SessionId, anchorId: TurnId, cwd: string, files: RecoveryFile[], now: number) {
+      const id = insert(sessionId, anchorId, cwd, files, now);
+      for (const file of files) attempt.run(id, file.path);
+      update.run("available", id);
     },
     markAttempt(id: string, path: string) {
       attempt.run(id, path);

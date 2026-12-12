@@ -11,7 +11,8 @@ Host 插件 `changes` 负责每轮工作区改动的双轨追踪、按内容寻�
   - `git cat-file --batch-command` 每批读取最多 1,024 个对象的大小，原始字节按最多 512 项或 4 MiB 预读。单个较大对象单独处理。需要按 `.gitattributes`、换行或编码规则还原的路径，使用对应轮次树的 `--batch --filters -Z`。过滤后的实际长度可与 Git 原始长度不同，因此按二进制边界核验路径和对象。以空白开头的文件名走独立 `--path`。
   - 逐文件写入内容库并保留元数据，检查单件与会话预算后再读取正文。迁移 `0004` 将 Git 基线失败和比较失败分别记入 `trackingFailure`，即使没有文件列表也能识别失败。跨越这些轮次时仍可仅回退对话，联合恢复会被拒绝。
 - 持久化与清理：元数据存入 SQLite（`changes_turn`、`changes_file`、`changes_action`，迁移 `0002` 修复工作区内旧版 `..*` 与 POSIX 冒号文件名如 `a:b.txt`，并将越界及 Windows NTFS ADS 旧版 `git`/`both` 快照标记为不可撤销），原始字节按 SHA-256 存于 `<dataDir>/changes/<sessionId>/`（单文件默认上限 2 MiB、`Config.maxFileBytes` 最大 16 MiB，单会话上限 256 MiB）。撤销/恢复双阶段按完整路径段校验记录的真实工作区根（兼容既有 junction 与盘符根，拦截后续根目录/祖先目录重定向、符号链接及 Windows NTFS ADS）。删除会话经 `sessions/deleted` 自动清理，启动时清理孤儿目录。
-- 轮次撤销通过 `changes/undo` 和 `changes/redo` 检查磁盘版本，强制撤销前保留被覆盖内容，备份失败则跳过该文件。工具声称修改的路径和实际落盘字节哈希一致时，标明文件工具或命令来源。Git 同期观测且无法归属的变更单独标记，批量撤销跳过这些文件，用户仍可指定文件操作。
+- 轮次撤销通过 `changes/undo` 和 `changes/redo` 检查磁盘版本。强制覆盖前先保存并校验本批冲突副本，再登记恢复操作，任一备份失败都不开始写入。成功撤销时，同一事务把副本交给本轮的 `override_hash`。若随后回退对话，清理轮次前会把尚未找回的副本转移至保留的检查点。强制恢复时覆盖的新手改直接保留在本轮检查点。写盘后状态提交失败或进程中断时仍可从恢复记录找回。
+- 工具声称修改的路径和实际落盘字节哈希一致时，标明文件工具或命令来源。Git 同期观测且无法归属的变更单独标记，批量撤销跳过这些文件，用户仍可指定文件操作。
 - 已配对的远程客户端可调用 `changes/list`、`changes/listSession` 和 `changes/diff`。文件撤销、恢复和恢复副本仅向本地客户端开放。`changes/updated` 同步轮次变更，`changes/pruned` 清除已回退轮次，`changes/restoreUpdated` 提示重新读取恢复状态。
 
 ## 检查点

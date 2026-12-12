@@ -385,6 +385,73 @@ test("conflict detection blocks unforced undo, while forced undo snapshots disk 
   }
 });
 
+test("forced undo and redo keep hand edits through pruning, database failure and further external saves", async () => {
+  const h = makeHarness();
+  try {
+    const sid = newId("ses");
+    const turnId = newId("trn");
+    const anchor = newId("trn");
+    h.addSession(sid);
+    const cwd = join(h.root, "work");
+    mkdirSync(cwd);
+    h.rewind.cwd = cwd;
+    const files = ["a.txt", "b.txt"].map((name) => join(cwd, name));
+    const [a, b] = files;
+    assert.ok(a && b);
+    for (const file of files) writeFileSync(file, "before");
+    h.service.onTurnStarted({ sessionId: sid, turnId, cwd });
+    await h.service.onBeforeToolExecute({
+      toolName: "write",
+      category: "write",
+      target: { kind: "write_file", paths: ["a.txt", "b.txt"], summary: "write files" },
+      ctx: makeExecCtx(sid, turnId, cwd),
+    });
+    for (const file of files) writeFileSync(file, "agent");
+    await h.service.onTurnFinishing({ sessionId: sid, turnId, cwd });
+    writeFileSync(a, "manual-a");
+    writeFileSync(b, "manual-b");
+    const save = h.store.writeBlob;
+    h.store.writeBlob = async (id, data) =>
+      Buffer.from(data).toString() === "manual-b" ? { ok: false, reason: "budget" } : save(id, data);
+    assert.equal((await h.service.undo(sid, turnId, { force: true })).changedCount, 0);
+    assert.equal(readFileSync(a, "utf8"), "manual-a");
+    h.store.writeBlob = save;
+
+    // Fail the SQLite transition after replacing the file. The recovery journal must already be durable.
+    h.db.exec(
+      "CREATE TRIGGER fail_action BEFORE INSERT ON changes_action BEGIN SELECT RAISE(ABORT,'write failure'); END",
+    );
+    await assert.rejects(h.service.undo(sid, turnId, { force: true, paths: ["a.txt"] }), /write failure/);
+    h.db.exec("DROP TRIGGER fail_action");
+    assert.equal(readFileSync(a, "utf8"), "before");
+    h.store.restore.markInterrupted();
+    await h.store.gcUnreferencedBlobs(sid);
+    const interrupted = h.service.getRestoreStatus(sid)[0];
+    assert.equal(interrupted?.state, "interrupted");
+    await h.service.recoverPreviousFiles(sid, interrupted.id);
+    assert.equal(readFileSync(a, "utf8"), "manual-a");
+
+    // A second independent hand edit before Redo has its own recoverable version.
+    unlinkSync(b);
+    assert.equal((await h.service.undo(sid, turnId, { force: true })).changedCount, 2);
+    assert.equal(h.service.getRestoreStatus(sid).length, 0);
+    writeFileSync(a, "third edit");
+    assert.equal((await h.service.redo(sid, turnId, { paths: ["a.txt"], force: true })).changedCount, 1);
+    assert.equal(readFileSync(a, "utf8"), "manual-a");
+    await h.service.deleteTurns(sid, [turnId], anchor);
+    const copies = h.service.getRestoreStatus(sid);
+    assert.equal(copies.length, 2);
+    for (const copy of copies) {
+      assert.equal(copy.anchorId, anchor);
+      await h.service.recoverPreviousFiles(sid, copy.id);
+    }
+    assert.equal(readFileSync(a, "utf8"), "third edit");
+    assert.equal(existsSync(b), false);
+  } finally {
+    h.cleanup();
+  }
+});
+
 test("rejects undo while turn is running, handles oversized files gracefully, and cleans up on session delete", async () => {
   const h = makeHarness({ maxFileBytes: 128 });
   try {
@@ -1185,7 +1252,7 @@ test("pre-existing junction workspace root and drive root workspaces undo and re
   }
 });
 
-test("host-changes prevents silent deletion on oversized/unreadable Git blobs, persists File 1 backup on writeBlob throw, blocks LFS pointer corruption and custom filters, keeps LF under autocrlf=true, and handles extended Windows paths", async () => {
+test("host-changes prevents silent deletion on oversized/unreadable Git blobs, keeps all edits on writeBlob failure, blocks LFS pointer corruption and custom filters, keeps LF under autocrlf=true, and handles extended Windows paths", async () => {
   // 1. P1-7: Truncating a 33 MiB (> 32 MiB GIT_MAX_BUFFER) tracked file must NEVER store beforeHash=null or unlink on Undo!
   {
     const h = makeHarness();
@@ -1228,7 +1295,7 @@ test("host-changes prevents silent deletion on oversized/unreadable Git blobs, p
     }
   }
 
-  // 2. P1-8: Multi-file force undo where writeBlob throws on File 2 MUST keep File 1 DB state and overrideHash backup!
+  // No files can be overwritten when any preflight backup fails. Retrying is still reversible.
   {
     const h = makeHarness();
     try {
@@ -1264,17 +1331,23 @@ test("host-changes prevents silent deletion on oversized/unreadable Git blobs, p
       };
 
       const res = await h.service.undo(sid, tid, { force: true });
-      assert.equal(res.changedCount, 1);
-      assert.equal(res.results.find((r) => r.display === "a.txt")?.outcome, "done");
+      assert.equal(res.changedCount, 0);
       assert.equal(res.results.find((r) => r.display === "b.txt")?.outcome, "unavailable");
-      assert.equal(readFileSync(f1, "utf8"), "a-orig\n");
-      assert.equal(readFileSync(f2, "utf8"), "b-user-edit\n", "File 2 must stay intact when its backup throws");
-
-      const row1 = h.store.getFileRows(sid, tid).find((r) => r.display === "a.txt");
-      assert.equal(row1?.state, "reverted");
-      assert.ok(row1?.overrideHash !== null, "File 1 overrideHash backup must be persisted in SQLite");
-
+      assert.equal(readFileSync(f1, "utf8"), "a-user-edit\n");
+      assert.equal(readFileSync(f2, "utf8"), "b-user-edit\n");
+      assert.equal(
+        h.store.getFileRows(sid, tid).every((row) => row.state === "applied" && row.overrideHash === null),
+        true,
+      );
       h.store.writeBlob = origWriteBlob;
+      const retried = await h.service.undo(sid, tid, { force: true });
+      assert.equal(retried.changedCount, 2);
+      assert.equal(readFileSync(f1, "utf8"), "a-orig\n");
+      assert.equal(readFileSync(f2, "utf8"), "b-orig\n");
+      assert.equal(
+        h.store.getFileRows(sid, tid).every((row) => row.state === "reverted" && row.overrideHash !== null),
+        true,
+      );
       const redoRes = await h.service.redo(sid, tid, { paths: ["a.txt"] });
       assert.equal(redoRes.changedCount, 1);
       assert.equal(readFileSync(f1, "utf8"), "a-user-edit\n");

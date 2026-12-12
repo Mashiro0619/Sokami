@@ -192,10 +192,14 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
           .files.filter((file) => file.origin !== "unknown")
           .map((file) => file.path);
       }
-      const result = await run.call(service, sessionId, turnId, {
-        ...(paths === undefined ? {} : { paths }),
-        ...(force === undefined ? {} : { force }),
-      });
+      const result = await run
+        .call(service, sessionId, turnId, {
+          ...(paths === undefined ? {} : { paths }),
+          ...(force === undefined ? {} : { force }),
+        })
+        .finally(() => {
+          if (force) ctx.rpc.notifyOrigin("local", "changes/restoreUpdated", { sessionId });
+        });
       if (result.changedCount > 0) {
         const applied = result.results.filter((item) => item.outcome === "done").map((item) => item.path);
         const cwd = ctx.sessions.resolveCwd(sessionId);

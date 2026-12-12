@@ -92,11 +92,11 @@ export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"changes"> = 
   "changes.conflict.undoDescription":
     "The following files changed externally after this turn. Continuing will back up current contents first so you can restore them via Redo.",
   "changes.conflict.redoDescription":
-    "The following files differ from the expected state. Confirming will overwrite current contents with this turn's snapshot.",
+    "These files changed again. Redo will back them up before restoring the previous version. Find the overwritten contents at this turn’s checkpoint.",
   "changes.conflict.cancel": "Cancel",
   "changes.conflict.viewDiff": "View Diff",
   "changes.conflict.forceUndo": "Undo Anyway (Back Up First)",
-  "changes.conflict.forceRedo": "Redo Anyway",
+  "changes.conflict.forceRedo": "Back Up and Redo",
   "changes.conflict.reasonModified": "Modified externally",
   "changes.conflict.reasonDeleted": "Deleted externally",
   "changes.conflict.reasonCreated": "Recreated externally",
@@ -110,8 +110,8 @@ export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"changes"> = 
   "changes.toast.redoDone": { one: "Restored changes in {count} file", other: "Restored changes in {count} files" },
   "changes.toast.nothingChanged": "No files needed changes",
   "changes.toast.backupAborted": {
-    one: "Could not back up current contents (snapshot budget exceeded). Left {count} original file untouched.",
-    other: "Could not back up current contents (snapshot budget exceeded). Left {count} original files untouched.",
+    one: "Could not back up {count} file. No files were overwritten.",
+    other: "Could not back up {count} files. No files were overwritten.",
   },
   "changes.toast.partialUnavailable": {
     one: "{count} file was left untouched because snapshots were unavailable.",

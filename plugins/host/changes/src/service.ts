@@ -40,6 +40,7 @@ import {
   type TurnChanges,
   type UnstoredReason,
 } from "./protocol.ts";
+import type { RecoveryFile } from "./restore-store.ts";
 import { type ChangesStore, OVERRIDE_ABSENT_SENTINEL, type StoredChangeFileRow } from "./store.ts";
 
 export { canonicalChangePath } from "./paths.ts";
@@ -754,6 +755,10 @@ export class ChangesService extends Service {
     return this.enqueueSession(sessionId, () => this.checkpoints.recover(sessionId, id));
   }
 
+  private withActionLocks(sessionId: SessionId, paths: string[], task: () => Promise<ChangeActionResult>) {
+    return this.deps.sessions.withCheckpointLock(sessionId, () => runWithFileLocks(paths, task));
+  }
+
   private applyAction(
     sessionId: SessionId,
     turnId: TurnId,
@@ -779,7 +784,8 @@ export class ChangesService extends Service {
           ? allRows
           : allRows.filter((row) => options.paths?.includes(row.path) || options.paths?.includes(row.display));
 
-      return runWithFileLocks(
+      return this.withActionLocks(
+        sessionId,
         selected.map((row) => row.path),
         async () => {
           interface PlannedRow {
@@ -787,6 +793,7 @@ export class ChangesService extends Service {
             readonly diskBuf: Uint8Array | null;
             readonly hasConflict: boolean;
             readonly targetBytes: Uint8Array | null;
+            readonly targetHash: string | null;
             readonly hadOverrideBackup: boolean;
           }
 
@@ -899,7 +906,7 @@ export class ChangesService extends Service {
               }
             }
 
-            plan.push({ row, diskBuf, hasConflict, targetBytes, hadOverrideBackup });
+            plan.push({ row, diskBuf, hasConflict, targetBytes, targetHash, hadOverrideBackup });
           }
 
           const preflightConflicts = preflightResults.filter((r) => r.outcome === "conflict").length;
@@ -921,57 +928,58 @@ export class ChangesService extends Service {
           const updates: { path: string; state: "applied" | "reverted"; overrideHash: string | null }[] = [];
           const changedDisplays: string[] = [];
 
+          // Back up the entire set of conflicts before changing the first file. The journal
+          // remains authoritative if the process exits before the per-turn states commit.
+          const backups: RecoveryFile[] = [];
+          for (const { row, diskBuf, hasConflict, targetHash } of plan) {
+            if (!hasConflict) continue;
+            try {
+              let previousHash: string | null = null;
+              if (diskBuf !== null) {
+                const saved = await this.deps.store.writeBlob(sessionId, diskBuf);
+                if (!saved.ok) throw new Error(saved.reason);
+                if (saved.hash !== sha256Hex(diskBuf) || !(await this.deps.store.readBlob(sessionId, saved.hash))) {
+                  throw new Error("could not verify the saved contents");
+                }
+                previousHash = saved.hash;
+              }
+              backups.push({ path: row.path, display: row.display, previousHash, targetHash });
+            } catch (error) {
+              const reason = error instanceof Error ? error.message : String(error);
+              this.deps.logWarn?.("failed to preserve conflicting disk edit", { action, path: row.path, reason });
+              await this.deps.store.gcUnreferencedBlobs(sessionId);
+              results.push({
+                path: row.path,
+                display: row.display,
+                outcome: "unavailable",
+                reason: `backup failed: ${reason}`,
+              });
+              return { results, changedCount: 0, conflictCount: preflightConflicts };
+            }
+          }
+          let recoveryId: string | undefined;
+          if (backups.length) {
+            try {
+              if (!recordedTurnCwd) throw new Error("Missing original working directory");
+              recoveryId = this.deps.store.restore.begin(sessionId, turnId, recordedTurnCwd, backups, this.now());
+            } catch (error) {
+              await this.deps.store.gcUnreferencedBlobs(sessionId);
+              throw new SokamiError(ChangesErrorCode.backupFailed, "could not commit recovery backups", {
+                cause: error,
+              });
+            }
+          }
+
           try {
             for (const item of plan) {
               const { row, diskBuf, hasConflict, targetBytes } = item;
-              let nextOverrideHash: string | null = null;
-              let hadOverrideBackup = item.hadOverrideBackup;
-
-              // Reversible forced-undo protection: snapshot the externally modified disk bytes BEFORE overwriting!
-              // Fail closed: if backup fails (limit, budget, or disk I/O error), abort overwriting this file cleanly.
-              if (action === "undo" && hasConflict && force) {
-                if (diskBuf === null) {
-                  nextOverrideHash = OVERRIDE_ABSENT_SENTINEL;
-                  hadOverrideBackup = true;
-                } else {
-                  let saved: Awaited<ReturnType<ChangesStore["writeBlob"]>>;
-                  try {
-                    saved = await this.deps.store.writeBlob(sessionId, diskBuf);
-                  } catch (error) {
-                    const msg = error instanceof Error ? error.message : String(error);
-                    this.deps.logWarn?.("failed to persist conflicting disk backup before forced undo", {
-                      path: row.path,
-                      error: msg,
-                    });
-                    results.push({
-                      path: row.path,
-                      display: row.display,
-                      outcome: "unavailable",
-                      reason: `backup failed: ${msg}`,
-                    });
-                    continue;
-                  }
-                  if (saved.ok) {
-                    nextOverrideHash = saved.hash;
-                    hadOverrideBackup = true;
-                  } else {
-                    this.deps.logWarn?.("failed to backup conflicting disk bytes before forced undo", {
-                      path: row.path,
-                      reason: saved.reason,
-                    });
-                    results.push({
-                      path: row.path,
-                      display: row.display,
-                      outcome: "unavailable",
-                      reason:
-                        saved.reason === "oversized"
-                          ? "backup failed: current file exceeds single-file snapshot limit"
-                          : "backup failed: session snapshot budget exceeded",
-                    });
-                    continue;
-                  }
-                }
-              }
+              const nextOverrideHash =
+                hasConflict && action === "undo"
+                  ? diskBuf === null
+                    ? OVERRIDE_ABSENT_SENTINEL
+                    : sha256Hex(diskBuf)
+                  : null;
+              const hadOverrideBackup = item.hadOverrideBackup || hasConflict;
 
               // Re-verify workspace & symlink boundary right before disk write/unlink so neither legacy rows nor late symlink swaps can write outside.
               const boundary = await verifyUndoBoundary(row, recordedTurnCwd);
@@ -1026,6 +1034,7 @@ export class ChangesService extends Service {
                   });
                   continue;
                 }
+                if (recoveryId && hasConflict) this.deps.store.restore.markAttempt(recoveryId, row.path);
                 if (targetBytes === null) {
                   if (targetExists) await unlink(row.path);
                 } else {
@@ -1056,8 +1065,10 @@ export class ChangesService extends Service {
               });
             }
           } finally {
+            if (updates.length || recoveryId) {
+              this.deps.store.recordFileStateUpdates(sessionId, turnId, action, force, updates, this.now(), recoveryId);
+            }
             if (updates.length > 0) {
-              this.deps.store.recordFileStateUpdates(sessionId, turnId, action, force, updates, this.now());
               const verb = action === "undo" ? "reverted to their pre-turn state" : "re-applied";
               const fileList = changedDisplays
                 .slice(0, 50)

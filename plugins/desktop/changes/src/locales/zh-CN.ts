@@ -85,11 +85,12 @@ export const zhCN = {
   "changes.conflict.redoTitle": "恢复前检测到文件已被修改",
   "changes.conflict.undoDescription":
     "以下文件在轮次结束后又被外部改动过。继续撤销前会先备份当前内容，之后随时可以通过“恢复”找回。",
-  "changes.conflict.redoDescription": "以下文件与预期状态不一致。确认后将以本轮记录覆盖当前内容。",
+  "changes.conflict.redoDescription":
+    "以下文件又有改动。确认后将先备份当前内容，再恢复上次撤销前的版本。可从本轮检查点找回被覆盖的内容。",
   "changes.conflict.cancel": "取消",
   "changes.conflict.viewDiff": "查看差异",
   "changes.conflict.forceUndo": "仍然撤销（先备份当前内容，可恢复）",
-  "changes.conflict.forceRedo": "仍然恢复",
+  "changes.conflict.forceRedo": "备份并恢复",
   "changes.conflict.reasonModified": "已被外部修改",
   "changes.conflict.reasonDeleted": "已被外部删除",
   "changes.conflict.reasonCreated": "已被外部重新创建",
@@ -99,7 +100,7 @@ export const zhCN = {
   "changes.toast.undoDoneWithBackup": "已撤销 {count} 个文件，被覆盖的内容已备份，可随时点“恢复”找回",
   "changes.toast.redoDone": "已恢复 {count} 个文件的改动",
   "changes.toast.nothingChanged": "没有需要变更的文件",
-  "changes.toast.backupAborted": "无法备份当前文件内容（超出快照容量上限），已停止覆盖并保留 {count} 个原文件。",
+  "changes.toast.backupAborted": "有 {count} 个文件无法备份，本次未覆盖任何文件。",
   "changes.toast.partialUnavailable": "另有 {count} 个文件因快照不可用或无法备份而保留未动。",
   "changes.toast.turnRunning": "当前轮次正在运行，请等待结束后再撤销或恢复。",
   "changes.toast.actionFailed": "操作失败：{reason}",
