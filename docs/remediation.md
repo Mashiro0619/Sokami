@@ -14,10 +14,10 @@
 | 4 | W05 | P1 | 实测 | 增量订阅实际上仍然完整读取历史 | `plugins/host/sessions/src/service.ts:1192` | f18807f 已验证，4,300 轮无新增 P95 304.10→0.26 ms，10,000 轮 824.10→0.36 ms，强制重建另计 |
 | 5 | W05 | P1 | 实测 | 远程会话超过一定体积后直接打不开 | `packages/rpc/src/node.ts:63` | f18807f 已验证，同机真实 WebSocket 回读 144 页，4,300 轮、17,200 条目无重漏，首屏约 118 KiB，跨机待验 |
 | 6 | W05 | P1 | 时序或资源风险 | Web 重连可能反复撞上同一条超大会话 | `apps/web/src/rpc-client.ts:423`、`apps/web/src/app.tsx:515` | f18807f Web 断连恢复无新增 469 B，原锚点未变，旧库首次冷导航超预算仍开放 |
-| 7 | W01 | P0 | 实测 | 强制恢复承诺保留的手改版本被立即删除 | `plugins/desktop/changes/src/locales/zh-CN.ts:79` | 7acec0e 已验证，真实 Host 联合恢复并重启后从原检查点取回 CRLF 手改内容，逐字节相同 |
-| 8 | W01 | P0 | 源码 | 部分文件恢复失败，仍会剪掉对话历史 | `plugins/desktop/changes/src/index.ts:441`、`plugins/host/changes/src/service.ts:1046` | 7acec0e 首次替换后强退，重启保留两轮并找回手改。待多文件、满盘验证 |
-| 9 | W01 | P0 | 源码 | 恢复期间其他窗口保存的文件可能被覆盖 | `plugins/host/changes/src/service.ts:983`、`plugins/host/changes/src/service.ts:1120` | de0b2e0、f9d3bd5、7acec0e 同路径锁及版本复核通过，待双窗口实操 |
-| 10 | W01 | P0 | 源码 | Agent 执行期间产生的人工修改会混入本轮改动 | `plugins/host/changes/src/service.ts:365`、`plugins/host/changes/src/service.ts:500` | a8f6246、7acec0e 文件工具写入有哈希，未知来源单列。待并发命令实测 |
+| 7 | W01 | P0 | 实测 | 强制恢复承诺保留的手改版本被立即删除 | `plugins/desktop/changes/src/locales/zh-CN.ts:79` | 7acec0e、e88667ef 已验证。联合恢复、强撤与重做后回退、GC、重启，均能从原检查点找回 CRLF 手改。替换后强退也能找回 |
+| 8 | W01 | P0 | 源码 | 部分文件恢复失败，仍会剪掉对话历史 | `plugins/desktop/changes/src/index.ts:441`、`plugins/host/changes/src/service.ts:1046` | e88667ef、fdbfd7ef 已测多文件第二份备份模拟 ENOSPC、预算和事务失败，未写入首个文件。联合恢复时外部保存保留两轮。物理满盘未测 |
+| 9 | W01 | P0 | 源码 | 恢复期间其他窗口保存的文件可能被覆盖 | `plugins/host/changes/src/service.ts:983`、`plugins/host/changes/src/service.ts:1120` | fdbfd7ef 真实 Host 在临时文件就绪后外部保存，工作台、工具、撤销、恢复及 EBUSY 重试均保留外部字节。既有目标最后校验至 rename 的极短窗口仍存在 |
+| 10 | W01 | P0 | 源码 | Agent 执行期间产生的人工修改会混入本轮改动 | `plugins/host/changes/src/service.ts:365`、`plugins/host/changes/src/service.ts:500` | a8f6246、fdbfd7ef 真实文件工具写入后手改识别为 unknown，单独与混合批量均跳过。并发命令待验 |
 | 11 | W08 | P1 | 实测 | Ctrl+P 快速改词后回车会打开错误文件 | `plugins/desktop/files/src/components/file-tree-tab.tsx:370`、`plugins/desktop/files/src/components/file-tree-tab.tsx:435` | 176b8769 已验证，双窗实际 Ctrl+P 在 bad.ts、ok.ts 间快速改词立即回车 30 次，没有打开旧候选。结果就绪后回车打开目标正文 |
 | 12 | W02 | P1 | 实测 | 文件被外部删除后，按提示重新加载会让编辑器无法继续保存 | `plugins/host/workspace/src/service.ts:414` | f9d3bd5、bd8210d 已验证，外删后可明确重建，磁盘内容为原缓冲 external-v2 |
 | 13 | W02 | P0 | 实测 | 关闭第二个窗口会丢失未保存代码 | `apps/desktop/src/main/index.ts:1176` | 346990a、3a98e0f、2e1f1b8 已验证，第二窗口可取消关闭，渲染进程崩溃重载后恢复修改且首窗不受影响 |
@@ -42,7 +42,7 @@
 | 32 | W08 | P2 | 源码 | 诊断匹配使用路径后缀时，同名 `index.ts` 可能互串。应按工作区身份和完整规范相对路径匹配。 | `plugins/desktop/files/src/components/code-editor-tab.tsx:545` | f9d3bd5、d6a00842 已验证，文件树和编辑器按完整路径匹配，跨工作树与同名路径冲突测试通过 |
 | 33 | W08 | P1 | 源码 | 文件名搜索达到 8 MiB 输出或 10 秒超时后停止，仍把已收集结果当正常结果。返回部分结果标志、退出原因及可继续检索入口。 | `plugins/host/workspace/src/find-files.ts:22` | 176b8769 已验证，1 ms 超时注入返回 partial:timeout，索引阶段与结果完整性分别展示 |
 | 34 | W08 | P2 | 源码 | 按换行分割并直接 `trim()` 路径，特殊文件名可能被修改，截断边界还可能形成半条路径。采用 NUL 分隔并丢弃不完整记录。 | `plugins/host/workspace/src/find-files.ts:73` | 176b8769 已验证，按 NUL 分隔路径并保留空白和跨块字符，拒绝不完整尾项 |
-| 35 | W08 | P1 | 源码 | 每次输入重新启动 ripgrep，完整收集、打分和排序。建立工作区文件索引，使用增量更新和前 K 项选择。 | `plugins/host/workspace/src/find-files.ts:152` | 176b8769 10 万文件 30 次热查询 Host P95 302.6→23.4 ms，Electron 正确行出现 P95 65.4 ms，待 50 万与长期压力 |
+| 35 | W08 | P1 | 源码 | 每次输入重新启动 ripgrep，完整收集、打分和排序。建立工作区文件索引，使用增量更新和前 K 项选择。 | `plugins/host/workspace/src/find-files.ts:152` | 176b8769、815ccc94 10 万文件热查 Host P95 23.4 ms，桌面 65.4 ms。50 万文件六类查询各 30 次，Host P95 最高 48.3 ms |
 | 36 | W08 | P1 | 源码 | 新查询仅丢弃旧回包，没有终止旧检索。快速输入、大仓变化会积累无用工作。打通取消信号。 | `plugins/desktop/files/src/components/file-tree-tab.tsx:370` | 176b8769 已验证，旧查询传递取消至工作线程，输入后立即提交未选中旧行 |
 | 37 | W08 | P1 | 源码 | 全文搜索同样存在旧结果可以在新查询期间被选中的问题。检索结果必须携带查询版本。 | `plugins/desktop/search/src/components/search-dialog.tsx:272` | 176b8769 已验证，Ctrl+Shift+F 切换中英文查询后立即 Enter 不跳转，完成后定位正确会话 |
 | 38 | W08 | P1 | 源码 | 文件监听按项目共享，没有充分区分连接的订阅所有权。一个窗口取消监听可能影响另一个窗口。使用连接级租约和引用计数。 | `plugins/host/workspace/src/watcher.ts:106` | 95440e6 已验证，两个真实 RPC 连接分别订阅和取消，断开时只释放所属租约 |
@@ -56,7 +56,7 @@
 | 46 | W08 | — | 源码 | 两种语言的控件均明确仅控制 `.git` 目录，实际过滤符合契约。 | `plugins/host/workspace/src/service.ts:285` | 撤回，核对中英文词典与目录过滤一致 |
 | 47 | W08 | P1 | 源码 | 同一仓库存在多套互不一致的文件索引 | `plugins/host/references/src/indexer.ts:36` | 176b8769 已验证，快速打开与引用共享工作区目录索引并保留过滤差异，实际绿色版打开 module-11998.ts |
 | 48 | W08 | P1 | 源码 | 引用索引冷启动重复遍历 | `plugins/host/references/src/indexer.ts:227` | 176b8769 已验证，同工作区合并冷索引，10 万文件冷预览 76.7 ms，建完 378.7 ms，末文件可搜 |
-| 49 | W08 | P2 | 源码 | 引用缓存没有全局资源预算 | `plugins/host/references/src/indexer.ts:259` | 176b8769 6 个根目录与 320 MiB 初始预算，仍需 50 万文件和长时间资源回落复测 |
+| 49 | W08 | P2 | 源码 | 引用缓存没有全局资源预算 | `plugins/host/references/src/indexer.ts:259` | 815ccc94 50 万文件强制重建 8 次，RSS 201.7→峰值 731.1→空闲 44 秒 148.9 MiB。320 MiB 为索引估算预算，峰值仍高 |
 | 50 | W08 | P2 | 源码 | 引用检索失败和截断没有明确反馈 | `plugins/desktop/composer/src/index.ts:464` | 176b8769 已验证，索引中、部分结果和超时可区分，10 万文件 @ 引用热查询 P95 22.3 ms |
 | 51 | W08 | P2 | 源码 | 候选列表键盘规则不一致 | `plugins/desktop/composer/src/components/composer.tsx:324` | 176b8769 已验证，快速切换 @ 和斜杠候选后 Enter、Tab 不提交旧项，新候选可插入 |
 | 52 | W03 | P0 | 源码 | 继承工作树的子 Agent 会丢失“借用”身份 | `plugins/host/subagents/src/service.ts:799` | 995b878 已验证，既有事件重建借用标记，两次启动后借用者仍无法清理工作树 |
@@ -91,12 +91,12 @@
 | 81 | W06 | P1 | 源码 | 截断的摘要可以替换完整历史 | `plugins/host/sessions/src/compaction.ts:342` | ebdcfa8 已验证，截断摘要失败，下一轮仍能读取原始请求及回答 |
 | 82 | W06 | P1 | 源码 | 包含工具调用的非完整回答可能被接受为摘要 | `plugins/host/sessions/src/compaction.ts:195` | ebdcfa8 已验证，文本混合工具调用不作为摘要，重试路径另测通过 |
 | 83 | W06 | P1 | 源码 | 压缩对长用户指令进行固定字符截断 | `plugins/host/sessions/src/compaction.ts:552` | ebdcfa8 完整指令按预算分段，无代理对断裂。待长会话端到端验证 |
-| 84 | W06 | P1 | 源码 | 上下文预算没有覆盖最终注入的全部内容 | `plugins/host/sessions/src/context-inspector.ts:180`、`plugins/host/sessions/src/build-request.ts:349` | 开放 |
-| 85 | W06 | P1 | 源码 | 图片预算在读取原图之后才真正生效 | `plugins/host/sessions/src/run-turn.ts:857`、`plugins/host/sessions/src/build-request.ts:587` | 开放 |
-| 86 | W06 | P1 | 源码 | 图片读取失败时，用户与模型对实际输入的理解不一致 | `plugins/host/sessions/src/build-request.ts:483` | 开放 |
-| 87 | W06 | P2 | 源码 | 预压缩增加额外模型请求，实际消耗不够透明 | `plugins/host/sessions/src/run-turn.ts:451`、`plugins/host/sessions/src/stats.ts:176` | 开放 |
-| 88 | W06 | P2 | 设计 | 首字延迟无法代表用户真实等待 | `plugins/host/models/src/requests.ts:708` | 开放 |
-| 89 | W06 | P2 | 设计 | 分叉后的统计可能重复计算继承的用量 | `plugins/host/sessions/src/store.ts:513`、`plugins/host/sessions/src/stats.ts:123` | 开放 |
+| 84 | W06 | P1 | 源码 | 上下文预算没有覆盖最终注入的全部内容 | `plugins/host/sessions/src/context-inspector.ts:180`、`plugins/host/sessions/src/build-request.ts:349` | 796e3d14 末次重算覆盖注入与工具声明，21k 中文输入与 10k 预算未超限发送。估算与供应商计量误差、分级分配仍开放 |
+| 85 | W06 | P1 | 源码 | 图片预算在读取原图之后才真正生效 | `plugins/host/sessions/src/run-turn.ts:857`、`plugins/host/sessions/src/build-request.ts:587` | c312dd93 已验证，12 张估计各 3 MiB 的历史图片中只读取入选的最近 4 张 |
+| 86 | W06 | P1 | 源码 | 图片读取失败时，用户与模型对实际输入的理解不一致 | `plugins/host/sessions/src/build-request.ts:483` | c312dd93 已验证，当前图片读取失败阻止请求，历史缺图明确标记 |
+| 87 | W06 | P2 | 源码 | 预压缩增加额外模型请求，实际消耗不够透明 | `plugins/host/sessions/src/run-turn.ts:451`、`plugins/host/sessions/src/stats.ts:176` | 727585c7 已验证，预压缩回包即记账，复用 15,030 tokens 不重复累加，单列已废弃调用及辅助用量 |
+| 88 | W06 | P2 | 设计 | 首字延迟无法代表用户真实等待 | `plugins/host/models/src/requests.ts:708` | 727585c7 模拟 429 重试后工具调用，Host 首字 2520 ms，保留模型尝试口径。客户端点击到可见字仍待测 |
+| 89 | W06 | P2 | 设计 | 分叉后的统计可能重复计算继承的用量 | `plugins/host/sessions/src/store.ts:513`、`plugins/host/sessions/src/stats.ts:123` | 727585c7 新分叉继承 200 tokens，新用量 0。旧子会话无可证边界时不猜测分摊比例 |
 | 90 | W06 | P1 | 源码 | 部分工具完整结果依赖可重建搜索数据库 | `plugins/host/tools/src/offload.ts:149`、`plugins/host/search/src/index-db.ts:1176` | 00178d65 已验证，删除隔离索引重启 Host，从资源还原两份 11,221 B 正文，逐份 SHA-256 相同。旧索引独有且已丢失的正文无法恢复 |
 | 91 | W06 | P1 | 源码 | 分叉会话可能继承无法访问的旧工具结果引用 | `plugins/host/sessions/src/store.ts:474`、`plugins/host/search/src/index-db.ts:1212` | 00178d65 已验证，分叉后删除原会话，重建索引后分叉两份正文均能读取 |
 | 92 | W06 | P1 | 源码 | 撤回的工具全文可能仍然参与搜索和自动召回 | `plugins/host/search/src/service.ts:279`、`plugins/host/search/src/index-db.ts:1184` | 00178d65 已验证，原会话回退后全文与匹配项消失，分叉不受影响。按活动轮次同步移除召回行 |
@@ -117,29 +117,29 @@
 | 107 | W04 | P0 | 源码 | 总览的停止范围与实际执行范围不同 | `plugins/desktop/conversation/src/overview-helpers.ts:55` | 39df305f 真实 Host 1/4/8/16 个模拟模型并发全数中断，独立 PTY 保持运行，跨插件完整总览视觉与断连复测仍开放 |
 | 108 | W04 | P1 | 源码 | 后台 Shell 的终止状态过早 | `plugins/host/tool-shell/src/jobs.ts:580`、`plugins/host/tool-shell/src/index.ts:107` | 9cc0f8e 已验证，真实进程树退出、并发停止只发一次终态、准备中清理不再派生进程 |
 | 109 | W04 | P1 | 源码 | 交互终端超时后直接认为退出 | `plugins/host/terminals/src/pty-session.ts:347` | 8b5d798 已验证，注入未生效的终止请求后返回 terminal.stop_unconfirmed，保持 running，无虚假通知，重试成功 |
-| 110 | W09 | P1 | 源码 | 团队历史消息只能看到最近一部分 | `plugins/host/swarm/src/service.ts:887`、`plugins/desktop/swarm/src/index.ts:135` | 开放 |
-| 111 | W07 | P2 | 源码 | 历史消息中的提及会随当前成员变化 | `apps/web/src/components/swarm-view.tsx:45` | 开放 |
-| 112 | W07 | P1 | 源码 | 切换团队或视图会丢失未发送发言 | `plugins/desktop/swarm/src/components/swarm-panel-tab.tsx:375`、`apps/web/src/components/swarm-view.tsx:88` | 开放 |
-| 113 | W03 | P2 | 设计 | 团队协作缺少统一工作区占用视图 | 见工作包 | 开放 |
-| 114 | W07 | P1 | 源码 | 草稿跨窗口没有可靠版本协调，慢回包可能覆盖新内容。增加修订号、冲突副本及保存状态。 | `plugins/desktop/composer/src/draft.ts:52` | b1c4b81 真实配对 WebSocket 旧修订清空被拒绝，通知和重提生效，待三端离线合流 |
+| 110 | W09 | P1 | 源码 | 团队历史消息只能看到最近一部分 | `plugins/host/swarm/src/service.ts:887`、`plugins/desktop/swarm/src/index.ts:135` | 4841b723 已验证，真实 Host 257 条分 9 页读回，桌面回看首条并保持阅读位置 |
+| 111 | W07 | P2 | 源码 | 历史消息中的提及会随当前成员变化 | `apps/web/src/components/swarm-view.tsx:45` | 4841b723 已验证，引用按发言时记录的身份解析，移除成员后仍保留，代码片段不替换 |
+| 112 | W07 | P1 | 源码 | 切换团队或视图会丢失未发送发言 | `plugins/desktop/swarm/src/components/swarm-panel-tab.tsx:375`、`apps/web/src/components/swarm-view.tsx:88` | 4841b723 已验证，切换团队与视图后按窗口恢复草稿。关闭窗口后不保证保留 |
+| 113 | W03 | P2 | 设计 | 团队协作缺少统一工作区占用视图 | 见工作包 | 4841b723 成员页显示团队会话工作区绑定，跨团队和进程的完整占用清单仍开放 |
+| 114 | W07 | P1 | 源码 | 草稿跨窗口没有可靠版本协调，慢回包可能覆盖新内容。增加修订号、冲突副本及保存状态。 | `plugins/desktop/composer/src/draft.ts:52` | 15d43e47 Web 草稿经真实 Host 传至 API 36，Android 发送后 Web 见第二轮，草稿修订 4 清空。离线三端合流待测 |
 | 115 | W07 | P1 | 源码 | 新会话草稿在项目间迁移时，快速往返切换可能让旧请求移动或清除新输入。校验来源版本与导航代次。 | `plugins/desktop/composer/src/draft.ts:153` | b1c4b81 已验证，新会话按项目保留，切换不转移原稿，已测往返和空目标 |
 | 116 | W07 | P1 | 源码 | 附件异步暂存没有完整的 pending 占位，用户立即发送可能遗漏附件。发送前固定附件集合，显示准备中状态。 | `plugins/desktop/composer/src/index.ts:280` | 740f1a7 已验证，模拟选择资料.pdf 时显示准备中且按回车不发送，完成后可发 |
 | 117 | W07 | P1 | 源码 | 发送请求过程中新增的附件可能随旧稿清空。只移除本次实际发送的附件 ID。 | `plugins/desktop/composer/src/view-store.ts:245` | 740f1a7 仅清理本次快照，待外部引用与异步暂存同时发生实测 |
 | 118 | W07 | P2 | 源码 | 断线时大段粘贴可能被拦截后无法暂存。保留原始文本并提示当前无法转换为附件。 | `plugins/desktop/composer/src/components/composer.tsx:425` | 740f1a7 已验证，1 万汉字粘贴离线时保留浏览器原生输入 |
 | 119 | W07 | P2 | 源码 | 缩略图 Data URL 缓存缺少完整的字节预算与引用回收。使用有上限的资源缓存。 | `plugins/desktop/composer/src/index.ts:138` | 740f1a7 缩略图缓存加入预算，待连续导入和回收稳定性实测 |
-| 120 | W06 | P1 | 源码 | 新会话草稿附件与资源引用生命周期不一致，超过回收期限后可能留下失效附件 ID。建立草稿引用类型。 | `plugins/host/resources/src/index.ts:49` | 开放 |
-| 121 | W06 | P2 | 源码 | 已有会话的部分草稿附件移除后仍保留资源引用，长期使用会积累磁盘占用。区分草稿引用和已提交消息引用。 | `plugins/host/resources/src/store.ts:911` | 开放 |
-| 122 | W07 | P1 | 源码 | Hook 拒绝排队消息时可能先删除队列项，客户端已有草稿时只提示失败。改为持久化 blocked 消息，可查看、编辑和重发。 | `plugins/host/sessions/src/service.ts:2504` | 开放 |
-| 123 | W07 | P1 | 源码 | 修改排队消息后尚未收到回执便退出编辑，失败时输入可能无法找回。等待成功或保留原稿。 | `plugins/desktop/composer/src/components/queue-bar.tsx:42` | 开放 |
-| 124 | W07 | P2 | 源码 | 输入区长度限制没有完整包含代码引用和批注拼接结果，最终 RPC 才拒绝。显示实际请求总预算，超长内容转为附件。 | `plugins/desktop/composer/src/types.ts:79` | 开放 |
+| 120 | W06 | P1 | 源码 | 新会话草稿附件与资源引用生命周期不一致，超过回收期限后可能留下失效附件 ID。建立草稿引用类型。 | `plugins/host/resources/src/index.ts:49` | b04932f4 资源老化后 3 次重启保留草稿附件。80118363 Web 重新加载后从 IndexedDB 取回原件重试 |
+| 121 | W06 | P2 | 源码 | 已有会话的部分草稿附件移除后仍保留资源引用，长期使用会积累磁盘占用。区分草稿引用和已提交消息引用。 | `plugins/host/resources/src/store.ts:911` | b04932f4 已验证，移除草稿后下次启动可回收，消息失败未遗留授权。旧库无法确认的已关联资源保留至会话删除 |
+| 122 | W07 | P1 | 源码 | Hook 拒绝排队消息时可能先删除队列项，客户端已有草稿时只提示失败。改为持久化 blocked 消息，可查看、编辑和重发。 | `plugins/host/sessions/src/service.ts:2504` | 2f3ba615 已验证，队列与引导被阻断后原因持久化，显式重试或按修订恢复，保留已有草稿 |
+| 123 | W07 | P1 | 源码 | 修改排队消息后尚未收到回执便退出编辑，失败时输入可能无法找回。等待成功或保留原稿。 | `plugins/desktop/composer/src/components/queue-bar.tsx:42` | 0be82ff3 已验证，真实桌面组件模拟 RPC，回执中只读，拒绝保留文字，第二次成功后退出 |
+| 124 | W07 | P2 | 源码 | 输入区长度限制没有完整包含代码引用和批注拼接结果，最终 RPC 才拒绝。显示实际请求总预算，超长内容转为附件。 | `plugins/desktop/composer/src/types.ts:79` | 0be82ff3 已验证，正文和引用合计 1,048,580 超出 1,048,576 时禁发，转换附件入口触发回调 |
 | 125 | W07 | P1 | 源码 | 部分长文本附件只读取前 128 KiB，展示和复制操作容易让人误以为拿到全文。显示已读取比例并支持完整复制。 | `plugins/desktop/conversation/src/index.ts:306` | 2bd3992 已验证，1,324,291 字节 BOM、CRLF 和 Unicode 全文逐字核对，模拟复制中途失败未写入 |
-| 126 | W05 | P1 | 源码 | 切换会话频繁全量订阅 | `plugins/desktop/sessions/src/model.ts:477` | f18807f 已验证，4,300 轮翻两页后重开 30 次，首行 DOM P95 82.7 ms，精确锚点稳定 P95 129.2 ms 尚超标 |
+| 126 | W05 | P1 | 源码 | 切换会话频繁全量订阅 | `plugins/desktop/sessions/src/model.ts:477` | c79d5b12 已验证，4,300 轮翻两页重开 30 次，首个精确帧 P95 73.4 ms，连续两帧 91.4 ms |
 | 127 | W05 | P1 | 源码 | 聊天记录没有真正实现完整虚拟化 | `packages/ui-desktop/src/components/message-scroller.tsx:69` | f18807f 已验证，4,300 轮最近 30 轮贴底只挂载 2 个轮次，实测全页 418 个元素 |
-| 128 | W05 | P1 | 源码 | 流式更新重复扫描当轮条目 | `plugins/desktop/conversation/src/items-source.ts:28`、`plugins/desktop/conversation/src/trace-grouping.ts:445` | f18807f 活动条目独立订阅与分组，桌面定向测试通过，工具密集轮性能待验 |
-| 129 | W05 | P1 | 源码 | 每轮反复过滤完整压缩记录 | `plugins/desktop/conversation/src/components/transcript.tsx:304` | f18807f 按锚点索引时间线标记，157 项客户端检查通过，待超多压缩记录压力复测 |
-| 130 | W05 | P2 | 源码 | 历史消息存在过多独立尺寸观察和图片请求 | `plugins/desktop/conversation/src/components/user-message.tsx:69` | f18807f 共享行测量与缩略图缓存，已检查离开视口释放，待大图解码压力验证 |
-| 131 | W05 | P1 | 源码 | 用户阅读历史时被新轮次强制拉回底部 | `plugins/desktop/conversation/src/components/transcript.tsx:187`、`plugins/desktop/conversation/src/components/transcript.tsx:260` | f18807f 30 次恢复第 4,240 轮偏移均一致，待跨设备新轮和主动发送组合验证 |
-| 132 | W09 | P2 | 源码 | 滚动恢复依赖像素位置 | 见工作包 | 开放 |
+| 128 | W05 | P1 | 源码 | 流式更新重复扫描当轮条目 | `plugins/desktop/conversation/src/items-source.ts:28`、`plugins/desktop/conversation/src/trace-grouping.ts:445` | f18807f、c79d5b12 10 至 1,000 工具各 30 组增量，未回读旧工具。1,000 工具下千次更新 P95 0.677 ms，仅数据源 |
+| 129 | W05 | P1 | 源码 | 每轮反复过滤完整压缩记录 | `plugins/desktop/conversation/src/components/transcript.tsx:304` | f18807f、c79d5b12 已验证，4,300 标记经过 117 次渲染仅访问 4,300 次锚点 |
+| 130 | W05 | P2 | 源码 | 历史消息存在过多独立尺寸观察和图片请求 | `plugins/desktop/conversation/src/components/user-message.tsx:69` | f18807f、c79d5b12 30 张 4K 图前后浏览仅请求 30 次，最多挂载 3 轮。冷缩略图往返 P95 713.1 ms，内存峰值待测 |
+| 131 | W05 | P1 | 源码 | 用户阅读历史时被新轮次强制拉回底部 | `plugins/desktop/conversation/src/components/transcript.tsx:187`、`plugins/desktop/conversation/src/components/transcript.tsx:260` | c79d5b12 双窗口实测，另一窗口发送保持第 4,240 轮与新消息计数，本窗口 Enter 发送后距底 0。跨设备待验 |
+| 132 | W09 | P2 | 源码 | 滚动恢复依赖像素位置 | 见工作包 | c79d5b12 已验证，前项高度交替变化 72 px，30 次重开均定位到回答的 -180.6 px 偏移 |
 | 133 | W09 | P1 | 源码 | 多窗口布局会覆盖其他窗口的设置 | `plugins/desktop/panel/src/store.ts:224`、`plugins/desktop/panel/src/index.ts:238` | 2e1f1b8、c0ee1ad2 已验证，两个 Electron 窗口同时写入、同时重载，各自恢复 82 和 3 个标签 |
 | 134 | W09 | P2 | 源码 | 布局持久化上限导致当前标签无法恢复 | `plugins/desktop/panel/src/settings.ts:96` | c0ee1ad2 已验证，120 个含 2,200 个汉字的模拟键超过 1 MiB 预算，最旧的当前项仍保留 |
 | 135 | W09 | P2 | 源码 | 长文件路径可能让整份布局失效 | `plugins/desktop/panel/src/settings.ts:42`、`plugins/desktop/files/src/types.ts:41` | c0ee1ad2 已验证，单个 9,000 字符无效键不影响其余布局。用模拟布局参数验证，未在 NTFS 创建超限路径 |
@@ -152,36 +152,36 @@
 | 142 | W04 | P1 | 源码 | “完整输出”实际可能只有尾部缓存，打开后也不一定继续更新。展示保留范围和截断状态，提供跟随输出。 | `plugins/desktop/terminal/src/components/terminal-workspace.tsx:105` | a7c115e8 已验证，显示保留范围与截断，隔离 Electron 验证快照、刷新与跟随输出 |
 | 143 | W04 | P1 | 源码 | `exitCode ?? 0` 会把某些信号退出或未知退出显示成成功。区分正常退出、信号终止、超时和未知。 | `plugins/desktop/terminal/src/components/terminal-workspace.tsx:147` | a7c115e8 已验证，未知退出码、信号和正常退出分别展示，Shell 8 项及桌面 29 项检查通过 |
 | 144 | W04 | P2 | 时序或资源风险 | 确认状态清空后，退出动画期间可能短暂显示另一个空命令的停止文案。本次实测也在关闭后读取到这一状态。动画结束后再清除展示数据。 | `plugins/desktop/terminal/src/components/terminal-workspace.tsx:588` | a7c115e8 已验证，8b5d798 逐帧复现关闭终端变成停止空命令，修复后离场帧均保留 PTY-A |
-| 145 | W10 | P1 | 源码 | 安全基线文档与当前沙箱实现直接冲突 | `docs/subsystems/security.md:5` | 开放 |
-| 146 | W10 | P1 | 源码 | 沙箱状态容易让用户误解整个应用的权限范围 | 桌面主窗口的安全配置见 `apps/desktop/src/main/window.ts:59`，其隔离职责也与 [Electron 官方安全建议](https://www.electronjs.org/docs/latest/tutorial/security) 中描述的渲染进程防护一致。 | 开放 |
+| 145 | W10 | P1 | 源码 | 安全基线文档与当前沙箱实现直接冲突 | `docs/subsystems/security.md:5` | 3fe12ad4 已核实，安全基线按实际入口列出沙箱后端、适用范围与可信插件权限 |
+| 146 | W10 | P1 | 源码 | 沙箱状态容易让用户误解整个应用的权限范围 | 桌面主窗口的安全配置见 `apps/desktop/src/main/window.ts:59`，其隔离职责也与 [Electron 官方安全建议](https://www.electronjs.org/docs/latest/tutorial/security) 中描述的渲染进程防护一致。 | f509525e 已验证，482 px 展示开启、关闭及重连失败状态，Windows ACL 探针通过。其他平台待验 |
 | 147 | W10 | P1 | 源码 | 保留已有的可信插件提示，补充来源、版本和实际运行权限。 | `docs/subsystems/plugins.md:269`、`plugins/host/plugin-manager/src/host-loader.ts:332` | d662b1ac 可信插件按来源、修订、运行进程与窗口确认展示；中英文设置页及挂载拒绝已验证 |
-| 148 | W10 | P1 | 源码 | 权限模式存在多个入口、多个决策流程 | `plugins/desktop/permissions/src/components/mode-selector.tsx:205`、`plugins/desktop/palette/src/components/command-palette.tsx:464` | 开放 |
-| 149 | W10 | P1 | 源码 | 桌面与 Web 批准同一计划后，实际执行模式可能不同 | `plugins/desktop/permissions/src/components/plan-card.tsx:69`、`apps/web/src/app.tsx:1107`、`plugins/host/permissions/src/service.ts:766` | 开放 |
-| 150 | W10 | P1 | 源码 | 模式尚未加载时使用全局默认值显示 | `plugins/desktop/permissions/src/components/mode-selector.tsx:160` | 开放 |
-| 151 | W10 | P1 | 源码 | 权限相关数据的加载故障相互影响 | `plugins/desktop/permissions/src/index.ts:48` | 开放 |
-| 152 | W10 | P1 | 源码 | 不同类型的高危审批确认体验不一致 | `plugins/desktop/permissions/src/components/prompt-bar.tsx:181`、`apps/web/src/components/prompts-bar.tsx:475` | 开放 |
-| 153 | W10 | P1 | 源码 | Web 审批内容排版可能改变用户理解 | `apps/web/src/components/prompts-bar.tsx:414` | 开放 |
-| 154 | W10 | P1 | 源码 | `ask_user` 问题 ID 与选项值缺少完整一致性约束 | `plugins/host/permissions/src/ask-user.ts:14`、`plugins/host/permissions/src/service.ts:700` | 开放 |
-| 155 | W10 | P2 | 源码 | 审批和计划反馈缺少长度反馈 | `plugins/desktop/permissions/src/components/prompt-bar.tsx:678`、`plugins/host/permissions/src/rpc.ts:73` | 开放 |
-| 156 | W10 | P2 | 源码 | 多窗口通知缺少统一决策 | `plugins/desktop/notifications/src/index.ts:125`、`apps/desktop/src/main/notifications.ts:52` | 开放 |
-| 157 | W07 | P1 | 时序或资源风险 | 首发失败后无条件清理新建会话，改为按操作回执查询。单纯断线误删未证实。 | `apps/web/src/app.tsx:976` | b1c4b81 已移除 Web 首发异常时无条件删除，原条件性风险收窄，待操作回执与幂等首发 |
+| 148 | W10 | P1 | 源码 | 权限模式存在多个入口、多个决策流程 | `plugins/desktop/permissions/src/components/mode-selector.tsx:205`、`plugins/desktop/palette/src/components/command-palette.tsx:464` | 556b9ce9 已验证，桌面 Ctrl+K 切换完全访问取消后保留模式，统一选择入口与确认 |
+| 149 | W10 | P1 | 源码 | 桌面与 Web 批准同一计划后，实际执行模式可能不同 | `plugins/desktop/permissions/src/components/plan-card.tsx:69`、`apps/web/src/app.tsx:1107`、`plugins/host/permissions/src/service.ts:766` | 556b9ce9 已验证，Host 返回拟执行模式，受上限约束时为 ask，仅允许计划时禁用批准执行 |
+| 150 | W10 | P1 | 源码 | 模式尚未加载时使用全局默认值显示 | `plugins/desktop/permissions/src/components/mode-selector.tsx:160` | 556b9ce9 已验证，模式未就绪显示未知并允许重试，加载后只展示许可选项 |
+| 151 | W10 | P1 | 源码 | 权限相关数据的加载故障相互影响 | `plugins/desktop/permissions/src/index.ts:48` | 556b9ce9 读取失败独立重试，320 px Web 模拟故障与恢复通过。多设备并发重连待验 |
+| 152 | W10 | P1 | 源码 | 不同类型的高危审批确认体验不一致 | `plugins/desktop/permissions/src/components/prompt-bar.tsx:181`、`apps/web/src/components/prompts-bar.tsx:475` | d9f7bbe9 已验证，408 px 桌面和 320 px Web 的内置与自定义 critical 均须二次确认 |
+| 153 | W10 | P1 | 源码 | Web 审批内容排版可能改变用户理解 | `apps/web/src/components/prompts-bar.tsx:414` | d9f7bbe9 已验证，Web 窄屏保留命令空白、换行与目标信息 |
+| 154 | W10 | P1 | 源码 | `ask_user` 问题 ID 与选项值缺少完整一致性约束 | `plugins/host/permissions/src/ask-user.ts:14`、`plugins/host/permissions/src/service.ts:700` | 7e39a378 已验证，问题 ID、选项或答案不匹配时拒绝并保留待答项，23 项测试通过 |
+| 155 | W10 | P2 | 源码 | 审批和计划反馈缺少长度反馈 | `plugins/desktop/permissions/src/components/prompt-bar.tsx:678`、`plugins/host/permissions/src/rpc.ts:73` | d9f7bbe9、41f0d4b2 桌面和 Web 验证 1000、4000、8000 字符上限，Android 按问题隔离输入，实机待验 |
+| 156 | W10 | P2 | 源码 | 多窗口通知缺少统一决策 | `plugins/desktop/notifications/src/index.ts:125`、`apps/desktop/src/main/notifications.ts:52` | 100e4b70 四个 Electron 渲染进程、模拟焦点与系统通知，前台静默，后台同标签去重。系统实际响铃待验 |
+| 157 | W07 | P1 | 时序或资源风险 | 首发失败后无条件清理新建会话，改为按操作回执查询。单纯断线误删未证实。 | `apps/web/src/app.tsx:976` | 15d43e47 已验证，模拟 Web 首发回包丢失和 1011 断连，重连后只查一次回执，未重复首发或删除。原单纯断线误删结论收窄 |
 | 158 | W05 | P1 | 源码 | 订阅结果还要等待权限、审批和队列一起返回，期间通知可能被空状态丢弃，随后到达的快照也可能覆盖新通知。优先提交订阅快照，再按序回放暂存通知。 | `apps/web/src/app.tsx:414` | f18807f 已验证，订阅与辅助请求分离，暂存通知按订阅游标有序回放，断连后单独恢复目标会话 |
-| 159 | W10 | P1 | 源码 | 调整思考强度时没有保留现有协议覆盖，可能将用户在桌面指定的协议重置。更新时传递完整模型选择元组。 | `apps/web/src/app.tsx:1363` | 0119e7f、b1c4b81 Android 模拟 WebSocket 保留协议，Web 已传递相同元组，待真实联机 |
-| 160 | W10 | P1 | 源码 | 对部分外部执行器会话展示 Host 不允许的编辑、删除或运行操作。由 Host 返回会话能力，界面解释只读原因。 | `apps/web/src/app.tsx:1191` | 开放 |
+| 159 | W10 | P1 | 源码 | 调整思考强度时没有保留现有协议覆盖，可能将用户在桌面指定的协议重置。更新时传递完整模型选择元组。 | `apps/web/src/app.tsx:1363` | 0119e7f、15d43e47 已覆盖 Android 远程同模型继承协议、Web 显式设置与既有会话保留覆盖，实际设备端切换待验 |
+| 160 | W10 | P1 | 源码 | 对部分外部执行器会话展示 Host 不允许的编辑、删除或运行操作。由 Host 返回会话能力，界面解释只读原因。 | `apps/web/src/app.tsx:1191` | 0c413ce8 已验证，真实 Host 远程外部会话允许元数据，拒绝驱动、删除、分叉、上下文操作，Web 正确切换 |
 | 161 | W10 | P2 | 源码 | 会话列表没有充分遵循置顶和归档关系。不同设备上进入的默认会话可能不同。统一排序与过滤投影。 | `apps/web/src/app.tsx:191` | b1c4b81 导航区分归档和置顶，待归档分区及跨端最近访问 |
 | 162 | W07 | P1 | 源码 | 新会话草稿主要使用全局键，切换项目和刷新容易串稿或遗失。按 Host、项目、会话、客户端维护草稿。 | `apps/web/src/app.tsx:228` | b1c4b81 以浏览器、Host 与项目分区，已有会话按修订同步，离线冲突测试通过，待登出与多窗口 |
-| 163 | W10 | P1 | 源码 | 界面没有完整利用父级权限上限，可能显示不可选择的模式。直接展示 Host 当前允许集合。 | `apps/web/src/app.tsx:668` | 开放 |
+| 163 | W10 | P1 | 源码 | 界面没有完整利用父级权限上限，可能显示不可选择的模式。直接展示 Host 当前允许集合。 | `apps/web/src/app.tsx:668` | 556b9ce9 已验证，Host 下发上限和可选模式，Web 模拟受限子会话仅显示 plan 与 ask |
 | 164 | W05 | P1 | 源码 | 流式增量复制轮次数组和部分增长文本。长会话下增加主线程工作量。按帧合并，分离历史与活动消息。 | `apps/web/src/session-reducer.ts:300` | f18807f 流式活动尾部独立合流，1,000 次模拟工具增量未重绘外围，待超长 Markdown 流复测 |
 | 165 | W05 | P1 | 源码 | 历史渲染与输入、审批、顶部导航共享较大的更新范围。拆分状态订阅与虚拟化历史列表。 | `apps/web/src/app.tsx:1634` | f18807f 已验证，真实 Web 前翻 30 页 900 轮，最多 15 行，锚点偏移 0 px |
 | 166 | W05 | P2 | 源码 | 工具块处于折叠状态仍可能拼接完整文本。只生成预览，展开时再格式化正文。 | `apps/web/src/components/message-items.tsx:91` | f18807f 已验证，折叠工具接收 1,000 次增量时不格式化完整正文 |
-| 167 | W11 | P1 | 实测 | 320 px 没有整页横向溢出，但关键设置藏在横向滚动区 | `apps/web/src/app.tsx:1292` | 开放 |
-| 168 | W11 | P2 | 设计 | 窄屏模型控件过小 | 见工作包 | 开放 |
-| 169 | W11 | P1 | 源码 | 自制模态层的键盘焦点管理不完整 | `apps/web/src/app.tsx:1260`、`apps/web/src/app.tsx:1737` | 开放 |
-| 170 | W11 | P2 | 源码 | 切换 Swarm 后丢失聊天阅读位置 | `apps/web/src/app.tsx:1534` | 开放 |
-| 171 | W11 | P2 | 源码 | Web 的减动效支持不足 | `apps/web/src/styles.css`、`apps/web/src/app.tsx:1181` | 开放 |
-| 172 | W11 | P2 | 源码 | 选择题只依赖颜色表达部分状态 | `apps/web/src/components/prompts-bar.tsx:132`、`apps/android/app/src/main/kotlin/com/mashiro/sokami` | 开放 |
+| 167 | W11 | P1 | 实测 | 320 px 没有整页横向溢出，但关键设置藏在横向滚动区 | `apps/web/src/app.tsx:1292` | a0f8595d 已验证，Chrome 320 至 1280 px 五档宽度的标题和配置浮层可用。压缩后脚本体积增加，待优化 |
+| 168 | W11 | P2 | 设计 | 窄屏模型控件过小 | 见工作包 | a0f8595d 已验证，窄屏设置入口命中高度 44 px，320×320 模拟软键盘时仍可发送 |
+| 169 | W11 | P1 | 源码 | 自制模态层的键盘焦点管理不完整 | `apps/web/src/app.tsx:1260`、`apps/web/src/app.tsx:1737` | a0f8595d 已验证，10 次 Tab 保持圈焦，嵌套 Escape 及取消后回焦 |
+| 170 | W11 | P2 | 源码 | 切换 Swarm 后丢失聊天阅读位置 | `apps/web/src/app.tsx:1534` | 4841b723 已验证，200 条团队消息切换 30 次，阅读位置偏移 0 |
+| 171 | W11 | P2 | 源码 | Web 的减动效支持不足 | `apps/web/src/styles.css`、`apps/web/src/app.tsx:1181` | a0f8595d 已验证，Chrome 减动效下非必要动画时长为 0，手机浏览器待验 |
+| 172 | W11 | P2 | 源码 | 选择题只依赖颜色表达部分状态 | `apps/web/src/components/prompts-bar.tsx:132`、`apps/android/app/src/main/kotlin/com/mashiro/sokami` | a0f8595d 已验证，选择题单选、多选显示选中语义，方向键与空格可操作 |
 | 173 | W12 | P1 | 源码 | 相册附图和相册扫码存在确定性的提前返回错误 | `apps/android/app/src/main/kotlin/com/mashiro/sokami/AttachmentMediaLoader.kt:62` | fb862dd 已验证，API 36 模拟器相册图片回填和二维码识别均正常 |
-| 174 | W07 | P0 | 源码 | 远程新会话首发超时可能删除已经开始执行的任务 | `apps/android/app/src/main/kotlin/com/mashiro/sokami/vm/MainShellViewModel.kt:557`、`SokamiRemoteSocketClient.kt:165` | 0119e7f、b1c4b81 已验证，虚拟 30 秒超时、权限初始化失败不删除远程会话，待幂等首发 |
+| 174 | W07 | P0 | 源码 | 远程新会话首发超时可能删除已经开始执行的任务 | `apps/android/app/src/main/kotlin/com/mashiro/sokami/vm/MainShellViewModel.kt:557`、`SokamiRemoteSocketClient.kt:165` | 0119e7f、15d43e47 虚拟超时未删除远端会话，API 36 真实首发仅落一条，复用 ID 查回执。物理断网待验 |
 | 175 | W07 | P0 | 源码 | 本机编辑消息和重试先物理删除历史 | `plugins/android/local-agent/src/main/kotlin/com/mashiro/sokami/localagent/LocalSessionLifecycleOps.kt:382` | 1ebecb5 编辑分叉与末轮重试保留原历史，待 SQLite v9 设备升级和联机 |
 | 176 | W07 | P1 | 源码 | 编辑 Steer 气泡时可能操作错误消息 | `MessageTimeline.kt:383–408`、`LocalSessionLifecycleOps.kt:388–446` | 1ebecb5 使用条目 ID 定位 Steer，Host、桌面与 Android 聚焦测试通过，待三端联机 |
 | 177 | W07 | P0 | 源码 | Android 远程草稿可能清掉桌面草稿附件 | `RemoteSessionRpcOps.kt:373–424`、`plugins/host/sessions/src/store.ts:566` | b1c4b81 远端附件引用保真往返，API 36 本机文字和相册图强停恢复，待三端联机 |
@@ -230,7 +230,7 @@
 | 220 | W10 | P2 | 源码 | 本机和远程归档后的列表表现不同，远程归档后缺少稳定的恢复入口。统一归档页与恢复操作。 | `SessionDrawer.kt:160–176` | 87fb3441 已验证，归档后保留列表和恢复入口并清除离线正文，全归档可恢复，不自动选中归档会话 |
 | 221 | W10 | P1 | 源码 | 审批出现时全局停止入口可能消失，且只展示有限的工具信息。急停应始终可达，审批必须展示后端、会话和目标。 | `FloatingControlOverlayService.kt:338–385` | d4ac8c5 已统一审批目标和可选动作，需验证悬浮控制层在各审批路径始终可达 |
 | 222 | W10 | P1 | 源码 | 全部停止对离线、超时和部分失败缺少逐任务提示。保留未确认状态并提供重试。 | `RemoteTurnAndSwarmRpcOps.kt:291–329` | 57db4f38 已验证，本机等待退出，远程逐轮区分离线、超时、拒绝、已结束、退出与未确认。范围为按下时客户端已知任务 |
-| 223 | W10 | P1 | 源码 | 远程端展示部分 Host 实际拒绝的权限模式，草稿和已有会话的表现又不同。根据真实后端能力决定可选项。 | `FloatingPillComposer.kt:966–1003` | 开放 |
+| 223 | W10 | P1 | 源码 | 远程端展示部分 Host 实际拒绝的权限模式，草稿和已有会话的表现又不同。根据真实后端能力决定可选项。 | `FloatingPillComposer.kt:966–1003` | 556b9ce9 远程建立与既有会话均按 Host 返回集合选模式，Android 单测通过，真机待验 |
 | 224 | W10 | P1 | 源码 | 审批信息没有完整展示危险原因、域名、MCP 服务和实际说明，部分决策在远程不可用。复用 Host 提供的结构化审批能力与本地化原因。 | `ExpressiveOverlays.kt:449–581` | d4ac8c5 Host 下发 canAllowSession 并保留审批目标，31 项主机侧与 156 项 Android 检查通过，待设备视觉验收 |
 | 225 | W10 | P1 | 设计 | 本机自动审查和工作区自动的实际判定没有体现用户预期的区别。能力尚未区分时应明确展示实际模式。 | `LocalToolExecutor.kt:368` | 58d5fe5 独立无工具审查，模拟模型覆盖允许、极高危、截断、超时和人工拒绝，165 项测试通过，实际设备仍待验 |
 | 226 | W10 | P2 | 源码 | 本机失败或中断也可能发送完成提醒，远程完成通知路径又不完整。按真实终态统一通知。 | `SokamiApplication.kt:259–313` | 7c643ed 按本机与远程真实终态提示，155 项 Android 检查通过，待后台通知实机验收 |
@@ -255,8 +255,8 @@
 | 245 | W09 | P1 | 时序或资源风险 | 浏览器标签列表请求缺少完整的版本协调 | `plugins/desktop/browser/src/index.ts:211` | fbf76214 已验证，双窗切换、逆序响应与列表失败重试，导航代次约束结果 |
 | 246 | W09 | P2 | 源码 | 浏览器诊断刷新失败没有明确错误状态 | `plugins/desktop/browser/src/index.ts:224` | fbf76214 已验证，注入诊断错误可见且可重试，旧日志禁止引用 |
 | 247 | W09 | P2 | 时序或资源风险 | 浏览器遮挡截图的生命周期需要绑定导航代次 | `plugins/desktop/browser/src/store.ts:49`、`plugins/desktop/browser/src/components/browser-panel-tab.tsx:181` | fbf76214 已验证，同网址重载旧图立即失效，30 次取帧均有图，原生捕获路径 P95 25 ms |
-| 248 | W09 | P2 | 设计 | 工作台中不同信息层级使用类似的视觉容器 | 见工作包 | 开放 |
-| 249 | W09 | P2 | 设计 | 设置结构的分组范围过宽 | 见工作包 | 开放 |
+| 248 | W09 | P2 | 设计 | 工作台中不同信息层级使用类似的视觉容器 | 见工作包 | 720980f9 35 个标签只挂载 5 至 6 个，1366→720 px 后活动标签可见，概览区分审批与运行。其他界面待巡检 |
+| 249 | W09 | P2 | 设计 | 设置结构的分组范围过宽 | 见工作包 | 64d84fb9 已验证，中文多词搜索定位终端设置，取消保留编辑。英文 720×480 首次 Esc 清空、再次关闭 |
 | 250 | W09 | P1 | 源码 | 快捷键处理排除 Meta，macOS 无法完整使用 Cmd，与编辑器的 Mod 快捷键不一致。建立跨平台主修饰键抽象。 | `plugins/desktop/commands/src/keys.ts:139` | e6dbcebf Windows Ctrl 与模拟 MacIntel 的 Cmd、键帽和菜单通过，待 macOS 实机 |
 | 251 | W09 | P2 | 源码 | 命令面板首字符检索可能挂载大量会话，长列表缺少可见范围限制。使用索引和虚拟列表。 | `plugins/desktop/palette/src/components/command-palette.tsx:379` | 9864e6d5 已验证，10,001 候选挂载 17 行，30 次查询 P95 29.3 ms，End、上键与 Home 正常 |
 | 252 | W09 | P2 | 源码 | 同名会话缺少项目或工作树标识，同名模型缺少服务商上下文。右侧显示来源和可区分信息。 | 同上 | 9864e6d5 已验证，同名会话与模型分别显示路径和服务商来源 |
@@ -268,14 +268,14 @@
 | 258 | W09 | P2 | 实测 | 中文界面直接出现 `[attach failed]` 原始错误，本次已实测。用户描述和底层错误详情分层展示。 | `plugins/desktop/terminal/src/components/xterm-surface.tsx:260` | 3b350cc1 已验证，隔离 Electron 注入列表、附着错误，原始错误仅展开详情显示，中英文重连均恢复真实 CMD |
 | 259 | W09 | P2 | 实测 | 中文保存失败直接展示 `Invalid params`，无法指导恢复，本次已实测。映射为操作相关错误并提供具体下一步。 | `plugins/desktop/files/src/components/code-editor-tab.tsx:403` | ef256c20 已验证，中文保存错误区分参数与占用，技术详情可展开。Win32 实际锁定保留脏状态，解锁重试成功 |
 | 260 | W12 | P2 | 源码 | Android MCP 客户端自报 `0.2.0`，应用版本为 `0.1.0`。所有协议版本展示应由构建信息统一提供。 | `OpenEcosystem.kt:387` | 0d7b8c2 已验证，Android 使用 BuildConfig，Web 取包版本，Node 浏览器条件握手协议 1、客户端 0.1.0 |
-| 261 | W09 | P2 | 设计 | 双语覆盖统计不能说明实际交互已经完成本地化 | 见工作包 | 3b350cc1 已验证，英文菜单显示 Command Prompt (CMD)，终端故障与重连按语种显示。其余交互仍需巡检 |
-| 262 | W09 | P2 | 设计 | 过小的图标与仅悬停发现的操作增加学习成本 | 见工作包 | 3b350cc1 960×600 两个关闭键 24×24，常显，中心命中正确。其他工具栏待验 |
-| 263 | W09 | P2 | 设计 | 窗口活动状态与编辑焦点缺少足够明显的视觉区别 | 见工作包 | 开放 |
+| 261 | W09 | P2 | 设计 | 双语覆盖统计不能说明实际交互已经完成本地化 | 见工作包 | ebbea54f、410c5027 65 个键共 520 个数量用例，诊断 25/27 明示范围，引用按界面语言生成。其余场景待巡检 |
+| 262 | W09 | P2 | 设计 | 过小的图标与仅悬停发现的操作增加学习成本 | 见工作包 | 3b350cc1、1cdf8886 已验菜单 Shift+F10、终端关闭与 Git 焦点热区 24 px、窄检查点操作。其余工具栏待验 |
+| 263 | W09 | P2 | 设计 | 窗口活动状态与编辑焦点缺少足够明显的视觉区别 | 见工作包 | cde5d14d 已验证，双窗口四区域区分活动焦点，720×480 快速打开连续 6 次保持输入焦点 |
 | 264 | W02 | P0 | 源码 | 普通非空目录可以被切换为应用数据目录，后续清理具有误删风险 | `apps/desktop/src/main/home-migration.ts:134` | 61305c7 已验证，非空父目录改用专属子目录，普通文件内容保持不变 |
-| 265 | W02 | P0 | 源码 | 迁移完成前的验证不足以支持立即删除旧数据 | `apps/desktop/src/main/home-migration.ts:220` | 61305c7 真实 Electron 两次启动和 safeStorage 解密验证通过，待历史用户数据升级 |
-| 266 | W02 | P1 | 源码 | 迁移提交中间失败可能留下无法直接重试的目录 | `apps/desktop/src/main/home-migration.ts:238` | 425bcca 指针写入失败回退，障碍移除后同目录重试成功，待进程中断 |
-| 267 | W02 | P1 | 源码 | Windows 目录链接迁移可能继续指向旧位置 | `apps/desktop/src/main/home-migration.ts:150` | 61305c7 内部链接和外部引用分开处理，待真实 Windows 目录联接完整迁移 |
-| 268 | W02 | P2 | 源码 | 旧目录清理失败缺少可见结果 | `apps/desktop/src/main/index.ts:855` | 61305c7 已保留清理失败阶段，待权限失败提示和再次启动实操 |
+| 265 | W02 | P0 | 源码 | 迁移完成前的验证不足以支持立即删除旧数据 | `apps/desktop/src/main/home-migration.ts:220` | 1ddfbbac 实测目标丢失后 Host 重建空库曾误删来源，现拒绝清理。正常迁移读回原项目后清理，最终改写受保护。历史升级待验 |
+| 266 | W02 | P1 | 源码 | 迁移提交中间失败可能留下无法直接重试的目录 | `apps/desktop/src/main/home-migration.ts:238` | 7097c7d3 已验证，复制核验后、目录发布后和切换前终止，均可同目录重试。候选被外部写入时保留并提示 |
+| 267 | W02 | P1 | 源码 | Windows 目录链接迁移可能继续指向旧位置 | `apps/desktop/src/main/home-migration.ts:150` | 7097c7d3 已验证，Windows 内部与外部目录联接经过迁移、删除源和再次启动均指向正确位置 |
+| 268 | W02 | P2 | 源码 | 旧目录清理失败缺少可见结果 | `apps/desktop/src/main/index.ts:855` | 7097c7d3 真实只读占用、清理中途强退均提示两处目录并保留残余数据，中文错误文本已测。系统弹窗待目检 |
 | 269 | W14 | P1 | 实测 | 现有解包版启动记录了 Windows 运行目录权限警告 | `apps/desktop/src/main/index.ts:388` | c74e601 已调整解包告警和浏览器错误，待正式安装环境 |
 | 270 | W14 | P1 | 源码 | 更新签名能力存在配置和实际发布状态的区别 | `apps/desktop/src/main/updater.ts:938`、`apps/desktop/packaging/package.ts:235` | c74e601 本地临时密钥与更新器测试通过，无正式证书和自动更新验收 |
 | 271 | W02 | P1 | 源码 | 更新安装没有统一纳入未保存文档退出协议 | `apps/desktop/src/main/index.ts:476`、`apps/desktop/src/main/index.ts:1032` | 346990a 已接入退出检查，待实际安装升级验证 |
@@ -288,21 +288,21 @@
 | 278 | W09 | 方向 | 设计 | 保留对话主区，文件和 Diff 支持临时放大。 | 见工作包 | 按产品决定保留对话主区，98f4049 验证文件放大还原滚动 2250.4 px，待 Diff 复验 |
 | 279 | W13 | 方向 | 设计 | “万物皆插件”需要明确不可拆散的业务一致性边界 | 见工作包 | d662b1ac 插件子系统文档明确所有者与跨插件确认边界。工作流逐项验收，其他领域见对应条目 |
 | 280 | W05 | 方向 | 设计 | 事件溯源应该演进为事件日志加持久化投影 | 见工作包 | f18807f 会话摘要、轮次、条目与统计投影同事务维护，旧库按需补正文。上下文和检索水位治理仍开放 |
-| 281 | W10 | 方向 | 设计 | 跨端应该共享行为契约 | 见工作包 | 开放 |
+| 281 | W10 | 方向 | 设计 | 跨端应该共享行为契约 | 见工作包 | 556b9ce9、0c413ce8 Host 统一权限与外部执行器动作集合。跨设备真实审批、离线恢复仍开放 |
 | 282 | W04 | 方向 | 设计 | “停止”必须是系统级一致性能力 | 见工作包 | 39df305f 统一停止范围与逐项回执，执行结果跨重启查询、团队唤醒与完整工作流仍待验 |
-| 283 | W01 | 方向 | 设计 | Agent 工作区应该具备可验证的文件来源 | 见工作包 | a8f6246、7acec0e 已区分文件工具与未知来源，待多 Agent 并发验证 |
+| 283 | W01 | 方向 | 设计 | Agent 工作区应该具备可验证的文件来源 | 见工作包 | a8f6246、fdbfd7ef 已验证，未知来源单独强撤 0 项，混合批次只撤销确认来源文件。多 Agent 并发待验 |
 | 284 | W15 | 方向 | 设计 | 需要真正的任务调度与资源治理 | 见工作包 | 已拆分活动历史、隐藏终端、Git 批读及文件索引线程，跨服务优先级与全资源压力测试开放 |
 | 285 | W15 | 方向 | 设计 | 应统一建立性能预算 | 见工作包 | 见性能验收记录，首屏与热操作分开采样，剩余矩阵和连续 4 小时实操未完成 |
 | 286 | W16 | P1 | 设计 | `STATUS.md` 对项目完成度的表述明显强于当前证据 | `docs/STATUS.md` | f52d939e 已按证据改写状态页，区分已测、未达标及实机缺口，随整改继续更新 |
-| 287 | W16 | P2 | 设计 | 安全文档已经不能作为可靠的统一入口 | 见工作包 | 开放 |
-| 288 | W16 | P2 | 设计 | 模型“凭证池”表述与实际模型服务结构不一致 | `docs/STATUS.md:15`、`plugins/host/models/src/store.ts:65` | 开放 |
-| 289 | W16 | P2 | 设计 | 设置插件 README 仍然描述已经替换的导航方式 | `plugins/desktop/settings/README.md:235` | 开放 |
-| 290 | W16 | P2 | 设计 | Android 架构统计已经漂移 | `docs/architecture.md:265` | 开放 |
-| 291 | W16 | P2 | 设计 | 测试与 CI 描述缺少当前工作流的准确解释 | `docs/testing.md`、`.github/workflows/ci.yml` | 开放 |
-| 292 | W16 | P2 | 设计 | 根 AGENTS 的“终态直达”容易激励过早宣告完成 | `AGENTS.md` | 开放 |
-| 293 | W16 | P2 | 设计 | 强制所有重大工作先扫 GitHub 排名，适用范围过宽 | 见工作包 | 开放 |
-| 294 | W16 | P2 | 设计 | 过度强调组件来源可能牺牲高密度 IDE 体验 | 见工作包 | 开放 |
-| 295 | W16 | P3 | 设计 | 文档内容组织存在大量历史决策和当前契约混杂 | 见工作包 | 开放 |
+| 287 | W16 | P2 | 设计 | 安全文档已经不能作为可靠的统一入口 | 见工作包 | 3fe12ad4 已核实，安全文档区分入口、平台、执行环境与可信边界 |
+| 288 | W16 | P2 | 设计 | 模型“凭证池”表述与实际模型服务结构不一致 | `docs/STATUS.md:15`、`plugins/host/models/src/store.ts:65` | 3fe12ad4 已核实，按当前每服务一份凭据修正文档和状态说明 |
+| 289 | W16 | P2 | 设计 | 设置插件 README 仍然描述已经替换的导航方式 | `plugins/desktop/settings/README.md:235` | 594529f4 已核实，文档改用 settings.open 弹窗入口 |
+| 290 | W16 | P2 | 设计 | Android 架构统计已经漂移 | `docs/architecture.md:265` | 594529f4 已核实，平台与版本从实际 Gradle 配置及构建信息读取，不再维护重复统计 |
+| 291 | W16 | P2 | 设计 | 测试与 CI 描述缺少当前工作流的准确解释 | `docs/testing.md`、`.github/workflows/ci.yml` | 594529f4 已核实，按工作流区分本地检查、PR、主分支与手工验收 |
+| 292 | W16 | P2 | 设计 | 根 AGENTS 的“终态直达”容易激励过早宣告完成 | `AGENTS.md` | 06304eda 按产品决定调整，以可复核验收条件定义完成 |
+| 293 | W16 | P2 | 设计 | 强制所有重大工作先扫 GitHub 排名，适用范围过宽 | 见工作包 | 06304eda 按产品决定调整，普通故障先复现，重要选型查上游，参考版本可复查 |
+| 294 | W16 | P2 | 设计 | 过度强调组件来源可能牺牲高密度 IDE 体验 | 见工作包 | 06304eda 按产品决定调整，优先官方组件并允许专业编辑器、Diff 和虚拟列表底座 |
+| 295 | W16 | P3 | 设计 | 文档内容组织存在大量历史决策和当前契约混杂 | 见工作包 | 06304eda、594529f4 已精简路线图与维护规范，当前契约和历史决策分开。其余长文重复内容待核对 |
 
 ## 复核说明
 
