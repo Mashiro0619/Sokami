@@ -70,7 +70,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   ctx.on("git/prepareWorktreeRemoval", ({ contains, block, onCheck }) => {
     onCheck(() => {
-      for (const job of jobs.list()) {
+      for (const job of jobs.active()) {
         if (job.status === "running" && contains(job.cwd)) block(`job ${job.id} (session ${job.sessionId})`);
       }
     });
@@ -111,12 +111,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.effect(() => () => jobs.killAll());
 
   // Clean up background jobs belonging to a deleted session.
-  ctx.on(
-    "sessions/deleted" as never,
-    ((sessionId: SessionId) => {
-      jobs.killSession(sessionId);
-    }) as never,
-  );
+  ctx.on("sessions/deleted", async (sessionId) => {
+    await jobs.killSession(sessionId);
+  });
 
   // Optional settings integration (runs when `settings` service is mounted).
   ctx.plugin({
@@ -165,7 +162,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       });
       rpc.method("shell/killJob", {
         params: jobIdSchema,
-        handler: ({ jobId }) => ({ killed: jobs.kill(jobId) }),
+        handler: async ({ jobId }) => ({ killed: await jobs.kill(jobId) }),
       });
       rpc.method("shell/readJobOutput", {
         params: jobIdSchema,
@@ -190,7 +187,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       });
       rpc.method("shell/killCall", {
         params: callIdSchema,
-        handler: ({ callId, sessionId }) => ({ killed: jobs.killCall(callId, sessionId) }),
+        handler: async ({ callId, sessionId }) => ({ killed: await jobs.killCall(callId, sessionId) }),
       });
     },
   });

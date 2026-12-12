@@ -192,6 +192,74 @@ test("shell runs UTF-8 commands cleanly, preserves native exit codes across pipe
     await ctx.fiber.dispose();
   }
 });
+test("a stop never makes a job dismissible or publishes a terminal update before its exit", async () => {
+  const updates: shellPlugin.BackgroundJobInfo[] = [];
+  const manager = shellPlugin.createShellJobManager({ onJobUpdated: (info) => updates.push(info) });
+  const sessionId = newId("ses");
+  try {
+    const running = await manager.run({
+      sessionId,
+      command: process.platform === "win32" ? "Start-Sleep -Seconds 20" : "sleep 20",
+      cwd: tmpdir(),
+      preference: "auto",
+      autoBackgroundMs: 0,
+      signal: new AbortController().signal,
+      onDelta: () => {},
+    });
+    assert.equal(running.kind, "backgrounded");
+    const id = running.job.id;
+    const first = manager.kill(id);
+    const concurrent = manager.kill(id);
+    assert.equal(manager.get(id)?.status, "running");
+    assert.equal(manager.get(id)?.endedAt, null);
+    assert.equal(manager.dismiss(id), false);
+    assert.deepEqual(await Promise.all([first, concurrent]), [true, true]);
+    assert.equal(manager.active().length, 0);
+    assert.equal(manager.get(id)?.status, "killed");
+    assert.equal(updates.filter((u) => u.status === "killed").length, 1);
+    assert.equal(await manager.kill(id), false);
+    assert.equal(manager.dismiss(id), true);
+  } finally {
+    await manager.killAll();
+  }
+});
+
+test("session cleanup fences pending shell preparation before spawn and waits for its cleanup", async () => {
+  const gate = Promise.withResolvers<void>();
+  let cleaned = false;
+  const manager = shellPlugin.createShellJobManager({
+    getSandbox: () => ({
+      prepareShellExecution: async ({ executable, args }) => {
+        await gate.promise;
+        return {
+          executable,
+          args: [...args],
+          extraEnv: {},
+          cleanup() {
+            cleaned = true;
+          },
+        };
+      },
+    }),
+  });
+  const sessionId = newId("ses");
+  const run = manager.run({
+    sessionId,
+    command: "echo blocked",
+    cwd: tmpdir(),
+    preference: "auto",
+    autoBackgroundMs: 0,
+    signal: new AbortController().signal,
+    onDelta: () => {},
+  });
+  const cleanup = manager.killSession(sessionId);
+  gate.resolve();
+  assert.equal(await cleanup, 0);
+  assert.equal(cleaned, true);
+  assert.equal((await run).kind, "aborted");
+  assert.deepEqual(manager.list(), []);
+  await manager.killAll();
+});
 
 test("long-running command auto-promotes to a background job and shell_kill terminates its grandchild tree", async () => {
   const ctx = new Context();
@@ -373,10 +441,10 @@ test("ShellJobManager supports promoteCall, throttled live job updates, readOutp
       signal: new AbortController().signal,
       onDelta: () => {},
     });
-    assert.equal(manager.killCall("call_kill_fg"), true);
+    assert.equal(await manager.killCall("call_kill_fg"), true);
     const killOutcome = await killPromise;
     assert.equal(killOutcome.kind, "aborted");
   } finally {
-    manager.killAll();
+    await manager.killAll();
   }
 });

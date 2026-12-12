@@ -320,7 +320,7 @@ export function createShellTools(deps: ShellToolsDeps): ToolDefinition[] {
       if (existing === undefined || existing.sessionId !== ctx.sessionId) {
         return errResult(`Background job not found: ${parsed.data.jobId}`);
       }
-      const killed = deps.jobs.kill(parsed.data.jobId);
+      const killed = await deps.jobs.kill(parsed.data.jobId);
       return {
         content: [
           {

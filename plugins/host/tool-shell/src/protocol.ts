@@ -57,6 +57,7 @@ declare module "@sokami/contracts" {
 }
 
 export const ShellErrorCode = {
+  stopUnconfirmed: "shell.stop_unconfirmed",
   jobNotFound: "shell.job_not_found",
   shellUnavailable: "shell.unavailable",
 } as const;
