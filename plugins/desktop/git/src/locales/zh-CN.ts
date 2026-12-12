@@ -53,8 +53,6 @@ export const zhCN = {
   "git.diff.stagedTag": "已暂存",
   "git.diff.unstagedTag": "未暂存",
   "git.diff.expandGap": "展开 {count} 行上下文",
-  "git.diff.showMoreRows": "再加载 {count} 行（共 {total} 行）",
-  "git.diff.showAllRows": "显示全部 {total} 行",
   "git.status.added": "新增",
   "git.status.modified": "修改",
   "git.status.deleted": "删除",

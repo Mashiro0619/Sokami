@@ -1056,8 +1056,6 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
                           viewMode={diffMode}
                           filePath={selectedFile.path}
                           expandGapLabel={(count) => t("git.diff.expandGap", { count })}
-                          showMoreLabel={(count, total) => t("git.diff.showMoreRows", { count, total })}
-                          showAllLabel={(total) => t("git.diff.showAllRows", { total })}
                           {...(!selectedFile.staged && actions.readFileLines !== undefined
                             ? {
                                 onExpandGap: async (gap) => {

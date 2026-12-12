@@ -78,8 +78,6 @@ export const zhCN = {
   "changes.review.sideOld": "旧版",
   "changes.review.sideNew": "新版",
   "changes.review.expandGap": "展开 {count} 行上下文",
-  "changes.review.showMoreRows": "再加载 {count} 行（共 {total} 行）",
-  "changes.review.showAllRows": "显示全部 {total} 行",
 
   "changes.conflict.undoTitle": "检测到文件已被外部修改",
   "changes.conflict.redoTitle": "恢复前检测到文件已被修改",

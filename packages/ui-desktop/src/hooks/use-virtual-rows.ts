@@ -24,6 +24,10 @@ export function useVirtualRows(options: {
   paddingStart?: number;
   paddingEnd?: number;
   gap?: number;
+  /** Distance from a shared scroll root to the beginning of this list. */
+  scrollMargin?: number;
+  /** Keep nested list measurements out of a parent ResizeObserver delivery. */
+  deferMeasurements?: boolean;
   enabled?: boolean;
 }) {
   const { rowHeight, pinnedIndex, pinnedIndices } = options;
@@ -54,11 +58,12 @@ export function useVirtualRows(options: {
       : {}),
     anchorTo: options.anchorEnd ? "end" : "start",
     followOnAppend: options.anchorEnd ?? false,
-    useAnimationFrameWithResizeObserver: options.anchorEnd ?? false,
+    useAnimationFrameWithResizeObserver: options.deferMeasurements ?? options.anchorEnd ?? false,
     scrollEndThreshold: options.anchorEnd ? 24 : 1,
     paddingStart: options.paddingStart ?? 0,
     paddingEnd: options.paddingEnd ?? 0,
     gap: options.gap ?? 0,
+    scrollMargin: options.scrollMargin ?? 0,
     horizontal: options.horizontal ?? false,
     getScrollElement: options.getScrollElement,
     getItemKey: options.getKey,

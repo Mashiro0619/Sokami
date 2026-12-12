@@ -60,6 +60,8 @@ function unstoredText(t: Translate, reason: UnstoredReason): string {
 
 export interface ReviewFileCardProps {
   readonly entry: ReviewFileEntry;
+  readonly scrollRoot: HTMLElement | null;
+  readonly scrollOrigin: number;
   readonly diffState: DiffLoadState;
   readonly viewMode: DiffViewMode;
   readonly wrap: boolean;
@@ -88,6 +90,8 @@ export interface ReviewFileCardProps {
 
 export const ReviewFileCard = memo(function ReviewFileCard({
   entry,
+  scrollRoot,
+  scrollOrigin,
   diffState,
   viewMode,
   wrap,
@@ -227,7 +231,7 @@ export const ReviewFileCard = memo(function ReviewFileCard({
       <div
         data-slot="changes-file-header"
         className={cn(
-          "sticky top-0 z-20 flex flex-wrap items-center gap-1.5 bg-secondary/70 px-2.5 py-1.5 text-xs backdrop-blur-[2px] dark:bg-card",
+          "sticky top-0 z-20 flex flex-wrap items-center gap-1.5 bg-secondary px-2.5 py-1.5 text-xs dark:bg-card",
           collapsed ? "rounded-2xl" : "rounded-t-2xl border-b border-border/70",
         )}
       >
@@ -420,8 +424,9 @@ export const ReviewFileCard = memo(function ReviewFileCard({
                 onAddComment={(selection) => onStartComment(entry, selection)}
                 addCommentLabel={t("changes.review.addComment")}
                 expandGapLabel={(count) => t("changes.review.expandGap", { count })}
-                showMoreLabel={(count, total) => t("changes.review.showMoreRows", { count, total })}
-                showAllLabel={(total) => t("changes.review.showAllRows", { total })}
+                scrollRoot={scrollRoot}
+                scrollOrigin={scrollOrigin}
+                editingRange={draftComment}
                 {...(onReadFileLines !== undefined && file.status !== "deleted" && file.state === "applied"
                   ? {
                       onExpandGap: async (gap) => {

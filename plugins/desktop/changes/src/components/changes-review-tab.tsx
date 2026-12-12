@@ -313,6 +313,7 @@ export function ChangesReviewTab({
     pinnedIndex: draftComment ? (positions.get(draftComment.entry.key) ?? -1) : -1,
     rowHeight: 188,
     overscan: 2,
+    deferMeasurements: true,
   });
   const rows = virtual.getVirtualItems();
   const visibleEntries = useMemo(
@@ -983,6 +984,8 @@ export function ChangesReviewTab({
 
                       <ReviewFileCard
                         entry={entry}
+                        scrollRoot={scrollRoot}
+                        scrollOrigin={row.start}
                         diffState={diffState}
                         viewMode={diffMode}
                         wrap={wrap}

@@ -92,6 +92,8 @@ export default defineConfig({
   },
   renderer: {
     root: resolve(import.meta.dirname, "src/renderer"),
+    // Keep Shiki grammars as lazy ES modules in the Diff worker.
+    worker: { format: "es" },
     build: {
       // Never inline font files (e.g. KaTeX_Size3-Regular.woff2) as `data:` URIs so production keeps strict `font-src 'self'`.
       assetsInlineLimit: (filePath) => (/\.(?:woff2?|ttf|otf|eot)(?:\?.*)?$/iu.test(filePath) ? false : undefined),

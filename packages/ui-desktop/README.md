@@ -508,6 +508,7 @@ variant: {
 
 - `ConfirmDialog`：基于官方 `AlertDialog` 的破坏性/不可逆操作确认框；默认焦点落在取消按钮（`initialFocus={cancelRef}`）、异步确认期间锁定不可关闭并用 `useLasting(300ms)` 延迟显示 `Spinner`。
 - `DataTable`：基于 `@tanstack/react-table@9.3.1`（`tableFeatures` + `useTable` + `<table.FlexRender />`）的可排序、可列筛选与全局搜索筛选表格，配套 `DataTableColumnHeader`（支持三态排序重置与 Shift 多列排序、`aria-sort`）与 `InputGroup` 搜索栏；传入自定义 `filterFn` 时前置 `useMemo` 过滤以兼容纯展示列与动态闭包。
+- `DiffView` 对超过 96 行的差异按 12 行一组动态测高，按需生成视口内的行与配对信息。外层滚动列表可传 `scrollRoot` 和 `scrollOrigin`，行内批注通过 `editingRange` 保持挂载。每个窗口共用一条按需启动的 Worker 处理词级差异与 Shiki 高亮，空闲 15 秒后释放。语法缓存按最近使用顺序回收，上限 3,000 行和估算 6 MiB。单行超过 1,200 个 UTF-16 码元跳过语法高亮，超过 4,096 个码元跳过词级比较，原文和行号仍可用。
 - `IconActionButton`：内置 `Tooltip` 与自动 `aria-label` 的图标按钮；`wrapDisabledTooltip` 默认 `true`（禁用态仍可悬停查看原因，置于 `<ButtonGroup>` 内时传 `false`）。
 - `InlineRenameInput`：行内重命名输入框（自动聚焦/全选、IME 组字保护、`Enter`/失焦提交、`Esc` 取消、编辑即清除旧错）；`floatingError` 经非抢焦点 Portal `Popover` 锚定输入框展示错误，避免被 `overflow-hidden` 裁切。
 - `Markdown`：基于 Streamdown + `shadcn/typeset`（`.typeset-chat`/`.typeset-compact`，经无样式语义标签覆写与 `space-y-0` + `revert-layer` 剥离 Streamdown `@layer utilities` 覆盖）+ `CodeBlock` + `@streamdown/code` + KaTeX + Mermaid 的安全 Markdown 渲染器（禁原始 HTML、禁外链图片、消除 `[![alt](img)](url)` 嵌套 `<a>`、凭据拒绝与敏感查询参数 `REDACTED` 脱敏、支持可选 `citations` 映射将匹配的网页链接渲染为可折行带 `HoverCard` 摘要预览的胶囊行内引用、表格外包 `not-typeset rounded-2xl first:mt-0`）。

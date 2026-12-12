@@ -44,6 +44,8 @@ const loadedLangs = new Set<SupportedDiffLang>();
 const loadingLangs = new Map<SupportedDiffLang, Promise<void>>();
 
 const MAX_CACHE_ENTRIES = 3000;
+const MAX_CACHE_BYTES = 6 * 1024 * 1024;
+let usedBytes = 0;
 const tokenCache = new Map<string, readonly HighlightedSpan[]>();
 
 function getHighlighter(): Promise<HighlighterCore> {
@@ -95,12 +97,22 @@ function cacheKey(theme: DiffColorTheme, lang: SupportedDiffLang, line: string):
   return `${theme}\0${lang}\0${line}`;
 }
 
+// Account for the UTF-16 key, token content and per-token properties; grammar state dies with the idle Worker.
+function weight(key: string, value: readonly HighlightedSpan[]) {
+  return 96 + key.length * 4 + value.length * 96;
+}
+
 function setCached(key: string, value: readonly HighlightedSpan[]): void {
-  if (tokenCache.size >= MAX_CACHE_ENTRIES) {
-    const oldest = tokenCache.keys().next().value;
-    if (oldest !== undefined) tokenCache.delete(oldest);
+  const bytes = weight(key, value);
+  if (bytes > MAX_CACHE_BYTES) return;
+  while (tokenCache.size >= MAX_CACHE_ENTRIES || usedBytes + bytes > MAX_CACHE_BYTES) {
+    const oldest = tokenCache.entries().next().value;
+    if (!oldest) break;
+    tokenCache.delete(oldest[0]);
+    usedBytes -= weight(...oldest);
   }
   tokenCache.set(key, value);
+  usedBytes += bytes;
 }
 
 /**
@@ -120,6 +132,8 @@ export async function highlightDiffLines(
     const key = cacheKey(theme, lang, line);
     const hit = tokenCache.get(key);
     if (hit !== undefined) {
+      tokenCache.delete(key);
+      tokenCache.set(key, hit);
       result.set(line, hit);
     } else if (!result.has(line)) {
       result.set(line, []);

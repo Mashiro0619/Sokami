@@ -107,72 +107,104 @@ export function detectDiffLanguage(filePath?: string): SupportedDiffLang | null 
   return EXT_TO_LANG[ext] ?? null;
 }
 
-/** Converts one structured hunk into numbered unified rows. */
-export function buildUnifiedRows(hunk: DiffViewHunk): UnifiedDiffRow[] {
-  const rows: UnifiedDiffRow[] = [];
-  let oldLine = hunk.oldStart;
-  let newLine = hunk.newStart;
-
-  for (const raw of hunk.lines) {
-    if (raw.startsWith("\\")) continue;
-    const prefix = raw[0];
-    const content = raw.length > 0 ? raw.slice(1) : "";
-    if (prefix === "+") {
-      rows.push({ kind: "add", oldLine: null, newLine, content });
-      newLine += 1;
-    } else if (prefix === "-") {
-      rows.push({ kind: "del", oldLine, newLine: null, content });
-      oldLine += 1;
+/** Compact coordinates into the original hunk. No additional strings or row objects for offscreen lines. */
+export function indexHunkRows(hunk: DiffViewHunk, split: boolean) {
+  const { lines } = hunk;
+  // Relative line numbers are one based. Zero represents an empty gutter.
+  const left = new Uint32Array(lines.length);
+  const right = new Uint32Array(lines.length);
+  const oldSource = new Uint32Array(lines.length + 1);
+  const newSource = new Uint32Array(lines.length + 1);
+  const mates = split ? null : new Uint32Array(lines.length);
+  let old = 0,
+    next = 0,
+    count = 0,
+    start = 0,
+    deletes = 0,
+    adds = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const prefix = lines[i]?.[0];
+    if (prefix === "\\") continue;
+    if (prefix === "-") {
+      if (!split && adds > 0) {
+        start = count;
+        deletes = adds = 0;
+      }
+      const at = split ? start + deletes : count++;
+      deletes++;
+      oldSource[++old] = i;
+      left[at] = old;
+    } else if (prefix === "+") {
+      const at = split ? start + adds : count++;
+      if (mates && adds < deletes) {
+        mates[at] = start + adds + 1;
+        mates[start + adds] = at + 1;
+      }
+      adds++;
+      newSource[++next] = i;
+      right[at] = next;
     } else {
-      rows.push({ kind: "context", oldLine, newLine, content });
-      oldLine += 1;
-      newLine += 1;
+      if (split) count = start + Math.max(deletes, adds);
+      oldSource[++old] = newSource[++next] = i;
+      left[count] = old;
+      right[count] = next;
+      start = ++count;
+      deletes = adds = 0;
     }
   }
-  return rows;
+  if (split) count = start + Math.max(deletes, adds);
+  return { hunk, count, left, right, oldSource, newSource, mates };
+}
+export type HunkRowIndex = ReturnType<typeof indexHunkRows>;
+
+export function indexedLine(index: HunkRowIndex, side: "old" | "new", relative: number) {
+  const position = (side === "old" ? index.oldSource : index.newSource)[relative];
+  return position === undefined ? "" : (index.hunk.lines[position] ?? "").slice(1);
+}
+
+export function unifiedRowAt(index: HunkRowIndex, at: number): UnifiedDiffRow {
+  const old = index.left[at] ?? 0,
+    next = index.right[at] ?? 0;
+  return {
+    kind: !old ? "add" : !next ? "del" : "context",
+    oldLine: old ? index.hunk.oldStart + old - 1 : null,
+    newLine: next ? index.hunk.newStart + next - 1 : null,
+    content: old ? indexedLine(index, "old", old) : indexedLine(index, "new", next),
+  };
+}
+
+export function splitRowAt(index: HunkRowIndex, at: number): SplitDiffRow {
+  const old = index.left[at] ?? 0,
+    next = index.right[at] ?? 0;
+  const context = old && next && index.oldSource[old] === index.newSource[next];
+  return {
+    left: old
+      ? {
+          kind: context ? "context" : "del",
+          line: index.hunk.oldStart + old - 1,
+          content: indexedLine(index, "old", old),
+        }
+      : null,
+    right: next
+      ? {
+          kind: context ? "context" : "add",
+          line: index.hunk.newStart + next - 1,
+          content: indexedLine(index, "new", next),
+        }
+      : null,
+  };
+}
+
+/** Converts one structured hunk into numbered unified rows. */
+export function buildUnifiedRows(hunk: DiffViewHunk): UnifiedDiffRow[] {
+  const index = indexHunkRows(hunk, false);
+  return Array.from({ length: index.count }, (_, i) => unifiedRowAt(index, i));
 }
 
 /** Pairs consecutive deletion and addition blocks side-by-side for split view while keeping context synced. */
 export function buildSplitRows(hunk: DiffViewHunk): SplitDiffRow[] {
-  const unified = buildUnifiedRows(hunk);
-  const split: SplitDiffRow[] = [];
-  let i = 0;
-
-  while (i < unified.length) {
-    const row = unified[i];
-    if (row === undefined) break;
-    if (row.kind === "context") {
-      split.push({
-        left: row.oldLine === null ? null : { kind: "context", line: row.oldLine, content: row.content },
-        right: row.newLine === null ? null : { kind: "context", line: row.newLine, content: row.content },
-      });
-      i += 1;
-      continue;
-    }
-
-    const dels: SplitDiffCell[] = [];
-    const adds: SplitDiffCell[] = [];
-    while (i < unified.length && unified[i]?.kind !== "context") {
-      const item = unified[i];
-      if (item === undefined) break;
-      if (item.kind === "del" && item.oldLine !== null) {
-        dels.push({ kind: "del", line: item.oldLine, content: item.content });
-      } else if (item.kind === "add" && item.newLine !== null) {
-        adds.push({ kind: "add", line: item.newLine, content: item.content });
-      }
-      i += 1;
-    }
-
-    const count = Math.max(dels.length, adds.length);
-    for (let j = 0; j < count; j += 1) {
-      split.push({
-        left: dels[j] ?? null,
-        right: adds[j] ?? null,
-      });
-    }
-  }
-
-  return split;
+  const index = indexHunkRows(hunk, true);
+  return Array.from({ length: index.count }, (_, i) => splitRowAt(index, i));
 }
 
 /** Formats the standard `@@ -a,b +c,d @@` header for a diff hunk. */
@@ -207,10 +239,8 @@ export function computeDiffGutterLayout(hunks: readonly DiffViewHunk[]): DiffGut
   let maxNewLine = 0;
 
   for (const hunk of hunks) {
-    for (const row of buildUnifiedRows(hunk)) {
-      if (row.oldLine !== null && row.oldLine > maxOldLine) maxOldLine = row.oldLine;
-      if (row.newLine !== null && row.newLine > maxNewLine) maxNewLine = row.newLine;
-    }
+    if (hunk.oldLines > 0) maxOldLine = Math.max(maxOldLine, hunk.oldStart + hunk.oldLines - 1);
+    if (hunk.newLines > 0) maxNewLine = Math.max(maxNewLine, hunk.newStart + hunk.newLines - 1);
   }
 
   const showOldLine = maxOldLine > 0;

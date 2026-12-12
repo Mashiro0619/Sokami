@@ -54,8 +54,6 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"git"> = {
   "git.diff.stagedTag": "Staged",
   "git.diff.unstagedTag": "Unstaged",
   "git.diff.expandGap": "Expand {count} hidden lines",
-  "git.diff.showMoreRows": "Show +{count} of {total} lines",
-  "git.diff.showAllRows": "Show all {total}",
   "git.status.added": "Added",
   "git.status.modified": "Modified",
   "git.status.deleted": "Deleted",

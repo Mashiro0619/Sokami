@@ -4,21 +4,27 @@
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { useRootDark } from "@sokami/ui-desktop/hooks/use-root-dark";
-import { type DiffColorTheme, type HighlightedSpan, highlightDiffLines } from "@sokami/ui-desktop/lib/diff-highlighter";
+import { useVirtualRows } from "@sokami/ui-desktop/hooks/use-virtual-rows";
+import { decorationInput, requestDecorations } from "@sokami/ui-desktop/lib/diff-decorations";
+import type { Decorations } from "@sokami/ui-desktop/lib/diff-decorations-worker";
+import type { DiffColorTheme, HighlightedSpan } from "@sokami/ui-desktop/lib/diff-highlighter";
 import {
-  buildSplitRows,
-  buildUnifiedRows,
   computeDiffGutterLayout,
   type DiffRowKind,
   type DiffViewHunk,
   detectDiffLanguage,
-  formatHunkHeader,
   type SplitDiffCell,
   type SplitDiffRow,
 } from "@sokami/ui-desktop/lib/diff-rows";
 import {
-  buildSplitIntraLineMap,
-  buildUnifiedIntraLineMap,
+  DIFF_BLOCK_ROWS,
+  diffSelectionLines,
+  findDiffRow,
+  indexDiff,
+  type VisibleDiffGroup,
+  visibleDiffGroups,
+} from "@sokami/ui-desktop/lib/diff-window";
+import {
   computeDiffContextGaps,
   type DiffContextGap,
   type IntraLineDiffResult,
@@ -26,7 +32,16 @@ import {
 } from "@sokami/ui-desktop/lib/diff-word";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { ChevronsUpDown, Plus } from "lucide-react";
-import { Fragment, type MouseEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  type MouseEvent,
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 export type { DiffContextGap, DiffViewHunk };
 
@@ -68,14 +83,15 @@ export interface DiffViewProps {
   readonly onExpandGap?: (gap: DiffContextGap) => Promise<readonly string[]> | readonly string[];
   /** Optional localized label for expanding hidden context lines (defaults to English). */
   readonly expandGapLabel?: (count: number) => string;
-  /** Optional localized label for loading more rows when a large diff is windowed. */
-  readonly showMoreLabel?: (nextCount: number, total: number) => string;
-  /** Optional localized label for revealing all remaining rows of a large diff. */
-  readonly showAllLabel?: (total: number) => string;
+  /** A continuous review stream owns the vertical scroll position of every embedded diff. */
+  readonly scrollRoot?: HTMLElement | null;
+  readonly scrollOrigin?: number;
+  readonly editingRange?: DiffLineSelection | null;
   readonly className?: string;
 }
 
-const LARGE_DIFF_ROW_LIMIT = 400;
+const blockKey = (index: number) => String(index);
+const EMPTY_GAPS: Readonly<Record<string, readonly string[]>> = {};
 
 function useDiffTheme(): DiffColorTheme {
   return useRootDark() ? "github-dark" : "github-light";
@@ -193,21 +209,6 @@ function gutterBgClass(kind: DiffRowKind, selected: boolean): string {
   return "text-muted-foreground";
 }
 
-/** Collects every line string inside `[startLine, endLine]` on one side across all hunks for quoting. */
-function collectLinesInRange(
-  sideMap: ReadonlyMap<string, string>,
-  side: DiffSide,
-  startLine: number,
-  endLine: number,
-): string[] {
-  const out: string[] = [];
-  for (let n = startLine; n <= endLine; n += 1) {
-    const content = sideMap.get(`${side}:${n}`);
-    if (content !== undefined) out.push(content);
-  }
-  return out;
-}
-
 interface PreparedSplitRow {
   readonly rowKey: string;
   readonly leftCell: SplitDiffCell | null;
@@ -276,21 +277,22 @@ export function DiffView({
   fullFileLines,
   onExpandGap,
   expandGapLabel,
-  showMoreLabel,
-  showAllLabel,
+  scrollRoot,
+  scrollOrigin,
+  editingRange,
   className,
 }: DiffViewProps) {
   const theme = useDiffTheme();
   const lang = useMemo(() => detectDiffLanguage(filePath), [filePath]);
-  const [expandedGaps, setExpandedGaps] = useState<Readonly<Record<string, readonly string[]>>>({});
-  const [visibleRowBudget, setVisibleRowBudget] = useState<number>(LARGE_DIFF_ROW_LIMIT);
+  const [expandedGaps, setExpandedGaps] = useState(EMPTY_GAPS);
+  const containerRef = useRef<HTMLDivElement>(null);
   const gapEpochRef = useRef(0);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reset expanded gaps & window budget when file/hunks change.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset expanded gaps when file/hunks change.
   useEffect(() => {
     gapEpochRef.current += 1;
-    setExpandedGaps({});
-    setVisibleRowBudget(LARGE_DIFF_ROW_LIMIT);
+    setExpandedGaps(EMPTY_GAPS);
+    if (scrollRoot === undefined) containerRef.current?.scrollTo(0, 0);
   }, [filePath, hunks]);
 
   const contextGaps = useMemo(() => computeDiffContextGaps(hunks), [hunks]);
@@ -316,32 +318,58 @@ export function DiffView({
     }
   };
 
-  const prepared = useMemo(
+  const { sections, count } = useMemo(
+    () => indexDiff(hunks, viewMode === "split", contextGaps, expandedGaps),
+    [hunks, viewMode, contextGaps, expandedGaps],
+  );
+  const large = count > 96;
+  const [scrollMargin, setScrollMargin] = useState(0);
+  // The preceding review cards can resize without resizing this element. The outer virtualizer supplies their offset.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the containing row moves as other file cards load.
+  useLayoutEffect(() => {
+    const node = containerRef.current;
+    if (!large || !scrollRoot || !node) {
+      setScrollMargin(0);
+      return;
+    }
+    const update = () =>
+      setScrollMargin(
+        Math.round(node.getBoundingClientRect().top - scrollRoot.getBoundingClientRect().top + scrollRoot.scrollTop),
+      );
+    update();
+    const observer = new ResizeObserver(update);
+    if (node.parentElement) observer.observe(node.parentElement);
+    return () => observer.disconnect();
+  }, [scrollOrigin, scrollRoot, large]);
+  const editingBlock = useMemo(
     () =>
-      hunks.map((hunk) => {
-        const unified = buildUnifiedRows(hunk);
-        const split = viewMode === "split" ? buildSplitRows(hunk) : [];
-        const intraUnified =
-          viewMode === "unified" ? buildUnifiedIntraLineMap(unified) : new Map<string, readonly IntraLineRange[]>();
-        const intraSplit =
-          viewMode === "split" ? buildSplitIntraLineMap(split) : new Map<string, IntraLineDiffResult>();
-        return {
-          hunk,
-          header: formatHunkHeader(hunk),
-          unified,
-          split,
-          intraUnified,
-          intraSplit,
-        };
-      }),
-    [hunks, viewMode],
+      editingRange ? Math.floor(findDiffRow(sections, editingRange.side, editingRange.endLine) / DIFF_BLOCK_ROWS) : -1,
+    [editingRange, sections],
   );
-
-  const totalRows = useMemo(
-    () => prepared.reduce((sum, g) => sum + (viewMode === "unified" ? g.unified.length : g.split.length), 0),
-    [prepared, viewMode],
-  );
-  const isTruncated = totalRows > visibleRowBudget;
+  const virtual = useVirtualRows({
+    count: Math.ceil(count / DIFF_BLOCK_ROWS),
+    getScrollElement: () => (scrollRoot === undefined ? containerRef.current : scrollRoot),
+    getKey: blockKey,
+    rowHeight: 20 * DIFF_BLOCK_ROWS,
+    overscan: 1,
+    scrollMargin,
+    deferMeasurements: true,
+    enabled: large,
+    pinnedIndex: editingBlock,
+  });
+  useLayoutEffect(() => {
+    if (large && editingBlock >= 0 && (!scrollRoot || scrollMargin > 0))
+      virtual.scrollToIndex(editingBlock, { align: "auto" });
+  }, [large, editingBlock, virtual, scrollRoot, scrollMargin]);
+  const items = virtual.getVirtualItems();
+  const blocks = useMemo(() => {
+    if (!large) return [{ index: 0, start: 0, groups: visibleDiffGroups(sections, 0, count) }];
+    return items.map((item) => ({
+      index: item.index,
+      start: item.start - scrollMargin,
+      groups: visibleDiffGroups(sections, item.index * DIFF_BLOCK_ROWS, (item.index + 1) * DIFF_BLOCK_ROWS),
+    }));
+  }, [items, large, sections, count, scrollMargin]);
 
   const gutter = useMemo(() => computeDiffGutterLayout(hunks), [hunks]);
   const unifiedColCount = (gutter.showOldLine ? 1 : 0) + (gutter.showNewLine ? 1 : 0) + 2;
@@ -378,37 +406,17 @@ export function DiffView({
     [gutter.splitSignColumnWidth],
   );
 
-  // Lookup maps `${side}:${line}` -> content and hunk index so Shift+Click stays safely within one hunk.
-  const { lineLookup, lineHunkIndex } = useMemo(() => {
-    const lookup = new Map<string, string>();
-    const hunkMap = new Map<string, number>();
-    for (let idx = 0; idx < prepared.length; idx += 1) {
-      const item = prepared[idx];
-      if (item === undefined) continue;
-      for (const row of item.unified) {
-        if (row.oldLine !== null) {
-          lookup.set(`old:${row.oldLine}`, row.content);
-          hunkMap.set(`old:${row.oldLine}`, idx);
-        }
-        if (row.newLine !== null) {
-          lookup.set(`new:${row.newLine}`, row.content);
-          hunkMap.set(`new:${row.newLine}`, idx);
-        }
-      }
-    }
-    return { lineLookup: lookup, lineHunkIndex: hunkMap };
-  }, [prepared]);
-
   // Track independent anchor line so Shift+Click range selection can shrink as well as expand.
   const anchorRef = useRef<{ readonly side: DiffSide; readonly line: number } | null>(null);
-  const splitSectionRef = useRef<HTMLElement | null>(null);
+  const xOffsets = useRef({ old: 0, new: 0 });
   const splitSyncingRef = useRef<DiffSide | null>(null);
 
   const handleSplitPaneScroll = (side: DiffSide, source: HTMLDivElement): void => {
     if (splitSyncingRef.current === side) return;
-    const container = splitSectionRef.current;
+    const container = containerRef.current;
     if (container === null) return;
     const targetLeft = source.scrollLeft;
+    xOffsets.current[side] = targetLeft;
     splitSyncingRef.current = side;
     const panes = container.querySelectorAll<HTMLDivElement>(`[data-split-pane="${side}"]`);
     for (const pane of panes) {
@@ -424,6 +432,7 @@ export function DiffView({
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset selection anchor when diff target or hunks change.
   useEffect(() => {
     anchorRef.current = null;
+    xOffsets.current = { old: 0, new: 0 };
   }, [filePath, hunks]);
 
   useEffect(() => {
@@ -442,36 +451,19 @@ export function DiffView({
     }
   }, [selectedRange]);
 
-  const uniqueLines = useMemo(() => {
-    const set = new Set<string>();
-    for (const item of prepared) {
-      for (const row of item.unified) {
-        if (row.content !== "") set.add(row.content);
-      }
-    }
-    for (const lines of Object.values(expandedGaps)) {
-      for (const line of lines) {
-        if (line !== "") set.add(line);
-      }
-    }
-    return Array.from(set);
-  }, [prepared, expandedGaps]);
-
-  const [tokens, setTokens] = useState<ReadonlyMap<string, readonly HighlightedSpan[]> | null>(null);
-
+  // biome-ignore lint/correctness/useExhaustiveDependencies: identify a revision without retaining the previous file.
+  const source = useMemo(() => Symbol(), [hunks, theme, lang, viewMode]);
+  const [decoration, setDecoration] = useState<{ source: typeof source; value: Decorations } | null>(null);
   useEffect(() => {
-    if (lang === null || uniqueLines.length === 0) {
-      setTokens(null);
-      return;
-    }
-    let cancelled = false;
-    void highlightDiffLines(uniqueLines, lang, theme).then((map) => {
-      if (!cancelled) setTokens(map);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [lang, theme, uniqueLines]);
+    const input = decorationInput(
+      blocks.flatMap((block) => block.groups),
+      lang,
+      theme,
+    );
+    return requestDecorations(input, (value) => setDecoration({ source, value }));
+  }, [blocks, lang, theme, source]);
+  const activeDecoration = decoration?.source === source ? decoration.value : null;
+  const tokens = activeDecoration?.tokens ?? null;
 
   const handleLineSelect = (target: DiffLineTarget, shiftKey: boolean): void => {
     if (onSelectRange === undefined) return;
@@ -480,17 +472,15 @@ export function DiffView({
         ? null
         : (anchorRef.current ?? { side: selectedRange.side, line: selectedRange.startLine });
     if (shiftKey && anchor !== null && anchor.side === target.side) {
-      const anchorHunk = lineHunkIndex.get(`${anchor.side}:${anchor.line}`);
-      const targetHunk = lineHunkIndex.get(`${target.side}:${target.line}`);
-      // Keep range selections inside a single hunk so hidden gap lines between hunks are never silently omitted.
-      if (anchorHunk !== undefined && anchorHunk === targetHunk) {
-        const startLine = Math.min(anchor.line, target.line);
-        const endLine = Math.max(anchor.line, target.line);
+      const startLine = Math.min(anchor.line, target.line);
+      const endLine = Math.max(anchor.line, target.line);
+      const lines = diffSelectionLines(sections, target.side, startLine, endLine);
+      if (lines !== null) {
         onSelectRange({
           side: target.side,
           startLine,
           endLine,
-          lines: collectLinesInRange(lineLookup, target.side, startLine, endLine),
+          lines,
         });
         return;
       }
@@ -532,7 +522,7 @@ export function DiffView({
   const codeCellClass = wrap ? "whitespace-pre-wrap wrap-break-word" : "whitespace-pre";
   const tableAriaLabel = filePath !== undefined && filePath !== "" ? filePath : undefined;
 
-  const renderHunkHeaderBar = (hunkIndex: number, group: (typeof prepared)[number]) => {
+  const renderHunkHeaderBar = (hunkIndex: number, group: VisibleDiffGroup) => {
     const gap = contextGaps.get(hunkIndex);
     const expanded = gap !== undefined ? expandedGaps[gap.gapKey] : undefined;
     return (
@@ -559,7 +549,7 @@ export function DiffView({
     );
   };
 
-  const renderHunkHeaderRow = (hunkIndex: number, group: (typeof prepared)[number], colSpan: number) => (
+  const renderHunkHeaderRow = (hunkIndex: number, group: VisibleDiffGroup, colSpan: number) => (
     <tr className="border-y border-border/70 bg-diff-hunk first:border-t-0">
       <td colSpan={colSpan} className="p-0 text-xs text-muted-foreground select-none">
         {renderHunkHeaderBar(hunkIndex, group)}
@@ -667,6 +657,7 @@ export function DiffView({
     side: DiffSide,
     rows: readonly PreparedSplitRow[],
     intraSplit?: ReadonlyMap<string, IntraLineDiffResult>,
+    endsHunk = true,
   ) => {
     const isOld = side === "old";
     const lineColStyle = isOld ? oldColStyle : newColStyle;
@@ -674,8 +665,15 @@ export function DiffView({
     return (
       <div
         data-split-pane={side}
+        ref={(node) => {
+          if (node && node.scrollLeft !== xOffsets.current[side]) node.scrollLeft = xOffsets.current[side];
+        }}
         onScroll={(event) => handleSplitPaneScroll(side, event.currentTarget)}
-        className={cn("@container min-w-0 overflow-x-auto overflow-y-hidden", isOld && "border-r border-border/70")}
+        className={cn(
+          "@container min-w-0 overflow-x-auto overflow-y-hidden",
+          !endsHunk && "[scrollbar-width:none]",
+          isOld && "border-r border-border/70",
+        )}
       >
         <div className="w-max min-w-full">
           {rows.map((row) => {
@@ -748,6 +746,7 @@ export function DiffView({
   return (
     <div
       data-slot="diff-view"
+      ref={containerRef}
       data-view-mode={viewMode}
       dir="ltr"
       className={cn(
@@ -755,356 +754,354 @@ export function DiffView({
         className,
       )}
     >
-      {viewMode === "unified" ? (
-        <table
-          aria-label={tableAriaLabel}
-          data-gutter-cols={gutter.showOldLine && gutter.showNewLine ? "dual" : "single"}
-          className={cn("w-full border-collapse", wrap && "table-fixed")}
-        >
-          <colgroup>
-            {gutter.showOldLine ? <col style={{ width: `${gutter.oldColumnWidth}px` }} /> : null}
-            {gutter.showNewLine ? <col style={{ width: `${gutter.newColumnWidth}px` }} /> : null}
-            <col style={{ width: `${gutter.signColumnWidth}px` }} />
-            <col />
-          </colgroup>
-          <tbody>
-            {(() => {
-              let renderedRows = 0;
-              return prepared.map((group, hunkIndex) => {
-                if (renderedRows >= visibleRowBudget) return null;
-                const remaining = visibleRowBudget - renderedRows;
-                const slicedUnified =
-                  group.unified.length > remaining ? group.unified.slice(0, remaining) : group.unified;
-                renderedRows += slicedUnified.length;
-                const gap = contextGaps.get(hunkIndex);
-                const expandedLines = gap !== undefined ? expandedGaps[gap.gapKey] : undefined;
-                return (
-                  <Fragment
-                    key={`${group.hunk.oldStart}:${group.hunk.oldLines}:${group.hunk.newStart}:${group.hunk.newLines}`}
-                  >
-                    {expandedLines !== undefined && gap !== undefined
-                      ? expandedLines.map((lineText, idx) => {
-                          const oldNum = gap.oldStart + idx;
-                          const newNum = gap.newStart + idx;
-                          return (
-                            <tr key={`${gap.gapKey}:${oldNum}:${newNum}`} className="bg-muted/15">
-                              {gutter.showOldLine ? (
-                                <td
-                                  style={oldColStyle}
-                                  className="p-0 text-right text-xs text-muted-foreground tabular-nums select-none"
-                                >
-                                  <span className="block px-1.5">{oldNum}</span>
-                                </td>
-                              ) : null}
-                              {gutter.showNewLine ? (
-                                <td
-                                  style={newColStyle}
-                                  className="border-r border-border/50 p-0 text-right text-xs text-muted-foreground tabular-nums select-none"
-                                >
-                                  <span className="block px-1.5">{newNum}</span>
-                                </td>
-                              ) : null}
-                              <td style={signColStyle} className="px-0.5 text-center text-muted-foreground select-none">
-                                {" "}
-                              </td>
-                              <td className={cn(!wrap && "w-full", "pr-3 pl-1 align-top select-text", codeCellClass)}>
-                                {renderCodeLine(lineText, tokens, theme)}
-                              </td>
-                            </tr>
-                          );
-                        })
-                      : null}
-                    {renderHunkHeaderRow(hunkIndex, group, unifiedColCount)}
-
-                    {slicedUnified.map((row) => {
-                      const oldTarget: DiffLineTarget | null =
-                        row.oldLine === null
-                          ? null
-                          : { side: "old", line: row.oldLine, content: row.content, kind: row.kind };
-                      const newTarget: DiffLineTarget | null =
-                        row.newLine === null
-                          ? null
-                          : { side: "new", line: row.newLine, content: row.content, kind: row.kind };
-                      const oldSelected = oldTarget !== null && isLineSelected(selectedRange, "old", oldTarget.line);
-                      const newSelected = newTarget !== null && isLineSelected(selectedRange, "new", newTarget.line);
-                      const target: DiffLineTarget | null =
-                        row.kind === "del"
-                          ? oldTarget
-                          : oldSelected && !newSelected
-                            ? oldTarget
-                            : (newTarget ?? oldTarget);
-                      const selected = oldSelected || newSelected;
-                      const afterOld = oldTarget !== null ? renderAfterLine?.(oldTarget) : null;
-                      const afterNew = newTarget !== null ? renderAfterLine?.(newTarget) : null;
-                      const sign = row.kind === "add" ? "+" : row.kind === "del" ? "−" : " ";
-                      const rowKey = `${row.kind}:${row.oldLine ?? "x"}:${row.newLine ?? "x"}`;
-                      const intraHighlights = group.intraUnified.get(rowKey);
-                      const oldIsInteractiveButton =
-                        onSelectRange !== undefined &&
-                        oldTarget !== null &&
-                        (row.kind === "del" || !gutter.showNewLine);
-                      const newIsInteractiveButton = onSelectRange !== undefined && newTarget !== null;
-
-                      return (
-                        <Fragment key={rowKey}>
-                          <tr
-                            data-diff-kind={row.kind}
-                            data-selected={selected || undefined}
-                            style={{ contentVisibility: "auto", containIntrinsicSize: "20px" }}
-                            className={cn("group/diff-row", rowBgClass(row.kind, selected))}
-                          >
-                            {gutter.showOldLine ? (
-                              <td
-                                style={oldColStyle}
-                                className={cn(
-                                  "p-0 align-top text-right text-xs whitespace-nowrap tabular-nums select-none",
-                                  !gutter.showNewLine && "border-r border-border/50",
-                                  gutterBgClass(row.kind, selected),
-                                )}
-                              >
-                                {oldIsInteractiveButton && oldTarget !== null ? (
-                                  <button
-                                    type="button"
-                                    aria-label={`−${oldTarget.line}`}
-                                    aria-pressed={oldSelected}
-                                    className={LINE_BTN_CLASS}
-                                    onClick={(event) => handleLineClick(event, oldTarget)}
-                                  >
-                                    {row.oldLine}
-                                  </button>
-                                ) : onSelectRange !== undefined && oldTarget !== null ? (
-                                  // biome-ignore lint/a11y/useKeyWithClickEvents: paired new-line cell provides the single keyboard focus stop per context row.
-                                  // biome-ignore lint/a11y/noStaticElementInteractions: pointer convenience mirrored by the focusable new-line button.
-                                  <span
-                                    className="block cursor-pointer px-1.5"
-                                    onClick={(event) => handleLineClick(event, oldTarget)}
-                                  >
-                                    {row.oldLine}
-                                  </span>
-                                ) : (
-                                  <span className="block px-1.5">{row.oldLine ?? ""}</span>
-                                )}
-                              </td>
-                            ) : null}
-                            {gutter.showNewLine ? (
-                              <td
-                                style={newColStyle}
-                                className={cn(
-                                  "border-r border-border/50 p-0 align-top text-right text-xs whitespace-nowrap tabular-nums select-none",
-                                  gutterBgClass(row.kind, selected),
-                                )}
-                              >
-                                {newIsInteractiveButton && newTarget !== null ? (
-                                  <button
-                                    type="button"
-                                    aria-label={`+${newTarget.line}`}
-                                    aria-pressed={newSelected}
-                                    className={LINE_BTN_CLASS}
-                                    onClick={(event) => handleLineClick(event, newTarget)}
-                                  >
-                                    {row.newLine}
-                                  </button>
-                                ) : (
-                                  <span className="block px-1.5">{row.newLine ?? ""}</span>
-                                )}
-                              </td>
-                            ) : null}
-                            <td
-                              style={signColStyle}
-                              className={cn(
-                                "relative px-0.5 align-top text-center whitespace-nowrap select-none",
-                                row.kind === "add"
-                                  ? "text-success"
-                                  : row.kind === "del"
-                                    ? "text-destructive"
-                                    : "text-muted-foreground",
-                              )}
-                            >
-                              {onAddComment !== undefined && target !== null ? renderAddCommentButton(target) : null}
-                              <span aria-hidden="true">{sign}</span>
-                            </td>
-                            <td className={cn(!wrap && "w-full", "pr-3 pl-1 align-top select-text", codeCellClass)}>
-                              {renderCodeLine(row.content, tokens, theme, row.kind, intraHighlights)}
-                            </td>
-                          </tr>
-                          {renderAfterLineRow(afterOld, unifiedColCount)}
-                          {renderAfterLineRow(afterNew, unifiedColCount)}
-                        </Fragment>
-                      );
-                    })}
-                  </Fragment>
-                );
-              });
-            })()}
-          </tbody>
-        </table>
-      ) : wrap ? (
-        <table aria-label={tableAriaLabel} className="w-full table-fixed border-collapse">
-          <colgroup>
-            <col style={{ width: `${gutter.oldColumnWidth}px` }} />
-            <col style={{ width: `${gutter.splitSignColumnWidth}px` }} />
-            <col style={{ width: `calc(50% - ${gutter.oldColumnWidth + gutter.splitSignColumnWidth}px)` }} />
-            <col style={{ width: `${gutter.newColumnWidth}px` }} />
-            <col style={{ width: `${gutter.splitSignColumnWidth}px` }} />
-            <col style={{ width: `calc(50% - ${gutter.newColumnWidth + gutter.splitSignColumnWidth}px)` }} />
-          </colgroup>
-          <tbody>
-            {(() => {
-              let renderedRows = 0;
-              return prepared.map((group, hunkIndex) => {
-                if (renderedRows >= visibleRowBudget) return null;
-                const remaining = visibleRowBudget - renderedRows;
-                const slicedSplit = group.split.length > remaining ? group.split.slice(0, remaining) : group.split;
-                renderedRows += slicedSplit.length;
-                const gap = contextGaps.get(hunkIndex);
-                const expandedLines = gap !== undefined ? expandedGaps[gap.gapKey] : undefined;
-                return (
-                  <Fragment
-                    key={`${group.hunk.oldStart}:${group.hunk.oldLines}:${group.hunk.newStart}:${group.hunk.newLines}`}
-                  >
-                    {expandedLines !== undefined && gap !== undefined
-                      ? expandedLines.map((lineText, idx) => {
-                          const oldNum = gap.oldStart + idx;
-                          const newNum = gap.newStart + idx;
-                          const oldCell: SplitDiffCell = { kind: "context", line: oldNum, content: lineText };
-                          const newCell: SplitDiffCell = { kind: "context", line: newNum, content: lineText };
-                          return (
-                            <tr key={`${gap.gapKey}:${oldNum}:${newNum}`} className="bg-muted/15">
-                              {renderWrappedSplitCells("old", oldCell, null, false)}
-                              {renderWrappedSplitCells("new", newCell, null, false)}
-                            </tr>
-                          );
-                        })
-                      : null}
-                    {renderHunkHeaderRow(hunkIndex, group, 6)}
-
-                    {slicedSplit.map((row) => {
-                      const leftCell = row.left;
-                      const rightCell = row.right;
-                      const leftTarget: DiffLineTarget | null =
-                        leftCell === null
-                          ? null
-                          : { side: "old", line: leftCell.line, content: leftCell.content, kind: leftCell.kind };
-                      const rightTarget: DiffLineTarget | null =
-                        rightCell === null
-                          ? null
-                          : { side: "new", line: rightCell.line, content: rightCell.content, kind: rightCell.kind };
-                      const leftSelected = leftTarget !== null && isLineSelected(selectedRange, "old", leftTarget.line);
-                      const rightSelected =
-                        rightTarget !== null && isLineSelected(selectedRange, "new", rightTarget.line);
-                      const rowKey = `${leftCell?.line ?? "x"}:${leftCell?.kind ?? "n"}|${rightCell?.line ?? "x"}:${rightCell?.kind ?? "n"}`;
-                      const pairIntra = group.intraSplit.get(rowKey) ?? null;
-
-                      return (
-                        <Fragment key={rowKey}>
-                          <tr className="group/diff-row">
-                            {renderWrappedSplitCells(
-                              "old",
-                              leftCell,
-                              leftTarget,
-                              leftSelected,
-                              pairIntra?.oldHighlights,
-                            )}
-                            {renderWrappedSplitCells(
-                              "new",
-                              rightCell,
-                              rightTarget,
-                              rightSelected,
-                              pairIntra?.newHighlights,
-                            )}
-                          </tr>
-                          {renderAfterLineRow(leftTarget !== null ? renderAfterLine?.(leftTarget) : null, 6)}
-                          {renderAfterLineRow(rightTarget !== null ? renderAfterLine?.(rightTarget) : null, 6)}
-                        </Fragment>
-                      );
-                    })}
-                  </Fragment>
-                );
-              });
-            })()}
-          </tbody>
-        </table>
-      ) : (
-        <section ref={splitSectionRef} aria-label={tableAriaLabel} className="min-w-0">
-          {(() => {
-            let renderedRows = 0;
-            return prepared.map((group, hunkIndex) => {
-              if (renderedRows >= visibleRowBudget) return null;
-              const remaining = visibleRowBudget - renderedRows;
-              const slicedSplit = group.split.length > remaining ? group.split.slice(0, remaining) : group.split;
-              renderedRows += slicedSplit.length;
-              const gap = contextGaps.get(hunkIndex);
-              const expandedLines = gap !== undefined ? expandedGaps[gap.gapKey] : undefined;
-              const expandedSplitRows: PreparedSplitRow[] =
-                expandedLines !== undefined && gap !== undefined
-                  ? expandedLines.map((lineText, idx) => {
-                      const oldNum = gap.oldStart + idx;
-                      const newNum = gap.newStart + idx;
-                      return {
-                        rowKey: `${gap.gapKey}:${oldNum}:${newNum}`,
-                        leftCell: { kind: "context", line: oldNum, content: lineText },
-                        rightCell: { kind: "context", line: newNum, content: lineText },
-                        leftTarget: null,
-                        rightTarget: null,
-                        afterLeft: null,
-                        afterRight: null,
-                      };
-                    })
-                  : [];
-              const segments = segmentSplitRows(slicedSplit, renderAfterLine);
-              return (
-                <div
-                  key={`${group.hunk.oldStart}:${group.hunk.oldLines}:${group.hunk.newStart}:${group.hunk.newLines}`}
-                >
-                  {expandedSplitRows.length > 0 ? (
-                    <div className="grid grid-cols-2 bg-muted/15">
-                      {renderUnifiedScrollSplitSide("old", expandedSplitRows)}
-                      {renderUnifiedScrollSplitSide("new", expandedSplitRows)}
-                    </div>
-                  ) : null}
-                  <div
-                    className={cn(
-                      "border-y border-border/70 bg-diff-hunk text-xs text-muted-foreground select-none",
-                      hunkIndex === 0 && expandedSplitRows.length === 0 && "border-t-0",
-                    )}
-                  >
-                    {renderHunkHeaderBar(hunkIndex, group)}
-                  </div>
-                  {segments.map((segment) =>
-                    segment.kind === "after" ? (
-                      <div key={segment.key} className="border-y border-border/70 bg-muted/30">
-                        <div className="sticky left-0 w-[100cqi] max-w-full">{segment.content}</div>
-                      </div>
-                    ) : (
-                      <div key={segment.key} className="grid grid-cols-2">
-                        {renderUnifiedScrollSplitSide("old", segment.rows, group.intraSplit)}
-                        {renderUnifiedScrollSplitSide("new", segment.rows, group.intraSplit)}
-                      </div>
-                    ),
-                  )}
-                </div>
-              );
-            });
-          })()}
-        </section>
-      )}
-      {isTruncated ? (
-        <div className="flex items-center justify-center gap-2 border-t border-border/70 bg-muted/30 px-3 py-2 text-xs">
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            onClick={() => setVisibleRowBudget((prev) => prev + LARGE_DIFF_ROW_LIMIT)}
+      <div
+        className={large ? "relative [overflow-anchor:none]" : undefined}
+        style={large ? { height: virtual.getTotalSize() } : undefined}
+      >
+        {blocks.map(({ index, start, groups }) => (
+          <div
+            key={index}
+            data-index={index}
+            data-diff-block={index}
+            ref={large ? virtual.measureElement : undefined}
+            style={large ? { position: "absolute", insetInline: 0, top: start } : undefined}
           >
-            {showMoreLabel !== undefined
-              ? showMoreLabel(Math.min(LARGE_DIFF_ROW_LIMIT, totalRows - visibleRowBudget), totalRows)
-              : `+${Math.min(LARGE_DIFF_ROW_LIMIT, totalRows - visibleRowBudget)} / ${totalRows}`}
-          </Button>
-          <Button type="button" variant="ghost" size="xs" onClick={() => setVisibleRowBudget(totalRows)}>
-            {showAllLabel !== undefined ? showAllLabel(totalRows) : String(totalRows)}
-          </Button>
-        </div>
-      ) : null}
+            {viewMode === "unified" ? (
+              <table
+                aria-label={tableAriaLabel}
+                data-gutter-cols={gutter.showOldLine && gutter.showNewLine ? "dual" : "single"}
+                className={cn("w-full border-collapse", wrap && "table-fixed")}
+              >
+                <colgroup>
+                  {gutter.showOldLine ? <col style={{ width: `${gutter.oldColumnWidth}px` }} /> : null}
+                  {gutter.showNewLine ? <col style={{ width: `${gutter.newColumnWidth}px` }} /> : null}
+                  <col style={{ width: `${gutter.signColumnWidth}px` }} />
+                  <col />
+                </colgroup>
+                <tbody>
+                  {groups.map((group) => {
+                    const { hunkIndex, unified: slicedUnified, expanded: expandedLines } = group;
+                    const gap = contextGaps.get(hunkIndex);
+                    return (
+                      <Fragment
+                        key={`${group.hunk.oldStart}:${group.hunk.oldLines}:${group.hunk.newStart}:${group.hunk.newLines}`}
+                      >
+                        {expandedLines.length > 0 && gap !== undefined
+                          ? expandedLines.map((lineText, idx) => {
+                              const oldNum = gap.oldStart + group.gapOffset + idx;
+                              const newNum = gap.newStart + group.gapOffset + idx;
+                              return (
+                                <tr key={`${gap.gapKey}:${oldNum}:${newNum}`} className="bg-muted/15">
+                                  {gutter.showOldLine ? (
+                                    <td
+                                      style={oldColStyle}
+                                      className="p-0 text-right text-xs text-muted-foreground tabular-nums select-none"
+                                    >
+                                      <span className="block px-1.5">{oldNum}</span>
+                                    </td>
+                                  ) : null}
+                                  {gutter.showNewLine ? (
+                                    <td
+                                      style={newColStyle}
+                                      className="border-r border-border/50 p-0 text-right text-xs text-muted-foreground tabular-nums select-none"
+                                    >
+                                      <span className="block px-1.5">{newNum}</span>
+                                    </td>
+                                  ) : null}
+                                  <td
+                                    style={signColStyle}
+                                    className="px-0.5 text-center text-muted-foreground select-none"
+                                  >
+                                    {" "}
+                                  </td>
+                                  <td
+                                    className={cn(!wrap && "w-full", "pr-3 pl-1 align-top select-text", codeCellClass)}
+                                  >
+                                    {renderCodeLine(lineText, tokens, theme)}
+                                  </td>
+                                </tr>
+                              );
+                            })
+                          : null}
+                        {group.showHeader && renderHunkHeaderRow(hunkIndex, group, unifiedColCount)}
+
+                        {slicedUnified.map((row) => {
+                          const oldTarget: DiffLineTarget | null =
+                            row.oldLine === null
+                              ? null
+                              : { side: "old", line: row.oldLine, content: row.content, kind: row.kind };
+                          const newTarget: DiffLineTarget | null =
+                            row.newLine === null
+                              ? null
+                              : { side: "new", line: row.newLine, content: row.content, kind: row.kind };
+                          const oldSelected =
+                            oldTarget !== null && isLineSelected(selectedRange, "old", oldTarget.line);
+                          const newSelected =
+                            newTarget !== null && isLineSelected(selectedRange, "new", newTarget.line);
+                          const target: DiffLineTarget | null =
+                            row.kind === "del"
+                              ? oldTarget
+                              : oldSelected && !newSelected
+                                ? oldTarget
+                                : (newTarget ?? oldTarget);
+                          const selected = oldSelected || newSelected;
+                          const afterOld = oldTarget !== null ? renderAfterLine?.(oldTarget) : null;
+                          const afterNew = newTarget !== null ? renderAfterLine?.(newTarget) : null;
+                          const sign = row.kind === "add" ? "+" : row.kind === "del" ? "−" : " ";
+                          const rowKey = `${row.kind}:${row.oldLine ?? "x"}:${row.newLine ?? "x"}`;
+                          const intraHighlights = activeDecoration?.intraUnified.get(rowKey);
+                          const oldIsInteractiveButton =
+                            onSelectRange !== undefined &&
+                            oldTarget !== null &&
+                            (row.kind === "del" || !gutter.showNewLine);
+                          const newIsInteractiveButton = onSelectRange !== undefined && newTarget !== null;
+
+                          return (
+                            <Fragment key={rowKey}>
+                              <tr
+                                data-diff-kind={row.kind}
+                                data-selected={selected || undefined}
+                                style={{ contentVisibility: "auto", containIntrinsicSize: "20px" }}
+                                className={cn("group/diff-row", rowBgClass(row.kind, selected))}
+                              >
+                                {gutter.showOldLine ? (
+                                  <td
+                                    style={oldColStyle}
+                                    className={cn(
+                                      "p-0 align-top text-right text-xs whitespace-nowrap tabular-nums select-none",
+                                      !gutter.showNewLine && "border-r border-border/50",
+                                      gutterBgClass(row.kind, selected),
+                                    )}
+                                  >
+                                    {oldIsInteractiveButton && oldTarget !== null ? (
+                                      <button
+                                        type="button"
+                                        aria-label={`−${oldTarget.line}`}
+                                        aria-pressed={oldSelected}
+                                        className={LINE_BTN_CLASS}
+                                        onClick={(event) => handleLineClick(event, oldTarget)}
+                                      >
+                                        {row.oldLine}
+                                      </button>
+                                    ) : onSelectRange !== undefined && oldTarget !== null ? (
+                                      // biome-ignore lint/a11y/useKeyWithClickEvents: paired new-line cell provides the single keyboard focus stop per context row.
+                                      // biome-ignore lint/a11y/noStaticElementInteractions: pointer convenience mirrored by the focusable new-line button.
+                                      <span
+                                        className="block cursor-pointer px-1.5"
+                                        onClick={(event) => handleLineClick(event, oldTarget)}
+                                      >
+                                        {row.oldLine}
+                                      </span>
+                                    ) : (
+                                      <span className="block px-1.5">{row.oldLine ?? ""}</span>
+                                    )}
+                                  </td>
+                                ) : null}
+                                {gutter.showNewLine ? (
+                                  <td
+                                    style={newColStyle}
+                                    className={cn(
+                                      "border-r border-border/50 p-0 align-top text-right text-xs whitespace-nowrap tabular-nums select-none",
+                                      gutterBgClass(row.kind, selected),
+                                    )}
+                                  >
+                                    {newIsInteractiveButton && newTarget !== null ? (
+                                      <button
+                                        type="button"
+                                        aria-label={`+${newTarget.line}`}
+                                        aria-pressed={newSelected}
+                                        className={LINE_BTN_CLASS}
+                                        onClick={(event) => handleLineClick(event, newTarget)}
+                                      >
+                                        {row.newLine}
+                                      </button>
+                                    ) : (
+                                      <span className="block px-1.5">{row.newLine ?? ""}</span>
+                                    )}
+                                  </td>
+                                ) : null}
+                                <td
+                                  style={signColStyle}
+                                  className={cn(
+                                    "relative px-0.5 align-top text-center whitespace-nowrap select-none",
+                                    row.kind === "add"
+                                      ? "text-success"
+                                      : row.kind === "del"
+                                        ? "text-destructive"
+                                        : "text-muted-foreground",
+                                  )}
+                                >
+                                  {onAddComment !== undefined && target !== null
+                                    ? renderAddCommentButton(target)
+                                    : null}
+                                  <span aria-hidden="true">{sign}</span>
+                                </td>
+                                <td className={cn(!wrap && "w-full", "pr-3 pl-1 align-top select-text", codeCellClass)}>
+                                  {renderCodeLine(row.content, tokens, theme, row.kind, intraHighlights)}
+                                </td>
+                              </tr>
+                              {renderAfterLineRow(afterOld, unifiedColCount)}
+                              {renderAfterLineRow(afterNew, unifiedColCount)}
+                            </Fragment>
+                          );
+                        })}
+                      </Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+            ) : wrap ? (
+              <table aria-label={tableAriaLabel} className="w-full table-fixed border-collapse">
+                <colgroup>
+                  <col style={{ width: `${gutter.oldColumnWidth}px` }} />
+                  <col style={{ width: `${gutter.splitSignColumnWidth}px` }} />
+                  <col style={{ width: `calc(50% - ${gutter.oldColumnWidth + gutter.splitSignColumnWidth}px)` }} />
+                  <col style={{ width: `${gutter.newColumnWidth}px` }} />
+                  <col style={{ width: `${gutter.splitSignColumnWidth}px` }} />
+                  <col style={{ width: `calc(50% - ${gutter.newColumnWidth + gutter.splitSignColumnWidth}px)` }} />
+                </colgroup>
+                <tbody>
+                  {groups.map((group) => {
+                    const { hunkIndex, split: slicedSplit, expanded: expandedLines } = group;
+                    const gap = contextGaps.get(hunkIndex);
+                    return (
+                      <Fragment
+                        key={`${group.hunk.oldStart}:${group.hunk.oldLines}:${group.hunk.newStart}:${group.hunk.newLines}`}
+                      >
+                        {expandedLines.length > 0 && gap !== undefined
+                          ? expandedLines.map((lineText, idx) => {
+                              const oldNum = gap.oldStart + group.gapOffset + idx;
+                              const newNum = gap.newStart + group.gapOffset + idx;
+                              const oldCell: SplitDiffCell = { kind: "context", line: oldNum, content: lineText };
+                              const newCell: SplitDiffCell = { kind: "context", line: newNum, content: lineText };
+                              return (
+                                <tr key={`${gap.gapKey}:${oldNum}:${newNum}`} className="bg-muted/15">
+                                  {renderWrappedSplitCells("old", oldCell, null, false)}
+                                  {renderWrappedSplitCells("new", newCell, null, false)}
+                                </tr>
+                              );
+                            })
+                          : null}
+                        {group.showHeader && renderHunkHeaderRow(hunkIndex, group, 6)}
+
+                        {slicedSplit.map((row) => {
+                          const leftCell = row.left;
+                          const rightCell = row.right;
+                          const leftTarget: DiffLineTarget | null =
+                            leftCell === null
+                              ? null
+                              : { side: "old", line: leftCell.line, content: leftCell.content, kind: leftCell.kind };
+                          const rightTarget: DiffLineTarget | null =
+                            rightCell === null
+                              ? null
+                              : { side: "new", line: rightCell.line, content: rightCell.content, kind: rightCell.kind };
+                          const leftSelected =
+                            leftTarget !== null && isLineSelected(selectedRange, "old", leftTarget.line);
+                          const rightSelected =
+                            rightTarget !== null && isLineSelected(selectedRange, "new", rightTarget.line);
+                          const rowKey = `${leftCell?.line ?? "x"}:${leftCell?.kind ?? "n"}|${rightCell?.line ?? "x"}:${rightCell?.kind ?? "n"}`;
+                          const pairIntra = activeDecoration?.intraSplit.get(rowKey) ?? null;
+
+                          return (
+                            <Fragment key={rowKey}>
+                              <tr className="group/diff-row">
+                                {renderWrappedSplitCells(
+                                  "old",
+                                  leftCell,
+                                  leftTarget,
+                                  leftSelected,
+                                  pairIntra?.oldHighlights,
+                                )}
+                                {renderWrappedSplitCells(
+                                  "new",
+                                  rightCell,
+                                  rightTarget,
+                                  rightSelected,
+                                  pairIntra?.newHighlights,
+                                )}
+                              </tr>
+                              {renderAfterLineRow(leftTarget !== null ? renderAfterLine?.(leftTarget) : null, 6)}
+                              {renderAfterLineRow(rightTarget !== null ? renderAfterLine?.(rightTarget) : null, 6)}
+                            </Fragment>
+                          );
+                        })}
+                      </Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+            ) : (
+              <section aria-label={tableAriaLabel} className="min-w-0">
+                {groups.map((group) => {
+                  const { hunkIndex, split: slicedSplit, expanded: expandedLines } = group;
+                  const gap = contextGaps.get(hunkIndex);
+                  const expandedSplitRows: PreparedSplitRow[] =
+                    expandedLines.length > 0 && gap !== undefined
+                      ? expandedLines.map((lineText, idx) => {
+                          const oldNum = gap.oldStart + group.gapOffset + idx;
+                          const newNum = gap.newStart + group.gapOffset + idx;
+                          return {
+                            rowKey: `${gap.gapKey}:${oldNum}:${newNum}`,
+                            leftCell: { kind: "context", line: oldNum, content: lineText },
+                            rightCell: { kind: "context", line: newNum, content: lineText },
+                            leftTarget: null,
+                            rightTarget: null,
+                            afterLeft: null,
+                            afterRight: null,
+                          };
+                        })
+                      : [];
+                  const segments = segmentSplitRows(slicedSplit, renderAfterLine);
+                  return (
+                    <div
+                      key={`${group.hunk.oldStart}:${group.hunk.oldLines}:${group.hunk.newStart}:${group.hunk.newLines}`}
+                    >
+                      {expandedSplitRows.length > 0 ? (
+                        <div className="grid grid-cols-2 bg-muted/15">
+                          {renderUnifiedScrollSplitSide("old", expandedSplitRows)}
+                          {renderUnifiedScrollSplitSide("new", expandedSplitRows)}
+                        </div>
+                      ) : null}
+                      {group.showHeader && (
+                        <div
+                          className={cn(
+                            "border-y border-border/70 bg-diff-hunk text-xs text-muted-foreground select-none",
+                            hunkIndex === 0 && expandedSplitRows.length === 0 && "border-t-0",
+                          )}
+                        >
+                          {renderHunkHeaderBar(hunkIndex, group)}
+                        </div>
+                      )}
+                      {segments.map((segment) =>
+                        segment.kind === "after" ? (
+                          <div key={segment.key} className="border-y border-border/70 bg-muted/30">
+                            <div className="sticky left-0 w-[100cqi] max-w-full">{segment.content}</div>
+                          </div>
+                        ) : (
+                          <div key={segment.key} className="grid grid-cols-2">
+                            {renderUnifiedScrollSplitSide(
+                              "old",
+                              segment.rows,
+                              activeDecoration?.intraSplit,
+                              group.endsHunk,
+                            )}
+                            {renderUnifiedScrollSplitSide(
+                              "new",
+                              segment.rows,
+                              activeDecoration?.intraSplit,
+                              group.endsHunk,
+                            )}
+                          </div>
+                        ),
+                      )}
+                    </div>
+                  );
+                })}
+              </section>
+            )}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
