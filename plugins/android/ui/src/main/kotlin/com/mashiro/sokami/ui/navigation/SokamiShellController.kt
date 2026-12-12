@@ -11,6 +11,7 @@ import com.mashiro.sokami.core.MessageSearchResult
 import com.mashiro.sokami.core.SessionBackend
 import com.mashiro.sokami.core.SessionDraft
 import com.mashiro.sokami.core.WorkspaceFileItem
+import com.mashiro.sokami.ui.chat.SessionViewports
 import com.mashiro.sokami.ui.settings.SettingsSection
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -52,6 +53,7 @@ data class MessageSearchUiState(
  * (screen rotation, folding) never cancel sends or corrupt drafts.
  */
 interface SokamiShellController {
+    val sessionViewports: SessionViewports
     val conflictingDrafts: StateFlow<DraftVersions?>
     val draftQuotes: StateFlow<DraftQuotes?>
     fun removeDraftQuote(id: String)

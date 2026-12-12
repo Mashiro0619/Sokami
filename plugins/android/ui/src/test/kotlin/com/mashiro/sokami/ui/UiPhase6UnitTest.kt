@@ -28,6 +28,8 @@ import com.mashiro.sokami.ui.chat.extractHumanToolArgHint
 import com.mashiro.sokami.ui.chat.flattenTraceSteps
 import com.mashiro.sokami.ui.chat.groupTurnSegments
 import com.mashiro.sokami.ui.chat.TimelineProjection
+import com.mashiro.sokami.ui.chat.ReadingAnchor
+import com.mashiro.sokami.ui.chat.SessionViewports
 import com.mashiro.sokami.ui.chat.indexOfSearchHit
 import androidx.compose.ui.unit.dp
 import com.mashiro.sokami.ui.markdown.computeMarkdownBlockGap
@@ -229,6 +231,35 @@ class UiPhase6UnitTest {
         assertTrue(afterHeadingGap < bodyToBodyGap && bodyToBodyGap < beforeH3Gap && beforeH3Gap < beforeH2Gap)
         assertEquals(3.dp, computeMarkdownBlockGap("### Heading", "Compact text", compact = true))
         assertEquals(12.dp, computeMarkdownBlockGap("Paragraph", "---", compact = false))
+    }
+
+    @Test
+    fun readingAnchorFollowsTheItemAcrossPagesAndOnlyOwnConfirmedSendsClearIt() {
+        val views = SessionViewports()
+        val selected = views.get(BackendKind.REMOTE, "https://host-a", "same")
+        val local = views.get(BackendKind.LOCAL, null, "same")
+        val other = views.get(BackendKind.REMOTE, "https://host-b", "same")
+        val entry = TurnEntry(
+            Turn("t", TurnStatus.COMPLETED, startedAt = 1),
+            listOf(ConversationItem.UserMessage("user", 1, 1, "text")),
+        )
+        val segment = groupTurnSegments(listOf(entry)).first()
+        val anchor = ReadingAnchor(segment.turnId, segment.key, 123, "later")
+        selected.anchor = anchor
+        assertNull(local.anchor)
+        assertNull(other.anchor)
+        val earlier = entry.copy(turn = entry.turn.copy(id = "another"))
+        assertEquals(-1, anchor.indexIn(groupTurnSegments(listOf(earlier))))
+        val withHistory = groupTurnSegments(listOf(earlier, entry))
+        assertEquals(withHistory.indexOf(segment), anchor.indexIn(withHistory))
+        other.onSendAccepted()
+        assertSame(anchor, views.get(BackendKind.REMOTE, "https://host-a", "same").anchor)
+        selected.onSendAccepted()
+        assertNull(selected.anchor)
+        assertEquals(1L, selected.confirmedSends.value)
+        assertEquals(0L, local.confirmedSends.value)
+        repeat(70) { views.get(BackendKind.LOCAL, null, "session_${it}") }
+        assertTrue(local !== views.get(BackendKind.LOCAL, null, "same"))
     }
 
     @Test

@@ -79,6 +79,7 @@ import com.mashiro.sokami.ui.chat.DirectChatEmptyLanding
 import com.mashiro.sokami.ui.chat.ExpressiveApprovalCard
 import com.mashiro.sokami.ui.chat.ExpressiveClarificationCard
 import com.mashiro.sokami.ui.chat.ExpressiveMessageTimeline
+import com.mashiro.sokami.ui.chat.SessionViewports
 import com.mashiro.sokami.ui.chat.ExpressivePlanReviewCard
 import com.mashiro.sokami.ui.chat.FloatingPillComposer
 import com.mashiro.sokami.ui.chat.TakeoverAndVirtualDisplayDock
@@ -234,6 +235,7 @@ internal fun ChatWorkspaceScreen(
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     ChatBodySliceSlot(
                         prefs = prefs,
+                        viewports = shellController.sessionViewports,
                         activeBackend = activeBackend,
                         pendingNewSession = pendingNewSession,
                         snackbarHostState = snackbarHostState,
@@ -501,6 +503,7 @@ private fun ChatBannersSliceSlot(
 @Composable
 private fun ChatBodySliceSlot(
     prefs: AppPreferences,
+    viewports: SessionViewports,
     activeBackend: SessionBackend,
     pendingNewSession: PendingNewSessionDraft,
     snackbarHostState: SnackbarHostState,
@@ -558,64 +561,71 @@ private fun ChatBodySliceSlot(
                     onOpenRemoteProjectPicker
                 } else null,
             )
-        } else {
-            ExpressiveMessageTimeline(
-                turns = body.turns,
-                olderCursor = body.olderCursor,
-                historyReader = (activeBackend as? SessionHistoryReader)?.takeIf { body.connection?.isConnected == true },
-                onHistoryUnavailable = { showChatSnack(context.getString(R.string.history_read_failed)) },
-                todos = body.todos,
-                fileBatches = body.fileBatches,
-                markdownScale = prefs.markdownScale,
-                showSensitivePlaintext = prefs.showSensitivePlaintext,
-                scrollToHit = scrollToHit,
-                onScrolledToHit = onScrolledToHit,
-                onDecryptSensitive = onDecryptSensitive,
-                onUndoFileBatch = { batchId ->
-                    scope.launch {
-                        val res = activeBackend.undoFileBatch(batchId)
-                        showChatSnack(res.getOrElse { it.message ?: context.getString(R.string.err_undo_failed) })
-                    }
-                },
-                onLoadRemoteImageDataUrl = { resId -> activeBackend.loadRemoteImageDataUrl(resId) },
-                onRetryTurn = { tid, itemId ->
-                    scope.launch {
-                        activeBackend.retryTurn(tid, itemId).onFailure {
-                            showChatSnack(it.message ?: context.getString(R.string.err_generic_failed))
+        } else if (body.hasSessionContent) {
+            val sid = body.activeSessionId ?: return@AnimatedContent
+            val viewport = remember(viewports, activeBackend.kind, body.connection?.serverOrigin, sid) {
+                viewports.get(activeBackend.kind, body.connection?.serverOrigin, sid)
+            }
+            key(viewport) {
+                ExpressiveMessageTimeline(
+                    viewport = viewport,
+                    turns = body.turns,
+                    olderCursor = body.olderCursor,
+                    historyReader = (activeBackend as? SessionHistoryReader)?.takeIf { body.connection?.isConnected == true },
+                    onHistoryUnavailable = { showChatSnack(context.getString(R.string.history_read_failed)) },
+                    todos = body.todos,
+                    fileBatches = body.fileBatches,
+                    markdownScale = prefs.markdownScale,
+                    showSensitivePlaintext = prefs.showSensitivePlaintext,
+                    scrollToHit = scrollToHit,
+                    onScrolledToHit = onScrolledToHit,
+                    onDecryptSensitive = onDecryptSensitive,
+                    onUndoFileBatch = { batchId ->
+                        scope.launch {
+                            val res = activeBackend.undoFileBatch(batchId)
+                            showChatSnack(res.getOrElse { it.message ?: context.getString(R.string.err_undo_failed) })
                         }
-                    }
-                },
-                onEditTurn = { tid, itemId, newTxt ->
-                    scope.launch {
-                        activeBackend.editTurn(tid, itemId, newTxt).onFailure {
-                            showChatSnack(it.message ?: context.getString(R.string.err_generic_failed))
-                        }
-                    }
-                },
-                onForkSession = {
-                    val sid = body.activeSessionId ?: return@ExpressiveMessageTimeline
-                    scope.launch {
-                        activeBackend.forkSession(sid).onSuccess {
-                            showChatSnack(forkedToast)
-                        }
-                    }
-                },
-                sessionId = body.activeSessionId,
-                onRewindTurn = { tid ->
-                    activeBackend.rewindToTurn(tid).fold(
-                        onSuccess = { removed ->
-                            if (removed > 0) {
-                                showChatSnack(context.getString(R.string.chat_rewind_done_toast, removed))
+                    },
+                    onLoadRemoteImageDataUrl = { resId -> activeBackend.loadRemoteImageDataUrl(resId) },
+                    onRetryTurn = { tid, itemId ->
+                        scope.launch {
+                            activeBackend.retryTurn(tid, itemId).onFailure {
+                                showChatSnack(it.message ?: context.getString(R.string.err_generic_failed))
                             }
-                        },
-                        onFailure = { err ->
-                            showChatSnack(err.message ?: context.getString(R.string.err_generic_failed))
-                        },
-                    )
-                },
-                compactions = body.compactions,
-                markers = body.markers,
-            )
+                        }
+                    },
+                    onEditTurn = { tid, itemId, newTxt ->
+                        scope.launch {
+                            activeBackend.editTurn(tid, itemId, newTxt).onFailure {
+                                showChatSnack(it.message ?: context.getString(R.string.err_generic_failed))
+                            }
+                        }
+                    },
+                    onForkSession = {
+                        val sid = body.activeSessionId ?: return@ExpressiveMessageTimeline
+                        scope.launch {
+                            activeBackend.forkSession(sid).onSuccess {
+                                showChatSnack(forkedToast)
+                            }
+                        }
+                    },
+                    sessionId = body.activeSessionId,
+                    onRewindTurn = { tid ->
+                        activeBackend.rewindToTurn(tid).fold(
+                            onSuccess = { removed ->
+                                if (removed > 0) {
+                                    showChatSnack(context.getString(R.string.chat_rewind_done_toast, removed))
+                                }
+                            },
+                            onFailure = { err ->
+                                showChatSnack(err.message ?: context.getString(R.string.err_generic_failed))
+                            },
+                        )
+                    },
+                    compactions = body.compactions,
+                    markers = body.markers,
+                )
+            }
         }
     }
 }

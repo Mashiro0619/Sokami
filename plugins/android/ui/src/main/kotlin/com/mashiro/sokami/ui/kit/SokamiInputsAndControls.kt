@@ -51,7 +51,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -220,18 +219,18 @@ fun SokamiSearchPill(
                 modifier = Modifier.size(18.dp),
             )
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                if (state.text.isEmpty()) {
+                // A disabled text field still consumes taps in the middle of the search pill.
+                if (!focusArmed || state.text.isEmpty()) {
                     Text(
-                        text = placeholder,
+                        text = state.text.toString().ifEmpty { placeholder },
                         style = MaterialTheme.typography.bodyMedium,
-                        color = cs.onSurfaceVariant.copy(alpha = 0.75f),
+                        color = if (state.text.isEmpty()) cs.onSurfaceVariant.copy(alpha = 0.75f) else cs.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                BasicTextField(
+                if (focusArmed) BasicTextField(
                     state = state,
-                    enabled = focusArmed,
                     interactionSource = interactionSource,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = cs.onSurface),
                     cursorBrush = SolidColor(cs.primary),
@@ -244,8 +243,7 @@ fun SokamiSearchPill(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .focusRequester(focusRequester)
-                        .focusProperties { canFocus = focusArmed },
+                        .focusRequester(focusRequester),
                 )
             }
             AnimatedVisibility(

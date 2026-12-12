@@ -27,6 +27,7 @@ import com.mashiro.sokami.ui.navigation.DraftVersions
 import com.mashiro.sokami.ui.navigation.DraftQuotes
 import com.mashiro.sokami.ui.navigation.ShellUiEffect
 import com.mashiro.sokami.ui.navigation.SokamiRoute
+import com.mashiro.sokami.ui.chat.SessionViewports
 import com.mashiro.sokami.ui.navigation.SokamiShellController
 import com.mashiro.sokami.ui.settings.SettingsSection
 import kotlinx.coroutines.CancellationException
@@ -68,6 +69,7 @@ class MainShellViewModel(
     private val mediaDecoder: MediaAttachmentDecoder? = null,
     draftDirectory: java.io.File? = null,
 ) : ViewModel(), SokamiShellController {
+    override val sessionViewports = SessionViewports()
 
     interface ShellStrings {
         fun attachImageFailed(): String
@@ -654,6 +656,7 @@ class MainShellViewModel(
                         created.id
                     }
                     backend.sendMessage(snapshot.messageText(), queueMode, atts, expectedSessionId = sid).getOrThrow()
+                    sessionViewports.get(originKind, originTarget.origin, sid).onSendAccepted()
                     if (initialSessionId == null && _pendingNewSessionByBackend.value[originKind] == pendingSnapshot) {
                         updatePendingNewSession(originKind) { PendingNewSessionDraft() }
                     }

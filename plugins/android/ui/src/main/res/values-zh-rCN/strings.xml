@@ -351,6 +351,7 @@
     <string name="chat_show_more">展开全文</string>
     <string name="chat_show_less">收起</string>
     <string name="chat_scroll_bottom">回到底部</string>
+    <string name="chat_scroll_new_turns">回到底部 · 新增 %1$d 轮</string>
     <string name="chat_fullscreen_editor">全屏编辑</string>
     <string name="chat_voice_input">语音输入</string>
     <string name="chat_voice_listening">正在聆听…</string>

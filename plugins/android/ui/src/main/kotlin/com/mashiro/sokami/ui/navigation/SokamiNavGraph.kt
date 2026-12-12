@@ -159,7 +159,6 @@ fun SokamiAppShell(
     var showContextInspector by remember { mutableStateOf(false) }
     var showRemoteProjectPicker by remember { mutableStateOf(false) }
     var isRefreshingDrawer by remember { mutableStateOf(false) }
-    var scrollToHit by remember { mutableStateOf<SearchHit?>(null) }
     var qrPrefillOrigin by remember { mutableStateOf<String?>(null) }
     var qrPrefillCode by remember { mutableStateOf<String?>(null) }
 
@@ -258,6 +257,7 @@ fun SokamiAppShell(
     }.collectAsStateWithLifecycle(initialValue = activeBackend.state.value.let {
         Triple(it.connection?.serverOrigin, it.connection?.isConnected, it.draftUpdate)
     })
+    var scrollToHit by remember(activeBackend, draftSignal.first) { mutableStateOf<SearchHit?>(null) }
     val project = pendingNewSession.projectId.takeIf { activeSessionId == null }
     LaunchedEffect(prefs.activeBackend, activeSessionId, draftSignal, project) {
         val targetKind = prefs.activeBackend
@@ -495,7 +495,7 @@ fun SokamiAppShell(
                                 it.copy(projectId = null, modelId = null, permissionMode = null)
                             }
                             activeBackend.selectSession(sid)
-                            scrollToHit = hit
+                            scrollToHit = hit?.takeIf { activeBackend.state.value.activeSessionId == sid }
                         }
                     },
                     onPinSession = { sid, pinned -> scope.launch { activeBackend.pinSession(sid, pinned) } },

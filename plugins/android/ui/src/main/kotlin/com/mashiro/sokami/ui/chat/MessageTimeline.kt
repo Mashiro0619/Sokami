@@ -60,12 +60,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -158,6 +160,7 @@ import java.util.Locale
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ExpressiveMessageTimeline(
+    viewport: SessionViewport,
     turns: List<TurnEntry>,
     todos: SessionTodoState?,
     fileBatches: List<FileOpBatch>,
@@ -238,7 +241,16 @@ fun ExpressiveMessageTimeline(
             lastVisible.index >= total - 1 && (lastVisible.offset + lastVisible.size) <= info.viewportEndOffset + 72
         }
     }
-    var userPinnedAway by remember(sessionId) { mutableStateOf(false) }
+    val acceptedSends by viewport.confirmedSends.collectAsState()
+    val hit = scrollToHit?.takeIf { it.sessionId == sessionId }
+    var restore by remember(viewport, acceptedSends) { mutableStateOf(viewport.anchor) }
+    var userPinnedAway by remember(viewport) { mutableStateOf(restore != null || hit != null) }
+    var readThrough by remember(viewport) { mutableStateOf(restore?.readThroughTurn ?: turns.lastOrNull()?.turn?.id) }
+    val unread = readThrough?.let { turnIndexById[it] }?.let { turns.lastIndex - it } ?: 0
+    val currentTail by rememberUpdatedState(turns.lastOrNull()?.turn?.id)
+    val currentSegments by remember { mutableStateOf(segments, referentialEqualityPolicy()) }.apply { value = segments }
+    val currentLeadingCount by rememberUpdatedState(leadingItemCount)
+    val pendingPosition by rememberUpdatedState(restore != null || hit != null)
     var programmaticScrollInFlight by remember(sessionId) { mutableStateOf(false) }
     var readingOlder by remember(sessionId, olderCursor) { mutableStateOf(false) }
 
@@ -247,6 +259,7 @@ fun ExpressiveMessageTimeline(
     LaunchedEffect(listState, sessionId) {
         snapshotFlow { listState.isScrollInProgress to isAtBottom }
             .collect { (scrolling, atBottom) ->
+                if (pendingPosition) return@collect
                 if (scrolling && !atBottom && !programmaticScrollInFlight) {
                     userPinnedAway = true
                 } else if (atBottom) {
@@ -255,22 +268,54 @@ fun ExpressiveMessageTimeline(
             }
     }
 
-    // Cold-open scroll-to-bottom once LazyColumn completes its first layout pass for this session
-    LaunchedEffect(sessionId) {
-        if (scrollToHit == null) {
-            val total = snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
-            if (!userPinnedAway) {
-                listState.scrollToItem(total - 1)
-            }
+    // Keep only IDs and a pixel offset. Never capture a layout from the previous page or during a jump.
+    LaunchedEffect(viewport, listState) {
+        snapshotFlow {
+            if (pendingPosition || programmaticScrollInFlight) return@snapshotFlow null
+            if (!userPinnedAway) return@snapshotFlow null
+            val index = listState.firstVisibleItemIndex
+            val row = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index >= maxOf(index, currentLeadingCount) }
+                ?: return@snapshotFlow null
+            val segment = currentSegments.getOrNull(row.index - currentLeadingCount)
+                ?.takeIf { it.key == row.key } ?: return@snapshotFlow null
+            ReadingAnchor(
+                turnId = segment.turnId,
+                segmentKey = segment.key,
+                offsetPx = if (row.index == index) listState.firstVisibleItemScrollOffset else 0,
+                readThroughTurn = readThrough,
+            )
+        }.collect { anchor ->
+            if (anchor != null) viewport.anchor = anchor
         }
     }
 
-    // Immediate first-frame upward-drag detection so streaming auto-scroll NEVER fights user scrolling back
+    LaunchedEffect(viewport, userPinnedAway, isAtBottom, hit, restore, currentTail) {
+        if (hit == null && restore == null && !userPinnedAway && isAtBottom) {
+            readThrough = currentTail
+            viewport.anchor = null
+        }
+    }
+
+    // Creation and confirmed sends by this window follow the latest item. Background work does not unpin a reader.
+    LaunchedEffect(viewport, acceptedSends) {
+        if (hit == null && restore == null) {
+            userPinnedAway = false
+            val total = snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
+            if (!userPinnedAway) listState.scrollToItem(total - 1)
+        }
+    }
+
+    // Manual navigation cancels a pending page walk before another page can reposition the reader.
+    val cancelPosition by rememberUpdatedState {
+        restore = null
+        if (hit != null) onScrolledToHit()
+    }
     val scrollPinConnection = remember(sessionId) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && available.y > 4f) {
-                    userPinnedAway = true
+                if (source == NestedScrollSource.UserInput && available.y != 0f) {
+                    if (pendingPosition) cancelPosition()
+                    if (available.y > 4f) userPinnedAway = true
                 }
                 return Offset.Zero
             }
@@ -282,7 +327,7 @@ fun ExpressiveMessageTimeline(
     val currentStreaming by rememberUpdatedState(lastTurnStreaming)
 
     LaunchedEffect(sessionId, segments.size, compactions.size, markers.size) {
-        if (!userPinnedAway && scrollToHit == null && segments.isNotEmpty()) {
+        if (!userPinnedAway && !pendingPosition && segments.isNotEmpty()) {
             val total = listState.layoutInfo.totalItemsCount
             if (total > 0) {
                 listState.scrollToItem(total - 1)
@@ -304,7 +349,7 @@ fun ExpressiveMessageTimeline(
             val viewportEnd = arr[3]
             val viewportShrank = prevViewportEnd > 0 && viewportEnd in 1 until prevViewportEnd
             prevViewportEnd = viewportEnd
-            if (!userPinnedAway && !listState.isScrollInProgress && totalCount > 1) {
+            if (!userPinnedAway && !pendingPosition && !listState.isScrollInProgress && totalCount > 1) {
                 val anchorIdx = totalCount - 1
                 val shouldFollow = (currentStreaming && (lastIdx < anchorIdx || overshoot > 4)) ||
                     (viewportShrank && (lastIdx < anchorIdx || overshoot > 4))
@@ -315,24 +360,33 @@ fun ExpressiveMessageTimeline(
         }
     }
 
-    // Fetch until the hit is available, including the case where one turn spans several pages.
-    // Never restart the scroll on token updates.
-    LaunchedEffect(sessionId, scrollToHit, olderCursor) {
-        val hit = scrollToHit?.takeIf { it.sessionId == sessionId } ?: return@LaunchedEffect
+    // Search takes precedence over a saved position. A turn can span multiple pages.
+    LaunchedEffect(viewport, hit, olderCursor, historyReader, restore) {
+        val saved = restore
+        if (saved == null && hit == null) return@LaunchedEffect
         userPinnedAway = true
-        val targetIdx = segments.indexOfSearchHit(hit)
-        if (targetIdx < 0 && historyReader != null && olderCursor != null) {
-            readingOlder = true
-            val result = historyReader.readOlder(hit.sessionId, olderCursor)
-            readingOlder = false
-            if (result.isSuccess) return@LaunchedEffect
+        val target = if (hit != null) segments.indexOfSearchHit(hit) else requireNotNull(saved).indexIn(segments)
+        if (target < 0 && olderCursor != null && sessionId != null) {
+            if (historyReader == null && hit == null) return@LaunchedEffect
+            if (historyReader != null) {
+                readingOlder = true
+                try {
+                    if (historyReader.readOlder(sessionId, olderCursor).isSuccess) return@LaunchedEffect
+                } finally {
+                    readingOlder = false
+                }
+            }
         }
-        if (targetIdx >= 0) {
-            listState.scrollToItem(leadingItemCount + targetIdx)
+        if (target >= 0) {
+            listState.scrollToItem(leadingItemCount + target, if (hit == null) saved?.offsetPx ?: 0 else 0)
+            userPinnedAway = !isAtBottom
         } else {
             onHistoryUnavailable()
+            userPinnedAway = false
+            listState.scrollToItem(listState.layoutInfo.totalItemsCount.coerceAtLeast(1) - 1)
         }
-        onScrolledToHit()
+        restore = null
+        if (hit != null) onScrolledToHit()
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -592,6 +646,7 @@ fun ExpressiveMessageTimeline(
             Surface(
                 onClick = {
                     haptics.click()
+                    cancelPosition()
                     userPinnedAway = false
                     scope.launch {
                         programmaticScrollInFlight = true
@@ -623,7 +678,11 @@ fun ExpressiveMessageTimeline(
                     } else {
                         Icon(SokamiIcons.ArrowDown, contentDescription = null, modifier = Modifier.size(16.dp))
                     }
-                    Text(stringResource(R.string.chat_scroll_bottom), style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        if (unread > 0) stringResource(R.string.chat_scroll_new_turns, unread)
+                        else stringResource(R.string.chat_scroll_bottom),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
                 }
             }
         }
