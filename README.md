@@ -3,50 +3,55 @@
 [![CI](https://github.com/Mashiro0619/Sokami/actions/workflows/ci.yml/badge.svg)](https://github.com/Mashiro0619/Sokami/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Sokami 是开源的通用 Agent 应用，坚持 Coding First、GUI First、Windows First 与万物皆插件架构，同时提供无界面 Host、轻量响应式 Web 端与纯原生 Android 端。
+Sokami 是开源的个人 Agent 工作台。桌面以对话为中心，你可以交给 Agent 一个代码库任务，查看实际执行过程，审查 Diff，再用轻编辑器、终端和 Git 完成修改。也可以从浏览器或 Android 连接自己的 Host。
 
 > **Plugin-first agent harness** — Coding First, GUI First, Windows First. Built on a strict 3-process architecture (Electron shell, Cordis-based Node Host with event-sourced SQLite sessions, sandboxed React workbench), paired with a headless Host daemon, lightweight Web client, and native Kotlin + Jetpack Compose Android client.
+
+## 安装和首次使用
+
+在[发布页](https://github.com/Mashiro0619/Sokami/releases)选择与你的系统和架构匹配的产物。Windows 提供安装版、单文件便携版和绿色 ZIP 的构建方式。macOS、Linux 和 Android 的格式与签名条件见[发布与更新](docs/releases.md)。实际可下载的文件以对应发布页为准。
+
+首次打开时，在设置中添加模型服务并选择模型。可以打开项目文件夹，也可以直接建立独立会话。交办修改前先确认工作区和权限模式。工作台可配合外部 IDE 使用。外部插件与 Host 同进程运行，只安装你信任的代码，详见[安全基线](docs/subsystems/security.md)。
 
 ## 核心能力
 
 | 能力域 | 说明 |
 |---|---|
-| 模型与协议 | 支持 `openai-completions`、`openai-responses`、`anthropic-messages` 与 `google-generative-ai` 四类协议，覆盖流式输出、思考强度档位、代理配置、自动重试、自动标题、上下文用量检查（`BarChart`）与上下文压缩 |
-| 编程 Agent 内核 | 多步工具循环、Windows 路径守卫（拦截设备路径 / ADS / 保留名与受保护目录）、`web-tree-sitter`（PowerShell / Bash）fail-closed 命令分析、五档权限（`plan` / `ask` / `workspace_auto` / `auto_review` / `full_access`）、Guardian 自动审查、Win32 Job Object 进程树回收、结构化澄清问答、Plan 审阅、任务清单（`TodoDock`）与检查点回退 |
-| 桌面工作台 | 多会话总览、双栏分屏对比、全文搜索、命令面板（`Ctrl+K`）、文件树与 CodeMirror 6 编辑器、轮次改动审查（`FileTree` + 统一 / 分栏 `DiffView`）、Git 状态 / 分支切换 / Hunk 暂存 / Worktree 管理、问题诊断、多标签 PTY 终端（`node-pty` + `xterm`） |
-| 富内容与内置浏览器 | 离线 `KaTeX` 数学公式、`Mermaid` 流程图 SVG、独立隔离协议 `sokami-artifact://` HTML/SVG 沙箱预览（禁止 `allow-same-origin`）、引用来源脱敏与悬停预览、多图 `Carousel` 灯箱、独立 `WebContentsView` 隔离内置浏览器（支持 AI 读写诊断与弹窗遮罩保护） |
-| 协作与生态 | 子 Agent 委派与权限上限继承、Swarm 多 Agent 共享消息板与任务看板、Windows 零 UAC ACL 沙箱与原生桌面操控（Computer Use）、三层提示词、透明记忆、Skills 技能管理、MCP 客户端、生命周期 Hooks、零构建外部插件（`rolldown` 编译 + 热重载）与三款随包捆绑扩展：[`extensions/acp`](extensions/acp/README.md)、[`extensions/channels`](extensions/channels/README.md) 与 [`extensions/schedules`](extensions/schedules/README.md) |
-| 远程与移动端 | 默认关闭的本机 / 局域网远程 Host 服务（一次性 8 位配对码 + Bearer 设备令牌 + 令牌吊销 `4001`）、独立无界面 Host 守护进程（`apps/host/src/headless.ts`）、随包分发的轻量 Web 端（`apps/web`）、纯原生 Kotlin + Jetpack Compose Android 端（`apps/android`） |
-| 视觉与分发 | 基于官方 `shadcn/ui` `base-rhea` 预设、`shadcn/typeset` 零优先级流式排版、7 套 WCAG AA 校验的 OKLCH 中性色盘（明暗双套）、离线 Geist 可变字体与系统字体枚举、完整 `zh-CN` / `en-US` 双语；支持多窗口共享 Host、系统托盘、三形态 Windows 打包（NSIS 安装包 / 单文件便携版 / 绿色 `.zip`）与多形态 SHA-512 更新器 |
+| 模型与协议 | 使用自己的模型服务，支持 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages 与 Google Gemini，提供协议选择、思考强度、自动重试、用量与上下文检查 |
+| 任务执行 | 支持规划、手动确认、工作区自动、Guardian 自动审查与完全访问。运行中可插话、排队或停止。回到检查点默认只回退对话，同时恢复文件需要另选 |
+| 代码工作台 | 会话分屏、全文搜索、文件树、CodeMirror 轻编辑、诊断、Diff 行内批注、Git 暂存与提交、分支与工作树、交互终端与后台命令 |
+| 阅读与预览 | 离线渲染数学公式和 Mermaid 图表，支持图片预览、HTML / SVG Artifact 与独立分区的内置浏览器 |
+| 协作与扩展 | 子 Agent、Swarm 消息板和任务看板、项目记忆、Skills、MCP、Hooks、可信扩展热重载，以及 [ACP](extensions/acp/README.md)、[消息渠道](extensions/channels/README.md)和[定时任务](extensions/schedules/README.md) |
+| 远程与移动端 | 远程服务默认关闭。开启后可通过一次性配对码连接浏览器或手机。Android 也提供独立的本机后端 |
+| 界面与分发 | 明暗主题、中英文、键盘操作、多窗口共享 Host 与系统托盘。只有通过验证的 Windows 安装版更新才提供自动安装，其他渠道手动下载 |
 
 ## 架构概览
 
 桌面端由三个职责分离的进程组成，详见[架构地图](docs/architecture.md)：
 
 - **Electron 主进程（[`apps/desktop`](apps/desktop/README.md)）**：负责单实例、多窗口、托盘、系统原生对话框、`safeStorage` 凭据加解密、内置浏览器 `WebContentsView`、Electron Fuses 加固与更新器，不含业务逻辑。
-- **Host 进程（[`apps/host`](apps/host/README.md)）**：独立 Node `utilityProcess`（亦可独立以无界面守护进程运行），内置 Cordis 插件上下文与 SQLite 数据库，承载全部 36 个 Host 插件。
-- **沙箱渲染进程与客户端**：桌面 GUI 运行在开启 `sandbox` 与 `contextIsolation` 的渲染进程中，承载 37 个桌面 GUI 插件与 7 个共享库（`packages/`），仅通过 MessagePort 上的 JSON-RPC 2.0 访问 Host；轻量 Web 端（[`apps/web`](apps/web/README.md)）与 Android 端（[`apps/android`](apps/android/README.md)）经 WebSocket / WSS 复用同一套 JSON-RPC 协议。
+- **Host 进程** 由 [Node 入口](apps/host/README.md)装配 Cordis 插件，管理工作区、SQLite 会话、模型、工具与审批。它也可以独立运行。
+- **渲染进程** 使用 React 和桌面 GUI 插件，经 MessagePort 上的 JSON-RPC 与 Host 通信。[Web](apps/web/README.md) 与 [Android 远程端](apps/android/README.md)通过 WebSocket 访问允许远程调用的方法。
 
 ## 快速开始
 
 ### 运行环境
 
 - Windows 10 / 11 x64（桌面主线）
-- Node.js `24.23.0`（与 `.node-version` 及 Electron `45.6.1` 内嵌版本一致）
-- `pnpm@12.21.0`（见 `packageManager` 字段）
-- Python 3（仅文档链接检查脚本 `scripts/check-docs.py` 需要）
-- JDK 21 与 Android SDK 37.2（`minSdk 34` / `targetSdk 36`，仅构建 `apps/android` 需要）
+- Node.js 与 pnpm 版本分别见 [`.node-version`](.node-version) 和 [`package.json`](package.json) 的 `packageManager` 字段
+- 文档链接检查需要 Python 3，原生 Android 构建需要 JDK 21 和[工程指定的 Android SDK](apps/android/app/build.gradle.kts)
 
 ### 安装与开发
 
-在任意干净克隆环境（具备 Node `24.23.0` 与 `pnpm` 的 PowerShell 终端）中即可直接安装运行；本仓库维护者的多版本工具链与 F 盘缓存约定见[开发流程](docs/development.md)（`scripts/env.ps1` 为可选）。
+以下为 Windows PowerShell 示例。维护者先按[开发流程](docs/development.md)加载本机环境脚本。其他开发者可直接使用已安装的 Node.js 与 pnpm，将示例中的 F 盘路径替换为自己的开发目录。启动前确认 `SOKAMI_HOME` 未指向日常使用的数据。
 
 ```powershell
-# 可选：若按 docs/development.md 配置了本地多版本工具链与 F 盘缓存，先载入环境脚本
+# 本仓库维护环境使用以下两行，其他环境可跳过
+# $env:SOKAMI_PNPM_STORE_DIR = "F:\work\sokami\cache\pnpm-store"
 # . .\scripts\env.ps1
 
-# 未加载 env.ps1 时必填：指定开发态隔离数据目录（或设置 SOKAMI_HOME），防止误用安装版 ~/.sokami
-$env:SOKAMI_DEV_DATA_ROOT = "$env:TEMP\sokami-dev-data"
+$env:SOKAMI_DEV_DATA_ROOT = "F:\work\sokami\dev"
+Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
 
 # 安装依赖并确保 Electron 可执行文件就绪
 pnpm install --frozen-lockfile
@@ -73,13 +78,10 @@ pnpm typecheck
 pnpm test
 node --test extensions/acp/src/acp.test.ts extensions/channels/src/channels.test.ts extensions/schedules/src/schedules.test.ts
 
-# 文档相对路径与锚点检查（报告写入临时目录；无 .references/ 时自动跳过或显式传 --skip-missing-references）
+# 校验文档链接和锚点
 python -I -X utf8 scripts/check-docs.py . "$env:TEMP\sokami-docs-report.json" --skip-missing-references
 
-# 严格校验并生成 licenses.json，构建轻量 Web 端，并生成 Windows x64 三形态产物：
-# apps/desktop/release/Sokami-Setup-0.1.0.exe
-# apps/desktop/release/Sokami-0.1.0-Portable.exe
-# apps/desktop/release/Sokami-0.1.0-win.zip 与 latest.yml
+# 将 Windows 产物写入 apps/desktop/release/
 pnpm package:win
 ```
 
@@ -91,7 +93,7 @@ pnpm --filter @sokami/app-web build
 
 # 启动独立无界面 Host 并输出一次性 8 位配对码（默认仅监听 127.0.0.1:7420）
 # 如需保存加密模型 API Key，请设置环境变量 SOKAMI_MASTER_KEY 或传入 --key-file <path>（首次可加 --init-key-file）；未配置时凭据存储 fail-closed 禁用
-pnpm host:headless --enable-remote --print-pairing-code
+pnpm host:headless --home "F:\work\sokami\dev-headless" --enable-remote --print-pairing-code
 ```
 
 ### Android 原生端
@@ -108,6 +110,7 @@ Set-Location apps\android
 | 当前状态与近期验证 | [当前状态](docs/STATUS.md) |
 | 产品定位与路线图 | [产品概览](docs/product/overview.md)、[路线图](docs/product/roadmap.md) |
 | 系统架构与子系统 | [架构地图](docs/architecture.md)、[子系统](docs/subsystems/README.md) |
+| 平台、安装与验收 | [发布与更新](docs/releases.md)、[测试](docs/testing.md)、[验证记录](docs/remediation-validation.md) |
 | 安全基线 | [安全基线](docs/subsystems/security.md) |
 | 单元契约 README | [应用](apps/README.md)、[库](packages/README.md)、[插件](plugins/README.md)、[组合](profiles/README.md)、[ACP 扩展](extensions/acp/README.md)、[Channels 扩展](extensions/channels/README.md)、[Schedules 扩展](extensions/schedules/README.md) |
 | 视觉与界面规范 | [设计](docs/design/README.md)、[桌面视觉系统](packages/ui-desktop/README.md) |
