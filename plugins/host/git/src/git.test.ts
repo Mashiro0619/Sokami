@@ -67,6 +67,32 @@ function makeRepoHarness() {
   };
 }
 
+test("empty Git patches do not synthesize additions for clean, staged-only or ignored files", async () => {
+  const h = makeRepoHarness();
+  try {
+    const diff = (path: string) => h.service.diff(h.projectId, path, false);
+    assert.equal((await diff("sample.txt")).kind, "empty");
+    writeFileSync(join(h.repoDir, "sample.txt"), "staged only\n");
+    await h.service.stage(h.projectId, { paths: ["sample.txt"] });
+    assert.equal((await diff("sample.txt")).kind, "empty");
+    writeFileSync(join(h.repoDir, ".gitignore"), "ignored.txt\n");
+    writeFileSync(join(h.repoDir, "ignored.txt"), "ignored\n");
+    assert.equal((await diff("ignored.txt")).kind, "empty");
+    writeFileSync(join(h.repoDir, "new [1].txt"), "new\r\n");
+    assert.deepEqual((await diff("new [1].txt")).hunks[0]?.lines, ["+new"]);
+    writeFileSync(join(h.repoDir, "binary.bin"), Buffer.from([0, 1]));
+    assert.equal((await diff("binary.bin")).kind, "binary");
+    const big = join(h.repoDir, "large.txt");
+    writeFileSync(big, "a".repeat(2 * 1024 * 1024 + 1));
+    const result = await diff("large.txt");
+    assert.equal(result.kind, "too_large");
+    assert.equal(result.size, result.limit + 1);
+    assert.equal(result.absolutePath, big);
+  } finally {
+    h.cleanup();
+  }
+});
+
 test("host-git supports hunk-level stage/unstage, AI commit generation, commit, branch switch, and Windows-safe worktree removal", async () => {
   const h = makeRepoHarness();
   try {

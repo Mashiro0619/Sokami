@@ -1,5 +1,7 @@
 # @sokami/host-git
 
+`git/diff` 返回 `text`、`empty`、`binary` 或 `too_large`。未暂存补丁为空时，通过 `git ls-files --others --exclude-standard -z` 核对指定路径。只有实际未跟踪文件才生成整份新增预览。超过 2 MiB 时返回大小、预览上限和经工作树边界验证的绝对路径，供本地外部编辑器打开。
+
 清理工作树时，`git/prepareWorktreeRemoval` 的 `onCheck` 检查在预检和实际移除前执行。检查期间新增的未保存文件和后台任务也会阻止清理。
 
 普通移除和托管工作树清理都在仓库写锁内发出 `git/prepareWorktreeRemoval`。会话、已注册项目、交互终端和后台任务可登记占用，拒绝时返回 `git.worktree_busy` 和占用清单。传入 `force` 不能绕过占用。清理仍有绑定的工作树时，`git/cleanupManagedWorktree` 必须提供 `ownerSessionId`。移除成功由 Host 解除所有者绑定，失败则保留。

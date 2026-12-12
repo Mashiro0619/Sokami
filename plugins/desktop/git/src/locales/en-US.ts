@@ -18,6 +18,8 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"git"> = {
   "git.empty.selectFile": "Select a file on the left to view diffs or stage hunks.",
   "git.empty.binaryDiff": "Text diff preview is unavailable for binary files.",
   "git.empty.emptyDiff": "No diff lines to display for this file.",
+  "git.empty.tooLarge": "This untracked file is {size} bytes. The preview limit is {limit} bytes.",
+  "git.diff.openExternal": "Open in external editor",
   "git.branch.detached": "Detached HEAD ({sha})",
   "git.branch.current": "Current",
   "git.branch.switch": "Checkout",

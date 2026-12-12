@@ -38,12 +38,14 @@ export interface GitDiffHunk {
   readonly hash: string;
 }
 
-export interface GitDiffResult {
+export type GitDiffResult = {
   readonly path: string;
   readonly staged: boolean;
-  readonly binary: boolean;
   readonly hunks: readonly GitDiffHunk[];
-}
+} & (
+  | { readonly kind: "text" | "binary" | "empty" }
+  | { readonly kind: "too_large"; readonly size: number; readonly limit: number; readonly absolutePath: string }
+);
 
 export interface GitBranchInfo {
   readonly name: string;

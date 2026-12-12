@@ -108,6 +108,7 @@ export interface GitPanelActions {
   ): Promise<{ path: string; projectId?: ProjectId }>;
   removeWorktree(projectId: ProjectId, path: string, force?: boolean): Promise<void>;
   openInEditor(projectId: ProjectId, relPath: string): void;
+  openExternal(path: string): void;
 }
 
 export interface GitPanelTabDeps {
@@ -237,6 +238,7 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
   const [worktreesList, setWorktreesList] = useState<readonly GitWorktreeInfo[]>([]);
   const [selectedFile, setSelectedFile] = useState<SelectedGitFile | null>(null);
   const [diffResult, setDiffResult] = useState<GitDiffResult | null>(null);
+  const [diffError, setDiffError] = useState<string | null>(null);
   const [diffMode, setDiffMode] = useState<DiffViewMode>("unified");
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [loadingDiff, setLoadingDiff] = useState(false);
@@ -349,11 +351,13 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
 
   // Load diff whenever selected file or status changes.
   useEffect(() => {
+    const seq = ++diffSeqRef.current;
+    setDiffError(null);
     if (projectId === null || !connected || selectedFile === null || status === null || !status.isRepo) {
       setDiffResult(null);
+      setLoadingDiff(false);
       return;
     }
-    const seq = ++diffSeqRef.current;
     setLoadingDiff(true);
     void actions
       .diff(projectId, selectedFile.path, selectedFile.staged)
@@ -363,7 +367,7 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
       .catch((error: unknown) => {
         if (seq === diffSeqRef.current) {
           setDiffResult(null);
-          toast.error(formatGitError(t, error));
+          setDiffError(formatGitError(t, error));
         }
       })
       .finally(() => {
@@ -894,7 +898,29 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
                         <div className="flex flex-1 items-center justify-center">
                           {loadingDiffSlow ? <Spinner className="size-4" /> : null}
                         </div>
-                      ) : diffResult?.binary === true ? (
+                      ) : diffError !== null ? (
+                        <div role="alert" className="break-words p-3 text-xs text-destructive">
+                          {diffError}
+                        </div>
+                      ) : diffResult?.kind === "too_large" ? (
+                        <Empty className="flex-1 border-0">
+                          <EmptyHeader>
+                            <EmptyDescription className="text-xs">
+                              {t("git.empty.tooLarge", {
+                                size: diffResult.size.toLocaleString(),
+                                limit: diffResult.limit.toLocaleString(),
+                              })}
+                            </EmptyDescription>
+                          </EmptyHeader>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => actions.openExternal(diffResult.absolutePath)}
+                          >
+                            {t("git.diff.openExternal")}
+                          </Button>
+                        </Empty>
+                      ) : diffResult?.kind === "binary" ? (
                         <Empty className="flex-1 border-0">
                           <EmptyHeader>
                             <EmptyDescription className="text-xs">{t("git.empty.binaryDiff")}</EmptyDescription>

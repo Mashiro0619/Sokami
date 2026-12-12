@@ -166,6 +166,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     removeWorktree: async (projectId, path, force) => {
       await host.request("git/removeWorktree", { projectId, path, ...(force !== undefined ? { force } : {}) });
     },
+    openExternal: (path) => panel.openInPreferredIde(path),
     openInEditor: (projectId, relPath) => {
       files.openFile(projectId, relPath);
     },

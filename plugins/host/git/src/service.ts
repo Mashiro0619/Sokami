@@ -552,51 +552,51 @@ export class GitService extends Service {
     }
 
     if (res.stdout.trim() === "" && !staged) {
-      // Check if untracked file: synthesize pure-addition hunk so users can inspect untracked files right in Git panel!
-      const abs = resolve(root, filePath);
-      if (await isSafeContainedFile(root, abs)) {
-        const info = await stat(abs).catch(() => null);
-        if (info?.isFile()) {
-          if (info.size > MAX_UNTRACKED_DIFF_BYTES) {
-            return { path: filePath, staged: false, binary: true, hunks: [] };
-          }
-          const bytes = await readFile(abs).catch(() => null);
-          if (bytes !== null) {
-            const isBin = bytes.subarray(0, 8192).includes(0);
-            if (isBin) {
-              return { path: filePath, staged: false, binary: true, hunks: [] };
-            }
-            const text = bytes.toString("utf8").replace(/\r\n/g, "\n");
-            const lines = text === "" ? [] : text.endsWith("\n") ? text.slice(0, -1).split("\n") : text.split("\n");
-            const addedLines = lines.map((line) => `+${line}`);
-            return {
-              path: filePath,
-              staged: false,
-              binary: false,
-              hunks:
-                addedLines.length === 0
-                  ? []
-                  : [
-                      {
-                        oldStart: 0,
-                        oldLines: 0,
-                        newStart: 1,
-                        newLines: addedLines.length,
-                        lines: addedLines,
-                        hash: computeHunkHash(`@@ -0,0 +1,${addedLines.length} @@`, addedLines),
-                      },
-                    ],
-            };
-          }
-        }
-      }
+      // Only synthesize additions for the exact untracked path. A clean tracked file and an ignored file both produce no patch.
+      const others = await runGit(
+        ["--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--", filePath],
+        { cwd: root, readOnly: true },
+      );
+      if (others.code !== 0)
+        throw new SokamiError(GitErrorCode.commandFailed, cleanGitErr(others.stderr, "git ls-files failed"));
+      if (others.stdout !== `${filePath}\0`) return { path: filePath, staged, kind: "empty", hunks: [] };
+      const absolutePath = resolve(root, filePath);
+      if (!(await isSafeContainedFile(root, absolutePath)))
+        throw new SokamiError(GitErrorCode.invalidArgs, "The selected file is unavailable or outside the worktree");
+      const info = await stat(absolutePath);
+      if (!info.isFile()) return { path: filePath, staged, kind: "empty", hunks: [] };
+      const limit = MAX_UNTRACKED_DIFF_BYTES;
+      if (info.size > limit)
+        return { path: filePath, staged, kind: "too_large", size: info.size, limit, absolutePath, hunks: [] };
+      const bytes = await readFile(absolutePath);
+      if (bytes.byteLength > limit)
+        return { path: filePath, staged, kind: "too_large", size: bytes.byteLength, limit, absolutePath, hunks: [] };
+      if (bytes.subarray(0, 8192).includes(0)) return { path: filePath, staged, kind: "binary", hunks: [] };
+      const text = bytes.toString("utf8").replace(/\r\n/g, "\n");
+      if (!text) return { path: filePath, staged, kind: "empty", hunks: [] };
+      const lines = (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n").map((line) => `+${line}`);
+      return {
+        path: filePath,
+        staged,
+        kind: "text",
+        hunks: [
+          {
+            oldStart: 0,
+            oldLines: 0,
+            newStart: 1,
+            newLines: lines.length,
+            lines,
+            hash: computeHunkHash(`@@ -0,0 +1,${lines.length} @@`, lines),
+          },
+        ],
+      };
     }
 
     const parsed = parseUnifiedPatch(res.stdout);
     return {
       path: filePath,
       staged,
-      binary: parsed.binary,
+      kind: parsed.binary ? "binary" : parsed.hunks.length === 0 ? "empty" : "text",
       hunks: parsed.hunks.map((item) => item.hunk),
     };
   }

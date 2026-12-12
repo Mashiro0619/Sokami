@@ -17,6 +17,8 @@ export const zhCN = {
   "git.empty.selectFile": "选择左侧列表中的文件以查看差异或按块暂存。",
   "git.empty.binaryDiff": "二进制文件暂不支持文本差异预览。",
   "git.empty.emptyDiff": "该文件当前没有可显示的差异内容。",
+  "git.empty.tooLarge": "未跟踪文件共 {size} 字节，超出预览上限 {limit} 字节。",
+  "git.diff.openExternal": "在外部编辑器打开",
   "git.branch.detached": "游离 HEAD（{sha}）",
   "git.branch.current": "当前",
   "git.branch.switch": "切换",
