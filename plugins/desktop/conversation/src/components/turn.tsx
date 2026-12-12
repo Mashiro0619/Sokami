@@ -27,7 +27,7 @@ import {
   TraceTitle,
 } from "@sokami/ui-desktop/components/trace";
 import { Bot, ChevronRight, CircleAlert, FilePenLine, FolderSearch, Layers, Terminal } from "lucide-react";
-import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { TurnItems, TurnItemsKey } from "../items-source.ts";
 import type { PerformanceUsageMode, ThinkingDisplayMode } from "../settings.ts";
 import type { ConversationItemProps, ConversationTurnFooterProps } from "../slots.ts";
@@ -193,6 +193,7 @@ function traceSummaryLabel(summary: TraceSegmentSummary, t: Translate): string {
 }
 
 function TraceEntriesList({
+  readingKey,
   entries,
   showIcons,
   traceOpen,
@@ -201,6 +202,7 @@ function TraceEntriesList({
   formatDuration,
   renderOne,
 }: {
+  readingKey?: string;
   entries: readonly TraceEntry[];
   showIcons: boolean;
   traceOpen: Readonly<Record<string, boolean>>;
@@ -210,7 +212,7 @@ function TraceEntriesList({
   renderOne(item: Item, renderMode?: ItemRenderMode): ReactNode;
 }) {
   return (
-    <Trace>
+    <Trace data-reading-item={readingKey}>
       {entries.map((entry) =>
         entry.kind === "toolGroup" ? (
           <ToolGroupRow
@@ -258,6 +260,7 @@ function TraceSegmentView({
   if (!segment.shouldAutoCollapse) {
     return (
       <TraceEntriesList
+        readingKey={segment.key}
         entries={segment.entries}
         showIcons={showIcons}
         traceOpen={traceOpen}
@@ -279,7 +282,7 @@ function TraceSegmentView({
   const showDuration = segment.summary.totalDurationMs >= 1000;
 
   return (
-    <Trace>
+    <Trace data-reading-item={segment.key}>
       <TraceCollapsible open={open} onOpenChange={(next) => onTraceOpenChange(segment.key, next)}>
         <TraceCollapsibleTrigger>
           <TraceLine status={hasErrors ? "error" : undefined}>
@@ -367,8 +370,8 @@ function DeferredItem({ item, turnId, context }: { item: Item; turnId: TurnId; c
 }
 
 /** Renders the items in the order they were produced, collapsing settled multi-step thinking & tool traces cleanly. */
-export function Turn(props: TurnProps) {
-  const { sessionId, turn, last, connected, retry, fork, t, inlineMarkers = [], expandTracesNonce } = props;
+export const Turn = memo(function Turn(props: TurnProps) {
+  const { sessionId, turn, last, connected, retry, fork, t, inlineMarkers, expandTracesNonce } = props;
   const items = props.useItems({ sessionId, ids: turn.itemIds, structure: true });
   const segments = useMemo(
     () => groupTurnItems(items, turn.status, inlineMarkers),
@@ -408,7 +411,7 @@ export function Turn(props: TurnProps) {
   const footer = items.some((item) => item?.deferred !== undefined)
     ? { ...computedFooter, copy: false }
     : computedFooter;
-  const turnUsage = turn.status === "running" ? null : summarizeTurnUsage(items);
+  const turnUsage = useMemo(() => (turn.status === "running" ? null : summarizeTurnUsage(items)), [turn.status, items]);
   const mine = retry !== null && retry.turnId === turn.id ? retry : null;
   // The fork after this turn; the one before a message of it belongs to that message.
   const forked = fork !== null && fork.turnId === turn.id && fork.cut === "after" ? fork : null;
@@ -482,7 +485,7 @@ export function Turn(props: TurnProps) {
                   renderOne={renderOne}
                 />
               ) : segment.kind === "collab" ? (
-                <Trace key={segment.key}>
+                <Trace key={segment.key} data-reading-item={segment.key}>
                   {segment.items.map((toolItem) => (
                     <Fragment key={toolItem.id}>{renderOne(toolItem, "all")}</Fragment>
                   ))}
@@ -490,7 +493,7 @@ export function Turn(props: TurnProps) {
               ) : segment.kind === "markers" ? (
                 <SessionSwitchMarkerGroup key={segment.key} markers={segment.markers} t={t} />
               ) : (
-                <div key={segment.item.id} className="min-w-0 empty:hidden">
+                <div key={segment.item.id} data-reading-item={segment.item.id} className="min-w-0 empty:hidden">
                   {renderOne(segment.item, segment.renderMode)}
                 </div>
               ),
@@ -569,7 +572,7 @@ export function Turn(props: TurnProps) {
       </ContextMenu>
     </TurnCitationsContext.Provider>
   );
-}
+});
 
 export interface ReplacedTurnsProps extends TurnContext {
   /** The retried turns one turn stands for, oldest first. */

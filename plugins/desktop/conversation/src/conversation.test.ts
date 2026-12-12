@@ -528,6 +528,21 @@ test("the project location: a registered project, a removed one, none", () => {
   assert.deepEqual(splitPath("name"), { head: "", tail: "name" });
 });
 
+test("the reading anchor tracks a message within a turn even when the absolute position is unchanged", () => {
+  const store = createConversationViewStore();
+  const id = newId("ses");
+  const turnId = newId("trn");
+  const item = { key: newId("itm"), offset: 12 };
+  const saved = { top: 900, following: false, anchor: { turnId, offset: 160, item } };
+  store.actions.setScroll(id, saved);
+  const before = store.getSnapshot();
+  store.actions.setScroll(id, { ...saved, anchor: { ...saved.anchor, item: { ...item } } });
+  assert.equal(store.getSnapshot(), before);
+  const moved = { ...saved, anchor: { ...saved.anchor, item: { ...item, offset: 38 } } };
+  store.actions.setScroll(id, moved);
+  assert.equal(store.getSnapshot().sessions[id]?.scroll, moved);
+});
+
 test("the view store keeps what is expanded per session and tells nobody when nothing changes", () => {
   const store = createConversationViewStore();
   const { actions } = store;

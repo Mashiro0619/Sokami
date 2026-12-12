@@ -1398,6 +1398,34 @@ test("older pages merge split turns without replacing the active suffix or regre
   assert.equal(h.model.getItem(h.sessionId, end.id), end);
 });
 
+test("an unchanged subscription keeps the paged view and still resumes its own stream cursor", async () => {
+  const cursor = { generation: 2, beforeSeq: 7 };
+  const exchangeA = exchange("before", "A");
+  const h = await opened({ seq: 12, turns: [exchangeA], olderCursor: cursor, turnOffset: 20 });
+  const current = () => h.model.currentSource.getSnapshot().view;
+  const cached = current();
+  h.model.resubscribe();
+  await h.subscribed({ seq: 12, turns: [], subscriptionCursor: 5 });
+  assert.equal(current(), cached);
+  const active = turn({ status: "running" });
+  h.model.applyTurnStarted({ sessionId: h.sessionId, turn: active, seq: 13, subscriptionCursor: 6 });
+  assert.equal(current()?.turns.at(-1)?.id, active.id);
+  assert.equal(current()?.olderCursor, cursor);
+  assert.equal(current()?.turnOffset, 20);
+});
+
+test("same-sequence metadata and live turn replacements remain authoritative", async () => {
+  const h = await opened({ seq: 12, turns: [exchange("before", "A")] });
+  const next = exchange("live", "B", { status: "running" });
+  const todos = { todos: [], updatedAt: 1, turnId: next.turn.id, callId: "call-1" };
+  h.model.resubscribe();
+  await h.subscribed({ seq: 12, turns: [], todos });
+  assert.equal(h.model.currentSource.getSnapshot().view?.todos, todos);
+  h.model.resubscribe();
+  await h.subscribed({ seq: 12, turns: [next], todos });
+  assert.equal(h.model.currentSource.getSnapshot().view?.turns.at(-1)?.id, next.turn.id);
+});
+
 test("the same cursor retries after failure and stale history restarts only its subscription", async () => {
   const cursor = { generation: 2, beforeSeq: 7 };
   const h = await opened({ seq: 12, turns: [exchange("before", "A")], olderCursor: cursor });

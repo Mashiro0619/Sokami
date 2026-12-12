@@ -12,7 +12,12 @@ export interface ScrollState {
   readonly top: number;
   /** The view was following the end. */
   readonly following: boolean;
-  readonly anchor?: { turnId: TurnId; offset: number };
+  readonly anchor?: {
+    turnId: TurnId;
+    offset: number;
+    /** The visible message or trace is more stable than the top of its turn when preceding content reflows. */
+    item?: { key: string; offset: number };
+  };
   readonly viewport?: VirtualWindow;
 }
 
@@ -122,7 +127,10 @@ export function createConversationViewStore() {
           session.scroll?.top === scroll.top &&
           session.scroll.following === scroll.following &&
           session.scroll.anchor?.turnId === scroll.anchor?.turnId &&
-          session.scroll.anchor?.offset === scroll.anchor?.offset
+          session.scroll.anchor?.offset === scroll.anchor?.offset &&
+          session.scroll.anchor?.item?.key === scroll.anchor?.item?.key &&
+          session.scroll.anchor?.item?.offset === scroll.anchor?.item?.offset &&
+          session.scroll.viewport === scroll.viewport
             ? session
             : { ...session, scroll },
         ),

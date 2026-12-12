@@ -205,6 +205,17 @@ function byActivity(a: SessionSummary, b: SessionSummary): number {
   return b.lastActivityAt - a.lastActivityAt || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
 }
 
+function sameHistoryMetadata(view: SessionView, content: SessionContent): boolean {
+  const values = (snapshot: SessionView | SessionContent) => [
+    snapshot.stats,
+    snapshot.todos,
+    snapshot.forkedFrom,
+    snapshot.compactions,
+    snapshot.markers,
+  ];
+  return JSON.stringify(values(view)) === JSON.stringify(values(content));
+}
+
 function sameTarget(a: Target | null, b: Target): boolean {
   if (a === null || a.kind !== b.kind) return false;
   return a.kind === "session"
@@ -489,7 +500,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
         : cached;
     views.set(sessionId, shown);
     evictOldViews();
-    syncStores(panesStore.getSnapshot());
+    if (shown !== cached) syncStores(panesStore.getSnapshot());
 
     const incremental = !fresh && cached?.status === "ready" && cached.seq > 0;
     entry.buffer = [];
@@ -529,21 +540,31 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
         entry.buffer = [];
         entry.live = true;
         entry.cursor = content.subscriptionCursor ?? 0;
-        setView({
-          sessionId,
-          status: "ready",
-          error: null,
-          seq: content.seq,
-          turns,
-          ...(olderCursor ? { olderCursor } : {}),
-          ...(turnOffset ? { turnOffset } : {}),
-          ...(before?.ownTurnId ? { ownTurnId: before.ownTurnId } : {}),
-          ...(content.compactions === undefined ? {} : { compactions: content.compactions }),
-          ...(content.markers === undefined ? {} : { markers: content.markers }),
-          ...(content.todos === undefined ? {} : { todos: content.todos }),
-          stats: content.stats ?? null,
-          forkedFrom: content.forkedFrom ?? null,
-        });
+        // A live turn can be replaced without advancing the event sequence. Only reuse
+        // an empty delta when the bounded response metadata also agrees with the mirror.
+        const unchanged =
+          current &&
+          current.seq === content.seq &&
+          content.turns.length === 0 &&
+          !current.loadingOlder &&
+          !current.olderError &&
+          sameHistoryMetadata(current, content);
+        if (!unchanged)
+          setView({
+            sessionId,
+            status: "ready",
+            error: null,
+            seq: content.seq,
+            turns,
+            ...(olderCursor ? { olderCursor } : {}),
+            ...(turnOffset ? { turnOffset } : {}),
+            ...(before?.ownTurnId ? { ownTurnId: before.ownTurnId } : {}),
+            ...(content.compactions === undefined ? {} : { compactions: content.compactions }),
+            ...(content.markers === undefined ? {} : { markers: content.markers }),
+            ...(content.todos === undefined ? {} : { todos: content.todos }),
+            stats: content.stats ?? null,
+            forkedFrom: content.forkedFrom ?? null,
+          });
         for (const update of buffered) {
           if (entry.generation !== generation) break;
           if (update.cursor !== undefined ? update.cursor > entry.cursor : update.seq > content.seq) update.apply();

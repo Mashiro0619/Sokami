@@ -15,7 +15,7 @@ import {
 } from "@sokami/ui-desktop/components/message-scroller";
 import { useVirtualRows } from "@sokami/ui-desktop/hooks/use-virtual-rows";
 import { cn } from "@sokami/ui-desktop/lib/utils";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { findRevealTargetTurn, forkBoundary, partitionSessionMarkers, turnEntries } from "../turn-view.ts";
 import type { RevealTarget, ScrollState } from "../view-store.ts";
 import { CompactionMarker } from "./compaction-marker.tsx";
@@ -26,6 +26,21 @@ import { ReplacedTurns, Turn, type TurnContext } from "./turn.tsx";
 
 /** How close to the end still counts as being there; the same number the scroller is given. */
 export const SCROLL_EDGE_THRESHOLD = 24;
+
+const NO_COMPACTIONS: readonly CompactionEntry[] = [];
+const NO_MARKERS: readonly SessionMarker[] = [];
+
+function visibleReadingItem(row: HTMLElement, top: number) {
+  for (const element of row.querySelectorAll<HTMLElement>("[data-reading-item]")) {
+    const box = element.getBoundingClientRect();
+    const key = element.dataset.readingItem;
+    if (key && box.height > 0 && box.bottom > top) {
+      // In the gap before an item, keep the turn heading or marker visible instead.
+      return box.top <= top ? { key, offset: top - box.top } : undefined;
+    }
+  }
+  return undefined;
+}
 
 const ANNOUNCEMENT = {
   completed: "conversation.status.announceCompleted",
@@ -105,8 +120,8 @@ export function Transcript(props: TranscriptProps) {
     history,
     onReadOlder,
     turns,
-    compactions = [],
-    markers = [],
+    compactions = NO_COMPACTIONS,
+    markers = NO_MARKERS,
     supersededOpen,
     savedScroll,
     origin,
@@ -173,14 +188,16 @@ export function Transcript(props: TranscriptProps) {
 
   // A control that goes away once it is pressed ("to bottom", and "retry", whose turn is folded) would leave
   // the focus nowhere: it is handed to the scrolling region the control was in.
-  const focusRegion = (): void => viewport.current?.focus({ preventScroll: true });
-  const turnContext: TurnContext = {
-    ...context,
-    onRetry: (turnId) => {
-      context.onRetry(turnId);
+  const focusRegion = useCallback((): void => viewport.current?.focus({ preventScroll: true }), []);
+  const retry = context.onRetry;
+  const onRetry = useCallback(
+    (turnId: TurnId) => {
+      retry(turnId);
       focusRegion();
     },
-  };
+    [retry, focusRegion],
+  );
+  const turnContext: TurnContext = { ...context, onRetry };
 
   // The end of a turn is announced once; what streams in is not read out word by word.
   const [announcement, setAnnouncement] = useState("");
@@ -236,6 +253,8 @@ export function Transcript(props: TranscriptProps) {
     for (const entry of saved.measured) if (entry.index < row.index) offset += entry.size - estimate;
     return { window: saved, offset };
   });
+  // On a cache hit the visible rows are already measured. Defer neighbouring turns until after the reading view.
+  const overscan = useDeferredValue(1, initial ? 0 : 1);
   const rows = useVirtualRows({
     ...(initial ? { initial } : {}),
     count: entries.length,
@@ -244,7 +263,7 @@ export function Transcript(props: TranscriptProps) {
     rowHeight: estimate,
     anchorEnd: true,
     gap,
-    overscan: 1,
+    overscan,
     pinnedIndices: pinned,
     paddingStart,
     paddingEnd: compact ? 16 : 24,
@@ -302,10 +321,15 @@ export function Transcript(props: TranscriptProps) {
         // Dynamic Markdown and neighbouring rows settle after the first estimate.
         // Resolve the real anchor against the DOM until two frames agree, and
         // immediately yield to new scroll input instead of fighting the user.
+        // A restored row may be taller than its cached measurement. Its own delta is
+        // already accounted for by the item anchor below, including a reflow above it.
+        const adjust = rows.shouldAdjustScrollPositionOnItemSizeChange;
+        rows.shouldAdjustScrollPositionOnItemSizeChange = (row) => row.index < index;
         let frame = 0;
         let stable = 0;
         let attempts = 0;
         const cancel = () => {
+          rows.shouldAdjustScrollPositionOnItemSizeChange = adjust;
           cancelAnimationFrame(frame);
           viewportElement.removeEventListener("wheel", cancel);
           viewportElement.removeEventListener("keydown", cancel);
@@ -317,13 +341,23 @@ export function Transcript(props: TranscriptProps) {
             cancel();
             return;
           }
-          const item = viewportElement.querySelector<HTMLElement>(`[data-turn-id="${anchor.turnId}"]`);
-          if (item) {
+          const turn = viewportElement.querySelector<HTMLElement>(`[data-turn-id="${anchor.turnId}"]`);
+          if (turn) {
+            const item =
+              anchor.item && turn.querySelector<HTMLElement>(`[data-reading-item="${CSS.escape(anchor.item.key)}"]`);
+            const bounds = item?.getBoundingClientRect();
+            const top = viewportElement.getBoundingClientRect().top;
             const correction =
-              item.getBoundingClientRect().top - viewportElement.getBoundingClientRect().top + anchor.offset;
+              bounds?.height && anchor.item
+                ? bounds.top - top + Math.min(anchor.item.offset, bounds.height - 1)
+                : turn.getBoundingClientRect().top - top + anchor.offset;
             if (Math.abs(correction) > 1) {
               stable = 0;
               viewportElement.scrollTop += correction;
+            } else if (
+              Math.abs((rows.getVirtualItems().find((row) => row.index === index)?.size ?? 0) - turn.offsetHeight) > 1
+            ) {
+              stable = 0;
             } else if (++stable >= 2) {
               cancel();
               return;
@@ -338,7 +372,11 @@ export function Transcript(props: TranscriptProps) {
         viewportElement.addEventListener("wheel", cancel, { passive: true });
         viewportElement.addEventListener("keydown", cancel);
         viewportElement.addEventListener("pointerdown", cancel);
-        align();
+        // MessageScroller applies its default position in the parent's layout effect.
+        // Resolve our measured anchor after both layouts, before a scroll event can mount unrelated rows.
+        queueMicrotask(() => {
+          if (cancelRestoration.current === cancel) align();
+        });
       } else rows.scrollToOffset(saved.top, { behavior: "instant" });
     } else rows.scrollToEnd({ behavior: "instant" });
     initialized.current = true;
@@ -359,9 +397,10 @@ export function Transcript(props: TranscriptProps) {
       for (const row of viewportElement.querySelectorAll<HTMLElement>("[data-turn-id]")) {
         const rect = row.getBoundingClientRect();
         if (rect.bottom < top || !row.dataset.turnId) continue;
+        const item = visibleReadingItem(row, top);
         leave.current({
           ...saved,
-          anchor: { turnId: row.dataset.turnId as TurnId, offset: top - rect.top },
+          anchor: { turnId: row.dataset.turnId as TurnId, offset: top - rect.top, ...(item && { item }) },
           viewport: {
             width: viewportElement.clientWidth,
             height: viewportElement.clientHeight,
