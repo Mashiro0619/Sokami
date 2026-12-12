@@ -38,11 +38,14 @@ import {
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@sokami/ui-desktop/components/dialog";
 import { InputGroup, InputGroupAddon, InputGroupTextarea } from "@sokami/ui-desktop/components/input-group";
 import { Message, MessageContent, MessageFooter } from "@sokami/ui-desktop/components/message";
+import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { Details } from "@sokami/ui-desktop/composed/details";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
+import { useTextPreview } from "@sokami/ui-desktop/hooks/use-text-preview";
+import { readTextPages } from "@sokami/ui-desktop/lib/text-pages";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { ClipboardPaste, FileText, ImageIcon, Pencil, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -130,9 +133,7 @@ export function UserMessage({
   } | null>(null);
   const lightboxSeqRef = useRef(0);
   const [expandedPasteId, setExpandedPasteId] = useState<ResourceId | null>(null);
-  const [loadedPasteText, setLoadedPasteText] = useState<
-    Record<string, { status: "loading" | "ready" | "error"; text?: string }>
-  >({});
+  const [copyingPaste, setCopyingPaste] = useState(false);
   const text = useRef<HTMLDivElement>(null);
   const editTextarea = useRef<HTMLTextAreaElement>(null);
   const place = useStayInPlace<HTMLButtonElement>(open);
@@ -156,10 +157,15 @@ export function UserMessage({
     element.setSelectionRange(element.value.length, element.value.length);
   }, [editing]);
 
+  const attachments = item.type === "userMessage" ? (item.attachments ?? []) : [];
+  const expandedPaste =
+    expandedPasteId === null
+      ? undefined
+      : attachments.find((a) => a.resourceId === expandedPasteId && a.kind === "paste");
+  const preview = useTextPreview(expandedPaste, onReadResourceText, 32 * 1024);
   if (item.type !== "userMessage") return null;
   const editLabel = t("conversation.user.edit");
   const rewriteLabel = t("conversation.user.rewrite");
-  const attachments = item.attachments ?? [];
   const canEditInPlace = !turn.superseded && turn.executor === undefined;
   const inlineEditDisabled = !connected || sessionRunning || rewrite.pending;
   const primaryUsesInPlace = (editMessageMode === "in_place" || item.delivery === "steer") && canEditInPlace;
@@ -208,20 +214,20 @@ export function UserMessage({
     }
   };
 
-  const togglePaste = (att: UserAttachment): void => {
-    if (expandedPasteId === att.resourceId) {
-      setExpandedPasteId(null);
-      return;
+  const copyPaste = async (): Promise<boolean> => {
+    if (!expandedPaste || copyingPaste || typeof preview !== "object") return false;
+    if (preview.shownBytes === preview.totalBytes) return onCopy(preview.text);
+    setCopyingPaste(true);
+    try {
+      const full = await readTextPages(expandedPaste, onReadResourceText);
+      if (!full) {
+        toast.error(t("conversation.user.pasteLoadFailed"));
+        return false;
+      }
+      return await onCopy(full.text);
+    } finally {
+      setCopyingPaste(false);
     }
-    setExpandedPasteId(att.resourceId);
-    if (att.inlineText !== undefined || loadedPasteText[att.resourceId]?.status === "ready") return;
-    setLoadedPasteText((prev) => ({ ...prev, [att.resourceId]: { status: "loading" } }));
-    void onReadResourceText(att.resourceId).then((loaded) => {
-      setLoadedPasteText((prev) => ({
-        ...prev,
-        [att.resourceId]: loaded !== null ? { status: "ready", text: loaded } : { status: "error" },
-      }));
-    });
   };
 
   const contextMenuContent = (
@@ -289,7 +295,7 @@ export function UserMessage({
                 <AttachmentTrigger
                   aria-expanded={expandedPasteId === att.resourceId}
                   aria-label={t("conversation.user.attachmentPaste", { lines: att.lineCount ?? 0 })}
-                  onClick={() => togglePaste(att)}
+                  onClick={() => setExpandedPasteId(expandedPasteId === att.resourceId ? null : att.resourceId)}
                 />
               </Attachment>
             ) : (
@@ -304,51 +310,46 @@ export function UserMessage({
             ),
           )}
         </div>
-        {expandedPasteId !== null
-          ? (() => {
-              const att = attachments.find((a) => a.resourceId === expandedPasteId && a.kind === "paste");
-              if (att === undefined) return null;
-              const state = loadedPasteText[att.resourceId];
-              const body = att.inlineText ?? state?.text;
-              return (
-                <CodeBlock
-                  size="sm"
-                  variant={state?.status === "error" ? "destructive" : "default"}
-                  className="max-w-lg text-left"
-                >
-                  {body !== undefined ? (
-                    <>
-                      {body !== "" ? (
-                        <CodeBlockActions>
-                          <CodeBlockCopyButton
-                            value={body}
-                            copyLabel={t("conversation.user.copy")}
-                            copiedLabel={t("conversation.status.copied")}
-                            onCopyText={onCopy}
-                          />
-                        </CodeBlockActions>
-                      ) : null}
-                      <CodeBlockContent wrap className="max-h-56">
-                        {body.slice(0, 16_000)}
-                      </CodeBlockContent>
-                      {body.length > 16_000 ? (
-                        <CodeBlockFooter className="border-t border-border/60 text-xs text-muted-foreground">
-                          {t("conversation.user.pasteTruncated", { shown: 16_000, total: body.length })}
-                        </CodeBlockFooter>
-                      ) : null}
-                    </>
-                  ) : state?.status === "error" ? (
-                    <p className="px-2.5 py-2 text-xs text-destructive">{t("conversation.user.pasteLoadFailed")}</p>
-                  ) : (
-                    <div className="flex items-center gap-1.5 px-2.5 py-2 text-xs text-muted-foreground">
-                      <Spinner className="size-3.5" />
-                      <span>{t("conversation.user.pasteLoading")}</span>
-                    </div>
-                  )}
-                </CodeBlock>
-              );
-            })()
-          : null}
+        {expandedPaste ? (
+          <CodeBlock
+            size="sm"
+            key={expandedPaste.resourceId}
+            variant={preview === "error" ? "destructive" : "default"}
+            className="max-w-lg text-left"
+          >
+            {typeof preview === "object" ? (
+              <>
+                {preview.text !== "" ? (
+                  <CodeBlockActions>
+                    <CodeBlockCopyButton
+                      value={preview.text}
+                      disabled={copyingPaste}
+                      disabledLabel={t("conversation.user.pasteLoading")}
+                      copyLabel={t("conversation.user.copyPaste")}
+                      copiedLabel={t("conversation.status.copied")}
+                      onCopyText={copyPaste}
+                    />
+                  </CodeBlockActions>
+                ) : null}
+                <CodeBlockContent wrap className="max-h-56">
+                  {preview.text}
+                </CodeBlockContent>
+                {preview.shownBytes < preview.totalBytes ? (
+                  <CodeBlockFooter className="border-t border-border/60 text-xs text-muted-foreground">
+                    {t("conversation.user.pasteTruncated", { shown: preview.shownBytes, total: preview.totalBytes })}
+                  </CodeBlockFooter>
+                ) : null}
+              </>
+            ) : preview === "error" ? (
+              <p className="px-2.5 py-2 text-xs text-destructive">{t("conversation.user.pasteLoadFailed")}</p>
+            ) : (
+              <div className="flex items-center gap-1.5 px-2.5 py-2 text-xs text-muted-foreground">
+                <Spinner className="size-3.5" />
+                <span>{t("conversation.user.pasteLoading")}</span>
+              </div>
+            )}
+          </CodeBlock>
+        ) : null}
       </div>
     ) : null;
 

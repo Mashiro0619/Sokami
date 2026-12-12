@@ -8,6 +8,7 @@ import { Popover, PopoverContent } from "@sokami/ui-desktop/components/popover";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { Details } from "@sokami/ui-desktop/composed/details";
 import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
+import { readTextPages } from "@sokami/ui-desktop/lib/text-pages";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { CircleAlert, CornerDownLeft, ListPlus, Plus, Upload, X } from "lucide-react";
 import { type ClipboardEvent, type DragEvent, type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
@@ -647,8 +648,12 @@ export function Composer(props: ComposerProps) {
             t={t}
             onRemove={(resourceId) => props.onRemoveAttachment(target, resourceId)}
             onExpandPaste={async (att) => {
-              const raw = att.inlineText ?? (await props.onReadResourceText(att.resourceId));
-              if (raw === null) {
+              if (att.sizeBytes > INPUT_MAX_LENGTH * 3) {
+                toast(t("composer.attach.pasteTooLong"));
+                return;
+              }
+              const raw = (await readTextPages(att, props.onReadResourceText))?.text;
+              if (raw === undefined) {
                 toast.error(t("composer.attach.pasteLoadFailed"));
                 return;
               }
@@ -663,7 +668,7 @@ export function Composer(props: ComposerProps) {
               const joined =
                 fresh.text === "" ? raw : `${fresh.text.endsWith("\n") ? fresh.text : `${fresh.text}\n`}${raw}`;
               if (joined.length > INPUT_MAX_LENGTH) {
-                toast(t("composer.input.tooLong"));
+                toast(t("composer.attach.pasteTooLong"));
                 return;
               }
               props.onChange(target, joined, false);

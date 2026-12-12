@@ -13,6 +13,7 @@ import type { Project } from "@sokami/host-projects/protocol";
 import type { SessionLimits, SessionSummary, UserAttachment } from "@sokami/host-sessions/protocol";
 import type { Source } from "@sokami/store";
 import type { ArtifactDescriptor } from "@sokami/ui-desktop/composed/markdown";
+import type { ReadTextPage } from "@sokami/ui-desktop/lib/text-pages";
 import type { Outcome } from "./errors.ts";
 import type { TurnItems, TurnItemsKey } from "./items-source.ts";
 import type { EditMessageMode, PerformanceUsageMode, ThinkingDisplayMode } from "./settings.ts";
@@ -127,7 +128,7 @@ export interface UserItemInjected {
   /** Reads a data URL for an attached image resource (optionally downscaled for thumbnails). */
   onReadImageDataUrl(resourceId: ResourceId, maxDimension?: number): Promise<string | null>;
   /** Reads text preview for a large disk-backed paste attachment. */
-  onReadResourceText(resourceId: ResourceId): Promise<string | null>;
+  onReadResourceText: ReadTextPage<ResourceId>;
 }
 
 /** What the renderer of assistant messages is given. */

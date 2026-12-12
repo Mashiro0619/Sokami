@@ -33,7 +33,9 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"composer"> = 
   "composer.attach.pasteLoading": "Loading pasted content…",
   "composer.attach.pasteLoadFailed": "Could not read pasted content.",
   "composer.attach.pasteExpandToInput": "Expand into input",
-  "composer.attach.pasteTruncated": "Preview truncated to {shown} / {total} chars.",
+  "composer.attach.pasteTruncated": "Showing the first {shown} of {total} bytes.",
+  "composer.attach.pasteSize": "Large paste ({size})",
+  "composer.attach.pasteTooLong": "The full text exceeds the input limit. The paste is still attached.",
   "composer.attach.remove": "Remove attachment",
   "composer.attach.imagesUnsupported":
     "Current model does not support image input. Remove image attachments or switch models to send.",

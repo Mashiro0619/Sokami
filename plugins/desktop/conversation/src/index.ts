@@ -304,11 +304,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
               (res) => res.dataUrl,
               () => null,
             ),
-        onReadResourceText: (resourceId) =>
-          host.request("resource/readText", { resourceId, maxBytes: 128 * 1024 }).then(
-            (res) => res.text,
-            () => null,
-          ),
+        onReadResourceText: (resourceId, offsetBytes, maxBytes) =>
+          host.request("resource/readText", { resourceId, offsetBytes, maxBytes }).catch(() => null),
       }),
     },
     UserMessage,

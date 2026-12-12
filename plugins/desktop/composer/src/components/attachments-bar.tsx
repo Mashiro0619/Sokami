@@ -19,11 +19,11 @@ import { CodeBlock, CodeBlockContent, CodeBlockFooter } from "@sokami/ui-desktop
 import { ScrollArea } from "@sokami/ui-desktop/components/scroll-area";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import { useTextPreview } from "@sokami/ui-desktop/hooks/use-text-preview";
+import type { ReadTextPage } from "@sokami/ui-desktop/lib/text-pages";
 import { CircleAlert, ClipboardPaste, CornerDownLeft, FileText, ImageIcon, X } from "lucide-react";
 import { useState } from "react";
 import type { PendingAttachment } from "../view-store.ts";
-
-const PASTE_PREVIEW_LIMIT = 8000;
 
 export interface AttachmentsBarProps {
   readonly attachments: readonly UserAttachment[];
@@ -33,7 +33,7 @@ export interface AttachmentsBarProps {
   readonly t: Translate;
   onRemove(resourceId: ResourceId): void;
   onExpandPaste?(attachment: UserAttachment): Promise<void>;
-  onReadResourceText(resourceId: ResourceId): Promise<string | null>;
+  onReadResourceText: ReadTextPage<ResourceId>;
 }
 
 function formatBytes(bytes: number): string {
@@ -54,34 +54,12 @@ export function AttachmentsBar({
 }: AttachmentsBarProps) {
   const [expandedPasteId, setExpandedPasteId] = useState<ResourceId | null>(null);
   const [expandingId, setExpandingId] = useState<ResourceId | null>(null);
-  const [loadedText, setLoadedText] = useState<
-    Record<string, { status: "loading" | "ready" | "error"; text?: string }>
-  >({});
-
-  if (attachments.length === 0 && staging.length === 0) return null;
-
-  const togglePaste = (att: UserAttachment): void => {
-    if (expandedPasteId === att.resourceId) {
-      setExpandedPasteId(null);
-      return;
-    }
-    setExpandedPasteId(att.resourceId);
-    if (att.inlineText !== undefined || loadedText[att.resourceId]?.status === "ready") return;
-    setLoadedText((prev) => ({ ...prev, [att.resourceId]: { status: "loading" } }));
-    void onReadResourceText(att.resourceId).then((text) => {
-      setLoadedText((prev) => ({
-        ...prev,
-        [att.resourceId]: text !== null ? { status: "ready", text } : { status: "error" },
-      }));
-    });
-  };
-
   const expandedPaste =
     expandedPasteId === null
       ? undefined
       : attachments.find((att) => att.resourceId === expandedPasteId && att.kind === "paste");
-  const expandedState = expandedPaste === undefined ? undefined : loadedText[expandedPaste.resourceId];
-  const expandedPreview = expandedPaste === undefined ? undefined : (expandedPaste.inlineText ?? expandedState?.text);
+  const preview = useTextPreview(expandedPaste, onReadResourceText, 16 * 1024);
+  if (attachments.length === 0 && staging.length === 0) return null;
 
   return (
     <div className="flex flex-col gap-2 px-3 pt-2.5">
@@ -141,26 +119,22 @@ export function AttachmentsBar({
 
             if (att.kind === "paste") {
               const expanded = expandedPasteId === att.resourceId;
+              const label =
+                att.lineCount !== undefined && att.charCount !== undefined
+                  ? t("composer.attach.pasteChip", { lines: att.lineCount, chars: att.charCount })
+                  : t("composer.attach.pasteSize", { size: formatBytes(att.sizeBytes) });
               return (
                 <Attachment key={att.resourceId} size="sm" className="max-w-[min(100%,24rem)] min-w-0 flex-nowrap">
                   <AttachmentMedia>
                     <ClipboardPaste />
                   </AttachmentMedia>
                   <AttachmentContent>
-                    <AttachmentTitle>
-                      {t("composer.attach.pasteChip", {
-                        lines: att.lineCount ?? 0,
-                        chars: att.charCount ?? att.sizeBytes,
-                      })}
-                    </AttachmentTitle>
+                    <AttachmentTitle>{label}</AttachmentTitle>
                   </AttachmentContent>
                   <AttachmentTrigger
                     aria-expanded={expanded}
-                    aria-label={t("composer.attach.pasteChip", {
-                      lines: att.lineCount ?? 0,
-                      chars: att.charCount ?? att.sizeBytes,
-                    })}
-                    onClick={() => togglePaste(att)}
+                    aria-label={label}
+                    onClick={() => setExpandedPasteId(expanded ? null : att.resourceId)}
                   />
                   <AttachmentActions>
                     {onExpandPaste !== undefined ? (
@@ -233,19 +207,19 @@ export function AttachmentsBar({
       </ScrollArea>
 
       {expandedPaste !== undefined ? (
-        <CodeBlock size="sm" variant={expandedState?.status === "error" ? "destructive" : "default"}>
-          {expandedPreview !== undefined ? (
+        <CodeBlock size="sm" variant={preview === "error" ? "destructive" : "default"}>
+          {typeof preview === "object" ? (
             <>
               <CodeBlockContent wrap className="max-h-36 pb-2">
-                {expandedPreview.slice(0, PASTE_PREVIEW_LIMIT)}
+                {preview.text}
               </CodeBlockContent>
-              {expandedPreview.length > PASTE_PREVIEW_LIMIT || onExpandPaste !== undefined ? (
+              {preview.shownBytes < preview.totalBytes || onExpandPaste !== undefined ? (
                 <CodeBlockFooter className="justify-between border-t border-border/60 pt-1.5 pb-1.5 text-xs">
                   <span>
-                    {expandedPreview.length > PASTE_PREVIEW_LIMIT
+                    {preview.shownBytes < preview.totalBytes
                       ? t("composer.attach.pasteTruncated", {
-                          shown: PASTE_PREVIEW_LIMIT,
-                          total: expandedPreview.length,
+                          shown: preview.shownBytes,
+                          total: preview.totalBytes,
                         })
                       : ""}
                   </span>
@@ -269,7 +243,7 @@ export function AttachmentsBar({
                 </CodeBlockFooter>
               ) : null}
             </>
-          ) : expandedState?.status === "error" ? (
+          ) : preview === "error" ? (
             <div className="px-3 py-2 text-xs text-destructive">{t("composer.attach.pasteLoadFailed")}</div>
           ) : (
             <div className="flex items-center gap-1.5 px-3 py-2 text-xs text-muted-foreground">

@@ -460,11 +460,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     store.actions.clearQuotes(placeKey(target));
   };
 
-  const onReadResourceText = (resourceId: ResourceId): Promise<string | null> =>
-    host.request("resource/readText", { resourceId, maxBytes: 128 * 1024 }).then(
-      (res) => res.text,
-      () => null,
-    );
+  const onReadResourceText: ComposerInjected["onReadResourceText"] = (resourceId, offsetBytes, maxBytes) =>
+    host.request("resource/readText", { resourceId, offsetBytes, maxBytes }).catch((error) => {
+      logger.warn("paste page read failed", { resourceId, offsetBytes, error });
+      return null;
+    });
 
   const onQueryMentions = async ({
     target,

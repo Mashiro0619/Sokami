@@ -10,6 +10,7 @@ import type { CurrentState, PanesState, Target } from "@sokami/desktop-sessions"
 import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type { QueueMode, SessionLimits, SessionSummary, UserAttachment } from "@sokami/host-sessions/protocol";
 import type { Source } from "@sokami/store";
+import type { ReadTextPage } from "@sokami/ui-desktop/lib/text-pages";
 import type { MentionCandidate } from "./components/mention-popover.tsx";
 import type { MidTurnSendMode, SendKeyMode } from "./settings.ts";
 import type { COMPOSER_CHILDREN } from "./slots.ts";
@@ -51,7 +52,7 @@ export interface ComposerInjected {
   onRemoveAttachment(target: Target, resourceId: ResourceId): void;
   onRemoveQuote(target: Target, quoteId: string): void;
   onClearQuotes(target: Target): void;
-  onReadResourceText(resourceId: ResourceId): Promise<string | null>;
+  onReadResourceText: ReadTextPage<ResourceId>;
   getFreshDraft?(target: Target): { text: string; sending: boolean; attachments: readonly UserAttachment[] };
   onQueryMentions(input: { target: Target; query: string; dirPrefix?: string }): Promise<MentionCandidate[]>;
   onQuerySlash(input: { target: Target; query: string }): Promise<SlashCommandItem[]>;

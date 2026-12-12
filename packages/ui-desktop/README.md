@@ -72,6 +72,8 @@ packages/ui-desktop/
 | `@sokami/ui-desktop/typeset.css` | 官方 `shadcn/typeset` 零优先级流式排版样式与桌面密度预设（`.typeset-chat` / `.typeset-compact` / `.typeset-docs`） |
 | `@sokami/ui-desktop/components/<文件名>` | 一个基础组件文件的全部具名导出，例如 `import { Button } from "@sokami/ui-desktop/components/button"`（[基础组件](#基础组件)） |
 | `@sokami/ui-desktop/components/sonner` | `Toaster` 与 `toast`（[toast](#toast)） |
+| `@sokami/ui-desktop/hooks/use-text-preview` | `useTextPreview` 按需读取当前 UTF-8 文本预览，关闭时释放，切换资源忽略旧结果 |
+| `@sokami/ui-desktop/lib/text-pages` | `readTextPages` 按解码出的实际字节数续读，调用方传入不可变数据源和分页函数 |
 | `@sokami/ui-desktop/composed/confirm-dialog` | `ConfirmDialog` |
 | `@sokami/ui-desktop/composed/data-table` | `DataTable`、`DataTableColumnHeader`、`DataTableColumnDef`（TanStack Table v9） |
 | `@sokami/ui-desktop/composed/details` | `Details` |
