@@ -16,6 +16,7 @@
   },
   "devDependencies": {
     "@sokami/desktop-commands": "workspace:*",
+    "@sokami/desktop-composer": "workspace:*",
     "@sokami/desktop-i18n": "workspace:*",
     "@sokami/desktop-native": "workspace:*",
     "@sokami/desktop-panel": "workspace:*",

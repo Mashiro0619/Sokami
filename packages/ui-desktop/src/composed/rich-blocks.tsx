@@ -14,14 +14,16 @@ import {
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@sokami/ui-desktop/components/dialog";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
-import { useArtifactStage } from "@sokami/ui-desktop/composed/ui-provider";
+import { useArtifactRelease, useArtifactStage } from "@sokami/ui-desktop/composed/ui-provider";
 import { useRootDark } from "@sokami/ui-desktop/hooks/use-root-dark";
 import {
   type ArtifactDescriptor,
   type ArtifactKind,
+  type ArtifactRuntimeError,
   artifactIframeSandbox,
   buildArtifactFilename,
   buildArtifactSrcDoc,
+  parseArtifactErrorMessage,
   parseArtifactHeightMessage,
   resolveArtifactTitle,
   shouldAutoPreviewArtifact,
@@ -65,6 +67,7 @@ export interface RichBlockLabels {
   readonly mermaidTitle: string;
   readonly htmlTitle: string;
   readonly svgTitle: string;
+  readonly genUiTitle?: string;
   readonly sandboxBadge: string;
 }
 
@@ -464,10 +467,12 @@ export interface ArtifactFrameProps {
   readonly fill?: boolean;
   readonly minHeight?: number;
   readonly maxHeight?: number;
+  /** Optional callback invoked when the sandboxed HTML artifact throws an uncaught runtime error. */
+  readonly onRuntimeError?: (error: ArtifactRuntimeError) => void;
   readonly className?: string;
 }
 
-/** Opaque-origin sandboxed `<iframe>` (`sandbox=""` for SVG, `sandbox="allow-scripts"` for HTML — NEVER `allow-same-origin`). */
+/** Opaque-origin sandboxed `<iframe>` (`sandbox=""` for SVG, `sandbox="allow-scripts allow-forms"` for HTML — NEVER `allow-same-origin`). */
 export function ArtifactFrame({
   kind,
   code,
@@ -479,12 +484,16 @@ export function ArtifactFrame({
   fill = false,
   minHeight = 160,
   maxHeight = 620,
+  onRuntimeError,
   className,
 }: ArtifactFrameProps) {
   const stageArtifact = useArtifactStage();
+  const releaseArtifact = useArtifactRelease();
   // biome-ignore lint/correctness/useExhaustiveDependencies: regenerate fresh random token on every explicit reload/content swap.
   const token = useMemo(() => generateArtifactToken(), [kind, code, reloadKey]);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const onRuntimeErrorRef = useRef(onRuntimeError);
+  onRuntimeErrorRef.current = onRuntimeError;
   const [height, setHeight] = useState(kind === "svg" ? 260 : 300);
   const [stagedUrl, setStagedUrl] = useState<string | null>(null);
   const [stagePending, setStagePending] = useState(stageArtifact !== null);
@@ -520,13 +529,20 @@ export function ArtifactFrame({
       return;
     }
     let cancelled = false;
+    let activeUrl: string | null = null;
     // P1-6: Immediately clear previous stagedUrl so disabling `allowExternal` NEVER remounts the old URL!
     setStagedUrl(null);
     setStageError(null);
     setStagePending(true);
     void stageArtifact({ html: srcDoc, kind, allowExternal: effectiveExternal }).then(
       (url) => {
-        if (cancelled) return;
+        if (cancelled) {
+          if (url !== null && releaseArtifact !== null) {
+            void releaseArtifact(url).catch(() => {});
+          }
+          return;
+        }
+        activeUrl = url;
         setStagedUrl(url);
         setStagePending(false);
       },
@@ -539,16 +555,30 @@ export function ArtifactFrame({
     );
     return () => {
       cancelled = true;
+      if (activeUrl !== null && releaseArtifact !== null) {
+        const toRelease = activeUrl;
+        activeUrl = null;
+        void releaseArtifact(toRelease).catch(() => {});
+      }
     };
-  }, [stageArtifact, srcDoc, kind, effectiveExternal]);
+  }, [stageArtifact, releaseArtifact, srcDoc, kind, effectiveExternal]);
 
   useEffect(() => {
-    if (fill || kind !== "html") return;
+    if (kind !== "html") return;
     const onMessage = (event: MessageEvent): void => {
       const win = iframeRef.current?.contentWindow;
       if (win === null || win === undefined || event.source !== win) return;
-      const next = parseArtifactHeightMessage(event.origin, event.data, token, minHeight, maxHeight);
-      if (next !== null) setHeight(next);
+      if (!fill) {
+        const next = parseArtifactHeightMessage(event.origin, event.data, token, minHeight, maxHeight);
+        if (next !== null) {
+          setHeight(next);
+          return;
+        }
+      }
+      const err = parseArtifactErrorMessage(event.origin, event.data, token);
+      if (err !== null) {
+        onRuntimeErrorRef.current?.(err);
+      }
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);

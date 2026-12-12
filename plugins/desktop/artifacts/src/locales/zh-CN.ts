@@ -27,6 +27,11 @@ export const zhCN = {
   "artifacts.sandbox.externalWarning": "当前预览已放行 HTTPS 外联资源（仍隔离在无同源沙箱内，无法访问 Sokami 数据）。",
   "artifacts.empty.title": "预览内容已过期",
   "artifacts.empty.description": "该大体积 Artifact 仅缓存在内存中，应用重载后请从对话重新投送到工作台。",
+  "artifacts.error.sendToAi": "发给 AI 修复",
+  "artifacts.error.dismiss": "关闭错误提示",
+  "artifacts.error.moreCount": "（另有 {count} 条错误）",
+  "artifacts.error.quoteLabel": "Artifact 运行错误（{count}）",
+  "artifacts.error.quoteSent": "已将 Artifact 错误引用添加到输入框。",
 } satisfies Dictionary<"artifacts">;
 
 declare module "@sokami/desktop-i18n" {

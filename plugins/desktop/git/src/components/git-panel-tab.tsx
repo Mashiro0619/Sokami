@@ -86,6 +86,7 @@ type GitSubView = "changes" | "branches" | "worktrees";
 export interface GitPanelActions {
   status(projectId: ProjectId): Promise<GitStatusResult>;
   diff(projectId: ProjectId, path: string, staged: boolean): Promise<GitDiffResult>;
+  readFileLines?(projectId: ProjectId, relPath: string): Promise<readonly string[] | null>;
   stage(projectId: ProjectId, options: { paths?: string[]; all?: boolean }): Promise<void>;
   unstage(projectId: ProjectId, options: { paths?: string[]; all?: boolean }): Promise<void>;
   stageHunk(projectId: ProjectId, path: string, hunkIndex: number, hunkHash: string): Promise<void>;
@@ -911,6 +912,18 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
                           hunks={diffResult.hunks}
                           viewMode={diffMode}
                           filePath={selectedFile.path}
+                          expandGapLabel={(count) => t("git.diff.expandGap", { count })}
+                          showMoreLabel={(count, total) => t("git.diff.showMoreRows", { count, total })}
+                          showAllLabel={(total) => t("git.diff.showAllRows", { total })}
+                          {...(!selectedFile.staged && actions.readFileLines !== undefined
+                            ? {
+                                onExpandGap: async (gap) => {
+                                  const lines = await actions.readFileLines?.(projectId, selectedFile.path);
+                                  if (lines === null || lines === undefined) return [];
+                                  return lines.slice(Math.max(0, gap.newStart - 1), gap.newEnd);
+                                },
+                              }
+                            : {})}
                           renderHunkHeaderActions={(hunkIndex) => (
                             <>
                               {!selectedFile.staged && !selectedFile.untracked ? (

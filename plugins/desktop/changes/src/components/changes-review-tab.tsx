@@ -1270,6 +1270,7 @@ export function ChangesReviewTab({
                         onUndoFile={handleUndoFile}
                         onRedoFile={handleRedoFile}
                         onOpenInIde={handleOpenInIde}
+                        {...(actions.readFileLines !== undefined ? { onReadFileLines: actions.readFileLines } : {})}
                         onSelectRange={handleSelectRange}
                         onStartComment={handleStartComment}
                         onCommentTextChange={setCommentText}

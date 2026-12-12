@@ -6,6 +6,7 @@ import {
   artifactKindForLanguage,
   buildArtifactFilename,
   buildArtifactSrcDoc,
+  parseArtifactErrorMessage,
   parseArtifactHeightMessage,
   resolveArtifactTitle,
   shouldAutoPreviewArtifact,
@@ -28,7 +29,7 @@ test("artifactKindForLanguage & shouldAutoPreviewArtifact classify HTML/SVG fenc
 
 test("artifactIframeSandbox NEVER grants allow-same-origin and strips scripts from SVG", () => {
   assert.equal(artifactIframeSandbox("svg"), "");
-  assert.equal(artifactIframeSandbox("html"), "allow-scripts");
+  assert.equal(artifactIframeSandbox("html"), "allow-scripts allow-forms");
   assert.equal(artifactIframeSandbox("html").includes("allow-same-origin"), false);
 });
 
@@ -115,6 +116,29 @@ test("parseArtifactHeightMessage requires opaque null origin and matching token"
   assert.equal(
     parseArtifactHeightMessage("null", { type: "sokami:artifact-height", token: "t", height: 320.2 }, "t"),
     321,
+  );
+});
+
+test("parseArtifactErrorMessage validates opaque origin, token, and sanitizes payload", () => {
+  assert.equal(
+    parseArtifactErrorMessage("https://evil.test", { type: "sokami:artifact-error", token: "t", message: "boom" }, "t"),
+    null,
+  );
+  assert.equal(
+    parseArtifactErrorMessage("null", { type: "sokami:artifact-error", token: "wrong", message: "boom" }, "t"),
+    null,
+  );
+  assert.equal(
+    parseArtifactErrorMessage("null", { type: "sokami:artifact-error", token: "t", message: "   " }, "t"),
+    null,
+  );
+  assert.deepEqual(
+    parseArtifactErrorMessage(
+      "null",
+      { type: "sokami:artifact-error", token: "t", message: "ReferenceError: x is not defined", line: 12, column: 4 },
+      "t",
+    ),
+    { message: "ReferenceError: x is not defined", line: 12, column: 4 },
   );
 });
 

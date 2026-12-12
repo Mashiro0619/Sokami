@@ -59,6 +59,8 @@ export interface RootInjected {
   onWorkbenchShown(): void;
   /** Stages an HTML/SVG artifact behind `sokami-artifact://` with authoritative HTTP CSP headers. */
   stageArtifact(request: StageArtifactRequest): Promise<string | null>;
+  /** Releases a staged `sokami-artifact://` URL when an artifact preview unmounts or reloads. */
+  releaseArtifact(url: string): Promise<boolean>;
 }
 
 export interface WorkbenchInjected {

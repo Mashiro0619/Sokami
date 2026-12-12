@@ -8,7 +8,7 @@ import type {
   PlanDecision,
 } from "@sokami/host-permissions/protocol";
 import { Check, FileCheck2, HelpCircle, ShieldAlert, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { WebMessageKey } from "../i18n.ts";
 import { localizeWebApprovalReason, localizeWebDangerousReason } from "../lib/approval-text.ts";
 import { MarkdownView } from "./markdown-view.tsx";
@@ -118,12 +118,12 @@ function ClarificationCard({
         {item.questions.map((q) => {
           const picked = selected[q.id] ?? [];
           return (
-            <div key={q.id} className="flex flex-col gap-1.5">
-              <div className="font-medium text-fg">
+            <div key={q.id} className="flex min-w-0 flex-col gap-1.5">
+              <div className="break-words font-medium text-fg">
                 {q.title}
                 {q.required ? <span className="ml-1 text-danger">*</span> : null}
               </div>
-              {q.description ? <p className="text-muted">{q.description}</p> : null}
+              {q.description ? <p className="break-words text-muted">{q.description}</p> : null}
               {q.options && q.options.length > 0 ? (
                 <div className="flex flex-wrap gap-1.5">
                   {q.options.map((opt) => {
@@ -134,15 +134,15 @@ function ClarificationCard({
                         type="button"
                         disabled={busy || !connected}
                         onClick={() => toggle(q.id, opt.value, q.multiple === true)}
-                        className={`flex flex-col rounded-md border px-2.5 py-1 text-left transition disabled:opacity-50 ${
+                        className={`flex max-w-full flex-col rounded-md border px-2.5 py-1 text-left break-words transition disabled:opacity-50 ${
                           active
                             ? "border-accent bg-accent text-accent-fg"
                             : "border-border bg-surface-2 text-fg hover:border-muted"
                         }`}
                       >
-                        <span>{opt.label}</span>
+                        <span className="break-words">{opt.label}</span>
                         {opt.description ? (
-                          <span className={`text-[10px] ${active ? "opacity-80" : "text-muted"}`}>
+                          <span className={`break-words text-[10px] ${active ? "opacity-80" : "text-muted"}`}>
                             {opt.description}
                           </span>
                         ) : null}
@@ -242,7 +242,7 @@ function PlanCard({
         </span>
       </div>
       <div className="max-h-48 overflow-y-auto rounded-xl border border-border bg-bg p-2.5">
-        <MarkdownView content={plan.markdown} copyLabel={t("chat.copy")} copiedLabel={t("chat.copied")} />
+        <MarkdownView content={plan.markdown} copyLabel={t("chat.copy")} copiedLabel={t("chat.copied")} t={t} />
       </div>
       <input
         type="text"
@@ -305,6 +305,40 @@ export function PromptsBar({
   const [armedIds, setArmedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [errorsById, setErrorsById] = useState<Readonly<Record<string, string>>>({});
   const busyRef = useRef<Set<string>>(new Set());
+
+  // Always disarm critical confirmation states when the socket disconnects.
+  useEffect(() => {
+    if (!connected) {
+      setArmedIds((prev) => (prev.size === 0 ? prev : new Set()));
+    }
+  }, [connected]);
+
+  // Prune stale armed keys and per-card errors once approvals resolve or disappear.
+  useEffect(() => {
+    const activeIds = new Set<string>(approvals.map((a) => a.id));
+    setArmedIds((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const key of prev) {
+        const baseId = key.includes(":") ? key.slice(0, key.indexOf(":")) : key;
+        if (activeIds.has(baseId)) {
+          next.add(key);
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+    setErrorsById((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.every((k) => activeIds.has(k))) return prev;
+      const next: Record<string, string> = {};
+      for (const k of keys) {
+        if (activeIds.has(k) && prev[k] !== undefined) next[k] = prev[k];
+      }
+      return next;
+    });
+  }, [approvals]);
 
   if (approvals.length === 0 && clarifications.length === 0 && plans.length === 0) return null;
 
@@ -409,25 +443,78 @@ export function PromptsBar({
 
             <div className="mt-3 flex flex-wrap items-center justify-end gap-1.5">
               {remoteChoices && remoteChoices.length > 0 ? (
-                remoteChoices.map((ch) => (
-                  <button
-                    key={ch.id}
-                    type="button"
-                    disabled={busy || !connected}
-                    onClick={() => void respond(ch.kind === "reject" ? "deny" : "allow_once", ch.id)}
-                    className={`rounded-full px-3 py-1 disabled:opacity-50 ${
-                      ch.kind === "reject"
-                        ? isCritical
-                          ? "bg-danger-solid text-white hover:opacity-90"
-                          : "bg-danger-bg text-danger hover:opacity-90"
-                        : isCritical
-                          ? "border border-border text-fg hover:bg-surface-2"
-                          : "bg-accent text-accent-fg hover:opacity-90"
-                    }`}
-                  >
-                    {ch.label}
-                  </button>
-                ))
+                (() => {
+                  const anyChoiceArmed = remoteChoices.some(
+                    (c) => c.kind !== "reject" && armedIds.has(`${item.id}:${c.id}`),
+                  );
+                  return remoteChoices.map((ch) => {
+                    const armKey = `${item.id}:${ch.id}`;
+                    const choiceArmed = armedIds.has(armKey);
+                    const isReject = ch.kind === "reject";
+                    return (
+                      <button
+                        key={ch.id}
+                        type="button"
+                        disabled={busy || !connected}
+                        onClick={() => {
+                          if (isReject) {
+                            setArmedIds((prev) => {
+                              let changed = false;
+                              const next = new Set(prev);
+                              for (const key of prev) {
+                                if (key === item.id || key.startsWith(`${item.id}:`)) {
+                                  next.delete(key);
+                                  changed = true;
+                                }
+                              }
+                              return changed ? next : prev;
+                            });
+                            void respond("deny", ch.id);
+                            return;
+                          }
+                          if (isCritical && !choiceArmed) {
+                            // Disarm any sibling armed choice on the same approval card before arming this choice.
+                            setArmedIds((prev) => {
+                              const next = new Set<string>();
+                              for (const key of prev) {
+                                if (key !== item.id && !key.startsWith(`${item.id}:`)) {
+                                  next.add(key);
+                                }
+                              }
+                              next.add(armKey);
+                              return next;
+                            });
+                            return;
+                          }
+                          setArmedIds((prev) => {
+                            if (!prev.has(armKey)) return prev;
+                            const next = new Set(prev);
+                            next.delete(armKey);
+                            return next;
+                          });
+                          void respond("allow_once", ch.id);
+                        }}
+                        className={`rounded-full px-3 py-1 disabled:opacity-50 ${
+                          isReject
+                            ? isCritical
+                              ? anyChoiceArmed
+                                ? "bg-surface-2 text-fg hover:opacity-90"
+                                : "bg-danger-solid text-white hover:opacity-90"
+                              : "bg-danger-bg text-danger hover:opacity-90"
+                            : isCritical
+                              ? choiceArmed
+                                ? "bg-danger-solid text-white hover:opacity-90"
+                                : "border border-border text-fg hover:bg-surface-2"
+                              : "bg-accent text-accent-fg hover:opacity-90"
+                        }`}
+                      >
+                        {!isReject && isCritical && choiceArmed
+                          ? `${t("approval.confirmCriticalAllow")} · ${ch.label}`
+                          : ch.label}
+                      </button>
+                    );
+                  });
+                })()
               ) : (
                 <>
                   <button

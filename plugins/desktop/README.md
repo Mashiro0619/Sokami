@@ -18,31 +18,32 @@
 | [`slots`](slots/README.md) | `ctx.slots` | `i18n` | 插槽注册表与 React 渲染器；渲染 `root` |
 | [`commands`](commands/README.md) | `ctx.commands` | `i18n` | 命令注册表与快捷键的分发；按钮、菜单、快捷键调用同一个命令 |
 | [`shell`](shell/README.md) | `ctx.shell` | `slots`、`i18n`、`commands`、`host`、`native`；保存侧栏状态的子插件另依赖 `settings` | 窗口框架：标题栏、侧栏容器、主区容器、顶层视图切换、窄窗规则；断开提示条、Toaster、关于页（含数据目录迁移） |
-| [`settings`](settings/README.md) | `ctx.settings` | `host`、`slots`、`commands`、`i18n`、`shell` | 设置的客户端镜像；设置视图的框架与目录。它自己不注册任何设置页 |
+| [`settings`](settings/README.md) | `ctx.settings` | `host`、`slots`、`commands`、`i18n` | 设置的客户端镜像；设置弹窗的框架与目录。它自己不注册任何设置页 |
 | [`theme`](theme/README.md) | — | `settings`、`native`、`host`、`slots`、`i18n` | 主题切换（跟随系统、深色、浅色）；同步标题栏按钮区的颜色；外观页 |
 | [`projects`](projects/README.md) | `ctx.projects` | `host`、`slots`、`i18n`、`commands`、`native`、`settings` | 项目的客户端模型；侧栏的项目分组、添加项目、项目菜单 |
 | [`sessions`](sessions/README.md) | `ctx.sessions` | `host`、`slots`、`i18n`、`commands`、`settings`、`projects`、`shell` | 会话的客户端模型（列表、订阅、当前会话）；侧栏的会话列表、新会话入口 |
 | [`panel`](panel/README.md) | `ctx.panel` | `host`、`shell`、`projects`、`sessions`、`native`、`settings`、`slots`、`commands`、`i18n` | 右侧工作台按项目分组多标签容器、顶栏外部 IDE「打开」按钮、设置「工作台」页框架 |
-| [`artifacts`](artifacts/README.md) | `ctx.artifacts` | `panel`、`commands`、`native`、`i18n` | 严格无同源沙箱 HTML/SVG Artifacts 工作台预览（预览/分栏/源码、离线默认、可选 HTTPS 外联与保存） |
+| [`artifacts`](artifacts/README.md) | `ctx.artifacts` | `panel`、`commands`、`composer`、`native`、`i18n` | 严格无同源沙箱 HTML/SVG Artifacts 工作台预览（预览/分栏/源码、离线默认、可选 HTTPS 外联与保存） |
 | [`browser`](browser/README.md) | `ctx.browser` | `host`、`panel`、`shell`、`commands`、`settings`、`native`、`i18n`（可选 `composer`） | 工作台独立分区 `WebContentsView` 内置浏览器、浮层遮挡快照守卫与诊断“发给 AI 修复” |
+| [`computer-use`](computer-use/README.md) | — | `host`、`settings`、`slots`、`i18n` | 输入区会话级纯内存桌面操控开关与设置「桌面操控」诊断安装页 |
 | [`conversation`](conversation/README.md) | — | `sessions`、`projects`、`host`、`slots`、`commands`、`i18n`、`native`、`shell`、`settings` | 主区：新会话视图、对话记录、用户附件与图片灯箱、只读工具分组、压缩分割线、轮次页脚插槽、轮次状态、错误提示、滚动跟随、对话设置页 |
-| [`tools`](tools/README.md) | — | `host`、`slots`、`i18n` | 对话内工具调用条目卡片渲染（单行摘要、彩色 Diff、内联诊断错误、流式输出、后台任务终止与完整输出按需加载） |
+| [`tools`](tools/README.md) | — | `host`、`slots`、`i18n`、`commands`、`sessions` | 对话内工具调用条目卡片渲染（单行摘要、彩色 Diff、内联诊断错误、流式输出、后台任务终止与完整输出按需加载） |
 | [`permissions`](permissions/README.md) | — | `host`、`models`、`projects`、`sessions`、`settings`、`slots`、`i18n` | 5 档模式选择器、高风险确认弹窗、底部审批与澄清问答条、Plan 审阅卡、权限与 Guardian 设置页 |
-| [`context`](context/README.md) | — | `host`、`models`、`projects`、`sessions`、`settings`、`slots`、`i18n` | 微缩环形上下文进度指示与 Popover、上下文检查器弹窗、三层提示词设置页、自动标题/压缩/辅助模型设置 |
+| [`context`](context/README.md) | — | `host`、`models`、`projects`、`sessions`、`settings`、`native`、`slots`、`i18n` | 微缩环形上下文进度指示与 Popover、上下文检查器弹窗、三层提示词设置页、自动标题/压缩/辅助模型设置 |
 | [`composer`](composer/README.md) | `ctx.composer` | `host`、`sessions`、`models`、`shell`、`native`、`settings`、`slots`、`commands`、`i18n` | 输入区：输入、结构化引用芯片、附件与大段粘贴折叠、`@` 模糊引用补全、运行期 Steer/Queue 队列条、发送与停止、草稿 |
 | [`models`](models/README.md) | `ctx.models` | `host`、`slots`、`i18n`、`commands`、`settings`、`sessions` | 模型配置的客户端模型；设置的模型页（含配置导入导出、代理与重试）；输入区的模型选择器、协议切换器、思考强度、没有模型时的引导 |
 | [`changes`](changes/README.md) | — | `host`、`sessions`、`panel`、`composer`、`settings`、`slots`、`commands`、`i18n` | 轮次改动摘要卡、PR 级 Diff 审查页、行内批注引用、中文冲突确认弹窗与可反悔 Undo/Redo |
-| [`files`](files/README.md) | `ctx.files` | `host`、`panel`、`composer`、`i18n` | 项目文件树、CodeMirror 6 轻编辑、冲突保存与未保存守卫、选区引用与诊断标记渲染 |
+| [`files`](files/README.md) | `ctx.files` | `host`、`panel`、`composer`、`projects`、`native`、`commands`、`i18n` | 项目文件树、CodeMirror 6 轻编辑、冲突保存与未保存守卫、选区引用与诊断标记渲染 |
 | [`terminal`](terminal/README.md) | — | `host`、`shell`、`panel`、`native`、`settings`、`slots`、`i18n` | 懒加载 `xterm.js` 多标签交互终端（底部抽屉与右侧停靠切换）及后台任务统一视图 |
-| [`git`](git/README.md) | — | `host`、`panel`、`files`、`i18n` | Git 工作流面板（按文件/按块暂存、AI 提交说明生成、提交、分支与 Worktree 管理） |
-| [`diagnostics`](diagnostics/README.md) | — | `host`、`panel`、`files`、`composer`、`settings`、`slots`、`i18n` | 「问题」面板、文件树/编辑器波浪线同步、一键发给 AI 修复与代码诊断设置分组 |
+| [`git`](git/README.md) | — | `host`、`panel`、`files`、`sessions`、`i18n` | Git 工作流面板（按文件/按块暂存、AI 提交说明生成、提交、分支与 Worktree 管理） |
+| [`diagnostics`](diagnostics/README.md) | — | `host`、`panel`、`files`、`projects`、`composer`、`settings`、`slots`、`i18n` | 「问题」面板、文件树/编辑器波浪线同步、一键发给 AI 修复与代码诊断设置分组 |
 | [`skills`](skills/README.md) | — | `host`、`sessions`、`composer`、`native`、`settings`、`slots`、`i18n` | Composer `/` 斜杠 Skills 提供者与「技能」管理设置页 |
 | [`mcp`](mcp/README.md) | — | `host`、`sessions`、`composer`、`native`、`settings`、`slots`、`i18n` | Composer `/` MCP Prompts 提供者与「MCP 服务」管理设置页 |
 | [`hooks`](hooks/README.md) | — | `host`、`sessions`、`native`、`settings`、`slots`、`i18n` | 「生命周期钩子」设置页、项目信任授权、测试运行与审计日志 |
-| [`subagents`](subagents/README.md) | — | `host`、`sessions`、`models`、`slots`、`i18n` | 父子会话导航/审批冒泡条、子 Agent 一键停止与 Worktree 集成管理抽屉 |
+| [`subagents`](subagents/README.md) | — | `host`、`sessions`、`models`、`settings`、`slots`、`i18n` | 父子会话导航/审批冒泡条、子 Agent 一键停止与 Worktree 集成管理抽屉 |
 | [`swarm`](swarm/README.md) | `ctx.swarm` | `host`、`panel`、`sessions`、`models`、`slots`、`commands`、`i18n` | 多 Agent Swarm 工作台面板（共享消息板、随时插话、花名册模型热切换、Worktree 审查合并、任务看板）与输入区状态胶囊 |
 | [`memory`](memory/README.md) | — | `host`、`sessions`、`models`、`native`、`settings`、`slots`、`i18n` | 「透明记忆」设置页、全局/项目 Markdown 在线编辑、墓碑清理与提炼控制 |
-| [`search`](search/README.md) | `ctx.search` | `host`、`sessions`、`settings`、`shell`、`commands`、`slots`、`i18n` | `Ctrl+Shift+F` 全量检索弹窗与侧栏搜索入口 |
+| [`search`](search/README.md) | `ctx.search` | `host`、`sessions`、`projects`、`settings`、`shell`、`commands`、`slots`、`i18n` | `Ctrl+Shift+F` 全量检索弹窗与侧栏搜索入口 |
 | [`palette`](palette/README.md) | — | `commands`、`sessions`、`projects`、`shell`、`slots`、`i18n` | `Ctrl+K` 全局命令面板与「快捷键」自定义录制/冲突检测设置页 |
 | [`notifications`](notifications/README.md) | — | `host`、`sessions`、`native`、`settings`、`shell`、`slots`、`i18n` | 焦点/分屏免打扰 Windows 原生通知、点击直达、可选提示音与设置页 |
 | [`plugin-manager`](plugin-manager/README.md) | — | `host`、`slots`、`i18n`、`commands`、`native` | 「插件」设置页（4 源安装、官方捆绑扩展、HMR 热重载、`allowBuilds` 审批、脚手架与安全模式恢复） |
@@ -61,46 +62,47 @@
 第 1 层        i18n                         logger(host)
 第 2 层        slots(i18n)                  commands(i18n; 可选 settings)
 第 3 层        shell(slots, i18n, commands, host, native; 可选 settings)
-               tools(host, slots, i18n)
+               settings(host, slots, commands, i18n)
                plugin-manager(host, slots, i18n, commands, native)
-第 4 层        settings(host, slots, commands, i18n, shell)
-第 5 层        theme(settings, native, host, slots, i18n)
+第 4 层        theme(settings, native, host, slots, i18n)
                projects(host, slots, i18n, commands, native, settings)
                remote(host, settings, slots, i18n)
-第 6 层        sessions(host, slots, i18n, commands, settings, projects, shell; 可选 native)
-第 7 层        models(host, slots, i18n, commands, settings, sessions)
+               computer-use(host, settings, slots, i18n)
+第 5 层        sessions(host, slots, i18n, commands, settings, projects, shell; 可选 native)
+第 6 层        models(host, slots, i18n, commands, settings, sessions)
                panel(host, shell, projects, sessions, native, settings, slots, commands, i18n)
                conversation(sessions, projects, host, slots, commands, i18n, native, shell, settings)
+               tools(host, slots, i18n, commands, sessions)
                hooks(host, sessions, native, settings, slots, i18n)
-               search(host, sessions, settings, shell, commands, slots, i18n)
+               search(host, sessions, projects, settings, shell, commands, slots, i18n)
                palette(commands, sessions, projects, shell, slots, i18n)
                notifications(host, sessions, native, settings, shell, slots, i18n)
-第 8 层        composer(host, sessions, models, shell, native, settings, slots, commands, i18n)
+第 7 层        composer(host, sessions, models, shell, native, settings, slots, commands, i18n)
                permissions(host, models, projects, sessions, settings, slots, i18n)
-               context(host, models, projects, sessions, settings, slots, i18n)
-               subagents(host, sessions, models, slots, i18n)
+               context(host, models, projects, sessions, settings, native, slots, i18n)
+               subagents(host, sessions, models, settings, slots, i18n)
                swarm(host, panel, sessions, models, slots, commands, i18n)
                memory(host, sessions, models, native, settings, slots, i18n)
                terminal(host, shell, panel, native, settings, slots, i18n)
-               artifacts(panel, commands, native, i18n)
                browser(host, panel, shell, commands, settings, native, i18n; 可选 composer)
-第 9 层        files(host, panel, composer, i18n)
+第 8 层        artifacts(panel, commands, composer, native, i18n)
+               files(host, panel, composer, projects, native, commands, i18n)
                changes(host, sessions, panel, composer, settings, slots, commands, i18n)
                skills(host, sessions, composer, native, settings, slots, i18n)
                mcp(host, sessions, composer, native, settings, slots, i18n)
-第 10 层       git(host, panel, files, i18n)
-               diagnostics(host, panel, files, composer, settings, slots, i18n)
+第 9 层        git(host, panel, files, sessions, i18n)
+               diagnostics(host, panel, files, projects, composer, settings, slots, i18n)
 ```
 
 - 同一层的插件之间没有先后。
 - `connection` 的 `apply` 是异步的：握手成功之后 `ctx.host` 才出现，依赖 `host` 的插件在这之后才启动。`ctx.host` 出现之后不因断开而撤销，断开只反映在它的状态源上（[`connection`](connection/README.md)）。
-- `settings` 依赖 `shell`（它的两条命令切换顶层视图），`shell` 又要把侧栏状态存进设置。两者不成环：`shell` 自己的 `inject` 里没有 `settings`，用到 `ctx.settings` 的只有它在 `apply` 里挂载的一个子插件，这个子插件在 `settings` 出现之后才运行（[`shell` 的状态](shell/README.md#状态)）。`commands` 通过相同子插件模式挂载可选 `settings` 以持久化自定义键位。
+- `shell` 与 `commands` 通过子插件按需依赖 `settings`（持久化侧栏折叠态与自定义键位），与 `settings` 本身互不阻塞（[`shell` 的状态](shell/README.md#状态)）。
 - 注册者可以先于声明者启动：往还没有声明者的插槽注册是允许的，条目等到声明者出现后才渲染（[插槽](../../docs/subsystems/desktop-gui.md#插槽)）。所以“往谁的插槽注册”不出现在上面的分层里。
 - 任何一个插件启动失败或停在等待依赖，桌面的装配就以失败告终，渲染入口显示启动失败视图（[装配的结果](../../docs/subsystems/plugins.md#装配的结果)，过程见 [`apps/desktop`](../../apps/desktop/README.md#渲染入口)）。
 
 ## 入口固定挂载的两个
 
-`native` 与 `connection` 是渲染进程与外界的两个接口，由 [`apps/desktop`](../../apps/desktop/README.md#渲染入口) 的渲染入口固定挂载，不在组合的清单里，不能经用户补丁停用。其余 34 个在[桌面应用的默认组合](../../profiles/desktop/README.md)里。
+`native` 与 `connection` 是渲染进程与外界的两个接口，由 [`apps/desktop`](../../apps/desktop/README.md#渲染入口) 的渲染入口固定挂载，不在组合的清单里，不能经用户补丁停用。其余 35 个在[桌面应用的默认组合](../../profiles/desktop/README.md)里。
 
 | 插件 | 入口交给它的 | 它转成什么 |
 |---|---|---|
@@ -140,6 +142,7 @@
 | `swarm` | [`swarm`](../host/swarm/README.md)、`git` | `swarm/*` 的全部方法与通知、`git/inspectWorktree`、`git/integrateWorktree` |
 | `artifacts` | — | 不发业务请求；提供严格无同源沙箱 HTML/SVG Artifacts 预览卡片与工作台大屏标签页 |
 | `browser` | [`browser`](../host/browser/README.md) | `browser/*` 的全部方法与通知 |
+| `computer-use` | [`computer-use`](../host/computer-use/README.md) | `computerUse/*` 的全部方法与 `computer-use.binaryPath` 设置镜像 |
 | `memory` | [`memory`](../host/memory/README.md)、`models` | `memory/*` 的全部方法与通知 |
 | `search` | [`search`](../host/search/README.md) | `search/*` 的全部方法与设置镜像 |
 | `notifications` | `permissions`、`sessions` | 订阅 `approval/requested`、`clarification/requested`、`plan/proposed`、`session/updated`、`turn/completed` 通知 |
@@ -148,8 +151,8 @@
 | `theme`、`shell`、`panel`、`palette` | — | 不发业务请求。自己的 `view.` 设置键经桌面的 `ctx.settings` 读写 |
 | `native`、`i18n`、`slots`、`commands` | — | 不接触 Host（`commands` 的自定义键位经桌面的 `ctx.settings` 读写） |
 
-- Host 的 `platform`、`storage`、`credentials`、`model-pi-ai`、`tools`、`tool-files` 没有直接对应的桌面插件。
-- 两组里有 20 对同名的插件：`logger`、`settings`、`projects`、`sessions`、`models`、`tools`、`browser`、`permissions`、`changes`、`git`、`diagnostics`、`skills`、`mcp`、`hooks`、`subagents`、`swarm`、`memory`、`search`、`plugin-manager`、`remote`。文档里提到时带上“Host”或“桌面”。
+- Host 的 `platform`、`storage`、`credentials`、`model-pi-ai`、`tools`、`sandbox`、`tool-files`、`tool-todo` 没有直接对应的桌面插件。
+- 两组里有 21 对同名的插件：`logger`、`settings`、`projects`、`sessions`、`models`、`tools`、`browser`、`computer-use`、`permissions`、`changes`、`git`、`diagnostics`、`skills`、`mcp`、`hooks`、`subagents`、`swarm`、`memory`、`search`、`plugin-manager`、`remote`。文档里提到时带上“Host”或“桌面”。
 - 同一个功能的 Host 插件与桌面插件之间没有共享的运行时代码；两边都要用的放 `packages/`。
 - 一个 Host 插件在不在运行，桌面插件从 [`ctx.host.plugins`](connection/README.md#plugins) 判断。
 - 每个方法的参数、结果和错误码在 Host 插件的 README 里；桌面插件的 README 只写它调用哪些、失败时界面显示什么。
@@ -184,6 +187,7 @@
 | `swarm` | — | `swarm.*` | —（`swarm.*` 归 Host `swarm`） |
 | `artifacts` | — | `artifacts.*` | — |
 | `browser` | — | `browser.*` | `view.browser.autoReveal`（`browser.*` 归 Host `browser`） |
+| `computer-use` | — | — | —（`computer-use.binaryPath` 归 Host `computer-use`） |
 | `memory` | — | — | —（`memory.*` 归 Host `memory`） |
 | `search` | — | `search.*` | —（`search.modelToolEnabled` 归 Host `search`） |
 | `palette` | — | `palette.*` | — |

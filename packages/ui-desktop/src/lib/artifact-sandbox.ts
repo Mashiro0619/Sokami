@@ -21,6 +21,15 @@ export interface BuildArtifactSrcDocOptions {
   readonly allowExternal?: boolean;
   /** Whether to inject the height-reporting script (used for inline HTML previews; never injected for SVG). */
   readonly reportHeight?: boolean;
+  /** Whether to inject the runtime error reporter script for HTML previews (defaults to `true`; never injected for SVG). */
+  readonly reportErrors?: boolean;
+}
+
+/** Validated runtime error reported from an HTML Artifact sandbox via `postMessage`. */
+export interface ArtifactRuntimeError {
+  readonly message: string;
+  readonly line?: number;
+  readonly column?: number;
 }
 
 const SVG_CSP =
@@ -133,7 +142,7 @@ export function stripUnsafeSvgMarkup(rawSvg: string): string {
 
 /** Returns the exact `sandbox` attribute value for an artifact iframe (NEVER includes `allow-same-origin`). */
 export function artifactIframeSandbox(kind: ArtifactKind): string {
-  return kind === "svg" ? "" : "allow-scripts";
+  return kind === "svg" ? "" : "allow-scripts allow-forms";
 }
 
 /** Builds a safe, default-offline filename for downloading an artifact or Mermaid diagram. */
@@ -156,6 +165,11 @@ export function buildArtifactFilename(title: string, ext: "html" | "svg"): strin
 
 function escapeAttr(value: string): string {
   return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;");
+}
+
+function buildErrorReporterScript(token: string): string {
+  const serializedToken = JSON.stringify(token).replaceAll("<", "\\u003c");
+  return `<script>(function(){var T=${serializedToken};var n=0;function send(m,l,c){if(n>=10)return;n+=1;try{parent.postMessage({type:"sokami:artifact-error",token:T,message:String(m||"Runtime error").slice(0,500),line:typeof l==="number"&&l>0?l:undefined,column:typeof c==="number"&&c>0?c:undefined},"*");}catch(_){}}window.addEventListener("error",function(e){send(e&&e.message||(e&&e.error&&e.error.message)||"Uncaught error",e&&e.lineno,e&&e.colno);});window.addEventListener("unhandledrejection",function(e){var r=e&&e.reason;send(r&&typeof r==="object"&&"message"in r?r.message:String(r||"Unhandled promise rejection"));});})();</script>`;
 }
 
 function buildHeightReporterScript(token: string): string {
@@ -195,12 +209,13 @@ export function buildArtifactSrcDoc(options: BuildArtifactSrcDocOptions): string
     `<meta name="referrer" content="no-referrer">` +
     `<meta name="color-scheme" content="${colorScheme}">`;
   const baseStyle = `<style>:root{color-scheme:${colorScheme};}body{margin:0;background:${bg};color:${fg};font-family:system-ui,-apple-system,"Segoe UI","Microsoft YaHei UI",sans-serif;}</style>`;
+  const errorReporter = options.reportErrors !== false ? buildErrorReporterScript(options.token) : "";
   const reporter = options.reportHeight === true ? buildHeightReporterScript(options.token) : "";
 
   // Strip only an optional leading BOM + `<!doctype ...>` so HTML5 parses `securityHead` strictly inside `<head>`
   // before ANY user markup (`<base>`, `<div>`, comments, RCDATA, etc.) can run or close `<head>`.
   const bodyOrFull = options.code.replace(LEADING_DOCTYPE_RE, "");
-  return `<!doctype html><head>${securityHead}${baseStyle}</head>${bodyOrFull}${reporter}`;
+  return `<!doctype html><head>${securityHead}${baseStyle}${errorReporter}</head>${bodyOrFull}${reporter}`;
 }
 
 /** Validates an incoming `message` event from an `ArtifactFrame` and returns the clamped pixel height, or `null`. */
@@ -217,4 +232,27 @@ export function parseArtifactHeightMessage(
   if (rec.type !== "sokami:artifact-height" || rec.token !== expectedToken) return null;
   if (typeof rec.height !== "number" || !Number.isFinite(rec.height) || rec.height <= 0) return null;
   return Math.max(minHeight, Math.min(maxHeight, Math.ceil(rec.height)));
+}
+
+/** Validates an incoming runtime error `message` event from an `ArtifactFrame` (`origin === "null"` + token check). */
+export function parseArtifactErrorMessage(
+  origin: string,
+  data: unknown,
+  expectedToken: string,
+): ArtifactRuntimeError | null {
+  if (origin !== "null") return null;
+  if (typeof data !== "object" || data === null) return null;
+  const rec = data as Record<string, unknown>;
+  if (rec.type !== "sokami:artifact-error" || rec.token !== expectedToken) return null;
+  if (typeof rec.message !== "string") return null;
+  const message = rec.message.trim().slice(0, 500);
+  if (message === "") return null;
+  const line = typeof rec.line === "number" && Number.isInteger(rec.line) && rec.line > 0 ? rec.line : undefined;
+  const column =
+    typeof rec.column === "number" && Number.isInteger(rec.column) && rec.column > 0 ? rec.column : undefined;
+  return {
+    message,
+    ...(line !== undefined ? { line } : {}),
+    ...(column !== undefined ? { column } : {}),
+  };
 }

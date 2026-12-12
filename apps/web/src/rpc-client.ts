@@ -101,13 +101,27 @@ async function readRetryAfterSeconds(res: Response, fallback: number): Promise<n
   return fallback;
 }
 
+const FETCH_TIMEOUT_MS = 12_000;
+const MAX_CROSS_ORIGIN_PREOPEN_FAILURES = 5;
+
+function isCrossOriginHost(serverOrigin: string): boolean {
+  return (
+    typeof window !== "undefined" &&
+    (window.location.protocol === "http:" || window.location.protocol === "https:") &&
+    window.location.origin !== serverOrigin
+  );
+}
+
 /** Exchanges a single-use pairing code for a long-lived device bearer token via `POST /api/pair`. */
 export async function pairWithHost(serverOrigin: string, code: string, deviceName: string): Promise<PairResult> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
     const res = await fetch(`${serverOrigin}/api/pair`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       cache: "no-store",
+      signal: controller.signal,
       body: JSON.stringify({ code: code.trim(), deviceName: deviceName.trim() }),
     });
     if (res.status === 429) {
@@ -150,7 +164,17 @@ export async function pairWithHost(serverOrigin: string, code: string, deviceNam
       },
     };
   } catch (error) {
-    return { ok: false, kind: "network", message: error instanceof Error ? error.message : String(error) };
+    if (controller.signal.aborted) {
+      return { ok: false, kind: "network", message: "Request timed out" };
+    }
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    const message =
+      isCrossOriginHost(serverOrigin) && error instanceof TypeError
+        ? `${rawMsg} (check Host reachability and Allowed Origins)`
+        : rawMsg;
+    return { ok: false, kind: "network", message };
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
@@ -170,9 +194,11 @@ export class SokamiRemoteClient {
   private conn: Connection | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   private countdownTimer: ReturnType<typeof setInterval> | undefined;
+  private handshakeTimer: ReturnType<typeof setTimeout> | undefined;
   private probeAbort: AbortController | null = null;
   private generation = 0;
   private attempt = 0;
+  private crossOriginPreOpenFailures = 0;
   private disposed = false;
   private everConnected = false;
   private snapshot: ConnectionSnapshot = {
@@ -239,6 +265,7 @@ export class SokamiRemoteClient {
   reconnectNow(): void {
     if (this.disposed || this.snapshot.authFailure !== null) return;
     this.attempt = 0;
+    this.crossOriginPreOpenFailures = 0;
     this.clearTimers();
     this.teardownSocket();
     this.openSocket();
@@ -269,6 +296,10 @@ export class SokamiRemoteClient {
       clearInterval(this.countdownTimer);
       this.countdownTimer = undefined;
     }
+    if (this.handshakeTimer !== undefined) {
+      clearTimeout(this.handshakeTimer);
+      this.handshakeTimer = undefined;
+    }
   }
 
   private cancelProbe(): void {
@@ -280,6 +311,10 @@ export class SokamiRemoteClient {
 
   private teardownSocket(): void {
     this.generation += 1;
+    if (this.handshakeTimer !== undefined) {
+      clearTimeout(this.handshakeTimer);
+      this.handshakeTimer = undefined;
+    }
     this.cancelProbe();
     const oldConn = this.conn;
     const oldSock = this.socket;
@@ -348,16 +383,45 @@ export class SokamiRemoteClient {
         });
         this.conn = conn;
 
+        const handshakeAbort = new AbortController();
+        if (this.handshakeTimer !== undefined) {
+          clearTimeout(this.handshakeTimer);
+          this.handshakeTimer = undefined;
+        }
+        let localTimer: ReturnType<typeof setTimeout> | undefined;
+        const clearOwnHandshakeTimer = (): void => {
+          if (localTimer !== undefined && this.handshakeTimer === localTimer) {
+            clearTimeout(localTimer);
+            this.handshakeTimer = undefined;
+          }
+        };
+        localTimer = setTimeout(() => {
+          if (this.handshakeTimer !== localTimer) return;
+          this.handshakeTimer = undefined;
+          if (this.disposed || gen !== this.generation || this.socket !== ws) return;
+          handshakeAbort.abort();
+          // Immediately tear down and schedule reconnect so blackholed TCP doesn't stall ~60s on `ws.close()`.
+          this.teardownSocket();
+          this.scheduleReconnect("Handshake timed out");
+        }, FETCH_TIMEOUT_MS);
+        this.handshakeTimer = localTimer;
+
         void conn
-          .request("initialize", {
-            protocolVersion: PROTOCOL_VERSION,
-            client: { name: "sokami-web", version: "0.1.0" },
-          })
+          .request(
+            "initialize",
+            {
+              protocolVersion: PROTOCOL_VERSION,
+              client: { name: "sokami-web", version: "0.1.0" },
+            },
+            { signal: handshakeAbort.signal },
+          )
           .then((raw) => {
             if (this.disposed || gen !== this.generation || this.socket !== ws) return;
+            clearOwnHandshakeTimer();
             const res = raw as { host: { version: string }; plugins: string[] };
             this.everConnected = true;
             this.attempt = 0;
+            this.crossOriginPreOpenFailures = 0;
             this.setSnapshot({
               phase: "connected",
               retryInSeconds: 0,
@@ -372,9 +436,10 @@ export class SokamiRemoteClient {
           })
           .catch((error: unknown) => {
             if (this.disposed || gen !== this.generation || this.socket !== ws) return;
+            clearOwnHandshakeTimer();
             const msg = error instanceof Error ? error.message : String(error);
-            this.setSnapshot({ ...this.snapshot, lastError: msg });
-            ws.close(1008, "Handshake failed");
+            this.teardownSocket();
+            this.scheduleReconnect(msg);
           });
       },
       { once: true },
@@ -384,6 +449,10 @@ export class SokamiRemoteClient {
       "close",
       (event) => {
         if (this.disposed || gen !== this.generation || this.socket !== ws) return;
+        if (this.handshakeTimer !== undefined) {
+          clearTimeout(this.handshakeTimer);
+          this.handshakeTimer = undefined;
+        }
         const conn = this.conn;
         this.conn = null;
         this.socket = null;
@@ -418,6 +487,8 @@ export class SokamiRemoteClient {
     this.cancelProbe();
     const controller = new AbortController();
     this.probeAbort = controller;
+    const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    let probeError: string | null = null;
     try {
       const res = await fetch(`${this.serverOrigin}/api/auth-check`, {
         method: "GET",
@@ -457,15 +528,33 @@ export class SokamiRemoteClient {
         return;
       }
       // 503 (Too Many Connections) or 200 (proxy hiccup) keeps the valid token and retries cleanly!
-    } catch {
+    } catch (error) {
       if (this.disposed || gen !== this.generation) return;
+      if (controller.signal.aborted) {
+        probeError = "Host check timed out";
+      } else if (isCrossOriginHost(this.serverOrigin) && error instanceof TypeError) {
+        this.crossOriginPreOpenFailures += 1;
+        probeError = "Cross-origin connection blocked or Host unreachable (check Allowed Origins)";
+        if (!this.everConnected && this.crossOriginPreOpenFailures >= MAX_CROSS_ORIGIN_PREOPEN_FAILURES) {
+          this.setSnapshot({
+            phase: "disconnected",
+            retryInSeconds: 0,
+            hostVersion: null,
+            plugins: [],
+            authFailure: null,
+            lastError: probeError,
+          });
+          return;
+        }
+      }
     } finally {
+      clearTimeout(timeout);
       if (this.probeAbort === controller) {
         this.probeAbort = null;
       }
     }
     if (this.disposed || gen !== this.generation) return;
-    this.scheduleReconnect(null);
+    this.scheduleReconnect(probeError);
   }
 
   private scheduleReconnect(reason: string | null, overrideDelayMs?: number): void {

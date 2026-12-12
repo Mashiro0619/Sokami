@@ -2,12 +2,13 @@
 
 import { type Context, Service } from "@deepseek-ai/cordis";
 import type {} from "@sokami/desktop-commands";
+import type {} from "@sokami/desktop-composer";
 import type {} from "@sokami/desktop-i18n";
 import type {} from "@sokami/desktop-native";
 import type {} from "@sokami/desktop-panel";
 import { createStore } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
-import type { ArtifactDescriptor, ArtifactKind } from "@sokami/ui-desktop/lib/artifact-sandbox";
+import type { ArtifactDescriptor, ArtifactKind, ArtifactRuntimeError } from "@sokami/ui-desktop/lib/artifact-sandbox";
 import { z } from "zod";
 import { ArtifactPanelTab, type ArtifactPanelTabDeps } from "./components/artifact-panel-tab.tsx";
 import { enUS } from "./locales/en-US.ts";
@@ -61,12 +62,12 @@ class ArtifactsService extends Service implements ArtifactsServiceContract {
 }
 
 export const name = "artifacts";
-export const inject = ["panel", "commands", "native", "i18n"] as const;
+export const inject = ["panel", "commands", "composer", "native", "i18n"] as const;
 export const Config = z.strictObject({});
 
 /** Registers the `artifact` workbench tab kind, `artifacts.open` command, and `ctx.artifacts` service. */
 export function apply(ctx: Context, _config: z.output<typeof Config>): void {
-  const { panel, commands, native, i18n } = ctx;
+  const { panel, commands, composer, native, i18n } = ctx;
   i18n.register("zh-CN", zhCN);
   i18n.register("en-US", enUS);
 
@@ -139,6 +140,24 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       } catch {
         toast.error(i18n.t("artifacts.action.saveFailed"));
       }
+    },
+    onQuoteErrors: (title: string, errors: readonly ArtifactRuntimeError[]) => {
+      if (errors.length === 0) return;
+      const lines = errors.map((err) => {
+        const loc =
+          err.line !== undefined ? ` (line ${err.line}${err.column !== undefined ? `:${err.column}` : ""})` : "";
+        return `- ${err.message}${loc}`;
+      });
+      const markdown = `> **Artifact Runtime Error** (${title})\n>\n${lines.map((l) => `> ${l}`).join("\n")}`;
+      composer.addQuote({
+        id: `artifact-err-${title}`,
+        kind: "diagnostic",
+        label: i18n.t("artifacts.error.quoteLabel", { count: errors.length }),
+        detail: title,
+        markdown,
+      });
+      composer.focus();
+      toast.success(i18n.t("artifacts.error.quoteSent"));
     },
   };
 

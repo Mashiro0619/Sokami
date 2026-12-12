@@ -197,4 +197,26 @@ test("localizeApprovalReason prioritizes specific high-risk, hook, MCP, and tool
     localizeApprovalReason('Browser interaction "line1\nline2" requires confirmation (needs review)', tZh),
     zhCN["permissions.approval.reason.browserInteraction"],
   );
+  // Consolidated `plugin_manage` forceAskReason strings localize cleanly in zh-CN.
+  assert.equal(
+    localizeApprovalReason(
+      'External plugins run in-process with full trust (no sandbox isolation) and require manual confirmation. Hot-reloading "demo" executes newly edited TypeScript code inside Host/Desktop.',
+      tZh,
+    ),
+    zhCN["permissions.approval.reason.pluginFullTrust"],
+  );
+  assert.equal(
+    localizeApprovalReason(
+      'Uninstalling "demo" with deleteData=true permanently drops all ext_demo__* tables, settings, and credentials.',
+      tZh,
+    ),
+    zhCN["permissions.approval.reason.pluginUninstallDeleteData"],
+  );
+  assert.equal(
+    localizeApprovalReason(
+      "Approving npm build scripts (esbuild, sharp) executes arbitrary install/postinstall scripts during dependency installation.",
+      tZh,
+    ),
+    "批准 npm 构建脚本将在本机执行这些包的 install/postinstall 任意代码：esbuild, sharp",
+  );
 });

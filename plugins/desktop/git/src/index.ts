@@ -105,6 +105,16 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const actions: GitPanelActions = {
     status: (projectId) => host.request("git/status", { projectId, ...cwdOf(projectId) }),
     diff: (projectId, path, staged) => host.request("git/diff", { projectId, path, staged, ...cwdOf(projectId) }),
+    readFileLines: async (projectId, relPath) => {
+      const cur = sessions.currentSource.getSnapshot().current;
+      const activeSessionId = cur?.kind === "session" ? cur.sessionId : undefined;
+      const res = await host.request("workspace/readFile", {
+        projectId,
+        ...(activeSessionId !== undefined ? { sessionId: activeSessionId } : {}),
+        relPath,
+      });
+      return res.kind === "text" ? res.text.split(/\r?\n/) : null;
+    },
     stage: async (projectId, options) => {
       await host.request("git/stage", { projectId, ...options, ...cwdOf(projectId) });
     },

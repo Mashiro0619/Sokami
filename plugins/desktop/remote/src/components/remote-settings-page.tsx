@@ -23,8 +23,9 @@ import { DataTable, type DataTableColumnDef, DataTableColumnHeader } from "@soka
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
-import { Copy, KeyRound, RefreshCw, ShieldAlert, Smartphone, Trash2, X } from "lucide-react";
+import { Copy, KeyRound, QrCode, RefreshCw, ShieldAlert, Smartphone, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { encode as encodeQr } from "uqr";
 import type { RemoteMessageKey } from "../locales/zh-CN.ts";
 import type { RemoteViewState } from "../store.ts";
 
@@ -78,6 +79,68 @@ const KIND_KEY: Record<RemoteAccessUrl["kind"], RemoteMessageKey> = {
   lan: "remote.status.kind.lan",
   custom: "remote.status.kind.custom",
 };
+
+const ENDPOINT_QR_PRIORITY: Record<RemoteAccessUrl["kind"], number> = {
+  tailscale: 0,
+  lan: 1,
+  custom: 2,
+  loopback: 3,
+};
+
+/** Builds the strict `sokami://pair?origin=...&code=...` QR URI consumed by Sokami Android `PairingQrCodec`. */
+export function buildPairingQrUri(origin: string, code: string): string {
+  const cleanOrigin = origin.trim().replace(/\/+$/, "");
+  const cleanCode = code.trim().toUpperCase();
+  return `sokami://pair?origin=${encodeURIComponent(cleanOrigin)}&code=${encodeURIComponent(cleanCode)}`;
+}
+
+function pickDefaultQrEndpoint(endpoints: readonly RemoteAccessUrl[]): RemoteAccessUrl | null {
+  const first = endpoints[0];
+  if (first === undefined) return null;
+  let best = first;
+  for (const ep of endpoints) {
+    if (ENDPOINT_QR_PRIORITY[ep.kind] < ENDPOINT_QR_PRIORITY[best.kind]) {
+      best = ep;
+    }
+  }
+  return best;
+}
+
+function PairingQrSvg({ value, label }: { readonly value: string; readonly label: string }) {
+  const { size, path } = useMemo(() => {
+    const qr = encodeQr(value, { ecc: "M", border: 2 });
+    const parts: string[] = [];
+    for (let y = 0; y < qr.size; y++) {
+      const row = qr.data[y];
+      if (!row) continue;
+      for (let x = 0; x < qr.size; x++) {
+        if (row[x]) {
+          parts.push(`M${x},${y}h1v1h-1z`);
+        }
+      }
+    }
+    return { size: qr.size, path: parts.join("") };
+  }, [value]);
+
+  return (
+    <div
+      data-remote-pairing-qr
+      className="inline-flex shrink-0 items-center justify-center rounded-xl border border-border bg-white p-2.5 shadow-xs"
+    >
+      <svg
+        role="img"
+        aria-label={label}
+        viewBox={`0 0 ${size} ${size}`}
+        width={148}
+        height={148}
+        shapeRendering="crispEdges"
+      >
+        <rect width={size} height={size} fill="#ffffff" />
+        <path d={path} fill="#09090b" />
+      </svg>
+    </div>
+  );
+}
 
 function formatCountdown(ms: number): string {
   const totalSec = Math.max(0, Math.ceil(ms / 1000));
@@ -225,6 +288,7 @@ export function RemoteSettingsPage({
   const [revokeTarget, setRevokeTarget] = useState<RemoteDevice | null>(null);
   const [lastRevokeName, setLastRevokeName] = useState("");
   const [revokeAllOpen, setRevokeAllOpen] = useState(false);
+  const [selectedQrUrl, setSelectedQrUrl] = useState<string | null>(null);
 
   const handleRequestRevoke = useCallback((device: RemoteDevice) => {
     setDialogError(null);
@@ -459,7 +523,19 @@ export function RemoteSettingsPage({
   const issuedStillLive = view.issuedCode !== null && remainingMs > 0;
   const hintStillLive =
     status?.activePairingCode !== null && status?.activePairingCode !== undefined && remainingMs > 0;
-  const primaryUrl = status?.endpoints[0]?.url ?? "";
+  const endpoints = status?.endpoints ?? [];
+  const activeQrEndpoint = useMemo(() => {
+    if (selectedQrUrl !== null) {
+      const found = endpoints.find((ep) => ep.url === selectedQrUrl);
+      if (found !== undefined) return found;
+    }
+    return pickDefaultQrEndpoint(endpoints);
+  }, [endpoints, selectedQrUrl]);
+  const primaryUrl = activeQrEndpoint?.url ?? endpoints[0]?.url ?? "";
+  const qrPayload =
+    issuedStillLive && view.issuedCode !== null && activeQrEndpoint !== null
+      ? buildPairingQrUri(activeQrEndpoint.url, view.issuedCode.code)
+      : null;
 
   if (!connected) {
     return (
@@ -738,6 +814,51 @@ export function RemoteSettingsPage({
                     <span>{t("remote.pair.cancel")}</span>
                   </Button>
                 </div>
+                {qrPayload !== null && activeQrEndpoint !== null ? (
+                  <div className="flex flex-col gap-3 border-t border-border/70 pt-3 sm:flex-row sm:items-center">
+                    <PairingQrSvg value={qrPayload} label={t("remote.pair.qrTitle")} />
+                    <div className="flex min-w-0 flex-1 flex-col gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                        <QrCode className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                        <span>{t("remote.pair.qrTitle")}</span>
+                      </div>
+                      <p className="text-xs text-muted-foreground">{t("remote.pair.qrDesc")}</p>
+                      {endpoints.length > 1 ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {endpoints.map((ep) => {
+                            const selected = ep.url === activeQrEndpoint.url;
+                            return (
+                              <Button
+                                key={ep.url}
+                                variant={selected ? "secondary" : "outline"}
+                                size="xs"
+                                onClick={() => setSelectedQrUrl(ep.url)}
+                              >
+                                <span>{t(KIND_KEY[ep.kind])}</span>
+                                <span className="max-w-36 truncate font-mono text-[11px] opacity-80">{ep.url}</span>
+                              </Button>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <span className="truncate font-mono text-xs text-muted-foreground">{activeQrEndpoint.url}</span>
+                      )}
+                      {activeQrEndpoint.kind === "loopback" ? (
+                        <p className="text-xs text-amber-600 dark:text-amber-400">{t("remote.pair.qrLoopbackHint")}</p>
+                      ) : null}
+                      <div>
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => void copyText(qrPayload, "remote.pair.qrUriCopied")}
+                        >
+                          <Copy className="size-3" aria-hidden="true" />
+                          <span>{t("remote.pair.qrCopyUri")}</span>
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
               </div>
             ) : hintStillLive && status?.activePairingCode !== null && status?.activePairingCode !== undefined ? (
               <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">

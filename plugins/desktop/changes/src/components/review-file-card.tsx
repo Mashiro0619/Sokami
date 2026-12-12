@@ -84,6 +84,7 @@ export interface ReviewFileCardProps {
   readonly onUndoFile: (turn: TurnChanges, path: string) => void;
   readonly onRedoFile: (turn: TurnChanges, path: string) => void;
   readonly onOpenInIde: (path: string, line?: number) => void;
+  readonly onReadFileLines?: (sessionId: SessionId, relPath: string) => Promise<readonly string[] | null>;
   readonly onSelectRange: (key: string, selection: DiffLineSelection | null) => void;
   readonly onStartComment: (entry: ReviewFileEntry, selection: DiffLineSelection) => void;
   readonly onCommentTextChange: (text: string) => void;
@@ -114,6 +115,7 @@ export const ReviewFileCard = memo(function ReviewFileCard({
   onUndoFile,
   onRedoFile,
   onOpenInIde,
+  onReadFileLines,
   onSelectRange,
   onStartComment,
   onCommentTextChange,
@@ -442,6 +444,18 @@ export const ReviewFileCard = memo(function ReviewFileCard({
                 onSelectRange={(selection) => onSelectRange(entry.key, selection)}
                 onAddComment={(selection) => onStartComment(entry, selection)}
                 addCommentLabel={t("changes.review.addComment")}
+                expandGapLabel={(count) => t("changes.review.expandGap", { count })}
+                showMoreLabel={(count, total) => t("changes.review.showMoreRows", { count, total })}
+                showAllLabel={(total) => t("changes.review.showAllRows", { total })}
+                {...(onReadFileLines !== undefined && file.status !== "deleted" && file.state === "applied"
+                  ? {
+                      onExpandGap: async (gap) => {
+                        const lines = await onReadFileLines(entry.turn.sessionId, file.display);
+                        if (lines === null) return [];
+                        return lines.slice(Math.max(0, gap.newStart - 1), gap.newEnd);
+                      },
+                    }
+                  : {})}
                 renderAfterLine={renderAfterLine}
               />
             </div>

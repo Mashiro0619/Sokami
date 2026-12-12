@@ -54,7 +54,7 @@ const SETTINGS_GROUPS = [
   {
     id: "workspace",
     labelKey: "settings.view.group.workspace",
-    keys: ["workbench", "permissions", "skills", "mcp", "hooks", "plugins", "remote"],
+    keys: ["workbench", "permissions", "computer-use", "skills", "mcp", "hooks", "plugins", "remote"],
   },
   { id: "extensions", labelKey: "settings.view.group.extensions", keys: [] },
   { id: "system", labelKey: "settings.view.group.system", keys: ["archived", "about"] },

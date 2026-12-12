@@ -80,6 +80,7 @@ export type ChangesSettingsProps = SlotComponentProps<
 
 export interface ReviewTabActions {
   loadDiff(sessionId: SessionId, turnId: TurnId, path: string): Promise<FileDiff>;
+  readFileLines?(sessionId: SessionId, relPath: string): Promise<readonly string[] | null>;
   undo(sessionId: SessionId, turnId: TurnId, paths?: string[], force?: boolean): Promise<ChangeActionResult | null>;
   redo(sessionId: SessionId, turnId: TurnId, paths?: string[], force?: boolean): Promise<ChangeActionResult | null>;
   openInIde(filePath: string, line?: number): void;

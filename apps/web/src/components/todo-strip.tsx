@@ -90,11 +90,12 @@ export function TodoStrip({ todos, running, t }: TodoStripProps) {
           <div className="max-h-40 overflow-auto bg-bg/50 px-3 py-2">
             {todos.explanation ? <p className="mb-1.5 text-muted">{todos.explanation}</p> : null}
             <ul className="flex flex-col gap-1">
-              {todos.todos.map((item) => {
+              {todos.todos.map((item, idx) => {
                 const activeRunning = item.status === "in_progress" && running;
                 const activePaused = item.status === "in_progress" && !running;
                 return (
-                  <li key={item.content} className="flex items-start gap-2 leading-snug">
+                  // biome-ignore lint/suspicious/noArrayIndexKey: todo items can share identical text across steps.
+                  <li key={`${idx}:${item.content}`} className="flex items-start gap-2 leading-snug">
                     {item.status === "completed" ? (
                       <Check className="mt-0.5 size-3.5 shrink-0 text-ok" aria-hidden="true" />
                     ) : activeRunning ? (

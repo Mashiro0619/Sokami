@@ -106,6 +106,7 @@ export interface NativeBridge {
   /** Optional `sokami-artifact://` protocol stager (present on desktop Electron shell). */
   artifacts?: {
     stage(request: StageArtifactRequest): Promise<string | null>;
+    release?(url: string): Promise<boolean>;
   };
   notifications: {
     show(payload: NativeNotificationPayload): Promise<boolean>;
@@ -199,6 +200,7 @@ export class NativeService extends Service {
   };
   readonly artifacts: {
     stage(request: StageArtifactRequest): Promise<string | null>;
+    release(url: string): Promise<boolean>;
   };
   readonly tray: {
     readonly prefs: Source<TrayPrefs>;
@@ -262,6 +264,7 @@ export class NativeService extends Service {
     };
     this.artifacts = {
       stage: (request) => (artifacts ? artifacts.stage(request) : Promise.resolve(null)),
+      release: (url) => (artifacts?.release ? artifacts.release(url) : Promise.resolve(false)),
     };
     this.tray = {
       prefs: state.trayPrefs,

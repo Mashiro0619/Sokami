@@ -66,6 +66,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { MCP_SERVER_PRESETS, type McpServerPreset } from "../presets.ts";
 
 export interface McpViewState {
   readonly loading: boolean;
@@ -187,6 +188,7 @@ export function McpSettingsPage({
   const [oauthEnabled, setOAuthEnabled] = useState(false);
   const [oauthClientId, setOAuthClientId] = useState("");
   const [oauthScopesText, setOAuthScopesText] = useState("");
+  const [toolLoading, setToolLoading] = useState<McpToolLoadingMode>("auto");
   const [formBaseline, setFormBaseline] = useState("");
   const [pendingDiscard, setPendingDiscard] = useState<(() => void) | null>(null);
 
@@ -223,6 +225,7 @@ export function McpSettingsPage({
     oauthEnabled: boolean;
     oauthClientId: string;
     oauthScopesText: string;
+    toolLoading: McpToolLoadingMode;
   }): string => JSON.stringify(fields);
 
   const emptyBaseline = serializeForm({
@@ -237,6 +240,7 @@ export function McpSettingsPage({
     oauthEnabled: false,
     oauthClientId: "",
     oauthScopesText: "",
+    toolLoading: "auto",
   });
 
   const hasActivePendingSecrets = (): boolean => {
@@ -261,6 +265,7 @@ export function McpSettingsPage({
         oauthEnabled,
         oauthClientId,
         oauthScopesText,
+        toolLoading,
       }) !== (formBaseline || emptyBaseline));
 
   const formRef = useRef<HTMLFormElement>(null);
@@ -317,7 +322,35 @@ export function McpSettingsPage({
     setOAuthEnabled(false);
     setOAuthClientId("");
     setOAuthScopesText("");
+    setToolLoading("auto");
     setFormBaseline(emptyBaseline);
+  };
+
+  const applyPreset = (preset: McpServerPreset): void => {
+    guardDiscard(() => {
+      pendingSecretsRef.current.clear();
+      setActionError(null);
+      setEditingOriginalName(null);
+      const cfg = preset.config;
+      const nextArgs = (cfg.args ?? []).join("\n");
+      const nextEnv = Object.entries(cfg.env ?? {})
+        .map(([k, v]) => `${k}=${v}`)
+        .join("\n");
+      setName(cfg.name);
+      setTransport(cfg.transport);
+      setCommand(cfg.command ?? "");
+      setArgsText(nextArgs);
+      setCwd(cfg.cwd ?? "");
+      setEnvText(nextEnv);
+      setUrl(cfg.url ?? "");
+      setHeadersText("");
+      setOAuthEnabled(false);
+      setOAuthClientId("");
+      setOAuthScopesText("");
+      setToolLoading(cfg.toolLoading ?? "auto");
+      setFormBaseline(emptyBaseline);
+      setAdding(true);
+    });
   };
 
   const openEditForm = (server: McpServerState): void => {
@@ -334,6 +367,7 @@ export function McpSettingsPage({
     const nextOAuthEnabled = cfg.oauth?.enabled === true;
     const nextOAuthClientId = cfg.oauth?.clientId ?? "";
     const nextOAuthScopes = (cfg.oauth?.scopes ?? []).join(" ");
+    const nextToolLoading: McpToolLoadingMode = cfg.toolLoading ?? "auto";
     setEditingOriginalName(server.name);
     setName(server.name);
     setTransport(cfg.transport);
@@ -353,6 +387,7 @@ export function McpSettingsPage({
         oauthEnabled: nextOAuthEnabled,
         oauthClientId: nextOAuthClientId,
         oauthScopesText: nextOAuthScopes,
+        toolLoading: nextToolLoading,
       }),
     );
     setEnvText(
@@ -369,6 +404,7 @@ export function McpSettingsPage({
     setOAuthEnabled(cfg.oauth?.enabled === true);
     setOAuthClientId(cfg.oauth?.clientId ?? "");
     setOAuthScopesText((cfg.oauth?.scopes ?? []).join(" "));
+    setToolLoading(nextToolLoading);
     setAdding(true);
   };
 
@@ -523,7 +559,7 @@ export function McpSettingsPage({
         name: trimmedName,
         ...preservedTimeouts,
         enabled: existing?.enabled ?? true,
-        toolLoading: existing?.toolLoading ?? "auto",
+        toolLoading,
         ...(existing?.disabledTools !== undefined ? { disabledTools: existing.disabledTools } : {}),
       };
       const config: McpServerConfig =
@@ -680,6 +716,23 @@ export function McpSettingsPage({
           <RefreshCw className={cn("size-3.5", loadingSlow && "animate-spin")} />
           {t("mcp.settings.refresh")}
         </Button>
+      </div>
+
+      {/* Curated one-click stdio presets (Chrome DevTools, Playwright, QMD) */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="text-xs text-muted-foreground">{t("mcp.settings.presetsLabel")}</span>
+        {MCP_SERVER_PRESETS.map((preset) => (
+          <Button
+            key={preset.id}
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={!connected}
+            onClick={() => applyPreset(preset)}
+          >
+            {t(preset.labelKey)}
+          </Button>
+        ))}
       </div>
 
       {actionError !== null ? <RowError>{actionError}</RowError> : null}

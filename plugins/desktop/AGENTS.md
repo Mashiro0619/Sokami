@@ -1,6 +1,6 @@
 # AGENTS.md — 桌面 GUI 插件
 
-对 `plugins/desktop/` 下的插件成立的规则，补充[全部插件的规则](../AGENTS.md)。模型与理由在[桌面 GUI](../../docs/subsystems/desktop-gui.md)，取自 DSH 的 [Web 客户端规则](../../.references/dsh/packages/client/AGENTS.md)中对 Sokami v0.1 成立的部分。界面改动另按 [sokami-ui-design](../../.agents/skills/sokami-ui-design/SKILL.md)。
+对 `plugins/desktop/` 下的插件成立的规则，补充[全部插件的规则](../AGENTS.md)。模型与理由在[桌面 GUI](../../docs/subsystems/desktop-gui.md)，取自 DSH 的 Web 客户端规则（`.references/dsh/packages/client/AGENTS.md`，见[参考项目](../../docs/references.md)）中对 Sokami v0.1 成立的部分。界面改动另按 [sokami-ui-design](../../.agents/skills/sokami-ui-design/SKILL.md)。
 
 ## 三层的红线
 

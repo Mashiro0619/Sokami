@@ -1,11 +1,14 @@
 import type { SwarmId, SwarmTaskId } from "@sokami/contracts";
 import type { SwarmMemberState, SwarmSnapshot, SwarmTaskStatus } from "@sokami/host-swarm/protocol";
-import { Send, Users } from "lucide-react";
+import { Loader2, Send, Users } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 import type { WebMessageKey } from "../i18n.ts";
 
 interface SwarmViewProps {
   readonly snapshot: SwarmSnapshot | null;
+  readonly loading?: boolean;
+  readonly error?: boolean;
+  readonly onRetry?: () => void;
   readonly isSubagent: boolean;
   readonly connected: boolean;
   readonly t: (key: WebMessageKey, params?: Record<string, string | number>) => string;
@@ -72,6 +75,9 @@ function renderMentionBody(body: string, activeMentions: ReadonlySet<string>): R
 
 export function SwarmView({
   snapshot,
+  loading = false,
+  error = false,
+  onRetry,
   isSubagent,
   connected,
   t,
@@ -86,6 +92,32 @@ export function SwarmView({
   const busyTasksRef = useRef<Set<string>>(new Set());
 
   if (snapshot === null) {
+    if (loading) {
+      return (
+        <div className="flex flex-1 items-center justify-center p-6">
+          <Loader2 className="size-6 animate-spin text-muted" aria-hidden="true" />
+        </div>
+      );
+    }
+    if (error) {
+      return (
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+          <p role="alert" className="text-xs text-danger">
+            {t("swarm.loadFailed")}
+          </p>
+          {onRetry !== undefined ? (
+            <button
+              type="button"
+              disabled={!connected}
+              onClick={onRetry}
+              className="rounded-lg border border-border px-3 py-1.5 text-xs text-fg hover:bg-surface-2 disabled:opacity-40"
+            >
+              {t("chat.retry")}
+            </button>
+          ) : null}
+        </div>
+      );
+    }
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
         <Users className="size-8 text-muted" aria-hidden="true" />

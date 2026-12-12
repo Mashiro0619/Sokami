@@ -124,8 +124,9 @@ function ToolCallCard({
             <div className="border-t border-border bg-bg/60 px-3 py-2">
               {snap.explanation ? <p className="mb-1.5 text-muted">{snap.explanation}</p> : null}
               <ul className="flex flex-col gap-1">
-                {snap.todos.map((entry) => (
-                  <li key={entry.content} className="flex items-start gap-2">
+                {snap.todos.map((entry, idx) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: todo items can share identical text across steps.
+                  <li key={`${idx}:${entry.content}`} className="flex items-start gap-2">
                     {entry.status === "completed" ? (
                       <Check className="mt-0.5 size-3.5 shrink-0 text-ok" aria-hidden="true" />
                     ) : entry.status === "in_progress" ? (
@@ -211,8 +212,14 @@ export function MessageItemView({ item, t }: ItemViewProps) {
               // biome-ignore lint/suspicious/noArrayIndexKey: ordered block stream per assistant step.
               <CollapsibleThinking key={idx} text={block.text} label={t("chat.thinking")} />
             ) : block.type === "text" ? (
-              // biome-ignore lint/suspicious/noArrayIndexKey: ordered block stream per assistant step.
-              <MarkdownView key={idx} content={block.text} copyLabel={t("chat.copy")} copiedLabel={t("chat.copied")} />
+              <MarkdownView
+                // biome-ignore lint/suspicious/noArrayIndexKey: ordered block stream per assistant step.
+                key={idx}
+                content={block.text}
+                copyLabel={t("chat.copy")}
+                copiedLabel={t("chat.copied")}
+                t={t}
+              />
             ) : null,
           )
         ) : item.completedAt === undefined ? (
@@ -255,7 +262,7 @@ export function MessageItemView({ item, t }: ItemViewProps) {
             {t(PLAN_STATUS_KEY[item.status])}
           </span>
         </div>
-        <MarkdownView content={item.markdown} copyLabel={t("chat.copy")} copiedLabel={t("chat.copied")} />
+        <MarkdownView content={item.markdown} copyLabel={t("chat.copy")} copiedLabel={t("chat.copied")} t={t} />
       </div>
     );
   }
@@ -269,7 +276,7 @@ export function MessageItemView({ item, t }: ItemViewProps) {
         </div>
         {item.thinking ? <CollapsibleThinking text={item.thinking} label={t("chat.thinking")} /> : null}
         {item.text.length > 0 ? (
-          <MarkdownView content={item.text} copyLabel={t("chat.copy")} copiedLabel={t("chat.copied")} />
+          <MarkdownView content={item.text} copyLabel={t("chat.copy")} copiedLabel={t("chat.copied")} t={t} />
         ) : null}
         {item.error ? (
           <div className="break-words rounded-lg border border-danger/40 bg-danger-bg px-3 py-2 text-xs text-danger">

@@ -113,4 +113,9 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"mcp"> = {
   "mcp.settings.discardConfirmTitle": "Discard unsaved changes?",
   "mcp.settings.discardConfirmBody": "Closing now discards your unsaved MCP server edits.",
   "mcp.settings.discardConfirmAction": "Discard",
+  "mcp.settings.presetsLabel": "Quick presets:",
+  "mcp.settings.presetChromeDevTools": "Chrome DevTools (Isolated)",
+  "mcp.settings.presetChromeAttach": "Attach Local Chrome",
+  "mcp.settings.presetPlaywright": "Playwright (Isolated)",
+  "mcp.settings.presetQmd": "QMD Hybrid Search",
 };

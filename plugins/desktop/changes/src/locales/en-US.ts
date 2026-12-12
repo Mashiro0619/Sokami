@@ -74,6 +74,9 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"changes"> = {
   "changes.review.focusComposer": "Go to Composer",
   "changes.review.sideOld": "Old",
   "changes.review.sideNew": "New",
+  "changes.review.expandGap": "Expand {count} hidden lines",
+  "changes.review.showMoreRows": "Show +{count} of {total} lines",
+  "changes.review.showAllRows": "Show all {total}",
 
   "changes.conflict.undoTitle": "File Modified Externally",
   "changes.conflict.redoTitle": "File Modified Before Redo",

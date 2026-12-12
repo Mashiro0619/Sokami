@@ -17,10 +17,12 @@ import { useRootDark } from "@sokami/ui-desktop/hooks/use-root-dark";
 import {
   type ArtifactDescriptor,
   type ArtifactKind,
+  type ArtifactRuntimeError,
   buildArtifactFilename,
 } from "@sokami/ui-desktop/lib/artifact-sandbox";
 import {
   Check,
+  CircleAlert,
   Code2,
   Columns2,
   Copy,
@@ -29,17 +31,20 @@ import {
   GlobeLock,
   Moon,
   RotateCcw,
+  Send,
   ShieldAlert,
   Sun,
   SunMoon,
+  X,
 } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 export interface ArtifactPanelTabDeps {
   readonly artifactsSource: Source<Readonly<Record<string, ArtifactDescriptor>>>;
   readonly t: Translate;
   readonly onCopy: (text: string) => Promise<boolean>;
   readonly onSave: (filename: string, kind: ArtifactKind, content: string) => Promise<void>;
+  readonly onQuoteErrors?: (title: string, errors: readonly ArtifactRuntimeError[]) => void;
 }
 
 type ViewMode = "preview" | "source" | "split";
@@ -79,12 +84,23 @@ export function ArtifactPanelTab({
   const [canvasTheme, setCanvasTheme] = useState<CanvasTheme>("auto");
   const [allowExternal, setAllowExternal] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
+  const [runtimeErrors, setRuntimeErrors] = useState<readonly ArtifactRuntimeError[]>([]);
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => {
     return () => {
       if (copyTimerRef.current !== undefined) clearTimeout(copyTimerRef.current);
     };
+  }, []);
+
+  // Reset captured runtime errors whenever the artifact source, sandbox mode, or reloadKey changes.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: explicit reset trigger on artifact content/reload changes.
+  useEffect(() => {
+    setRuntimeErrors([]);
+  }, [artifact?.code, artifact?.kind, allowExternal, reloadKey]);
+
+  const handleRuntimeError = useCallback((err: ArtifactRuntimeError) => {
+    setRuntimeErrors((prev) => (prev.length >= 5 ? prev : [...prev, err]));
   }, []);
 
   if (artifact === null) {
@@ -147,6 +163,7 @@ export function ArtifactPanelTab({
         canvasTheme={canvasTheme}
         allowExternal={artifact.kind === "html" && allowExternal}
         reloadKey={reloadKey}
+        onRuntimeError={handleRuntimeError}
         fill
       />
     </div>
@@ -260,6 +277,43 @@ export function ArtifactPanelTab({
           <Alert variant="warning" className="py-1.5">
             <ShieldAlert aria-hidden="true" />
             <AlertDescription className="text-xs">{t("artifacts.sandbox.externalWarning")}</AlertDescription>
+          </Alert>
+        </div>
+      ) : null}
+
+      {runtimeErrors.length > 0 ? (
+        <div className="border-b border-border px-3 py-1.5">
+          <Alert variant="destructive" className="flex items-center justify-between gap-2 py-1.5">
+            <div className="flex min-w-0 items-center gap-2">
+              <CircleAlert className="size-4 shrink-0" aria-hidden="true" />
+              <AlertDescription className="truncate text-xs">
+                {runtimeErrors[0]?.message}
+                {runtimeErrors.length > 1
+                  ? ` ${t("artifacts.error.moreCount", { count: runtimeErrors.length - 1 })}`
+                  : ""}
+              </AlertDescription>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              {deps.onQuoteErrors !== undefined ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  className="gap-1"
+                  onClick={() => deps.onQuoteErrors?.(artifact.title, runtimeErrors)}
+                >
+                  <Send className="size-3" aria-hidden="true" />
+                  <span>{t("artifacts.error.sendToAi")}</span>
+                </Button>
+              ) : null}
+              <IconActionButton
+                tooltip={t("artifacts.error.dismiss")}
+                size="icon-xs"
+                onClick={() => setRuntimeErrors([])}
+              >
+                <X className="size-3" aria-hidden="true" />
+              </IconActionButton>
+            </div>
           </Alert>
         </div>
       ) : null}

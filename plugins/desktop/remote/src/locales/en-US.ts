@@ -79,6 +79,13 @@ export const enUS: Record<RemoteMessageKey, string> = {
   "remote.pair.activeHintOnly": "An active code ({hint}) expires in {remaining}. Regenerate if you did not save it.",
   "remote.pair.disabledHint": "Enable and start the remote server before generating a pairing code.",
   "remote.pair.cancelledToast": "Pairing code cancelled",
+  "remote.pair.qrTitle": "Scan QR to pair phone",
+  "remote.pair.qrDesc":
+    "Open Sokami Android -> Remote Desktop -> Scan QR to fill the Host address and pair in one step.",
+  "remote.pair.qrLoopbackHint":
+    "This URL points to loopback (127.0.0.1), which phones cannot reach. Bind 0.0.0.0 or a Tailscale IP above.",
+  "remote.pair.qrCopyUri": "Copy Pairing URI",
+  "remote.pair.qrUriCopied": "Pairing URI copied",
   "remote.devices.group": "Paired Devices",
   "remote.devices.search": "Filter device name or IP…",
   "remote.devices.searchClear": "Clear filter",

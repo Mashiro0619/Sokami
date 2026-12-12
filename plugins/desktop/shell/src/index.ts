@@ -286,6 +286,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onReload: () => location.reload(),
         onWorkbenchShown,
         stageArtifact: (request) => native.artifacts.stage(request),
+        releaseArtifact: (url) => native.artifacts.release(url),
       }),
     },
     ShellRoot,

@@ -9,6 +9,7 @@ import type {} from "@sokami/desktop-sessions";
 import type {} from "@sokami/desktop-settings";
 import type {} from "@sokami/desktop-shell";
 import type { ChangeActionResult } from "@sokami/host-changes/protocol";
+import type {} from "@sokami/host-workspace/protocol";
 import { RpcError } from "@sokami/rpc";
 import { watchRemoved } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
@@ -493,6 +494,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   // Register `changes.review` tab kind in `ctx.panel`.
   const reviewActions: ReviewTabActions = {
     loadDiff: (sessionId, turnId, path) => host.request("changes/diff", { sessionId, turnId, path }),
+    readFileLines: async (sessionId, relPath) => {
+      const res = await host.request("workspace/readFile", { sessionId, relPath });
+      return res.kind === "text" ? res.text.split(/\r?\n/) : null;
+    },
     undo: (sessionId, turnId, paths, force) => performUndoOrRedo("undo", sessionId, turnId, paths, force),
     redo: (sessionId, turnId, paths, force) => performUndoOrRedo("redo", sessionId, turnId, paths, force),
     openInIde: (filePath, line) => {

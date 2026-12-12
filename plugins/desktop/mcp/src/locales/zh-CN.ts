@@ -111,6 +111,11 @@ export const zhCN = {
   "mcp.settings.discardConfirmTitle": "放弃未保存的修改？",
   "mcp.settings.discardConfirmBody": "当前 MCP 服务器表单尚未保存，关闭后将丢失已填写内容。",
   "mcp.settings.discardConfirmAction": "放弃修改",
+  "mcp.settings.presetsLabel": "官方快速预设：",
+  "mcp.settings.presetChromeDevTools": "Chrome DevTools（隔离）",
+  "mcp.settings.presetChromeAttach": "连接本机 Chrome",
+  "mcp.settings.presetPlaywright": "Playwright（隔离）",
+  "mcp.settings.presetQmd": "QMD 混合检索",
 } satisfies Dictionary<"mcp">;
 
 declare module "@sokami/desktop-i18n" {

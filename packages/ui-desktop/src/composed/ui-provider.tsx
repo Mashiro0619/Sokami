@@ -19,9 +19,13 @@ export type ArtifactStageFn = (request: {
   readonly allowExternal?: boolean;
 }) => Promise<string | null>;
 
+/** Optional platform releaser freeing a staged `sokami-artifact://` entry once its iframe unmounts or reloads. */
+export type ArtifactReleaseFn = (url: string) => Promise<boolean>;
+
 export interface UiProviderProps {
   labels: UiLabels;
   stageArtifact?: ArtifactStageFn;
+  releaseArtifact?: ArtifactReleaseFn;
   children: ReactNode;
 }
 
@@ -30,15 +34,18 @@ const TOOLTIP_DELAY_MS = 500;
 
 const UiLabelsContext = createContext<UiLabels | null>(null);
 const ArtifactStageContext = createContext<ArtifactStageFn | null>(null);
+const ArtifactReleaseContext = createContext<ArtifactReleaseFn | null>(null);
 
 /** Wraps a React root. Only the renderer entry and the `shell` root component mount it. */
-export function UiProvider({ labels, stageArtifact, children }: UiProviderProps) {
+export function UiProvider({ labels, stageArtifact, releaseArtifact, children }: UiProviderProps) {
   return (
     <UiLabelsContext value={labels}>
       <ArtifactStageContext value={stageArtifact ?? null}>
-        <LucideProvider strokeWidth={ICON_STROKE_WIDTH}>
-          <TooltipProvider delay={TOOLTIP_DELAY_MS}>{children}</TooltipProvider>
-        </LucideProvider>
+        <ArtifactReleaseContext value={releaseArtifact ?? null}>
+          <LucideProvider strokeWidth={ICON_STROKE_WIDTH}>
+            <TooltipProvider delay={TOOLTIP_DELAY_MS}>{children}</TooltipProvider>
+          </LucideProvider>
+        </ArtifactReleaseContext>
       </ArtifactStageContext>
     </UiLabelsContext>
   );
@@ -56,4 +63,9 @@ export function useUiLabels(component: string): UiLabels {
 /** Returns the optional host `sokami-artifact://` stager, or `null` outside Electron desktop roots. */
 export function useArtifactStage(): ArtifactStageFn | null {
   return useContext(ArtifactStageContext);
+}
+
+/** Returns the optional host `sokami-artifact://` releaser, or `null` outside Electron desktop roots. */
+export function useArtifactRelease(): ArtifactReleaseFn | null {
+  return useContext(ArtifactReleaseContext);
 }

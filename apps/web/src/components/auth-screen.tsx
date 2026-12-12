@@ -1,6 +1,6 @@
 import { OTPInput, type SlotProps } from "input-otp";
 import { KeyRound, Languages, Minus, Moon, ShieldCheck, Sun } from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
+import { type ClipboardEvent, type FormEvent, useEffect, useRef, useState } from "react";
 import type { WebLocale, WebMessageKey } from "../i18n.ts";
 import { isValidTokenFormat, normalizeServerUrl, pairWithHost } from "../rpc-client.ts";
 import { SokamiLogo } from "./sokami-logo.tsx";
@@ -72,6 +72,7 @@ export function AuthScreen({
   const [token, setToken] = useState("");
   const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(initialError);
 
   // Keep error synchronized when parent updates `initialError` (e.g. toggling locale after revocation).
@@ -79,8 +80,19 @@ export function AuthScreen({
     setError(initialError);
   }, [initialError]);
 
+  const handleOtpPaste = (event: ClipboardEvent<HTMLDivElement>): void => {
+    const pasted = event.clipboardData.getData("text");
+    const cleaned = pasted.replace(/[^0-9a-zA-Z]+/g, "").toUpperCase();
+    if (cleaned.length >= 8) {
+      event.preventDefault();
+      event.stopPropagation();
+      setCode(cleaned.slice(0, 8));
+    }
+  };
+
   const handleSubmit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
+    if (busyRef.current) return;
     setError(null);
     const origin = normalizeServerUrl(serverUrl);
     if (origin === null) {
@@ -110,6 +122,7 @@ export function AuthScreen({
       return;
     }
 
+    busyRef.current = true;
     setBusy(true);
     try {
       const res = await pairWithHost(origin, cleanedCode, trimmedDevice);
@@ -121,6 +134,7 @@ export function AuthScreen({
         } else if (res.kind === "invalid_device") {
           setError(t("auth.errorDevice"));
         } else if (res.kind === "invalid_code") {
+          setCode("");
           setError(t("auth.errorInvalidCode"));
         } else {
           setError(t("auth.errorNetwork", { message: res.message }));
@@ -129,6 +143,7 @@ export function AuthScreen({
       }
       onAuthenticated({ serverOrigin: origin, token: res.data.token, remember });
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
@@ -214,16 +229,29 @@ export function AuthScreen({
                   <label htmlFor="sokami-pair-otp" className="font-medium text-fg">
                     {t("auth.pairingCode")}
                   </label>
-                  <div className="flex justify-center py-0.5">
+                  <div className="flex justify-center py-0.5" onPasteCapture={handleOtpPaste}>
                     <OTPInput
                       id="sokami-pair-otp"
                       maxLength={8}
+                      pattern="^[0-9a-zA-Z\s\-]+$"
                       autoComplete="one-time-code"
                       inputMode="text"
                       aria-label={t("auth.pairingCode")}
                       value={code}
-                      pasteTransformer={(pasted) => pasted.replace(/[^0-9a-zA-Z]+/g, "").toUpperCase()}
-                      onChange={(next) => setCode(next.replace(/[^0-9a-zA-Z]/g, "").toUpperCase())}
+                      pasteTransformer={(pasted) =>
+                        pasted
+                          .replace(/[^0-9a-zA-Z]+/g, "")
+                          .toUpperCase()
+                          .slice(0, 8)
+                      }
+                      onChange={(next) =>
+                        setCode(
+                          next
+                            .replace(/[^0-9a-zA-Z]/g, "")
+                            .toUpperCase()
+                            .slice(0, 8),
+                        )
+                      }
                       containerClassName="flex w-full max-w-[330px] items-center justify-center gap-1.5 sm:gap-2"
                       render={({ slots }) => (
                         <>

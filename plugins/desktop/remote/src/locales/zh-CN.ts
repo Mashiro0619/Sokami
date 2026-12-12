@@ -73,6 +73,12 @@ export const zhCN = {
   "remote.pair.activeHintOnly": "当前存在有效配对码（{hint}），剩余 {remaining}。如未记录可重新生成。",
   "remote.pair.disabledHint": "请先启用并成功启动远程服务后再生成配对码。",
   "remote.pair.cancelledToast": "配对码已作废",
+  "remote.pair.qrTitle": "手机扫码一键配对",
+  "remote.pair.qrDesc": "在 Sokami Android 端「远程桌面 → 扫码配对」中扫描下方二维码即可自动填入地址并完成配对。",
+  "remote.pair.qrLoopbackHint":
+    "当前地址为本机回环（127.0.0.1），手机无法直连；请在上方将监听地址改为 0.0.0.0 或 Tailscale IP。",
+  "remote.pair.qrCopyUri": "复制配对链接",
+  "remote.pair.qrUriCopied": "已复制扫码配对链接",
   "remote.devices.group": "已配对设备",
   "remote.devices.search": "筛选设备名称或 IP…",
   "remote.devices.searchClear": "清除筛选",

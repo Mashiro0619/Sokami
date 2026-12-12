@@ -37,7 +37,9 @@ const BROWSER_INTERACTION_RE = /^Browser interaction "[\s\S]+" requires confirma
 const PLUGIN_FULL_TRUST_PREFIX =
   "External plugins run in-process with full trust (no sandbox isolation) and require manual confirmation.";
 const PLUGIN_APPROVE_BUILDS_RE =
-  /^Approving npm build scripts executes arbitrary install\/postinstall code locally for: ([\s\S]+)$/u;
+  /^Approving npm build scripts (?:executes arbitrary install\/postinstall code locally for: ([\s\S]+)|\(([^)]+)\) executes arbitrary install\/postinstall scripts during dependency installation\.)$/u;
+const PLUGIN_UNINSTALL_DELETE_DATA_RE =
+  /^Uninstalling(?: "[^"]+")? with deleteData(?:=true)? permanently (?:erases the plugin's SQLite tables, settings, and encrypted credentials|drops all ext_[^\s]+ tables, settings, and credentials)\.$/u;
 const MCP_UNTRUSTED_READ_ONLY_RE =
   /^MCP tool "([^"]+)" on server "([^"]+)" claims readOnlyHint \(untrusted\) and requires confirmation in Plan mode$/iu;
 const MCP_TOOL_CONFIRM_RE = /^MCP tool "([^"]+)" on server "([^"]+)" requires confirmation/iu;
@@ -104,22 +106,20 @@ export function localizeWebApprovalReason(
       ),
     });
   }
+  if (trimmed.startsWith(`${PLUGIN_FULL_TRUST_PREFIX} `)) return t("approval.reason.pluginFullTrust");
   if (
     trimmed ===
     "Inspecting a remote Git plugin source performs a shallow clone over the network; confirm the repository URL is trusted."
   ) {
     return t("approval.reason.pluginInspectGit");
   }
-  if (
-    trimmed ===
-    "Uninstalling with deleteData permanently erases the plugin's SQLite tables, settings, and encrypted credentials."
-  ) {
+  if (PLUGIN_UNINSTALL_DELETE_DATA_RE.test(trimmed)) {
     return t("approval.reason.pluginUninstallDeleteData");
   }
   const approveBuilds = PLUGIN_APPROVE_BUILDS_RE.exec(trimmed);
   if (approveBuilds !== null) {
     return t("approval.reason.pluginApproveBuilds", {
-      packages: approveBuilds[1] ?? "",
+      packages: approveBuilds[1] ?? approveBuilds[2] ?? "",
     });
   }
   if (trimmed === "Saving a global cross-project memory requires user confirmation.") {

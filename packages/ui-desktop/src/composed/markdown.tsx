@@ -19,6 +19,7 @@ import {
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@sokami/ui-desktop/components/hover-card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@sokami/ui-desktop/components/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
+import { GenUiBlock } from "@sokami/ui-desktop/composed/genui-block";
 import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import {
   ArtifactCodeBlock,
@@ -660,6 +661,19 @@ function MarkdownCode({ node, className, children, "data-block": isBlock, ...res
   if (lang === "math" || lang === "sokami-math" || lang === "latex" || lang === "tex") {
     return (
       <MathFenceBlock
+        code={codeText}
+        isIncomplete={isIncomplete}
+        quiet={quiet}
+        {...(meta.title === null ? {} : { title: meta.title })}
+        labels={labels}
+        onCopy={onCopy}
+        renderSource={renderSource}
+      />
+    );
+  }
+  if (lang === "spec" || lang === "json-render" || lang === "genui") {
+    return (
+      <GenUiBlock
         code={codeText}
         isIncomplete={isIncomplete}
         quiet={quiet}
