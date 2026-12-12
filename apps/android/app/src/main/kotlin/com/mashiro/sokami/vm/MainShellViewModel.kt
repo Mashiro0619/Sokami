@@ -30,6 +30,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -72,6 +73,7 @@ class MainShellViewModel(
         fun atMentionAttachFailed(path: String, reason: String): String
         fun atMentionBinaryUnsupported(path: String): String
         fun genericFailed(): String
+        fun sendUnconfirmed(): String
 
         object Default : ShellStrings {
             override fun attachImageFailed(): String = "Could not attach image"
@@ -79,6 +81,7 @@ class MainShellViewModel(
             override fun atMentionAttachFailed(path: String, reason: String): String = "Could not attach @$path: $reason"
             override fun atMentionBinaryUnsupported(path: String): String = "Binary file @$path is not supported"
             override fun genericFailed(): String = "Operation failed"
+            override fun sendUnconfirmed(): String = "Delivery is unconfirmed. Check the session before resending."
         }
     }
 
@@ -484,10 +487,9 @@ class MainShellViewModel(
         val baseAtts = baseAttachments.toList()
         suppressNextDraftSaveFor = originTarget
 
-        // Hosted on `appScope` so Activity rotation / theme change NEVER cancels in-flight create+send or deletes active sessions!
+        // A missing response does not prove the Host rejected the message. Never delete a created session here.
         appScope.launch {
             var handedOff = false
-            var createdFreshId: String? = null
             try {
                 mutex.withLock {
                     val atts = baseAtts.toMutableList()
@@ -546,13 +548,10 @@ class MainShellViewModel(
                             return@withLock
                         }
                         val freshId = created.getOrNull()?.id
-                        createdFreshId = freshId
                         if (freshId == null || backend.state.value.activeSessionId != freshId) {
                             withContext(NonCancellable) {
                                 if (text.isNotBlank()) runCatching { backend.saveDraft(null, text) }
-                                if (freshId != null) runCatching { backend.deleteSession(freshId) }
                             }
-                            createdFreshId = null
                             handedOff = true
                             return@withLock
                         }
@@ -564,18 +563,15 @@ class MainShellViewModel(
                         )
                         if (res.isSuccess) {
                             handedOff = true
-                            createdFreshId = null
                             updatePendingNewSession(originKind) { PendingNewSessionDraft() }
                             onConsumeAttachments(originKind, null, baseAtts.map { it.id })
                             withContext(NonCancellable) {
                                 runCatching { backend.saveDraft(null, "") }
-                                runCatching { backend.saveDraft(freshId, "") }
                             }
                         } else {
                             withContext(NonCancellable) {
-                                val stillOnOrphan = backend.state.value.activeSessionId == freshId
                                 runCatching { backend.saveDraft(null, text) }
-                                if (stillOnOrphan) {
+                                if (backend.state.value.activeSessionId == freshId) {
                                     if (currentBackendKindProvider() == originKind) {
                                         lastDraftTarget = originKind to null
                                         lastDraftBackendRef = backend
@@ -583,9 +579,7 @@ class MainShellViewModel(
                                     runCatching { backend.clearActiveSession() }
                                     _effects.tryEmit(ShellUiEffect.RestoreComposerText(originKind, null, text))
                                 }
-                                runCatching { backend.deleteSession(freshId) }
                             }
-                            createdFreshId = null
                             handedOff = true
                             _effects.tryEmit(
                                 ShellUiEffect.ToastMessage(res.exceptionOrNull()?.message ?: stringProvider.genericFailed()),
@@ -618,13 +612,10 @@ class MainShellViewModel(
                 if (!handedOff) {
                     withContext(NonCancellable) {
                         if (text.isNotBlank()) runCatching { backend.saveDraft(initialSessionId, text) }
-                        val orphanId = createdFreshId
-                        if (orphanId != null) {
-                            if (backend.state.value.activeSessionId == orphanId) {
-                                runCatching { backend.clearActiveSession() }
-                            }
-                            runCatching { backend.deleteSession(orphanId) }
-                        }
+                    }
+                    if (ce is TimeoutCancellationException) {
+                        _effects.tryEmit(ShellUiEffect.RestoreComposerText(originKind, initialSessionId, text))
+                        _effects.tryEmit(ShellUiEffect.ToastMessage(stringProvider.sendUnconfirmed()))
                     }
                 }
                 throw ce
@@ -738,6 +729,7 @@ class MainShellViewModel(
                         override fun atMentionBinaryUnsupported(path: String): String =
                             app.getString(UiR.string.at_mention_binary_unsupported_fmt, path)
                         override fun genericFailed(): String = app.getString(UiR.string.err_generic_failed)
+                        override fun sendUnconfirmed(): String = app.getString(UiR.string.err_send_unconfirmed)
                     }
                     val decoder = object : MediaAttachmentDecoder {
                         override fun decodeImage(uri: Uri): ChatAttachment? =

@@ -163,6 +163,7 @@ object RemoteProtocolCodec {
             tags = tags,
             worktree = worktree,
             hasExternalExecutor = hasExternalExecutor,
+            protocol = obj.str("protocol")?.let { wire -> ModelProtocol.entries.firstOrNull { it.wireValue == wire } },
         )
     }
 

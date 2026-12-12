@@ -117,12 +117,14 @@ internal suspend fun RemoteDesktopBackend.sendMessageImpl(
 
 internal suspend fun RemoteDesktopBackend.setSessionModelImpl(modelId: String, reasoning: ReasoningLevel): Result<Unit> = runRpc {
     val sock = requireConnected()
-    val sid = _state.value.activeSessionId ?: error("No active session")
+    val active = _state.value.activeSession ?: error("No active session")
+    val sid = active.id
     sock.request(
         "session/setModel",
         buildJsonObject {
             put("sessionId", sid)
             put("modelId", modelId)
+            if (active.modelId == modelId) active.protocol?.let { put("protocol", it.wireValue) }
             put("reasoning", reasoning.wireValue)
         },
     )

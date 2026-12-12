@@ -37,6 +37,7 @@
     <string name="err_undo_failed">Undo failed</string>
     <string name="err_copy_failed">Failed to copy (content may be too large for clipboard)</string>
     <string name="err_generic_failed">Operation failed</string>
+    <string name="err_send_unconfirmed">Delivery is unconfirmed. Check the session before resending.</string>
     <string name="confirm_delete_title">Confirm delete</string>
     <string name="confirm_delete_body">Delete \"%1$s\"? This cannot be undone.</string>
 

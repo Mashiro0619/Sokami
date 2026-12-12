@@ -235,6 +235,7 @@ data class SessionSummary(
     val tags: List<String> = emptyList(),
     val worktree: String? = null,
     val hasExternalExecutor: Boolean = false,
+    val protocol: ModelProtocol? = null,
 )
 
 data class Turn(

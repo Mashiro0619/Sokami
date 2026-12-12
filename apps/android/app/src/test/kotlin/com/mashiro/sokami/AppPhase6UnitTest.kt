@@ -68,6 +68,8 @@ class AppPhase6UnitTest {
         var searchHandler: suspend (String) -> List<SearchHit> = { emptyList() }
         var createdCounter = 0
         var failSendOnce: Throwable? = null
+        var timeoutAfterAccept = false
+        val deletedSessions = mutableListOf<String>()
 
         override suspend fun selectSession(sessionId: String) {
             mutableState.value = mutableState.value.copy(activeSessionId = sessionId)
@@ -99,7 +101,10 @@ class AppPhase6UnitTest {
             return Result.success(s)
         }
 
-        override suspend fun deleteSession(sessionId: String) = Result.success(Unit)
+        override suspend fun deleteSession(sessionId: String): Result<Unit> {
+            deletedSessions.add(sessionId)
+            return Result.success(Unit)
+        }
         override suspend fun renameSession(sessionId: String, title: String) = Result.success(Unit)
         override suspend fun searchSessions(query: String): List<SessionSummary> = emptyList()
         override suspend fun searchMessages(query: String): List<SearchHit> = searchHandler(query)
@@ -115,6 +120,7 @@ class AppPhase6UnitTest {
                 return Result.failure(it)
             }
             sentMessages.add(Triple(text, queueMode, attachments))
+            if (timeoutAfterAccept) kotlinx.coroutines.withTimeout(30_000L) { delay(31_000L) }
             return Result.success(Unit)
         }
 
@@ -311,6 +317,29 @@ class AppPhase6UnitTest {
             effects.any { it is ShellUiEffect.ToastMessage && it.message.contains("img.bin") },
         )
         collectJob.cancel()
+    }
+
+    @Test
+    fun remoteFirstSendRetainsTheSessionAndDraftWhenTheAcknowledgmentTimesOut() = runTest {
+        val backend = FakeSessionBackend(BackendKind.REMOTE)
+        backend.timeoutAfterAccept = true
+        val vm = MainShellViewModel(backgroundScope, { BackendKind.REMOTE }, testDispatcher)
+        val attachment = makeAttachment("unsure")
+        vm.addAttachments(BackendKind.REMOTE, null, listOf(attachment))
+        val effects = mutableListOf<ShellUiEffect>()
+        val collector = launch { vm.effects.collect { effects.add(it) } }
+        vm.sendOrCreateAndSend(
+            BackendKind.REMOTE, backend, "keep this", null, ModelConfig("m", "p", "m", "model"), listOf(attachment),
+        ) { _, _, _ -> error("Unconfirmed attachment must not be consumed") }
+        advanceTimeBy(30_001L)
+        runCurrent()
+        assertEquals(1, backend.sentMessages.size)
+        assertEquals("ses_new_1", backend.state.value.activeSessionId)
+        assertTrue(backend.deletedSessions.isEmpty())
+        assertEquals("keep this", backend.drafts[null])
+        assertEquals(listOf(attachment), vm.attachmentsFor(BackendKind.REMOTE, null))
+        assertTrue(effects.any { it is ShellUiEffect.ToastMessage })
+        collector.cancel()
     }
 
     @Test

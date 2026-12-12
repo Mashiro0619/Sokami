@@ -523,7 +523,7 @@ class RemoteUnitTest {
                             capturedMethods.add(method to (obj["params"]?.toString() ?: "{}"))
                             val resultJson = when (method) {
                                 "initialize" -> """{"protocolVersion":1,"hostVersion":"0.1.0","capabilities":{"swarm":false}}"""
-                                "session/list" -> """{"sessions":[{"id":"ses_c","title":"Cached Session","modelId":"m1","createdAt":1,"lastActivityAt":5}]}"""
+                                "session/list" -> """{"sessions":[{"id":"ses_c","title":"Cached Session","modelId":"m1","protocol":"openai-responses","createdAt":1,"lastActivityAt":5}]}"""
                                 "project/list" -> """{"projects":[]}"""
                                 "modelProvider/list" -> """{"providers":[]}"""
                                 "approval/listPending" -> """{"approvals":[],"clarifications":[],"plans":[]}"""
@@ -591,7 +591,10 @@ class RemoteUnitTest {
             val startCall = capturedMethods.firstOrNull { it.first == "turn/start" }
             assertTrue("turn/start must attach resource.id", startCall?.second?.contains("res_img_1") == true)
 
+            backend.setSessionModel("m1", com.mashiro.sokami.core.ReasoningLevel.HIGH).getOrThrow()
+            assertTrue(capturedMethods.last { it.first == "session/setModel" }.second.contains("\"protocol\":\"openai-responses\""))
             backend.setSessionModel("gpt-5", com.mashiro.sokami.core.ReasoningLevel.HIGH).getOrThrow()
+            assertFalse(capturedMethods.last { it.first == "session/setModel" }.second.contains("\"protocol\""))
             backend.compactSession("ses_c").getOrThrow()
             backend.forkSession("ses_c").getOrThrow()
             val forkCall = capturedMethods.firstOrNull { it.first == "session/fork" }
