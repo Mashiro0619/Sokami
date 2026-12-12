@@ -346,7 +346,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   };
 
   const onAttachFiles = async (target: Target, files: readonly File[]) => {
-    const sessionId = target.kind === "session" ? target.sessionId : null;
     const uploads: Upload[] = [];
     for (const file of files) {
       const name = file.name || "file";
@@ -361,7 +360,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         run: async () => {
           const filePath = native.files.getPathForFile(file);
           if (filePath) {
-            const { resource } = await host.request("resource/stageFile", { filePath, kind, sessionId });
+            const { resource } = await host.request("resource/stageFile", { filePath, kind });
             return toAttachment(resource, kind);
           }
           const { resource } = await host.request("resource/stageUpload", {
@@ -369,7 +368,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
             kind,
             mimeType: file.type || (image ? "image/png" : "application/octet-stream"),
             filename: file.name || (image ? "clipboard.png" : "attachment"),
-            sessionId,
           });
           return toAttachment(resource, kind);
         },
@@ -384,7 +382,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       toast.warning(i18n.t("composer.attach.maxReached", { max: MAX_ATTACHMENTS_PER_PLACE }));
       return;
     }
-    const sessionId = target.kind === "session" ? target.sessionId : null;
     const picker = { id: crypto.randomUUID(), name: i18n.t("composer.attach.pickTitle") };
     const key = placeKey(target);
     store.actions.ensure(target);
@@ -408,7 +405,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         return {
           name,
           run: async () => {
-            const { resource } = await host.request("resource/stageFile", { filePath, kind, sessionId });
+            const { resource } = await host.request("resource/stageFile", { filePath, kind });
             return toAttachment(resource, kind);
           },
         };
@@ -417,7 +414,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   };
 
   const onPasteLargeText = async (target: Target, text: string) => {
-    const sessionId = target.kind === "session" ? target.sessionId : null;
     const bytes = new TextEncoder().encode(text);
     if (bytes.byteLength > MAX_ATTACHMENT_BYTES) {
       toast.warning(i18n.t("composer.attach.fileTooLarge", { name: "paste.txt" }));
@@ -435,7 +431,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
             kind: "paste",
             mimeType: "text/plain",
             filename: "paste.txt",
-            sessionId,
             meta: { lineCount, charCount },
           });
           return toAttachment(resource, "paste", {

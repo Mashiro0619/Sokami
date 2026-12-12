@@ -13,7 +13,7 @@
 
 - `resources_blob`：`sha256` 主键、`size_bytes`、`mime_type`、`ref_count`、`created_at`。
 - `resources_resource`：`id`（`res_`）主键、`sha256` 外键、`session_id`（主归属会话，可空）、`kind`（`image` / `paste` / `file` / `tool_output` / `plan`）、`filename`、`mime_type`、`size_bytes`、`width`、`height`、`meta_json`、`created_at`。
-- `resources_session_ref`：`(resource_id, session_id)` 多对多关联表。分叉会话共享完全相同的 `ResourceId`，仅当最后一个会话引用移除时删除资源行并扣减 Blob 引用计数；未绑定会话的暂存资源可通过 `attachToSession()` 关联，并由 `gcOrphans()` 定期回收孤儿资源。
+- `resources_session_ref`：`(resource_id, session_id)` 多对多关联表。分叉会话共享完全相同的 `ResourceId`，移除最后一个会话引用时仍需核对草稿与队列。`sessions` 注册待发送引用读取器后才启动孤儿清理。新建和已有会话的未发送附件都保留原件，暂存本身不授予文件工具读取权限。随消息事务提交才通过 `attachToSession()` 建立会话引用。移除最后一份输入引用后，超过暂存期限的无主资源可由下次清理回收。
 - `resources_variant`：`(source_sha256, profile_key)` 复合主键、缓存按目标分辨率与字节上限生成的图片变体（受单飞去重、Worker 并发上限 2、15 秒超时、最大像素炸弹防护及严格 `maxBytes` 校验保护）。
 
 ## RPC 方法
@@ -23,12 +23,12 @@
 | `resource/getMeta` | `{ resourceId }` | `{ resource }` | 读取单条资源元信息（保留供远程客户端与程序化查询使用） |
 | `resource/readText` | `{ resourceId, offsetBytes?, maxBytes? }` | `{ text, totalBytes, truncated }` | 分片读取文本资源（UTF-8 安全截断），默认 64 KiB，单次上限 512 KiB |
 | `resource/readImageDataUrl` | `{ resourceId, maxDimension? }` | `{ dataUrl, width, height, mimeType }` | 返回图片 Data URL（支持按预览尺寸生成缓存变体；对远程客户端开放 `allowRemote: true` 并将 `maxDimension` 硬上限钳位在 `1600px`） |
-| `resource/stageUpload` | `{ dataBase64, kind, mimeType, filename?, sessionId?, meta? }` | `{ resource }` | 本地上传或粘贴资源（上限 25 MiB） |
+| `resource/stageUpload` | `{ dataBase64, kind, mimeType, filename?, meta? }` | `{ resource }` | 本地上传或粘贴资源（上限 25 MiB） |
 | `resource/uploadLimits` | `{}` | `{ mimeTypes, maxBytes, maxFiles, maxTotalBytes, chunkBytes, filenameMaxLength }` | 远程单件 2.5 MiB，每次最多 20 件、共 50 MiB |
 | `resource/beginUpload` | `{ filename, mimeType, sizeBytes }` | `{ uploadId }` | 校验文件信息并为当前连接预留名额 |
 | `resource/uploadChunk` | `{ uploadId, offset, dataBase64 }` | `{ nextOffset, resource? }` | 偏移量按解码后的字节计算。完整收到文件后才返回资源 |
 | `resource/cancelUpload` | `{ uploadId }` | `{}` | 释放当前连接未提交的上传 |
-| `resource/stageFile` | `{ filePath, kind, sessionId? }` | `{ resource }` | 经路径守卫（拦截相对/UNC/设备/ADS/受保护路径与 Sokami 根目录）并按有界文件句柄复制暂存资源 |
+| `resource/stageFile` | `{ filePath, kind }` | `{ resource }` | 经路径守卫（拦截相对/UNC/设备/ADS/受保护路径与 Sokami 根目录）并按有界文件句柄复制暂存资源 |
 
 ## 错误码
 

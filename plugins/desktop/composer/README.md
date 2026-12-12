@@ -1,5 +1,7 @@
 # @sokami/desktop-composer
 
+选择、拖入与粘贴先生成临时资源。保存草稿会保护对应的资源，实际发送成功后才关联到会话历史。移除附件不影响已经发送的消息或其他草稿。
+
 输入区：写消息、发送、停止、保存草稿。它把一个组件注册到 [conversation](../conversation/README.md) 的 `conversation.composer`，并声明 `composer.header`、`composer.controls` 与 `composer.notice` 三个插槽；模型选择器、思考强度、没有模型时的引导由 [models](../models/README.md) 注册进来，顶部附着托盘里的子 Agent / Worktree 状态由 [subagents](../subagents/README.md) 注册、全会话性能与用量条由 [conversation](../conversation/README.md) 注册。
 
 - 依赖的服务：`host`（[connection](../connection/README.md)）、`sessions`（[会话的客户端模型](../sessions/README.md)）、`models`（[模型配置的客户端模型](../models/README.md)，只读）、`shell`（[shell](../shell/README.md)：只读 `view`）、`slots`、`commands`、`i18n`。

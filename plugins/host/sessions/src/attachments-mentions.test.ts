@@ -312,6 +312,61 @@ test("@session mention freezes target session digest into context.message and su
   );
 });
 
+test("draft references survive orphan collection without granting session access, and commit with the message", async (t) => {
+  const { ctx, models, waitCompleted } = await mountEnv(t);
+  const session = ctx.sessions.create({ projectId: null, modelId: models.visionId, reasoning: "off" });
+  const id = session.id;
+  const newTarget = { kind: "new" as const, projectId: null };
+  const target = { kind: "session" as const, sessionId: id };
+  const meta = await ctx.resources.createFromBuffer({
+    data: TINY_PNG,
+    kind: "image",
+    mimeType: "image/png",
+    filename: "draft.png",
+  });
+  const image: UserAttachment = {
+    resourceId: meta.id,
+    kind: "image",
+    filename: "draft.png",
+    mimeType: "image/png",
+    sizeBytes: meta.sizeBytes,
+    width: meta.width,
+    height: meta.height,
+  };
+  ctx.sessions.setDraft(newTarget, "one", 0, [image]);
+  await ctx.resources.gcOrphans(0);
+  assert.ok(ctx.resources.get(meta.id));
+  assert.equal(await ctx.resources.delete(meta.id), false);
+  ctx.sessions.setDraft(target, "two", 0, [image]);
+  ctx.sessions.setDraft(newTarget, "", 1);
+  await ctx.resources.gcOrphans(0);
+  assert.ok(ctx.resources.get(meta.id));
+  assert.equal(ctx.resources.isOwnedBySession(meta.id, id), false);
+  ctx.storage
+    .prepare(
+      "CREATE TRIGGER fail_user_message BEFORE INSERT ON sessions_event WHEN NEW.type='user.message' BEGIN SELECT RAISE(ABORT,'fault'); END",
+    )
+    .run();
+  assert.throws(() => ctx.sessions.startTurn(id, { text: "hello", attachments: [image] }), /fault/);
+  assert.equal(ctx.resources.isOwnedBySession(meta.id, id), false);
+  assert.ok(ctx.sessions.getDraftRecord(target).attachments?.length);
+  ctx.storage.prepare("DROP TRIGGER fail_user_message").run();
+  ctx.sessions.startTurn(id, { text: "hello", attachments: [image] });
+  await waitCompleted(id);
+  ctx.sessions.setDraft(target, "", 1);
+  await ctx.resources.gcOrphans(0);
+  assert.equal(ctx.resources.isOwnedBySession(meta.id, id), true);
+  const extra = await ctx.resources.createFromBuffer({ data: TINY_PNG, kind: "image", mimeType: "image/png" });
+  const removed = { ...image, resourceId: extra.id };
+  ctx.sessions.setDraft(target, "", 2, [removed]);
+  ctx.sessions.setDraft(target, "", 3);
+  await ctx.resources.gcOrphans(0);
+  assert.equal(ctx.resources.get(extra.id), undefined);
+  assert.deepEqual(await ctx.resources.readBuffer(meta.id), TINY_PNG);
+  assert.throws(() => ctx.sessions.setDraft(target, "bad", 4, [removed]), /does not exist/);
+  assert.equal(ctx.sessions.getDraftRecord(target).revision, 4);
+});
+
 test("P0-2 & P1-3: fork shares exact ResourceIds across source deletion, preserves before-fork draft attachments, and attaches unattached uploads", async (t) => {
   const { ctx, models, waitCompleted } = await mountEnv(t);
   // Upload with sessionId: null (simulating New Session screen upload before session exists).
@@ -349,7 +404,8 @@ test("P0-2 & P1-3: fork shares exact ResourceIds across source deletion, preserv
   // Deleting the source session MUST keep the exact same ResourceId readable for BOTH forks!
   await ctx.sessions.delete(session.id);
   assert.equal(ctx.resources.isOwnedBySession(unattached.id, forkedAfter.id), true);
-  assert.equal(ctx.resources.isOwnedBySession(unattached.id, forkedBefore.id), true);
+  // A draft protects the blob but grants no file-tool access until the user sends it.
+  assert.equal(ctx.resources.isOwnedBySession(unattached.id, forkedBefore.id), false);
   const blob = await ctx.resources.readBuffer(unattached.id);
   assert.equal(blob.equals(TINY_PNG), true);
 
@@ -365,6 +421,12 @@ test("P0-2 & P1-3: fork shares exact ResourceIds across source deletion, preserv
     firstHistoryUser.text.trim().length > 0 && firstHistoryUser.images === undefined,
     "historical image-only message on text-only model must have non-empty placeholder text",
   );
+  await ctx.sessions.delete(forkedAfter.id);
+  await ctx.resources.gcOrphans(0);
+  assert.deepEqual(await ctx.resources.readBuffer(unattached.id), TINY_PNG);
+  ctx.sessions.setDraft({ kind: "session", sessionId: forkedBefore.id }, "", beforeDraft.revision);
+  await ctx.resources.gcOrphans(0);
+  assert.equal(ctx.resources.get(unattached.id), undefined);
 });
 
 test("P2-2: @session mention ignores fenced code blocks", async (t) => {

@@ -6,6 +6,7 @@ import {
   newId,
   type ProjectId,
   type QueuedMessageId,
+  type ResourceId,
   type SessionId,
   SokamiError,
   type TurnId,
@@ -108,6 +109,7 @@ export interface SessionStore {
   recoveryEvents(sessionId: SessionId, turnId: TurnId | null): SessionEvent[];
   remove(sessionId: SessionId): void;
   draft(kind: DraftKind, targetId: string): DraftRecord;
+  pendingResourceIds(): ReadonlySet<ResourceId>;
   setDraft(
     kind: DraftKind,
     targetId: string,
@@ -667,6 +669,17 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
       history.release(sessionId);
     },
     draft: readDraft,
+    pendingResourceIds() {
+      // Read the current committed inputs only during collection. No second reference list to reconcile on crash.
+      const pending = new Set<ResourceId>();
+      const rows = storage.prepare(`SELECT attachments_json FROM sessions_draft WHERE attachments_json <> '[]'
+        UNION ALL SELECT attachments_json FROM sessions_queued_message WHERE attachments_json IS NOT NULL`);
+      for (const { attachments_json } of rows.iterate()) {
+        const attachments = z.array(userAttachmentSchema).parse(JSON.parse(String(attachments_json)));
+        for (const attachment of attachments) pending.add(attachment.resourceId);
+      }
+      return pending;
+    },
     setDraft(kind, targetId, text, attachments, expectedRevision, attach, quotes = []) {
       return storage.transaction(() => {
         const current = readDraft(kind, targetId);

@@ -33,7 +33,6 @@ export const Config = z.strictObject({});
 
 /** Runs the migration, registers the RPC methods and provides `ctx.resources`. */
 export function apply(ctx: Context, _config: z.output<typeof Config>): void {
-  const logger = ctx.logger;
   ctx.storage.migrate("resources", [initial]);
   const paths = ctx.platform.paths();
   const rootDir = join(paths.data, "resources");
@@ -42,12 +41,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     rootDir,
     blockedRoots: [paths.data, paths.credentials, paths.logs],
     now: Date.now,
-    warn: (message, fields) => logger.warn(message, fields),
+    warn: (message, fields) => ctx.logger.warn(message, fields),
   });
   registerRpc(ctx, store);
   new ResourceService(ctx, store);
-  // Periodically sweep unattached draft uploads & post-crash orphan files on startup (non-blocking).
-  void store.gcOrphans().catch((error) => {
-    logger.warn("startup resource orphan GC failed", { error: String(error) });
-  });
+  // Sessions starts orphan collection after registering durable draft and queue references.
 }

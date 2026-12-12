@@ -1,14 +1,13 @@
 // The `resource/*` RPC methods: Zod parameter schemas and handlers.
 
 import type { Context } from "@deepseek-ai/cordis";
-import { isId, type JsonObject, type ParamsOf, type ResourceId, type SessionId, SokamiError } from "@sokami/contracts";
+import { isId, type JsonObject, type ParamsOf, type ResourceId, SokamiError } from "@sokami/contracts";
 import { z } from "zod";
 import { ResourceErrorCode, ResourceLimits } from "./protocol.ts";
 import type { ResourceStore } from "./store.ts";
 import { registerUploads } from "./uploads.ts";
 
 const resourceId = z.custom<ResourceId>((value) => isId("res", value));
-const sessionId = z.custom<SessionId>((value) => isId("ses", value));
 const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 
 const jsonObject = z.custom<JsonObject>((value) => {
@@ -42,14 +41,12 @@ export const resourceStageUploadSchema: z.ZodType<ParamsOf<"resource/stageUpload
   kind: z.enum(["image", "paste", "file"]),
   mimeType: z.string().min(1).max(ResourceLimits.mimeTypeMaxLength),
   filename: z.string().min(1).max(ResourceLimits.filenameMaxLength).exactOptional(),
-  sessionId: sessionId.nullable().exactOptional(),
   meta: jsonObject.exactOptional(),
 });
 
 export const resourceStageFileSchema: z.ZodType<ParamsOf<"resource/stageFile">> = z.strictObject({
   filePath: z.string().min(1).max(32767),
   kind: z.enum(["image", "file"]),
-  sessionId: sessionId.nullable().exactOptional(),
 });
 
 /** Registers the `resource/*` RPC methods on `ctx.rpc`. */
@@ -83,7 +80,7 @@ export function registerRpc(ctx: Context, store: ResourceStore): void {
   });
   ctx.rpc.method("resource/stageUpload", {
     params: resourceStageUploadSchema,
-    handler: async ({ dataBase64, kind, mimeType, filename, sessionId: sid, meta }) => {
+    handler: async ({ dataBase64, kind, mimeType, filename, meta }) => {
       const compact = dataBase64.replace(/\s+/g, "");
       if (compact.length === 0 || compact.length % 4 === 1 || !BASE64_RE.test(compact)) {
         throw new SokamiError(ResourceErrorCode.unsupportedFormat, "Invalid base64 payload");
@@ -97,7 +94,6 @@ export function registerRpc(ctx: Context, store: ResourceStore): void {
         kind,
         mimeType,
         ...(filename === undefined ? {} : { filename }),
-        ...(sid === undefined ? {} : { sessionId: sid }),
         ...(meta === undefined ? {} : { meta }),
       });
       return { resource };
@@ -105,12 +101,11 @@ export function registerRpc(ctx: Context, store: ResourceStore): void {
   });
   ctx.rpc.method("resource/stageFile", {
     params: resourceStageFileSchema,
-    handler: async ({ filePath, kind, sessionId: sid }) => {
+    handler: async ({ filePath, kind }) => {
       const resource = await store.createFromFile({
         filePath,
         kind,
         enforceBoundary: true,
-        ...(sid === undefined ? {} : { sessionId: sid }),
       });
       return { resource };
     },

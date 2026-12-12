@@ -128,7 +128,12 @@ export interface SessionServiceParts {
   getResources?: () =>
     | Pick<
         ResourceService,
-        "deleteForSession" | "cloneForSession" | "attachToSession" | "ensureImageVariant" | "getBlobPath"
+        | "deleteForSession"
+        | "cloneForSession"
+        | "attachToSession"
+        | "ensureImageVariant"
+        | "getBlobPath"
+        | "assertAvailable"
       >
     | undefined;
   getTools?: () =>
@@ -1024,7 +1029,7 @@ export class SessionService extends Service {
     });
   }
 
-  private cloneInheritedResources(targetId: SessionId, draftAttachments?: readonly UserAttachment[]): void {
+  private cloneInheritedResources(targetId: SessionId): void {
     const resources = this.parts.getResources?.();
     if (resources === undefined) return;
     const refIds: ResourceId[] = [];
@@ -1036,9 +1041,6 @@ export class SessionService extends Service {
       } else if (evt.type === "plan.proposed" && evt.body.resourceId !== null) {
         refIds.push(evt.body.resourceId);
       }
-    }
-    if (draftAttachments !== undefined) {
-      for (const att of draftAttachments) refIds.push(att.resourceId);
     }
     if (refIds.length > 0) resources.cloneForSession(refIds, targetId);
   }
@@ -1126,7 +1128,7 @@ export class SessionService extends Service {
       },
     );
     // Register shared resource references so deleting the source session never orphans forked resources.
-    this.cloneInheritedResources(targetId, plan.draftAttachments);
+    this.cloneInheritedResources(targetId);
     this.parts.onSessionCreated?.(targetId, {
       ...(options?.origin === undefined ? {} : { origin: options.origin }),
       sourceSessionId: sessionId,
@@ -1802,14 +1804,13 @@ export class SessionService extends Service {
     const time = now();
     const turnId = newId("trn", time);
     const userItemId = newId("itm", time);
-    if (input.attachments !== undefined && input.attachments.length > 0) {
-      this.parts.getResources?.()?.attachToSession(
-        input.attachments.map((a) => a.resourceId),
-        sessionId,
-      );
-    }
-
     const writeStart = (append: Parameters<Parameters<SessionStore["write"]>[2]>[0]) => {
+      if (input.attachments?.length) {
+        this.parts.getResources?.()?.attachToSession(
+          input.attachments.map((a) => a.resourceId),
+          sessionId,
+        );
+      }
       const startedEvt = append({
         type: "turn.started",
         turnId,
@@ -3084,10 +3085,7 @@ export class SessionService extends Service {
       }
     }
     if (attachments !== undefined && attachments.length > 0) {
-      this.parts.getResources?.()?.attachToSession(
-        attachments.map((a) => a.resourceId),
-        sessionId,
-      );
+      this.parts.getResources?.()?.assertAvailable(attachments.map((a) => a.resourceId));
     }
     const message = store.enqueueMessage(sessionId, {
       mode: input.mode,
@@ -3215,12 +3213,7 @@ export class SessionService extends Service {
       attachments,
       expectedRevision,
       () => {
-        if (target.kind === "session" && attachments.length > 0) {
-          this.parts.getResources?.()?.attachToSession(
-            attachments.map((a) => a.resourceId),
-            target.sessionId,
-          );
-        }
+        if (attachments.length) this.parts.getResources?.()?.assertAvailable(attachments.map((a) => a.resourceId));
       },
       quotes,
     );

@@ -8,6 +8,19 @@ import type { CreateBufferInput, CreateFileInput, ResourceStore } from "./store.
 /** `ctx.resources`: content-addressed blob storage and image variant caching shared across Host plugins. */
 export class ResourceService extends Service {
   private readonly store: ResourceStore;
+  private pendingInputs: (() => ReadonlySet<ResourceId>) | undefined;
+
+  /** The owner supplies the exact committed draft/queue snapshot, including rows created before startup. */
+  registerPendingInputs(read: () => ReadonlySet<ResourceId>): () => void {
+    this.pendingInputs = read;
+    return () => {
+      if (this.pendingInputs === read) this.pendingInputs = undefined;
+    };
+  }
+
+  assertAvailable(ids: readonly ResourceId[]): void {
+    this.store.assertAvailable(ids);
+  }
 
   constructor(ctx: Context, store: ResourceStore) {
     super(ctx, "resources");
@@ -62,14 +75,15 @@ export class ResourceService extends Service {
   }
 
   delete(id: ResourceId): Promise<boolean> {
+    if (this.pendingInputs?.().has(id)) return Promise.resolve(false);
     return this.store.delete(id);
   }
 
   deleteForSession(sessionId: SessionId): Promise<number> {
-    return this.store.deleteForSession(sessionId);
+    return this.store.deleteForSession(sessionId, this.pendingInputs?.());
   }
 
   gcOrphans(olderThanMs?: number): Promise<{ removedResources: number; removedFiles: number }> {
-    return this.store.gcOrphans(olderThanMs);
+    return this.store.gcOrphans(olderThanMs, this.pendingInputs?.());
   }
 }

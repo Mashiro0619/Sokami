@@ -76,10 +76,14 @@ export interface ResourceStore {
     maxDimension?: number,
   ): Promise<{ dataUrl: string; width: number | null; height: number | null; mimeType: string }>;
   cloneForSession(ids: readonly ResourceId[], targetSessionId: SessionId): Map<ResourceId, ResourceMeta>;
+  assertAvailable(ids: readonly ResourceId[]): void;
   attachToSession(ids: readonly ResourceId[], sessionId: SessionId): void;
   delete(id: ResourceId): Promise<boolean>;
-  deleteForSession(sessionId: SessionId): Promise<number>;
-  gcOrphans(olderThanMs?: number): Promise<{ removedResources: number; removedFiles: number }>;
+  deleteForSession(sessionId: SessionId, pending?: ReadonlySet<string>): Promise<number>;
+  gcOrphans(
+    olderThanMs?: number,
+    pending?: ReadonlySet<string>,
+  ): Promise<{ removedResources: number; removedFiles: number }>;
 }
 
 const VALID_KINDS = new Set<ResourceKind>(["image", "paste", "file", "tool_output", "plan"]);
@@ -860,12 +864,22 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
       return mapping;
     },
 
+    assertAvailable(ids) {
+      for (const id of ids) {
+        const meta = requireMeta(id);
+        if (!existsSync(blobPath(meta.sha256)))
+          throw new SokamiError(ResourceErrorCode.notFound, "Attachment file is unavailable", {
+            details: { resourceId: id, filename: meta.filename },
+          });
+      }
+    },
+
     attachToSession(ids, sessionId) {
       if (ids.length === 0) return;
       const createdAt = now();
       storage.transaction(() => {
+        this.assertAvailable(ids);
         for (const id of ids) {
-          if (this.get(id) === undefined) continue;
           stmtAttachSession.run(sessionId, id);
           stmtInsertSessionRef.run(id, sessionId, createdAt);
         }
@@ -875,7 +889,8 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
     async delete(id) {
       const orphans = storage.transaction(() => {
         const row = stmtGetResource.get(id) as ResourceRow | undefined;
-        if (row === undefined || typeof row.sha256 !== "string") return null;
+        if (row === undefined || typeof row.sha256 !== "string" || stmtCountSessionRefsForResource.get(id)?.cnt !== 0)
+          return null;
         stmtDeleteResource.run(id);
         return decrementAndCollectOrphans([row.sha256]);
       });
@@ -884,7 +899,7 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
       return true;
     },
 
-    async deleteForSession(sessionId) {
+    async deleteForSession(sessionId, pending) {
       const outcome = storage.transaction(() => {
         const rows = stmtListBySessionRef.all(sessionId) as { id?: unknown; sha256?: unknown }[];
         if (rows.length === 0) return { count: 0, orphans: { blobShas: [] as string[], variantShas: [] as string[] } };
@@ -895,7 +910,7 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
           if (typeof row.id !== "string" || typeof row.sha256 !== "string") continue;
           detached += 1;
           const rem = stmtCountSessionRefsForResource.get(row.id) as { cnt?: unknown } | undefined;
-          if (typeof rem?.cnt !== "number" || rem.cnt === 0) {
+          if (rem?.cnt === 0 && !pending?.has(row.id)) {
             stmtDeleteResource.run(row.id);
             shasToDec.push(row.sha256);
           } else {
@@ -908,7 +923,7 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
       return outcome.count;
     },
 
-    async gcOrphans(olderThanMs = 24 * 60 * 60 * 1000) {
+    async gcOrphans(olderThanMs = 24 * 60 * 60 * 1000, pending) {
       const cutoff = now() - Math.max(0, olderThanMs);
       const outcome = storage.transaction(() => {
         // Reclaim resources pinned to nonexistent/fabricated sessionIds when sessions_summary is present.
@@ -940,7 +955,7 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
         const rows = stmtListUnattachedOld.all(cutoff) as { id?: unknown; sha256?: unknown }[];
         const shas: string[] = [];
         for (const row of rows) {
-          if (typeof row.id === "string" && typeof row.sha256 === "string") {
+          if (typeof row.id === "string" && typeof row.sha256 === "string" && !pending?.has(row.id)) {
             stmtDeleteResource.run(row.id);
             shas.push(row.sha256);
           }

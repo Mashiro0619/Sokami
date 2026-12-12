@@ -76,7 +76,6 @@ declare module "@sokami/contracts" {
         kind: "image" | "paste" | "file";
         mimeType: string;
         filename?: string;
-        sessionId?: SessionId | null;
         meta?: JsonObject;
       };
       result: { resource: ResourceMeta };
@@ -85,7 +84,6 @@ declare module "@sokami/contracts" {
       params: {
         filePath: string;
         kind: "image" | "file";
-        sessionId?: SessionId | null;
       };
       result: { resource: ResourceMeta };
     };

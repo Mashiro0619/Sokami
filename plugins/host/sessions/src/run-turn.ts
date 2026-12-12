@@ -1095,13 +1095,6 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     const events = activeEvents;
     const prompts = options.getPrompts?.();
     const resources = options.getResources?.();
-    // Attach any unattached resources (e.g. uploaded on the New Session screen) to this session for lifecycle GC.
-    if (resources !== undefined && attachments !== undefined && attachments.length > 0) {
-      resources.attachToSession(
-        attachments.map((a) => a.resourceId),
-        sessionId,
-      );
-    }
 
     const { cwd } = resolveWorkspaceDir(sessionId, summary);
     const turnId = newId("trn", time);
@@ -1173,6 +1166,11 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     const appendTurnStart = (
       append: Parameters<SessionStore["write"]>[2] extends (a: infer A) => unknown ? A : never,
     ) => {
+      if (attachments?.length)
+        resources?.attachToSession(
+          attachments.map((a) => a.resourceId),
+          sessionId,
+        );
       if (initialSnapshot !== undefined) {
         append({ type: "system.snapshot", turnId: null, body: initialSnapshot });
       }
@@ -1882,6 +1880,12 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
         for (const msg of steers) {
           const verdict = verdictCache.get(queuedMessageVersionKey(msg));
           if (verdict === undefined || verdict.blockReason !== undefined) continue;
+          if (msg.attachments?.length) {
+            options.getResources?.()?.attachToSession(
+              msg.attachments.map((a) => a.resourceId),
+              entry.sessionId,
+            );
+          }
           const snapshots = extractSessionMentions(msg.text, entry.sessionId);
           for (const snap of snapshots) {
             append({
@@ -1917,19 +1921,6 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       if (drained === undefined) {
         if (store.listQueue(entry.sessionId, "steer", { excludePaused: true }).length === 0) break;
         continue;
-      }
-
-      const resources = options.getResources?.();
-      if (resources !== undefined) {
-        const attIds: ResourceId[] = [];
-        for (const msg of drained.steers) {
-          const verdict = verdictCache.get(queuedMessageVersionKey(msg));
-          if (verdict === undefined || verdict.blockReason !== undefined) continue;
-          if (msg.attachments !== undefined) {
-            for (const att of msg.attachments) attIds.push(att.resourceId);
-          }
-        }
-        if (attIds.length > 0) resources.attachToSession(attIds, entry.sessionId);
       }
 
       for (const evt of drained.result) {

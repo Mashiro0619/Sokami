@@ -158,7 +158,12 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   let resources:
     | Pick<
         ResourceService,
-        "deleteForSession" | "ensureImageVariant" | "getBlobPath" | "cloneForSession" | "attachToSession"
+        | "deleteForSession"
+        | "ensureImageVariant"
+        | "getBlobPath"
+        | "cloneForSession"
+        | "attachToSession"
+        | "assertAvailable"
       >
     | undefined;
   let prompts:
@@ -191,6 +196,11 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     inject: ["resources"],
     apply(inner: Context) {
       resources = inner.resources;
+      inner.effect(() => inner.resources.registerPendingInputs(() => store.pendingResourceIds()));
+      // Old databases may already have drafts older than the orphan timeout when this plugin mounts.
+      void inner.resources.gcOrphans().catch((error) => {
+        logger.warn("startup resource orphan GC failed", { error: String(error) });
+      });
       inner.effect(() => () => {
         resources = undefined;
       });
