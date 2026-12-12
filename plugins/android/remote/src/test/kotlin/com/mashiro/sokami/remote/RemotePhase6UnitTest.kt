@@ -42,7 +42,9 @@ class RemotePhase6UnitTest {
         assertTrue(coalescer.tryEnqueue("s1", "t1", "a1", ItemDelta.TextDelta(0, "world!")))
         assertFalse(coalescer.isEmpty())
 
-        val reduced = coalescer.drainInto("s1", streamingContent())
+        val reduce = coalescer.takeBatch("s1")
+        val reduced = reduce(streamingContent())
+        assertEquals(reduced, reduce(streamingContent()))
         assertTrue(coalescer.isEmpty())
         val msg = reduced.turns[0].items[0] as ConversationItem.AssistantMessage
         assertEquals("Hello world!", (msg.blocks[0] as AssistantBlock.Text).text)
@@ -136,14 +138,39 @@ class RemotePhase6UnitTest {
     }
 
     @Test
-    fun offlineCacheCodecRejectsEventGapInsteadOfCorruptingSeq() {
+    fun unbroadcastHostEventsMayLeaveSequenceGaps() {
         val base = """{"sessionId":"s1","seq":2,"turns":[{"turn":{"id":"t1","status":"completed","startedAt":1},"items":[]}]}"""
-        // Sequence jumped from 2 to 10 (event gap) -> forces seq=0 or rejects corrupt gap cleanly
         val gapParams = Json.parseToJsonElement("""{"sessionId":"s1","seq":10,"turn":{"id":"t5","status":"running","startedAt":99}}""").jsonObject
         val res = RemoteOfflineCacheCodec.applyLiveNotification(base, "turn/started", gapParams)
-        if (res != null) {
-            assertTrue("Event gap must not blindly claim contiguous seq=10 if truncated/invalidated", res.first <= 10L)
-        }
+        assertEquals(10L, res?.first)
+    }
+
+    @Test
+    fun batchingStructuralEventsPreservesOrderAndPrunesRemovedOrArchivedContent() {
+        val cache = InMemoryRemoteOfflineCache()
+        cache.saveSessionsRaw("""[{"id":"s1","title":"Active"},{"id":"s2","title":"Other"}]""")
+        val base = """{"seq":1,"sessionId":"s1","turns":[]}"""
+        val notifications = listOf(
+            "turn/started" to """{"seq":2,"turn":{"id":"t1","status":"running","startedAt":10}}""",
+            "item/started" to """{"seq":3,"turnId":"t1","item":{"id":"u1","type":"userMessage","text":"partial"}}""",
+            "item/completed" to """{"seq":4,"turnId":"t1","item":{"id":"u1","type":"userMessage","text":"complete"}}""",
+            "turn/completed" to """{"seq":6,"turn":{"id":"t1","status":"completed","startedAt":10,"completedAt":13}}""",
+        ).map { (method, text) -> method to Json.parseToJsonElement(text).jsonObject }
+        val (seq, snapshot) = RemoteOfflineCacheCodec.applyLiveNotifications(base, notifications)!!
+        assertEquals(6L, seq)
+        assertTrue(snapshot.contains("complete"))
+        assertFalse(snapshot.contains("partial"))
+        cache.saveSessionContentRaw("s1", seq, snapshot)
+        cache.saveSessionContentRaw("s2", seq, snapshot)
+        cache.updateSession("s1", Json.parseToJsonElement("""{"id":"s1","archivedAt":1}""").jsonObject)
+        assertEquals(listOf("s2"), cache.loadSessions().map { it.id })
+        assertNull(cache.loadSessionContentRaw("s1"))
+        cache.updateSession("s2", null)
+        assertTrue(cache.loadSessions().isEmpty())
+        assertNull(cache.loadSessionContentRaw("s2"))
+        cache.saveSessionContentRaw("s2", seq, snapshot)
+        cache.saveSessionsRaw("[]")
+        assertNull(cache.loadSessionContentRaw("s2"))
     }
 
     @Test

@@ -181,6 +181,7 @@ internal suspend fun RemoteDesktopBackend.createSessionImpl(
 
 internal suspend fun RemoteDesktopBackend.deleteSessionImpl(sessionId: String): Result<Unit> = runRpc {
     requireConnected().request("session/delete", buildJsonObject { put("sessionId", sessionId) })
+    cacheSessionChange(sessionId, null)
     Unit
 }
 
@@ -205,6 +206,7 @@ internal suspend fun RemoteDesktopBackend.pinSessionImpl(sessionId: String, pinn
     )
     val updated = (res["session"] as? JsonObject)?.let(RemoteProtocolCodec::parseSessionSummary)
     if (updated != null) {
+        cacheSessionChange(updated.id, res["session"] as JsonObject)
         _state.update { cur ->
             cur.copy(sessions = sortSessions(cur.sessions.filterNot { it.id == updated.id } + updated))
         }
@@ -220,6 +222,7 @@ internal suspend fun RemoteDesktopBackend.archiveSessionImpl(sessionId: String, 
         },
     )
     val updated = (res["session"] as? JsonObject)?.let(RemoteProtocolCodec::parseSessionSummary)
+    cacheSessionChange(sessionId, if (archived) null else res["session"] as? JsonObject)
     var nextActiveId: String? = null
     var clearedActive = false
     _state.update { cur ->

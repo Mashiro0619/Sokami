@@ -45,10 +45,10 @@ internal class RemoteDeltaCoalescer {
         return true
     }
 
-    /** Drains all buffered deltas for [sessionId] and reduces them onto [content] in arrival order. */
-    fun drainInto(sessionId: String, content: SessionContent): SessionContent {
-        if (buffers.isEmpty()) return content
-        var cur = content
+    /** Consume the buffer once, before StateFlow.update. The returned reducer can run more than once. */
+    fun takeBatch(sessionId: String): (SessionContent) -> SessionContent {
+        if (buffers.isEmpty()) return { it }
+        val batch = mutableListOf<Pair<Key, ItemDelta>>()
         val iter = buffers.entries.iterator()
         while (iter.hasNext()) {
             val (key, sb) = iter.next()
@@ -64,10 +64,16 @@ internal class RemoteDeltaCoalescer {
                 Kind.EXEC_TEXT -> ItemDelta.ExecutorText(text)
                 Kind.EXEC_THINKING -> ItemDelta.ExecutorThinking(text)
             }
-            cur = SessionReducer.applyItemDelta(cur, key.turnId, key.itemId, delta)
+            batch.add(key to delta)
         }
-        return cur
+        return { content ->
+            batch.fold(content) { current, (key, delta) ->
+                SessionReducer.applyItemDelta(current, key.turnId, key.itemId, delta)
+            }
+        }
     }
+
+    fun drainInto(sessionId: String, content: SessionContent) = takeBatch(sessionId)(content)
 
     fun clearSession(sessionId: String) {
         val iter = buffers.keys.iterator()

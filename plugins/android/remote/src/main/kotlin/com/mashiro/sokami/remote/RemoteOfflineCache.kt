@@ -28,6 +28,7 @@ import java.util.concurrent.ConcurrentHashMap
 interface RemoteOfflineCache {
     fun saveSessionsRaw(rawSessionsArrayJson: String)
     fun loadSessions(): List<SessionSummary>
+    fun updateSession(sessionId: String, summary: JsonObject?)
     fun saveSessionContentRaw(sessionId: String, seq: Long, rawSubscribeJson: String, alreadyRedacted: Boolean = false)
     fun loadSessionContentRaw(sessionId: String): String?
     fun loadSessionContent(sessionId: String): SessionContent?
@@ -116,136 +117,107 @@ object RemoteOfflineCacheCodec {
         baseRaw: String?,
         method: String,
         params: JsonObject,
-        json: Json = Json { ignoreUnknownKeys = true },
+        json: Json = Json,
+    ): Pair<Long, String>? = applyLiveNotifications(baseRaw, listOf(method to params), json)
+
+    /** Decode, index, redact and serialize each snapshot once per flush, independent of notification count. */
+    fun applyLiveNotifications(
+        baseRaw: String?,
+        updates: List<Pair<String, JsonObject>>,
+        json: Json = Json,
     ): Pair<Long, String>? {
-        val baseObj = baseRaw?.let { runCatching { json.parseToJsonElement(it) as? JsonObject }.getOrNull() }
-        val baseSeq = (baseObj?.get("seq") as? JsonPrimitive)?.longOrNull ?: 0L
-
-        when (method) {
-            "session/compactionUpdated" -> {
-                if (baseObj == null) return null
-                val compObj = params["compaction"] as? JsonObject ?: return null
-                val compId = (compObj["id"] as? JsonPrimitive)?.contentOrNull ?: return null
-                val afterSeq = (compObj["afterSeq"] as? JsonPrimitive)?.longOrNull ?: 0L
-                val existingComps = (baseObj["compactions"] as? JsonArray)
-                    ?.mapNotNull { it as? JsonObject }
-                    ?.filterNot { (it["id"] as? JsonPrimitive)?.contentOrNull == compId }
-                    .orEmpty()
-                val nextSeq = maxOf(baseSeq, afterSeq)
-                val rebuilt = buildJsonObject {
-                    for ((k, v) in baseObj) {
-                        if (k != "compactions" && k != "seq") put(k, v)
+        if (baseRaw == null || updates.isEmpty()) return null
+        val base = runCatching { json.parseToJsonElement(baseRaw) as? JsonObject }.getOrNull() ?: return null
+        val metadata = base.toMutableMap()
+        val turns = linkedMapOf<String, JsonObject>()
+        val items = mutableMapOf<String, LinkedHashMap<String, JsonObject>>()
+        fun JsonObject.string(key: String) = (get(key) as? JsonPrimitive)?.contentOrNull
+        fun JsonObject.number(key: String) = (get(key) as? JsonPrimitive)?.longOrNull
+        var seq = base.number("seq") ?: 0L
+        var changed = false
+        for (raw in (metadata.remove("turns") as? JsonArray).orEmpty()) {
+            val entry = raw as? JsonObject ?: return null
+            val id = (entry["turn"] as? JsonObject)?.string("id") ?: return null
+            turns[id] = entry
+        }
+        for ((method, params) in updates) {
+            val candidate = params.number("seq")
+            when (method) {
+                "session/statsUpdated" -> metadata["stats"] = params["stats"] as? JsonObject ?: continue
+                "session/markersUpdated" -> {
+                    if (candidate != null && candidate > 0 && candidate < seq) continue
+                    metadata["markers"] = params["markers"] as? JsonArray ?: continue
+                    seq = maxOf(seq, candidate ?: 0L)
+                }
+                "session/compactionUpdated" -> {
+                    val compaction = params["compaction"] as? JsonObject ?: continue
+                    val id = compaction.string("id") ?: continue
+                    val others = (metadata["compactions"] as? JsonArray).orEmpty().filterNot {
+                        (it as? JsonObject)?.string("id") == id
                     }
-                    put("seq", nextSeq)
-                    put("compactions", buildJsonArray {
-                        existingComps.forEach(::add)
-                        add(compObj)
-                    })
+                    metadata["compactions"] = JsonArray(others + compaction)
+                    seq = maxOf(seq, compaction.number("afterSeq") ?: 0L)
                 }
-                return mergeSubscribePayload(baseRaw = null, delta = rebuilt, json = json)
-            }
-            "session/markersUpdated" -> {
-                if (baseObj == null) return null
-                val markersArr = params["markers"] as? JsonArray ?: return null
-                val seq = (params["seq"] as? JsonPrimitive)?.longOrNull ?: 0L
-                if (seq > 0L && seq < baseSeq) return null
-                val nextSeq = maxOf(baseSeq, seq)
-                val rebuilt = buildJsonObject {
-                    for ((k, v) in baseObj) {
-                        if (k != "markers" && k != "seq") put(k, v)
+                "turn/started", "turn/completed" -> {
+                    if (candidate == null || candidate <= seq) continue
+                    val turn = params["turn"] as? JsonObject ?: return null
+                    val id = turn.string("id") ?: return null
+                    val previous = turns[id]
+                    turns[id] = buildJsonObject {
+                        put("turn", turn)
+                        put("items", previous?.get("items") ?: JsonArray(emptyList()))
                     }
-                    put("seq", nextSeq)
-                    if (markersArr.isNotEmpty()) put("markers", markersArr)
+                    seq = candidate
                 }
-                return mergeSubscribePayload(baseRaw = null, delta = rebuilt, json = json)
-            }
-            "session/statsUpdated" -> {
-                if (baseObj == null) return null
-                val statsObj = params["stats"] as? JsonObject ?: return null
-                val rebuilt = buildJsonObject {
-                    for ((k, v) in baseObj) {
-                        if (k != "stats") put(k, v)
+                "item/started", "item/completed" -> {
+                    if (candidate == null || candidate <= seq) continue
+                    val turnId = params.string("turnId") ?: return null
+                    val item = params["item"] as? JsonObject ?: return null
+                    val itemId = item.string("id") ?: return null
+                    val entry = turns.getOrPut(turnId) {
+                        buildJsonObject {
+                            put("turn", buildJsonObject {
+                                put("id", turnId)
+                                put("status", "running")
+                                put("startedAt", item.number("startedAt") ?: 0L)
+                            })
+                        }
                     }
-                    put("stats", statsObj)
+                    val index = items.getOrPut(turnId) {
+                        val existing = linkedMapOf<String, JsonObject>()
+                        for (raw in (entry["items"] as? JsonArray).orEmpty()) {
+                            val obj = raw as? JsonObject ?: return null
+                            existing[obj.string("id") ?: return null] = obj
+                        }
+                        existing
+                    }
+                    index[itemId] = item
+                    seq = candidate
                 }
-                return mergeSubscribePayload(baseRaw = null, delta = rebuilt, json = json)
+                "session/rewound" -> {
+                    if (candidate == null || candidate <= seq) continue
+                    for (raw in params["removedTurnIds"] as? JsonArray ?: return null) {
+                        val removed = (raw as? JsonPrimitive)?.contentOrNull ?: return null
+                        turns.remove(removed)
+                        items.remove(removed)
+                    }
+                    for (key in listOf("compactions", "markers", "todos")) {
+                        val value = params[key]
+                        if (value == null || value is JsonNull) metadata.remove(key) else metadata[key] = value
+                    }
+                    seq = candidate
+                }
+                else -> continue
             }
+            changed = true
         }
-
-        // Never synthesize a high-water-mark cache row without an existing baseline snapshot;
-        // doing so would cause online reconnects to pass `afterSeq = seq` and permanently hide prior turns (P1-34).
-        if (baseObj == null) return null
-        val seq = (params["seq"] as? JsonPrimitive)?.longOrNull ?: return null
-        if (seq <= baseSeq) return null
-        val orderedTurns = LinkedHashMap<String, JsonObject>()
-        var anonymousIdx = 0
-        (baseObj?.get("turns") as? JsonArray)?.forEach { el ->
-            val entry = el as? JsonObject ?: return@forEach
-            val tid = (entry["turn"] as? JsonObject)?.get("id")?.let { (it as? JsonPrimitive)?.contentOrNull }
-                ?: "__anon_${anonymousIdx++}"
-            orderedTurns[tid] = entry
+        if (!changed) return null
+        for ((id, rows) in items) {
+            turns[id] = JsonObject(turns.getValue(id) + ("items" to JsonArray(rows.values.toList())))
         }
-        when (method) {
-            "turn/started", "turn/completed" -> {
-                val turnObj = params["turn"] as? JsonObject ?: return null
-                val tid = (turnObj["id"] as? JsonPrimitive)?.contentOrNull ?: return null
-                val existingItems = orderedTurns[tid]?.get("items") as? JsonArray ?: buildJsonArray {}
-                orderedTurns[tid] = buildJsonObject {
-                    put("turn", turnObj)
-                    put("items", existingItems)
-                }
-            }
-            "item/started", "item/completed" -> {
-                val tid = (params["turnId"] as? JsonPrimitive)?.contentOrNull ?: return null
-                val itemObj = params["item"] as? JsonObject ?: return null
-                val itemId = (itemObj["id"] as? JsonPrimitive)?.contentOrNull ?: return null
-                val existingEntry = orderedTurns[tid]
-                val turnObj = existingEntry?.get("turn") as? JsonObject ?: buildJsonObject {
-                    put("id", tid)
-                    put("status", "running")
-                    put("startedAt", (itemObj["startedAt"] as? JsonPrimitive)?.longOrNull ?: 0L)
-                }
-                val itemsMap = LinkedHashMap<String, JsonObject>()
-                (existingEntry?.get("items") as? JsonArray)?.forEach { el ->
-                    val io = el as? JsonObject ?: return@forEach
-                    val iid = (io["id"] as? JsonPrimitive)?.contentOrNull ?: return@forEach
-                    itemsMap[iid] = io
-                }
-                itemsMap[itemId] = itemObj
-                orderedTurns[tid] = buildJsonObject {
-                    put("turn", turnObj)
-                    put("items", buildJsonArray { itemsMap.values.forEach(::add) })
-                }
-            }
-            "session/rewound" -> {
-                val removed = (params["removedTurnIds"] as? JsonArray)
-                    ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-                    ?.toSet()
-                    .orEmpty()
-                for (tid in removed) orderedTurns.remove(tid)
-            }
-            else -> return null
-        }
-        val rebuilt = buildJsonObject {
-            if (baseObj != null) {
-                for ((k, v) in baseObj) {
-                    if (k == "turns" || k == "seq") continue
-                    if (method == "session/rewound" && (k == "compactions" || k == "markers" || k == "todos")) continue
-                    put(k, v)
-                }
-            }
-            if (method == "session/rewound") {
-                val nextComps = params["compactions"] as? JsonArray
-                if (nextComps != null && nextComps.isNotEmpty()) put("compactions", nextComps)
-                val nextMarkers = params["markers"] as? JsonArray
-                if (nextMarkers != null && nextMarkers.isNotEmpty()) put("markers", nextMarkers)
-                val nextTodos = params["todos"]
-                if (nextTodos != null && nextTodos !is JsonNull) put("todos", nextTodos)
-            }
-            put("seq", seq)
-            put("turns", buildJsonArray { orderedTurns.values.forEach(::add) })
-        }
-        return mergeSubscribePayload(baseRaw = null, delta = rebuilt, json = json)
+        metadata["seq"] = JsonPrimitive(seq)
+        metadata["turns"] = JsonArray(turns.values.toList())
+        return mergeSubscribePayload(null, JsonObject(metadata), json)
     }
 }
 
@@ -253,23 +225,30 @@ object RemoteOfflineCacheCodec {
 class InMemoryRemoteOfflineCache(
     private val json: Json = Json { ignoreUnknownKeys = true },
 ) : RemoteOfflineCache {
-    @Volatile private var sessionsRaw: String? = null
+    private val sessions = ConcurrentHashMap<String, SessionSummary>()
     private val contents = ConcurrentHashMap<String, Pair<Long, String>>()
 
     override fun saveSessionsRaw(rawSessionsArrayJson: String) {
-        val redacted = SecretRedactor.redact(rawSessionsArrayJson)
-        if (redacted.toByteArray(Charsets.UTF_8).size <= RemoteOfflineCacheCodec.MAX_ROW_PAYLOAD_BYTES) {
-            sessionsRaw = redacted
+        val all = (json.parseToJsonElement(SecretRedactor.redact(rawSessionsArrayJson)) as JsonArray)
+            .mapNotNull { (it as? JsonObject)?.let(RemoteProtocolCodec::parseSessionSummary) }
+            .filter { it.archivedAt == null }.associateBy { it.id }
+        sessions.keys.retainAll(all.keys)
+        sessions.putAll(all)
+        contents.keys.retainAll(all.keys)
+    }
+
+    override fun updateSession(sessionId: String, summary: JsonObject?) {
+        val parsed = summary?.let { RemoteProtocolCodec.parseSessionSummary(json.parseToJsonElement(SecretRedactor.redact(it.toString())) as JsonObject) }
+        if (parsed == null || parsed.archivedAt != null) {
+            sessions.remove(sessionId)
+            contents.remove(sessionId)
+        } else {
+            sessions[sessionId] = parsed
         }
     }
 
-    override fun loadSessions(): List<SessionSummary> {
-        val raw = sessionsRaw ?: return emptyList()
-        val arr = runCatching { json.parseToJsonElement(raw) as? JsonArray }.getOrNull() ?: return emptyList()
-        return arr.mapNotNull { (it as? JsonObject)?.let(RemoteProtocolCodec::parseSessionSummary) }
-            .filter { it.archivedAt == null }
-            .sortedWith(compareByDescending<SessionSummary> { it.pinned }.thenByDescending { it.lastActivityAt })
-    }
+    override fun loadSessions(): List<SessionSummary> =
+        sessions.values.sortedWith(compareByDescending<SessionSummary> { it.pinned }.thenByDescending { it.lastActivityAt })
 
     override fun saveSessionContentRaw(sessionId: String, seq: Long, rawSubscribeJson: String, alreadyRedacted: Boolean) {
         val redacted = if (alreadyRedacted) rawSubscribeJson else SecretRedactor.redact(rawSubscribeJson)
@@ -289,7 +268,7 @@ class InMemoryRemoteOfflineCache(
     override fun getCachedSeq(sessionId: String): Long? = contents[sessionId]?.first
 
     override fun clear() {
-        sessionsRaw = null
+        sessions.clear()
         contents.clear()
     }
 }
@@ -309,16 +288,12 @@ class SqliteRemoteOfflineCache(
         runCatching { db.enableWriteAheadLogging() }
     }
 
+    private fun createSummaryTable(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE remote_session_meta (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL(
-            """
-            CREATE TABLE remote_meta (
-                key TEXT PRIMARY KEY,
-                payload TEXT NOT NULL,
-                updated_at INTEGER NOT NULL
-            )
-            """.trimIndent(),
-        )
+        createSummaryTable(db)
         db.execSQL(
             """
             CREATE TABLE remote_session_content (
@@ -331,80 +306,89 @@ class SqliteRemoteOfflineCache(
         )
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
-
-    override fun saveSessionsRaw(rawSessionsArrayJson: String) {
-        val redacted = SecretRedactor.redact(rawSessionsArrayJson)
-        if (redacted.toByteArray(Charsets.UTF_8).size > RemoteOfflineCacheCodec.MAX_ROW_PAYLOAD_BYTES) return
-        synchronized(dbLock) {
-            runCatching {
-                val db = writableDatabase
-                db.beginTransaction()
-                try {
-                    db.insertWithOnConflict(
-                        "remote_meta",
-                        null,
-                        ContentValues().apply {
-                            put("key", KEY_SESSIONS)
-                            put("payload", redacted)
-                            put("updated_at", System.currentTimeMillis())
-                        },
-                        SQLiteDatabase.CONFLICT_REPLACE,
-                    )
-                    db.setTransactionSuccessful()
-                } finally {
-                    db.endTransaction()
-                }
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            createSummaryTable(db)
+            val previous = db.rawQuery("SELECT payload FROM remote_meta WHERE key = 'sessions'", null).use {
+                if (it.moveToFirst()) it.getString(0) else null
             }
+            if (previous != null) replaceSessions(db, previous)
+            db.execSQL("DROP TABLE remote_meta")
         }
     }
 
-    override fun loadSessions(): List<SessionSummary> {
-        val raw = runCatching {
-            readableDatabase.rawQuery(
-                "SELECT payload FROM remote_meta WHERE key = ? LIMIT 1",
-                arrayOf(KEY_SESSIONS),
-            ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
-        }.getOrNull() ?: return emptyList()
-        val arr = runCatching { json.parseToJsonElement(raw) as? JsonArray }.getOrNull() ?: return emptyList()
-        return arr.mapNotNull { (it as? JsonObject)?.let(RemoteProtocolCodec::parseSessionSummary) }
-            .filter { it.archivedAt == null }
-            .sortedWith(compareByDescending<SessionSummary> { it.pinned }.thenByDescending { it.lastActivityAt })
+    private fun write(db: SQLiteDatabase, id: String, summary: JsonObject?) {
+        if (summary == null || summary["archivedAt"]?.let { it !is JsonNull } == true) {
+            db.delete("remote_session_meta", "session_id = ?", arrayOf(id))
+            db.delete("remote_session_content", "session_id = ?", arrayOf(id))
+            return
+        }
+        val values = ContentValues().apply {
+            put("session_id", id)
+            put("payload", SecretRedactor.redact(summary.toString()))
+        }
+        db.insertWithOnConflict("remote_session_meta", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
+
+    private fun replaceSessions(db: SQLiteDatabase, raw: String) {
+        val all = json.parseToJsonElement(raw) as JsonArray
+        db.delete("remote_session_meta", null, null)
+        for (record in all) {
+            val summary = record as JsonObject
+            val id = requireNotNull((summary["id"] as? JsonPrimitive)?.contentOrNull)
+            write(db, id, summary)
+        }
+        db.execSQL("DELETE FROM remote_session_content WHERE session_id NOT IN (SELECT session_id FROM remote_session_meta)")
+    }
+
+    private fun transaction(commit: (SQLiteDatabase) -> Unit) = synchronized(dbLock) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            commit(db)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    override fun saveSessionsRaw(rawSessionsArrayJson: String) = transaction { db -> replaceSessions(db, rawSessionsArrayJson) }
+
+    override fun updateSession(sessionId: String, summary: JsonObject?) = transaction { db -> write(db, sessionId, summary) }
+
+    override fun loadSessions(): List<SessionSummary> = buildList {
+        readableDatabase.rawQuery("SELECT payload FROM remote_session_meta", null).use { c ->
+            while (c.moveToNext()) {
+                val obj = json.parseToJsonElement(c.getString(0)) as JsonObject
+                RemoteProtocolCodec.parseSessionSummary(obj)?.let { add(it) }
+            }
+        }
+    }.sortedWith(compareByDescending<SessionSummary> { it.pinned }.thenByDescending { it.lastActivityAt })
 
     override fun saveSessionContentRaw(sessionId: String, seq: Long, rawSubscribeJson: String, alreadyRedacted: Boolean) {
         val redacted = if (alreadyRedacted) rawSubscribeJson else SecretRedactor.redact(rawSubscribeJson)
         if (redacted.toByteArray(Charsets.UTF_8).size > RemoteOfflineCacheCodec.MAX_ROW_PAYLOAD_BYTES) return
-        synchronized(dbLock) {
-            runCatching {
-                val db = writableDatabase
-                db.beginTransaction()
-                try {
-                    db.insertWithOnConflict(
-                        "remote_session_content",
-                        null,
-                        ContentValues().apply {
-                            put("session_id", sessionId)
-                            put("seq", seq)
-                            put("payload", redacted)
-                            put("updated_at", System.currentTimeMillis())
-                        },
-                        SQLiteDatabase.CONFLICT_REPLACE,
-                    )
-                    // Keep at most 40 cached remote sessions to bound mobile storage.
-                    db.execSQL(
-                        """
-                        DELETE FROM remote_session_content
-                        WHERE session_id NOT IN (
-                            SELECT session_id FROM remote_session_content ORDER BY updated_at DESC LIMIT 40
-                        )
-                        """.trimIndent(),
-                    )
-                    db.setTransactionSuccessful()
-                } finally {
-                    db.endTransaction()
-                }
-            }
+        transaction { db ->
+            db.insertWithOnConflict(
+                "remote_session_content",
+                null,
+                ContentValues().apply {
+                    put("session_id", sessionId)
+                    put("seq", seq)
+                    put("payload", redacted)
+                    put("updated_at", System.currentTimeMillis())
+                },
+                SQLiteDatabase.CONFLICT_REPLACE,
+            )
+            // Keep at most 40 cached remote sessions to bound mobile storage.
+            db.execSQL(
+                """
+                DELETE FROM remote_session_content
+                WHERE session_id NOT IN (
+                    SELECT session_id FROM remote_session_content ORDER BY updated_at DESC LIMIT 40
+                )
+                """.trimIndent(),
+            )
         }
     }
 
@@ -436,7 +420,7 @@ class SqliteRemoteOfflineCache(
                 val db = writableDatabase
                 db.beginTransaction()
                 try {
-                    db.delete("remote_meta", null, null)
+                    db.delete("remote_session_meta", null, null)
                     db.delete("remote_session_content", null, null)
                     db.setTransactionSuccessful()
                 } finally {
@@ -448,7 +432,6 @@ class SqliteRemoteOfflineCache(
 
     companion object {
         private const val DB_NAME = "sokami_remote_cache.db"
-        private const val DB_VERSION = 1
-        private const val KEY_SESSIONS = "sessions"
+        private const val DB_VERSION = 2
     }
 }

@@ -116,11 +116,13 @@ class RemoteDesktopBackend(
     internal val pendingEventSeq = AtomicLong(0L)
     internal val cacheEpoch = AtomicLong(0L)
     // Accessed strictly on single-threaded `cacheDispatcher` to coalesce bursty cache writes without races.
-    internal val pendingCacheRows = LinkedHashMap<String, Pair<Long, String>>()
+    internal val pendingCacheEvents = LinkedHashMap<String, MutableList<Pair<String, JsonObject>>>()
     internal val cacheFlushJobs = LinkedHashMap<String, Job>()
     internal val syncLock = Any()
+    internal var sessionListChanges: MutableMap<String, JsonObject?>? = null
     internal var activeSubSeq: Long = 0L
     internal var bufferingSessionId: String? = null
+    internal var bufferOverflow = false
     internal val bufferedContentEvents = ArrayList<Pair<String, JsonObject>>()
     internal val deltaCoalescer = RemoteDeltaCoalescer()
     internal var deltaFlushJob: Job? = null

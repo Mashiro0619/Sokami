@@ -177,17 +177,7 @@ internal suspend fun RemoteDesktopBackend.compactSessionImpl(sessionId: String, 
             val epoch = cacheEpoch.get()
             scope.launch(cacheDispatcher) {
                 if (cacheEpoch.get() != epoch) return@launch
-                val prevRaw = pendingCacheRows[sessionId]?.second ?: offlineCache.loadSessionContentRaw(sessionId)
-                val updated = RemoteOfflineCacheCodec.applyLiveNotification(prevRaw, "session/compactionUpdated", payload)
-                if (updated != null && cacheEpoch.get() == epoch) {
-                    writeOrDebounceCacheOnDispatcher(
-                        sessionId = sessionId,
-                        seq = updated.first,
-                        redactedJson = updated.second,
-                        expectedEpoch = epoch,
-                        immediate = true,
-                    )
-                }
+                enqueueCacheEvent(sessionId, "session/compactionUpdated", payload, epoch, immediate = true)
             }
         }
     }

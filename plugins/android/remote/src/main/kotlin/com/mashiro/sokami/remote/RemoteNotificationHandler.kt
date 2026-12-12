@@ -59,6 +59,7 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
         }
         "session/updated" -> {
             val summary = (params["session"] as? JsonObject)?.let(RemoteProtocolCodec::parseSessionSummary) ?: return
+            cacheSessionChange(summary.id, params["session"] as JsonObject)
             var archivedActive = false
             var nextActiveId: String? = null
             _state.update { cur ->
@@ -83,6 +84,7 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
         }
         "session/removed" -> {
             val sid = params["sessionId"]?.jsonPrimitive?.contentOrNull ?: return
+            cacheSessionChange(sid, null)
             val removedApprovals = _state.value.approvals.filter { it.sessionId == sid }
             for (a in removedApprovals) onApprovalResolved?.invoke(a.id)
             var cleared = false
@@ -234,15 +236,12 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
             } else emptySet()
             synchronized(syncLock) {
                 if (bufferingSessionId == sid) {
+                    if (bufferOverflow) return
                     if (bufferedContentEvents.size >= RemoteDesktopBackend.MAX_BUFFERED_CONTENT_EVENTS) {
-                        val deltaIdx = bufferedContentEvents.indexOfFirst { it.first == "item/delta" }
-                        if (deltaIdx >= 0) {
-                            bufferedContentEvents.removeAt(deltaIdx)
-                        } else if (method == "item/delta") {
-                            return
-                        } else {
-                            bufferedContentEvents.removeAt(0)
-                        }
+                        // A sequence jump alone is legal. Only an actual local drop invalidates this snapshot.
+                        bufferedContentEvents.clear()
+                        bufferOverflow = true
+                        return
                     }
                     bufferedContentEvents.add(method to params)
                     return
@@ -260,12 +259,13 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
                                 synchronized(syncLock) {
                                     deltaFlushJob = null
                                     if (client !== sock || deltaCoalescer.isEmpty()) return@synchronized
+                                    val activeSid = _state.value.activeSessionId
+                                    val batch = activeSid?.let(deltaCoalescer::takeBatch)
                                     _state.update { cur ->
-                                        val activeSid = cur.activeSessionId
                                         val content = cur.content
-                                        if (activeSid == null || content == null) cur
+                                        if (cur.activeSessionId != activeSid || batch == null || content == null) cur
                                         else {
-                                            val next = deltaCoalescer.drainInto(activeSid, content)
+                                            val next = batch(content)
                                             if (next === content) cur else cur.copy(content = next)
                                         }
                                     }
@@ -276,11 +276,12 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
                         return
                     }
                 }
+                val batch = deltaCoalescer.takeBatch(sid)
                 _state.update { cur ->
                     val content = cur.content
                     if (cur.activeSessionId != sid || content == null) cur
                     else {
-                        val drained = if (deltaCoalescer.isEmpty()) content else deltaCoalescer.drainInto(sid, content)
+                        val drained = batch(content)
                         val nextContent = RemoteContentNotificationApplier.applyContentNotification(drained, method, params)
                         val nextChanges = if (rewoundRemovedIds.isNotEmpty()) {
                             cur.sessionChanges.filterNot { it.turnId in rewoundRemovedIds }
@@ -298,19 +299,7 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
                 val immediateFlush = method == "turn/completed" || method == "session/rewound"
                 scope.launch(cacheDispatcher) {
                     if (cacheEpoch.get() != epoch) return@launch
-                    val prevRaw = pendingCacheRows[sid]?.second ?: offlineCache.loadSessionContentRaw(sid)
-                    val updated = RemoteOfflineCacheCodec.applyLiveNotification(prevRaw, method, params)
-                    if (updated != null && cacheEpoch.get() == epoch) {
-                        writeOrDebounceCacheOnDispatcher(
-                            sessionId = sid,
-                            seq = updated.first,
-                            redactedJson = updated.second,
-                            expectedEpoch = epoch,
-                            immediate = immediateFlush,
-                        )
-                    } else if (immediateFlush) {
-                        flushPendingCacheOnDispatcher(sid, epoch)
-                    }
+                    enqueueCacheEvent(sid, method, params, epoch, immediateFlush)
                 }
             }
             if (method == "turn/started" || method == "turn/completed") {

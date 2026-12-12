@@ -14,6 +14,7 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -27,43 +28,35 @@ internal fun RemoteDesktopBackend.invalidateAndClearCache() {
     scope.launch(cacheDispatcher) {
         cacheFlushJobs.values.forEach { it.cancel() }
         cacheFlushJobs.clear()
-        pendingCacheRows.clear()
+        pendingCacheEvents.clear()
         offlineCache?.clear()
     }
 }
 
-/** Flushes any buffered cache row for [sessionId]; MUST run on [cacheDispatcher]. */
+/** Caller runs on cacheDispatcher. Never advance a cursor without its committed content. */
 internal fun RemoteDesktopBackend.flushPendingCacheOnDispatcher(sessionId: String, expectedEpoch: Long) {
     cacheFlushJobs.remove(sessionId)?.cancel()
-    val row = pendingCacheRows.remove(sessionId) ?: return
-    if (cacheEpoch.get() == expectedEpoch) {
-        offlineCache?.saveSessionContentRaw(sessionId, row.first, row.second, alreadyRedacted = true)
-    }
-}
-
-/** Flushes all buffered cache rows; MUST run on [cacheDispatcher]. */
-internal fun RemoteDesktopBackend.flushAllPendingCacheOnDispatcher(expectedEpoch: Long) {
-    cacheFlushJobs.values.forEach { it.cancel() }
-    cacheFlushJobs.clear()
-    val rows = pendingCacheRows.toMap()
-    pendingCacheRows.clear()
+    val events = pendingCacheEvents.remove(sessionId) ?: return
+    val cache = offlineCache ?: return
     if (cacheEpoch.get() != expectedEpoch) return
-    for ((sid, row) in rows) {
-        offlineCache?.saveSessionContentRaw(sid, row.first, row.second, alreadyRedacted = true)
+    val row = RemoteOfflineCacheCodec.applyLiveNotifications(cache.loadSessionContentRaw(sessionId), events) ?: return
+    if (cacheEpoch.get() == expectedEpoch) {
+        cacheAccess { cache.saveSessionContentRaw(sessionId, row.first, row.second, alreadyRedacted = true) }
     }
 }
 
-/** Schedules a debounced cache write (or flushes immediately for terminal events); MUST run on [cacheDispatcher]. */
-internal fun RemoteDesktopBackend.writeOrDebounceCacheOnDispatcher(
-    sessionId: String,
-    seq: Long,
-    redactedJson: String,
-    expectedEpoch: Long,
-    immediate: Boolean,
+internal fun RemoteDesktopBackend.flushAllPendingCacheOnDispatcher(expectedEpoch: Long) {
+    for (sessionId in pendingCacheEvents.keys.toList()) flushPendingCacheOnDispatcher(sessionId, expectedEpoch)
+}
+
+/** Buffer event references only. Bound the batch even under a sustained burst of tool completions. */
+internal fun RemoteDesktopBackend.enqueueCacheEvent(
+    sessionId: String, method: String, params: JsonObject, expectedEpoch: Long, immediate: Boolean,
 ) {
     if (cacheEpoch.get() != expectedEpoch) return
-    pendingCacheRows[sessionId] = seq to redactedJson
-    if (immediate) {
+    val events = pendingCacheEvents.getOrPut(sessionId) { mutableListOf() }
+    events.add(method to params)
+    if (immediate || events.size >= RemoteDesktopBackend.MAX_BUFFERED_CONTENT_EVENTS) {
         flushPendingCacheOnDispatcher(sessionId, expectedEpoch)
         return
     }
@@ -74,11 +67,35 @@ internal fun RemoteDesktopBackend.writeOrDebounceCacheOnDispatcher(
     }
 }
 
+private inline fun <T> RemoteDesktopBackend.cacheAccess(block: () -> T): T? =
+    try {
+        block()
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (e: Exception) {
+        _state.update { it.copy(bannerError = SecretRedactor.redact(e.message ?: e.javaClass.simpleName)) }
+        null
+    }
+
+internal fun RemoteDesktopBackend.cacheSessionChange(sessionId: String, summary: JsonObject?) {
+    synchronized(syncLock) { sessionListChanges?.put(sessionId, summary) }
+    val cache = offlineCache ?: return
+    val epoch = cacheEpoch.get()
+    scope.launch(cacheDispatcher) {
+        if (cacheEpoch.get() != epoch) return@launch
+        if (summary == null || summary["archivedAt"]?.let { it !is JsonNull } == true) {
+            cacheFlushJobs.remove(sessionId)?.cancel()
+            pendingCacheEvents.remove(sessionId)
+        }
+        cacheAccess { cache.updateSession(sessionId, summary) }
+    }
+}
+
 /** Hydrates cached remote sessions and transcript so disconnected users keep read-only offline access. */
 internal fun RemoteDesktopBackend.hydrateFromOfflineCacheImpl(expectedEpoch: Long = cacheEpoch.get()) {
     if (cacheEpoch.get() != expectedEpoch || manuallyDisconnected || credentialStore.load() == null) return
     val cache = offlineCache ?: return
-    val cachedSessions = cache.loadSessions()
+    val cachedSessions = cacheAccess { cache.loadSessions() } ?: return
     if (cachedSessions.isEmpty()) return
     val preSnap = _state.value
     if (cacheEpoch.get() != expectedEpoch ||
@@ -112,8 +129,12 @@ internal fun RemoteDesktopBackend.hydrateFromOfflineCacheImpl(expectedEpoch: Lon
 }
 
 internal suspend fun RemoteDesktopBackend.hydrateAfterConnect(sock: SokamiRemoteSocketClient) {
-    val hSeq = hydrateSeq.incrementAndGet()
-    if (client !== sock) return
+    val changes = mutableMapOf<String, JsonObject?>()
+    val hSeq = synchronized(syncLock) {
+        if (client !== sock) return
+        sessionListChanges = changes
+        hydrateSeq.incrementAndGet()
+    }
     val pendSnapStart = pendingEventSeq.get()
     try {
         val (sesRes, prjRes, provRes, pendRes) = supervisorScope {
@@ -141,20 +162,9 @@ internal suspend fun RemoteDesktopBackend.hydrateAfterConnect(sock: SokamiRemote
         }
         if (client !== sock || hydrateSeq.get() != hSeq) return
 
-        val sessionsArray = sesRes["sessions"] as? JsonArray
-        if (sessionsArray != null) {
-            val epoch = cacheEpoch.get()
-            withContext(cacheDispatcher) {
-                if (cacheEpoch.get() == epoch) {
-                    offlineCache?.saveSessionsRaw(sessionsArray.toString())
-                }
-            }
+        val snapshot = requireNotNull(sesRes["sessions"] as? JsonArray).associateByTo(linkedMapOf()) {
+            requireNotNull(((it as JsonObject)["id"] as? JsonPrimitive)?.contentOrNull)
         }
-        val sessions = sessionsArray
-            ?.mapNotNull { (it as? JsonObject)?.let(RemoteProtocolCodec::parseSessionSummary) }
-            ?.filter { it.archivedAt == null }
-            ?.let(::sortSessions)
-            .orEmpty()
         val projects = (prjRes["projects"] as? JsonArray)
             ?.mapNotNull { (it as? JsonObject)?.let(RemoteProtocolCodec::parseProject) }
             .orEmpty()
@@ -173,6 +183,15 @@ internal suspend fun RemoteDesktopBackend.hydrateAfterConnect(sock: SokamiRemote
 
         var resolvedTargetId: String? = null
         synchronized(syncLock) {
+            if (client !== sock || hydrateSeq.get() != hSeq) return
+            // A concurrent archive or removal wins over the older list reply, even on first connect.
+            for ((id, live) in changes) {
+                if (live == null) snapshot.remove(id) else snapshot[id] = live
+            }
+            sessionListChanges = null
+            val sessions = sortSessions(snapshot.values.mapNotNull {
+                RemoteProtocolCodec.parseSessionSummary(it as JsonObject)?.takeIf { session -> session.archivedAt == null }
+            })
             _state.update { cur ->
                 val prevId = cur.activeSessionId
                 val targetId = when {
@@ -207,8 +226,16 @@ internal suspend fun RemoteDesktopBackend.hydrateAfterConnect(sock: SokamiRemote
                     sessionChanges = if (keepExisting) cur.sessionChanges else emptyList(),
                 )
             }
+            if (offlineCache != null) {
+                val epoch = cacheEpoch.get()
+                scope.launch(cacheDispatcher) {
+                    if (cacheEpoch.get() == epoch) {
+                        cacheAccess { offlineCache.saveSessionsRaw(JsonArray(snapshot.values.toList()).toString()) }
+                    }
+                }
+            }
         }
-        notifyRemoteRunningCount(sessions, _state.value.content)
+        notifyRemoteRunningCount()
         val targetId = resolvedTargetId
         if (targetId != null) {
             loadSessionDetail(sock, targetId)
@@ -218,6 +245,10 @@ internal suspend fun RemoteDesktopBackend.hydrateAfterConnect(sock: SokamiRemote
     } catch (e: Exception) {
         if (client !== sock || hydrateSeq.get() != hSeq) return
         _state.update { it.copy(bannerError = SecretRedactor.redact(e.message ?: "Sync failed")) }
+    } finally {
+        synchronized(syncLock) {
+            if (sessionListChanges === changes) sessionListChanges = null
+        }
     }
 }
 
@@ -225,12 +256,15 @@ internal suspend fun RemoteDesktopBackend.loadSessionDetail(
     sock: SokamiRemoteSocketClient,
     sessionId: String,
     forceFullSync: Boolean = false,
+    retryOverflow: Boolean = true,
 ) {
     val seq = subSeq.incrementAndGet()
     val pendSnapStart = pendingEventSeq.get()
+    var lostBuffer = false
     synchronized(syncLock) {
         activeSubSeq = seq
         bufferingSessionId = sessionId
+        bufferOverflow = false
         bufferedContentEvents.clear()
     }
     _state.update { it.copy(sessionLoadError = null) }
@@ -311,6 +345,9 @@ internal suspend fun RemoteDesktopBackend.loadSessionDetail(
                         bufferedContentEvents.clear()
                     }
                     staleSubscribe = true
+                } else if (bufferOverflow) {
+                    staleSubscribe = true
+                    lostBuffer = true
                 } else {
                     val buffered = bufferedContentEvents.toList()
                     bufferedContentEvents.clear()
@@ -341,22 +378,12 @@ internal suspend fun RemoteDesktopBackend.loadSessionDetail(
                             )
                             // Preserve `0L` when payload was truncated so online sync requests a full snapshot!
                             if (curSeq > 0L) curSeq = maxOf(curSeq, mergedBase.seq)
-                            for ((evMethod, evParams) in buffered) {
-                                if (evMethod == "item/delta") continue
-                                val applied = RemoteOfflineCacheCodec.applyLiveNotification(curJson, evMethod, evParams)
-                                if (applied != null) {
-                                    curSeq = applied.first
-                                    curJson = applied.second
-                                }
+                            RemoteOfflineCacheCodec.applyLiveNotifications(curJson, buffered)?.let { applied ->
+                                curSeq = applied.first
+                                curJson = applied.second
                             }
-                            if (cacheEpoch.get() == epoch) {
-                                writeOrDebounceCacheOnDispatcher(
-                                    sessionId = sessionId,
-                                    seq = curSeq,
-                                    redactedJson = curJson,
-                                    expectedEpoch = epoch,
-                                    immediate = true,
-                                )
+                            if (cacheEpoch.get() == epoch && _state.value.sessions.any { it.id == sessionId }) {
+                                cacheAccess { offlineCache.saveSessionContentRaw(sessionId, curSeq, curJson, alreadyRedacted = true) }
                             }
                         }
                     }
@@ -436,6 +463,10 @@ internal suspend fun RemoteDesktopBackend.loadSessionDetail(
             }
         }
         if (client === sock && subSeq.get() == seq && _state.value.activeSessionId == sessionId) {
+            if (lostBuffer) {
+                check(retryOverflow) { "Session updates exceeded the buffer during resync. Reload this session." }
+                return loadSessionDetail(sock, sessionId, forceFullSync = true, retryOverflow = false)
+            }
             refreshSwarmInternal(sock, sessionId)
             launchContextUsageRefresh(sock, sessionId)
         }
