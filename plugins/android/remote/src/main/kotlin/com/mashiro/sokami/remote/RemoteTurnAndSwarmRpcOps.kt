@@ -1,7 +1,11 @@
 package com.mashiro.sokami.remote
 
 import com.mashiro.sokami.core.ApprovalDecision
+import com.mashiro.sokami.core.BackendKind
 import com.mashiro.sokami.core.ChatAttachment
+import com.mashiro.sokami.core.SecretRedactor
+import com.mashiro.sokami.core.StopOutcome
+import com.mashiro.sokami.core.StopResult
 import com.mashiro.sokami.core.ClarificationAnswer
 import com.mashiro.sokami.core.ContextInspection
 import com.mashiro.sokami.core.PermissionMode
@@ -15,10 +19,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -251,45 +257,58 @@ internal suspend fun RemoteDesktopBackend.interruptTurnImpl(): Result<Unit> = ru
 }
 
 
-internal suspend fun RemoteDesktopBackend.interruptAllRunningAndAwaitImpl(timeoutMs: Long = 2_500L) {
-    val sock = client ?: return
-    if (!sock.snapshot.value.isConnected) return
+internal suspend fun RemoteDesktopBackend.interruptAllRunningAndAwaitImpl(timeoutMs: Long): List<StopResult> {
+    val sock = client
     val snap = _state.value
-    val targets = LinkedHashMap<String, String>()
+    val targets = linkedMapOf<String, String>()
+    val names = snap.sessions.associate { it.id to it.title }
     val activeSid = snap.activeSessionId
-    val activeTurnId = snap.runningTurn?.id
-    if (activeSid != null && activeTurnId != null) {
-        targets[activeSid] = activeTurnId
+    if (activeSid != null) snap.runningTurn?.let { targets[activeSid] = it.id }
+    for (session in snap.sessions) {
+        val turn = session.lastTurn
+        if (turn?.status == TurnStatus.RUNNING) targets.putIfAbsent(session.id, turn.id)
     }
-    for (s in snap.sessions) {
-        val lt = s.lastTurn
-        if (lt != null && lt.status == TurnStatus.RUNNING && s.id !in targets) {
-            targets[s.id] = lt.id
-        }
+    return stopRemoteTargets(targets, names, connected = { sock != null && client === sock && sock.snapshot.value.isConnected }) { sid, tid ->
+        checkNotNull(sock).request(
+            "turn/interrupt",
+            buildJsonObject {
+                put("sessionId", sid)
+                put("turnId", tid)
+            },
+            timeoutMs = timeoutMs,
+        )
     }
-    if (targets.isEmpty()) return
-    withTimeoutOrNull(timeoutMs) {
-        supervisorScope {
-            for ((sid, tid) in targets) {
-                launch {
-                    try {
-                        sock.request(
-                            "turn/interrupt",
-                            buildJsonObject {
-                                put("sessionId", sid)
-                                put("turnId", tid)
-                            },
-                            timeoutMs = timeoutMs,
-                        )
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (_: Exception) {
-                        Unit
-                    }
+}
+
+internal suspend fun stopRemoteTargets(
+    targets: Map<String, String>,
+    names: Map<String, String>,
+    connected: () -> Boolean,
+    interrupt: suspend (String, String) -> Unit,
+): List<StopResult> = supervisorScope {
+    targets.map { (sid, tid) ->
+        async {
+            fun result(status: StopOutcome, detail: String? = null) =
+                StopResult(BackendKind.REMOTE, sid, names[sid].orEmpty(), status, detail)
+            if (!connected()) return@async result(StopOutcome.OFFLINE)
+            try {
+                interrupt(sid, tid)
+                result(StopOutcome.STOPPED)
+            } catch (_: TimeoutCancellationException) {
+                result(StopOutcome.TIMED_OUT)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                when {
+                    !connected() -> result(StopOutcome.OFFLINE)
+                    error is RemoteRpcException && error.errorDataCode == "turn.not_running" -> result(StopOutcome.ALREADY_ENDED)
+                    error is RemoteRpcException && error.code != null ->
+                        result(StopOutcome.REJECTED, SecretRedactor.redact(error.message.orEmpty()).take(240))
+                    else -> result(StopOutcome.UNCONFIRMED)
                 }
             }
         }
-    }
+    }.awaitAll()
 }
 
 internal fun JsonObject.confirmedPermissionMode(): PermissionMode? {

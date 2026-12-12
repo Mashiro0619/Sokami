@@ -84,7 +84,7 @@ class AgentForegroundService : Service() {
                 // Always stay promoted briefly until remote `turn/interrupt` packets finish (or 2.5s timeout)
                 // so Android 14-16 does not freeze the process mid-socket-write or leak FGS on stopSelfResult == false (P1-36).
                 if (fromFgs || !promotedForeground) {
-                    promoteForeground(getString(UiR.string.notif_run_idle), showStop = false)
+                    promoteForeground(getString(UiR.string.stop_pending), showStop = false)
                 }
                 val appContainer = (application as? SokamiApplication)?.container
                 serviceScope.launch {
@@ -106,6 +106,8 @@ class AgentForegroundService : Service() {
                             } else {
                                 scheduleIdleRelease()
                             }
+                        } else if (promotedForeground) {
+                            promoteForeground(synchronized(leaseLock) { latestStatus }, showStop = true)
                         }
                     }
                 }

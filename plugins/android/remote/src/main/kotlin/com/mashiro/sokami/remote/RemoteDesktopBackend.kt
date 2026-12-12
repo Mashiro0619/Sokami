@@ -478,7 +478,6 @@ class RemoteDesktopBackend(
     override suspend fun refreshPrompt(sessionId: String): Result<Boolean> = refreshPromptImpl(sessionId)
     override suspend fun rewindToTurn(turnId: String): Result<Int> = rewindToTurnImpl(turnId)
     override suspend fun interruptTurn(): Result<Unit> = interruptTurnImpl()
-    fun interruptAllRunning() { scope.launch { interruptAllRunningAndAwait() } }
     suspend fun interruptAllRunningAndAwait(timeoutMs: Long = 2_500L) = interruptAllRunningAndAwaitImpl(timeoutMs)
     override suspend fun setPermissionMode(mode: PermissionMode): Result<Unit> = setPermissionModeImpl(mode)
     override suspend fun respondApproval(approvalId: String, decision: ApprovalDecision, choiceId: String?): Result<Unit> = respondApprovalImpl(approvalId, decision, choiceId)

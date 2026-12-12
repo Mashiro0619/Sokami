@@ -1,6 +1,7 @@
 package com.mashiro.sokami.remote
 
 import com.mashiro.sokami.core.PermissionMode
+import com.mashiro.sokami.core.StopOutcome
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +24,26 @@ import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 
 class RemoteSyncUnitTest {
+    @Test
+    fun stopResultsRetainSuccessfulTargetsWhenPeersFailOrTimeout() = runBlocking {
+        val targets = linkedMapOf("done" to "1", "late" to "2", "refused" to "3", "ended" to "4", "lost" to "5")
+        val rows = stopRemoteTargets(targets, emptyMap(), { true }) { _, tid ->
+            when (tid) {
+                "2" -> withTimeout(10) { delay(500) }
+                "3" -> throw RemoteRpcException(-32000, "Only desktop", "permission.forbidden")
+                "4" -> throw RemoteRpcException(-32000, "Already finished", "turn.not_running")
+                "5" -> throw RemoteRpcException(null, "No reply")
+            }
+        }
+        assertEquals(targets.keys.toList(), rows.map { it.sessionId })
+        assertEquals(
+            listOf(StopOutcome.STOPPED, StopOutcome.TIMED_OUT, StopOutcome.REJECTED, StopOutcome.ALREADY_ENDED, StopOutcome.UNCONFIRMED),
+            rows.map { it.outcome },
+        )
+        val offline = stopRemoteTargets(targets, emptyMap(), { false }) { _, _ -> error("Must not dispatch while offline") }
+        assertEquals(5, offline.count { it.outcome == StopOutcome.OFFLINE && !it.confirmed })
+    }
+
     @Test
     fun switchingSessionsClearsThePermissionUntilConfirmedAndRetryCannotOverwriteANewerNotification() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

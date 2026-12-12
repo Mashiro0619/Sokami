@@ -36,6 +36,7 @@ import com.mashiro.sokami.service.AgentForegroundService
 import com.mashiro.sokami.ui.ComposeQrScannerScreen
 import com.mashiro.sokami.ui.R as UiR
 import com.mashiro.sokami.ui.navigation.SokamiAppShell
+import com.mashiro.sokami.ui.chat.StopResultsSheet
 import com.mashiro.sokami.ui.navigation.SokamiRoute
 import com.mashiro.sokami.ui.navigation.SokamiRuntimeFlows
 import com.mashiro.sokami.ui.settings.L2BridgeSnapshotUi
@@ -303,6 +304,10 @@ class MainActivity : ComponentActivity() {
                     shellBlurDepth = if (active) shellBlurDepth + 1 else (shellBlurDepth - 1).coerceAtLeast(0)
                 },
             ) {
+                val stopResults by container.stopResults.collectAsStateWithLifecycle()
+                if (stopResults.isNotEmpty()) {
+                    StopResultsSheet(stopResults) { container.dismissStopResults(stopResults) }
+                }
                 SokamiAppShell(
                     prefs = prefs,
                     activeBackend = activeBackend,

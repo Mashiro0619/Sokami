@@ -56,6 +56,8 @@ import com.mashiro.sokami.core.SessionExporter
 import com.mashiro.sokami.core.SessionReducer
 import com.mashiro.sokami.core.SessionStats
 import com.mashiro.sokami.core.SessionSummary
+import com.mashiro.sokami.core.StopOutcome
+import com.mashiro.sokami.core.StopResult
 import com.mashiro.sokami.core.SessionUsageTotals
 import com.mashiro.sokami.core.SkillEntry
 import com.mashiro.sokami.core.StreamableHttpMcpClient
@@ -85,6 +87,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -694,9 +698,23 @@ class LocalAndroidBackend(
         interruptSession(sid)
     }
 
-    fun interruptAllRunning() {
-        for (sid in runningJobs.keys.toList()) {
-            interruptSession(sid)
+    suspend fun interruptAllRunningAndAwait(timeoutMs: Long): List<StopResult> {
+        val names = _state.value.sessions.associate { it.id to it.title }
+        val targets = synchronized(turnLock) {
+            runningJobs.toMap().also { jobs ->
+                for ((id, job) in jobs) {
+                    if (!job.isCompleted && runningJobs[id] === job) interruptSession(id)
+                }
+            }
+        }
+        withTimeoutOrNull(timeoutMs) { targets.values.joinAll() }
+        return targets.map { (id, job) ->
+            val outcome = when {
+                !job.isCompleted -> StopOutcome.TIMED_OUT
+                job.isCancelled -> StopOutcome.STOPPED
+                else -> StopOutcome.ALREADY_ENDED
+            }
+            StopResult(BackendKind.LOCAL, id, names[id].orEmpty(), outcome)
         }
     }
 

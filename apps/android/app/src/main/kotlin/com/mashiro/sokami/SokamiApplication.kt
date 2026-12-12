@@ -12,6 +12,8 @@ import android.util.Log
 import com.mashiro.sokami.core.AppLocaleMode
 import com.mashiro.sokami.core.AppPreferences
 import com.mashiro.sokami.core.BackendKind
+import com.mashiro.sokami.core.StopResult
+import com.mashiro.sokami.ui.chat.labelResource
 import com.mashiro.sokami.core.CapabilityInfo
 import com.mashiro.sokami.core.KeystoreSecretStore
 import com.mashiro.sokami.core.SecretRedactor
@@ -46,6 +48,10 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -229,16 +235,40 @@ class AppContainer(private val appContext: Context) {
     }
 
     private val leaseCoordinator = ForegroundLeaseCoordinator(appContext, ::localizedContext)
+    private val stopLock = Mutex()
+    private val _stopResults = MutableStateFlow<List<StopResult>>(emptyList())
+    val stopResults = _stopResults.asStateFlow()
+
+    fun dismissStopResults(displayed: List<StopResult>) {
+        _stopResults.compareAndSet(displayed, emptyList())
+    }
 
     fun stopAllRunning() {
         appScope.launch { stopAllRunningAndAwait() }
     }
 
-    suspend fun stopAllRunningAndAwait(timeoutMs: Long = 2_500L) {
-        localBackend.interruptAllRunning()
-        remoteBackend.interruptAllRunningAndAwait(timeoutMs)
-        leaseCoordinator.syncBothCounts(localBackend.activeRunningCount(), remoteBackend.activeRunningCount())
-    }
+    suspend fun stopAllRunningAndAwait(timeoutMs: Long = 2_500L) = appScope.async {
+        // The foreground service can be released by a task exiting before the other backend replies.
+        stopLock.withLock {
+            val results = coroutineScope {
+                val local = async { localBackend.interruptAllRunningAndAwait(timeoutMs) }
+                val remote = async { remoteBackend.interruptAllRunningAndAwait(timeoutMs) }
+                (local.await() + remote.await()).sortedBy { it.confirmed }
+            }
+            leaseCoordinator.syncBothCounts(localBackend.activeRunningCount(), remoteBackend.activeRunningCount())
+            if (results.isNotEmpty()) _stopResults.value = results
+            if (!isUiInForeground) {
+                val ctx = localizedContext()
+                for (result in results.filterNot { it.confirmed }) {
+                    val source = ctx.getString(if (result.backend == BackendKind.LOCAL) UiR.string.backend_local else UiR.string.backend_remote)
+                    AgentForegroundService.postAttentionNotification(
+                        appContext, result.backend, result.sessionId, ctx.getString(result.outcome.labelResource()),
+                        ctx.getString(UiR.string.notif_turn_session, source, result.title.ifBlank { result.sessionId }),
+                    )
+                }
+            }
+        }
+    }.await()
 
     val localBackend by lazy {
         LocalAndroidBackend(

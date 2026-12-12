@@ -11,6 +11,7 @@ import com.mashiro.sokami.core.ModelProviderConfig
 import com.mashiro.sokami.core.PermissionMode
 import com.mashiro.sokami.core.SessionSummary
 import com.mashiro.sokami.core.SessionContent
+import com.mashiro.sokami.core.StopOutcome
 import com.mashiro.sokami.core.TurnEntry
 import com.mashiro.sokami.core.UserAttachmentRef
 import com.mashiro.sokami.core.modelText
@@ -21,6 +22,11 @@ import com.mashiro.sokami.localtools.LocalToolRegistry
 import com.mashiro.sokami.localtools.WorkspaceFileEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -482,6 +488,36 @@ class LocalAgentPhase6UnitTest {
             scope.cancel()
             wsDir.deleteRecursively()
             skDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun stoppingLocalTasksWaitsForTheirFinallyBlocksBeforeConfirmingExit() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val (backend, ws, skills) = makeBackend(scope = scope)
+        val gate = CompletableDeferred<Unit>()
+        try {
+            val blocked = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    withContext(NonCancellable) { gate.await() }
+                }
+            }
+            val normal = scope.launch(start = CoroutineStart.UNDISPATCHED) { awaitCancellation() }
+            backend.runningJobs["blocked"] = blocked
+            backend.runningJobs["normal"] = normal
+            val outcomes = backend.interruptAllRunningAndAwait(350).associate { it.sessionId to it.outcome }
+            assertEquals(StopOutcome.TIMED_OUT, outcomes["blocked"])
+            assertEquals(StopOutcome.STOPPED, outcomes["normal"])
+            assertFalse(blocked.isCompleted)
+            gate.complete(Unit)
+            blocked.join()
+        } finally {
+            gate.complete(Unit)
+            scope.cancel()
+            ws.deleteRecursively()
+            skills.deleteRecursively()
         }
     }
 
