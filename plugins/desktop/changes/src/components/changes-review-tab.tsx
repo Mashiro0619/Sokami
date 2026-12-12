@@ -176,6 +176,7 @@ export function ChangesReviewTab({
     readonly range: DiffLineSelection;
   } | null>(null);
   const [draftComment, setDraftComment] = useState<{
+    readonly slot?: string;
     readonly entry: ReviewFileEntry;
     readonly range: DiffLineSelection;
   } | null>(null);
@@ -197,12 +198,13 @@ export function ChangesReviewTab({
       display: entry.file.display,
     };
   }, [draftComment]);
-  const commentText = activeDraft ? (draftMap.get(draftKey(activeDraft))?.text ?? "") : "";
+  const slot = draftComment?.slot ?? (activeDraft ? draftKey(activeDraft) : undefined);
+  const commentText = slot ? (draftMap.get(slot)?.text ?? "") : "";
   const setCommentText = useCallback(
     (text: string) => {
-      if (activeDraft) drafts.set({ ...activeDraft, text });
+      if (activeDraft) drafts.set({ ...activeDraft, text }, slot);
     },
-    [drafts, activeDraft],
+    [drafts, activeDraft, slot],
   );
   const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
   const [activeConflict, setActiveConflict] = useState<ActiveConflictState | null>(null);
@@ -474,10 +476,11 @@ export function ChangesReviewTab({
     setSelectedLine(selection === null ? null : { key, range: selection });
   }, []);
 
-  const handleStartComment = useCallback((entry: ReviewFileEntry, selection: DiffLineSelection) => {
+  const handleStartComment = useCallback((entry: ReviewFileEntry, selection: DiffLineSelection, savedSlot?: string) => {
     setSelectedLine({ key: entry.key, range: selection });
     setDraftComment({
       entry,
+      ...(savedSlot ? { slot: savedSlot } : {}),
       range: {
         side: selection.side,
         startLine: selection.startLine,
@@ -508,10 +511,10 @@ export function ChangesReviewTab({
         lines: range.lines,
         comment: trimmed,
       },
-      drafts.transfer({ ...activeDraft, text: commentText }),
+      drafts.transfer({ ...activeDraft, text: commentText }, slot),
     );
     setDraftComment(null);
-  }, [actions, commentText, draftComment, activeDraft, drafts]);
+  }, [actions, commentText, draftComment, activeDraft, drafts, slot]);
 
   const handleRemoveComment = useCallback(
     (sessionId: SessionId, commentId: string) => {
@@ -667,7 +670,7 @@ export function ChangesReviewTab({
               if (!entry) return;
               setSelectedTurnId(saved.turnId);
               activateTargetKey(entry.key);
-              handleStartComment(entry, saved);
+              handleStartComment(entry, saved, key ?? undefined);
             }}
           >
             <SelectTrigger
@@ -685,6 +688,12 @@ export function ChangesReviewTab({
                   })}{" "}
                   · {formatLineRangeLabel(draft.display, draft.startLine, draft.endLine)} ·{" "}
                   {t(draft.side === "old" ? "changes.review.sideOld" : "changes.review.sideNew")}
+                  <span className="max-w-56 truncate text-muted-foreground">
+                    {draft.text
+                      .trim()
+                      .slice(0, 128)
+                      .replace(/[\uD800-\uDBFF]$/, "")}
+                  </span>
                 </SelectItem>
               ))}
             </SelectContent>

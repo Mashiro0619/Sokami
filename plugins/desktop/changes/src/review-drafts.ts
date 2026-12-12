@@ -41,6 +41,9 @@ function open() {
 
 export class ReviewDrafts {
   readonly source = createStore<ReadonlyMap<string, ReviewDraft>>(new Map());
+  // UI slots remain stable during typing. Each durable edit has a new key, so a
+  // second window can only retire the version it actually observed.
+  private readonly versions = new Map<string, string>();
   private database?: Promise<IDBDatabase>;
   private hydrated = new Set<SessionId>();
   private loading = new Map<SessionId, Set<string>>();
@@ -56,7 +59,13 @@ export class ReviewDrafts {
         (db) =>
           new Promise<void>((resolve, reject) => {
             const tx = db.transaction("drafts", mode);
-            run(tx.objectStore("drafts"));
+            try {
+              run(tx.objectStore("drafts"));
+            } catch (error) {
+              tx.abort();
+              reject(error);
+              return;
+            }
             tx.oncomplete = () => resolve();
             tx.onabort = () => reject(tx.error ?? new Error("Review draft storage failed"));
           }),
@@ -70,52 +79,65 @@ export class ReviewDrafts {
     const edited = new Set<string>();
     this.loading.set(sessionId, edited);
     this.transaction("readonly", (store) => {
-      const request = store.index("session").getAll(sessionId);
-      request.onsuccess = () => {
+      const index = store.index("session");
+      const request = index.getAll(sessionId);
+      const keys = index.getAllKeys(sessionId);
+      keys.onsuccess = () => {
         if (this.loading.get(sessionId) !== edited) return;
         this.loading.delete(sessionId);
         const next = new Map(this.source.getSnapshot());
-        for (const row of request.result) {
+        const known = new Set(this.versions.values());
+        for (const [index, row] of request.result.entries()) {
           const parsed = savedDraft.safeParse(row);
           if (!parsed.success) {
             this.onError(parsed.error);
             continue;
           }
-          const key = draftKey(parsed.data);
-          if (!edited.has(key) && !next.has(key)) next.set(key, parsed.data);
+          const version = keys.result[index];
+          if (typeof version !== "string" || known.has(version) || edited.has(version)) continue;
+          const location = draftKey(parsed.data);
+          const slot = next.has(location) ? `copy:${version}` : location;
+          this.versions.set(slot, version);
+          next.set(slot, parsed.data);
         }
         this.source.set(next);
       };
     });
   }
 
-  set(draft: ReviewDraft) {
-    const key = draftKey(draft);
-    this.loading.get(draft.sessionId)?.add(key);
+  set(draft: ReviewDraft, slot = draftKey(draft)) {
+    const previous = this.versions.get(slot);
+    if (previous) this.loading.get(draft.sessionId)?.add(previous);
     const next = new Map(this.source.getSnapshot());
-    if (draft.text) next.set(key, draft);
-    else next.delete(key);
+    const version = draft.text ? crypto.randomUUID() : undefined;
+    if (version) {
+      this.versions.set(slot, version);
+      next.set(slot, draft);
+    } else {
+      this.versions.delete(slot);
+      next.delete(slot);
+    }
     this.source.set(next);
+    if (!previous && !version) return;
     this.transaction("readwrite", (store) => {
-      if (draft.text) store.put(draft, key);
-      else store.delete(key);
+      if (version) store.add(draft, version);
+      if (previous) store.delete(previous);
     });
   }
 
-  /** Hide the transferred draft, retaining its disk copy until Host confirms it or the user removes the quote. */
-  transfer(draft: ReviewDraft) {
-    const key = draftKey(draft);
+  /** Until confirmation the exact transferred revision remains recoverable on disk. */
+  transfer(draft: ReviewDraft, slot = draftKey(draft)) {
+    const version = this.versions.get(slot);
+    if (version) this.loading.get(draft.sessionId)?.add(version);
+    this.versions.delete(slot);
     const next = new Map(this.source.getSnapshot());
-    next.delete(key);
+    next.delete(slot);
     this.source.set(next);
     return () => {
-      if (this.source.getSnapshot().has(key)) return;
-      this.transaction("readwrite", (store) => {
-        const existing = store.get(key);
-        existing.onsuccess = () => {
-          if (existing.result?.text === draft.text) store.delete(key);
-        };
-      });
+      if (version)
+        this.transaction("readwrite", (store) => {
+          store.delete(version);
+        });
     };
   }
 
@@ -124,7 +146,10 @@ export class ReviewDrafts {
     const reload = this.loading.delete(sessionId) && turns !== undefined;
     const next = new Map(this.source.getSnapshot());
     for (const [key, draft] of next) {
-      if (draft.sessionId === sessionId && (!turns || turns.has(draft.turnId))) next.delete(key);
+      if (draft.sessionId === sessionId && (!turns || turns.has(draft.turnId))) {
+        next.delete(key);
+        this.versions.delete(key);
+      }
     }
     this.source.set(next);
     this.transaction("readwrite", (store) => {
@@ -139,6 +164,7 @@ export class ReviewDrafts {
     if (reload) this.load(sessionId);
   }
   dispose() {
+    this.versions.clear();
     this.hydrated.clear();
     this.loading.clear();
     void this.database?.then((db) => db.close(), this.onError);
