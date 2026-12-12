@@ -94,13 +94,13 @@ export function menuTemplate(packaged: boolean): MenuItemConstructorOptions[] {
   const edit: MenuItemConstructorOptions = {
     label: "Edit",
     submenu: [
-      { role: "undo", accelerator: "Ctrl+Z" },
-      { role: "redo", accelerator: "Ctrl+Y" },
-      { role: "redo", accelerator: "Ctrl+Shift+Z" },
-      { role: "cut", accelerator: "Ctrl+X" },
-      { role: "copy", accelerator: "Ctrl+C" },
-      { role: "paste", accelerator: "Ctrl+V" },
-      { role: "selectAll", accelerator: "Ctrl+A" },
+      { role: "undo", accelerator: "CommandOrControl+Z" },
+      { role: "redo", accelerator: "CommandOrControl+Y" },
+      { role: "redo", accelerator: "CommandOrControl+Shift+Z" },
+      { role: "cut", accelerator: "CommandOrControl+X" },
+      { role: "copy", accelerator: "CommandOrControl+C" },
+      { role: "paste", accelerator: "CommandOrControl+V" },
+      { role: "selectAll", accelerator: "CommandOrControl+A" },
     ],
   };
   if (packaged) return [edit];
@@ -109,9 +109,9 @@ export function menuTemplate(packaged: boolean): MenuItemConstructorOptions[] {
     {
       label: "Develop",
       submenu: [
-        { role: "reload", accelerator: "Ctrl+R" },
-        { role: "forceReload", accelerator: "Ctrl+Shift+R" },
-        { role: "toggleDevTools", accelerator: "Ctrl+Shift+I" },
+        { role: "reload", accelerator: "CommandOrControl+R" },
+        { role: "forceReload", accelerator: "CommandOrControl+Shift+R" },
+        { role: "toggleDevTools", accelerator: "CommandOrControl+Shift+I" },
         { role: "toggleDevTools", accelerator: "F12" },
       ],
     },

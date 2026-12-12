@@ -20,6 +20,7 @@ import { ConfirmDialog } from "@sokami/ui-desktop/composed/confirm-dialog";
 import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
+import { shortcutLabel } from "@sokami/ui-desktop/lib/keyboard";
 import { AlertTriangle, RotateCcw, Search, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -91,7 +92,7 @@ export function ShortcutsSettingsPage({
       const canonical = keyFromEvent(event);
       if (canonical === null) return;
       if (isReservedKey(canonical)) {
-        setErrorText(t("palette.shortcuts.reservedKey", { key: canonical }));
+        setErrorText(t("palette.shortcuts.reservedKey", { key: shortcutLabel(canonical) }));
         return;
       }
       setErrorText(null);
@@ -105,7 +106,7 @@ export function ShortcutsSettingsPage({
       void onSetKeybinding(targetId, [canonical]).then(
         () => {
           setErrorText(null);
-          toast(t("palette.shortcuts.saved", { key: canonical }));
+          toast(t("palette.shortcuts.saved", { key: shortcutLabel(canonical) }));
         },
         (error) =>
           setErrorText(
@@ -152,7 +153,7 @@ export function ShortcutsSettingsPage({
             cmd.id.toLowerCase().includes(needle) ||
             cmd.category.toLowerCase().includes(needle) ||
             categoryLabel(cmd.category).toLowerCase().includes(needle) ||
-            cmd.keys.some((k) => k.toLowerCase().includes(needle)),
+            cmd.keys.some((k) => shortcutLabel(k).toLowerCase().includes(needle)),
         );
 
   const grouped = new Map<string, CommandDescriptor[]>();
@@ -177,7 +178,7 @@ export function ShortcutsSettingsPage({
     try {
       await onSetKeybindings(updates);
       setErrorText(null);
-      toast(t("palette.shortcuts.saved", { key }));
+      toast(t("palette.shortcuts.saved", { key: shortcutLabel(key) }));
     } catch (error) {
       setErrorText(
         t("palette.shortcuts.actionFailed", { message: error instanceof Error ? error.message : String(error) }),
@@ -192,7 +193,7 @@ export function ShortcutsSettingsPage({
     try {
       await onSetKeybinding(commandId, [key]);
       setErrorText(null);
-      toast(t("palette.shortcuts.saved", { key }));
+      toast(t("palette.shortcuts.saved", { key: shortcutLabel(key) }));
     } catch (error) {
       setErrorText(
         t("palette.shortcuts.actionFailed", { message: error instanceof Error ? error.message : String(error) }),
@@ -266,7 +267,7 @@ export function ShortcutsSettingsPage({
           <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-foreground">
               {t("palette.shortcuts.conflictTitle", {
-                key: pendingConflict.key,
+                key: shortcutLabel(pendingConflict.key),
                 commands: LIST_FORMAT.format(pendingConflict.conflicts.map((c) => c.title)),
               })}
             </span>
@@ -342,7 +343,7 @@ export function ShortcutsSettingsPage({
                         <KbdGroup>
                           {cmd.keys.map((key) => (
                             <Kbd key={key} className="font-mono">
-                              {key}
+                              {shortcutLabel(key)}
                             </Kbd>
                           ))}
                         </KbdGroup>

@@ -4,6 +4,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "@sokami/ui-desktop
 import { ToggleGroup, ToggleGroupItem } from "@sokami/ui-desktop/components/toggle-group";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
+import { shortcutLabel } from "@sokami/ui-desktop/lib/keyboard";
 import { useEffect, useState } from "react";
 import type { ComposerSettingsProps } from "../entries.ts";
 import {
@@ -139,8 +140,8 @@ export function ComposerSettingsSection({
     <SettingGroup title={t("composer.settings.inputGroup")}>
       <SettingRow
         title={t("composer.settings.sendKey")}
-        description={t(
-          mode === "enter" ? "composer.settings.sendKeyHint.enter" : "composer.settings.sendKeyHint.ctrlEnter",
+        description={shortcutLabel(
+          t(mode === "enter" ? "composer.settings.sendKeyHint.enter" : "composer.settings.sendKeyHint.ctrlEnter"),
         )}
         below={sendKeyFailed ? <RowError>{t("composer.settings.saveFailed")}</RowError> : undefined}
       >
@@ -157,7 +158,7 @@ export function ComposerSettingsSection({
         >
           {SEND_KEY_MODES.map((item) => (
             <ToggleGroupItem key={item.mode} value={item.mode}>
-              {t(item.label)}
+              {shortcutLabel(t(item.label))}
             </ToggleGroupItem>
           ))}
         </ToggleGroup>

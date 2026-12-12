@@ -8,6 +8,8 @@
 
 本文的事实有三种来源，行文里分开写。“探针实测”是界面栈探针实际运行得到的结果，记录在[桌面界面技术栈](../../.agents/notes/implemented/architecture/2026-11-16-desktop-ui-stack.md)的“验证”一节。“读源码”是只读了生成代码或依赖的源码、没有运行。其余是设计上的决定。颜色、字号、圆角、阴影的取值是设计初值：令牌的名字和角色固定，取值在真实界面上看过才算定下来，规则见[规范怎么用](../../docs/design/README.md#规范怎么用)。
 
+键盘操作通过 `@sokami/ui-desktop/lib/keyboard` 的 `primaryModifier`、`primaryEnter` 和 `shortcutLabel` 统一处理平台差异。仅对快捷键标签和含快捷键的界面提示应用格式化，配置值和用户文本保持原样。
+
 ## 结构与导出
 
 包是源码优先的：`exports` 直接指向 `src/` 下的 `.ts`、`.tsx`、`.css`，没有构建步骤，由应用的 Vite 与 TypeScript 直接处理。

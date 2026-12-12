@@ -50,6 +50,7 @@ import { ConfirmDialog } from "@sokami/ui-desktop/composed/confirm-dialog";
 import { DiffView, type DiffViewMode } from "@sokami/ui-desktop/composed/diff-view";
 import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
+import { primaryEnter, shortcutLabel } from "@sokami/ui-desktop/lib/keyboard";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
   ArrowDown,
@@ -777,22 +778,17 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
           {status === null || totalChanges > 0 || commitMessage !== "" || suggestion ? (
             <div className="shrink-0 space-y-2 border-b border-border px-3 py-2.5">
               <Textarea
-                aria-label={t("git.commit.placeholder")}
+                aria-label={shortcutLabel(t("git.commit.placeholder"))}
                 value={commitMessage}
                 onChange={(event) => draft.edit(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-                  if (
-                    (event.ctrlKey || event.metaKey) &&
-                    event.key === "Enter" &&
-                    hasStaged &&
-                    commitMessage.trim() !== ""
-                  ) {
+                  if (primaryEnter(event) && hasStaged && commitMessage.trim() !== "") {
                     event.preventDefault();
                     void handleCommit();
                   }
                 }}
-                placeholder={t("git.commit.placeholder")}
+                placeholder={shortcutLabel(t("git.commit.placeholder"))}
                 rows={2}
                 className="min-h-14 resize-none text-xs"
               />

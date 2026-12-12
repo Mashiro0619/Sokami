@@ -1153,7 +1153,9 @@ test("shouldSendOnKeyDown honors Enter vs Ctrl+Enter mode", () => {
   assert.equal(shouldSendOnKeyDown(key(), "ctrl+enter"), false);
   assert.equal(shouldSendOnKeyDown(key({ shiftKey: true }), "ctrl+enter"), false);
   assert.equal(shouldSendOnKeyDown(key({ ctrlKey: true }), "ctrl+enter"), true);
-  assert.equal(shouldSendOnKeyDown(key({ metaKey: true }), "ctrl+enter"), true);
+  assert.equal(shouldSendOnKeyDown(key({ metaKey: true }), "ctrl+enter", false), false);
+  assert.equal(shouldSendOnKeyDown(key({ metaKey: true }), "ctrl+enter", true), true);
+  assert.equal(shouldSendOnKeyDown(key({ ctrlKey: true }), "ctrl+enter", true), false);
   assert.equal(shouldSendOnKeyDown(key({ ctrlKey: true, shiftKey: true }), "ctrl+enter"), false);
   assert.equal(shouldSendOnKeyDown(key({ key: "a", ctrlKey: true }), "ctrl+enter"), false);
 });

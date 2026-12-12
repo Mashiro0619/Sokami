@@ -1,5 +1,6 @@
 // The desktop settings owned by `composer`: send-key shortcut, mid-turn send mode, and large-paste folding thresholds.
 
+import { macKeyboard, primaryEnter, shortcutLabel } from "@sokami/ui-desktop/lib/keyboard";
 import { z } from "zod";
 
 export const SEND_KEY_SETTING = "view.composer.sendKey" as const;
@@ -44,17 +45,18 @@ declare module "@sokami/contracts" {
 
 /** Human-readable key label shown in the send button tooltip. */
 export function sendKeyLabel(mode: SendKeyMode): string {
-  return mode === "ctrl+enter" ? "Ctrl+Enter" : "Enter";
+  return mode === "ctrl+enter" ? shortcutLabel("Ctrl+Enter") : "Enter";
 }
 
 /** Whether a non-composing `keydown` event on the composer textarea triggers sending. */
 export function shouldSendOnKeyDown(
   event: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean },
   mode: SendKeyMode,
+  mac = macKeyboard,
 ): boolean {
   if (event.key !== "Enter") return false;
   if (mode === "ctrl+enter") {
-    return (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;
+    return primaryEnter(event, mac);
   }
   return !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
 }

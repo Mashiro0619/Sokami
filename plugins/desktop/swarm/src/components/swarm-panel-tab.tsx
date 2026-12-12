@@ -34,6 +34,7 @@ import { Textarea } from "@sokami/ui-desktop/components/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { ConfirmDialog } from "@sokami/ui-desktop/composed/confirm-dialog";
 import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
+import { primaryEnter, shortcutLabel } from "@sokami/ui-desktop/lib/keyboard";
 import {
   AlertTriangle,
   Check,
@@ -994,14 +995,14 @@ export function SwarmPanelTab({
               className="min-h-14 resize-none text-xs"
               onKeyDown={(e) => {
                 if (isImeComposing(e)) return;
-                if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                if (primaryEnter(e)) {
                   e.preventDefault();
                   void handleSendMessage();
                 }
               }}
             />
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs text-muted-foreground">{t("swarm.board.sendHint")}</span>
+              <span className="text-xs text-muted-foreground">{shortcutLabel(t("swarm.board.sendHint"))}</span>
               <Button
                 type="button"
                 size="xs"

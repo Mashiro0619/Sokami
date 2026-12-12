@@ -6,6 +6,7 @@ import type { Translate } from "@sokami/desktop-i18n";
 import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { toast } from "@sokami/ui-desktop/components/sonner";
+import { macKeyboard, primaryModifier } from "@sokami/ui-desktop/lib/keyboard";
 import { prefersReducedMotion } from "@sokami/ui-desktop/lib/motion";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
@@ -190,14 +191,14 @@ export default function XtermSurface({
     };
     reducedMq?.addEventListener("change", onMotionChange);
 
-    // Keyboard ergonomics: allow Ctrl+` to toggle terminal; Ctrl+C copies selection (or sends SIGINT when empty);
-    // Ctrl+Shift+C / Ctrl+Shift+V copy/paste.
+    // On macOS, leave physical Control to the PTY, including SIGINT.
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") return true;
-      if (event.ctrlKey && !event.shiftKey && !event.altKey && (event.code === "Backquote" || event.key === "`")) {
+      if (!primaryModifier(event) || event.altKey) return true;
+      if (!event.shiftKey && (event.code === "Backquote" || event.key === "`")) {
         return false;
       }
-      if (event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && event.key.toLowerCase() === "c") {
+      if (!event.shiftKey && event.key.toLowerCase() === "c") {
         if (term.hasSelection()) {
           const sel = term.getSelection();
           if (sel !== "") {
@@ -206,9 +207,9 @@ export default function XtermSurface({
             return false;
           }
         }
-        return true;
+        return !macKeyboard;
       }
-      if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "c") {
+      if (event.shiftKey && event.key.toLowerCase() === "c") {
         const sel = term.getSelection();
         if (sel !== "") {
           event.preventDefault();
@@ -216,7 +217,7 @@ export default function XtermSurface({
           return false;
         }
       }
-      if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "v") {
+      if ((macKeyboard || event.shiftKey) && event.key.toLowerCase() === "v") {
         event.preventDefault();
         void navigator.clipboard
           .readText()

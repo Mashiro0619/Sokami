@@ -44,6 +44,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/comp
 import { Details } from "@sokami/ui-desktop/composed/details";
 import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
+import { macKeyboard, primaryModifier, shortcutLabel } from "@sokami/ui-desktop/lib/keyboard";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
   Archive,
@@ -433,8 +434,8 @@ export function SearchDialog({
     if (
       event.key === "ArrowDown" ||
       event.key === "ArrowUp" ||
-      (event.key === "Home" && event.ctrlKey) ||
-      (event.key === "End" && event.ctrlKey)
+      (event.key === "Home" && primaryModifier(event)) ||
+      (event.key === "End" && primaryModifier(event))
     ) {
       if (navigableCount === 0) return;
       event.preventDefault();
@@ -449,7 +450,8 @@ export function SearchDialog({
     }
     if (event.key === "Enter") {
       if (trimmedQuery === "") return;
-      const inSplit = event.ctrlKey || event.metaKey;
+      const inSplit = primaryModifier(event);
+      if (!inSplit && (event.ctrlKey || event.metaKey)) return;
       const active = orderedHits[clampedIndex];
       if (active !== undefined) {
         event.preventDefault();
@@ -511,7 +513,7 @@ export function SearchDialog({
           onKeyDown={(event) => {
             if (event.key === "Enter" || event.key === " ") {
               event.preventDefault();
-              openHit(hit, event.ctrlKey || event.metaKey);
+              openHit(hit, primaryModifier(event));
             }
           }}
           className={cn("cursor-pointer", buttonClass)}
@@ -540,7 +542,7 @@ export function SearchDialog({
             <Eye className="size-3.5" />
           </IconActionButton>
           <IconActionButton
-            tooltip={t("search.dialog.openInSplitTip")}
+            tooltip={shortcutLabel(t("search.dialog.openInSplitTip"))}
             side="left"
             tabIndex={-1}
             size="icon-xs"
@@ -673,7 +675,7 @@ export function SearchDialog({
       <DialogContent
         data-sokami-overlay="top-level"
         onKeyDown={(event) => {
-          if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "a") {
+          if (primaryModifier(event) && !event.altKey && event.key.toLowerCase() === "a") {
             const target = event.target;
             const editable =
               target instanceof HTMLInputElement ||
@@ -1238,7 +1240,7 @@ export function SearchDialog({
             </span>
             <span className="inline-flex items-center gap-1">
               <KbdGroup>
-                <Kbd>Ctrl</Kbd>
+                <Kbd>{macKeyboard ? "Cmd" : "Ctrl"}</Kbd>
                 <Kbd>Enter</Kbd>
               </KbdGroup>
               <span>{t("search.dialog.navSplit")}</span>

@@ -2,6 +2,7 @@
 
 import { SokamiError } from "@sokami/contracts";
 import type { Source } from "@sokami/store";
+import { macKeyboard, shortcutLabel } from "@sokami/ui-desktop/lib/keyboard";
 import { isReservedKey, parseKey } from "./keys.ts";
 import type { CommandDescriptor, CommandResult, CommandState, KeybindingOverrides } from "./types.ts";
 
@@ -138,11 +139,12 @@ export function createCore(options: CoreOptions): CommandsCore {
     const registered = commands.get(id);
     if (registered === undefined) return MISSING;
     const { command } = registered;
+    const keys = effectiveKeys(command);
     return {
       registered: true,
       enabled: check(command, args) === true,
       title: options.t(command.title),
-      keys: effectiveKeys(command),
+      keys: macKeyboard ? keys.map((key) => shortcutLabel(key)) : keys,
     };
   };
 

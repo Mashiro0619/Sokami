@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { SokamiError } from "@sokami/contracts";
 import { createStore } from "@sokami/store";
+import { shortcutLabel } from "@sokami/ui-desktop/lib/keyboard";
 import { type CoreOptions, createCore, type StoredCommand } from "./core.ts";
 import { type DispatchInput, decideDispatch } from "./dispatch.ts";
 import { isPlainKey, isReservedKey, type KeyEventLike, keyFromEvent, parseKey } from "./keys.ts";
@@ -408,4 +409,18 @@ test("candidates: the commands on a key in the order of registration, evaluated 
   ]);
   assert.deepEqual(core.candidates("F2"), [{ id: "b.close", enabled: false }]);
   assert.deepEqual(core.candidates("Ctrl+B"), []);
+});
+
+test("Cmd is the macOS primary modifier, keeping conflict detection and storage canonical", () => {
+  const cmd = keyEvent({ key: "k", code: "KeyK", metaKey: true });
+  const ctrl = keyEvent({ key: "k", code: "KeyK", ctrlKey: true });
+  assert.equal(keyFromEvent(cmd, true), "Ctrl+K");
+  assert.equal(keyFromEvent(cmd, false), null);
+  assert.equal(keyFromEvent(ctrl, true), null);
+  assert.equal(keyFromEvent(ctrl, false), "Ctrl+K");
+  assert.equal(keyFromEvent({ ...cmd, ctrlKey: true }, true), null);
+  assert.equal(keyFromEvent({ ...cmd, key: "c", code: "KeyC" }, true), "Ctrl+C");
+  assert.equal(keyFromEvent({ ...cmd, getModifierState: () => true }, true), null);
+  assert.equal(shortcutLabel("Ctrl+Alt+Shift+K", true), "Cmd+Option+Shift+K");
+  assert.equal(shortcutLabel("Ctrl+Alt+Shift+K", false), "Ctrl+Alt+Shift+K");
 });

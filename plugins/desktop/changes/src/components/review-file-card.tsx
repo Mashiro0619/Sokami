@@ -26,6 +26,7 @@ import {
 } from "@sokami/ui-desktop/composed/diff-view";
 import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
+import { primaryEnter } from "@sokami/ui-desktop/lib/keyboard";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
   AlertTriangle,
@@ -181,7 +182,7 @@ export const ReviewFileCard = memo(function ReviewFileCard({
                 if (event.key === "Escape") {
                   event.preventDefault();
                   onCancelComment();
-                } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+                } else if (primaryEnter(event)) {
                   event.preventDefault();
                   onSubmitComment();
                 }

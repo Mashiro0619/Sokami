@@ -29,6 +29,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/comp
 import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { useVirtualRows } from "@sokami/ui-desktop/hooks/use-virtual-rows";
+import { shortcutLabel } from "@sokami/ui-desktop/lib/keyboard";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
   ChevronDown,
@@ -685,8 +686,8 @@ export function FileTreeTab({
             aria-activedescendant={activeSearchOptionId}
             aria-autocomplete="list"
             value={query}
-            placeholder={t("files.tree.searchPlaceholder")}
-            aria-label={t("files.tree.searchPlaceholder")}
+            placeholder={shortcutLabel(t("files.tree.searchPlaceholder"))}
+            aria-label={shortcutLabel(t("files.tree.searchPlaceholder"))}
             className="text-xs"
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
@@ -804,7 +805,7 @@ export function FileTreeTab({
                 <div
                   id={searchListId}
                   role="listbox"
-                  aria-label={t("files.tree.searchPlaceholder")}
+                  aria-label={shortcutLabel(t("files.tree.searchPlaceholder"))}
                   className="flex flex-col gap-0.5"
                 >
                   {searchResults.files.map((item, idx) => {

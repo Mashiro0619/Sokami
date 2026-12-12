@@ -49,6 +49,7 @@ export interface CommandState {
   readonly enabled: boolean;
   /** The translated title; `null` while the command is not registered. */
   readonly title: string | null;
+  /** Platform display labels. Use CommandDescriptor.keys for canonical bindings. */
   readonly keys: readonly string[];
 }
 

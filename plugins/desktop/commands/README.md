@@ -3,7 +3,7 @@
 桌面 GUI 插件 `commands` 提供服务 `ctx.commands`：命令注册表、命令的执行、给界面读的命令状态，以及把按键分发成命令。按钮、菜单项、快捷键调用的是同一个命令，可用条件只写一处。
 
 - 依赖的服务：[`i18n`](../i18n/README.md)（把命令标题的词典键变成文字）。不消费任何 Host 协议。
-- 依赖的库：[`@sokami/store`](../../../packages/store/README.md)（`Source`）、`@sokami/contracts`（`SokamiError`）。不导入 React。
+- 依赖的库：[`@sokami/store`](../../../packages/store/README.md)（`Source`）、`@sokami/contracts`（`SokamiError`）与 `@sokami/ui-desktop/lib/keyboard` 的纯键位函数。不导入 React。
 - 使用者：注册或执行命令的每个桌面插件。
 - 命令的模型（命令是什么、为什么经它而不直接调用、让路的原则）在[桌面 GUI](../../../docs/subsystems/desktop-gui.md#命令与快捷键)。本页写接口、键位的写法、分发的步骤、v0.1 的命令总表。各命令做什么，在注册它的插件的 README。
 - 别的插件对本包只做两件事：`import type`，以及用声明合并扩充 `CommandMap`。
@@ -165,13 +165,13 @@ inject: () => ({
 
 ## 键位
 
-键位是一个字符串：零到三个修饰键加一个键名，用 `+` 连接。规范形式只有一种写法，它同时是界面上显示的写法。
+注册、冲突检测与持久化统一使用规范形式。`Ctrl` 代表平台主修饰键，Windows 与 Linux 使用 Control，macOS 使用 Command。`CommandState.keys` 提供当前平台的显示标签，macOS 显示 `Cmd` 和 `Option`。`list()` 返回的 `CommandDescriptor.keys` 保持规范形式，显示时经 `shortcutLabel` 转换。
 
 ```text
 键位 = ["Ctrl+"] ["Alt+"] ["Shift+"] 键名
 ```
 
-- 修饰键的顺序固定为 `Ctrl`、`Alt`、`Shift`。没有 `Meta`：Windows 键的组合留给系统。
+- 修饰键的顺序固定为 `Ctrl`、`Alt`、`Shift`。Windows 键的组合留给系统。macOS 的物理 Control 键留给系统、输入控件和终端。
 - 键名区分大小写，只有下表这些。
 
 | 键名 | 键 |
@@ -192,9 +192,9 @@ inject: () => ({
 
 `keyFromEvent(event)` 把一次 `keydown` 变成规范形式的键位，得不到时返回 `null`。
 
-1. `event.metaKey` 为真，或者 `event.getModifierState("AltGraph")` 为真：返回 `null`。AltGr 在 Windows 上表现为 `Ctrl` 加 `Alt`，它是用来输入字符的。
+1. Windows、Linux 遇到 `event.metaKey`，macOS 遇到 `event.ctrlKey`，或者任意平台遇到 AltGr，均返回 `null`。
 2. 求键名。先看 `event.key`：它在“命名键”表里就用表里的名字。否则看 `event.code`：它在“字符键”表里就用表里的名字。两张表里都没有（修饰键自身、死键、多媒体键）：返回 `null`。
-3. 按 `event.ctrlKey`、`event.altKey`、`event.shiftKey` 依次在前面加上 `Ctrl+`、`Alt+`、`Shift+`。
+3. 按平台主修饰键、`event.altKey`、`event.shiftKey` 依次加上 `Ctrl+`、`Alt+`、`Shift+`。
 
 | 命名键：`event.key` | 键名 |
 |---|---|

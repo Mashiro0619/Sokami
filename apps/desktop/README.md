@@ -235,6 +235,8 @@ export interface IpcEvents {
 
 v0.1 不显示菜单栏。主进程仍然用 `Menu.setApplicationMenu` 设置一个应用菜单，只为它的加速键；窗口创建后调用 `setMenuBarVisibility(false)`，`autoHideMenuBar` 保持 `false`，按 `Alt` 也不出现。
 
+菜单使用 Electron 的 `CommandOrControl` 加速键。下表的 `Ctrl` 在 macOS 对应 Command，与[桌面命令](../../plugins/desktop/commands/README.md#键位)保持一致。
+
 | 菜单项（`role`） | 加速键 | 何时有 |
 |---|---|---|
 | `undo` | `Ctrl+Z` | 总是 |

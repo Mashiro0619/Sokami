@@ -1,5 +1,7 @@
 // Key bindings: the canonical form, the reserved ones, and how a keydown event becomes one.
 
+import { macKeyboard, primaryModifier } from "@sokami/ui-desktop/lib/keyboard";
+
 const NAMED_KEYS = [
   "Esc",
   "Enter",
@@ -136,10 +138,10 @@ const BY_CODE: ReadonlyMap<string, string> = new Map([
 ]);
 
 /** The canonical binding of a keydown event, or `null` when it has none. */
-export function keyFromEvent(event: KeyEventLike): string | null {
+export function keyFromEvent(event: KeyEventLike, mac = macKeyboard): string | null {
   // AltGr shows up as Ctrl plus Alt on Windows; it types characters.
-  if (event.metaKey || event.getModifierState("AltGraph")) return null;
+  if ((mac ? event.ctrlKey : event.metaKey) || event.getModifierState("AltGraph")) return null;
   const name = BY_KEY.get(event.key) ?? BY_CODE.get(event.code);
   if (name === undefined) return null;
-  return `${event.ctrlKey ? "Ctrl+" : ""}${event.altKey ? "Alt+" : ""}${event.shiftKey ? "Shift+" : ""}${name}`;
+  return `${primaryModifier(event, mac) ? "Ctrl+" : ""}${event.altKey ? "Alt+" : ""}${event.shiftKey ? "Shift+" : ""}${name}`;
 }

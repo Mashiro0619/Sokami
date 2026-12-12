@@ -25,6 +25,7 @@ import {
 } from "@sokami/ui-desktop/components/command";
 import { InputGroupButton } from "@sokami/ui-desktop/components/input-group";
 import { Kbd, KbdGroup } from "@sokami/ui-desktop/components/kbd";
+import { primaryModifier, shortcutLabel } from "@sokami/ui-desktop/lib/keyboard";
 import {
   Archive,
   Brain,
@@ -258,7 +259,7 @@ export function CommandPalette({
         if (!nextOpen) onClose();
       }}
       onKeyDown={(event) => {
-        if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "a") {
+        if (primaryModifier(event) && !event.altKey && event.key.toLowerCase() === "a") {
           const target = event.target;
           const editable =
             target instanceof HTMLInputElement ||
@@ -319,7 +320,7 @@ export function CommandPalette({
             {commands.map((cmd) => (
               <CommandItem
                 key={cmd.id}
-                value={`${cmd.title} ${cmd.id} ${cmd.keywords} ${COMMAND_ALIASES[cmd.id] ?? ""} ${cmd.keys.join(" ")}`}
+                value={`${cmd.title} ${cmd.id} ${cmd.keywords} ${COMMAND_ALIASES[cmd.id] ?? ""} ${shortcutLabel(cmd.keys.join(" "))}`}
                 onSelect={() => runSafely(() => onRunCommand(cmd.id))}
               >
                 {commandIcon(cmd.id, cmd.category)}
@@ -327,9 +328,11 @@ export function CommandPalette({
                 {cmd.keys[0] !== undefined ? (
                   <CommandShortcut>
                     <KbdGroup>
-                      {cmd.keys[0].split("+").map((part) => (
-                        <Kbd key={part}>{part}</Kbd>
-                      ))}
+                      {shortcutLabel(cmd.keys[0])
+                        .split("+")
+                        .map((part) => (
+                          <Kbd key={part}>{part}</Kbd>
+                        ))}
                     </KbdGroup>
                   </CommandShortcut>
                 ) : null}

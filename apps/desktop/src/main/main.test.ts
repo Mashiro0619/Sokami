@@ -743,6 +743,9 @@ test("the packaged menu has the seven edit accelerators and no developer items",
     menuTemplate(packaged).flatMap((menu) =>
       Array.isArray(menu.submenu) ? menu.submenu.map((item) => item.role) : [],
     );
+  const edit = menuTemplate(true)[0]?.submenu;
+  assert.ok(Array.isArray(edit));
+  assert.ok(edit.every((item) => item.accelerator?.startsWith("CommandOrControl+")));
   assert.deepEqual(roles(true), ["undo", "redo", "redo", "cut", "copy", "paste", "selectAll"]);
   assert.deepEqual(roles(false).slice(7), ["reload", "forceReload", "toggleDevTools", "toggleDevTools"]);
 });

@@ -45,6 +45,7 @@ import { Details } from "@sokami/ui-desktop/composed/details";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { useTextPreview } from "@sokami/ui-desktop/hooks/use-text-preview";
+import { primaryEnter, shortcutLabel } from "@sokami/ui-desktop/lib/keyboard";
 import { readTextPages } from "@sokami/ui-desktop/lib/text-pages";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { ClipboardPaste, FileText, ImageIcon, Pencil, X } from "lucide-react";
@@ -427,7 +428,7 @@ export function UserMessage({
                   cancelInlineEdit();
                   return;
                 }
-                if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
+                if (primaryEnter(event)) {
                   event.preventDefault();
                   if (!event.repeat) void submitInlineEdit();
                 }
@@ -445,7 +446,7 @@ export function UserMessage({
               ) : null}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-normal text-muted-foreground">
-                  {t("conversation.user.editShortcutHint")}
+                  {shortcutLabel(t("conversation.user.editShortcutHint"))}
                 </span>
                 <div className="flex items-center gap-1.5">
                   <Button type="button" variant="ghost" size="xs" disabled={editSubmitting} onClick={cancelInlineEdit}>
