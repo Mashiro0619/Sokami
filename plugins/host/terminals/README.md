@@ -1,5 +1,7 @@
 # @sokami/host-terminals
 
+工作树清理前，仍在其目录内运行的终端会报告占用。清理持锁期间暂停在该目录创建终端。
+
 内置交互式多标签 PTY 终端服务，基于 `node-pty@1.1.0`（Windows ConPTY DLL）与 `@xterm/headless` + `@xterm/addon-serialize` 快照重连。
 
 - 依赖服务：`projects`、`settings`、`rpc`（可选接入 `sessions`，当 `terminal/create` 携带 `sessionId` 时优先使用会话 Git Worktree 或自动创建 `<dataDir>/workspaces/<sessionId>` 作为初始 `cwd`）。

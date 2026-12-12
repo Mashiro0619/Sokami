@@ -25,6 +25,7 @@ export interface ResolvedSessionTerminalCwd {
 export interface TerminalServiceDeps {
   projects: Pick<ProjectService, "get">;
   resolveSessionCwd?(sessionId: SessionId): ResolvedSessionTerminalCwd | "not_found" | undefined;
+  isRemoving?(cwd: string): boolean;
   getDefaultShell(): TerminalShellPreference;
   now(): number;
   onData(terminalId: TerminalId, data: string): void;
@@ -132,6 +133,8 @@ export class TerminalService extends Service {
       cwd = project.path;
     }
 
+    if (this.deps.isRemoving?.(cwd))
+      throw new SokamiError(TerminalErrorCode.spawnFailed, "Worktree removal in progress", { details: { cwd } });
     let scopeCount = 0;
     for (const existing of this.sessions.values()) {
       if (existing.projectId === projectId && existing.sessionId === scopeSessionId) scopeCount += 1;

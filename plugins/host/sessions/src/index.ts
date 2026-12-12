@@ -25,6 +25,7 @@ import { draftAttachments } from "./migrations/0004-draft-attachments.ts";
 import { stage3SessionMeta } from "./migrations/0005-stage3-session-meta.ts";
 import { queuePaused } from "./migrations/0006-queue-paused.ts";
 import { sessionExecutor } from "./migrations/0007-session-executor.ts";
+import { worktreeOwnership } from "./migrations/0008-worktree-ownership.ts";
 import { SessionSettingsKey, type SessionSummary, type TurnStatus } from "./protocol.ts";
 import { recoverTurns } from "./recover-turns.ts";
 import { registerRpc } from "./rpc.ts";
@@ -124,6 +125,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     stage3SessionMeta,
     queuePaused,
     sessionExecutor,
+    worktreeOwnership,
   ]);
   const store = createSessionStore(ctx.storage, {
     onEventsCommitted: (sessionId, committed, summary) => {
@@ -393,6 +395,9 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     now: Date.now,
   });
   sessionsRef = sessions;
+  ctx.on("git/prepareWorktreeRemoval", ({ projectId, path, ownerSessionId, block, onRelease }) => {
+    onRelease(sessions.reserveWorktreeRemoval(projectId, path, ownerSessionId, block));
+  });
 
   // Nothing is rewritten: the summaries of the project's sessions read differently now, so they are sent again.
   ctx.on("projects/removed", (projectId) => {

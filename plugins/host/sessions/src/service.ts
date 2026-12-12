@@ -206,6 +206,7 @@ export class SessionService extends Service {
   private readonly parts: SessionServiceParts;
   private readonly inflightDeletes = new Map<SessionId, Promise<void>>();
   private readonly checkpointLocks = new Map<SessionId, { workspace: string; promise: Promise<void> }>();
+  private readonly removingWorktrees = new Map<string, Promise<void>>();
   private readonly inflightCompactions = new Map<
     SessionId,
     { controller: AbortController; promise: Promise<CompactionEntry> }
@@ -384,6 +385,7 @@ export class SessionService extends Service {
       ...activeExternal.map((item) => item.promise),
       ...activeCompactions.map((item) => item.promise),
       ...Array.from(this.checkpointLocks.values(), (lock) => lock.promise),
+      ...this.removingWorktrees.values(),
     ]);
   }
 
@@ -719,6 +721,7 @@ export class SessionService extends Service {
     const { projectId, modelId, reasoning } = input;
     const protocol = input.protocol ?? null;
     this.requireProject(projectId);
+    this.assertWorktreeAvailable(input.worktree);
     if (input.worktree !== undefined && projectId === null) {
       throw invalid("worktree", "worktree sessions require a registered projectId");
     }
@@ -876,8 +879,12 @@ export class SessionService extends Service {
     this.assertSessionWritable(sessionId);
     const { store, now } = this.parts;
     const current = store.requireSummary(sessionId);
-    if (patch.worktree === null && this.isRunning(sessionId)) {
-      throw new SokamiError(TurnErrorCode.alreadyRunning, "cannot detach worktree while a turn is running", {
+    this.assertWorktreeAvailable(patch.worktree);
+    if (
+      patch.worktree === null &&
+      (this.isRunning(sessionId) || this.isCompacting(sessionId) || store.listQueue(sessionId).length > 0)
+    ) {
+      throw new SokamiError(TurnErrorCode.alreadyRunning, "cannot detach worktree while a turn is running or queued", {
         details: { sessionId },
       });
     }
@@ -994,10 +1001,32 @@ export class SessionService extends Service {
     if (refIds.length > 0) resources.cloneForSession(refIds, targetId);
   }
 
-  fork(sessionId: SessionId, turnId: TurnId, cut: ForkCut, options?: { origin?: "local" | "remote" }): SessionSummary {
+  fork(
+    sessionId: SessionId,
+    turnId: TurnId,
+    cut: ForkCut,
+    options?: { origin?: "local" | "remote"; workspace?: "project" | SessionId },
+  ): SessionSummary {
     this.assertSessionWritable(sessionId);
     const { store, now } = this.parts;
     const source = store.requireSummary(sessionId);
+    const workspace = options?.workspace;
+    if (workspace !== undefined && options?.origin === "remote") {
+      throw new SokamiError("permission.forbidden", "Remote forks must stay in the source workspace");
+    }
+    let worktree = source.worktree;
+    if (workspace !== undefined) {
+      if (source.projectId === null) throw invalid("workspace", "a standalone session has no project workspace");
+      if (workspace === "project") worktree = null;
+      else {
+        this.assertSessionWritable(workspace);
+        const target = store.requireSummary(workspace);
+        if (target.projectId !== source.projectId || !target.worktree)
+          throw invalid("workspace", "select an active worktree from the same project");
+        worktree = target.worktree;
+      }
+    }
+    this.assertWorktreeAvailable(worktree);
     const plan = planFork(store.events(sessionId), turnId, cut);
     if (plan === "not_found") {
       throw new SokamiError(TurnErrorCode.notFound, "the session has no such turn", { details: { sessionId, turnId } });
@@ -1024,6 +1053,10 @@ export class SessionService extends Service {
       },
       (append, inherited) => {
         append({ type: "session.forked", turnId: null, body: { from: { sessionId, turnId, cut } } });
+        // Snapshot the CURRENT binding, never the one copied from the selected historical prefix.
+        if (worktree !== null) {
+          append({ type: "session.meta_updated", turnId: null, body: { worktree: { ...worktree, inherited: true } } });
+        }
         if (inherited.lastTurn !== null && inherited.title !== source.title) {
           append({
             type: "session.renamed",
@@ -1074,6 +1107,7 @@ export class SessionService extends Service {
       this.assertSessionWritable(input.parentSessionId);
     }
     const source = store.requireSummary(historySourceId);
+    this.assertWorktreeAvailable(input.worktree);
     if (source.projectId === null && input.worktree !== undefined) {
       throw new SokamiError("session.invalid_worktree", "Cannot bind a worktree to a forked session without a project");
     }
@@ -1345,11 +1379,61 @@ export class SessionService extends Service {
     };
   }
 
+  private assertWorktreeAvailable(tree?: SessionWorktreeInfo | null) {
+    if (tree && this.removingWorktrees.has(workspaceKey(tree.path)))
+      throw new SokamiError(TurnErrorCode.alreadyRunning, "worktree removal in progress");
+  }
+
+  /** Reserve the path until Git has either removed it or left it intact. Force never overrides a borrower. */
+  reserveWorktreeRemoval(
+    projectId: ProjectId,
+    path: string,
+    ownerId: SessionId | undefined,
+    block: (reason: string) => void,
+  ) {
+    const workspace = workspaceKey(path);
+    const bindings = this.parts.store
+      .summaries()
+      .filter((s) => s.worktree !== null && workspaceKey(s.worktree.path) === workspace);
+    let ownerFound = false;
+    for (const binding of bindings) {
+      const id = binding.sessionId;
+      if (id !== ownerId || binding.projectId !== projectId || binding.worktree?.inherited === true) {
+        block(`session ${id} (${binding.title})`);
+        continue;
+      }
+      ownerFound = true;
+      if (
+        this.isRunning(id) ||
+        this.isCompacting(id) ||
+        this.inflightDeletes.has(id) ||
+        this.checkpointFor(id) ||
+        this.parts.store.listQueue(id).length > 0
+      ) {
+        block(`busy session ${id} (${binding.title})`);
+      }
+    }
+    if (ownerId !== undefined && !ownerFound) block(`no matching owner ${ownerId}`);
+    if (this.removingWorktrees.has(workspace)) {
+      block("another removal");
+      return () => {};
+    }
+    const release = Promise.withResolvers<void>();
+    this.removingWorktrees.set(workspace, release.promise);
+    return (removed: boolean) => {
+      this.removingWorktrees.delete(workspace);
+      release.resolve();
+      if (removed && ownerId !== undefined && ownerFound) this.updateMeta(ownerId, { worktree: null });
+    };
+  }
+
   private checkpointFor(sessionId: SessionId) {
-    if (!this.checkpointLocks.size) return;
+    if (!this.checkpointLocks.size && !this.removingWorktrees.size) return;
     const own = this.checkpointLocks.get(sessionId);
     if (own) return own;
     const workspace = workspaceKey(this.resolveCwd(sessionId));
+    const removing = this.removingWorktrees.get(workspace);
+    if (removing) return { workspace, promise: removing };
     for (const lock of this.checkpointLocks.values()) {
       if (lock.workspace === workspace) return lock;
     }
@@ -1357,7 +1441,7 @@ export class SessionService extends Service {
 
   private assertNotRestoring(sessionId: SessionId): void {
     if (this.checkpointFor(sessionId)) {
-      throw new SokamiError(TurnErrorCode.alreadyRunning, "a checkpoint restore is in progress", {
+      throw new SokamiError(TurnErrorCode.alreadyRunning, "a workspace restore or removal is in progress", {
         details: { sessionId },
       });
     }

@@ -1,5 +1,7 @@
 # `@sokami/host-swarm`
 
+成员清理托管工作树时向 Git 声明所属会话。即使选择强制清理，只要仍有其他会话绑定、终端或后台任务占用，Host 就保留工作树并报告占用。
+
 完整多 Agent Swarm 协作 Host 插件（与轻量 `spawn_agent` 并存）：基于 SQLite 持久化团队、成员、共享消息板与任务看板，复用 `ctx.sessions`、`ctx.permissions`（单调权限夹紧）与 `ctx.git`（托管 Worktree 隔离）。
 
 ## 核心机制

@@ -1,5 +1,9 @@
 # @sokami/host-sessions
 
+工作树绑定来自 `session.created` 与 `session.meta_updated`。迁移 `0008` 从会话事件复原摘要里的借用标识。缺少可核实记录或所有者冲突时只保留使用权。普通分叉默认借用来源当前绑定的工作树，即便所选历史轮次的目录不同。桌面还可传 `workspace: "project"` 或同项目已绑定工作树的会话 ID，远程分叉只能继承。文件不会随历史分叉复制。
+
+工作树清理期间禁止在该工作树发起轮次、绑定、分叉和删除。仅所有者可发起清理，借用会话可由本地请求携带 `worktree: null` 与匹配的 `expectedWorktreeId` 解除自身绑定。
+
 会话的 Host 插件：保存会话事件、会话摘要和草稿，运行轮次（构建模型请求、接收流式输出、落库），并把变化作为通知发给 GUI。桌面的 [`sessions`](../../desktop/sessions/README.md)、[`composer`](../../desktop/composer/README.md)、[`conversation`](../../desktop/conversation/README.md)、[`models`](../../desktop/models/README.md) 经 RPC 使用它。
 
 依赖的服务：`storage`、`rpc`、`projects`、`models`。
@@ -248,11 +252,11 @@ interface RunningTurn {
 | `session/list` | 桌面 `sessions` / 远程 | `{}` | `{ sessions: SessionSummary[] }` | — | 无 | 否 |
 | `session/create` | 桌面 `composer` / 远程 | `{ projectId: ProjectId \| null, modelId, protocol?, reasoning, executor? }` | `{ session: SessionSummary }` | `project.not_found`、`model.not_found`、`permission.forbidden`（远端附带 `executor`） | `session/updated` | 否 |
 | `session/rename` | 桌面 `sessions` / 远程 | `{ sessionId, title }` | `{ session: SessionSummary }` | `session.not_found` | 标题变了时 `session/updated` | 否 |
-| `session/updateMeta` | 桌面 `sessions` / 远程 | `{ sessionId, archived?, pinned?, tags?, worktree? }` | `{ session: SessionSummary }` | `session.not_found`、`permission.forbidden`（远端改 `worktree`） | 有变化时 `session/updated` | 否 |
+| `session/updateMeta` | 桌面 `sessions` / 远程 | `{ sessionId, archived?, pinned?, tags?, worktree?, expectedWorktreeId? }` | `{ session: SessionSummary }` | `session.not_found`、`permission.forbidden`（远端改 `worktree`） | 有变化时 `session/updated` | 否 |
 | `session/exportMarkdown` | 桌面 `sessions`（仅本地） | `{ sessionId, includeThinking?, includeToolOutputs? }` | `{ markdown, filename }` | `session.not_found` | 无 | 否 |
 | `session/setModel` | 桌面 `models` / 远程 | `{ sessionId, modelId, protocol?, reasoning }` | `{ session: SessionSummary }` | `session.not_found`、`model.not_found` | 有变化时 `session/updated`、`session/markersUpdated` | 否 |
 | `session/setExecutor` | 桌面 `composer` / 外部执行器插件（仅本地） | `{ sessionId, executor: SessionExecutorRef \| null }` | `{ session: SessionSummary }` | `session.not_found`、`turn.already_running` | 有变化时追加 `session.executor_changed` 并 `session/updated` | 否 |
-| `session/fork` | 桌面 `sessions` / 远程 | `{ sessionId, turnId, cut }` | `{ session: SessionSummary }`，新会话的摘要 | `session.not_found`、`turn.not_found`、`turn.not_ended`、`permission.forbidden`（远端外部执行器） | `session/updated`（新会话） | 否 |
+| `session/fork` | 桌面 `sessions` / 远程 | `{ sessionId, turnId, cut, workspace? }` | `{ session: SessionSummary }`，新会话的摘要 | `session.not_found`、`turn.not_found`、`turn.not_ended`、`permission.forbidden`（远端外部执行器） | `session/updated`（新会话） | 否 |
 | `session/rewind` | 桌面 `changes` / 远程 | `{ sessionId, throughTurnId }` | `{ removedTurnIds, seq }` | `session.not_found`、`turn.not_found`、`turn.already_running`、`session.compaction_running`、`turn.not_editable`、`permission.forbidden`（远端外部执行器） | 仅回退对话。需要同时恢复文件时由 [Changes](../changes/README.md) 调用内部 `previewRewind` 和 `withCheckpointLock`，持锁期间拒绝启动新轮次、解绑工作树、删除和其他回退，文件恢复记录随回退事件在同一事务提交。追加 `session.rewound` 保留 `throughTurnId` 并抹除后续轮次（严禁跨越 `activeWindowBoundarySeq` 压缩边界），取消缓存保活/预压缩，清理被回退外部执行器状态，发出 `session/rewound`（含 `todos`/`compactions`/`markers`）、`session/updated` 与统计更新 | 否 |
 | `session/inspectContext` | 桌面 `context` / 远程 | `{ sessionId }` | `ContextInspection`（远端调用自动脱敏宿主绝对路径） | `session.not_found`、`permission.forbidden`（远端外部执行器） | 无 | 否 |
 | `session/compact` | 桌面 `context` / 远程 | `{ sessionId, instructions? }` | `{ compaction: CompactionEntry }` | `session.not_found`、`turn.already_running`、`session.compaction_running`、`permission.forbidden`（远端外部执行器） | `session/compactionUpdated`、`session/contextUsage`、`session/statsUpdated` | 否 |

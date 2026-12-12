@@ -1,7 +1,7 @@
 // Attached composer header rows for Subagent breadcrumbs, active/recent subagent pills, and Worktree drawer,
 // plus urgent approval-bubbling Alerts registered into `composer.notice`.
 
-import type { ProjectId, SessionId } from "@sokami/contracts";
+import type { ProjectId, SessionId, WorktreeId } from "@sokami/contracts";
 import type { ComposerHeaderProps, ComposerNoticeProps } from "@sokami/desktop-composer";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { PanesState } from "@sokami/desktop-sessions";
@@ -98,6 +98,7 @@ export interface SubagentHeaderProps extends ComposerHeaderProps {
     targetBranch: string | undefined,
     strategy: GitIntegrateStrategy,
   ): Promise<ManagedWorktreeIntegrateResult>;
+  onReleaseWorktree(sessionId: SessionId, expectedWorktreeId: WorktreeId): Promise<void>;
   onCleanupWorktree(
     sessionId: SessionId,
     projectId: ProjectId,
@@ -128,6 +129,7 @@ export function SubagentHeader({
   onInspectWorktree,
   onIntegrateWorktree,
   onCleanupWorktree,
+  onReleaseWorktree,
 }: SubagentHeaderProps) {
   const sessions = useSessions();
   const panes = usePanes();
@@ -141,6 +143,7 @@ export function SubagentHeader({
   const [wtLoading, setWtLoading] = useState(false);
   const wtLoadingSlow = useLasting(wtLoading);
   const [wtStrategy, setWtStrategy] = useState<GitIntegrateStrategy>("squash");
+  const [releaseOpen, setReleaseOpen] = useState(false);
   const [cleanupConfirm, setCleanupConfirm] = useState<{
     readonly force: boolean;
     readonly dirty: number;
@@ -163,7 +166,8 @@ export function SubagentHeader({
     setWtInspect(null);
     setWtLoading(false);
     setCleanupConfirm(null);
-  }, [sessionId]);
+    setReleaseOpen(false);
+  }, [sessionId, worktree?.id]);
 
   if (layout === "hero" || session === undefined) return null;
 
@@ -178,9 +182,16 @@ export function SubagentHeader({
   const children = allSubagents.filter((c) => c.parentSessionId === session.id);
   const runningChildren = children.filter((c) => c.status === "running" || c.status === "awaiting_approval");
   const finishedWorktreeChildren = children.filter(
-    (c) => c.status !== "running" && c.status !== "awaiting_approval" && c.worktree !== undefined,
+    (c) =>
+      c.status !== "running" &&
+      c.status !== "awaiting_approval" &&
+      c.worktree !== undefined &&
+      c.worktree.inherited !== true,
   );
   const showWorktree = worktree !== undefined && projectId !== null;
+  const sharing = worktree
+    ? sessions.filter((other) => other.id !== session.id && other.worktree?.id === worktree.id)
+    : [];
   const showStrip = runningChildren.length > 0 || finishedWorktreeChildren.length > 0;
 
   if (!showBackBreadcrumb && !showStrip && !showWorktree) return null;
@@ -492,20 +503,76 @@ export function SubagentHeader({
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
             <div className="inline-flex h-6 min-w-0 items-center gap-1.5 pl-1.5 font-mono text-foreground/85">
               <GitBranch className="size-3.5 shrink-0 text-primary" />
-              <span className="truncate">{t("subagents.worktree.badge", { branch: worktree.branch })}</span>
+              <span className="truncate" title={worktree.path}>
+                {t(worktree.inherited ? "subagents.worktree.borrowed" : "subagents.worktree.badge", {
+                  branch: worktree.branch,
+                })}
+              </span>
             </div>
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              className="h-6 rounded-md px-2 text-xs text-muted-foreground hover:text-foreground"
-              disabled={!connected}
-              onClick={() => handleOpenChangeWorktree(!wtOpen)}
-            >
-              <GitMerge className="size-3" />
-              {wtOpen ? t("subagents.worktree.close") : t("subagents.worktree.manage")}
-            </Button>
+            {worktree.inherited ? (
+              isSubagent ? null : (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={!connected || busy || session.lastTurn?.status === "running"}
+                  onClick={() => setReleaseOpen(true)}
+                >
+                  {t("subagents.worktree.release")}
+                </Button>
+              )
+            ) : (
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                className="h-6 rounded-md px-2 text-xs text-muted-foreground hover:text-foreground"
+                disabled={!connected}
+                onClick={() => handleOpenChangeWorktree(!wtOpen)}
+              >
+                <GitMerge className="size-3" />
+                {wtOpen ? t("subagents.worktree.close") : t("subagents.worktree.manage")}
+              </Button>
+            )}
           </div>
+          <div className="min-w-0 truncate px-1.5 font-mono text-muted-foreground" title={worktree.path}>
+            {worktree.path}
+          </div>
+          {sharing.length > 0 ? (
+            <div
+              className="truncate px-1.5 text-muted-foreground"
+              title={sharing.map((item) => item.title || item.id).join("\n")}
+            >
+              {t("subagents.worktree.sharing", {
+                count: sharing.length,
+                names: sharing.map((item) => item.title || item.id).join(", "),
+              })}
+            </div>
+          ) : null}
+          <ConfirmDialog
+            open={releaseOpen}
+            onOpenChange={setReleaseOpen}
+            title={t("subagents.worktree.releaseTitle")}
+            description={t("subagents.worktree.releaseBody", { branch: worktree.branch })}
+            cancelLabel={t("subagents.worktree.cleanupConfirmCancel")}
+            confirmLabel={t("subagents.worktree.release")}
+            busy={busy}
+            onConfirm={async () => {
+              setBusy(true);
+              try {
+                await onReleaseWorktree(session.id, worktree.id);
+                setReleaseOpen(false);
+              } catch (error) {
+                toast.error(
+                  t("subagents.worktree.actionFailed", {
+                    message: error instanceof Error ? error.message : String(error),
+                  }),
+                );
+              } finally {
+                setBusy(false);
+              }
+            }}
+          />
 
           <Sheet open={wtOpen} onOpenChange={handleOpenChangeWorktree}>
             <SheetContent
@@ -605,7 +672,10 @@ export function SubagentHeader({
                     </Select>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 pt-1">
-                    {wtStrategy !== "patch" && wtInspect.dirtyCount === 0 && wtInspect.untrackedCount === 0 ? (
+                    {sharing.length === 0 &&
+                    wtStrategy !== "patch" &&
+                    wtInspect.dirtyCount === 0 &&
+                    wtInspect.untrackedCount === 0 ? (
                       <Button
                         type="button"
                         size="sm"
@@ -636,7 +706,7 @@ export function SubagentHeader({
                         wtInspect.dirtyCount > 0 || wtInspect.untrackedCount > 0 ? "destructive-solid" : "destructive"
                       }
                       size="sm"
-                      disabled={busy || !connected}
+                      disabled={busy || !connected || sharing.length > 0}
                       onClick={() =>
                         setCleanupConfirm({
                           force: wtInspect.dirtyCount > 0 || wtInspect.untrackedCount > 0,

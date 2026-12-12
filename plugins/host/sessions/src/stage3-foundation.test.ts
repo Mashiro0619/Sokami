@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { Context, Service } from "@deepseek-ai/cordis";
 import { newId } from "@sokami/contracts";
@@ -20,12 +21,54 @@ import { draftAttachments } from "./migrations/0004-draft-attachments.ts";
 import { stage3SessionMeta } from "./migrations/0005-stage3-session-meta.ts";
 import { queuePaused } from "./migrations/0006-queue-paused.ts";
 import { sessionExecutor } from "./migrations/0007-session-executor.ts";
+import { worktreeOwnership } from "./migrations/0008-worktree-ownership.ts";
 import { sessionCreateSchema } from "./rpc.ts";
 import { createTurnRunner } from "./run-turn.ts";
 import { SessionService } from "./service.ts";
 import { createSessionStore } from "./store.ts";
 import { readSummary } from "./summary.ts";
 import { addTurn, createLog, endTurn, MODEL_ID, PROVIDER_ID, textOutput } from "./testing.ts";
+
+test("worktree ownership migration recovers known borrowers and refuses uncertain or duplicate owners", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    for (const migration of [
+      initial,
+      sessionProtocol,
+      queuedMessages,
+      draftAttachments,
+      stage3SessionMeta,
+      queuePaused,
+      sessionExecutor,
+    ])
+      db.exec(migration.sql);
+    const id = newId("wkt");
+    const tree = { id, path: "F:/test-tree", branch: "sokami/feature", baseBranch: "main" };
+    const add = db.prepare(
+      "INSERT INTO sessions_summary(session_id,title,model_id,reasoning,created_at,last_activity_at,worktree_id,worktree_path,worktree_branch,worktree_base_branch) VALUES(?,'','test','off',0,0,?,?,?,?)",
+    );
+    const event = db.prepare(
+      "INSERT INTO sessions_event(session_id,seq,type,created_at,body_json) VALUES(?,1,'session.created',0,?)",
+    );
+    for (const key of ["owner", "borrower", "missing", "ambiguous1", "ambiguous2"]) {
+      const binding = { ...tree, id: key.startsWith("ambiguous") ? "dup" : id };
+      add.run(key, binding.id, binding.path, binding.branch, binding.baseBranch);
+      if (key !== "missing")
+        event.run(key, JSON.stringify({ worktree: key === "borrower" ? { ...binding, inherited: true } : binding }));
+    }
+    db.exec(worktreeOwnership.sql);
+    const rows = db.prepare("SELECT session_id,worktree_inherited FROM sessions_summary").all();
+    assert.deepEqual(Object.fromEntries(rows.map((row) => [row.session_id, row.worktree_inherited])), {
+      owner: 0,
+      borrower: 1,
+      missing: 1,
+      ambiguous1: 1,
+      ambiguous2: 1,
+    });
+  } finally {
+    db.close();
+  }
+});
 
 test("session.meta_updated folds archive, pin, tags and worktree into SessionSummary cleanly", () => {
   const log = createLog();
@@ -276,6 +319,7 @@ test("TurnRunner + SessionService enforce post-step subagent delivery, StopGate 
     stage3SessionMeta,
     queuePaused,
     sessionExecutor,
+    worktreeOwnership,
   ]);
   const store = createSessionStore(ctx.storage);
 
@@ -446,6 +490,7 @@ test("SessionService drains steer enqueued during onTurnFinishing, allows enqueu
     stage3SessionMeta,
     queuePaused,
     sessionExecutor,
+    worktreeOwnership,
   ]);
   const store = createSessionStore(ctx.storage);
 
@@ -653,6 +698,7 @@ test("auto-started steer keeps Step 1 tools enabled, blocked steer does not drop
     stage3SessionMeta,
     queuePaused,
     sessionExecutor,
+    worktreeOwnership,
   ]);
   const store = createSessionStore(ctx.storage);
 

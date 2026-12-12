@@ -28,6 +28,7 @@ import { draftAttachments } from "./migrations/0004-draft-attachments.ts";
 import { stage3SessionMeta } from "./migrations/0005-stage3-session-meta.ts";
 import { queuePaused } from "./migrations/0006-queue-paused.ts";
 import { sessionExecutor } from "./migrations/0007-session-executor.ts";
+import { worktreeOwnership } from "./migrations/0008-worktree-ownership.ts";
 import { type SessionExecutorRef, TurnErrorCode } from "./protocol.ts";
 import { recoverTurns } from "./recover-turns.ts";
 import { createTurnRunner } from "./run-turn.ts";
@@ -66,6 +67,7 @@ async function createTestSessions(t: test.TestContext) {
     stage3SessionMeta,
     queuePaused,
     sessionExecutor,
+    worktreeOwnership,
   ]);
   const store = createSessionStore(ctx.storage);
   const topicNotes: Array<{ method: string; params: unknown }> = [];

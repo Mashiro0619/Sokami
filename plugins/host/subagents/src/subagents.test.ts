@@ -707,6 +707,13 @@ describe("host-subagents", () => {
         }),
         cleanupManagedWorktree: async (pid, input) => {
           cleanedCalls.push({ projectId: pid, ...input });
+          if (input.ownerSessionId) {
+            const owner = sessionsMap.get(input.ownerSessionId);
+            if (owner) {
+              const { worktree: _removed, ...rest } = owner;
+              sessionsMap.set(owner.id, rest);
+            }
+          }
           return { ok: true, branchDeleted: input.deleteBranch === true };
         },
       }),

@@ -1292,9 +1292,9 @@ export class SubagentService extends Service {
           const sharingSessions = this.deps.sessions
             .list()
             .filter((s) => s.id !== child.id && s.worktree?.path === wt.path);
-          if (sharingSessions.length > 0 && parsed.data.force !== true) {
+          if (sharingSessions.length > 0) {
             return toolError(
-              `Worktree of subagent "${child.id}" is still shared with ${sharingSessions.length} descendant session(s); stop/delete them first or pass force: true.`,
+              `Worktree of subagent "${child.id}" is still shared by ${sharingSessions.map((s) => s.id).join(", ")}. Release these sessions before removal.`,
             );
           }
           const git = this.deps.getGit();
@@ -1302,14 +1302,11 @@ export class SubagentService extends Service {
           const deleteBranch = parsed.data.deleteBranch ?? true;
           const force = parsed.data.force ?? false;
           const res = await git.cleanupManagedWorktree(child.projectId, {
+            ownerSessionId: child.id,
             path: wt.path,
             deleteBranch,
             force,
           });
-          this.deps.sessions.updateMeta?.(child.id, { worktree: null });
-          for (const shared of sharingSessions) {
-            this.deps.sessions.updateMeta?.(shared.id, { worktree: null });
-          }
           this.deps.getRpc()?.notifyOrigin("local", "subagents/updated", { parentSessionId: execCtx.sessionId });
           const payload = {
             agentSessionId: child.id,

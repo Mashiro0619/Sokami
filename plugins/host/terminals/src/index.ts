@@ -77,7 +77,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   let sessions: Pick<SessionService, "getSummary" | "resolveCwd"> | undefined;
   let notifyActivity = (): void => {};
 
+  const removals = new Set<(path: string) => boolean>();
   const service = new TerminalService(ctx, {
+    isRemoving: (cwd) => Array.from(removals).some((contains) => contains(cwd)),
     projects: ctx.projects,
     resolveSessionCwd: (sessionId) => {
       if (sessions === undefined) return undefined;
@@ -141,6 +143,14 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   ctx.effect(() => () => {
     void service.disposeAll();
+  });
+
+  ctx.on("git/prepareWorktreeRemoval", ({ contains, block, onRelease }) => {
+    for (const terminal of service.list()) {
+      if (terminal.status === "running" && contains(terminal.cwd)) block(`terminal ${terminal.id} (${terminal.title})`);
+    }
+    removals.add(contains);
+    onRelease(() => removals.delete(contains));
   });
 
   ctx.on("projects/removed", (projectId) => {

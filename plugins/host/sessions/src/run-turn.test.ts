@@ -688,6 +688,49 @@ test("the params schemas hold the documented limits", async (t) => {
   assert.equal(h.accepts("draft/set", { target: { kind: "new", projectId: null }, text: "x".repeat(1048577) }), false);
 });
 
+test("fork borrows the live worktree, owners cannot remove while shared and borrowers cannot take ownership", async (t) => {
+  const h = await mount(t);
+  const project = await h.project("tree"),
+    model = h.addModel();
+  const sessions = h.ctx.sessions;
+  const base = h.create(model, "off", project.id);
+  const first = h.send(base.id, "seed");
+  first.stream.end(TEXT_OUTPUT("ok"));
+  await flush();
+  const worktree = { id: newId("wkt"), path: join(project.path, "wt"), branch: "sokami/feature", baseBranch: "main" };
+  sessions.updateMeta(base.id, { worktree });
+  const { session: fork } = h.call("session/fork", { sessionId: base.id, turnId: first.turnId, cut: "after" });
+  assert.deepEqual(fork.worktree, { ...worktree, inherited: true });
+  sessions.updateMeta(fork.id, { pinned: true });
+  assert.equal(sessions.getSummary(fork.id)?.worktree?.inherited, true);
+  assert.equal(sessions.resolveCwd(fork.id), worktree.path);
+  const { session: main } = h.call("session/fork", {
+    sessionId: base.id,
+    turnId: first.turnId,
+    cut: "after",
+    workspace: "project",
+  });
+  assert.equal(main.worktree, undefined);
+  const reasons: string[] = [];
+  const blocked = sessions.reserveWorktreeRemoval(project.id, worktree.path, base.id, (reason) => reasons.push(reason));
+  assert.ok(reasons.some((reason) => reason.includes(fork.id)));
+  blocked(false);
+  const borrower = sessions.reserveWorktreeRemoval(project.id, worktree.path, fork.id, (reason) =>
+    reasons.push(reason),
+  );
+  assert.ok(reasons.some((reason) => reason.includes("no matching owner")));
+  borrower(false);
+  assert.throws(
+    () => h.call("session/updateMeta", { sessionId: fork.id, worktree: null, expectedWorktreeId: newId("wkt") }),
+    code("session.invalid_worktree"),
+  );
+  h.call("session/updateMeta", { sessionId: fork.id, worktree: null, expectedWorktreeId: worktree.id });
+  const release = sessions.reserveWorktreeRemoval(project.id, worktree.path, base.id, (reason) => assert.fail(reason));
+  assert.throws(() => sessions.fork(base.id, first.turnId, "after"), code("turn.already_running"));
+  release(true);
+  assert.equal(sessions.getSummary(base.id)?.worktree, undefined);
+});
+
 test("create saves session.created as seq 1 and announces the summary it returns", async (t) => {
   const h = await mount(t);
   const model = h.addModel({ reasoningLevels: ["low", "high"] });
@@ -940,6 +983,7 @@ test("a message is accepted in one step: three adjacent events, five notificatio
     worktree_path: null,
     worktree_branch: null,
     worktree_base_branch: null,
+    worktree_inherited: 1,
     archived_at: null,
     pinned: 0,
     tags_json: "[]",

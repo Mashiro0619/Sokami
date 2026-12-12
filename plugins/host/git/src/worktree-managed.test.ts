@@ -58,6 +58,21 @@ describe("host-git managed worktrees", () => {
       assert.match(created.branch, /^sokami\/feature-x-/);
       assert.ok(existsSync(created.path));
 
+      // Force can discard Git changes but cannot release a live workspace holder.
+      const released: boolean[] = [];
+      const off = ctx.on("git/prepareWorktreeRemoval", ({ contains, block, onRelease }) => {
+        if (contains(join(created.path, "nested"))) block("active terminal");
+        onRelease((removed) => released.push(removed));
+      });
+      await assert.rejects(
+        () => service.cleanupManagedWorktree(projectId, { path: created.path, force: true }),
+        /active terminal/,
+      );
+      await assert.rejects(() => service.removeWorktree(projectId, created.path, true), /active terminal/);
+      assert.deepEqual(released, [false, false]);
+      assert.ok(existsSync(created.path));
+      off();
+
       // 2. Rejects arbitrary outside `cwd` override!
       await assert.rejects(() => service.status(projectId, outside), /neither the project root nor a registered/);
 

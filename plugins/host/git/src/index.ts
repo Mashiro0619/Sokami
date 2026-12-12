@@ -1,7 +1,7 @@
 // Host plugin `git`: full Git workflow RPCs (status, file/hunk staging, discard, AI commit message, branches, remotes, worktrees).
 
 import type { Context } from "@deepseek-ai/cordis";
-import { isId, type ModelId, type ParamsOf, type ProjectId } from "@sokami/contracts";
+import { isId, type ModelId, type ParamsOf, type ProjectId, type SessionId } from "@sokami/contracts";
 import type {} from "@sokami/host-models";
 import type {} from "@sokami/host-platform";
 import type {} from "@sokami/host-projects";
@@ -15,6 +15,17 @@ export type { GitService } from "./service.ts";
 declare module "@deepseek-ai/cordis" {
   interface Context {
     git: GitService;
+  }
+  interface Events {
+    /** Every registered occupant can veto removal, including forced cleanup. */
+    "git/prepareWorktreeRemoval"(request: {
+      readonly projectId: ProjectId;
+      readonly path: string;
+      readonly ownerSessionId?: SessionId;
+      contains(path: string): boolean;
+      block(reason: string): void;
+      onRelease(fn: (removed: boolean) => void): void;
+    }): void;
   }
 }
 
@@ -131,6 +142,7 @@ const integrateWorktreeSchema: z.ZodType<ParamsOf<"git/integrateWorktree">> = z.
 });
 
 const cleanupManagedWorktreeSchema: z.ZodType<ParamsOf<"git/cleanupManagedWorktree">> = z.strictObject({
+  ownerSessionId: z.custom<SessionId>((value) => isId("ses", value)).exactOptional(),
   projectId: projectIdSchema,
   path: z.string().min(1).max(4096),
   deleteBranch: z.boolean().exactOptional(),
@@ -150,6 +162,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         dataDir = undefined;
       });
     },
+  });
+
+  ctx.on("git/prepareWorktreeRemoval", ({ contains, block }) => {
+    for (const project of ctx.projects.list())
+      if (contains(project.path)) block(`project ${project.name} (${project.id})`);
   });
 
   const service = new GitService(ctx, {
@@ -305,9 +322,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
   ctx.rpc.method("git/cleanupManagedWorktree", {
     params: cleanupManagedWorktreeSchema,
-    handler: ({ projectId, path, deleteBranch, force, forceDeleteBranch, baseBranch }) =>
+    handler: ({ projectId, path, ownerSessionId, deleteBranch, force, forceDeleteBranch, baseBranch }) =>
       service.cleanupManagedWorktree(projectId, {
         path,
+        ...(ownerSessionId !== undefined ? { ownerSessionId } : {}),
         ...(deleteBranch !== undefined ? { deleteBranch } : {}),
         ...(force !== undefined ? { force } : {}),
         ...(forceDeleteBranch !== undefined ? { forceDeleteBranch } : {}),

@@ -594,6 +594,7 @@ declare module "@sokami/contracts" {
         pinned?: boolean;
         tags?: string[];
         worktree?: null;
+        expectedWorktreeId?: WorktreeId;
       };
       result: { session: SessionSummary };
     };
@@ -610,7 +611,8 @@ declare module "@sokami/contracts" {
       result: { session: SessionSummary };
     };
     "session/fork": {
-      params: { sessionId: SessionId; turnId: TurnId; cut: ForkCut };
+      /** Defaults to the source workspace. Local clients may choose the project root or another session's bound worktree. */
+      params: { sessionId: SessionId; turnId: TurnId; cut: ForkCut; workspace?: "project" | SessionId };
       result: { session: SessionSummary };
     };
     /** Appends `session.rewound` keeping `throughTurnId` and removing all subsequent turns. */

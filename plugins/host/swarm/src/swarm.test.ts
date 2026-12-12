@@ -247,6 +247,13 @@ function makeHarness(
       },
       cleanupManagedWorktree: async (_pid, input) => {
         cleanedWorktrees.push({ path: input.path, force: input.force === true });
+        if (input.ownerSessionId) {
+          const owner = sessionsMap.get(input.ownerSessionId);
+          if (owner) {
+            const { worktree: _removed, ...rest } = owner;
+            sessionsMap.set(owner.id, rest);
+          }
+        }
         return { ok: true as const, branchDeleted: true };
       },
     }),

@@ -1,5 +1,7 @@
 # @sokami/host-git
 
+普通移除和托管工作树清理都在仓库写锁内发出 `git/prepareWorktreeRemoval`。会话、已注册项目、交互终端和后台任务可登记占用，拒绝时返回 `git.worktree_busy` 和占用清单。传入 `force` 不能绕过占用。清理仍有绑定的工作树时，`git/cleanupManagedWorktree` 必须提供 `ownerSessionId`。移除成功由 Host 解除所有者绑定，失败则保留。
+
 完整 Git 工作流 Host 插件：状态查询、文件与代码块（Hunk）级暂存/取消暂存、丢弃修改、AI 生成提交说明、提交、分支切换/创建、远程拉取/推送与 Git Worktree 管理。
 
 - 依赖服务：`projects`、`models`、`settings`、`rpc`。

@@ -10,6 +10,7 @@ import {
   type SessionId,
   SokamiError,
   type TurnId,
+  type WorktreeId,
 } from "@sokami/contracts";
 import { z } from "zod";
 import { protocolSchema, reasoningSchema, sessionExecutorRefSchema, userAttachmentSchema } from "./events.ts";
@@ -55,6 +56,7 @@ export const sessionUpdateMetaSchema: z.ZodType<ParamsOf<"session/updateMeta">> 
     pinned: z.boolean().exactOptional(),
     tags: z.array(z.string().trim().min(1).max(32)).max(20).exactOptional(),
     worktree: z.null().exactOptional(),
+    expectedWorktreeId: z.custom<WorktreeId>((value) => isId("wkt", value)).exactOptional(),
   })
   .refine(
     (v) => v.archived !== undefined || v.pinned !== undefined || v.tags !== undefined || v.worktree !== undefined,
@@ -78,6 +80,7 @@ export const sessionForkSchema: z.ZodType<ParamsOf<"session/fork">> = z.strictOb
   sessionId,
   turnId,
   cut: z.enum(["after", "before"]),
+  workspace: z.union([z.literal("project"), sessionId]).exactOptional(),
 });
 
 export const sessionDeleteSchema: z.ZodType<ParamsOf<"session/delete">> = z.strictObject({ sessionId });
@@ -217,9 +220,15 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   rpc.method("session/updateMeta", {
     params: sessionUpdateMetaSchema,
     allowRemote: true,
-    handler: ({ sessionId: id, archived, pinned, tags, worktree }, call) => {
+    handler: ({ sessionId: id, archived, pinned, tags, worktree, expectedWorktreeId }, call) => {
       if (call.origin === "remote" && worktree !== undefined) {
         throw new SokamiError("permission.forbidden", "Worktree metadata can only be modified from local connections");
+      }
+      if (worktree === null) {
+        const binding = sessions.getSummary(id)?.worktree;
+        if (!binding?.inherited || binding.id !== expectedWorktreeId) {
+          throw new SokamiError("session.invalid_worktree", "Only a matching borrowed worktree can be released");
+        }
       }
       return {
         session: sessions.updateMeta(id, {
@@ -252,9 +261,14 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   rpc.method("session/fork", {
     params: sessionForkSchema,
     allowRemote: true,
-    handler: ({ sessionId: id, turnId: turn, cut }, call) => {
+    handler: ({ sessionId: id, turnId: turn, cut, workspace }, call) => {
       assertLocalIfExternalExecutor(call, sessions, id);
-      return { session: sessions.fork(id, turn, cut, { origin: call.origin }) };
+      return {
+        session: sessions.fork(id, turn, cut, {
+          origin: call.origin,
+          ...(workspace === undefined ? {} : { workspace }),
+        }),
+      };
     },
   });
   rpc.method("session/rewind", {

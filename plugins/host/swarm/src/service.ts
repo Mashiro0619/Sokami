@@ -1550,17 +1550,17 @@ export class SwarmService extends Service {
         row.worktree_path !== null &&
         teamRow.project_id !== null
       ) {
-        // P0-3: Block removing an owned worktree while living helpers still inherit its path unless forced.
+        // A force flag only permits discarding Git changes. It never revokes an active workspace binding.
         const allMembers = this.stmtListMembers.all(input.swarmId) as unknown as MemberRow[];
         const sharingHelpers = allMembers.filter((m) => {
           if (m.name === targetName || m.state === "killed") return false;
           const mSum = this.deps.sessions.getSummary(m.session_id as SessionId);
           return mSum?.worktree?.path === row.worktree_path;
         });
-        if (sharingHelpers.length > 0 && input.force !== true) {
+        if (sharingHelpers.length > 0) {
           throw new SokamiError(
             SwarmErrorCode.memberBusy,
-            `Worktree "${row.worktree_path}" is still inherited by active helper(s): ${sharingHelpers.map((h) => `@${h.name}`).join(", ")}. Kill them first or pass force: true.`,
+            `Worktree "${row.worktree_path}" is shared by ${sharingHelpers.map((h) => `@${h.name}`).join(", ")}. Release their workspace bindings first.`,
           );
         }
         const git = this.deps.getGit();
@@ -1569,23 +1569,15 @@ export class SwarmService extends Service {
           this.notifyActivity();
           try {
             await git.cleanupManagedWorktree(teamRow.project_id as ProjectId, {
+              ownerSessionId: sessionId,
               path: row.worktree_path,
               deleteBranch: true,
               force: input.force === true,
             });
             worktreeRemoved = true;
             this.stmtClearMemberWorktree.run(input.swarmId, targetName);
-            if (this.deps.sessions.getSummary(sessionId) !== undefined) {
-              this.deps.sessions.updateMeta?.(sessionId, { worktree: null });
-            }
-            for (const helper of sharingHelpers) {
-              const hid = helper.session_id as SessionId;
-              if (this.deps.sessions.getSummary(hid) !== undefined) {
-                this.deps.sessions.updateMeta?.(hid, { worktree: null });
-              }
-            }
           } catch (err) {
-            if (input.force !== true && !alreadyKilled) throw err;
+            if (!alreadyKilled) throw err;
             this.ctx.logger.warn("failed to clean up swarm worker worktree", {
               swarmId: input.swarmId,
               name: targetName,

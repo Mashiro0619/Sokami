@@ -1,7 +1,7 @@
 // Contract of `@sokami/host-git`: status, file & hunk staging, discard, AI commit messages, branches, remotes, worktrees.
 // Types and constants only.
 
-import type { ModelId, ProjectId, WorktreeId } from "@sokami/contracts";
+import type { ModelId, ProjectId, SessionId, WorktreeId } from "@sokami/contracts";
 
 export type GitFileStatusKind = "added" | "modified" | "deleted" | "renamed" | "copied" | "untracked" | "conflicted";
 
@@ -116,6 +116,7 @@ export const GitErrorCode = {
   noModel: "git.no_model",
   commandFailed: "git.command_failed",
   dirtyWorktree: "git.dirty_worktree",
+  worktreeBusy: "git.worktree_busy",
   staleHunk: "git.stale_hunk",
 } as const;
 export type GitErrorCode = (typeof GitErrorCode)[keyof typeof GitErrorCode];
@@ -199,6 +200,7 @@ declare module "@sokami/contracts" {
     };
     "git/cleanupManagedWorktree": {
       params: {
+        ownerSessionId?: SessionId;
         projectId: ProjectId;
         path: string;
         deleteBranch?: boolean;

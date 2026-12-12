@@ -123,7 +123,7 @@ const SUMMARY_COLUMNS =
   "session_id, project_id, title, model_id, protocol, reasoning, created_at, last_activity_at, " +
   "last_turn_id, last_turn_status, last_turn_interrupt_reason, " +
   "parent_session_id, kind, agent_role, delegation_depth, " +
-  "worktree_id, worktree_path, worktree_branch, worktree_base_branch, " +
+  "worktree_id, worktree_path, worktree_branch, worktree_base_branch, worktree_inherited, " +
   "archived_at, pinned, tags_json, executor_json";
 const QUEUE_COLUMNS = "id, session_id, mode, position, text, attachments_json, paused, created_at, updated_at";
 
@@ -147,6 +147,7 @@ const summaryRow = z.object({
   worktree_path: z.string().nullable(),
   worktree_branch: z.string().nullable(),
   worktree_base_branch: z.string().nullable(),
+  worktree_inherited: z.union([z.literal(0), z.literal(1)]),
   archived_at: z.number().nullable(),
   pinned: z.number().int(),
   tags_json: z.string(),
@@ -212,6 +213,7 @@ function toSummary(raw: Record<string, unknown>): SummaryState {
           path: row.worktree_path,
           branch: row.worktree_branch,
           baseBranch: row.worktree_base_branch,
+          ...(row.worktree_inherited === 1 ? { inherited: true } : {}),
         }
       : null;
   return {
@@ -281,13 +283,14 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
   const selectSummary = storage.prepare(`SELECT ${SUMMARY_COLUMNS} FROM sessions_summary WHERE session_id = ?`);
   const selectSummaries = storage.prepare(`SELECT ${SUMMARY_COLUMNS} FROM sessions_summary`);
   const upsertSummary = storage.prepare(
-    `INSERT INTO sessions_summary (${SUMMARY_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ` +
+    `INSERT INTO sessions_summary (${SUMMARY_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ` +
       "ON CONFLICT (session_id) DO UPDATE SET title = excluded.title, model_id = excluded.model_id, " +
       "protocol = excluded.protocol, reasoning = excluded.reasoning, last_activity_at = excluded.last_activity_at, " +
       "last_turn_id = excluded.last_turn_id, last_turn_status = excluded.last_turn_status, " +
       "last_turn_interrupt_reason = excluded.last_turn_interrupt_reason, " +
       "worktree_id = excluded.worktree_id, worktree_path = excluded.worktree_path, " +
       "worktree_branch = excluded.worktree_branch, worktree_base_branch = excluded.worktree_base_branch, " +
+      "worktree_inherited = excluded.worktree_inherited, " +
       "archived_at = excluded.archived_at, pinned = excluded.pinned, tags_json = excluded.tags_json, " +
       "executor_json = excluded.executor_json",
   );
@@ -396,6 +399,7 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
       wt?.path ?? null,
       wt?.branch ?? null,
       wt?.baseBranch ?? null,
+      wt === null || wt.inherited === true ? 1 : 0,
       state.archivedAt,
       state.pinned ? 1 : 0,
       JSON.stringify(state.tags),

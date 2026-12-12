@@ -68,6 +68,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     warn: (message, fields) => ctx.logger.warn(message, fields),
   });
 
+  ctx.on("git/prepareWorktreeRemoval", ({ contains, block }) => {
+    for (const job of jobs.list()) {
+      if (job.status === "running" && contains(job.cwd)) block(`job ${job.id} (session ${job.sessionId})`);
+    }
+  });
+
   ctx.plugin({
     name: "tool-shell-sandbox",
     inject: ["sandbox"],

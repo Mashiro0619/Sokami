@@ -1,7 +1,7 @@
 // Desktop plugin `subagents`: live subagent coordination strip, approval bubbling, and Git Worktree management controls.
 
 import { type Context, Service } from "@deepseek-ai/cordis";
-import type { ModelId, ProjectId, SessionId } from "@sokami/contracts";
+import type { ModelId, ProjectId, SessionId, WorktreeId } from "@sokami/contracts";
 // Type only: brings in desktop services, slots, and Host protocol declarations.
 import type {} from "@sokami/desktop-composer";
 import type {} from "@sokami/desktop-connection";
@@ -171,6 +171,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
             ...(targetBranch === undefined ? {} : { targetBranch }),
             strategy,
           }),
+        onReleaseWorktree: async (sessionId: SessionId, expectedWorktreeId: WorktreeId) => {
+          await host.request("session/updateMeta", { sessionId, worktree: null, expectedWorktreeId });
+        },
         onCleanupWorktree: async (
           sessionId: SessionId,
           projectId: ProjectId,
@@ -179,13 +182,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           forceDeleteBranch?: boolean,
         ) => {
           const result = await host.request("git/cleanupManagedWorktree", {
+            ownerSessionId: sessionId,
             projectId,
             path,
             deleteBranch: true,
             force,
             ...(forceDeleteBranch === undefined ? {} : { forceDeleteBranch }),
           });
-          await host.request("session/updateMeta", { sessionId, worktree: null });
           return { branchDeleted: result.branchDeleted };
         },
       }),
