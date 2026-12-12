@@ -1,0 +1,484 @@
+package com.mashiro.sokami
+
+import com.mashiro.sokami.core.ApprovalDecision
+import com.mashiro.sokami.core.BackendKind
+import com.mashiro.sokami.core.BackendUiState
+import com.mashiro.sokami.core.ChatAttachment
+import com.mashiro.sokami.core.ClarificationAnswer
+import com.mashiro.sokami.core.ModelConfig
+import com.mashiro.sokami.core.PermissionMode
+import com.mashiro.sokami.core.PlanDecision
+import com.mashiro.sokami.core.QueueMode
+import com.mashiro.sokami.core.ReasoningLevel
+import com.mashiro.sokami.core.SearchHit
+import com.mashiro.sokami.core.SensitiveMeta
+import com.mashiro.sokami.core.SessionBackend
+import com.mashiro.sokami.core.SessionSummary
+import com.mashiro.sokami.core.SwarmTaskStatus
+import com.mashiro.sokami.core.WorkspaceFileItem
+import com.mashiro.sokami.ui.navigation.ShellUiEffect
+import com.mashiro.sokami.ui.navigation.SokamiRoute
+import com.mashiro.sokami.vm.MainShellViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class AppPhase6UnitTest {
+    private val testDispatcher = StandardTestDispatcher()
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    private class FakeSessionBackend(
+        override val kind: BackendKind = BackendKind.LOCAL,
+    ) : SessionBackend {
+        val mutableState = MutableStateFlow(BackendUiState(kind = kind, ready = true))
+        override val state: StateFlow<BackendUiState> = mutableState.asStateFlow()
+
+        val drafts = LinkedHashMap<String?, String>()
+        val draftLoadDelaysMs = HashMap<String?, Long>()
+        val sentMessages = mutableListOf<Triple<String, QueueMode?, List<ChatAttachment>>>()
+        val workspaceFiles = mutableMapOf<String, ByteArray>()
+        var searchHandler: suspend (String) -> List<SearchHit> = { emptyList() }
+        var createdCounter = 0
+        var failSendOnce: Throwable? = null
+
+        override suspend fun selectSession(sessionId: String) {
+            mutableState.value = mutableState.value.copy(activeSessionId = sessionId)
+        }
+
+        override suspend fun clearActiveSession() {
+            mutableState.value = mutableState.value.copy(activeSessionId = null, content = null)
+        }
+
+        override suspend fun createSession(
+            projectId: String?,
+            modelId: String,
+            reasoning: ReasoningLevel,
+            permissionMode: PermissionMode?,
+        ): Result<SessionSummary> {
+            val s = SessionSummary(
+                id = "ses_new_${++createdCounter}",
+                title = "",
+                modelId = modelId,
+                createdAt = 1L,
+                lastActivityAt = 1L,
+                projectId = projectId,
+                reasoning = reasoning,
+            )
+            mutableState.value = mutableState.value.copy(
+                sessions = listOf(s) + mutableState.value.sessions,
+                activeSessionId = s.id,
+            )
+            return Result.success(s)
+        }
+
+        override suspend fun deleteSession(sessionId: String) = Result.success(Unit)
+        override suspend fun renameSession(sessionId: String, title: String) = Result.success(Unit)
+        override suspend fun searchSessions(query: String): List<SessionSummary> = emptyList()
+        override suspend fun searchMessages(query: String): List<SearchHit> = searchHandler(query)
+
+        override suspend fun sendMessage(
+            text: String,
+            queueMode: QueueMode?,
+            attachments: List<ChatAttachment>,
+            expectedSessionId: String?,
+        ): Result<Unit> {
+            failSendOnce?.let {
+                failSendOnce = null
+                return Result.failure(it)
+            }
+            sentMessages.add(Triple(text, queueMode, attachments))
+            return Result.success(Unit)
+        }
+
+        override suspend fun interruptTurn() = Result.success(Unit)
+        override suspend fun getDraft(sessionId: String?): String {
+            val d = draftLoadDelaysMs[sessionId] ?: 0L
+            if (d > 0L) delay(d)
+            return drafts[sessionId].orEmpty()
+        }
+
+        override suspend fun saveDraft(sessionId: String?, text: String) {
+            if (text.isEmpty()) drafts.remove(sessionId) else drafts[sessionId] = text
+        }
+
+        override suspend fun setPermissionMode(mode: PermissionMode) = Result.success(Unit)
+        override suspend fun setSessionModel(modelId: String, reasoning: ReasoningLevel) = Result.success(Unit)
+        override suspend fun forkSession(sessionId: String) = Result.failure<SessionSummary>(UnsupportedOperationException())
+        override suspend fun compactSession(sessionId: String, instructions: String?) = Result.success(Unit)
+        override suspend fun listWorkspaceFiles(relativePath: String) = Result.success(
+            workspaceFiles.keys.map { WorkspaceFileItem(relativePath = it, name = it.substringAfterLast('/'), isDirectory = false, sizeBytes = workspaceFiles[it]!!.size.toLong(), lastModifiedAt = 1L) },
+        )
+        override suspend fun readWorkspaceFile(relativePath: String): Result<String> {
+            val bytes = workspaceFiles[relativePath] ?: return Result.failure(IllegalArgumentException("File not found"))
+            if (bytes.any { it == 0.toByte() }) {
+                return Result.failure(IllegalArgumentException("Binary file cannot be read as UTF-8 text"))
+            }
+            return Result.success(bytes.toString(Charsets.UTF_8))
+        }
+        override suspend fun readWorkspaceFileBytes(relativePath: String, maxBytes: Int): Result<ByteArray> =
+            workspaceFiles[relativePath]?.let { Result.success(it) } ?: Result.failure(IllegalArgumentException("File not found"))
+
+        override suspend fun respondApproval(approvalId: String, decision: ApprovalDecision, choiceId: String?) = Result.success(Unit)
+        override suspend fun respondClarification(clarificationId: String, answers: List<ClarificationAnswer>, skippedAll: Boolean) = Result.success(Unit)
+        override suspend fun respondPlan(planId: String, decision: PlanDecision, feedback: String?) = Result.success(Unit)
+        override suspend fun undoFileBatch(batchId: String) = Result.success("ok")
+        override fun decryptSensitive(meta: SensitiveMeta) = Result.success("")
+        override fun exportActiveSessionMarkdown(untitledLabel: String, maskedPlaceholder: (String) -> String) = ""
+        override suspend fun refreshSwarm() = Unit
+        override suspend fun createSwarm(title: String?) = Result.success(Unit)
+        override suspend fun postSwarmMessage(body: String) = Result.success(Unit)
+        override suspend fun createSwarmTask(title: String, description: String, assignee: String?) = Result.success(Unit)
+        override suspend fun updateSwarmTask(taskId: String, status: SwarmTaskStatus, note: String?) = Result.success(Unit)
+        override fun clearBannerError() = Unit
+    }
+
+    private fun makeAttachment(id: String) = ChatAttachment(
+        id = id,
+        filename = "$id.png",
+        mimeType = "image/png",
+        base64Data = "AQID",
+        sizeBytes = 3,
+        isImage = true,
+    )
+
+    @Test
+    fun mainShellViewModelDraftTransitionPreventsABCRaceAndPreservesEachSessionDraft() = runTest {
+        val backend = FakeSessionBackend()
+        backend.drafts["A"] = "Saved A"
+        backend.drafts["B"] = "Saved B"
+        backend.drafts["C"] = "Saved C"
+        // Make loading B much slower than loading C to simulate out-of-order async I/O
+        backend.draftLoadDelaysMs["B"] = 400L
+        backend.draftLoadDelaysMs["C"] = 10L
+
+        val vm = MainShellViewModel(
+            appScope = backgroundScope,
+            currentBackendKindProvider = { BackendKind.LOCAL },
+            ioDispatcher = testDispatcher,
+            searchDebounceMs = 50L,
+        )
+        val loaded = mutableListOf<Triple<BackendKind, String?, String>>()
+
+        // Enter A
+        vm.transitionDraftTarget(BackendKind.LOCAL, "A", backend, departingText = "", onClearComposerBeforeSuspend = {}) { k, s, d ->
+            loaded.add(Triple(k, s, d))
+        }
+        advanceUntilIdle()
+        assertEquals(listOf(Triple(BackendKind.LOCAL, "A", "Saved A")), loaded)
+
+        // Rapidly switch A -> B -> C while typing "Edited A"
+        val jB = launch {
+            vm.transitionDraftTarget(BackendKind.LOCAL, "B", backend, departingText = "Edited A", onClearComposerBeforeSuspend = {}) { k, s, d ->
+                loaded.add(Triple(k, s, d))
+            }
+        }
+        val jC = launch {
+            vm.transitionDraftTarget(BackendKind.LOCAL, "C", backend, departingText = "", onClearComposerBeforeSuspend = {}) { k, s, d ->
+                loaded.add(Triple(k, s, d))
+            }
+        }
+        advanceUntilIdle()
+        jB.join()
+        jC.join()
+
+        assertEquals("Departing text from A must be saved under A", "Edited A", backend.drafts["A"])
+        assertEquals("Final restored draft must belong to C, never stale B", Triple(BackendKind.LOCAL, "C", "Saved C"), loaded.last())
+    }
+
+    @Test
+    fun mainShellViewModelEnforces4AttachmentLimitAndIsolatesPerSession() = runTest {
+        val vm = MainShellViewModel(
+            appScope = backgroundScope,
+            currentBackendKindProvider = { BackendKind.LOCAL },
+            ioDispatcher = testDispatcher,
+        )
+        val effects = mutableListOf<ShellUiEffect>()
+        val collectJob = launch { vm.effects.collect { effects.add(it) } }
+        runCurrent()
+
+        repeat(5) { idx ->
+            vm.addAttachments(BackendKind.LOCAL, "ses_1", listOf(makeAttachment("a$idx")))
+        }
+        advanceUntilIdle()
+
+        assertEquals(4, vm.attachmentsBySession.value[BackendKind.LOCAL to "ses_1"]?.size)
+        assertTrue(
+            "5th attachment must emit limit toast effect",
+            effects.any { it is ShellUiEffect.ToastMessage && it.message.contains("4") },
+        )
+
+        // Different session & different backend have independent attachment buckets
+        vm.addAttachments(BackendKind.LOCAL, "ses_2", listOf(makeAttachment("b1")))
+        vm.addAttachments(BackendKind.REMOTE, "ses_1", listOf(makeAttachment("r1")))
+        assertEquals(1, vm.attachmentsBySession.value[BackendKind.LOCAL to "ses_2"]?.size)
+        assertEquals(1, vm.attachmentsBySession.value[BackendKind.REMOTE to "ses_1"]?.size)
+
+        vm.removeAttachment(BackendKind.LOCAL, "ses_1", "a0")
+        assertEquals(3, vm.attachmentsBySession.value[BackendKind.LOCAL to "ses_1"]?.size)
+
+        vm.clearAttachments(BackendKind.LOCAL, "ses_1")
+        assertNull(vm.attachmentsBySession.value[BackendKind.LOCAL to "ses_1"])
+        collectJob.cancel()
+    }
+
+    @Test
+    fun mainShellViewModelSendOrCreateAndSendCreatesSessionAndConsumesAttachments() = runTest {
+        val backend = FakeSessionBackend()
+        val vm = MainShellViewModel(
+            appScope = backgroundScope,
+            currentBackendKindProvider = { BackendKind.LOCAL },
+            ioDispatcher = testDispatcher,
+        )
+        val att = makeAttachment("att1")
+        vm.addAttachments(BackendKind.LOCAL, null, listOf(att))
+        var consumed: List<String> = emptyList()
+
+        vm.sendOrCreateAndSend(
+            originKind = BackendKind.LOCAL,
+            backend = backend,
+            text = "Hello Sokami",
+            queueMode = null,
+            effectiveModel = ModelConfig(id = "m1", providerId = "p1", modelId = "gpt-5", name = "GPT-5"),
+            baseAttachments = listOf(att),
+            onConsumeAttachments = { _, _, ids -> consumed = ids },
+        )
+        advanceUntilIdle()
+
+        assertEquals(1, backend.createdCounter)
+        assertEquals(1, backend.sentMessages.size)
+        assertEquals("Hello Sokami", backend.sentMessages.single().first)
+        assertEquals(listOf("att1"), consumed)
+    }
+
+    @Test
+    fun mainShellViewModelSendAttachesAtMentionTextFilesAndRejectsBinary() = runTest {
+        val backend = FakeSessionBackend()
+        backend.mutableState.value = backend.mutableState.value.copy(activeSessionId = "s1")
+        backend.workspaceFiles["notes.md"] = "# Hello".toByteArray(Charsets.UTF_8)
+        backend.workspaceFiles["img.bin"] = byteArrayOf(0x00, 0x01, 0x02, 0x03)
+
+        val vm = MainShellViewModel(
+            appScope = backgroundScope,
+            currentBackendKindProvider = { BackendKind.LOCAL },
+            ioDispatcher = testDispatcher,
+        )
+        val effects = mutableListOf<ShellUiEffect>()
+        val collectJob = launch { vm.effects.collect { effects.add(it) } }
+
+        vm.sendOrCreateAndSend(
+            originKind = BackendKind.LOCAL,
+            backend = backend,
+            text = "Check @notes.md and @img.bin",
+            queueMode = null,
+            effectiveModel = ModelConfig(id = "m1", providerId = "p1", modelId = "gpt-5", name = "GPT-5"),
+            baseAttachments = emptyList(),
+            onConsumeAttachments = { _, _, _ -> },
+        )
+        advanceUntilIdle()
+
+        assertEquals(1, backend.sentMessages.size)
+        assertEquals(listOf("notes.md"), backend.sentMessages.single().third.map { it.filename })
+        assertTrue(
+            "Binary @mention must emit user toast",
+            effects.any { it is ShellUiEffect.ToastMessage && it.message.contains("img.bin") },
+        )
+        collectJob.cancel()
+    }
+
+    @Test
+    fun mainShellViewModelRestoresComposerTextWhenSendFails() = runTest {
+        val backend = FakeSessionBackend()
+        backend.mutableState.value = backend.mutableState.value.copy(activeSessionId = "s1")
+        backend.failSendOnce = IllegalStateException("Offline")
+
+        val vm = MainShellViewModel(
+            appScope = backgroundScope,
+            currentBackendKindProvider = { BackendKind.LOCAL },
+            ioDispatcher = testDispatcher,
+        )
+        val effects = mutableListOf<ShellUiEffect>()
+        val collectJob = launch { vm.effects.collect { effects.add(it) } }
+
+        vm.sendOrCreateAndSend(
+            originKind = BackendKind.LOCAL,
+            backend = backend,
+            text = "Important prompt",
+            queueMode = null,
+            effectiveModel = ModelConfig(id = "m1", providerId = "p1", modelId = "gpt-5", name = "GPT-5"),
+            baseAttachments = emptyList(),
+            onConsumeAttachments = { _, _, _ -> },
+        )
+        advanceUntilIdle()
+
+        assertTrue(
+            "Failed send must restore composer text",
+            effects.any { it is ShellUiEffect.RestoreComposerText && it.text == "Important prompt" },
+        )
+        collectJob.cancel()
+    }
+
+    @Test
+    fun mainShellViewModelDebouncesSearchAndCancelsStaleOutOfOrderResults() = runTest {
+        val backend = FakeSessionBackend()
+        backend.searchHandler = { q ->
+            if (q == "old") delay(500L) else delay(10L)
+            listOf(SearchHit(sessionId = "s_$q", sessionTitle = "Title $q", turnId = "t1", snippet = "snippet $q", lastActivityAt = 10L))
+        }
+        val vm = MainShellViewModel(
+            appScope = backgroundScope,
+            currentBackendKindProvider = { BackendKind.LOCAL },
+            ioDispatcher = testDispatcher,
+            searchDebounceMs = 100L,
+        )
+
+        vm.onSearchQueryChanged(backend, "old")
+        advanceTimeBy(120L) // starts "old" search (500ms)
+        vm.onSearchQueryChanged(backend, "new")
+        advanceUntilIdle()
+
+        assertEquals(listOf("s_new"), vm.searchHits.value.map { it.sessionId })
+
+        // Clearing query immediately empties hits
+        vm.onSearchQueryChanged(backend, "   ")
+        advanceUntilIdle()
+        assertTrue(vm.searchHits.value.isEmpty())
+    }
+
+    @Test
+    fun mainShellViewModelEnterNewSessionDraftStoresProjectAndClearsActiveSession() = runTest {
+        val backend = FakeSessionBackend()
+        backend.mutableState.value = backend.mutableState.value.copy(activeSessionId = "ses_old")
+        val vm = MainShellViewModel(
+            appScope = backgroundScope,
+            currentBackendKindProvider = { BackendKind.REMOTE },
+            ioDispatcher = testDispatcher,
+        )
+        var cleared = false
+        vm.enterNewSessionDraft(
+            originKind = BackendKind.REMOTE,
+            backend = backend,
+            departingText = "half written",
+            projectId = "proj_99",
+            forceEnterDraft = true,
+            onClearComposerAndAttachments = { cleared = true },
+        )
+        advanceUntilIdle()
+
+        assertTrue(cleared)
+        assertNull(backend.state.value.activeSessionId)
+        assertEquals("proj_99", vm.pendingNewSessionByBackend.value[BackendKind.REMOTE]?.projectId)
+    }
+
+    @Test
+    fun mainShellViewModelIntentShareRouteAndVoiceFlowsWorkCleanly() = runTest {
+        val vm = MainShellViewModel(
+            appScope = backgroundScope,
+            currentBackendKindProvider = { BackendKind.LOCAL },
+            ioDispatcher = testDispatcher,
+        )
+        vm.postSharedText("Shared link")
+        assertEquals("Shared link", vm.sharedText.value)
+        vm.consumeSharedText()
+        assertNull(vm.sharedText.value)
+
+        vm.requestRoute(SokamiRoute.QrScanner)
+        assertEquals(SokamiRoute.QrScanner, vm.incomingRoute.value)
+        vm.consumeIncomingRoute()
+        assertNull(vm.incomingRoute.value)
+
+        vm.requestNewChat()
+        assertTrue(vm.pendingNewChat.value)
+        vm.consumePendingNewChat()
+        assertFalse(vm.pendingNewChat.value)
+
+        vm.setVoiceListening(true)
+        assertTrue(vm.isVoiceListening.value)
+        vm.setWirelessAdbScanning(true)
+        assertTrue(vm.wirelessAdbScanning.value)
+    }
+
+    @Test
+    fun mainShellViewModelRefreshWorkspaceFilesCachesLocalOnly() = runTest {
+        val localBackend = FakeSessionBackend(BackendKind.LOCAL)
+        localBackend.workspaceFiles["a.kt"] = "fun a() {}".toByteArray()
+        val vm = MainShellViewModel(
+            appScope = backgroundScope,
+            currentBackendKindProvider = { BackendKind.LOCAL },
+            ioDispatcher = testDispatcher,
+        )
+        vm.refreshWorkspaceFilesForMentions(localBackend, BackendKind.LOCAL)
+        advanceUntilIdle()
+        assertEquals(listOf("a.kt"), vm.workspaceFilesCache.value.map { it.relativePath })
+
+        vm.refreshWorkspaceFilesForMentions(localBackend, BackendKind.REMOTE)
+        advanceUntilIdle()
+        assertTrue("Remote mode must clear local workspace file cache", vm.workspaceFilesCache.value.isEmpty())
+    }
+
+    @Test
+    fun mainShellViewModelConsumeAttachmentsRemovesOnlyConsumedIds() = runTest {
+        val vm = MainShellViewModel(
+            appScope = backgroundScope,
+            currentBackendKindProvider = { BackendKind.LOCAL },
+            ioDispatcher = testDispatcher,
+        )
+        vm.addAttachments(BackendKind.LOCAL, "s1", listOf(makeAttachment("a1"), makeAttachment("a2")))
+        vm.consumeAttachments(BackendKind.LOCAL, "s1", listOf("a1"))
+        assertEquals(listOf("a2"), vm.attachmentsBySession.value[BackendKind.LOCAL to "s1"]?.map { it.id })
+    }
+
+    @Test
+    fun mainShellViewModelEmitsOpenSettingsWhenLocalModelsEmpty() = runTest {
+        val backend = FakeSessionBackend(BackendKind.LOCAL)
+        val vm = MainShellViewModel(
+            appScope = backgroundScope,
+            currentBackendKindProvider = { BackendKind.LOCAL },
+            ioDispatcher = testDispatcher,
+        )
+        val effects = mutableListOf<ShellUiEffect>()
+        val collectJob = launch { vm.effects.collect { effects.add(it) } }
+
+        vm.sendOrCreateAndSend(
+            originKind = BackendKind.LOCAL,
+            backend = backend,
+            text = "No model yet",
+            queueMode = null,
+            effectiveModel = null,
+            baseAttachments = emptyList(),
+            onConsumeAttachments = { _, _, _ -> },
+        )
+        advanceUntilIdle()
+
+        assertTrue(effects.any { it is ShellUiEffect.OpenSettings })
+        assertTrue(backend.sentMessages.isEmpty())
+        collectJob.cancel()
+    }
+}

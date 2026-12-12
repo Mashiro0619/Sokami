@@ -2,175 +2,383 @@ package com.mashiro.sokami
 
 import android.Manifest
 import android.app.LocaleManager
-import android.content.ClipData
-import android.content.Context
 import android.content.Intent
-import android.content.res.Configuration
 import android.graphics.Color
-import android.os.Build
+import android.net.Uri
 import android.os.Bundle
 import android.os.LocaleList
+import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Computer
-import androidx.compose.material.icons.outlined.Menu
-import androidx.compose.material.icons.outlined.PhoneAndroid
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material3.Button
-import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.rememberDrawerState
-import androidx.compose.runtime.Composable
+import androidx.activity.viewModels
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboard
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.toClipEntry
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.mashiro.sokami.core.AppLocaleMode
 import com.mashiro.sokami.core.BackendKind
-import com.mashiro.sokami.core.ConnectionPhase
 import com.mashiro.sokami.core.RemoteConnectionSnapshot
-import com.mashiro.sokami.core.SessionSummary
+import com.mashiro.sokami.core.SensitiveMeta
 import com.mashiro.sokami.core.ThemeMode
-import com.mashiro.sokami.remote.PairErrorKind
-import com.mashiro.sokami.remote.PairOutcome
+import com.mashiro.sokami.localtools.RomKeepAlive
+import com.mashiro.sokami.localtools.TakeoverBridge
 import com.mashiro.sokami.service.AgentForegroundService
-import com.mashiro.sokami.ui.ApprovalPromptBar
-import com.mashiro.sokami.ui.ComposerBar
-import com.mashiro.sokami.ui.TodoDockStrip
-import com.mashiro.sokami.ui.LocalSokamiColors
-import com.mashiro.sokami.ui.MessageTimeline
-import com.mashiro.sokami.ui.NewSessionDialog
+import com.mashiro.sokami.ui.ComposeQrScannerScreen
 import com.mashiro.sokami.ui.R as UiR
-import com.mashiro.sokami.ui.SessionDrawerContent
-import com.mashiro.sokami.ui.SettingsCallbacks
-import com.mashiro.sokami.ui.SettingsScreen
-import com.mashiro.sokami.ui.SettingsTab
-import com.mashiro.sokami.ui.SokamiTheme
-import com.mashiro.sokami.ui.SwarmBoardView
+import com.mashiro.sokami.ui.navigation.SokamiAppShell
+import com.mashiro.sokami.ui.navigation.SokamiRoute
+import com.mashiro.sokami.ui.navigation.SokamiRuntimeFlows
+import com.mashiro.sokami.ui.settings.L2BridgeSnapshotUi
+import com.mashiro.sokami.ui.theme.SokamiStartupThemePrefs
+import com.mashiro.sokami.ui.theme.SokamiTheme
+import com.mashiro.sokami.vm.MainShellViewModel
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.util.Locale
 
+/**
+ * Slim Android 14+ (minSdk 34) host Activity:
+ * - Synchronous zero-flash theme read via [SokamiStartupThemePrefs] before first frame
+ * - Zero root-level 23-StateFlow waterfall: passes [SokamiRuntimeFlows] so each screen/slot collects only its own narrow slice
+ * - Delegates all shell state, draft serialization, uninterruptible send/create, media decode, and search to [MainShellViewModel]
+ */
 class MainActivity : ComponentActivity() {
-    private val sharedTextFlow = MutableStateFlow<String?>(null)
     private lateinit var container: AppContainer
+    private val shellViewModel: MainShellViewModel by viewModels {
+        MainShellViewModel.factory(applicationContext, (application as SokamiApplication).container)
+    }
+
+    private fun activeSessionKey(): Pair<BackendKind, String?> {
+        val kind = container.preferences.value.activeBackend
+        val sid = if (kind == BackendKind.LOCAL) {
+            container.localBackend.state.value.activeSessionId
+        } else {
+            container.remoteBackend.state.value.activeSessionId
+        }
+        return kind to sid
+    }
+
+    private val pickImageLauncher = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        val (kind, sid) = activeSessionKey()
+        shellViewModel.ingestGalleryUris(kind, sid, uris)
+    }
+
+    private val takePhotoLauncher = registerForActivityResult(ActivityResultContracts.TakePicturePreview()) { bmp ->
+        if (bmp == null) return@registerForActivityResult
+        val (kind, sid) = activeSessionKey()
+        shellViewModel.ingestCameraPhoto(kind, sid, bmp)
+    }
+
+    private val pickDocumentLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        val (kind, sid) = activeSessionKey()
+        shellViewModel.ingestDocumentUri(kind, sid, uri)
+    }
+
+    private val voiceRecognizerLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        shellViewModel.setVoiceListening(false)
+        val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
+        if (!spoken.isNullOrEmpty()) {
+            shellViewModel.postSharedText(spoken)
+        }
+    }
 
     private val safTreeLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            runCatching { contentResolver.takePersistableUriPermission(uri, flags) }
+            runCatching { contentResolver.takePersistableUriPermission(uri, flags) }.getOrNull()
             container.saveSafTreeUri(uri)
         }
     }
 
     private val notifPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-        container.refreshCapabilities()
+        container.refreshCapabilitiesAsync()
     }
 
-    override fun attachBaseContext(newBase: Context) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            super.attachBaseContext(newBase)
-            return
-        }
-        val prefs = newBase.getSharedPreferences(AppContainer.PREFS_NAME, Context.MODE_PRIVATE)
-        val mode = AppLocaleMode.fromTag(prefs.getString(AppContainer.KEY_LOCALE, AppLocaleMode.SYSTEM.tag))
-        val wrapped = when (mode) {
-            AppLocaleMode.SYSTEM -> newBase
-            AppLocaleMode.ZH_CN -> wrapLocale(newBase, Locale.SIMPLIFIED_CHINESE)
-            AppLocaleMode.EN_US -> wrapLocale(newBase, Locale.US)
-        }
-        super.attachBaseContext(wrapped)
+    private fun buildRuntimeFlows(): SokamiRuntimeFlows {
+        val uiScope = lifecycleScope
+        val localProvidersFlow = container.localBackend.state
+            .map { it.providers }
+            .distinctUntilChanged()
+            .stateIn(uiScope, SharingStarted.WhileSubscribed(5_000), container.localBackend.state.value.providers)
+        val remoteConnectionFlow = container.remoteBackend.state
+            .map { it.connection ?: RemoteConnectionSnapshot() }
+            .distinctUntilChanged()
+            .stateIn(
+                uiScope,
+                SharingStarted.WhileSubscribed(5_000),
+                container.remoteBackend.state.value.connection ?: RemoteConnectionSnapshot(),
+            )
+        val wirelessEndpointsFlow = container.wirelessAdbDiscovery.endpoints
+            .map { list ->
+                list.map { "${it.serviceName} (${if (it.isPairing) "pair" else "connect"}) · ${it.host}:${it.port}" }
+            }
+            .distinctUntilChanged()
+            .stateIn(uiScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        val takeoverFlow = TakeoverBridge.pending
+            .map { it?.reason to it?.packageName }
+            .distinctUntilChanged()
+            .stateIn(uiScope, SharingStarted.WhileSubscribed(5_000), null to null)
+        val l2BridgeFlow = combine(
+            combine(
+                container.shizukuState,
+                container.localAdbManager.state,
+                container.localAdbManager.pairing,
+                container.floatingOverlayGranted,
+                container.floatingOverlayEnabled,
+            ) { shizuku, adb, pairing, overlayGranted, overlayEnabled ->
+                listOf<Any?>(shizuku, adb, pairing, overlayGranted, overlayEnabled)
+            },
+            container.capabilities,
+            shellViewModel.resumeTick,
+        ) { coreList, _, _ ->
+            val shizuku = coreList[0] as com.mashiro.sokami.localtools.ShizukuAccessState
+            val adb = coreList[1] as com.mashiro.sokami.localtools.adb.LocalAdbState
+            val pairing = coreList[2] as com.mashiro.sokami.localtools.adb.AdbPairingFlow?
+            val overlayGranted = coreList[3] as Boolean
+            val overlayEnabled = coreList[4] as Boolean
+            val isZh = Locale.getDefault().language.equals("zh", ignoreCase = true)
+            L2BridgeSnapshotMapper.build(
+                context = this@MainActivity,
+                rom = container.oemRomInfo,
+                shizukuState = shizuku,
+                adbState = adb,
+                adbPairingPort = pairing?.port,
+                adbPairingBusy = pairing?.busy == true,
+                adbPairingError = pairing?.errorDetail,
+                floatingOverlayGranted = overlayGranted,
+                floatingOverlayEnabled = overlayEnabled,
+                isZh = isZh,
+                launchKeepAliveSettings = { vendor, kind -> RomKeepAlive.launchTarget(this@MainActivity, vendor, kind) },
+            )
+        }.distinctUntilChanged().stateIn(uiScope, SharingStarted.WhileSubscribed(5_000), L2BridgeSnapshotUi())
+
+        return SokamiRuntimeFlows(
+            localProviders = localProvidersFlow,
+            remoteConnection = remoteConnectionFlow,
+            capabilities = container.capabilities,
+            skills = container.localBackend.skills,
+            mcpServers = container.localBackend.mcpServers,
+            alwaysAllowTools = container.localBackend.alwaysAllowTools,
+            memories = container.localBackend.memories,
+            promptSettings = container.localBackend.promptSettings,
+            virtualDisplayStatus = container.virtualDisplayController.status,
+            wirelessAdbEndpoints = wirelessEndpointsFlow,
+            l2Bridge = l2BridgeFlow,
+            takeoverState = takeoverFlow,
+            attachmentsBySession = shellViewModel.attachmentsBySession,
+        )
     }
 
-    private fun wrapLocale(base: Context, locale: Locale): Context {
-        val config = Configuration(base.resources.configuration)
-        config.setLocale(locale)
-        return base.createConfigurationContext(config)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        container = (application as SokamiApplication).container
+        val startup = SokamiStartupThemePrefs.readSync(this)
+        val systemDarkInitial = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val initialDark = when (startup.mode) {
+            ThemeMode.DARK -> true
+            ThemeMode.LIGHT -> false
+            ThemeMode.SYSTEM -> systemDarkInitial
+        }
+        applyEdgeToEdge(initialDark)
+        reconcilePlatformLocale()
+        if (savedInstanceState == null) {
+            handleIncomingIntent(intent)
+        }
+
+        val runtimeFlows = buildRuntimeFlows()
+
+        setContent {
+            // Root collects ONLY theme/backend prefs and lightweight Activity signals — ZERO streaming transcript recompositions!
+            val prefs by container.preferences.collectAsStateWithLifecycle()
+            val incomingShare by shellViewModel.sharedText.collectAsStateWithLifecycle()
+            val incomingRoute by shellViewModel.incomingRoute.collectAsStateWithLifecycle()
+            val incomingNewChat by shellViewModel.pendingNewChat.collectAsStateWithLifecycle()
+            val isVoiceListening by shellViewModel.isVoiceListening.collectAsStateWithLifecycle()
+            val wirelessAdbScanning by shellViewModel.wirelessAdbScanning.collectAsStateWithLifecycle()
+
+            var shellBlurDepth by remember { mutableIntStateOf(0) }
+
+            DisposableEffect(wirelessAdbScanning) {
+                if (wirelessAdbScanning) {
+                    container.wirelessAdbDiscovery.acquireLease("ui_scan")
+                } else {
+                    container.wirelessAdbDiscovery.releaseLease("ui_scan")
+                }
+                onDispose {
+                    container.wirelessAdbDiscovery.releaseLease("ui_scan")
+                }
+            }
+
+            val effectiveDark = when (prefs.theme) {
+                ThemeMode.DARK -> true
+                ThemeMode.LIGHT -> false
+                ThemeMode.SYSTEM -> isSystemInDarkTheme()
+            }
+            LaunchedEffect(effectiveDark) {
+                applyEdgeToEdge(effectiveDark)
+            }
+
+            val activeBackend = if (prefs.activeBackend == BackendKind.LOCAL) container.localBackend else container.remoteBackend
+
+            val settingsCallbacks = remember(container) {
+                SettingsActionDispatcher.build(
+                    appContext = applicationContext,
+                    container = container,
+                    onOpenQrScanner = { shellViewModel.requestRoute(SokamiRoute.QrScanner) },
+                    onToggleScan = { enable -> shellViewModel.setWirelessAdbScanning(enable) },
+                    onPickSafFolder = { safTreeLauncher.launch(null) },
+                    onRequestPostNotifications = { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                    onLaunchSystemIntent = { intent -> runCatching { startActivity(intent) }.getOrNull() },
+                    onSyncPlatformLocale = ::syncPlatformLocale,
+                )
+            }
+
+            SokamiTheme(
+                mode = prefs.theme,
+                palette = prefs.palette,
+                amoledDark = prefs.amoledDark,
+                activeBackend = prefs.activeBackend,
+                onShellBlurChange = { active ->
+                    shellBlurDepth = if (active) shellBlurDepth + 1 else (shellBlurDepth - 1).coerceAtLeast(0)
+                },
+            ) {
+                SokamiAppShell(
+                    prefs = prefs,
+                    activeBackend = activeBackend,
+                    runtimeFlows = runtimeFlows,
+                    shellController = shellViewModel,
+                    initialRemoteUrl = container.remoteBackend.lastServerOrigin(),
+                    defaultDeviceName = container.defaultDeviceName,
+                    wirelessAdbScanning = wirelessAdbScanning,
+                    vdPreviewFramePng = null,
+                    incomingShareText = incomingShare,
+                    incomingRouteRequest = incomingRoute,
+                    incomingNewChatRequest = incomingNewChat,
+                    isVoiceListening = isVoiceListening,
+                    shellBlurActive = shellBlurDepth > 0,
+                    settingsCallbacks = settingsCallbacks,
+                    onConsumeIncomingShare = { shellViewModel.consumeSharedText() },
+                    onConsumeIncomingRoute = { shellViewModel.consumeIncomingRoute() },
+                    onConsumeIncomingNewChat = { shellViewModel.consumePendingNewChat() },
+                    onSwitchBackend = { next -> container.updatePreferences(prefs.copy(activeBackend = next)) },
+                    onPickImageGallery = { pickImageLauncher.launch("image/*") },
+                    onPickPhotoCamera = { takePhotoLauncher.launch(null) },
+                    onPickDocument = { pickDocumentLauncher.launch("*/*") },
+                    onAddPastedAttachment = { att ->
+                        val (k, sid) = activeSessionKey()
+                        shellViewModel.addAttachments(k, sid, listOf(att))
+                    },
+                    onRemoveAttachment = { id ->
+                        val (k, sid) = activeSessionKey()
+                        shellViewModel.removeAttachment(k, sid, id)
+                    },
+                    onConsumeSessionAttachments = { kind, sid, ids ->
+                        shellViewModel.consumeAttachments(kind, sid, ids)
+                    },
+                    onClearAttachments = {
+                        val (k, sid) = activeSessionKey()
+                        shellViewModel.clearAttachments(k, sid)
+                    },
+                    onToggleVoiceInput = { launchVoiceInput() },
+                    onBringVdToMain = {
+                        container.appScope.launch(Dispatchers.IO) {
+                            container.virtualDisplayController.bringActiveAppToMainDisplay()
+                        }
+                    },
+                    onTakeoverDone = { TakeoverBridge.clear() },
+                    onDecryptSensitive = { enc ->
+                        activeBackend.decryptSensitive(SensitiveMeta("", enc)).getOrNull()
+                    },
+                    onRefreshDrawer = {
+                        if (prefs.activeBackend == BackendKind.REMOTE) {
+                            container.remoteBackend.reconnectNow()
+                        } else {
+                            container.localBackend.refreshMetadataAsync()
+                        }
+                    },
+                    qrScannerContent = { onScanned, onClose ->
+                        ComposeQrScannerScreen(
+                            onScanned = onScanned,
+                            onClose = onClose,
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        container.isUiInForeground = true
+        reconcilePlatformLocale()
+        container.syncFloatingOverlayPermission()
+        container.refreshCapabilitiesAsync()
+        shellViewModel.bumpResumeTick()
+    }
+
+    override fun onStop() {
+        container.isUiInForeground = false
+        shellViewModel.setWirelessAdbScanning(false)
+        container.wirelessAdbDiscovery.releaseLease("ui_scan")
+        super.onStop()
+    }
+
+    private fun launchVoiceInput() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, getString(UiR.string.chat_voice_listening))
+        }
+        val launched = runCatching {
+            shellViewModel.setVoiceListening(true)
+            voiceRecognizerLauncher.launch(intent)
+        }.isSuccess
+        if (!launched) {
+            shellViewModel.setVoiceListening(false)
+            Toast.makeText(this, getString(UiR.string.err_generic_failed), Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun syncPlatformLocale(mode: AppLocaleMode) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val lm = getSystemService(LocaleManager::class.java) ?: return
-            val desired = when (mode) {
-                AppLocaleMode.SYSTEM -> LocaleList.getEmptyLocaleList()
-                AppLocaleMode.ZH_CN -> LocaleList(Locale.SIMPLIFIED_CHINESE)
-                AppLocaleMode.EN_US -> LocaleList(Locale.US)
-            }
-            if (lm.applicationLocales != desired) {
-                lm.applicationLocales = desired
-            }
+        val lm = getSystemService(LocaleManager::class.java) ?: return
+        val desired = when (mode) {
+            AppLocaleMode.SYSTEM -> LocaleList.getEmptyLocaleList()
+            AppLocaleMode.ZH_CN -> LocaleList(Locale.SIMPLIFIED_CHINESE)
+            AppLocaleMode.EN_US -> LocaleList(Locale.US)
+        }
+        if (lm.applicationLocales != desired) {
+            lm.applicationLocales = desired
         }
     }
 
     private fun reconcilePlatformLocale() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         val lm = getSystemService(LocaleManager::class.java) ?: return
         val locales = lm.applicationLocales
         val platformMode = if (locales.isEmpty) {
             AppLocaleMode.SYSTEM
         } else {
-            val primary = locales[0]
-            when (primary?.language?.lowercase(Locale.ROOT)) {
+            when (locales[0]?.language?.lowercase(Locale.ROOT)) {
                 "zh" -> AppLocaleMode.ZH_CN
                 "en" -> AppLocaleMode.EN_US
                 else -> AppLocaleMode.SYSTEM
@@ -190,637 +398,56 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        container = (application as SokamiApplication).container
-        reconcilePlatformLocale()
-        applyEdgeToEdge(container.preferences.value.theme == ThemeMode.DARK)
-        if (savedInstanceState == null) {
-            handleIncomingIntent(intent)
-        }
-
-        setContent {
-            val prefs by container.preferences.collectAsStateWithLifecycle()
-            val isDark = prefs.theme == ThemeMode.DARK
-            LaunchedEffect(isDark) {
-                applyEdgeToEdge(isDark)
-            }
-            SokamiTheme(mode = prefs.theme) {
-                SokamiRootScreen(
-                    container = container,
-                    sharedTextFlow = sharedTextFlow,
-                    onPickSafFolder = { safTreeLauncher.launch(null) },
-                    onOpenAccessibility = { runCatching { startActivity(container.capabilityManager.accessibilitySettingsIntent()) } },
-                    onOpenNotificationAccess = { runCatching { startActivity(container.capabilityManager.notificationListenerSettingsIntent()) } },
-                    onRequestPostNotifications = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        }
-                    },
-                    onLocaleChanged = { mode ->
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            syncPlatformLocale(mode)
-                        } else {
-                            recreate()
-                        }
-                    },
-                )
-            }
-        }
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        handleIncomingIntent(intent)
-    }
-
-    override fun onStart() {
-        super.onStart()
-        container.isUiInForeground = true
-        reconcilePlatformLocale()
-        container.refreshCapabilities()
-    }
-
-    override fun onStop() {
-        container.isUiInForeground = false
-        super.onStop()
-    }
-
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
-        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
-            intent.removeExtra(Intent.EXTRA_TEXT)
-            intent.action = Intent.ACTION_MAIN
-            if (!text.isNullOrEmpty()) sharedTextFlow.value = text
+        val (kind, sid) = activeSessionKey()
+        when (intent.action) {
+            Intent.ACTION_PROCESS_TEXT -> {
+                val text = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()?.trim()
+                if (!text.isNullOrEmpty()) shellViewModel.postSharedText(text)
+                intent.action = Intent.ACTION_MAIN
+            }
+            Intent.ACTION_SEND -> {
+                val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+                if (!text.isNullOrEmpty()) shellViewModel.postSharedText(text)
+                val streamUri = intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                if (streamUri != null) shellViewModel.ingestDocumentUri(kind, sid, streamUri, intent.type)
+                intent.action = Intent.ACTION_MAIN
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val uris = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+                uris.take(MainShellViewModel.MAX_ATTACHMENTS).forEach {
+                    shellViewModel.ingestDocumentUri(kind, sid, it, intent.type)
+                }
+                intent.action = Intent.ACTION_MAIN
+            }
+            ACTION_SHORTCUT_SCAN_QR -> {
+                shellViewModel.requestRoute(SokamiRoute.QrScanner)
+                intent.action = Intent.ACTION_MAIN
+            }
+            ACTION_SHORTCUT_NEW_CHAT -> {
+                shellViewModel.requestRoute(SokamiRoute.Chat)
+                shellViewModel.requestNewChat()
+                intent.action = Intent.ACTION_MAIN
+            }
         }
         val navBackend = intent.getStringExtra(AgentForegroundService.EXTRA_NAV_BACKEND)
         val navSession = intent.getStringExtra(AgentForegroundService.EXTRA_NAV_SESSION_ID)
         if (navBackend != null && navSession != null) {
             intent.removeExtra(AgentForegroundService.EXTRA_NAV_BACKEND)
             intent.removeExtra(AgentForegroundService.EXTRA_NAV_SESSION_ID)
-            val kind = runCatching { BackendKind.valueOf(navBackend) }.getOrNull() ?: return
-            container.updatePreferences(container.preferences.value.copy(activeBackend = kind))
+            val targetKind = runCatching { BackendKind.valueOf(navBackend) }.getOrNull() ?: return
+            shellViewModel.requestRoute(SokamiRoute.Chat)
+            container.updatePreferences(container.preferences.value.copy(activeBackend = targetKind))
             container.appScope.launch {
-                val target = if (kind == BackendKind.LOCAL) container.localBackend else container.remoteBackend
+                val target = if (targetKind == BackendKind.LOCAL) container.localBackend else container.remoteBackend
                 target.selectSession(navSession)
             }
         }
     }
-}
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SokamiRootScreen(
-    container: AppContainer,
-    sharedTextFlow: MutableStateFlow<String?>,
-    onPickSafFolder: () -> Unit,
-    onOpenAccessibility: () -> Unit,
-    onOpenNotificationAccess: () -> Unit,
-    onRequestPostNotifications: () -> Unit,
-    onLocaleChanged: (AppLocaleMode) -> Unit,
-) {
-    val context = LocalContext.current
-    val clipboard = LocalClipboard.current
-    val scope = rememberCoroutineScope()
-
-    val prefs by container.preferences.collectAsStateWithLifecycle()
-    val localState by container.localBackend.state.collectAsStateWithLifecycle()
-    val remoteState by container.remoteBackend.state.collectAsStateWithLifecycle()
-    val capabilities by container.capabilities.collectAsStateWithLifecycle()
-    val skills by container.localBackend.skills.collectAsStateWithLifecycle()
-    val mcpServers by container.localBackend.mcpServers.collectAsStateWithLifecycle()
-    val alwaysAllowTools by container.localBackend.alwaysAllowTools.collectAsStateWithLifecycle()
-    val incomingShare by sharedTextFlow.collectAsStateWithLifecycle()
-
-    val activeKind = prefs.activeBackend
-    val activeBackend = if (activeKind == BackendKind.LOCAL) container.localBackend else container.remoteBackend
-    val uiState = if (activeKind == BackendKind.LOCAL) localState else remoteState
-
-    var settingsTab by rememberSaveable { mutableStateOf<SettingsTab?>(null) }
-    var newSessionOpen by rememberSaveable { mutableStateOf(false) }
-    var activeTab by rememberSaveable(activeKind, uiState.activeSessionId) { mutableIntStateOf(0) } // 0 = Chat, 1 = Swarm
-    var composerText by rememberSaveable { mutableStateOf("") }
-    var searchQuery by rememberSaveable { mutableStateOf("") }
-    var filteredSessions by remember { mutableStateOf(uiState.sessions) }
-    var isSending by remember { mutableStateOf(false) }
-    var isStopping by remember { mutableStateOf(false) }
-
-    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
-
-    LaunchedEffect(incomingShare) {
-        val text = incomingShare
-        if (!text.isNullOrEmpty()) {
-            composerText = if (composerText.isBlank()) text else "$composerText\n$text"
-            sharedTextFlow.value = null
-        }
-    }
-
-    LaunchedEffect(activeKind, searchQuery, uiState.sessions) {
-        filteredSessions = if (searchQuery.isBlank()) {
-            uiState.sessions
-        } else {
-            activeBackend.searchSessions(searchQuery)
-        }
-    }
-
-    val currentPickSaf by rememberUpdatedState(onPickSafFolder)
-    val currentOpenA11y by rememberUpdatedState(onOpenAccessibility)
-    val currentOpenNotif by rememberUpdatedState(onOpenNotificationAccess)
-    val currentReqPostNotif by rememberUpdatedState(onRequestPostNotifications)
-    val currentOnLocaleChanged by rememberUpdatedState(onLocaleChanged)
-
-    val settingsCallbacks = remember(container, context) {
-        SettingsCallbacks(
-            onCheckHealth = { url -> container.remoteBackend.checkHealth(url) },
-            onPairRemote = { origin, code, devName ->
-                when (val outcome = container.remoteBackend.pairAndConnect(origin, code, devName)) {
-                    is PairOutcome.Ok -> {
-                        container.updatePreferences(container.preferences.value.copy(activeBackend = BackendKind.REMOTE))
-                        Result.success("${context.getString(UiR.string.remote_paired_connecting)} (${outcome.data.deviceName})")
-                    }
-                    is PairOutcome.Err -> {
-                        val msg = when (outcome.kind) {
-                            PairErrorKind.INVALID_URL -> context.getString(UiR.string.remote_err_invalid_url)
-                            PairErrorKind.INVALID_CODE -> context.getString(UiR.string.remote_err_code_rejected)
-                            PairErrorKind.INVALID_DEVICE -> context.getString(UiR.string.remote_err_invalid_device)
-                            PairErrorKind.RATE_LIMITED -> context.getString(UiR.string.remote_err_rate_limited, outcome.retryAfterSeconds ?: 60)
-                            PairErrorKind.ORIGIN -> context.getString(UiR.string.conn_error_origin)
-                            PairErrorKind.NETWORK -> outcome.message.ifBlank { context.getString(UiR.string.err_unreachable) }
-                        }
-                        Result.failure(RuntimeException(msg))
-                    }
-                }
-            },
-            onConnectToken = { origin, token, devName ->
-                withContext(Dispatchers.IO) {
-                    container.remoteBackend.connectWithToken(origin, token, devName)
-                }.also { r ->
-                    if (r.isSuccess) {
-                        container.updatePreferences(container.preferences.value.copy(activeBackend = BackendKind.REMOTE))
-                    }
-                }
-            },
-            onReconnectRemote = { container.remoteBackend.reconnectNow() },
-            onDisconnectRemote = { clear -> container.remoteBackend.disconnect(clear) },
-            onSaveProvider = { name, proto, url, auth, key ->
-                container.localBackend.saveProvider(null, name, proto, url, authMode = auth, newApiKey = key).map { }
-            },
-            onDeleteProvider = { id -> container.localBackend.deleteProvider(id) },
-            onTestProvider = { id -> container.localBackend.testProviderConnection(id) },
-            onAddModel = { pid, mid, name, ctx, reasoning ->
-                container.localBackend.saveModel(null, pid, mid, name, ctx, reasoningLevels = reasoning).map { }
-            },
-            onDeleteModel = { id -> container.localBackend.deleteModel(id) },
-            onRefreshCapabilities = { container.refreshCapabilities() },
-            onPickSafFolder = { currentPickSaf() },
-            onOpenAccessibilitySettings = { currentOpenA11y() },
-            onOpenNotificationSettings = { currentOpenNotif() },
-            onRequestPostNotifications = { currentReqPostNotif() },
-            onSaveSkill = { name, desc, body ->
-                container.localBackend.saveSkill(name, name, desc, body)
-            },
-            onDeleteSkill = { id -> container.localBackend.deleteSkill(id) },
-            onSaveMcp = { name, url, auth ->
-                container.localBackend.saveMcpServer(null, name, url, auth).map { }
-            },
-            onRefreshMcp = { id -> container.localBackend.refreshMcpTools(id) },
-            onDeleteMcp = { id -> container.localBackend.deleteMcpServer(id) },
-            onUpdatePreferences = { next ->
-                val localeChanged = next.locale != container.preferences.value.locale
-                container.updatePreferences(next)
-                if (localeChanged) currentOnLocaleChanged(next.locale)
-            },
-            onUndoFileBatch = { batchId -> container.localBackend.undoFileBatch(batchId) },
-            onRevokeAlwaysAllowTool = { toolName -> container.localBackend.revokeAlwaysAllowTool(toolName) },
-            onClearAlwaysAllowTools = { container.localBackend.clearAlwaysAllowTools() },
-        )
-    }
-
-    val openedTab = settingsTab
-    if (openedTab != null) {
-        BackHandler { settingsTab = null }
-        SettingsScreen(
-            initialTab = openedTab,
-            initialRemoteUrl = container.remoteBackend.lastServerOrigin(),
-            defaultDeviceName = container.defaultDeviceName,
-            remoteSnapshot = remoteState.connection ?: RemoteConnectionSnapshot(),
-            localProviders = localState.providers,
-            capabilities = capabilities,
-            skills = skills,
-            mcpServers = mcpServers,
-            fileBatches = localState.fileBatches,
-            alwaysAllowTools = alwaysAllowTools,
-            prefs = prefs,
-            callbacks = settingsCallbacks,
-            onClose = { settingsTab = null },
-        )
-        return
-    }
-
-    val untitledLabel = stringResource(UiR.string.drawer_untitled)
-    val exportedToast = stringResource(UiR.string.drawer_exported_toast)
-    val copyFailedToast = stringResource(UiR.string.err_copy_failed)
-    val maskFmt = stringResource(UiR.string.sensitive_export_placeholder, "%s")
-
-    BackHandler(enabled = drawerState.isOpen) {
-        scope.launch { drawerState.close() }
-    }
-
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        drawerContent = {
-            SessionDrawerContent(
-                activeBackend = activeKind,
-                onSwitchBackend = { next ->
-                    searchQuery = ""
-                    container.updatePreferences(prefs.copy(activeBackend = next))
-                },
-                uiState = uiState,
-                filteredSessions = filteredSessions,
-                searchQuery = searchQuery,
-                onSearchChange = { searchQuery = it },
-                onNewSession = {
-                    scope.launch { drawerState.close() }
-                    newSessionOpen = true
-                },
-                onSelectSession = { sid ->
-                    scope.launch {
-                        drawerState.close()
-                        activeBackend.selectSession(sid)
-                    }
-                },
-                onDeleteSession = { target ->
-                    scope.launch { activeBackend.deleteSession(target.id) }
-                },
-                onExportMarkdown = {
-                    val md = activeBackend.exportActiveSessionMarkdown(untitledLabel) { label ->
-                        maskFmt.replace("%s", label)
-                    }
-                    if (md.isNotBlank()) {
-                        scope.launch {
-                            val ok = runCatching {
-                                clipboard.setClipEntry(ClipData.newPlainText("sokami-session", md).toClipEntry())
-                            }.isSuccess
-                            Toast.makeText(
-                                context,
-                                if (ok) exportedToast else copyFailedToast,
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
-                    }
-                },
-                onOpenSettings = {
-                    scope.launch { drawerState.close() }
-                    settingsTab = if (activeKind == BackendKind.REMOTE) SettingsTab.REMOTE else SettingsTab.MODELS
-                },
-            )
-        },
-    ) {
-        val semantic = LocalSokamiColors.current
-        val cs = MaterialTheme.colorScheme
-        val session = uiState.activeSession
-
-        Scaffold(
-            topBar = {
-                TopAppBar(
-                    navigationIcon = {
-                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                            Icon(Icons.Outlined.Menu, contentDescription = stringResource(UiR.string.action_menu))
-                        }
-                    },
-                    title = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (activeKind == BackendKind.LOCAL) Icons.Outlined.PhoneAndroid else Icons.Outlined.Computer,
-                                contentDescription = null,
-                                tint = semantic.subtleText,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = session?.title?.takeIf { it.isNotBlank() }
-                                    ?: if (session != null) untitledLabel else stringResource(UiR.string.app_name),
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    },
-                    actions = {
-                        if (activeKind == BackendKind.REMOTE) {
-                            val phase = uiState.connection?.phase
-                            val dot = when (phase) {
-                                ConnectionPhase.CONNECTED -> semantic.success
-                                ConnectionPhase.CONNECTING, ConnectionPhase.RECONNECTING -> semantic.warning
-                                else -> semantic.subtleText
-                            }
-                            val statusDesc = when (phase) {
-                                ConnectionPhase.CONNECTED -> stringResource(UiR.string.conn_connected)
-                                ConnectionPhase.CONNECTING -> stringResource(UiR.string.conn_connecting)
-                                ConnectionPhase.RECONNECTING -> stringResource(
-                                    UiR.string.conn_reconnecting,
-                                    uiState.connection?.retryInSeconds ?: 1,
-                                )
-                                else -> stringResource(UiR.string.conn_disconnected)
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .padding(end = 4.dp)
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(dot)
-                                    .semantics { contentDescription = statusDesc },
-                            )
-                        }
-                        IconButton(onClick = {
-                            settingsTab = if (activeKind == BackendKind.REMOTE) SettingsTab.REMOTE else SettingsTab.GENERAL
-                        }) {
-                            Icon(Icons.Outlined.Settings, contentDescription = stringResource(UiR.string.drawer_settings))
-                        }
-                    },
-                )
-            },
-        ) { innerPadding ->
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .consumeWindowInsets(innerPadding)
-                    .imePadding(),
-            ) {
-                HorizontalDivider(color = semantic.border)
-
-                // Banner error
-                uiState.bannerError?.let { err ->
-                    Surface(color = semantic.dangerBg, modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(err, style = MaterialTheme.typography.bodySmall, color = semantic.danger, modifier = Modifier.weight(1f))
-                            IconButton(onClick = { activeBackend.clearBannerError() }) {
-                                Icon(Icons.Outlined.Close, contentDescription = stringResource(UiR.string.action_close), tint = semantic.danger, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
-                }
-
-                // Reconnecting banner on Remote
-                if (activeKind == BackendKind.REMOTE && uiState.connection?.phase == ConnectionPhase.RECONNECTING) {
-                    Surface(color = semantic.warningBg, modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = stringResource(UiR.string.conn_reconnecting, uiState.connection?.retryInSeconds ?: 1),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = semantic.warning,
-                            )
-                            TextButton(onClick = { container.remoteBackend.reconnectNow() }) {
-                                Text(stringResource(UiR.string.conn_reconnect_now), color = semantic.warning)
-                            }
-                        }
-                    }
-                }
-
-                // Chat / Swarm toggle when Remote Host supports Swarm and a session is open
-                if (session != null && uiState.supportsSwarm) {
-                    SingleChoiceSegmentedButtonRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
-                    ) {
-                        SegmentedButton(
-                            selected = activeTab == 0,
-                            onClick = { activeTab = 0 },
-                            shape = SegmentedButtonDefaults.itemShape(0, 2),
-                        ) { Text(stringResource(UiR.string.tab_chat)) }
-                        SegmentedButton(
-                            selected = activeTab == 1,
-                            onClick = {
-                                activeTab = 1
-                                scope.launch { activeBackend.refreshSwarm() }
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(1, 2),
-                        ) { Text(stringResource(UiR.string.tab_swarm)) }
-                    }
-                }
-
-                val conn = uiState.connection
-                val remoteNeedsLanding = activeKind == BackendKind.REMOTE && !uiState.ready && (
-                    conn?.authFailure != null ||
-                        session == null ||
-                        conn?.phase == ConnectionPhase.DISCONNECTED
-                    )
-                when {
-                    remoteNeedsLanding -> {
-                        EmptyLanding(
-                            icon = { Icon(Icons.Outlined.Computer, contentDescription = null, modifier = Modifier.size(36.dp), tint = semantic.subtleText) },
-                            title = stringResource(UiR.string.empty_remote_disconnected_title),
-                            body = stringResource(UiR.string.empty_remote_disconnected_body),
-                            primaryLabel = stringResource(UiR.string.empty_remote_pair_btn),
-                            onPrimary = { settingsTab = SettingsTab.REMOTE },
-                            secondaryLabel = stringResource(UiR.string.backend_local),
-                            onSecondary = { container.updatePreferences(prefs.copy(activeBackend = BackendKind.LOCAL)) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    session == null && activeKind == BackendKind.LOCAL && uiState.allModels().isEmpty() -> {
-                        EmptyLanding(
-                            icon = { Icon(painterResource(UiR.drawable.ic_sokami_glyph), contentDescription = null, modifier = Modifier.size(width = 48.dp, height = 24.dp), tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)) },
-                            title = stringResource(UiR.string.empty_local_title),
-                            body = stringResource(UiR.string.empty_local_no_model),
-                            primaryLabel = stringResource(UiR.string.empty_local_open_models),
-                            onPrimary = { settingsTab = SettingsTab.MODELS },
-                            secondaryLabel = stringResource(UiR.string.empty_remote_pair_btn),
-                            onSecondary = {
-                                container.updatePreferences(prefs.copy(activeBackend = BackendKind.REMOTE))
-                                settingsTab = SettingsTab.REMOTE
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    session == null -> {
-                        EmptyLanding(
-                            icon = { Icon(painterResource(UiR.drawable.ic_sokami_glyph), contentDescription = null, modifier = Modifier.size(width = 48.dp, height = 24.dp), tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)) },
-                            title = stringResource(
-                                if (activeKind == BackendKind.LOCAL) UiR.string.empty_local_title else UiR.string.empty_remote_ready_title,
-                            ),
-                            body = stringResource(
-                                if (activeKind == BackendKind.LOCAL) UiR.string.empty_local_ready else UiR.string.empty_remote_ready_body,
-                            ),
-                            primaryLabel = stringResource(UiR.string.drawer_new_session),
-                            onPrimary = { newSessionOpen = true },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    activeTab == 1 && uiState.supportsSwarm -> {
-                        key(session.id) {
-                            SwarmBoardView(
-                                snapshot = uiState.swarm,
-                                isSubagent = session.isSubagent,
-                                connected = uiState.ready,
-                                onCreateSwarm = { activeBackend.createSwarm() },
-                                onPostMessage = { body -> activeBackend.postSwarmMessage(body) },
-                                onCreateTask = { title -> activeBackend.createSwarmTask(title) },
-                                onUpdateTaskStatus = { tid, st -> activeBackend.updateSwarmTask(tid, st) },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                    else -> {
-                        if (uiState.sessionLoadError != null) {
-                            Box(modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(uiState.sessionLoadError!!, color = semantic.danger, style = MaterialTheme.typography.bodySmall)
-                                    OutlinedButton(onClick = { scope.launch { activeBackend.selectSession(session.id) } }) {
-                                        Text(stringResource(UiR.string.action_retry))
-                                    }
-                                }
-                            }
-                        } else {
-                            val content = uiState.content
-                            if (content != null) {
-                                key(session.id) {
-                                    MessageTimeline(
-                                        content = content,
-                                        fileBatches = uiState.fileBatches,
-                                        showSensitivePlaintext = prefs.showSensitivePlaintext,
-                                        isRemote = activeKind == BackendKind.REMOTE,
-                                        onDecryptSensitive = activeBackend::decryptSensitive,
-                                        onUndoBatch = activeBackend::undoFileBatch,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                            } else {
-                                Spacer(Modifier.weight(1f))
-                            }
-                        }
-
-                        ApprovalPromptBar(
-                            approvals = uiState.activeApprovals,
-                            clarifications = uiState.activeClarifications,
-                            plans = uiState.activePlans,
-                            enabled = uiState.ready,
-                            isRemote = activeKind == BackendKind.REMOTE,
-                            onRespondApproval = activeBackend::respondApproval,
-                            onRespondClarification = activeBackend::respondClarification,
-                            onRespondPlan = activeBackend::respondPlan,
-                        )
-
-                        TodoDockStrip(
-                            todoState = uiState.content?.todos,
-                            isRunning = uiState.runningTurn != null,
-                            sessionKey = session.id,
-                        )
-
-                        ComposerBar(
-                            text = composerText,
-                            onTextChange = { composerText = it },
-                            isRunning = uiState.runningTurn != null,
-                            isConnected = uiState.ready,
-                            isReadOnly = session.readOnlyReason != null || uiState.content?.readOnlyUnreadable == true,
-                            isRemote = activeKind == BackendKind.REMOTE,
-                            isSending = isSending,
-                            isStopping = isStopping,
-                            queuedCount = uiState.queuedCount,
-                            permissionMode = uiState.permissionMode,
-                            onChangeMode = { mode -> scope.launch { activeBackend.setPermissionMode(mode) } },
-                            onSend = { qMode ->
-                                if (isSending) return@ComposerBar
-                                val raw = composerText
-                                val targetSid = session.id
-                                isSending = true
-                                scope.launch {
-                                    try {
-                                        val r = activeBackend.sendMessage(raw, qMode)
-                                        if (r.isSuccess && activeBackend.state.value.activeSessionId == targetSid && composerText == raw) {
-                                            composerText = ""
-                                        }
-                                    } finally {
-                                        isSending = false
-                                    }
-                                }
-                            },
-                            onStop = {
-                                if (isStopping) return@ComposerBar
-                                isStopping = true
-                                scope.launch {
-                                    try {
-                                        activeBackend.interruptTurn()
-                                    } finally {
-                                        isStopping = false
-                                    }
-                                }
-                            },
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    if (newSessionOpen) {
-        NewSessionDialog(
-            projects = uiState.projects,
-            models = uiState.allModels(),
-            onDismiss = { newSessionOpen = false },
-            onCreate = { pid, mid, reasoning ->
-                newSessionOpen = false
-                scope.launch { activeBackend.createSession(pid, mid, reasoning) }
-            },
-        )
-    }
-}
-
-@Composable
-private fun EmptyLanding(
-    icon: @Composable () -> Unit,
-    title: String,
-    body: String,
-    primaryLabel: String,
-    onPrimary: () -> Unit,
-    secondaryLabel: String? = null,
-    onSecondary: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
-) {
-    val semantic = LocalSokamiColors.current
-    val cs = MaterialTheme.colorScheme
-    Box(modifier = modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = cs.surfaceContainerHigh,
-                border = BorderStroke(1.dp, semantic.border),
-                modifier = Modifier.size(64.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) { icon() }
-            }
-            Text(title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
-            Text(body, style = MaterialTheme.typography.bodyMedium, color = semantic.subtleText, textAlign = TextAlign.Center)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 4.dp)) {
-                Button(onClick = onPrimary, shape = RoundedCornerShape(10.dp)) {
-                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(primaryLabel)
-                }
-                if (secondaryLabel != null && onSecondary != null) {
-                    OutlinedButton(onClick = onSecondary, shape = RoundedCornerShape(10.dp)) {
-                        Text(secondaryLabel)
-                    }
-                }
-            }
-        }
+    companion object {
+        const val ACTION_SHORTCUT_NEW_CHAT = "com.mashiro.sokami.shortcut.NEW_CHAT"
+        const val ACTION_SHORTCUT_SCAN_QR = "com.mashiro.sokami.shortcut.SCAN_QR"
     }
 }

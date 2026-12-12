@@ -1,0 +1,18 @@
+# Sokami Android ART Startup Profile (DEX layout hot cold-start classes)
+Lcom/mashiro/sokami/SokamiApplication;
+Lcom/mashiro/sokami/AppContainer;
+Lcom/mashiro/sokami/MainActivity;
+Lcom/mashiro/sokami/vm/MainShellViewModel;
+Lcom/mashiro/sokami/AppPreferencesRepository;
+Lcom/mashiro/sokami/ui/theme/SokamiThemeKt;
+Lcom/mashiro/sokami/ui/navigation/SokamiNavGraphKt;
+Lcom/mashiro/sokami/ui/navigation/ChatWorkspaceScreenKt;
+Lcom/mashiro/sokami/ui/navigation/SokamiUiSlicesKt;
+Lcom/mashiro/sokami/ui/chat/ChatTopBarAndLandingKt;
+Lcom/mashiro/sokami/ui/chat/MessageTimelineKt;
+Lcom/mashiro/sokami/ui/chat/TimelineGroupingKt;
+Lcom/mashiro/sokami/ui/chat/FloatingPillComposerKt;
+Lcom/mashiro/sokami/core/SessionReducer;
+Lcom/mashiro/sokami/localagent/LocalAndroidBackend;
+Lcom/mashiro/sokami/localagent/SqliteLocalAgentStore;
+Lcom/mashiro/sokami/remote/RemoteDesktopBackend;

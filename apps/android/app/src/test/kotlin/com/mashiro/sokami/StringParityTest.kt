@@ -8,7 +8,7 @@ import javax.xml.parsers.DocumentBuilderFactory
 
 /** Guarantees 100% key and format-specifier parity between English and zh-CN Android string tables. */
 class StringParityTest {
-    private val placeholderRegex = Regex("""%\d+\$[sd]""")
+    private val placeholderRegex = Regex("""%\d+\$(?:\.\d+)?[sdf]""")
 
     @Test
     fun englishAndSimplifiedChineseStringsHaveExactParity() {

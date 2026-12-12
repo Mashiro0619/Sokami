@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="new_chat"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher_round"
+        android:shortcutShortLabel="@string/shortcut_new_chat"
+        android:shortcutLongLabel="@string/shortcut_new_chat">
+        <intent
+            android:action="com.mashiro.sokami.shortcut.NEW_CHAT"
+            android:targetPackage="com.mashiro.sokami"
+            android:targetClass="com.mashiro.sokami.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="scan_qr"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher_round"
+        android:shortcutShortLabel="@string/shortcut_scan_qr"
+        android:shortcutLongLabel="@string/shortcut_scan_qr">
+        <intent
+            android:action="com.mashiro.sokami.shortcut.SCAN_QR"
+            android:targetPackage="com.mashiro.sokami"
+            android:targetClass="com.mashiro.sokami.MainActivity" />
+    </shortcut>
+</shortcuts>

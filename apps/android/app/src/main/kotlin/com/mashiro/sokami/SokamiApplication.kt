@@ -3,11 +3,12 @@ package com.mashiro.sokami
 import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.util.Log
-import java.util.Locale
 import com.mashiro.sokami.core.AppLocaleMode
 import com.mashiro.sokami.core.AppPreferences
 import com.mashiro.sokami.core.BackendKind
@@ -15,20 +16,30 @@ import com.mashiro.sokami.core.CapabilityInfo
 import com.mashiro.sokami.core.KeystoreSecretStore
 import com.mashiro.sokami.core.SecretRedactor
 import com.mashiro.sokami.core.StreamableHttpMcpClient
-import com.mashiro.sokami.core.ThemeMode
 import com.mashiro.sokami.localagent.LocalAndroidBackend
 import com.mashiro.sokami.localagent.MultiProtocolModelClient
 import com.mashiro.sokami.localagent.SqliteLocalAgentStore
 import com.mashiro.sokami.localtools.DeviceCapabilityManager
 import com.mashiro.sokami.localtools.LocalToolRegistry
+import com.mashiro.sokami.localtools.RomKeepAlive
 import com.mashiro.sokami.localtools.SafTreeHelper
 import com.mashiro.sokami.localtools.SafeWebFetchTool
+import com.mashiro.sokami.localtools.ShizukuAccessState
+import com.mashiro.sokami.localtools.ShizukuVirtualDisplayDriver
+import com.mashiro.sokami.localtools.VirtualDisplayController
+import com.mashiro.sokami.localtools.WirelessAdbDiscovery
 import com.mashiro.sokami.localtools.WorkspaceFileEngine
+import com.mashiro.sokami.localtools.adb.LocalAdbManager
+import com.mashiro.sokami.localtools.adb.LocalAdbState
 import com.mashiro.sokami.localtools.buildAndroidDeviceTools
 import com.mashiro.sokami.localtools.buildFileTools
 import com.mashiro.sokami.remote.EncryptedPrefsRemoteCredentialStore
 import com.mashiro.sokami.remote.RemoteDesktopBackend
+import com.mashiro.sokami.remote.RemoteNetworkMonitor
+import com.mashiro.sokami.remote.SqliteRemoteOfflineCache
+import com.mashiro.sokami.service.AdbPairingNotifier
 import com.mashiro.sokami.service.AgentForegroundService
+import com.mashiro.sokami.service.FloatingControlOverlayService
 import com.mashiro.sokami.ui.R as UiR
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -37,8 +48,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
+import rikka.shizuku.Shizuku
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /** Static compile-time dependency container assembling both backends and all local tools. */
@@ -47,55 +61,130 @@ class AppContainer(private val appContext: Context) {
         Log.e("SokamiApp", SecretRedactor.redact(throwable.message ?: throwable.javaClass.simpleName))
     }
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + exceptionHandler)
-    val prefs: SharedPreferences = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val prefsRepo = AppPreferencesRepository.fromContext(appContext)
+    val prefs: SharedPreferences get() = prefsRepo.prefs
+    val preferences: StateFlow<AppPreferences> get() = prefsRepo.preferences
     val secrets = KeystoreSecretStore()
 
-    val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .pingInterval(25, TimeUnit.SECONDS)
-        .build()
+    val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .pingInterval(25, TimeUnit.SECONDS)
+            .build()
+    }
 
     @Volatile var isUiInForeground: Boolean = false
-
-    private val _preferences = MutableStateFlow(loadPreferences())
-    val preferences: StateFlow<AppPreferences> = _preferences.asStateFlow()
 
     val workspaceDir = File(appContext.filesDir, "workspace").apply { mkdirs() }
     val skillsDir = File(appContext.filesDir, "skills").apply { mkdirs() }
     val workspaceEngine = WorkspaceFileEngine(workspaceDir)
 
-    fun getSafTreeUri(): Uri? = prefs.getString(KEY_SAF_URI, null)?.let { runCatching { Uri.parse(it) }.getOrNull() }
+    fun getSafTreeUri(): Uri? = prefsRepo.getSafTreeUri()
 
     fun saveSafTreeUri(uri: Uri) {
-        prefs.edit().putString(KEY_SAF_URI, uri.toString()).apply()
-        refreshCapabilities()
+        prefsRepo.saveSafTreeUri(uri)
+        refreshCapabilitiesAsync()
     }
+
+    fun updatePreferences(next: AppPreferences) = prefsRepo.updatePreferences(next)
 
     val safHelper = SafTreeHelper(appContext, ::getSafTreeUri)
     val capabilityManager = DeviceCapabilityManager(appContext, ::getSafTreeUri)
+    val virtualDisplayController = VirtualDisplayController(appContext)
+    val wirelessAdbDiscovery = WirelessAdbDiscovery(appContext)
+    val oemRomInfo: RomKeepAlive.Rom by lazy { RomKeepAlive.detectCurrent() }
 
-    private val _capabilities = MutableStateFlow(capabilityManager.inspectAll())
+    val localAdbManager: LocalAdbManager = LocalAdbManager(
+        context = appContext,
+        discovery = wirelessAdbDiscovery,
+        onPairingEvent = { ev -> AdbPairingNotifier.handleEvent(appContext, ev) },
+        onStateChanged = { st ->
+            if (st is LocalAdbState.Ready && st.connected) {
+                ShizukuVirtualDisplayDriver.bindTransportFallback(appContext, localAdbManager.asShellTransport())
+            }
+            refreshCapabilitiesAsync()
+        },
+    )
+
+    val shizukuState: StateFlow<ShizukuAccessState> = ShizukuVirtualDisplayDriver.shizukuState
+
+    private val _floatingOverlayGranted = MutableStateFlow(false)
+    val floatingOverlayGranted: StateFlow<Boolean> = _floatingOverlayGranted.asStateFlow()
+
+    private val _floatingOverlayEnabled = MutableStateFlow(false)
+    val floatingOverlayEnabled: StateFlow<Boolean> = _floatingOverlayEnabled.asStateFlow()
+
+    fun setFloatingOverlayEnabled(enabled: Boolean): Boolean {
+        val granted = Settings.canDrawOverlays(appContext)
+        _floatingOverlayGranted.value = granted
+        val allowed = enabled && granted
+        prefsRepo.setFloatingOverlayPreferred(allowed)
+        _floatingOverlayEnabled.value = allowed
+        FloatingControlOverlayService.syncRunning(appContext, allowed)
+        return allowed
+    }
+
+    fun syncFloatingOverlayPermission() {
+        val granted = Settings.canDrawOverlays(appContext)
+        _floatingOverlayGranted.value = granted
+        val effective = prefsRepo.isFloatingOverlayPreferred() && granted
+        _floatingOverlayEnabled.value = effective
+        FloatingControlOverlayService.syncRunning(appContext, effective)
+    }
+
+    private val _capabilities = MutableStateFlow<List<CapabilityInfo>>(emptyList())
     val capabilities: StateFlow<List<CapabilityInfo>> = _capabilities.asStateFlow()
 
     fun refreshCapabilities() {
+        ShizukuVirtualDisplayDriver.inspectShizukuState(appContext)
+        virtualDisplayController.refresh()
         _capabilities.value = capabilityManager.inspectAll()
     }
 
-    private val toolRegistry = LocalToolRegistry(
-        tools = buildFileTools(workspaceEngine, safHelper) +
-            SafeWebFetchTool(httpClient) +
-            buildAndroidDeviceTools(appContext),
-        isCapabilityGranted = capabilityManager::isGranted,
-    )
+    fun refreshCapabilitiesAsync() {
+        appScope.launch(Dispatchers.IO) { refreshCapabilities() }
+    }
+
+    fun requestShizukuPermission(): Boolean {
+        ShizukuVirtualDisplayDriver.inspectShizukuState(appContext)
+        return ShizukuVirtualDisplayDriver.requestShizukuPermission()
+    }
+
+    fun connectShizukuSidecar(): Result<String> {
+        val res = ShizukuVirtualDisplayDriver.tryBind(
+            context = appContext,
+            versionCode = BuildConfig.VERSION_CODE,
+            debuggable = BuildConfig.DEBUG,
+        )
+        refreshCapabilities()
+        return res
+    }
+
+    suspend fun connectWirelessAdb(manualPort: Int? = null): Result<String> {
+        val c = localAdbManager.connect(manualPort = manualPort, userInitiated = true)
+            ?: return Result.failure(IllegalStateException("Wireless ADB connection failed (${localAdbManager.state.value})"))
+        val res = ShizukuVirtualDisplayDriver.bindTransportFallback(appContext, localAdbManager.asShellTransport())
+        refreshCapabilities()
+        return if (res.isSuccess) res else Result.success("Connected Wireless ADB (${c.isOpen})")
+    }
+
+    private val toolRegistry by lazy {
+        LocalToolRegistry(
+            tools = buildFileTools(workspaceEngine, safHelper) +
+                SafeWebFetchTool(httpClient) +
+                buildAndroidDeviceTools(appContext, virtualDisplayController),
+            isCapabilityGranted = capabilityManager::isGranted,
+        )
+    }
 
     val localStore = SqliteLocalAgentStore(appContext)
-    val modelClient = MultiProtocolModelClient(httpClient)
-    val mcpClient = StreamableHttpMcpClient(httpClient)
+    val modelClient by lazy { MultiProtocolModelClient(httpClient) }
+    val mcpClient by lazy { StreamableHttpMcpClient(httpClient) }
 
     private fun localizedContext(): Context {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return appContext
-        val locale = when (_preferences.value.locale) {
+        val locale = when (preferences.value.locale) {
             AppLocaleMode.SYSTEM -> return appContext
             AppLocaleMode.ZH_CN -> Locale.SIMPLIFIED_CHINESE
             AppLocaleMode.EN_US -> Locale.US
@@ -121,79 +210,168 @@ class AppContainer(private val appContext: Context) {
         return if (skipped.isEmpty()) head else "$head ${ctx.getString(UiR.string.undo_skipped_fmt, skipped.joinToString(", "))}"
     }
 
-    val localBackend = LocalAndroidBackend(
-        store = localStore,
-        secrets = secrets,
-        modelClient = modelClient,
-        toolRegistry = toolRegistry,
-        workspaceEngine = workspaceEngine,
-        safHelper = safHelper,
-        skillsDir = skillsDir,
-        mcpClient = mcpClient,
-        scope = appScope,
-        interruptedBgMessage = localizedContext().getString(UiR.string.turn_interrupted_bg),
-        asyncInit = true,
-        onRunningCountChanged = { count, status ->
-            AgentForegroundService.updateLease(appContext, count, status)
-        },
-        onAttentionNeeded = { title, body, sessionId ->
-            if (!isUiInForeground) {
-                AgentForegroundService.postAttentionNotification(appContext, BackendKind.LOCAL, sessionId, title, body)
-            }
-        },
-        formatAttentionTitle = ::formatAttentionTitle,
-        formatUndoReport = ::formatUndoReport,
-    )
+    private val leaseCoordinator = ForegroundLeaseCoordinator(appContext, ::localizedContext)
+
+    fun stopAllRunning() {
+        appScope.launch { stopAllRunningAndAwait() }
+    }
+
+    suspend fun stopAllRunningAndAwait(timeoutMs: Long = 2_500L) {
+        localBackend.interruptAllRunning()
+        remoteBackend.interruptAllRunningAndAwait(timeoutMs)
+        leaseCoordinator.syncBothCounts(localBackend.activeRunningCount(), remoteBackend.activeRunningCount())
+    }
+
+    val localBackend by lazy {
+        LocalAndroidBackend(
+            store = localStore,
+            secrets = secrets,
+            modelClient = modelClient,
+            toolRegistry = toolRegistry,
+            workspaceEngine = workspaceEngine,
+            safHelper = safHelper,
+            skillsDir = skillsDir,
+            mcpClient = mcpClient,
+            scope = appScope,
+            interruptedBgMessage = localizedContext().getString(UiR.string.turn_interrupted_bg),
+            asyncInit = true,
+            defaultAutoTitleEnabled = true,
+            onRunningCountChanged = { count, _ -> leaseCoordinator.updateLocalCount(count) },
+            onAttentionNeeded = { title, body, sessionId ->
+                if (!isUiInForeground) {
+                    AgentForegroundService.postAttentionNotification(appContext, BackendKind.LOCAL, sessionId, title, body)
+                }
+            },
+            onApprovalAttention = { approval ->
+                if (!isUiInForeground) {
+                    AgentForegroundService.postApprovalNotification(
+                        appContext,
+                        BackendKind.LOCAL,
+                        approval,
+                        formatAttentionTitle("approval", approval.toolName),
+                        approval.summary.ifBlank { approval.reason },
+                    )
+                }
+            },
+            onApprovalResolved = { approvalId ->
+                AgentForegroundService.cancelApprovalNotification(appContext, BackendKind.LOCAL, approvalId)
+            },
+            onTurnCompleted = { sessionId, preview, _ ->
+                if (!isUiInForeground) {
+                    AgentForegroundService.postAttentionNotification(
+                        appContext,
+                        BackendKind.LOCAL,
+                        sessionId,
+                        appContext.getString(UiR.string.notif_turn_done_title),
+                        preview.ifBlank { appContext.getString(UiR.string.notif_running_idle) },
+                    )
+                }
+            },
+            formatRunningStatus = { count ->
+                val ctx = localizedContext()
+                if (count > 0) ctx.getString(UiR.string.notif_running_turns_fmt, count) else ctx.getString(UiR.string.notif_running_idle)
+            },
+            formatAttentionTitle = ::formatAttentionTitle,
+            formatUndoReport = ::formatUndoReport,
+        )
+    }
 
     private val remoteCredStore = EncryptedPrefsRemoteCredentialStore(prefs, secrets)
+    private val remoteOfflineCache = SqliteRemoteOfflineCache(appContext)
 
-    val remoteBackend = RemoteDesktopBackend(
-        httpClient = httpClient,
-        credentialStore = remoteCredStore,
-        scope = appScope,
-        onAttentionNeeded = { title, body, sessionId ->
-            if (!isUiInForeground) {
-                AgentForegroundService.postAttentionNotification(appContext, BackendKind.REMOTE, sessionId, title, body)
-            }
-        },
-        formatAttentionTitle = ::formatAttentionTitle,
-    )
+    val remoteBackend by lazy {
+        RemoteDesktopBackend(
+            httpClient = httpClient,
+            credentialStore = remoteCredStore,
+            scope = appScope,
+            offlineCache = remoteOfflineCache,
+            onRunningCountChanged = { count, _ -> leaseCoordinator.updateRemoteCount(count) },
+            onAttentionNeeded = { title, body, sessionId ->
+                if (!isUiInForeground) {
+                    AgentForegroundService.postAttentionNotification(appContext, BackendKind.REMOTE, sessionId, title, body)
+                }
+            },
+            onApprovalAttention = { approval ->
+                if (!isUiInForeground) {
+                    AgentForegroundService.postApprovalNotification(
+                        appContext,
+                        BackendKind.REMOTE,
+                        approval,
+                        formatAttentionTitle("approval", approval.toolName),
+                        approval.summary.ifBlank { approval.reason },
+                    )
+                }
+            },
+            onApprovalResolved = { approvalId ->
+                AgentForegroundService.cancelApprovalNotification(appContext, BackendKind.REMOTE, approvalId)
+            },
+            formatRunningStatus = { count ->
+                val ctx = localizedContext()
+                if (count > 0) ctx.getString(UiR.string.notif_running_turns_fmt, count) else ctx.getString(UiR.string.notif_running_idle)
+            },
+            formatAttentionTitle = ::formatAttentionTitle,
+        )
+    }
+
+    private val networkMonitor = RemoteNetworkMonitor(appContext) {
+        remoteBackend.reconnectIfNeeded()
+    }
 
     val defaultDeviceName: String
         get() = "${Build.MANUFACTURER.replaceFirstChar(Char::uppercase)} ${Build.MODEL}".trim().ifEmpty { "Sokami Android" }
 
     init {
-        AgentForegroundService.ensureChannels(appContext)
-        remoteBackend.startIfPaired()
+        // Offload notification channels, Keystore credential decryption, WS reconnect, network monitor,
+        // Shizuku/ADB probing, and capability inspection strictly onto Dispatchers.IO so cold start stays snappy!
+        appScope.launch(Dispatchers.IO) {
+            AgentForegroundService.ensureChannels(appContext)
+            AdbPairingNotifier.ensureChannel(appContext)
+            val granted = Settings.canDrawOverlays(appContext)
+            _floatingOverlayGranted.value = granted
+            _floatingOverlayEnabled.value = prefsRepo.isFloatingOverlayPreferred() && granted
+            // Touch lazy localBackend so its asyncInit starts immediately on IO thread
+            localBackend
+            remoteBackend.startIfPaired()
+            networkMonitor.start()
+            registerShizukuListeners()
+            val shizukuRes = connectShizukuSidecar()
+            if (shizukuRes.isFailure && localAdbManager.state.value is LocalAdbState.Ready) {
+                localAdbManager.ensureConnected(force = false)
+            }
+            refreshCapabilities()
+        }
     }
 
-    fun updatePreferences(next: AppPreferences) {
-        _preferences.value = next
-        prefs.edit()
-            .putString(KEY_THEME, next.theme.name)
-            .putString(KEY_LOCALE, next.locale.tag)
-            .putBoolean(KEY_SENSITIVE_PLAIN, next.showSensitivePlaintext)
-            .putString(KEY_BACKEND, next.activeBackend.name)
-            .apply()
-    }
-
-    private fun loadPreferences(): AppPreferences {
-        val theme = runCatching { ThemeMode.valueOf(prefs.getString(KEY_THEME, ThemeMode.DARK.name)!!) }
-            .getOrDefault(ThemeMode.DARK)
-        val locale = AppLocaleMode.fromTag(prefs.getString(KEY_LOCALE, AppLocaleMode.SYSTEM.tag))
-        val plain = prefs.getBoolean(KEY_SENSITIVE_PLAIN, false)
-        val backend = runCatching { BackendKind.valueOf(prefs.getString(KEY_BACKEND, BackendKind.LOCAL.name)!!) }
-            .getOrDefault(BackendKind.LOCAL)
-        return AppPreferences(theme, locale, plain, backend)
+    private fun registerShizukuListeners() {
+        runCatching {
+            Shizuku.addBinderReceivedListenerSticky {
+                appScope.launch(Dispatchers.IO) {
+                    val st = ShizukuVirtualDisplayDriver.inspectShizukuState(appContext)
+                    if (st is ShizukuAccessState.Ready) {
+                        connectShizukuSidecar()
+                    } else {
+                        refreshCapabilities()
+                    }
+                }
+            }
+            Shizuku.addBinderDeadListener {
+                appScope.launch(Dispatchers.IO) { refreshCapabilities() }
+            }
+            Shizuku.addRequestPermissionResultListener { reqCode, grantResult ->
+                if (reqCode == ShizukuVirtualDisplayDriver.SHIZUKU_PERMISSION_REQUEST_CODE &&
+                    grantResult == PackageManager.PERMISSION_GRANTED
+                ) {
+                    appScope.launch(Dispatchers.IO) { connectShizukuSidecar() }
+                } else {
+                    appScope.launch(Dispatchers.IO) { refreshCapabilities() }
+                }
+            }
+        }.getOrNull()
     }
 
     companion object {
-        const val PREFS_NAME = "sokami_prefs"
-        const val KEY_LOCALE = "pref_locale"
-        private const val KEY_THEME = "pref_theme"
-        private const val KEY_SENSITIVE_PLAIN = "pref_sensitive_plain"
-        private const val KEY_BACKEND = "pref_backend"
-        private const val KEY_SAF_URI = "saf_tree_uri"
+        const val PREFS_NAME = AppPreferencesRepository.PREFS_NAME
+        const val KEY_LOCALE = AppPreferencesRepository.KEY_LOCALE
     }
 }
 
