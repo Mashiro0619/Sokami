@@ -52,6 +52,8 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"permissions">
   "permissions.risk.cancel": "Cancel",
   "permissions.risk.confirm": "Switch Mode",
 
+  "permissions.approval.domain": "Target domain: {domain}",
+  "permissions.approval.mcp": "MCP server: {server}",
   "permissions.approval.title": "Approval Required",
   "permissions.approval.externalTitle": "{agent} requests approval",
   "permissions.approval.runCommand": "Run {command}?",

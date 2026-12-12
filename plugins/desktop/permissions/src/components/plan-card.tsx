@@ -1,7 +1,7 @@
 // Plan Review Card registered into `conversation.item` for `key: "planProposal"`.
 // Built on official shadcn `Card`, `Collapsible`, `Textarea`, `Select`, `Separator`, and shared `Markdown`.
 
-import type { ApprovalId } from "@sokami/contracts";
+import { type ApprovalId, PromptTextLimits } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type { PermissionMode, PlanDecision } from "@sokami/host-permissions/protocol";
@@ -178,12 +178,16 @@ export function PlanCard({
                   <Textarea
                     rows={2}
                     aria-label={t("permissions.plan.feedbackLabel")}
+                    maxLength={PromptTextLimits.plan}
                     value={feedback}
                     disabled={disabled}
                     onChange={(e) => setFeedback(e.target.value)}
                     placeholder={t("permissions.plan.feedbackPlaceholder")}
                     className="min-h-14 resize-none text-xs"
                   />
+                  <span className="text-right text-xs text-muted-foreground tabular-nums">
+                    {feedback.length}/{PromptTextLimits.plan}
+                  </span>
                   {errorText !== null && <RowError className="mt-0">{errorText}</RowError>}
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="flex items-center gap-1.5 text-xs text-muted-foreground">

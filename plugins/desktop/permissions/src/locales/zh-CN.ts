@@ -46,6 +46,8 @@ export const zhCN = {
   "permissions.risk.cancel": "取消",
   "permissions.risk.confirm": "确认切换",
 
+  "permissions.approval.domain": "目标域名：{domain}",
+  "permissions.approval.mcp": "MCP 服务器：{server}",
   "permissions.approval.title": "等待权限确认",
   "permissions.approval.externalTitle": "{agent} 请求权限确认",
   "permissions.approval.runCommand": "运行 {command}？",

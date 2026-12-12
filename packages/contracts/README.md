@@ -117,6 +117,8 @@ Host 插件用它表示业务失败：`throw new SokamiError("session.not_found"
 
 ### 协议版本与类型登记
 
+`PromptTextLimits` 给出审批拒绝原因、澄清补充说明与计划反馈的 UTF-16 长度上限。Host 参数校验、桌面与 Web 输入框和计数提示共用这些数值。
+
 - `PROTOCOL_VERSION` 是 GUI 连接的协议版本，握手时两端比较，何时加一见[握手](../../docs/subsystems/protocol.md#握手)。
 - `Methods` 与 `Notifications` 是两个空接口，供各 Host 插件的 `protocol.ts` 用声明合并登记自己的方法与通知。它们只存在于类型层面。
 

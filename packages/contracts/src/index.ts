@@ -9,6 +9,9 @@ export type JsonObject = { [key: string]: JsonValue };
 /** Version of the GUI connection protocol; both ends compare it during the handshake. */
 export const PROTOCOL_VERSION = 1;
 
+/** String bounds in UTF-16 code units shared by RPC validation and native form controls. */
+export const PromptTextLimits = { denial: 1000, clarification: 4000, plan: 8000 } as const;
+
 /** Registry of RPC methods. Host plugins add their methods by declaration merging in `protocol.ts`. */
 // biome-ignore lint/suspicious/noEmptyInterface: filled in by declaration merging.
 export interface Methods {}

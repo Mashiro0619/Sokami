@@ -3,7 +3,7 @@
 // + `Button` size="sm"), keeping secondary options (`allow_session`, `allow_always`, deny reason) inside a quiet
 // trailing `DropdownMenu` and expanding a flat `CodeBlock` only for multiline, long, critical, external, or unsafe-char payloads.
 
-import type { ApprovalId, ClarificationId } from "@sokami/contracts";
+import { type ApprovalId, type ClarificationId, PromptTextLimits } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type {
@@ -129,7 +129,8 @@ function ApprovalCard({
   const [denyReason, setDenyReason] = useState("");
   const [reasonOpen, setReasonOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [criticalArmed, setCriticalArmed] = useState(false);
+  const [armedChoice, setArmedChoice] = useState<string | null>(null);
+  const criticalArmed = armedChoice === "allow_once";
   const [errorText, setErrorText] = useState<string | null>(null);
   const busyRef = useRef(false);
   const reasonInputRef = useRef<HTMLInputElement>(null);
@@ -142,7 +143,7 @@ function ApprovalCard({
   // Reset 2-step critical confirmation when switching to another queued approval or disconnecting.
   // biome-ignore lint/correctness/useExhaustiveDependencies: approval.id resets arm state when queue advances.
   useEffect(() => {
-    setCriticalArmed(false);
+    setArmedChoice(null);
   }, [approval.id, connected]);
 
   const handleMenuOpenChangeComplete = (open: boolean): void => {
@@ -156,7 +157,7 @@ function ApprovalCard({
     if (busyRef.current || !connected) return;
     busyRef.current = true;
     setBusy(true);
-    setCriticalArmed(false);
+    setArmedChoice(null);
     setErrorText(null);
     const trimmed = denyReason.trim();
     void onRespond({
@@ -182,6 +183,10 @@ function ApprovalCard({
   const submitExternalChoice = (choice: ExternalApprovalChoice): void => {
     const decision: ApprovalDecision =
       choice.kind === "reject" ? "deny" : choice.kind === "allow_always" ? "allow_always" : "allow_once";
+    if (approval.riskLevel === "critical" && choice.kind !== "reject" && armedChoice !== choice.id) {
+      setArmedChoice(choice.id);
+      return;
+    }
     submit(decision, choice.id);
   };
 
@@ -210,7 +215,8 @@ function ApprovalCard({
     targetPreview === targetPreview.trim().replace(/ +/g, " ");
   const hasMultiplePaths = !isShell && approval.paths !== undefined && approval.paths.length > 1;
   const isExternal = externalChoices !== null || approval.externalAgentName !== undefined;
-  const showCodePreview = !isCleanInlineTarget || isCritical || isExternal || hasMultiplePaths;
+  const showTargetPaths = approval.command !== undefined && (approval.paths?.length ?? 0) > 0;
+  const showCodePreview = !isCleanInlineTarget || isCritical || isExternal || hasMultiplePaths || showTargetPaths;
   const headline =
     approval.externalAgentName !== undefined
       ? t("permissions.approval.externalTitle", { agent: approval.externalAgentName })
@@ -237,7 +243,8 @@ function ApprovalCard({
             ? t("permissions.approval.allowAlwaysPath")
             : t("permissions.approval.allowAlwaysTool");
 
-  const hasPreviewContent = showCodePreview || approval.guardian !== undefined;
+  const hasPreviewContent =
+    showCodePreview || approval.guardian !== undefined || !!approval.domain || !!approval.mcpServer;
   const hasFooterContent = errorText !== null || reasonOpen;
 
   const leadingIcon = isCritical ? (
@@ -274,7 +281,7 @@ function ApprovalCard({
             </span>
           )}
         </ItemTitle>
-        <ItemDescription className="line-clamp-none text-xs leading-normal wrap-anywhere">
+        <ItemDescription className="line-clamp-none text-xs leading-normal wrap-anywhere whitespace-pre-wrap">
           {showInlineTargetInDesc ? (
             <>
               <span className="font-mono text-foreground/85 wrap-anywhere">{targetPreview}</span>
@@ -286,7 +293,7 @@ function ApprovalCard({
           )}
         </ItemDescription>
         {localizedDanger !== undefined && (
-          <p className="text-xs leading-normal text-destructive wrap-anywhere dark:text-destructive/90">
+          <p className="text-xs leading-normal text-destructive wrap-anywhere whitespace-pre-wrap dark:text-destructive/90">
             {localizedDanger}
           </p>
         )}
@@ -295,20 +302,48 @@ function ApprovalCard({
       {/* Show full command/path preview & guardian rationale BEFORE action buttons so users inspect before approving. */}
       {hasPreviewContent && (
         <div className="flex w-full flex-col gap-2 text-xs">
+          {isExternal && approval.summary !== targetPreview && approval.summary !== localizedReason && (
+            <p className="wrap-anywhere whitespace-pre-wrap">{approval.summary}</p>
+          )}
           {showCodePreview && (
             <CodeBlock
               size="sm"
               variant={isCritical ? "destructive" : "default"}
               className={cn(!isCritical && "bg-muted/50 ring-0")}
             >
-              <CodeBlockContent wrap className="max-h-28 group-data-[size=sm]/code-block:py-2">
+              <CodeBlockContent
+                wrap
+                dir="ltr"
+                className="max-h-28 group-data-[size=sm]/code-block:py-2 whitespace-break-spaces [tab-size:4]"
+              >
                 {targetPreview}
               </CodeBlockContent>
             </CodeBlock>
           )}
 
+          {showTargetPaths && (
+            <ul
+              dir="ltr"
+              className="max-h-28 list-disc overflow-auto pl-4 font-mono text-muted-foreground wrap-anywhere whitespace-break-spaces"
+            >
+              {approval.paths?.map((path, index) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: immutable approval targets can contain identical paths.
+                <li key={`${index}:${path}`}>{path}</li>
+              ))}
+            </ul>
+          )}
+          {approval.domain && (
+            <p className="wrap-anywhere whitespace-pre-wrap">
+              {t("permissions.approval.domain", { domain: approval.domain })}
+            </p>
+          )}
+          {approval.mcpServer && (
+            <p className="wrap-anywhere whitespace-pre-wrap">
+              {t("permissions.approval.mcp", { server: approval.mcpServer })}
+            </p>
+          )}
           {approval.guardian !== undefined && (
-            <p className="rounded-xl bg-muted/50 px-3 py-1.5 text-xs text-muted-foreground">
+            <p className="rounded-xl bg-muted/50 px-3 py-1.5 text-xs text-muted-foreground wrap-anywhere whitespace-pre-wrap">
               <span className="text-foreground">{t("permissions.approval.guardianNote")}</span>
               {approval.guardian.rationale}
             </p>
@@ -316,31 +351,37 @@ function ApprovalCard({
         </div>
       )}
 
-      <ItemActions className="ml-auto flex-wrap justify-end gap-2">
+      <ItemActions className="ml-auto max-w-full flex-wrap justify-end gap-2">
         {busySlow ? <Spinner className="size-3.5 text-muted-foreground" /> : null}
         {externalChoices !== null ? (
-          externalChoices.map((choice) => (
-            <Button
-              key={choice.id}
-              type="button"
-              size="sm"
-              variant={
-                choice.kind === "reject"
-                  ? isCritical
-                    ? "default"
-                    : "secondary"
-                  : choice.kind === "allow_always"
-                    ? "secondary"
+          externalChoices.map((choice) => {
+            const confirm = isCritical && choice.kind !== "reject" && armedChoice === choice.id;
+            return (
+              <Button
+                key={choice.id}
+                type="button"
+                size="sm"
+                className="h-auto min-h-7 max-w-full py-1 wrap-anywhere whitespace-normal"
+                variant={
+                  choice.kind === "reject"
+                    ? isCritical
+                      ? "default"
+                      : "secondary"
                     : isCritical
-                      ? "destructive"
-                      : "default"
-              }
-              disabled={disabled}
-              onClick={() => submitExternalChoice(choice)}
-            >
-              {choice.label}
-            </Button>
-          ))
+                      ? confirm
+                        ? "destructive-solid"
+                        : "destructive"
+                      : choice.kind === "allow_always"
+                        ? "secondary"
+                        : "default"
+                }
+                disabled={disabled}
+                onClick={() => submitExternalChoice(choice)}
+              >
+                {confirm ? `${t("permissions.approval.confirmCriticalAllow")} · ${choice.label}` : choice.label}
+              </Button>
+            );
+          })
         ) : (
           <>
             <Button
@@ -359,7 +400,7 @@ function ApprovalCard({
               disabled={disabled}
               onClick={() => {
                 if (isCritical && !criticalArmed) {
-                  setCriticalArmed(true);
+                  setArmedChoice("allow_once");
                   return;
                 }
                 submit("allow_once");
@@ -446,6 +487,7 @@ function ApprovalCard({
                 ref={reasonInputRef}
                 type="text"
                 aria-label={t("permissions.approval.denyInputLabel")}
+                maxLength={PromptTextLimits.denial}
                 value={denyReason}
                 disabled={disabled}
                 placeholder={t("permissions.approval.denyPlaceholder")}
@@ -464,6 +506,9 @@ function ApprovalCard({
                 }}
                 className="h-7 min-w-0 flex-1 px-3 text-xs"
               />
+              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                {denyReason.length}/{PromptTextLimits.denial}
+              </span>
               <Button
                 type="button"
                 size="sm"
@@ -678,24 +723,31 @@ function ClarificationCard({
                     </QuestionnaireChoices>
                   )}
                   {showInput && (
-                    <QuestionnaireInput
-                      disabled={disabled}
-                      value={customByQ[q.id] ?? ""}
-                      onChange={(e) => {
-                        const nextVal = e.target.value;
-                        const prevVal = customByQ[q.id] ?? "";
-                        setSkippedByQ((prev) => (prev[q.id] ? { ...prev, [q.id]: false } : prev));
-                        setCustomByQ((prev) => ({ ...prev, [q.id]: nextVal }));
-                        // Force QuestionnaireChoice to re-sync `selectedAnswerIds` when clearing custom input on a selected single-choice item.
-                        if (!multiple && selected.length > 0 && prevVal !== "" && nextVal === "") {
-                          setCustomEmptyEpoch((prev) => ({ ...prev, [q.id]: (prev[q.id] ?? 0) + 1 }));
-                        }
-                      }}
-                      onKeyDown={(e) => {
-                        if (isImeEvent(e)) e.stopPropagation();
-                      }}
-                      placeholder={t("permissions.clarification.customPlaceholder")}
-                    />
+                    <>
+                      <QuestionnaireInput
+                        aria-label={q.title}
+                        maxLength={PromptTextLimits.clarification}
+                        disabled={disabled}
+                        value={customByQ[q.id] ?? ""}
+                        onChange={(e) => {
+                          const nextVal = e.target.value;
+                          const prevVal = customByQ[q.id] ?? "";
+                          setSkippedByQ((prev) => (prev[q.id] ? { ...prev, [q.id]: false } : prev));
+                          setCustomByQ((prev) => ({ ...prev, [q.id]: nextVal }));
+                          // Force QuestionnaireChoice to re-sync `selectedAnswerIds` when clearing custom input on a selected single-choice item.
+                          if (!multiple && selected.length > 0 && prevVal !== "" && nextVal === "") {
+                            setCustomEmptyEpoch((prev) => ({ ...prev, [q.id]: (prev[q.id] ?? 0) + 1 }));
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (isImeEvent(e)) e.stopPropagation();
+                        }}
+                        placeholder={t("permissions.clarification.customPlaceholder")}
+                      />
+                      <span className="text-right text-xs text-muted-foreground tabular-nums">
+                        {(customByQ[q.id] ?? "").length}/{PromptTextLimits.clarification}
+                      </span>
+                    </>
                   )}
                   <QuestionnaireError className="mt-0 text-xs">
                     {q.required === true

@@ -1,4 +1,4 @@
-import type { ApprovalId, ClarificationId } from "@sokami/contracts";
+import { type ApprovalId, type ClarificationId, PromptTextLimits } from "@sokami/contracts";
 import type {
   ApprovalDecision,
   ClarificationAnswer,
@@ -153,18 +153,24 @@ function ClarificationCard({
                 </div>
               ) : null}
               {q.allowCustom !== false || !q.options || q.options.length === 0 ? (
-                <input
-                  type="text"
-                  aria-label={q.title}
-                  disabled={busy || !connected}
-                  value={custom[q.id] ?? ""}
-                  onChange={(e) => {
-                    setError(null);
-                    setCustom((prev) => ({ ...prev, [q.id]: e.target.value }));
-                  }}
-                  placeholder={t("clarify.customPlaceholder")}
-                  className="rounded-md border border-border bg-bg px-2.5 py-1.5 text-xs text-fg outline-none focus:border-accent disabled:opacity-50"
-                />
+                <>
+                  <input
+                    maxLength={PromptTextLimits.clarification}
+                    type="text"
+                    aria-label={q.title}
+                    disabled={busy || !connected}
+                    value={custom[q.id] ?? ""}
+                    onChange={(e) => {
+                      setError(null);
+                      setCustom((prev) => ({ ...prev, [q.id]: e.target.value }));
+                    }}
+                    placeholder={t("clarify.customPlaceholder")}
+                    className="rounded-md border border-border bg-bg px-2.5 py-1.5 text-xs text-fg outline-none focus:border-accent disabled:opacity-50"
+                  />
+                  <span className="text-right text-[11px] text-muted tabular-nums">
+                    {(custom[q.id] ?? "").length}/{PromptTextLimits.clarification}
+                  </span>
+                </>
               ) : null}
             </div>
           );
@@ -254,6 +260,7 @@ function PlanCard({
         type="text"
         aria-label={t("plan.feedbackPlaceholder")}
         disabled={busy || !connected}
+        maxLength={PromptTextLimits.plan}
         value={feedback}
         onChange={(e) => {
           setError(null);
@@ -262,6 +269,9 @@ function PlanCard({
         placeholder={t("plan.feedbackPlaceholder")}
         className="mt-2.5 w-full rounded-xl border border-border bg-bg px-3 py-1.5 text-xs text-fg outline-none focus:border-accent disabled:opacity-50"
       />
+      <div className="text-right text-[11px] text-muted tabular-nums">
+        {feedback.length}/{PromptTextLimits.plan}
+      </div>
       {error !== null ? (
         <p role="alert" className="mt-1.5 break-words text-[11px] text-danger">
           {error}
@@ -412,19 +422,30 @@ export function PromptsBar({
                 {t(RISK_KEY[item.riskLevel])}
               </span>
             </div>
-            <p className="mt-1.5 break-words text-fg">{item.summary}</p>
+            <p className="mt-1.5 wrap-anywhere whitespace-pre-wrap text-fg">{item.summary}</p>
             {localizedDanger ? (
-              <p className="mt-1 break-words rounded border border-danger/30 bg-danger-bg px-2 py-1 text-[11px] text-danger">
+              <p className="mt-1 wrap-anywhere whitespace-pre-wrap rounded border border-danger/30 bg-danger-bg px-2 py-1 text-[11px] text-danger">
                 {t("approval.dangerLabel", { reason: localizedDanger })}
               </p>
             ) : null}
             {item.command ? (
-              <div className="mt-1.5 max-h-32 overflow-auto rounded-md border border-border bg-bg px-2.5 py-1.5 font-mono text-[11px] text-fg">
+              <div
+                dir="ltr"
+                className="mt-1.5 max-h-32 overflow-auto rounded-md border border-border bg-bg px-2.5 py-1.5 font-mono text-[11px] text-fg wrap-anywhere whitespace-break-spaces [tab-size:4]"
+              >
                 {item.command}
               </div>
             ) : null}
             {item.paths && item.paths.length > 0 ? (
-              <div className="mt-1 break-all font-mono text-[11px] text-muted">{item.paths.join(", ")}</div>
+              <ul
+                dir="ltr"
+                className="mt-1 max-h-32 list-disc overflow-auto pl-4 font-mono text-[11px] text-muted wrap-anywhere whitespace-break-spaces"
+              >
+                {item.paths.map((path, index) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: immutable approval targets can contain identical paths.
+                  <li key={`${index}:${path}`}>{path}</li>
+                ))}
+              </ul>
             ) : null}
             {item.domain ? (
               <div className="mt-1 break-all font-mono text-[11px] text-muted">
@@ -436,9 +457,9 @@ export function PromptsBar({
                 {t("approval.mcpLabel", { server: item.mcpServer })}
               </div>
             ) : null}
-            <p className="mt-1 break-words text-muted">{localizedReason}</p>
+            <p className="mt-1 wrap-anywhere whitespace-pre-wrap text-muted">{localizedReason}</p>
             {item.guardian ? (
-              <p className="mt-1 break-words text-[11px] text-muted">
+              <p className="mt-1 wrap-anywhere whitespace-pre-wrap text-[11px] text-muted">
                 {t("approval.guardianLabel", { rationale: item.guardian.rationale })}
               </p>
             ) : null}
@@ -449,7 +470,9 @@ export function PromptsBar({
             ) : null}
 
             <div className="mt-3 flex flex-wrap items-center justify-end gap-1.5">
-              {remoteChoices && remoteChoices.length > 0 ? (
+              {isExternal && !remoteChoices?.length ? (
+                <p className="text-muted">{t("approval.desktopOnly")}</p>
+              ) : remoteChoices && remoteChoices.length > 0 ? (
                 (() => {
                   const anyChoiceArmed = remoteChoices.some(
                     (c) => c.kind !== "reject" && armedIds.has(`${item.id}:${c.id}`),
@@ -501,7 +524,7 @@ export function PromptsBar({
                           });
                           void respond("allow_once", ch.id);
                         }}
-                        className={`rounded-full px-3 py-1 disabled:opacity-50 ${
+                        className={`max-w-full rounded-full px-3 py-1 wrap-anywhere whitespace-pre-wrap disabled:opacity-50 ${
                           isReject
                             ? isCritical
                               ? anyChoiceArmed

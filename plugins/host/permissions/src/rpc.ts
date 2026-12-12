@@ -8,6 +8,7 @@ import {
   type ParamsOf,
   type PermissionRuleId,
   type ProjectId,
+  PromptTextLimits,
   type SessionId,
   SokamiError,
 } from "@sokami/contracts";
@@ -60,7 +61,7 @@ const respondApprovalSchema: z.ZodType<ParamsOf<"approval/respond">> = z.strictO
   choiceId: z.string().min(1).max(128).exactOptional(),
   ruleScope: z.enum(["global", "project"]).exactOptional(),
   customPrefix: z.array(z.string().min(1).max(200)).min(1).max(16).exactOptional(),
-  reason: z.string().max(1000).exactOptional(),
+  reason: z.string().max(PromptTextLimits.denial).exactOptional(),
 });
 
 const respondClarificationSchema: z.ZodType<ParamsOf<"clarification/respond">> = z.strictObject({
@@ -70,7 +71,7 @@ const respondClarificationSchema: z.ZodType<ParamsOf<"clarification/respond">> =
       z.strictObject({
         questionId: z.string().min(1).max(64),
         selected: z.array(z.string().min(1).max(200)).max(12),
-        customText: z.string().max(4000).exactOptional(),
+        customText: z.string().max(PromptTextLimits.clarification).exactOptional(),
         skipped: z.boolean().exactOptional(),
       }),
     )
@@ -81,7 +82,7 @@ const respondClarificationSchema: z.ZodType<ParamsOf<"clarification/respond">> =
 const respondPlanSchema: z.ZodType<ParamsOf<"plan/respond">> = z.strictObject({
   planId: approvalId,
   decision: z.enum(["execute_keep_context", "execute_clear_context", "revise"]),
-  feedback: z.string().max(8000).exactOptional(),
+  feedback: z.string().max(PromptTextLimits.plan).exactOptional(),
   nextMode: execMode.exactOptional(),
 });
 
