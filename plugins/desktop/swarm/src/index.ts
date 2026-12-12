@@ -14,6 +14,7 @@ import type { GitIntegrateStrategy } from "@sokami/host-git/protocol";
 import type {} from "@sokami/host-swarm/protocol";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { resolveRootSessionId } from "@sokami/ui-desktop/lib/format";
+import { BOARD_PAGE_SIZE, createBoardDrafts, mergeBoard } from "@sokami/ui-desktop/lib/message-board";
 import { z } from "zod";
 import { SwarmComposerBadge } from "./components/swarm-composer-badge.tsx";
 import { SwarmPanelTab, type SwarmPanelTabDeps } from "./components/swarm-panel-tab.tsx";
@@ -132,7 +133,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     const seq = (bgFetchSeqByRoot.get(rootId) ?? 0) + 1;
     bgFetchSeqByRoot.set(rootId, seq);
     try {
-      const res = await host.request("swarm/get", { rootSessionId: rootId });
+      const res = await host.request("swarm/get", { rootSessionId: rootId, messageLimit: BOARD_PAGE_SIZE });
       if (!alive || bgFetchSeqByRoot.get(rootId) !== seq) return;
       store.cacheSnapshot(rootId, res.snapshot);
     } catch {
@@ -152,10 +153,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       store.setLoading(true);
     }
     try {
-      const res = await host.request("swarm/get", { rootSessionId: rootId });
+      const res = await host.request("swarm/get", { rootSessionId: rootId, messageLimit: BOARD_PAGE_SIZE });
       if (!alive || seq !== fetchSeq || currentRootSessionId() !== rootId) return;
       bgFetchSeqByRoot.set(rootId, (bgFetchSeqByRoot.get(rootId) ?? 0) + 1);
-      store.setSnapshot(rootId, res.snapshot);
+      store.setSnapshot(rootId, mergeBoard(store.get().snapshot, res.snapshot));
     } catch (error) {
       if (!alive || seq !== fetchSeq || currentRootSessionId() !== rootId) return;
       store.setError(errorMessage(error));
@@ -382,9 +383,25 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         throw error;
       }
     },
-    onPostMessage: async (swarmId, body) => {
+    sessionsSource: sessions.listSource,
+    drafts: createBoardDrafts("desktop", () => window.sessionStorage, reportError),
+    onEarlier: async (swarmId, beforeSeq) => {
+      const root = currentRootSessionId();
       try {
-        const res = await host.request("swarm/postMessage", { swarmId, body });
+        const { snapshot } = await host.request("swarm/get", { swarmId, beforeSeq, messageLimit: BOARD_PAGE_SIZE });
+        if (!alive || currentRootSessionId() !== root || store.get().snapshot?.team.id !== swarmId) return;
+        const current = store.get().snapshot;
+        if (!snapshot) throw new Error(i18n.t("swarm.board.unavailable"));
+        const merged = mergeBoard(current, snapshot, beforeSeq);
+        if (merged !== current) store.setSnapshot(root, merged);
+      } catch (error) {
+        reportError(error);
+        throw error;
+      }
+    },
+    onPostMessage: async (swarmId, body, requestId) => {
+      try {
+        const res = await host.request("swarm/postMessage", { swarmId, body, requestId });
         if (!alive) return false;
         await refresh({ silent: true });
         if (!alive) return false;

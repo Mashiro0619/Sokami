@@ -10,6 +10,7 @@ import type {
   ManagedWorktreeIntegrateResult,
 } from "@sokami/host-git/protocol";
 import type { ModelProvider } from "@sokami/host-models/protocol";
+import type { SessionSummary } from "@sokami/host-sessions/protocol";
 import type { SwarmMemberState, SwarmMessage, SwarmTaskStatus } from "@sokami/host-swarm/protocol";
 import type { Source } from "@sokami/store";
 import { Alert, AlertAction, AlertDescription } from "@sokami/ui-desktop/components/alert";
@@ -34,7 +35,10 @@ import { Textarea } from "@sokami/ui-desktop/components/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { ConfirmDialog } from "@sokami/ui-desktop/composed/confirm-dialog";
 import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
+import { renderBodyWithMentions } from "@sokami/ui-desktop/composed/mention-text";
+import { useBoardDraft, useMessageBoard } from "@sokami/ui-desktop/hooks/use-message-board";
 import { primaryEnter, shortcutLabel } from "@sokami/ui-desktop/lib/keyboard";
+import { type BoardDrafts, boardWorkspaces } from "@sokami/ui-desktop/lib/message-board";
 import {
   AlertTriangle,
   Check,
@@ -53,7 +57,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { SwarmPanelSubTab, SwarmViewState } from "../store.ts";
 import { AddMemberDialog, type AddMemberPayload, type ModelOption, WorktreeReviewDialog } from "./swarm-dialogs.tsx";
 
@@ -73,7 +77,10 @@ export interface SwarmPanelTabDeps {
     name: string,
     opts: { cleanupWorktree: boolean; force: boolean },
   ) => Promise<void>;
-  readonly onPostMessage: (swarmId: SwarmId, body: string) => Promise<boolean>;
+  readonly sessionsSource: Source<readonly SessionSummary[]>;
+  readonly drafts: BoardDrafts;
+  readonly onEarlier: (swarmId: SwarmId, beforeSeq: number) => Promise<void>;
+  readonly onPostMessage: (swarmId: SwarmId, body: string, requestId: string) => Promise<boolean>;
   readonly onCreateTask: (
     swarmId: SwarmId,
     input: { title: string; description?: string; sliceTarget?: string; assignee?: string | null },
@@ -103,9 +110,7 @@ export interface SwarmPanelTabDeps {
 }
 
 const UNASSIGNED_VALUE = "__unassigned__";
-const MENTION_TOKEN_RE = /(?<![a-zA-Z0-9._%+-])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,23})(?![a-zA-Z0-9_/-])/gu;
 const TASK_STATUSES: readonly SwarmTaskStatus[] = ["pending", "in_progress", "blocked", "done", "failed"];
-const NEAR_BOTTOM_PX = 48;
 
 function isImeComposing(event: KeyboardEvent): boolean {
   return event.nativeEvent.isComposing || event.keyCode === 229;
@@ -117,141 +122,6 @@ function formatClock(timestamp: number): string {
   const mm = String(date.getMinutes()).padStart(2, "0");
   const ss = String(date.getSeconds()).padStart(2, "0");
   return `${hh}:${mm}:${ss}`;
-}
-
-function renderPlainSegment(
-  segment: string,
-  baseOffset: number,
-  activeMentions: ReadonlySet<string>,
-  nodes: ReactNode[],
-): void {
-  let cursor = 0;
-  for (const match of segment.matchAll(MENTION_TOKEN_RE)) {
-    const start = match.index ?? 0;
-    const raw = match[0];
-    const token = (match[1] ?? "").toLowerCase();
-    if (start > cursor) {
-      nodes.push(<span key={`t:${baseOffset + cursor}`}>{segment.slice(cursor, start)}</span>);
-    }
-    const isMention = activeMentions.has(token);
-    const isGlobal = isMention && (token === "all" || token === "coordinator");
-    if (isMention) {
-      nodes.push(
-        <span
-          key={`m:${baseOffset + start}:${token}`}
-          className={
-            isGlobal
-              ? "inline-flex items-center rounded bg-primary/15 px-1 font-mono text-xs font-medium text-primary"
-              : "inline-flex items-center rounded bg-muted px-1 font-mono text-xs font-medium text-foreground"
-          }
-        >
-          {raw}
-        </span>,
-      );
-    } else {
-      nodes.push(<span key={`p:${baseOffset + start}`}>{raw}</span>);
-    }
-    cursor = start + raw.length;
-  }
-  if (cursor < segment.length) {
-    nodes.push(<span key={`t:${baseOffset + cursor}`}>{segment.slice(cursor)}</span>);
-  }
-}
-
-/** Highlights genuine `@mentions` while keeping fenced code blocks, inline backtick spans, emails, and `@scope/pkg` intact. */
-function renderBodyWithMentions(body: string, messageMentions: readonly string[]): ReactNode {
-  const mentionSet = new Set(messageMentions.map((m) => m.toLowerCase()));
-  const nodes: ReactNode[] = [];
-  const lines = body.split(/\r?\n/u);
-  let fenceChar = "";
-  let fenceLen = 0;
-  let offset = 0;
-
-  for (let li = 0; li < lines.length; li += 1) {
-    const line = lines[li] ?? "";
-    const lineStart = offset;
-    offset += line.length + 1;
-    const suffix = li < lines.length - 1 ? "\n" : "";
-    const trimmed = line.replace(/^ {0,3}/u, "");
-
-    if (fenceLen > 0) {
-      const closeMatch = fenceChar === "`" ? /^(`{3,})[ \t]*$/u.exec(trimmed) : /^(~{3,})[ \t]*$/u.exec(trimmed);
-      if (closeMatch !== null && (closeMatch[1]?.length ?? 0) >= fenceLen) {
-        fenceChar = "";
-        fenceLen = 0;
-      }
-      nodes.push(
-        <span key={`f:${lineStart}`} className="font-mono text-xs">
-          {line}
-          {suffix}
-        </span>,
-      );
-      continue;
-    }
-
-    const openBacktick = /^(`{3,})[^`]*$/u.exec(trimmed);
-    const openTilde = openBacktick === null ? /^(~{3,}).*$/u.exec(trimmed) : null;
-    if (openBacktick !== null || openTilde !== null) {
-      fenceChar = openBacktick !== null ? "`" : "~";
-      fenceLen = (openBacktick?.[1] ?? openTilde?.[1] ?? "```").length;
-      nodes.push(
-        <span key={`fo:${lineStart}`} className="font-mono text-xs">
-          {line}
-          {suffix}
-        </span>,
-      );
-      continue;
-    }
-
-    // Inline matching-count backtick spans preserved verbatim without mention highlighting.
-    let i = 0;
-    let plainStart = 0;
-    while (i < line.length) {
-      if (line[i] !== "`") {
-        i += 1;
-        continue;
-      }
-      let runEnd = i;
-      while (runEnd < line.length && line[runEnd] === "`") runEnd += 1;
-      const tickCount = runEnd - i;
-      let closeIdx = -1;
-      let j = runEnd;
-      while (j < line.length) {
-        if (line[j] !== "`") {
-          j += 1;
-          continue;
-        }
-        let cEnd = j;
-        while (cEnd < line.length && line[cEnd] === "`") cEnd += 1;
-        if (cEnd - j === tickCount) {
-          closeIdx = cEnd;
-          break;
-        }
-        j = cEnd;
-      }
-      if (closeIdx !== -1) {
-        if (i > plainStart) {
-          renderPlainSegment(line.slice(plainStart, i), lineStart + plainStart, mentionSet, nodes);
-        }
-        nodes.push(
-          <code key={`c:${lineStart + i}`} className="rounded bg-muted px-0.5 font-mono text-xs">
-            {line.slice(i, closeIdx)}
-          </code>,
-        );
-        i = closeIdx;
-        plainStart = closeIdx;
-      } else {
-        i = runEnd;
-      }
-    }
-    if (plainStart < line.length) {
-      renderPlainSegment(line.slice(plainStart), lineStart + plainStart, mentionSet, nodes);
-    }
-    if (suffix !== "") {
-      nodes.push(<span key={`nl:${lineStart + line.length}`}>{"\n"}</span>);
-    }
-  }
-  return nodes;
 }
 
 function memberStateLabel(t: Translate, state: SwarmMemberState): string {
@@ -303,6 +173,7 @@ function senderRoleLabel(t: Translate, msg: SwarmMessage): string {
 
 export function SwarmPanelTab({
   active,
+  scope,
   deps,
   useSource,
 }: PanelTabComponentProps & { readonly deps: SwarmPanelTabDeps }) {
@@ -319,8 +190,7 @@ export function SwarmPanelTab({
   const [titleDraft, setTitleDraft] = useState("");
   const [savingTitle, setSavingTitle] = useState(false);
 
-  const [draftMessage, setDraftMessage] = useState("");
-  const [sendingMessage, setSendingMessage] = useState(false);
+  const sessions = useSource(deps.sessionsSource);
 
   // Bind every modal/confirm action to the explicit `swarmId` (and member name / task ID) active when opened!
   const [addTeamId, setAddTeamId] = useState<SwarmId | null>(null);
@@ -348,8 +218,7 @@ export function SwarmPanelTab({
   const [busyTasks, setBusyTasks] = useState<ReadonlySet<SwarmTaskId>>(() => new Set());
 
   const [boardScrollHost, setBoardScrollHost] = useState<HTMLDivElement | null>(null);
-  const shouldStickBottomRef = useRef(true);
-  const lastScrolledTeamRef = useRef<SwarmId | null>(null);
+
   const messageInputRef = useRef<HTMLTextAreaElement>(null);
   const activeRootRef = useRef<SessionId | null>(view.rootSessionId);
   const activeTeamIdRef = useRef<SwarmId | null>(view.snapshot?.team.id ?? null);
@@ -385,8 +254,6 @@ export function SwarmPanelTab({
     setDeleteTaskRef(null);
     setNewTaskOpen(false);
     setNewTaskAssignee(UNASSIGNED_VALUE);
-    setDraftMessage("");
-    shouldStickBottomRef.current = true;
   }, [view.rootSessionId, currentTeamId]);
 
   // Automatically close mutating dialogs if the active team transitions to `closed`.
@@ -400,43 +267,27 @@ export function SwarmPanelTab({
     setNewTaskOpen(false);
   }, [currentTeamClosed]);
 
-  // Track user scroll position on the message board so reading history is never yanked back to bottom.
-  useEffect(() => {
-    if (boardScrollHost === null) return;
-    const viewport = boardScrollHost.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]');
-    if (viewport === null) return;
-    const onScroll = (): void => {
-      const distance = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
-      shouldStickBottomRef.current = distance <= NEAR_BOTTOM_PX;
-    };
-    viewport.addEventListener("scroll", onScroll, { passive: true });
-    return () => {
-      viewport.removeEventListener("scroll", onScroll);
-    };
-  }, [boardScrollHost]);
-
   const messages = snapshot?.messages ?? [];
   const effectiveMemberFilter =
     view.memberFilter === "all" || messages.some((m) => m.senderName === view.memberFilter) ? view.memberFilter : "all";
-  const lastVisibleSeq = useMemo(() => {
-    if (effectiveMemberFilter === "all") return messages[messages.length - 1]?.seq ?? 0;
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      const msg = messages[i];
-      if (msg !== undefined && msg.senderName === effectiveMemberFilter) return msg.seq;
-    }
-    return 0;
-  }, [messages, effectiveMemberFilter]);
-
-  useEffect(() => {
-    if (!active || view.activeTab !== "board" || currentTeamId === null || lastVisibleSeq === 0) return;
-    const viewport = boardScrollHost?.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]');
-    if (viewport === null || viewport === undefined) return;
-    const teamChanged = lastScrolledTeamRef.current !== currentTeamId;
-    if (teamChanged || shouldStickBottomRef.current) {
-      viewport.scrollTop = viewport.scrollHeight;
-      lastScrolledTeamRef.current = currentTeamId;
-    }
-  }, [active, boardScrollHost, view.activeTab, currentTeamId, lastVisibleSeq]);
+  const { text: draftMessage, sending: sendingMessage } = useBoardDraft(deps.drafts, currentTeamId);
+  const filteredMessages = useMemo(
+    () => (effectiveMemberFilter === "all" ? messages : messages.filter((m) => m.senderName === effectiveMemberFilter)),
+    [messages, effectiveMemberFilter],
+  );
+  const board = useMessageBoard({
+    id: currentTeamId,
+    active: active && view.activeTab === "board",
+    rows: filteredMessages,
+    viewport: boardScrollHost?.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]') ?? null,
+  });
+  const workspaces = useMemo(
+    () =>
+      view.activeTab === "roster" && snapshot
+        ? boardWorkspaces(snapshot.members, sessions, snapshot.team.projectId, scope.projectPath)
+        : [],
+    [sessions, snapshot, scope.projectPath, view.activeTab],
+  );
 
   const liveKillMember =
     killTargetRef !== null && snapshot !== null && snapshot.team.id === killTargetRef.swarmId
@@ -585,8 +436,6 @@ export function SwarmPanelTab({
     stats.taskCounts.failed;
 
   const senderNames = Array.from(new Set(messages.map((m) => m.senderName)));
-  const filteredMessages =
-    effectiveMemberFilter === "all" ? messages : messages.filter((m) => m.senderName === effectiveMemberFilter);
 
   const filteredTasks =
     view.taskStatusFilter === "all" ? tasks : tasks.filter((item) => item.status === view.taskStatusFilter);
@@ -634,27 +483,15 @@ export function SwarmPanelTab({
   const insertMention = (mention: string): void => {
     if (sendingMessage || isClosed) return;
     const token = `@${mention} `;
-    setDraftMessage((prev) => {
-      if (prev.length === 0 || prev.endsWith(" ") || prev.endsWith("\n")) return `${prev}${token}`;
-      return `${prev} ${token}`;
-    });
+    const separator = draftMessage.length > 0 && !/\s$/u.test(draftMessage) ? " " : "";
+    deps.drafts.edit(team.id, draftMessage + separator + token);
     messageInputRef.current?.focus();
   };
 
   const handleSendMessage = async (): Promise<void> => {
-    const body = draftMessage.trim();
-    if (body.length === 0 || isClosed || sendingMessage) return;
-    const targetTeamId = team.id;
-    setSendingMessage(true);
-    try {
-      const ok = await deps.onPostMessage(targetTeamId, body);
-      if (ok && activeTeamIdRef.current === targetTeamId) {
-        shouldStickBottomRef.current = true;
-        setDraftMessage("");
-      }
-    } finally {
-      setSendingMessage(false);
-    }
+    if (isClosed || !connected) return;
+    const ok = await deps.drafts.send(team.id, (body, requestId) => deps.onPostMessage(team.id, body, requestId));
+    if (ok && activeTeamIdRef.current === team.id) board.follow();
   };
 
   const handleSaveTitle = async (): Promise<void> => {
@@ -702,7 +539,7 @@ export function SwarmPanelTab({
     }
   };
 
-  const isTruncated = snapshot.hasMoreMessages === true || stats.messageCount > messages.length;
+  const beforeSeq = snapshot.hasMoreMessages ? messages[0]?.seq : undefined;
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background" data-swarm-panel="true">
@@ -899,10 +736,21 @@ export function SwarmPanelTab({
                 ))}
               </SelectContent>
             </Select>
-            {isTruncated ? (
-              <span className="truncate text-xs text-muted-foreground">
-                {t("swarm.board.truncatedNotice", { shown: messages.length, total: stats.messageCount })}
-              </span>
+            {beforeSeq !== undefined ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                disabled={board.loading}
+                title={t("swarm.board.truncatedNotice", { shown: messages.length, total: stats.messageCount })}
+                onClick={() => void board.earlier(() => deps.onEarlier(team.id, beforeSeq))}
+              >
+                {board.loading ? <Spinner className="size-3" /> : null}
+                {board.failed ? t("swarm.action.retry") : t("swarm.board.earlier")}
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {messages.length}/{stats.messageCount}
+                </span>
+              </Button>
             ) : null}
           </div>
 
@@ -917,38 +765,51 @@ export function SwarmPanelTab({
                   </EmptyHeader>
                 </Empty>
               ) : (
-                <div className="flex flex-col gap-2">
-                  {filteredMessages.map((msg) => (
-                    <div
-                      key={msg.id}
-                      data-swarm-message={msg.seq}
-                      className={
-                        msg.senderKind === "user"
-                          ? "rounded-xl bg-primary/6 px-3 py-2 ring-1 ring-primary/20"
-                          : msg.senderKind === "system"
-                            ? "rounded-xl bg-muted/40 px-3 py-1.5 ring-1 ring-foreground/6"
-                            : "rounded-xl bg-card px-3 py-2 ring-1 ring-foreground/7"
-                      }
-                    >
-                      <div className="mb-1 flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <span className="truncate font-mono text-xs font-medium">@{msg.senderName}</span>
-                          <Badge
-                            variant={msg.senderKind === "user" ? "default" : "secondary"}
-                            className="h-5 px-1.5 text-[11px] leading-none font-normal"
-                          >
-                            {senderRoleLabel(t, msg)}
-                          </Badge>
+                <div className="relative w-full" style={{ height: board.total, overflowAnchor: "none" }}>
+                  {board.virtual.getVirtualItems().map((row) => {
+                    const msg = filteredMessages[row.index];
+                    if (!msg) return null;
+                    return (
+                      <div
+                        key={msg.id}
+                        ref={board.virtual.measureElement}
+                        data-index={row.index}
+                        data-swarm-message={msg.seq}
+                        style={{
+                          position: "absolute",
+                          top: 0,
+                          left: 0,
+                          width: "100%",
+                          transform: `translateY(${row.start}px)`,
+                        }}
+                        className={
+                          msg.senderKind === "user"
+                            ? "rounded-xl bg-primary/6 px-3 py-2 ring-1 ring-primary/20"
+                            : msg.senderKind === "system"
+                              ? "rounded-xl bg-muted/40 px-3 py-1.5 ring-1 ring-foreground/6"
+                              : "rounded-xl bg-card px-3 py-2 ring-1 ring-foreground/7"
+                        }
+                      >
+                        <div className="mb-1 flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span className="truncate font-mono text-xs font-medium">@{msg.senderName}</span>
+                            <Badge
+                              variant={msg.senderKind === "user" ? "default" : "secondary"}
+                              className="h-5 px-1.5 text-[11px] leading-none font-normal"
+                            >
+                              {senderRoleLabel(t, msg)}
+                            </Badge>
+                          </div>
+                          <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
+                            #{msg.seq} · {formatClock(msg.createdAt)}
+                          </span>
                         </div>
-                        <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
-                          #{msg.seq} · {formatClock(msg.createdAt)}
-                        </span>
+                        <div className="text-xs leading-relaxed break-words whitespace-pre-wrap">
+                          {renderBodyWithMentions(msg.body, msg.mentions)}
+                        </div>
                       </div>
-                      <div className="text-xs leading-relaxed break-words whitespace-pre-wrap">
-                        {renderBodyWithMentions(msg.body, msg.mentions)}
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </ScrollArea>
@@ -987,7 +848,7 @@ export function SwarmPanelTab({
               ref={messageInputRef}
               aria-label={t("swarm.board.inputLabel")}
               value={draftMessage}
-              onChange={(e) => setDraftMessage(e.target.value)}
+              onChange={(e) => deps.drafts.edit(team.id, e.target.value)}
               placeholder={isClosed ? t("swarm.board.inputPlaceholderClosed") : t("swarm.board.inputPlaceholder")}
               rows={2}
               disabled={isClosed || sendingMessage}
@@ -1021,7 +882,22 @@ export function SwarmPanelTab({
         <TabsContent value="roster" className="flex min-h-0 flex-1 flex-col">
           <ScrollArea className="min-h-0 flex-1 px-3 py-2">
             <div className="flex flex-col gap-2">
+              {workspaces.length > 0 ? (
+                <section className="space-y-1.5 border-b border-border pb-2 text-xs">
+                  <h3 className="font-medium">{t("swarm.roster.occupants")}</h3>
+                  {workspaces.map((group) => (
+                    <div key={group.key} className="space-y-0.5">
+                      <p className="break-words">
+                        <span className="mr-2 font-medium">{group.branch ?? t(`swarm.roster.${group.kind}`)}</span>
+                        {group.names.map((name) => `@${name}`).join(" · ")}
+                      </p>
+                      {group.path ? <p className="break-all font-mono text-muted-foreground">{group.path}</p> : null}
+                    </div>
+                  ))}
+                </section>
+              ) : null}
               {members.map((member) => {
+                const binding = workspaces.find((g) => g.names.includes(member.name));
                 const isActionBusy = busyMembers.has(`${team.id}:${member.name}`);
                 const canSwitchModel =
                   !isClosed && !isActionBusy && (member.state === "waiting" || member.state === "stopped");
@@ -1164,7 +1040,9 @@ export function SwarmPanelTab({
                         ) : null}
                       </div>
 
-                      {member.worktreePath !== null ? (
+                      {member.worktreePath !== null &&
+                      (member.state === "killed" ||
+                        (binding?.kind === "worktree" && binding.path === member.worktreePath)) ? (
                         <Tooltip>
                           <TooltipTrigger
                             render={
@@ -1185,9 +1063,13 @@ export function SwarmPanelTab({
                           />
                           <TooltipContent>{t("swarm.roster.inspectWorktree")}</TooltipContent>
                         </Tooltip>
-                      ) : (
-                        <span className="text-xs text-muted-foreground">{t("swarm.roster.workspaceInherit")}</span>
-                      )}
+                      ) : binding ? (
+                        <span className="text-xs text-muted-foreground">
+                          {binding.names.length > 1 && binding.kind !== "unknown"
+                            ? t("swarm.roster.workspaceInherit")
+                            : (binding.branch ?? t(`swarm.roster.${binding.kind}`))}
+                        </span>
+                      ) : null}
                     </div>
                   </div>
                 );

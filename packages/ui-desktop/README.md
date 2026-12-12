@@ -496,6 +496,7 @@ variant: {
 
 - 分段控件用 `ToggleGroup` 的单选形态。方向键在段之间移动焦点，`Space` 或 `Enter` 选中；选中的段再按一次会得到空值，调用方忽略空值，保证总有一段选中。这是按 Base UI 的行为写的，没有经过探针，实现时确认。
 - `ToggleGroup` 的多选形态（`multiple`）与 `Combobox` 的多选内嵌形态（`multiple`、`inline`）：第一次用到它们的是 v0.1.0 W06 的模型页，在构建后的应用里经调试协议操作过。多选的 `ToggleGroup`：点一段或在它上面按 `Space`、`Enter` 切换这一段的 `aria-pressed`，方向键在段之间移动焦点，整个组是一个 Tab 停靠点；空值是合法的取值，不忽略。多选内嵌的 `Combobox`（另传 `open`）：列表直接排在容器里，焦点留在输入框，`↑` `↓` 移动高亮并把高亮项滚入视野，`Enter` 或点击切换一项的 `aria-selected`；勾选一项后组件会清空输入框（`onInputValueChange` 的 `reason` 是 `"input-clear"`），要保留搜索词的调用方忽略这一次；`filteredItems` 可以由调用方给出，被过滤掉的项保持选中。列表自己的滚动条是隐藏的，要可见的滚动条时在外面包一个滚动容器并让列表不限高。选中的样式和读屏报出的状态没有人看过、听过。
+- 桌面和 Web 消息板共用 `useMessageBoard` 的动态高度虚拟列表、`lib/message-board` 的连续分页合并和本机草稿。调用方提供团队身份、会话绑定和已记录提及，`composed/mention-text` 负责跳过代码与邮箱。
 - 桌面对话用 `message-scroller` 管理滚动视口、定位和可访问名称，`useVirtualRows` 以 `anchorEnd` 启用动态行高、向前翻页时的位置保持和贴底跟随。虚拟化时不要同时启用 `message-scroller` 自身的 `autoScroll`。固定行高的文件树和标签栏保持默认起始端定位。
 - 探针页面里放过、在引擎里读过 DOM 与计算样式的组件是 Button、Card、Switch、Tabs、Alert、Dialog、Popover、DropdownMenu、对话滚动容器、toast。Tooltip、ContextMenu、Select、Combobox、ScrollArea、ToggleGroup 等只确认了类型检查、lint 与构建通过，表里关于它们的行为是按组件库的文档写的。
 - `alert-dialog` 同时带 `data-sokami-modal-blocking=""` 标记不可经遮罩关闭的阻塞确认框；全部 7 类 Positioner 浮层（`tooltip`、`hover-card`、`popover`、`dropdown-menu`、`select`、`context-menu`、`combobox`）共用 `DEFAULT_COLLISION_PADDING`（`top: 36`），避开 Windows 32px `titleBarOverlay` 系统按钮区。

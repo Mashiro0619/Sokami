@@ -20,6 +20,7 @@ import type {
 import type { Project } from "@sokami/host-projects/protocol";
 import type { SessionSummary } from "@sokami/host-sessions/protocol";
 import type { SwarmSnapshot, SwarmTaskStatus } from "@sokami/host-swarm/protocol";
+import { BOARD_PAGE_SIZE, createBoardDrafts, mergeBoard } from "@sokami/ui-desktop/lib/message-board";
 import {
   Languages,
   Loader2,
@@ -268,6 +269,15 @@ export function App() {
   const t = useMemo(() => createTranslator(locale), [locale]);
   tRef.current = t;
 
+  const boardDrafts = useMemo(
+    () =>
+      createBoardDrafts(
+        creds?.serverOrigin ?? "",
+        () => window.sessionStorage,
+        (error) => setBannerError(error instanceof Error ? error.message : String(error)),
+      ),
+    [creds?.serverOrigin],
+  );
   const drafts = useMemo(
     () =>
       createWebDrafts(
@@ -405,9 +415,9 @@ export function App() {
     const seq = ++swarmSeqRef.current;
     setSwarmState("loading");
     try {
-      const res = await client.request("swarm/get", { rootSessionId: sessionId });
+      const res = await client.request("swarm/get", { rootSessionId: sessionId, messageLimit: BOARD_PAGE_SIZE });
       if (clientRef.current !== client || seq !== swarmSeqRef.current || activeSessionRef.current !== sessionId) return;
-      setSwarm(res.snapshot);
+      setSwarm((current) => mergeBoard(current, res.snapshot));
       setSwarmState("ready");
     } catch {
       if (clientRef.current !== client || seq !== swarmSeqRef.current || activeSessionRef.current !== sessionId) return;
@@ -1583,18 +1593,41 @@ export function App() {
                   throw error;
                 }
               }}
-              onPostMessage={async (swarmId: SwarmId, body: string) => {
+              drafts={boardDrafts}
+              sessions={sessions}
+              projectPath={projects.find((p) => p.id === swarm?.team.projectId)?.path ?? null}
+              onEarlier={async (swarmId, beforeSeq) => {
                 const client = clientRef.current;
                 const capturedId = activeSession.id;
-                if (client === null) return;
+                if (!client) throw new Error(t("swarm.loadFailed"));
                 try {
-                  await client.request("swarm/postMessage", { swarmId, body });
+                  const { snapshot } = await client.request("swarm/get", {
+                    swarmId,
+                    beforeSeq,
+                    messageLimit: BOARD_PAGE_SIZE,
+                  });
+                  if (clientRef.current !== client || activeSessionRef.current !== capturedId) return;
+                  if (!snapshot) throw new Error(t("swarm.loadFailed"));
+                  setSwarm((current) => mergeBoard(current, snapshot, beforeSeq));
                 } catch (error) {
-                  setBannerError(error instanceof Error ? error.message : String(error));
+                  if (clientRef.current === client && activeSessionRef.current === capturedId)
+                    setBannerError(error instanceof Error ? error.message : String(error));
                   throw error;
                 }
-                // Refresh snapshot asynchronously without causing `SwarmView` to retain a sent draft if refresh fails.
+              }}
+              onPostMessage={async (swarmId: SwarmId, body: string, requestId: string) => {
+                const client = clientRef.current;
+                const capturedId = activeSession.id;
+                if (client === null) return false;
+                try {
+                  await client.request("swarm/postMessage", { swarmId, body, requestId });
+                } catch (error) {
+                  if (clientRef.current === client && activeSessionRef.current === capturedId)
+                    setBannerError(error instanceof Error ? error.message : String(error));
+                  return false;
+                }
                 void refreshSwarm(client, capturedId);
+                return true;
               }}
               onUpdateTask={async (swarmId: SwarmId, taskId: SwarmTaskId, status: SwarmTaskStatus) => {
                 const client = clientRef.current;
