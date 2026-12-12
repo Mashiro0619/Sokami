@@ -1,6 +1,5 @@
 package com.mashiro.sokami.remote
 
-import com.mashiro.sokami.core.PermissionMode
 import com.mashiro.sokami.core.DraftUpdate
 import com.mashiro.sokami.core.SecretRedactor
 import com.mashiro.sokami.core.TurnStatus
@@ -113,7 +112,9 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
                     plans = cur.plans.filterNot { it.sessionId == sid },
                     activeSessionId = if (cleared) null else cur.activeSessionId,
                     content = if (cleared) null else cur.content,
-                    permissionMode = if (cleared) PermissionMode.WORKSPACE_AUTO else cur.permissionMode,
+                    permissionMode = if (cleared) null else cur.permissionMode,
+                    allowedModes = if (cleared) emptyList() else cur.allowedModes,
+                    remotePlanMode = if (cleared) null else cur.remotePlanMode,
                     swarm = if (cleared) null else cur.swarm,
                     queuedCount = if (cleared) 0 else cur.queuedCount,
                     queuedMessages = if (cleared) emptyList() else cur.queuedMessages,
@@ -129,6 +130,7 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
                     scope.launch { selectSession(target) }
                 } else {
                     inNewSessionDraft = true
+                    refreshPermission(sock, null)
                 }
             }
             notifyRemoteRunningCount()
@@ -234,13 +236,11 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
         "session/statsUpdated",
         -> {
             val sid = (params["sessionId"] as? JsonPrimitive)?.contentOrNull ?: return
-            val nextModeFromMarker = if (method == "session/markersUpdated") {
+            val permissionChanged = if (method == "session/markersUpdated") {
                 val markersArr = params["markers"] as? JsonArray
                 val lastMarker = markersArr?.lastOrNull() as? JsonObject
-                if ((lastMarker?.get("kind") as? JsonPrimitive)?.contentOrNull == "permissionMode") {
-                    lastMarker.confirmedPermissionMode()
-                } else null
-            } else null
+                (lastMarker?.get("kind") as? JsonPrimitive)?.contentOrNull == "permissionMode"
+            } else false
             val rewoundRemovedIds = if (method == "session/rewound") {
                 (params["removedTurnIds"] as? JsonArray)
                     ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
@@ -253,7 +253,7 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
                 if (turn != null && summary != null) notifyTurnExit(sid, turn.id, summary.title, turn.status)
             }
             synchronized(syncLock) {
-                if (nextModeFromMarker != null) publishPermission(sock, sid, nextModeFromMarker)
+                if (permissionChanged) refreshPermission(sock, sid)
                 if (bufferingSessionId == sid) {
                     if (bufferOverflow) return
                     if (bufferedContentEvents.size >= RemoteDesktopBackend.MAX_BUFFERED_CONTENT_EVENTS) {
@@ -347,8 +347,8 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
             }
         }
         "permission/modeChanged" -> {
-            val sid = (params["sessionId"] as? JsonPrimitive)?.contentOrNull ?: return
-            publishPermission(sock, sid, params.confirmedPermissionMode())
+            val sid = (params["sessionId"] as? JsonPrimitive)?.contentOrNull
+            refreshPermission(sock, sid ?: _state.value.activeSessionId)
         }
         "approval/requested" -> {
             val approval = (params["approval"] as? JsonObject)?.let(RemoteProtocolCodec::parseApproval) ?: return

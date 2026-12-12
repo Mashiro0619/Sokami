@@ -1586,6 +1586,9 @@ importers:
       '@sokami/desktop-models':
         specifier: workspace:*
         version: link:../models
+      '@sokami/desktop-permissions':
+        specifier: workspace:*
+        version: link:../permissions
       '@sokami/desktop-projects':
         specifier: workspace:*
         version: link:../projects
@@ -1750,6 +1753,9 @@ importers:
       '@sokami/desktop-settings':
         specifier: workspace:*
         version: link:../settings
+      '@sokami/desktop-shell':
+        specifier: workspace:*
+        version: link:../shell
       '@sokami/desktop-slots':
         specifier: workspace:*
         version: link:../slots

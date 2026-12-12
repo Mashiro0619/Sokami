@@ -101,11 +101,12 @@ class RemoteSyncUnitTest {
                         """{"sessionId":"$sid","seq":1,"subscriptionCursor":0,"turns":[{"turn":{"id":"turn_$sid","status":"completed","startedAt":1},"items":[]}]}"""
                     }
                     "permission/getMode" -> when {
-                        sid == "a" -> """{"mode":"plan"}"""
+                        sid == "a" -> """{"mode":"plan","allowedModes":["plan"],"planMode":null}"""
                         reads.incrementAndGet() == 1 -> """{"mode":"unrecognized"}"""
+                        reads.get() > 2 -> """{"mode":"ask","allowedModes":["plan","ask"],"planMode":"ask"}"""
                         else -> {
                             webSocket.send("""{"jsonrpc":"2.0","method":"permission/modeChanged","params":{"sessionId":"b","mode":"ask"}}""")
-                            """{"mode":"workspace_auto"}"""
+                            """{"mode":"workspace_auto","allowedModes":["plan","ask","workspace_auto","auto_review"],"planMode":"workspace_auto"}"""
                         }
                     }
                     else -> "{}"
@@ -131,7 +132,12 @@ class RemoteSyncUnitTest {
             assertEquals("turn_b", backend.state.value.content?.turns?.single()?.turn?.id)
             assertEquals(true, backend.sendMessage("wait", expectedSessionId = "b").isFailure)
             backend.selectSession("b")
-            assertEquals(PermissionMode.ASK, backend.state.value.permissionMode)
+            withTimeout(8_000L) {
+                while (backend.state.value.permissionMode != PermissionMode.ASK) delay(20)
+            }
+            assertEquals(listOf(PermissionMode.PLAN, PermissionMode.ASK), backend.state.value.allowedModes)
+            assertEquals(PermissionMode.ASK, backend.state.value.remotePlanMode)
+            assertEquals(true, backend.setPermissionMode(PermissionMode.AUTO_REVIEW).isFailure)
             assertEquals(2, subscriptions.get())
         } finally {
             backend.disconnect(clearToken = false)
@@ -162,7 +168,7 @@ class RemoteSyncUnitTest {
                         webSocket.send("""{"jsonrpc":"2.0","method":"session/removed","params":{"sessionId":"ses_gone"}}""")
                         """{"sessions":[$session,${session.replace("ses_active", "ses_gone")}]}"""
                     }
-                    "permission/getMode" -> """{"mode":"workspace_auto"}"""
+                    "permission/getMode" -> """{"mode":"workspace_auto","allowedModes":["plan","ask","workspace_auto","auto_review"],"planMode":"workspace_auto"}"""
                     "search/sessionMessages" -> {
                         assertEquals("""{"query":"beyond cache"}""", req["params"].toString())
                         """{"hits":[{"sessionId":"ses_active","turnId":"t10","itemId":"itm_remote","snippet":"beyond cache"},{"sessionId":"ses_gone","turnId":null,"itemId":null,"snippet":"deleted"}],"indexing":true,"hasMore":false}"""

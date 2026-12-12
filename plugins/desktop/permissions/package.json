@@ -25,6 +25,7 @@
     "@sokami/desktop-projects": "workspace:*",
     "@sokami/desktop-sessions": "workspace:*",
     "@sokami/desktop-settings": "workspace:*",
+    "@sokami/desktop-shell": "workspace:*",
     "@sokami/desktop-slots": "workspace:*",
     "@sokami/host-models": "workspace:*",
     "@sokami/host-permissions": "workspace:*",

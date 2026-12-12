@@ -5,6 +5,7 @@ import type {
   PendingApproval,
   PendingClarification,
   PendingPlan,
+  PermissionCapabilities,
   PermissionMode,
   PermissionRule,
 } from "@sokami/host-permissions/protocol";
@@ -16,11 +17,13 @@ export function draftScopeKey(projectId: ProjectId | null): string {
 }
 
 export interface PermissionsSnapshot {
-  readonly defaultMode: PermissionMode;
+  /** Undefined while loading, null after a failed read. Never infer a session's mode from the global default. */
+  readonly modes: Readonly<Record<string, PermissionCapabilities | null | undefined>>;
+  readonly pendingFailed: boolean;
+  readonly rulesFailed: boolean;
+  readonly confirm: { mode: "full_access" | "auto_review"; finish: (confirmed: boolean) => void } | null;
   /** Local draft permission modes selected per New Session scope (`projectId` or `"global"`). */
   readonly newSessionModes: Readonly<Record<string, PermissionMode>>;
-  readonly sessionModes: Readonly<Record<string, PermissionMode>>;
-  readonly sessionCeilings: Readonly<Record<string, PermissionMode>>;
   readonly approvals: readonly PendingApproval[];
   readonly clarifications: readonly PendingClarification[];
   readonly plans: readonly PendingPlan[];
@@ -31,10 +34,11 @@ export interface PermissionsSnapshot {
 export function createPermissionsStore() {
   return defineStore({
     init: (): PermissionsSnapshot => ({
-      defaultMode: "workspace_auto",
+      modes: {},
+      pendingFailed: false,
+      rulesFailed: false,
+      confirm: null,
       newSessionModes: {},
-      sessionModes: {},
-      sessionCeilings: {},
       approvals: [],
       clarifications: [],
       plans: [],
@@ -42,8 +46,23 @@ export function createPermissionsStore() {
       acknowledgedHighRiskModes: {},
     }),
     actions: {
-      setDefaultMode: (state, mode: PermissionMode) =>
-        state.defaultMode === mode ? state : { ...state, defaultMode: mode },
+      setConfirm: (state, confirm: PermissionsSnapshot["confirm"]) => ({ ...state, confirm }),
+      setFailure: (state, domain: "pendingFailed" | "rulesFailed", failed: boolean) => ({ ...state, [domain]: failed }),
+      setMode: (state, id: SessionId | undefined, value: PermissionCapabilities | null | undefined) => ({
+        ...state,
+        modes: { ...state.modes, [id ?? "default"]: value },
+      }),
+      resetConnection: (state) => ({
+        ...state,
+        modes: {},
+        pendingFailed: false,
+        rulesFailed: false,
+        approvals: [],
+        clarifications: [],
+        plans: [],
+        rules: [],
+        confirm: null,
+      }),
       setNewSessionMode: (state, scopeKey: string, mode: PermissionMode | null) => {
         if (mode === null) {
           if (!(scopeKey in state.newSessionModes)) return state;
@@ -54,21 +73,6 @@ export function createPermissionsStore() {
         return state.newSessionModes[scopeKey] === mode
           ? state
           : { ...state, newSessionModes: { ...state.newSessionModes, [scopeKey]: mode } };
-      },
-      setSessionMode: (state, sessionId: SessionId, mode: PermissionMode) =>
-        state.sessionModes[sessionId] === mode
-          ? state
-          : { ...state, sessionModes: { ...state.sessionModes, [sessionId]: mode } },
-      setSessionCeiling: (state, sessionId: SessionId, ceiling: PermissionMode | undefined) => {
-        if (ceiling === undefined) {
-          if (!(sessionId in state.sessionCeilings)) return state;
-          const next = { ...state.sessionCeilings };
-          delete next[sessionId];
-          return { ...state, sessionCeilings: next };
-        }
-        return state.sessionCeilings[sessionId] === ceiling
-          ? state
-          : { ...state, sessionCeilings: { ...state.sessionCeilings, [sessionId]: ceiling } };
       },
       setPending: (
         state,
@@ -83,10 +87,6 @@ export function createPermissionsStore() {
         clarifications: input.clarifications,
         plans: input.plans,
       }),
-      clearPending: (state) =>
-        state.approvals.length === 0 && state.clarifications.length === 0 && state.plans.length === 0
-          ? state
-          : { ...state, approvals: [], clarifications: [], plans: [] },
       addApproval: (state, approval: PendingApproval) =>
         state.approvals.some((a) => a.id === approval.id)
           ? state
@@ -123,14 +123,11 @@ export function createPermissionsStore() {
           ? state
           : { ...state, acknowledgedHighRiskModes: { ...state.acknowledgedHighRiskModes, [mode]: true } },
       dropSession: (state, sessionId: SessionId) => {
-        const nextModes = { ...state.sessionModes };
-        delete nextModes[sessionId];
-        const nextCeilings = { ...state.sessionCeilings };
-        delete nextCeilings[sessionId];
+        const modes = { ...state.modes };
+        delete modes[sessionId];
         return {
           ...state,
-          sessionModes: nextModes,
-          sessionCeilings: nextCeilings,
+          modes,
           approvals: state.approvals.filter((a) => a.sessionId !== sessionId),
           clarifications: state.clarifications.filter((c) => c.sessionId !== sessionId),
           plans: state.plans.filter((p) => p.sessionId !== sessionId),

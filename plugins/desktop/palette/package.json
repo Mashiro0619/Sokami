@@ -20,6 +20,7 @@
     "@sokami/desktop-connection": "workspace:*",
     "@sokami/desktop-i18n": "workspace:*",
     "@sokami/desktop-models": "workspace:*",
+    "@sokami/desktop-permissions": "workspace:*",
     "@sokami/desktop-projects": "workspace:*",
     "@sokami/desktop-sessions": "workspace:*",
     "@sokami/desktop-settings": "workspace:*",

@@ -17,8 +17,10 @@ data class BackendUiState(
     val activeSessionId: String? = null,
     val content: SessionContent? = null,
     val sessionLoadError: String? = null,
-    /** A selected remote session has no effective mode until its Host confirms it. */
-    val permissionMode: PermissionMode? = PermissionMode.WORKSPACE_AUTO,
+    /** Remote drafts and sessions remain unconfirmed until the current Host answers. */
+    val permissionMode: PermissionMode? = if (kind == BackendKind.LOCAL) PermissionMode.WORKSPACE_AUTO else null,
+    val allowedModes: List<PermissionMode> = if (kind == BackendKind.LOCAL) PermissionMode.entries else emptyList(),
+    val remotePlanMode: PermissionMode? = null,
     val approvals: List<PendingApproval> = emptyList(),
     val clarifications: List<PendingClarification> = emptyList(),
     val plans: List<PendingPlan> = emptyList(),
@@ -160,6 +162,7 @@ interface SessionBackend {
         planId: String,
         decision: PlanDecision,
         feedback: String? = null,
+        nextMode: PermissionMode? = null,
     ): Result<Unit>
 
     /** Reverts a recorded local file move batch (`source -> target`). */

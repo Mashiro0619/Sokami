@@ -114,6 +114,7 @@ class RemoteDesktopBackend(
     internal val hydrateSeq = AtomicLong(0L)
     internal val subSeq = AtomicLong(0L)
     internal val permissionSeq = AtomicLong(0L)
+    @Volatile internal var draftPermission: PermissionMode? = null
     internal val swarmSeq = AtomicLong(0L)
     internal val contextUsageSeq = AtomicLong(0L)
     internal val sessionChangesSeq = AtomicLong(0L)
@@ -299,6 +300,7 @@ class RemoteDesktopBackend(
     }
 
     fun disconnect(clearToken: Boolean) {
+        draftPermission = null
         manuallyDisconnected = true
         hydrateSeq.incrementAndGet()
         subSeq.incrementAndGet()
@@ -341,6 +343,7 @@ class RemoteDesktopBackend(
         val prevOrigin = activeServerOrigin
         activeServerOrigin = creds.serverOrigin
         if (prevOrigin != null && prevOrigin != creds.serverOrigin) {
+            draftPermission = null
             cancelAllPendingApprovalNotifications()
             invalidateAndClearCache()
             resetPendingNavigationAndBuffers()
@@ -378,7 +381,9 @@ class RemoteDesktopBackend(
         _state.update { cur ->
             cur.copy(
                 ready = false,
-                permissionMode = cur.permissionMode.takeIf { cur.activeSessionId == null },
+                permissionMode = null,
+                allowedModes = emptyList(),
+                remotePlanMode = null,
                 connection = RemoteConnectionSnapshot(
                     phase = ConnectionPhase.CONNECTING,
                     serverOrigin = creds.serverOrigin,
@@ -412,7 +417,9 @@ class RemoteDesktopBackend(
                     _state.update { cur ->
                         cur.copy(
                             ready = snap.isConnected,
-                            permissionMode = cur.permissionMode.takeIf { snap.isConnected || cur.activeSessionId == null },
+                            permissionMode = cur.permissionMode.takeIf { snap.isConnected },
+                            allowedModes = if (snap.isConnected) cur.allowedModes else emptyList(),
+                            remotePlanMode = cur.remotePlanMode.takeIf { snap.isConnected },
                             connection = snap,
                             supportsSwarm = "swarm" in snap.plugins,
                         )
@@ -483,7 +490,8 @@ class RemoteDesktopBackend(
     override suspend fun respondApproval(approvalId: String, decision: ApprovalDecision, choiceId: String?): Result<Unit> = respondApprovalImpl(approvalId, decision, choiceId)
     override suspend fun respondClarification(clarificationId: String, answers: List<ClarificationAnswer>, skippedAll: Boolean): Result<Unit> =
         respondClarificationImpl(clarificationId, answers, skippedAll)
-    override suspend fun respondPlan(planId: String, decision: PlanDecision, feedback: String?): Result<Unit> = respondPlanImpl(planId, decision, feedback)
+    override suspend fun respondPlan(planId: String, decision: PlanDecision, feedback: String?, nextMode: PermissionMode?): Result<Unit> =
+        respondPlanImpl(planId, decision, feedback, nextMode)
     override suspend fun refreshSwarm() = refreshSwarmImpl()
     override suspend fun createSwarm(title: String?): Result<Unit> = createSwarmImpl(title)
     override suspend fun postSwarmMessage(body: String): Result<Unit> = postSwarmMessageImpl(body)

@@ -24,6 +24,16 @@ export const PERMISSION_MODES: readonly PermissionMode[] = [
   "full_access",
 ] as const;
 
+/** Current effective mode and choices for this RPC origin. A missing session id denotes a new draft. */
+export interface PermissionCapabilities {
+  mode: PermissionMode;
+  defaultMode: PermissionMode;
+  ceiling?: PermissionMode;
+  allowedModes: readonly PermissionMode[];
+  /** Proposed execution mode after approving a plan, or null while execution is forbidden. */
+  planMode: Exclude<PermissionMode, "plan"> | null;
+}
+
 export type PermissionRuleScope = "global" | "project";
 export type PermissionRuleDecision = "allow" | "deny";
 export type RiskLevel = "low" | "medium" | "high" | "critical";
@@ -168,11 +178,11 @@ declare module "@sokami/contracts" {
   interface Methods {
     "permission/getMode": {
       params: { sessionId?: SessionId };
-      result: { mode: PermissionMode; defaultMode: PermissionMode; ceiling?: PermissionMode };
+      result: PermissionCapabilities;
     };
     "permission/setMode": {
       params: { sessionId?: SessionId; mode: PermissionMode };
-      result: { mode: PermissionMode };
+      result: PermissionCapabilities;
     };
     "permission/listRules": {
       params: { projectId?: ProjectId | null };

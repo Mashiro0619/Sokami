@@ -423,7 +423,8 @@ fun SokamiAppShell(
                     showNotice(context.getString(R.string.chat_permission_retry))
                     return
                 }
-                val cycle = listOf(PermissionMode.PLAN, PermissionMode.ASK, PermissionMode.WORKSPACE_AUTO, PermissionMode.AUTO_REVIEW)
+                val cycle = live.allowedModes.filter { it != PermissionMode.FULL_ACCESS }
+                if (cycle.isEmpty()) return
                 val target = if (arg.isBlank()) {
                     cycle[(cycle.indexOf(confirmedMode) + 1) % cycle.size]
                 } else {
@@ -438,12 +439,18 @@ fun SokamiAppShell(
                         }
                     }
                 }
+                if (target !in cycle) {
+                    showNotice(context.getString(R.string.slash_err_invalid_mode))
+                    return
+                }
                 scope.launch {
-                    if (live.activeSessionId == null) {
-                        shellController.updatePendingNewSession(prefs.activeBackend) { it.copy(permissionMode = target) }
-                    }
                     activeBackend.setPermissionMode(target).fold(
-                        onSuccess = { modeNames[target]?.let { label -> showNotice(label) } },
+                        onSuccess = {
+                            if (prefs.activeBackend == BackendKind.LOCAL && live.activeSessionId == null) {
+                                shellController.updatePendingNewSession(prefs.activeBackend) { it.copy(permissionMode = target) }
+                            }
+                            modeNames[target]?.let { label -> showNotice(label) }
+                        },
                         onFailure = { err -> showNotice(err.message ?: context.getString(R.string.err_generic_failed)) },
                     )
                 }
@@ -648,10 +655,13 @@ fun SokamiAppShell(
                                 onAddPastedAttachment = onAddPastedAttachment,
                                 onRemoveAttachment = onRemoveAttachment,
                                 onChangePermissionMode = { m ->
-                                    if (activeBackend.state.value.activeSessionId == null) {
-                                        shellController.updatePendingNewSession(prefs.activeBackend) { it.copy(permissionMode = m) }
+                                    scope.launch {
+                                        activeBackend.setPermissionMode(m).onSuccess {
+                                            if (prefs.activeBackend == BackendKind.LOCAL && activeBackend.state.value.activeSessionId == null) {
+                                                shellController.updatePendingNewSession(prefs.activeBackend) { it.copy(permissionMode = m) }
+                                            }
+                                        }.onFailure { showNotice(context.getString(R.string.err_generic_failed)) }
                                     }
-                                    scope.launch { activeBackend.setPermissionMode(m) }
                                 },
                                 onToggleVoiceInput = onToggleVoiceInput,
                                 onDraftChanged = { draft ->

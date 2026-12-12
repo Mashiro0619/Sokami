@@ -680,7 +680,7 @@ class MainShellViewModel(
                             projectId = if (originKind == BackendKind.REMOTE) pendingSnapshot.projectId else null,
                             modelId = model.id.ifBlank { model.modelId },
                             reasoning = pendingSnapshot.reasoning.takeIf { it in model.reasoningLevels } ?: ReasoningLevel.OFF,
-                            permissionMode = pendingSnapshot.permissionMode,
+                            permissionMode = if (originKind == BackendKind.REMOTE) liveState.permissionMode else pendingSnapshot.permissionMode,
                         ).getOrThrow()
                         if (backend.state.value.activeSessionId != created.id) return@withLock
                         created.id

@@ -149,6 +149,8 @@
     <string name="clarification_required_err">Please answer all required questions.</string>
     <string name="plan_title_prefix">Plan review</string>
     <string name="plan_approve_keep">Approve &amp; execute</string>
+    <string name="plan_execution_mode">Run with %1$s</string>
+    <string name="plan_execution_unavailable">Execution unavailable with the current permissions</string>
     <string name="plan_approve_clear">Approve (fresh context)</string>
     <string name="plan_revise">Request revision</string>
     <string name="plan_feedback_hint">Revision feedback (required for Revise)…</string>

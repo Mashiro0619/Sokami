@@ -30,6 +30,7 @@ import kotlinx.serialization.json.put
 
 internal suspend fun RemoteDesktopBackend.selectSessionImpl(sessionId: String) {
     inNewSessionDraft = false
+    draftPermission = null
     val curSnap = _state.value
     val prev = curSnap.activeSessionId
     val sock = client
@@ -79,6 +80,8 @@ internal suspend fun RemoteDesktopBackend.selectSessionImpl(sessionId: String) {
             cur.copy(
                 activeSessionId = sessionId,
                 permissionMode = null,
+                allowedModes = emptyList(),
+                remotePlanMode = null,
                 content = cachedOffline,
                 isOfflineCache = !isConnected,
                 swarm = null,
@@ -123,7 +126,9 @@ internal suspend fun RemoteDesktopBackend.clearActiveSessionImpl() {
         cur.copy(
             activeSessionId = null,
             content = null,
-            permissionMode = PermissionMode.WORKSPACE_AUTO,
+            permissionMode = null,
+            allowedModes = emptyList(),
+            remotePlanMode = null,
             swarm = null,
             queuedCount = 0,
             queuedMessages = emptyList(),
@@ -133,6 +138,7 @@ internal suspend fun RemoteDesktopBackend.clearActiveSessionImpl() {
             bannerError = null,
         )
     }
+    if (sock?.snapshot?.value?.isConnected == true) readSessionPermission(sock, null, subSeq.get())
     if (prev != null && sock?.snapshot?.value?.isConnected == true) {
         withContext(NonCancellable) {
             try {
@@ -156,6 +162,9 @@ internal suspend fun RemoteDesktopBackend.createSessionImpl(
 ): Result<SessionSummary> = runRpc {
     val createSubSeq = subSeq.get()
     val sock = requireConnected()
+    val current = _state.value
+    val desiredMode = checkNotNull(permissionMode ?: current.permissionMode) { "Draft permission is unconfirmed" }
+    check(desiredMode in current.allowedModes) { "Draft permission is no longer available" }
     val res = sock.request(
         "session/create",
         buildJsonObject {
@@ -167,16 +176,14 @@ internal suspend fun RemoteDesktopBackend.createSessionImpl(
     val summary = RemoteProtocolCodec.parseSessionSummary(res["session"]?.jsonObject ?: error("Missing session"))
         ?: error("Malformed session")
     // Select only after confirmation. A missing acknowledgment does not prove the session is empty.
-    val desiredMode = (permissionMode ?: _state.value.permissionMode)
-        .takeIf { it != PermissionMode.FULL_ACCESS }
-        ?: PermissionMode.WORKSPACE_AUTO
-    sock.request(
+    val confirmed = sock.request(
         "permission/setMode",
         buildJsonObject {
             put("sessionId", summary.id)
             put("mode", desiredMode.wireValue)
         },
     )
+    check(confirmed.permissionSnapshot()?.mode == desiredMode) { "Host did not confirm the requested permission mode" }
     // Only activate and subscribe if the user is still in the same draft state (`subSeq` unchanged and no active session) (P0-4).
     if (subSeq.get() == createSubSeq && _state.value.activeSessionId == null) {
         inNewSessionDraft = false

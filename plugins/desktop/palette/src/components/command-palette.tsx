@@ -8,7 +8,7 @@ import type { CurrentState, Target } from "@sokami/desktop-sessions";
 import type { SettingsPageMeta } from "@sokami/desktop-settings";
 import type { SourceHook } from "@sokami/desktop-slots";
 import type { ModelProvider, ReasoningLevel } from "@sokami/host-models/protocol";
-import type { PermissionMode } from "@sokami/host-permissions/protocol";
+import type { PermissionCapabilities, PermissionMode } from "@sokami/host-permissions/protocol";
 import type { Project } from "@sokami/host-projects/protocol";
 import type { SessionSummary } from "@sokami/host-sessions/protocol";
 import { CommandDialog } from "@sokami/ui-desktop/components/command";
@@ -47,8 +47,6 @@ import {
   SETTINGS_PAGE_ALIASES,
 } from "../filter.ts";
 import { type PaletteChoice, VirtualCommandList } from "./virtual-command-list.tsx";
-
-const PERMISSION_MODES: readonly PermissionMode[] = ["plan", "ask", "workspace_auto", "auto_review", "full_access"];
 
 const RECENT_SESSION_LIMIT = 12;
 
@@ -110,6 +108,7 @@ export interface CommandPaletteProps {
   readonly useProjects: SourceHook<readonly Project[]>;
   readonly useSettingsPages: SourceHook<readonly { readonly key: string; readonly meta: SettingsPageMeta }[]>;
   readonly useProviders: SourceHook<readonly ModelProvider[]>;
+  readonly usePermissions: SourceHook<Readonly<Record<string, PermissionCapabilities | null | undefined>>>;
   readonly useConnected: SourceHook<boolean>;
   listCommands(): readonly CommandDescriptor[];
   getSelection(target: Target): ResolvedSelection | null;
@@ -137,6 +136,7 @@ export function CommandPalette({
   useSettingsPages,
   useProviders,
   useConnected,
+  usePermissions,
   listCommands,
   getSelection,
   onRunCommand,
@@ -161,6 +161,7 @@ export function CommandPalette({
   const settingsPages = useSettingsPages();
   const providers = useProviders();
   const connected = useConnected();
+  const permissionMap = usePermissions();
 
   const [query, setQuery] = useState("");
   const [rendered, setRendered] = useState(open);
@@ -329,16 +330,18 @@ export function CommandPalette({
           }),
         });
     }
-    if (activeSession && connected && activeSession.executor == null)
+    const permission = activeSession ? permissionMap[activeSession.id] : null;
+    if (activeSession && connected && activeSession.executor == null && permission)
       groups.push({
         heading: t("palette.dialog.groupPermissions"),
-        choices: PERMISSION_MODES.map((mode) => {
+        choices: permission.allowedModes.map((mode) => {
           const label = t(`palette.dialog.permission.${mode}`);
           return {
             id: `permission:${mode}`,
             label: t("palette.dialog.switchPermission", { mode: label }),
             icon: <Shield />,
             search: `${label} ${mode} ${t("palette.dialog.kw.permission")} ${PERMISSION_ALIASES[mode]}`,
+            ...(mode === permission.mode ? { badge: t("palette.dialog.currentBadge") } : {}),
             run: () => onSetPermissionMode(activeSession.id, mode),
           };
         }),

@@ -66,6 +66,7 @@ export interface PromptBarInjected {
   sources: {
     connection: Source<ConnectionState>;
   };
+  onRetryPending(): void;
   onRespondApproval(input: {
     approvalId: ApprovalId;
     decision: ApprovalDecision;
@@ -735,10 +736,12 @@ export function PromptBar({
   useConnection,
   onRespondApproval,
   onRespondClarification,
+  onRetryPending,
 }: PromptBarProps) {
   const connected = useConnection((c) => c.state === "connected");
   const sessionId = target.kind === "session" ? target.sessionId : null;
   // Subscribe to stable store arrays (NEVER allocate `.filter(...)` inside `useSyncExternalStore` selector!).
+  const pendingFailed = usePermState((s) => s.pendingFailed);
   const allApprovals = usePermState((s) => s.approvals);
   const allClarifications = usePermState((s) => s.clarifications);
 
@@ -794,6 +797,11 @@ export function PromptBar({
 
   return (
     <>
+      {pendingFailed && (
+        <Button type="button" variant="outline" size="sm" disabled={!connected} onClick={onRetryPending}>
+          {t("permissions.pending.retry")}
+        </Button>
+      )}
       <span aria-live="polite" aria-atomic="true" className="sr-only">
         {liveAnnouncement}
       </span>

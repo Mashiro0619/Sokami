@@ -90,14 +90,7 @@ export function registerPermissionsRpc(ctx: Context, service: PermissionService)
   ctx.rpc.method("permission/getMode", {
     params: getModeSchema,
     allowRemote: true,
-    handler: ({ sessionId: sid }) => {
-      const ceiling = service.getCeiling(sid);
-      return {
-        mode: service.getMode(sid),
-        defaultMode: service.getDefaultMode(),
-        ...(ceiling === undefined ? {} : { ceiling }),
-      };
-    },
+    handler: ({ sessionId: sid }, call) => service.capabilities(sid, call.origin),
   });
 
   ctx.rpc.method("permission/setMode", {
@@ -118,9 +111,8 @@ export function registerPermissionsRpc(ctx: Context, service: PermissionService)
           );
         }
       }
-      return {
-        mode: service.setMode(mode, sid),
-      };
+      service.setMode(mode, sid);
+      return service.capabilities(sid, call.origin);
     },
   });
 

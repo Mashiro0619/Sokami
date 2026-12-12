@@ -28,7 +28,6 @@ import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-ro
 import { Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { PermissionsStore } from "../store.ts";
-import { type HighRiskPermissionMode, RiskConfirmDialog } from "./risk-confirm-dialog.tsx";
 
 export interface PermissionsSettingsInjected {
   sources: {
@@ -41,7 +40,8 @@ export interface PermissionsSettingsInjected {
     fullAccessDangerConfirm: Source<unknown>;
   };
   onSetDefaultMode(mode: PermissionMode): Promise<void>;
-  onAcknowledgeRisk(mode: PermissionMode): void;
+  onRetryMode(): void;
+  onRetryRules(): void;
   onSetGuardianModel(modelId: ModelId | null): Promise<void>;
   onSetGuardianReasoning(reasoning: ReasoningLevel): Promise<void>;
   onSetGuardianTimeoutMs(ms: number): Promise<void>;
@@ -64,7 +64,6 @@ export type PermissionsSettingsProps = SlotComponentProps<
   PermissionsSettingsInjected
 >;
 
-const MODES: readonly PermissionMode[] = ["plan", "ask", "workspace_auto", "auto_review", "full_access"];
 const REASONING_LEVELS: readonly ReasoningLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 const PATH_ACCESS_KINDS: readonly ("any" | "read" | "write")[] = ["any", "read", "write"];
 const DEFAULT_MODEL_SENTINEL = "__default__";
@@ -147,7 +146,8 @@ export function PermissionsSettingsPage({
   useGuardianTimeoutMs,
   useFullAccessDangerConfirm,
   onSetDefaultMode,
-  onAcknowledgeRisk,
+  onRetryMode,
+  onRetryRules,
   onSetGuardianModel,
   onSetGuardianReasoning,
   onSetGuardianTimeoutMs,
@@ -156,8 +156,9 @@ export function PermissionsSettingsPage({
   onRemoveRule,
 }: PermissionsSettingsProps) {
   const connected = useConnection((c) => c.state === "connected");
-  const defaultMode = usePermState((s) => s.defaultMode);
-  const acknowledged = usePermState((s) => s.acknowledgedHighRiskModes);
+  const caps = usePermState((s) => s.modes.default);
+  const defaultMode = caps?.mode;
+  const rulesFailed = usePermState((s) => s.rulesFailed);
   const rules = usePermState((s) => s.rules);
   const providers = useProviders();
   const projects = useProjects();
@@ -174,7 +175,6 @@ export function PermissionsSettingsPage({
   const [ruleInput, setRuleInput] = useState("");
   const [decision, setDecision] = useState<PermissionRuleDecision>("allow");
   const [ruleError, setRuleError] = useState<string | null>(null);
-  const [confirmMode, setConfirmMode] = useState<HighRiskPermissionMode | null>(null);
 
   const timeoutSec = typeof guardianTimeoutMs === "number" ? Math.round(guardianTimeoutMs / 1000) : 90;
   const [timeoutDraft, setTimeoutDraft] = useState(String(timeoutSec));
@@ -185,7 +185,7 @@ export function PermissionsSettingsPage({
   const effectiveProjectId =
     ruleScope === "project" ? (ruleProjectId !== "" ? ruleProjectId : (projects[0]?.id ?? null)) : null;
 
-  const modeItems = MODES.map((m) => ({ value: m, label: t(`permissions.mode.${m}`) }));
+  const modeItems = (caps?.allowedModes ?? []).map((m) => ({ value: m, label: t(`permissions.mode.${m}`) }));
   const guardianModelValue =
     typeof guardianModel === "string" && guardianModel !== "" ? guardianModel : DEFAULT_MODEL_SENTINEL;
   const guardianModelItems = [
@@ -249,10 +249,6 @@ export function PermissionsSettingsPage({
 
   const handleDefaultModeChange = (next: PermissionMode): void => {
     if (next === defaultMode) return;
-    if ((next === "auto_review" || next === "full_access") && !acknowledged[next]) {
-      setConfirmMode(next);
-      return;
-    }
     setSaveError(null);
     void onSetDefaultMode(next).catch(() => setSaveError(t("permissions.settings.saveFailed")));
   };
@@ -327,16 +323,30 @@ export function PermissionsSettingsPage({
       <SettingGroup title={t("permissions.settings.title")}>
         <SettingRow
           title={t("permissions.settings.defaultMode")}
-          description={t(`permissions.mode.${defaultMode}.desc`)}
+          description={
+            defaultMode === undefined ? t("permissions.mode.loading") : t(`permissions.mode.${defaultMode}.desc`)
+          }
         >
-          <OptionSelect
-            items={modeItems}
-            disabled={!connected}
-            value={defaultMode}
-            ariaLabel={t("permissions.settings.defaultMode")}
-            triggerClassName="min-w-44"
-            onChange={handleDefaultModeChange}
-          />
+          {defaultMode === undefined ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={!connected || caps === undefined}
+              onClick={onRetryMode}
+            >
+              {t(caps === null ? "permissions.mode.retry" : "permissions.mode.loading")}
+            </Button>
+          ) : (
+            <OptionSelect
+              items={modeItems}
+              disabled={!connected}
+              value={defaultMode}
+              ariaLabel={t("permissions.settings.defaultMode")}
+              triggerClassName="min-w-44"
+              onChange={handleDefaultModeChange}
+            />
+          )}
         </SettingRow>
 
         <SettingRow
@@ -507,7 +517,11 @@ export function PermissionsSettingsPage({
 
           {ruleError !== null && <RowError className="mt-0">{ruleError}</RowError>}
 
-          {rules.length === 0 ? (
+          {rulesFailed ? (
+            <Button type="button" variant="outline" size="sm" disabled={!connected} onClick={onRetryRules}>
+              {t("permissions.rules.retry")}
+            </Button>
+          ) : rules.length === 0 ? (
             <p className="text-xs text-muted-foreground">{t("permissions.settings.rulesEmpty")}</p>
           ) : (
             <PermissionRulesTable
@@ -521,18 +535,6 @@ export function PermissionsSettingsPage({
           )}
         </div>
       </SettingGroup>
-
-      <RiskConfirmDialog
-        mode={confirmMode}
-        t={t}
-        onClose={() => setConfirmMode(null)}
-        onConfirm={(chosen) => {
-          setSaveError(null);
-          return onSetDefaultMode(chosen)
-            .then(() => onAcknowledgeRisk(chosen))
-            .catch(() => setSaveError(t("permissions.settings.saveFailed")));
-        }}
-      />
     </div>
   );
 }

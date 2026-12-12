@@ -7,13 +7,14 @@ import type { CommandId } from "@sokami/desktop-commands";
 import type {} from "@sokami/desktop-connection";
 import type {} from "@sokami/desktop-i18n";
 import type { ModelChoice, ModelsClient } from "@sokami/desktop-models";
+import type {} from "@sokami/desktop-permissions";
 import type {} from "@sokami/desktop-projects";
 import type { Target } from "@sokami/desktop-sessions";
 import type {} from "@sokami/desktop-settings";
 import type {} from "@sokami/desktop-shell";
 import type {} from "@sokami/desktop-slots";
 import type { ModelProvider } from "@sokami/host-models/protocol";
-import type { PermissionMode } from "@sokami/host-permissions/protocol";
+import type { PermissionCapabilities, PermissionMode } from "@sokami/host-permissions/protocol";
 import { createStore } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
@@ -40,7 +41,23 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const connectedStore = createStore<boolean>(false);
 
   let modelsClient: Pick<ModelsClient, "providersSource" | "selectionFor" | "pick"> | undefined;
-  let hostClient: Pick<Context["host"], "connection" | "request"> | undefined;
+  const permissions = createStore<Readonly<Record<string, PermissionCapabilities | null | undefined>>>({});
+  let modeClient: Context["permissionModes"] | undefined;
+  ctx.plugin({
+    name: "palette-permissions",
+    inject: ["permissionModes"],
+    apply(inner: Context) {
+      modeClient = inner.permissionModes;
+      const source = modeClient.source;
+      const sync = () => permissions.set(source.getSnapshot().modes);
+      sync();
+      inner.effect(() => source.subscribe(sync));
+      inner.effect(() => () => {
+        modeClient = undefined;
+        permissions.set({});
+      });
+    },
+  });
 
   ctx.plugin({
     name: "palette-models",
@@ -64,7 +81,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     name: "palette-host",
     inject: ["host"],
     apply(inner: Context) {
-      hostClient = inner.host;
       connectedStore.set(inner.host.connection.getSnapshot().state === "connected");
       inner.effect(() =>
         inner.host.connection.subscribe(() => {
@@ -72,7 +88,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         }),
       );
       inner.effect(() => () => {
-        hostClient = undefined;
         connectedStore.set(false);
       });
     },
@@ -139,6 +154,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           settingsPages: settingsPagesSource,
           providers: providersStore,
           connected: connectedStore,
+          permissions,
         },
         listCommands: () => commands.list(),
         getSelection: (target: Target) => modelsClient?.selectionFor(target) ?? null,
@@ -156,8 +172,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           });
         },
         onSetPermissionMode: (sessionId: SessionId, mode: PermissionMode) => {
-          if (hostClient === undefined) return;
-          void hostClient.request("permission/setMode", { sessionId, mode }).catch((error: unknown) => {
+          if (modeClient === undefined) return;
+          void modeClient.pick(sessionId, mode).catch((error: unknown) => {
             toast.error(
               ctx.i18n.t("palette.dialog.actionFailed", {
                 message: error instanceof Error ? error.message : String(error),

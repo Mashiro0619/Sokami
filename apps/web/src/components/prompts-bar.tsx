@@ -18,6 +18,7 @@ interface PromptsBarProps {
   readonly approvals: readonly PendingApproval[];
   readonly clarifications: readonly PendingClarification[];
   readonly plans: readonly PendingPlan[];
+  readonly planMode: string | null;
   readonly t: (key: WebMessageKey, params?: Record<string, string | number>) => string;
   readonly onRespondApproval: (approvalId: ApprovalId, decision: ApprovalDecision, choiceId?: string) => Promise<void>;
   readonly onRespondClarification: (
@@ -198,11 +199,13 @@ function ClarificationCard({
 
 function PlanCard({
   plan,
+  planMode,
   connected,
   t,
   onRespond,
 }: {
   readonly plan: PendingPlan;
+  readonly planMode: string | null;
   readonly connected: boolean;
   readonly t: (key: WebMessageKey, params?: Record<string, string | number>) => string;
   readonly onRespond: (decision: PlanDecision, feedback?: string) => Promise<void>;
@@ -244,6 +247,9 @@ function PlanCard({
       <div className="max-h-48 overflow-y-auto rounded-xl border border-border bg-bg p-2.5">
         <MarkdownView content={plan.markdown} copyLabel={t("chat.copy")} copiedLabel={t("chat.copied")} t={t} />
       </div>
+      <p className="mt-1.5 text-xs text-muted">
+        {planMode ? t("plan.executeMode", { mode: planMode }) : t("plan.unavailable")}
+      </p>
       <input
         type="text"
         aria-label={t("plan.feedbackPlaceholder")}
@@ -272,7 +278,7 @@ function PlanCard({
         </button>
         <button
           type="button"
-          disabled={busy || !connected}
+          disabled={busy || !connected || !planMode}
           onClick={() => void act("execute_clear_context")}
           className="rounded-md border border-border px-2.5 py-1 text-fg hover:bg-surface-2 disabled:opacity-50"
         >
@@ -280,7 +286,7 @@ function PlanCard({
         </button>
         <button
           type="button"
-          disabled={busy || !connected}
+          disabled={busy || !connected || !planMode}
           onClick={() => void act("execute_keep_context")}
           className="rounded-md bg-accent px-3 py-1 font-medium text-accent-fg hover:opacity-90 disabled:opacity-50"
         >
@@ -296,6 +302,7 @@ export function PromptsBar({
   approvals,
   clarifications,
   plans,
+  planMode,
   t,
   onRespondApproval,
   onRespondClarification,
@@ -598,6 +605,7 @@ export function PromptsBar({
         <PlanCard
           key={plan.id}
           plan={plan}
+          planMode={planMode}
           connected={connected}
           t={t}
           onRespond={(decision, feedback) => onRespondPlan(plan.id, decision, feedback)}

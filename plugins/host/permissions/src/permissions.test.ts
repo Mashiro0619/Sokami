@@ -891,6 +891,18 @@ test("ask_user and propose_plan suspend, preserve previous non-plan mode, and ab
   await new Promise((r) => setTimeout(r, 15));
   const firstPlan = env.service.listPending(sessionId).plans[0];
   assert.ok(firstPlan !== undefined);
+  assert.equal(env.service.capabilities(sessionId, "local").planMode, "ask");
+  assert.equal(env.service.capabilities(sessionId, "remote").planMode, "ask");
+  assert.throws(
+    () =>
+      env.service.respondPlan(
+        { planId: firstPlan.id, decision: "execute_keep_context", nextMode: "full_access" },
+        { origin: "remote" },
+      ),
+    { code: "permission.forbidden" },
+  );
+  assert.equal(env.service.listPending(sessionId).plans.length, 1);
+  assert.equal(env.adoptedPlans.length, 0);
   env.service.respondPlan({
     planId: firstPlan.id,
     decision: "execute_clear_context",
@@ -1201,12 +1213,16 @@ test("subagent ancestor ceiling rejects escalation with exceeds_ancestor_ceiling
   assert.equal(service.getCeiling(rootId), undefined);
   assert.equal(service.getCeiling(childId), "workspace_auto");
   assert.equal(service.getCeiling(grandChildId), "plan");
+  assert.deepEqual(service.capabilities(grandChildId, "remote").allowedModes, ["plan"]);
+  assert.equal(service.capabilities(grandChildId, "remote").planMode, null);
+  assert.deepEqual(service.capabilities(childId, "remote").allowedModes, ["plan", "ask", "workspace_auto"]);
 
   // Raising child within parent's ceiling (`plan` -> `ask`) succeeds and carries `ceiling`.
   notifications.length = 0;
   service.setMode("ask", childId);
   assert.equal(service.getMode(childId), "ask");
   assert.equal(service.getCeiling(grandChildId), "ask");
+  assert.equal(service.capabilities(grandChildId, "remote").planMode, "ask");
   const childChanged = notifications.find(
     (n) => n.method === "permission/modeChanged" && n.params.sessionId === childId,
   );
@@ -1249,6 +1265,13 @@ test("subagent ancestor ceiling rejects escalation with exceeds_ancestor_ceiling
   assert.equal(service.getCeiling(childId), "auto_review");
   service.setMode("auto_review", childId);
   assert.equal(service.getMode(childId), "auto_review");
+  service.setMode("full_access", rootId);
+  assert.equal(service.capabilities(rootId, "remote").mode, "full_access");
+  assert.equal(service.capabilities(rootId, "remote").allowedModes.includes("full_access"), false);
+  service.setMode("plan", rootId);
+  assert.equal(service.capabilities(rootId, "remote").planMode, "workspace_auto");
+  assert.equal(service.capabilities(rootId, "local").planMode, "full_access");
+  assert.throws(() => service.capabilities(newId("ses"), "remote"), { code: "session.not_found" });
 });
 
 test("auto_review Guardian reports guardian_reviewing/awaiting_approval phases and returns structured details.guardian for allow, deny, and fallback", async (t) => {

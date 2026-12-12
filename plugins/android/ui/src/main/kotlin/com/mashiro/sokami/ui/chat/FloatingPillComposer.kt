@@ -225,6 +225,7 @@ fun FloatingPillComposer(
     readOnly: Boolean,
     readOnlyMessage: String?,
     permissionMode: PermissionMode?,
+    allowedModes: List<PermissionMode>,
     onRetryPermission: () -> Unit,
     contextUsage: SessionContextUsage?,
     queuedMessages: List<QueuedMessageItem>,
@@ -258,7 +259,7 @@ fun FloatingPillComposer(
     val currentOnAddPastedAttachment by rememberUpdatedState(onAddPastedAttachment)
 
     var showAttachMenu by remember { mutableStateOf(false) }
-    var showModeMenu by remember(draftSessionKey, permissionMode) { mutableStateOf(false) }
+    var showModeMenu by remember(draftSessionKey, permissionMode, allowedModes) { mutableStateOf(false) }
     var confirmFullAccess by remember { mutableStateOf(false) }
     var previewQuoteId by remember(draftSessionKey) { mutableStateOf<String?>(null) }
     var showFullscreenEditor by remember { mutableStateOf(false) }
@@ -1005,10 +1006,10 @@ fun FloatingPillComposer(
                             SokamiExpressiveMenu(
                                 expanded = showModeMenu,
                                 onDismissRequest = { showModeMenu = false },
-                                groups = listOf(
+                                groups = listOfNotNull(
                                     SokamiMenuGroup(
                                         selectable = true,
-                                        actions = standardModes.map { (m, ic) ->
+                                        actions = standardModes.filter { it.first in allowedModes }.map { (m, ic) ->
                                             SokamiMenuAction(
                                                 label = permissionModeLabel(m),
                                                 icon = ic,
@@ -1017,7 +1018,7 @@ fun FloatingPillComposer(
                                             )
                                         },
                                     ),
-                                    SokamiMenuGroup(
+                                    if (PermissionMode.FULL_ACCESS in allowedModes) SokamiMenuGroup(
                                         selectable = true,
                                         actions = listOf(
                                             SokamiMenuAction(
@@ -1032,7 +1033,7 @@ fun FloatingPillComposer(
                                                 },
                                             ),
                                         ),
-                                    ),
+                                    ) else null,
                                 ),
                             )
                         }

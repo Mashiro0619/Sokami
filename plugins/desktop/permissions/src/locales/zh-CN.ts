@@ -4,6 +4,10 @@ import type { Dictionary } from "@sokami/desktop-i18n";
 
 export const zhCN = {
   "permissions.pending.open": "待审批或回复 · {count}",
+  "permissions.mode.loading": "权限待确认",
+  "permissions.mode.retry": "权限未知，重试",
+  "permissions.pending.retry": "加载待审请求失败，重试",
+  "permissions.rules.retry": "加载权限规则失败，重试",
   "permissions.mode.label": "权限模式",
   "permissions.mode.plan": "Plan（只读规划）",
   "permissions.mode.plan.short": "Plan",

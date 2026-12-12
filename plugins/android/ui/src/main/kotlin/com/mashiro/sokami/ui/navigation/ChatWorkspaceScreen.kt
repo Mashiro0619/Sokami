@@ -726,12 +726,28 @@ private fun ChatOverlaysSliceSlot(
             }
             activePlan != null -> {
                 key(activePlan.id) {
+                    var submitting by remember { mutableStateOf(false) }
+                    var responseFailed by remember { mutableStateOf(false) }
+                    val executionMode = overlays.planMode
                     Box(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
                         ExpressivePlanReviewCard(
                             plan = activePlan,
+                            executionMode = executionMode,
+                            responseFailed = responseFailed,
+                            submitting = submitting,
                             markdownScale = markdownScale,
                             onRespond = { decision, feedback ->
-                                scope.launch { activeBackend.respondPlan(activePlan.id, decision, feedback) }
+                                if (!submitting) {
+                                    submitting = true
+                                    responseFailed = false
+                                    scope.launch {
+                                        try {
+                                            responseFailed = activeBackend.respondPlan(activePlan.id, decision, feedback, executionMode).isFailure
+                                        } finally {
+                                            submitting = false
+                                        }
+                                    }
+                                }
                             },
                             modifier = Modifier.heightIn(max = overlayMaxHeight),
                         )
@@ -806,10 +822,12 @@ private fun ChatComposerSliceSlot(
             readOnly = readOnly,
             readOnlyMessage = readOnlyMsg,
             permissionMode = comp.permissionMode,
+            allowedModes = comp.allowedModes,
             onRetryPermission = {
-                comp.activeSessionId?.let { sid ->
-                    scope.launch {
-                        if (activeBackend.state.value.activeSessionId == sid) activeBackend.selectSession(sid)
+                val sid = comp.activeSessionId
+                scope.launch {
+                    if (activeBackend.state.value.activeSessionId == sid) {
+                        if (sid == null) activeBackend.clearActiveSession() else activeBackend.selectSession(sid)
                     }
                 }
             },

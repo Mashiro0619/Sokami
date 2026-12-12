@@ -71,6 +71,7 @@ data class ComposerUiState(
     val isOfflineCache: Boolean = false,
     val ready: Boolean = true,
     val permissionMode: PermissionMode? = PermissionMode.WORKSPACE_AUTO,
+    val allowedModes: List<PermissionMode> = emptyList(),
     val contextUsage: SessionContextUsage? = null,
     val queuedMessages: List<QueuedMessageItem> = emptyList(),
 )
@@ -84,6 +85,7 @@ data class OverlayCardsUiState(
     val activeApproval: PendingApproval? = null,
     val activeClarification: PendingClarification? = null,
     val activePlan: PendingPlan? = null,
+    val planMode: PermissionMode? = null,
 )
 
 /** Narrow UI slice for the timeline & empty landing canvas. */
@@ -154,6 +156,7 @@ internal fun BackendUiState.toComposerSlice(): ComposerUiState = ComposerUiState
     isOfflineCache = isOfflineCache,
     ready = ready,
     permissionMode = permissionMode,
+    allowedModes = allowedModes,
     contextUsage = contextUsage,
     queuedMessages = queuedMessages,
 )
@@ -165,6 +168,11 @@ internal fun BackendUiState.toOverlayCardsSlice(): OverlayCardsUiState = Overlay
     activeApproval = activeApprovals.firstOrNull(),
     activeClarification = activeClarifications.firstOrNull(),
     activePlan = activePlans.firstOrNull(),
+    planMode = when {
+        kind == BackendKind.REMOTE -> remotePlanMode
+        permissionMode == PermissionMode.PLAN -> PermissionMode.WORKSPACE_AUTO
+        else -> permissionMode
+    },
 )
 
 internal fun BackendUiState.toChatBodySlice(): ChatBodyUiState {

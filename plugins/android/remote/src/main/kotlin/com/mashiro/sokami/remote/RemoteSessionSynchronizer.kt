@@ -1,6 +1,5 @@
 package com.mashiro.sokami.remote
 
-import com.mashiro.sokami.core.PermissionMode
 import com.mashiro.sokami.core.SecretRedactor
 import com.mashiro.sokami.core.SessionReducer
 import kotlinx.coroutines.CancellationException
@@ -126,7 +125,9 @@ internal fun RemoteDesktopBackend.hydrateFromOfflineCacheImpl(expectedEpoch: Lon
         cur.copy(
             sessions = cachedSessions,
             activeSessionId = targetId,
-            permissionMode = if (targetId == null) cur.permissionMode else null,
+            permissionMode = null,
+            allowedModes = emptyList(),
+            remotePlanMode = null,
             content = matchedContent ?: cur.content,
             isOfflineCache = true,
         )
@@ -220,11 +221,9 @@ internal suspend fun RemoteDesktopBackend.hydrateAfterConnect(sock: SokamiRemote
                         cur.plans, plans, pendSnapStart, { it.id }, addedPlanSeq, resolvedPlanSeq,
                     ),
                     activeSessionId = targetId,
-                    permissionMode = when {
-                        targetId != null -> null
-                        prevId != null -> PermissionMode.WORKSPACE_AUTO
-                        else -> cur.permissionMode
-                    },
+                    permissionMode = null,
+                    allowedModes = emptyList(),
+                    remotePlanMode = null,
                     bannerError = null,
                     isOfflineCache = false,
                     sessionLoadError = if (keepExisting) cur.sessionLoadError else null,
@@ -249,6 +248,8 @@ internal suspend fun RemoteDesktopBackend.hydrateAfterConnect(sock: SokamiRemote
         val targetId = resolvedTargetId
         if (targetId != null) {
             loadSessionDetail(sock, targetId)
+        } else {
+            readSessionPermission(sock, null, subSeq.get())
         }
     } catch (ce: CancellationException) {
         throw ce

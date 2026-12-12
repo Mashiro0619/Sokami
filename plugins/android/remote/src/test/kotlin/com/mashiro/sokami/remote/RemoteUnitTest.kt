@@ -303,7 +303,7 @@ class RemoteUnitTest {
                                 }
                                 "project/list" -> webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{"projects":[]}}""")
                                 "modelProvider/list" -> webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{"providers":[]}}""")
-                                "permission/getMode" -> webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{"mode":"workspace_auto"}}""")
+                                "permission/getMode" -> webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{"mode":"workspace_auto","allowedModes":["plan","ask","workspace_auto","auto_review"],"planMode":"workspace_auto"}}""")
                                 "session/subscribe" -> {
                                     // Emit a live turn/started + item/started notification BEFORE subscribe response arrives!
                                     webSocket.send(
@@ -464,7 +464,7 @@ class RemoteUnitTest {
                                 "project/list" -> """{"projects":[]}"""
                                 "modelProvider/list" -> """{"providers":[]}"""
                                 "approval/listPending" -> """{"approvals":[],"clarifications":[],"plans":[]}"""
-                                "permission/getMode" -> """{"mode":"workspace_auto"}"""
+                                "permission/getMode" -> """{"mode":"workspace_auto","allowedModes":["plan","ask","workspace_auto","auto_review"],"planMode":"workspace_auto"}"""
                                 "session/subscribe" -> """{"sessionId":"ses_q","seq":1,"turns":[]}"""
                                 "turn/queueList" -> """{"messages":[{"id":"q1","text":"first"},{"id":"q2","text":"second"}]}"""
                                 else -> """{}"""
@@ -542,7 +542,7 @@ class RemoteUnitTest {
                                 "project/list" -> """{"projects":[]}"""
                                 "modelProvider/list" -> """{"providers":[]}"""
                                 "approval/listPending" -> """{"approvals":[],"clarifications":[],"plans":[]}"""
-                                "permission/getMode" -> """{"mode":"workspace_auto"}"""
+                                "permission/getMode" -> """{"mode":"workspace_auto","allowedModes":["plan","ask","workspace_auto","auto_review"],"planMode":"workspace_auto"}"""
                                 "session/subscribe" -> {
                                     // Simulate real Host `foldContent(..., afterSeq)`: when afterSeq=7 and nothing changed, turns is `[]`!
                                     if (obj["params"]?.toString()?.contains("\"afterSeq\":7") == true) {
@@ -719,7 +719,7 @@ class RemoteUnitTest {
                                 "project/list" -> """{"projects":[]}"""
                                 "modelProvider/list" -> """{"providers":[]}"""
                                 "approval/listPending" -> """{"approvals":[],"clarifications":[],"plans":[]}"""
-                                "permission/getMode" -> """{"mode":"workspace_auto"}"""
+                                "permission/getMode" -> """{"mode":"workspace_auto","allowedModes":["plan","ask","workspace_auto","auto_review"],"planMode":"workspace_auto"}"""
                                 "session/subscribe" -> """{"seq":1,"turns":[{"turn":{"id":"trn_1","status":"completed","startedAt":1},"items":[{"id":"u1","type":"userMessage","startedAt":1,"completedAt":1,"text":"Hello"}]}]}"""
                                 "turn/queueList" -> """{"messages":[{"id":"que_1","text":"Wait","mode":"queue"}]}"""
                                 "session/updateMeta" -> """{"session":{"id":"ses_1","title":"Main","modelId":"m1","createdAt":1,"lastActivityAt":10,"pinned":true}}"""
@@ -925,7 +925,7 @@ class RemoteUnitTest {
                                 "project/list" -> """{"projects":[{"id":"prj_1","name":"Sokami","path":"D:/Project/Sokami"}]}"""
                                 "modelProvider/list" -> """{"providers":[]}"""
                                 "approval/listPending" -> """{"approvals":[],"clarifications":[],"plans":[]}"""
-                                "permission/getMode" -> """{"mode":"workspace_auto"}"""
+                                "permission/getMode" -> """{"mode":"workspace_auto","allowedModes":["plan","ask","workspace_auto","auto_review"],"planMode":"workspace_auto"}"""
                                 "session/subscribe" -> """{"seq":2,"turns":[{"turn":{"id":"trn_1","status":"completed","startedAt":1},"items":[{"id":"u1","type":"userMessage","startedAt":1,"completedAt":1,"text":"T1"}]}]}"""
                                 "turn/queueList" -> """{"messages":[]}"""
                                 "session/inspectContext" -> inspJson.toString()
@@ -1102,7 +1102,7 @@ class RemoteUnitTest {
                                 "project/list" -> webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{"projects":[]}}""")
                                 "modelProvider/list" -> webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{"providers":[]}}""")
                                 "approval/listPending" -> webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{"approvals":[],"clarifications":[],"plans":[]}}""")
-                                "permission/getMode" -> webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{"mode":"workspace_auto"}}""")
+                                "permission/getMode" -> webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{"mode":"workspace_auto","allowedModes":["plan","ask","workspace_auto","auto_review"],"planMode":"workspace_auto"}}""")
                                 "turn/queueList" -> webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":{"messages":[]}}""")
                                 "session/inspectContext" -> {
                                     inspectCount.incrementAndGet()
@@ -1168,6 +1168,8 @@ class RemoteUnitTest {
             backend.clearActiveSession()
             assertEquals(null, backend.state.value.activeSessionId)
             assertEquals(null, backend.state.value.content)
+            assertTrue(backend.setPermissionMode(com.mashiro.sokami.core.PermissionMode.FULL_ACCESS).isFailure)
+            assertTrue(backend.createSession(null, "m1", com.mashiro.sokami.core.ReasoningLevel.OFF, com.mashiro.sokami.core.PermissionMode.FULL_ACCESS).isFailure)
             backend.setPermissionMode(com.mashiro.sokami.core.PermissionMode.PLAN).getOrThrow()
             assertEquals(com.mashiro.sokami.core.PermissionMode.PLAN, backend.state.value.permissionMode)
 

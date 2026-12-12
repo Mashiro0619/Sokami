@@ -76,6 +76,7 @@ import com.mashiro.sokami.core.PendingApproval
 import com.mashiro.sokami.core.PendingClarification
 import com.mashiro.sokami.core.PendingPlan
 import com.mashiro.sokami.core.PlanDecision
+import com.mashiro.sokami.core.PermissionMode
 import com.mashiro.sokami.core.ReasoningLevel
 import com.mashiro.sokami.core.RiskLevel
 import com.mashiro.sokami.core.VirtualDisplayStatus
@@ -792,6 +793,9 @@ fun ExpressiveClarificationCard(
 @Composable
 fun ExpressivePlanReviewCard(
     plan: PendingPlan,
+    executionMode: PermissionMode?,
+    responseFailed: Boolean,
+    submitting: Boolean,
     markdownScale: Float,
     onRespond: (decision: PlanDecision, feedback: String?) -> Unit,
     modifier: Modifier = Modifier,
@@ -852,6 +856,9 @@ fun ExpressivePlanReviewCard(
             ) {
                 SokamiMarkdown(text = plan.markdown, compact = true, scale = markdownScale)
             }
+            if (responseFailed) {
+                Text(stringResource(R.string.approval_retry), color = semantic.danger, style = MaterialTheme.typography.bodySmall)
+            }
             AnimatedVisibility(
                 visible = showReviseBox,
                 enter = if (reducedMotion) EnterTransition.None else fadeIn(SokamiMotion.quickFloat()) + expandVertically(),
@@ -877,6 +884,7 @@ fun ExpressivePlanReviewCard(
             ) {
                 SokamiOutlinedButton(
                     hapticOnClick = false,
+                    enabled = !submitting,
                     onClick = {
                         if (!showReviseBox) {
                             haptics.click()
@@ -888,23 +896,29 @@ fun ExpressivePlanReviewCard(
                 ) {
                     Text(stringResource(R.string.plan_revise))
                 }
-                SokamiSplitButton(
-                    primaryLabel = stringResource(R.string.plan_approve_keep),
-                    primaryIcon = SokamiIcons.Check,
-                    onPrimaryClick = { onRespond(PlanDecision.EXECUTE_KEEP_CONTEXT, null) },
-                    menuActions = listOf(
-                        SokamiMenuAction(
-                            label = stringResource(R.string.plan_approve_keep),
-                            icon = SokamiIcons.Check,
-                            onClick = { onRespond(PlanDecision.EXECUTE_KEEP_CONTEXT, null) },
+                if (executionMode == null) {
+                    Text(stringResource(R.string.plan_execution_unavailable), style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Text(stringResource(R.string.plan_execution_mode, permissionModeLabel(executionMode)), style = MaterialTheme.typography.bodySmall)
+                    SokamiSplitButton(
+                        primaryLabel = stringResource(R.string.plan_approve_keep),
+                        enabled = !submitting,
+                        primaryIcon = SokamiIcons.Check,
+                        onPrimaryClick = { onRespond(PlanDecision.EXECUTE_KEEP_CONTEXT, null) },
+                        menuActions = listOf(
+                            SokamiMenuAction(
+                                label = stringResource(R.string.plan_approve_keep),
+                                icon = SokamiIcons.Check,
+                                onClick = { onRespond(PlanDecision.EXECUTE_KEEP_CONTEXT, null) },
+                            ),
+                            SokamiMenuAction(
+                                label = stringResource(R.string.plan_approve_clear),
+                                icon = SokamiIcons.Compact,
+                                onClick = { onRespond(PlanDecision.EXECUTE_CLEAR_CONTEXT, null) },
+                            ),
                         ),
-                        SokamiMenuAction(
-                            label = stringResource(R.string.plan_approve_clear),
-                            icon = SokamiIcons.Compact,
-                            onClick = { onRespond(PlanDecision.EXECUTE_CLEAR_CONTEXT, null) },
-                        ),
-                    ),
-                )
+                    )
+                }
             }
         }
     }

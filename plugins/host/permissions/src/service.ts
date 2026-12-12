@@ -36,9 +36,11 @@ import {
   type ClarificationQuestion,
   type ExternalApprovalChoice,
   type GuardianReviewSummary,
+  PERMISSION_MODES,
   type PendingApproval,
   type PendingClarification,
   type PendingPlan,
+  type PermissionCapabilities,
   PermissionErrorCode,
   type PermissionMode,
   type PermissionRule,
@@ -210,6 +212,10 @@ function clampPermissionMode(requested: PermissionMode, ceiling: PermissionMode)
   return PERMISSION_RANK[requested] <= PERMISSION_RANK[ceiling] ? requested : ceiling;
 }
 
+function initialMode(mode: PermissionMode, remote: boolean): PermissionMode {
+  return remote && mode === "full_access" ? "workspace_auto" : mode;
+}
+
 const MODE_LABELS_FOR_MODEL: Record<PermissionMode, string> = {
   plan: "Plan (read-only planning — file writes and mutating shell commands are blocked; use propose_plan when ready)",
   ask: "Ask (manual confirmation required for file writes and non-readonly shell commands)",
@@ -322,6 +328,34 @@ export class PermissionService extends Service {
     return this.getDefaultMode();
   }
 
+  capabilities(sessionId: SessionId | undefined, origin: "local" | "remote"): PermissionCapabilities {
+    const sessions = this.deps.getSessions();
+    if (sessionId !== undefined && sessions !== undefined && sessions.getSummary(sessionId) === undefined) {
+      throw new SokamiError("session.not_found", "Session does not exist", { details: { sessionId } });
+    }
+    const remote = origin === "remote";
+    const defaultMode = initialMode(this.getDefaultMode(), remote);
+    const ceiling = this.getCeiling(sessionId);
+    const ownMode =
+      sessionId === undefined ? defaultMode : (this.deps.store.getSessionMode(sessionId) ?? this.getDefaultMode());
+    const mode = ceiling === undefined ? ownMode : clampPermissionMode(ownMode, ceiling);
+    const allowedModes = PERMISSION_MODES.filter(
+      (value) =>
+        !(remote && value === "full_access") &&
+        (ceiling === undefined || PERMISSION_RANK[value] <= PERMISSION_RANK[ceiling]),
+    );
+    const previous = sessionId === undefined ? undefined : this.previousNonPlanModes.get(sessionId);
+    const suggested = mode === "plan" ? (previous ?? (defaultMode === "plan" ? "workspace_auto" : defaultMode)) : mode;
+    const execution = initialMode(ceiling === undefined ? suggested : clampPermissionMode(suggested, ceiling), remote);
+    return {
+      mode,
+      defaultMode,
+      ...(ceiling === undefined ? {} : { ceiling }),
+      allowedModes,
+      planMode: execution === "plan" ? null : execution,
+    };
+  }
+
   /**
    * Snapshots the initial permission mode for a newly created session so later global `defaultMode` changes
    * NEVER silently escalate existing sessions! Enforces monotonic clamping against ancestor sessions.
@@ -344,11 +378,10 @@ export class PermissionService extends Service {
           ? ancestorCeiling
           : clampPermissionMode(ancestorCeiling, sourceCeiling);
     const desired = mode ?? ceiling ?? this.getDefaultMode();
-    let effective = ceiling === undefined ? desired : clampPermissionMode(desired, ceiling);
-    // Remote-created or remote-forked sessions must never start in `full_access` even if local default/source is `full_access`.
-    if (options?.remoteOrigin === true && effective === "full_access") {
-      effective = "workspace_auto";
-    }
+    const effective = initialMode(
+      ceiling === undefined ? desired : clampPermissionMode(desired, ceiling),
+      options?.remoteOrigin === true,
+    );
     this.deps.store.setSessionMode(sessionId, effective, this.now());
     if (effective !== "plan") {
       this.previousNonPlanModes.set(sessionId, effective);
@@ -745,38 +778,17 @@ export class PermissionService extends Service {
           : "revised";
 
     const sessions = this.deps.getSessions();
-    const ceiling = this.resolveAncestorCeiling(pending.sessionId);
-    if (
-      (input.decision === "execute_keep_context" || input.decision === "execute_clear_context") &&
-      ceiling === "plan"
-    ) {
+    const { ceiling, allowedModes, planMode } = this.capabilities(pending.sessionId, options?.origin ?? "local");
+    const nextMode = input.decision === "revise" ? null : (input.nextMode ?? planMode);
+    if (input.decision !== "revise" && (nextMode === null || !allowedModes.includes(nextMode))) {
+      // Reject a stale choice before recording approval or adopting the plan. The client can re-read and choose again.
       throw new SokamiError(
-        PermissionErrorCode.bannedPrefix,
-        "Subagent cannot leave Plan mode while an ancestor session is in Plan mode.",
-        { details: { sessionId: pending.sessionId, ceiling } },
+        nextMode === "full_access" && options?.origin === "remote"
+          ? "permission.forbidden"
+          : PermissionErrorCode.exceedsAncestorCeiling,
+        "The requested plan execution mode is unavailable.",
+        { details: { sessionId: pending.sessionId, ceiling: ceiling ?? null, requestedMode: nextMode } },
       );
-    }
-    const currentMode = this.getMode(pending.sessionId);
-    const defaultFallback = this.getDefaultMode();
-    const fallbackExecMode: Exclude<PermissionMode, "plan"> =
-      currentMode !== "plan"
-        ? currentMode
-        : (this.previousNonPlanModes.get(pending.sessionId) ??
-          (defaultFallback === "plan" ? "workspace_auto" : defaultFallback));
-    const requestedNextMode: Exclude<PermissionMode, "plan"> = input.nextMode ?? fallbackExecMode;
-    let nextMode: Exclude<PermissionMode, "plan"> =
-      ceiling !== undefined && ceiling !== "plan"
-        ? (clampPermissionMode(requestedNextMode, ceiling) as Exclude<PermissionMode, "plan">)
-        : requestedNextMode;
-    if (options?.origin === "remote" && nextMode === "full_access") {
-      if (input.nextMode === "full_access") {
-        throw new SokamiError(
-          "permission.forbidden",
-          "Full access permission mode can only be enabled from local connections.",
-        );
-      }
-      // Never silently restore/escalate to `full_access` from a remote client when `nextMode` was omitted.
-      nextMode = "workspace_auto";
     }
 
     // Persist DB updates BEFORE deleting from pendingPlans so a storage failure never silently drops the waiter!
@@ -793,7 +805,7 @@ export class PermissionService extends Service {
       });
     }
 
-    if (input.decision === "execute_keep_context" || input.decision === "execute_clear_context") {
+    if (nextMode !== null) {
       // Adopt plan BEFORE setMode so when `clearContext: true`, `plan.adopted` resets context FIRST
       // and the new `permission-mode` message lands right AFTER the clear (never wiped!).
       sessions?.adoptPlan(pending.sessionId, {
@@ -816,7 +828,7 @@ export class PermissionService extends Service {
     waiter.resolve({
       decision: input.decision,
       ...(input.feedback === undefined ? {} : { feedback: input.feedback }),
-      ...(input.decision !== "revise" ? { nextMode } : {}),
+      ...(nextMode === null ? {} : { nextMode }),
     });
   }
 

@@ -170,7 +170,7 @@ class AppPhase6UnitTest {
 
         override suspend fun respondApproval(approvalId: String, decision: ApprovalDecision, choiceId: String?) = Result.success(Unit)
         override suspend fun respondClarification(clarificationId: String, answers: List<ClarificationAnswer>, skippedAll: Boolean) = Result.success(Unit)
-        override suspend fun respondPlan(planId: String, decision: PlanDecision, feedback: String?) = Result.success(Unit)
+        override suspend fun respondPlan(planId: String, decision: PlanDecision, feedback: String?, nextMode: PermissionMode?) = Result.success(Unit)
         override suspend fun undoFileBatch(batchId: String) = Result.success("ok")
         override fun decryptSensitive(meta: SensitiveMeta) = Result.success("")
         override fun exportActiveSessionMarkdown(untitledLabel: String, maskedPlaceholder: (String) -> String) = ""

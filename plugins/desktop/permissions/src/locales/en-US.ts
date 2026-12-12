@@ -5,6 +5,10 @@ import type { zhCN } from "./zh-CN.ts";
 
 export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"permissions"> = {
   "permissions.pending.open": "Review pending requests · {count}",
+  "permissions.mode.loading": "Checking permissions",
+  "permissions.mode.retry": "Permission unknown · Retry",
+  "permissions.pending.retry": "Could not load pending requests · Retry",
+  "permissions.rules.retry": "Could not load rules · Retry",
   "permissions.mode.label": "Permission Mode",
   "permissions.mode.plan": "Plan (Read-only)",
   "permissions.mode.plan.short": "Plan",

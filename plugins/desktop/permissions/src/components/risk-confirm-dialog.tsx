@@ -1,6 +1,7 @@
 // Shared high-risk permission mode confirmation dialog (`auto_review` / `full_access`).
 
 import type { Translate } from "@sokami/desktop-i18n";
+import type { SlotComponentProps } from "@sokami/desktop-slots";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -16,8 +17,24 @@ import { Label } from "@sokami/ui-desktop/components/label";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { useId, useRef, useState } from "react";
+import type { PermissionsStore } from "../store.ts";
 
 export type HighRiskPermissionMode = "auto_review" | "full_access";
+
+export function RiskOverlay({
+  useStore,
+  t,
+}: SlotComponentProps<"shell.overlay", Record<never, never>, PermissionsStore>) {
+  const confirm = useStore((s) => s.confirm);
+  return confirm === null ? null : (
+    <RiskConfirmDialog
+      mode={confirm.mode}
+      t={t}
+      onClose={() => confirm.finish(false)}
+      onConfirm={() => confirm.finish(true)}
+    />
+  );
+}
 
 interface RiskConfirmDialogProps {
   readonly mode: HighRiskPermissionMode | null;

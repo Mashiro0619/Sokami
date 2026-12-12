@@ -14,6 +14,7 @@ import type {
   PendingApproval,
   PendingClarification,
   PendingPlan,
+  PermissionCapabilities,
   PermissionMode,
   PlanDecision,
 } from "@sokami/host-permissions/protocol";
@@ -69,7 +70,6 @@ const STORAGE_KEY_TOKEN = "sokami.web.token";
 const STORAGE_KEY_THEME = "sokami.web.theme";
 const STORAGE_KEY_LOCALE = "sokami.web.locale";
 
-const REMOTE_PERM_MODES: readonly PermissionMode[] = ["plan", "ask", "workspace_auto", "auto_review"];
 const PERM_KEYS: Record<PermissionMode, WebMessageKey> = {
   plan: "chat.mode.plan",
   ask: "chat.mode.ask",
@@ -223,8 +223,8 @@ export function App() {
   } = useSyncExternalStore(timeline.subscribe, timeline.getSnapshot);
   const [historyAnchors] = useState(() => new Map<SessionId, HistoryAnchor>());
   const [followRequest, requestFollow] = useState(0);
-  const [permMode, setPermMode] = useState<PermissionMode | null>(null);
-  const [defaultPermMode, setDefaultPermMode] = useState<PermissionMode>("workspace_auto");
+  const [permissions, setPermissions] = useState<PermissionCapabilities | null>();
+  const [defaults, setDefaults] = useState<PermissionCapabilities | null>();
   const [approvals, setApprovals] = useState<PendingApproval[]>([]);
   const [clarifications, setClarifications] = useState<PendingClarification[]>([]);
   const [plans, setPlans] = useState<PendingPlan[]>([]);
@@ -318,8 +318,8 @@ export function App() {
     setActiveSessionId(null);
     timeline.clear();
 
-    setPermMode(null);
-    setDefaultPermMode("workspace_auto");
+    setPermissions(undefined);
+    setDefaults(undefined);
     setSwarm(null);
     setSwarmState("idle");
     setQueuedCount(0);
@@ -450,6 +450,25 @@ export function App() {
       });
   }, []);
 
+  const readPermissions = useCallback((client: SokamiRemoteClient, sessionId: SessionId | null) => {
+    const key = sessionId === null ? "defaults" : "mode";
+    const request = ++auxiliary.current[key];
+    const publish = sessionId === null ? setDefaults : setPermissions;
+    const current = () =>
+      clientRef.current === client &&
+      request === auxiliary.current[key] &&
+      (sessionId === null || activeSessionRef.current === sessionId);
+    publish(undefined);
+    void client.request("permission/getMode", sessionId === null ? {} : { sessionId }).then(
+      (result) => {
+        if (current()) publish(result);
+      },
+      () => {
+        if (current()) publish(null);
+      },
+    );
+  }, []);
+
   const loadSessionDetail = useCallback(
     (client: SokamiRemoteClient, sessionId: SessionId) => {
       const seq = ++subSeqRef.current;
@@ -459,19 +478,17 @@ export function App() {
         if (current()) setBannerError(error instanceof Error ? error.message : String(error));
       };
       const subscribed = timeline.open(client, sessionId);
-      const { mode, queue } = auxiliary.current;
+      const { queue } = auxiliary.current;
       void drafts.refresh(sessionId);
       void refreshSwarm(client, sessionId);
       refreshPending(client);
-      void client.request("permission/getMode", { sessionId }).then((result) => {
-        if (current() && auxiliary.current.mode === mode) setPermMode(result.mode);
-      }, failed);
+      readPermissions(client, sessionId);
       void client.request("turn/queueList", { sessionId }).then((result) => {
         if (current() && auxiliary.current.queue === queue) setQueuedCount(result.messages.length);
       }, failed);
       return subscribed;
     },
-    [timeline, refreshSwarm, drafts, refreshPending],
+    [timeline, refreshSwarm, drafts, refreshPending, readPermissions],
   );
 
   useEffect(() => {
@@ -490,6 +507,10 @@ export function App() {
       setConnState(snap);
       if (snap.phase !== "connected") {
         timeline.disconnect();
+        auxiliary.current.defaults++;
+        auxiliary.current.mode++;
+        setPermissions(undefined);
+        setDefaults(undefined);
         subSeqRef.current++;
         pendingChanges.current = null;
         drafts.connect(null);
@@ -515,17 +536,7 @@ export function App() {
       const navSeq = navSeqRef.current;
       setBannerError(null);
       refreshPending(client);
-      const defaults = auxiliary.current.defaults;
-      void client.request("permission/getMode", {}).then(
-        (result) => {
-          if (!disposed && seq === connectSeqRef.current && defaults === auxiliary.current.defaults)
-            setDefaultPermMode(result.mode);
-        },
-        (error) => {
-          if (!disposed && seq === connectSeqRef.current)
-            setBannerError(error instanceof Error ? error.message : String(error));
-        },
-      );
+      readPermissions(client, null);
       void (async () => {
         try {
           const [sesRes, prjRes, provRes] = await Promise.all([
@@ -578,7 +589,7 @@ export function App() {
             sendingRef.current = false;
             setSending(false);
             timeline.reset();
-            setPermMode(null);
+            setPermissions(undefined);
             setSwarm(null);
             setSwarmState("idle");
             setQueuedCount(0);
@@ -635,7 +646,7 @@ export function App() {
           activeSessionRef.current = null;
           setActiveSessionId(null);
           setActiveTab("chat");
-          setPermMode(null);
+          setPermissions(undefined);
           setSwarm(null);
           setSwarmState("idle");
           setQueuedCount(0);
@@ -711,14 +722,10 @@ export function App() {
         historyAnchors.delete(sessionId);
         timeline.rewound(sessionId);
       }),
-      client.onNotification("permission/modeChanged", ({ sessionId, mode }) => {
-        if (sessionId === null) {
-          auxiliary.current.defaults++;
-          setDefaultPermMode(mode);
-        } else if (sessionId === activeSessionRef.current) {
-          auxiliary.current.mode++;
-          setPermMode(mode);
-        }
+      client.onNotification("permission/modeChanged", ({ sessionId }) => {
+        if (sessionId === null) readPermissions(client, null);
+        const active = activeSessionRef.current;
+        if (active !== null && (sessionId === null || sessionId === active)) readPermissions(client, active);
       }),
       client.onNotification("approval/requested", ({ approval }) => {
         applyPending(() =>
@@ -790,6 +797,7 @@ export function App() {
     drafts,
     uploads,
     loadSessionDetail,
+    readPermissions,
     refreshSwarm,
     resetClientState,
     setComposerForPlace,
@@ -819,7 +827,7 @@ export function App() {
     setActiveSessionId(sessionId);
     setActiveTab("chat");
     timeline.reset();
-    setPermMode(null);
+    setPermissions(undefined);
     setSwarm(null);
     setSwarmState("idle");
     setQueuedCount(0);
@@ -863,7 +871,7 @@ export function App() {
     setActiveSessionId(null);
     setActiveTab("chat");
     timeline.reset();
-    setPermMode(null);
+    setPermissions(undefined);
     setSwarm(null);
     setSwarmState("idle");
     setQueuedCount(0);
@@ -912,14 +920,18 @@ export function App() {
   const lastTurn = content?.turns.at(-1)?.turn;
   const runningTurn = lastTurn?.status === "running" ? lastTurn : null;
   const composer = draft.text;
+  const permMode = permissions?.mode ?? null;
+  const effectiveDraftPermMode =
+    defaults && (draftPermMode === null || defaults.allowedModes.includes(draftPermMode))
+      ? (draftPermMode ?? defaults.mode)
+      : null;
+  const effectiveMode = activeSessionId === null ? effectiveDraftPermMode : permMode;
   const draftBlocked =
+    effectiveMode === null ||
     transfers.length > 0 ||
     !!draft.conflict ||
     (activeSessionId !== null && (draft.revision === null || !content || loadingHistory));
   const hasInput = composer.trim().length > 0 || draft.attachments.length > 0 || draft.quotes.length > 0;
-  // Remote clients cannot run `full_access` on new draft sessions; clamp default display & creation to `workspace_auto`.
-  const effectiveDraftPermMode: PermissionMode =
-    draftPermMode ?? (defaultPermMode === "full_access" ? "workspace_auto" : defaultPermMode);
   const artifactSandboxUrl =
     typeof window !== "undefined" && window.location.origin === creds.serverOrigin ? "/sandbox/artifact.html" : null;
   const visibleSessions = sessions.filter((s) => {
@@ -951,6 +963,7 @@ export function App() {
       (!text && !captured.attachments.length) ||
       sendingRef.current ||
       !connected ||
+      effectiveMode === null ||
       captured.conflict ||
       (targetInitial !== null && (captured.revision === null || !content || loadingHistory))
     )
@@ -960,7 +973,7 @@ export function App() {
       setBannerError(t("newSession.noModels"));
       return;
     }
-    const desiredPermMode = effectiveDraftPermMode;
+    const desiredPermMode = effectiveMode;
     const capturedRunningTurn = targetInitial !== null && targetInitial === activeSessionId ? runningTurn : null;
     const sendSeq = sendSeqRef.current;
     const sendToken = ++sendTokenRef.current;
@@ -1012,7 +1025,7 @@ export function App() {
         inNewDraftRef.current = false;
         activeSessionRef.current = targetSession;
         setActiveSessionId(targetSession);
-        setPermMode(modeRes.mode);
+        setPermissions(modeRes);
         setQueuedCount(0);
         setSessions((prev) => {
           const filtered = prev.filter((s) => s.id !== res.session.id);
@@ -1138,7 +1151,10 @@ export function App() {
   const handleRespondPlan = async (planId: ApprovalId, decision: PlanDecision, feedback?: string): Promise<void> => {
     const client = clientRef.current;
     if (client === null) throw new Error(t("conn.disconnected"));
+    const nextMode = permissions?.planMode;
+    if (decision !== "revise" && !nextMode) throw new Error(t("plan.unavailable"));
     await client.request("plan/respond", {
+      ...(decision !== "revise" && nextMode ? { nextMode } : {}),
       planId,
       decision,
       ...(feedback !== undefined ? { feedback } : {}),
@@ -1421,13 +1437,30 @@ export function App() {
                   onChange={(e) => {
                     const capturedId = activeSession.id;
                     const next = e.target.value as PermissionMode;
-                    if (!next) return;
-                    void clientRef.current
-                      ?.request("permission/setMode", { sessionId: capturedId, mode: next })
-                      .then((r) => {
-                        if (activeSessionRef.current === capturedId) setPermMode(r.mode);
-                      })
-                      .catch((err: unknown) => setBannerError(err instanceof Error ? err.message : String(err)));
+                    const client = clientRef.current;
+                    if (!client || !permissions?.allowedModes.includes(next) || next === permissions.mode) return;
+                    const seq = ++auxiliary.current.mode;
+                    setPermissions(undefined);
+                    void client.request("permission/setMode", { sessionId: capturedId, mode: next }).then(
+                      (result) => {
+                        if (
+                          clientRef.current === client &&
+                          activeSessionRef.current === capturedId &&
+                          seq === auxiliary.current.mode
+                        )
+                          setPermissions(result);
+                      },
+                      (err: unknown) => {
+                        if (
+                          clientRef.current !== client ||
+                          activeSessionRef.current !== capturedId ||
+                          seq !== auxiliary.current.mode
+                        )
+                          return;
+                        setBannerError(err instanceof Error ? err.message : String(err));
+                        readPermissions(client, capturedId);
+                      },
+                    );
                   }}
                   className="shrink-0 rounded-md border border-border bg-bg px-2 py-1 text-[11px] text-fg outline-none disabled:opacity-50"
                 >
@@ -1436,14 +1469,14 @@ export function App() {
                       {t("chat.modeLoading")}
                     </option>
                   ) : null}
-                  {REMOTE_PERM_MODES.map((m) => (
+                  {permissions?.allowedModes.map((m) => (
                     <option key={m} value={m}>
                       {t(PERM_KEYS[m])}
                     </option>
                   ))}
-                  {permMode === "full_access" ? (
-                    <option value="full_access" disabled>
-                      {t(PERM_KEYS.full_access)}
+                  {permMode !== null && !permissions?.allowedModes.includes(permMode) ? (
+                    <option value={permMode} disabled>
+                      {t(PERM_KEYS[permMode])}
                     </option>
                   ) : null}
                 </select>
@@ -1506,12 +1539,17 @@ export function App() {
 
                 <select
                   aria-label={t("chat.permissionMode")}
-                  disabled={!connected}
-                  value={effectiveDraftPermMode}
+                  disabled={!connected || !defaults}
+                  value={effectiveDraftPermMode ?? ""}
                   onChange={(e) => setDraftPermMode(e.target.value as PermissionMode)}
                   className="shrink-0 rounded-md border border-border bg-bg px-2 py-1 text-[11px] text-fg outline-none disabled:opacity-50"
                 >
-                  {REMOTE_PERM_MODES.map((m) => (
+                  {effectiveDraftPermMode === null ? (
+                    <option value="" disabled>
+                      {t("chat.modeLoading")}
+                    </option>
+                  ) : null}
+                  {defaults?.allowedModes.map((m) => (
                     <option key={m} value={m}>
                       {t(PERM_KEYS[m])}
                     </option>
@@ -1521,6 +1559,17 @@ export function App() {
             )}
           </header>
 
+          {connected && (activeSessionId === null ? defaults : permissions) === null ? (
+            <button
+              type="button"
+              className="border-b border-border px-3 py-2 text-sm text-danger"
+              onClick={() => {
+                if (clientRef.current) readPermissions(clientRef.current, activeSessionId);
+              }}
+            >
+              {t("chat.permissionRetry")}
+            </button>
+          ) : null}
           {!connected ? (
             <div
               role="status"
@@ -1699,6 +1748,7 @@ export function App() {
                 approvals={sessionApprovals}
                 clarifications={sessionClarifications}
                 plans={sessionPlans}
+                planMode={permissions?.planMode ? t(PERM_KEYS[permissions.planMode]) : null}
                 t={t}
                 onRespondApproval={handleRespondApproval}
                 onRespondClarification={handleRespondClarification}

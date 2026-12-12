@@ -42,15 +42,6 @@ export type PlanCardProps = SlotComponentProps<
 >;
 
 type NonPlanMode = Exclude<PermissionMode, "plan">;
-const NEXT_MODES: readonly NonPlanMode[] = ["workspace_auto", "ask", "auto_review", "full_access"] as const;
-const PERMISSION_RANK: Record<PermissionMode, number> = {
-  plan: 0,
-  ask: 1,
-  workspace_auto: 2,
-  auto_review: 3,
-  full_access: 4,
-};
-
 function isNonPlanMode(value: unknown): value is NonPlanMode {
   return value === "workspace_auto" || value === "ask" || value === "auto_review" || value === "full_access";
 }
@@ -66,24 +57,15 @@ export function PlanCard({
 }: PlanCardProps) {
   const connected = useConnection((c) => c.state === "connected");
   const onOpenExternal = useOpenExternal();
-  const sessionMode = usePermState((s) => s.sessionModes[sessionId] ?? s.defaultMode);
-  const ceiling = usePermState((s) => s.sessionCeilings[sessionId]);
-  const defaultExecMode: NonPlanMode = isNonPlanMode(sessionMode) ? sessionMode : "workspace_auto";
+  const snapshot = usePermState((s) => s.modes[sessionId]);
   const isPending = item.type === "planProposal" && item.status === "pending";
   const [expanded, setExpanded] = useState(isPending);
   const [fullHeight, setFullHeight] = useState(false);
   const [feedback, setFeedback] = useState("");
-  const [nextMode, setNextMode] = useState<NonPlanMode>(defaultExecMode);
+  const [selection, setSelection] = useState<{ snapshot: typeof snapshot; mode: NonPlanMode } | null>(null);
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const labels = useMemo(() => markdownLabels(t), [t]);
-
-  // Sync the target execution mode whenever the user flips the footer permission selector to a non-plan mode while reviewing.
-  useEffect(() => {
-    if (isPending && isNonPlanMode(sessionMode)) {
-      setNextMode(sessionMode);
-    }
-  }, [isPending, sessionMode]);
 
   // Auto-collapse once the plan proposal transitions out of pending status.
   useEffect(() => {
@@ -94,14 +76,12 @@ export function PlanCard({
 
   const proposal = item;
   const disabled = !connected || busy;
-  const executeBlockedByCeiling = ceiling === "plan";
+  const effectiveNextMode = selection !== null && selection.snapshot === snapshot ? selection.mode : snapshot?.planMode;
+  const executeBlockedByCeiling = effectiveNextMode == null;
   const hasLongBody = proposal.markdown.length > 900 || proposal.markdown.split("\n").length > 18;
-  const effectiveNextMode: NonPlanMode =
-    ceiling !== undefined && ceiling !== "plan" && PERMISSION_RANK[nextMode] > PERMISSION_RANK[ceiling]
-      ? ceiling
-      : nextMode;
-
-  const nextModeItems = NEXT_MODES.map((m) => ({ value: m, label: t(`permissions.mode.${m}.short`) }));
+  const nextModeItems = (snapshot?.allowedModes ?? [])
+    .filter(isNonPlanMode)
+    .map((m) => ({ value: m, label: t(`permissions.mode.${m}.short`) }));
 
   const act = (decision: PlanDecision): void => {
     if (disabled || (decision !== "revise" && executeBlockedByCeiling)) return;
@@ -112,7 +92,7 @@ export function PlanCard({
       planId: proposal.planId,
       decision,
       ...(decision === "revise" && trimmed !== "" ? { feedback: trimmed } : {}),
-      ...(decision !== "revise" ? { nextMode: effectiveNextMode } : {}),
+      ...(decision !== "revise" && effectiveNextMode != null ? { nextMode: effectiveNextMode } : {}),
     })
       .catch(() => {
         setErrorText(t("permissions.plan.submitFailed"));
@@ -208,29 +188,39 @@ export function PlanCard({
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                       <span>{t("permissions.plan.nextModeLabel")}</span>
-                      <Select
-                        items={nextModeItems}
-                        value={effectiveNextMode}
-                        disabled={disabled || executeBlockedByCeiling}
-                        onValueChange={(value) => {
-                          if (isNonPlanMode(value)) setNextMode(value);
-                        }}
-                      >
-                        <SelectTrigger size="sm" aria-label={t("permissions.plan.nextModeLabel")}>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent aria-label={t("permissions.plan.nextModeLabel")}>
-                          {nextModeItems.map((entry) => {
-                            const exceedsCeiling =
-                              ceiling !== undefined && PERMISSION_RANK[entry.value] > PERMISSION_RANK[ceiling];
-                            return (
-                              <SelectItem key={entry.value} value={entry.value} disabled={exceedsCeiling}>
-                                {entry.label}
-                              </SelectItem>
-                            );
-                          })}
-                        </SelectContent>
-                      </Select>
+                      {executeBlockedByCeiling ? (
+                        <span>
+                          {t(
+                            snapshot?.planMode === null
+                              ? "permissions.mode.exceedsCeilingGeneric"
+                              : snapshot === null
+                                ? "permissions.mode.retry"
+                                : "permissions.mode.loading",
+                          )}
+                        </span>
+                      ) : (
+                        <Select
+                          items={nextModeItems}
+                          value={effectiveNextMode}
+                          disabled={disabled || executeBlockedByCeiling}
+                          onValueChange={(value) => {
+                            if (isNonPlanMode(value)) setSelection({ snapshot, mode: value });
+                          }}
+                        >
+                          <SelectTrigger size="sm" aria-label={t("permissions.plan.nextModeLabel")}>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent aria-label={t("permissions.plan.nextModeLabel")}>
+                            {nextModeItems.map((entry) => {
+                              return (
+                                <SelectItem key={entry.value} value={entry.value}>
+                                  {entry.label}
+                                </SelectItem>
+                              );
+                            })}
+                          </SelectContent>
+                        </Select>
+                      )}
                     </div>
                     <Button
                       type="button"

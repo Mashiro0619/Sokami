@@ -17,7 +17,7 @@ Host 插件：提供五档统一权限体系（`plan` / `ask` / `workspace_auto`
 
 | 方法 | 说明 |
 |---|---|
-| `permission/getMode` | 查询会话或默认权限模式；子智能体会话附带祖先上限 `ceiling` |
+| `permission/getMode` | 和 `permission/setMode` 都返回 `PermissionCapabilities`。指定会话时 `mode` 为当前生效模式，省略时为新草稿默认模式。`allowedModes` 由连接来源和祖先上限 `ceiling` 共同决定。远程可读到已生效的完全访问，但无法选择它，新会话默认完全访问时远程改用工作区自动。收到 `permission/modeChanged` 后按连接重查 |
 | `permission/setMode` | 切换会话或默认模式；切换会话模式同步落盘并追加 `context.message`；子智能体越权切换抛 `permission.exceeds_ancestor_ceiling`，父会话切换同步向全部后代子智能体广播更新后的生效模式与 `ceiling` |
 | `permission/listRules` | 列出全局及指定项目规则 |
 | `permission/addRule` | 新增持久化允许/拒绝规则（拦截 `BANNED_PREFIX_SUGGESTIONS` 宽泛前缀） |
@@ -25,7 +25,7 @@ Host 插件：提供五档统一权限体系（`plan` / `ask` / `workspace_auto`
 | `approval/listPending` | 查询挂起的审批、澄清问答与 Plan 审阅 |
 | `approval/respond` | 响应工具审批（内置：`allow_once` / `allow_session` / `allow_always` / `deny`；外部 `TurnExecutor` 审批通过可选 `choiceId` 回传自定义选项） |
 | `clarification/respond` | 提交或跳过 `ask_user` 回答 |
-| `plan/respond` | 批准执行（保留/清空上下文）或带反馈退回修改 Plan |
+| `plan/respond` | 批准时提交已展示的执行模式 `nextMode`。建议值取 `PermissionCapabilities.planMode`，优先当前或进入计划前的模式，受连接来源和祖先上限约束。值为 `null` 时只能退回修改。权限变化导致原选择不可用时，拒绝执行并保留待审计划 |
 
 ### 通知
 

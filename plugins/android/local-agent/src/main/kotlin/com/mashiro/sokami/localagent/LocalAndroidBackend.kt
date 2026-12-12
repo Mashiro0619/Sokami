@@ -764,7 +764,15 @@ class LocalAndroidBackend(
         planId: String,
         decision: PlanDecision,
         feedback: String?,
+        nextMode: PermissionMode?,
     ): Result<Unit> = suspendRunCatching {
+        if (decision != PlanDecision.REVISE && nextMode != null) {
+            val sessionId = planWaiters[planId]?.first ?: error("Pending plan not found or already resolved")
+            val current = store.getPermissionMode(sessionId)
+            check(nextMode == if (current == PermissionMode.PLAN) PermissionMode.WORKSPACE_AUTO else current) {
+                "Permission mode changed during plan review"
+            }
+        }
         val waiter = planWaiters.remove(planId)?.second
             ?: error("Pending plan not found or already resolved")
         _state.update { cur -> cur.copy(plans = cur.plans.filterNot { it.id == planId }) }
