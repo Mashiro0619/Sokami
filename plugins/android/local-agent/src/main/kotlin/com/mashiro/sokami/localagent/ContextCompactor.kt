@@ -9,6 +9,10 @@ import com.mashiro.sokami.core.AssistantBlock
 object ContextCompactor {
     private const val TRUNCATED_TOOL_HEAD_CHARS = 320
     private const val TRUNCATED_TOOL_TAIL_CHARS = 160
+    /** Conservative per-image vision token budget (~1600 tokens for a 1536px tile set). */
+    const val IMAGE_ATTACHMENT_TOKENS = 1_600
+    /** Token estimate for non-text binary attachments sent only as a `[Attachment: name (mime, N B)]` placeholder. */
+    const val BINARY_PLACEHOLDER_TOKENS = 24
 
     /** Conservative mixed CJK/ASCII token estimate (~2.5 chars/token for mixed text). */
     fun estimateTokens(text: String): Int {
@@ -21,8 +25,22 @@ object ContextCompactor {
         return (cjk + (ascii + 3) / 4).coerceAtLeast(1)
     }
 
+    fun estimateNonImageAttachmentTokens(mimeType: String, filename: String, sizeBytes: Int): Int {
+        if (!MultiProtocolModelClient.isTextAttachmentMime(mimeType, filename)) {
+            return BINARY_PLACEHOLDER_TOKENS
+        }
+        val boundedBytes = sizeBytes.coerceIn(0, 64 * 1024)
+        return if (boundedBytes > 0) kotlin.math.ceil(boundedBytes / 3.5).toInt().coerceAtLeast(8) else 8
+    }
+
     fun estimateMessageTokens(msg: LlmMessage): Int = when (msg) {
-        is LlmMessage.User -> 4 + estimateTokens(msg.text)
+        is LlmMessage.User -> 4 + estimateTokens(msg.text) + msg.attachments.sumOf { att ->
+            if (att.isImage) {
+                IMAGE_ATTACHMENT_TOKENS
+            } else {
+                estimateNonImageAttachmentTokens(att.mimeType, att.filename, att.sizeBytes)
+            }
+        }
         is LlmMessage.Assistant -> 4 + msg.blocks.sumOf { b ->
             when (b) {
                 is AssistantBlock.Text -> estimateTokens(b.text)

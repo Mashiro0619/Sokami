@@ -1,7 +1,15 @@
 package com.mashiro.sokami.localtools
 
 import com.mashiro.sokami.core.CapabilityId
+import com.mashiro.sokami.localtools.adb.AdbConnection
+import com.mashiro.sokami.localtools.adb.AdbKey
+import com.mashiro.sokami.localtools.adb.AdbMessage
+import com.mashiro.sokami.localtools.adb.ShellPacket
+import com.mashiro.sokami.localtools.adb.Spake2
 import kotlinx.coroutines.test.runTest
+import java.io.ByteArrayInputStream
+import java.io.DataInputStream
+import java.security.SecureRandom
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
@@ -181,5 +189,214 @@ class LocalToolsUnitTest {
         val preview = formatApprovalTextPreview(longText, maxChars = 40)
         assertTrue("Expected ellipsis truncation: $preview", preview.endsWith("…\""))
         assertEquals(43, preview.length) // quote + 40 + ellipsis + quote
+    }
+
+    @Test
+    fun virtualDisplayControllerEnforcesSecurityPolicyAndSidecarLifecycle() {
+        var releasedId: Int? = null
+        var wakeReleased: Int? = null
+        val launched = mutableListOf<Pair<Int, String>>()
+        val fakeDriver = object : VirtualDisplaySidecarDriver {
+            override var isBinderAlive: Boolean = true
+            override fun createVirtualDisplay(width: Int, height: Int, densityDpi: Int): Int = 42
+            override fun releaseVirtualDisplay(displayId: Int) { releasedId = displayId }
+            override fun launchPackageOnDisplay(displayId: Int, packageName: String): Boolean {
+                launched.add(displayId to packageName)
+                return true
+            }
+            override fun captureDisplayPng(displayId: Int): ByteArray = byteArrayOf(1, 2, 3)
+            override fun mirrorDisplayToSurface(displayId: Int, surface: android.view.Surface?): Boolean = true
+            override fun acquirePowerGroupWakeLock(displayId: Int): Boolean = true
+            override fun releasePowerGroupWakeLock(displayId: Int) { wakeReleased = displayId }
+        }
+
+        val ctrl = VirtualDisplayController(
+            selfPackage = "com.mashiro.sokami",
+            isDeviceSupportedFn = { true },
+            driverProvider = { fakeDriver },
+        )
+
+        // Blocks self and sensitive Android packages fail-closed
+        assertTrue(ctrl.launchApp("com.mashiro.sokami").isFailure)
+        assertTrue(ctrl.launchApp("com.android.settings").isFailure)
+        assertTrue(ctrl.launchApp("moe.shizuku.privileged.api").isFailure)
+
+        // Launches ordinary app on allocated virtual display #42
+        val ok = ctrl.launchApp("com.example.notes")
+        assertTrue(ok.isSuccess)
+        assertEquals(42, ok.getOrNull())
+        assertEquals(listOf(42 to "com.example.notes"), launched)
+        assertEquals(true, ctrl.status.value.active)
+        assertEquals("com.example.notes", ctrl.status.value.activePackage)
+
+        // Respects FOREGROUND_ONLY routing mode
+        ctrl.setRoutingMode(com.mashiro.sokami.core.VirtualDisplayRoutingMode.FOREGROUND_ONLY)
+        assertTrue(ctrl.launchApp("com.example.other").isFailure)
+
+        // Cleanly releases wake lock and virtual display
+        ctrl.release()
+        assertEquals(42, releasedId)
+        assertEquals(42, wakeReleased)
+        assertEquals(false, ctrl.status.value.active)
+    }
+
+    @Test
+    fun shizukuVirtualDisplayDriverExecutesLaunchAndScreencapOverShellTransport() {
+        val ranCommands = mutableListOf<List<String>>()
+        val fakeTransport = object : ShizukuShellTransport {
+            override val isAlive: Boolean = true
+            override val shellUid: Int = 2000
+            override fun exec(command: Array<String>, timeoutMs: Long): ShellCommandResult {
+                ranCommands.add(command.toList())
+                return if (command.firstOrNull() == "screencap") {
+                    ShellCommandResult(0, byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47))
+                } else {
+                    ShellCommandResult(0, "Starting: Intent".toByteArray())
+                }
+            }
+        }
+        val driver = ShizukuVirtualDisplayDriver(context = null, transport = fakeTransport)
+        assertTrue(driver.isBinderAlive)
+        assertFalse("Rejects malformed shell injection package name", driver.launchPackageOnDisplay(7, "com.foo; rm -rf /"))
+        assertTrue(driver.launchPackageOnDisplay(7, "com.example.reader"))
+        assertTrue(ranCommands.any { it.contains("--display") && it.contains("7") && it.contains("com.example.reader") })
+        val png = driver.captureDisplayPng(7)
+        assertTrue(png != null && png.size == 4)
+        assertTrue(ranCommands.any { it == listOf("screencap", "-d", "7", "-p") })
+        assertTrue(driver.injectTap(7, 120, 340))
+        assertTrue(driver.injectSwipe(7, 10, 20, 300, 400, 250))
+        assertTrue(driver.injectText(7, "hello world"))
+        assertTrue(ranCommands.any { it == listOf("input", "-d", "7", "tap", "120", "340") })
+        assertTrue(ranCommands.any { it == listOf("input", "-d", "7", "swipe", "10", "20", "300", "400", "250") })
+        assertTrue(ranCommands.any { it == listOf("input", "-d", "7", "text", "hello%sworld") })
+    }
+
+    @Test
+    fun spake2AgreesOnSharedKeyAndRejectsWrongPasswordOrInvalidPoint() {
+        val aliceName = "adb pair client\u0000".toByteArray()
+        val bobName = "adb pair server\u0000".toByteArray()
+        val pass = "482913".toByteArray()
+        val alice = Spake2(Spake2.Role.Alice, aliceName, bobName, SecureRandom())
+        val bob = Spake2(Spake2.Role.Bob, bobName, aliceName, SecureRandom())
+
+        val msgA = alice.generateMessage(pass)
+        val msgB = bob.generateMessage(pass)
+        assertEquals(32, msgA.size)
+        assertEquals(32, msgB.size)
+
+        val keyA = alice.processMessage(msgB)
+        val keyB = bob.processMessage(msgA)
+        assertEquals(64, keyA.size)
+        assertTrue("Alice and Bob must derive identical SPAKE2 shared secrets", keyA.contentEquals(keyB))
+
+        // Different password yields completely different shared secret
+        val aliceWrong = Spake2(Spake2.Role.Alice, aliceName, bobName, SecureRandom())
+        val bobRight = Spake2(Spake2.Role.Bob, bobName, aliceName, SecureRandom())
+        val wMsgA = aliceWrong.generateMessage("000000".toByteArray())
+        val rMsgB = bobRight.generateMessage(pass)
+        assertFalse(aliceWrong.processMessage(rMsgB).contentEquals(bobRight.processMessage(wMsgA)))
+
+        // Wrong-length peer message throws
+        val aliceBad = Spake2(Spake2.Role.Alice, aliceName, bobName, SecureRandom())
+        aliceBad.generateMessage(pass)
+        try {
+            aliceBad.processMessage(ByteArray(16))
+            fail("Should reject non-32-byte SPAKE2 peer message")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+    }
+
+    @Test
+    fun adbKeyGeneratesValidAndroidPubkeyAndSelfSignedCertAndPersists() {
+        val dir = Files.createTempDirectory("sokami-adbkey-test").toFile()
+        try {
+            val file = File(dir, "adbkey")
+            val key1 = AdbKey.loadOrCreate(file, "sokami@test")
+            assertTrue(file.isFile)
+            val pubBytes = AdbKey.encodeAndroidPubkey(key1.publicKey)
+            assertEquals(4 + 4 + 64 * 8 + 4, pubBytes.size) // 524 bytes exact Android RSAPublicKey wire size
+            assertTrue(key1.adbPublicKey.endsWith(" sokami@test"))
+            val sig = key1.signToken(ByteArray(20) { it.toByte() })
+            assertEquals(256, sig.size)
+            val cert = key1.certificate
+            cert.checkValidity()
+            assertTrue(cert.subjectX500Principal.name.contains("CN="))
+
+            // Reloading from disk returns identical RSA key modulus
+            val key2 = AdbKey.loadOrCreate(file, "sokami@test")
+            assertEquals(key1.publicKey.modulus, key2.publicKey.modulus)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun adbMessageAndShellPacketReassembleChunkedFrames() {
+        val original = AdbMessage(AdbMessage.CNXN, AdbMessage.VERSION, AdbMessage.MAX_PAYLOAD, "device::features=shell_v2,cmd".toByteArray())
+        val encoded = original.encode()
+        val decoded = AdbMessage.read(DataInputStream(ByteArrayInputStream(encoded)))
+        assertEquals(AdbMessage.CNXN, decoded.command)
+        assertEquals(AdbMessage.VERSION, decoded.arg0)
+        assertEquals(setOf("shell_v2", "cmd"), AdbConnection.parseFeatures(String(decoded.data)))
+
+        val stream = ShellPacket.encode(ShellPacket.STDOUT, "hello ".toByteArray()) +
+            ShellPacket.encode(ShellPacket.STDERR, "warn".toByteArray()) +
+            ShellPacket.encode(ShellPacket.STDOUT, "world".toByteArray()) +
+            ShellPacket.encode(ShellPacket.EXIT, byteArrayOf(0))
+        val decoder = ShellPacket.Decoder()
+        val packets = mutableListOf<Pair<Int, ByteArray>>()
+        // Feed 3 bytes at a time to test split headers & payloads
+        var i = 0
+        while (i < stream.size) {
+            val end = (i + 3).coerceAtMost(stream.size)
+            decoder.feed(stream.copyOfRange(i, end)) { id, payload -> packets.add(id to payload) }
+            i = end
+        }
+        assertEquals(4, packets.size)
+        assertEquals("hello world", packets.filter { it.first == ShellPacket.STDOUT }.joinToString("") { String(it.second) })
+        assertEquals("warn", String(packets.first { it.first == ShellPacket.STDERR }.second))
+        assertEquals(0, packets.last().second[0].toInt())
+    }
+
+    @Test
+    fun displayTiersAndRomKeepAliveHandleSdkAndVendorRules() {
+        val tiers34 = DisplayTiers.tiers(sdk = 34, skipTrusted = false)
+        assertTrue(DisplayTiers.trusted(tiers34.first()))
+        assertTrue(DisplayTiers.ownFocus(tiers34.first()))
+        val tiersUntrusted = DisplayTiers.tiers(sdk = 35, skipTrusted = true)
+        assertTrue(tiersUntrusted.all { !DisplayTiers.trusted(it) })
+        assertTrue(DisplayTiers.trustedDenied(tiers34.first(), SecurityException("Caller lacks ADD_TRUSTED_DISPLAY for trusted virtual display")))
+        assertFalse(DisplayTiers.trustedDenied(tiersUntrusted.first(), SecurityException("ADD_TRUSTED_DISPLAY")))
+        assertTrue(DisplayTiers.reclaimMainFocus(focused = 5, ownFocusDisplays = setOf(5), mainOn = true))
+        assertFalse(DisplayTiers.reclaimMainFocus(focused = 0, ownFocusDisplays = setOf(5), mainOn = true))
+
+        val hyperOs = RomKeepAlive.detect("Xiaomi", "Redmi") { k -> if (k == "ro.mi.os.version.name") "OS2.0.5" else null }
+        assertEquals(RomKeepAlive.Vendor.Xiaomi, hyperOs.vendor)
+        assertEquals("HyperOS 2.0.5", hyperOs.os)
+        assertTrue(hyperOs.label(zh = true).contains("HyperOS 2.0.5"))
+
+        val pixel = RomKeepAlive.detect("Google", "google") { null }
+        assertEquals(RomKeepAlive.Vendor.Google, pixel.vendor)
+    }
+
+    @Test
+    fun takeoverBridgeAndOverlayVisibilityGuardWorkCleanly() {
+        TakeoverBridge.clear()
+        val req = TakeoverBridge.request("Please complete 2FA login", packageName = "com.example.bank", displayId = 9)
+        assertEquals("Please complete 2FA login", TakeoverBridge.pending.value?.reason)
+        assertEquals(req.id, TakeoverBridge.pending.value?.id)
+        TakeoverBridge.clear()
+        assertEquals(null, TakeoverBridge.pending.value)
+
+        val states = mutableListOf<Boolean>()
+        OverlayVisibilityGuard.onToggleHidden = { states.add(it) }
+        try {
+            val res = OverlayVisibilityGuard.withOverlayHidden { "captured" }
+            assertEquals("captured", res)
+            assertEquals(listOf(true, false), states)
+        } finally {
+            OverlayVisibilityGuard.onToggleHidden = null
+        }
     }
 }

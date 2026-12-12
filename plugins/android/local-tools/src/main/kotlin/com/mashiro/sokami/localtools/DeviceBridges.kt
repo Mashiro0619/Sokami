@@ -76,6 +76,9 @@ interface AccessibilityDriver {
     fun readScreenTree(maxNodes: Int = 80): String
     fun clickNodeByTextOrId(query: String): Boolean
     suspend fun clickCoordinates(x: Int, y: Int): Boolean
+    suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long = 320L): Boolean = false
+    suspend fun longPress(x: Int, y: Int, durationMs: Long = 650L): Boolean = false
+    suspend fun takeScreenshotPng(): ByteArray? = null
     fun inputText(text: String): Boolean
     fun performGlobal(action: String): Boolean
 }
@@ -122,8 +125,11 @@ class DeviceCapabilityManager(
             else ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
                 PackageManager.PERMISSION_GRANTED
         }
-        // Aligned with `inspectAll()`: L2 Shizuku is never reported granted without live binder authorization.
-        CapabilityId.SHIZUKU_ADB -> false
+        // Live binder authorization check: granted only when a Shizuku / Wireless ADB sidecar is bound and alive.
+        CapabilityId.SHIZUKU_ADB -> VirtualDisplayBridge.isConnected
+        CapabilityId.VIRTUAL_DISPLAY -> VirtualDisplayBridge.isConnected &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_ACTIVITIES_ON_SECONDARY_DISPLAYS)
     }
 
     fun inspectAll(): List<CapabilityInfo> = listOf(
@@ -159,8 +165,22 @@ class DeviceCapabilityManager(
         CapabilityInfo(
             CapabilityId.SHIZUKU_ADB,
             CapabilityLevel.L2_ENHANCED,
-            granted = false,
-            detail = if (isShizukuInstalled()) "Shizuku installed (authorize in Shizuku app)" else null,
+            granted = isGranted(CapabilityId.SHIZUKU_ADB),
+            detail = when {
+                VirtualDisplayBridge.isConnected -> "Sidecar connected"
+                isShizukuInstalled() -> "Shizuku installed (authorize in Shizuku app)"
+                else -> null
+            },
+        ),
+        CapabilityInfo(
+            CapabilityId.VIRTUAL_DISPLAY,
+            CapabilityLevel.L2_ENHANCED,
+            granted = isGranted(CapabilityId.VIRTUAL_DISPLAY),
+            detail = when {
+                isGranted(CapabilityId.VIRTUAL_DISPLAY) -> "Background VirtualDisplay ready"
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.R -> "Requires Android 11+"
+                else -> "Pair Wireless ADB or Shizuku sidecar"
+            },
         ),
     )
 
@@ -176,7 +196,10 @@ class DeviceCapabilityManager(
         Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 }
 
-fun buildAndroidDeviceTools(context: Context): List<LocalTool> {
+fun buildAndroidDeviceTools(
+    context: Context,
+    virtualDisplayController: VirtualDisplayController = VirtualDisplayController(context),
+): List<LocalTool> {
     val deviceInfoTool = object : LocalTool {
         override val name = "device_info"
         override val description = "Read basic Android device status (OS version, ABI, battery, free storage, connectivity)."
@@ -547,6 +570,361 @@ fun buildAndroidDeviceTools(context: Context): List<LocalTool> {
             }
     }
 
+    val virtualDisplayStatusTool = object : LocalTool {
+        override val name = "virtual_display_status"
+        override val description = "Inspect L2 rootless background VirtualDisplay availability, resolution, and active app."
+        override val requiredCapability = CapabilityId.VIRTUAL_DISPLAY
+        override val isReadOnly = true
+        override val parametersSchema = buildJsonObject { put("type", "object") }
+
+        override fun describeApproval(arguments: JsonObject) = ToolApprovalHint(
+            summary = "Inspect background VirtualDisplay status",
+            riskLevel = RiskLevel.LOW,
+            reason = "Read-only L2 virtual display status check",
+            readOnly = true,
+        )
+
+        override suspend fun execute(arguments: JsonObject, ctx: ToolExecutionContext): ToolExecutionResult {
+            val st = virtualDisplayController.refresh()
+            return ToolExecutionResult(
+                text = buildString {
+                    appendLine("Supported: ${st.supported}")
+                    appendLine("Sidecar connected: ${st.driverConnected}")
+                    appendLine("Active: ${st.active} (displayId=${st.displayId ?: "none"})")
+                    appendLine("Routing: ${st.routingMode.wireValue}")
+                    st.activePackage?.let { appendLine("Active package: $it") }
+                    st.detail?.let { appendLine("Detail: $it") }
+                }.trimEnd(),
+            )
+        }
+    }
+
+    val virtualDisplayLaunchTool = object : LocalTool {
+        override val name = "virtual_display_launch"
+        override val description = "Launch a non-sensitive Android app inside the L2 background VirtualDisplay without interrupting the foreground screen."
+        override val requiredCapability = CapabilityId.VIRTUAL_DISPLAY
+        override val parametersSchema = buildJsonObject {
+            put("type", "object")
+            put("properties", buildJsonObject { put("packageName", buildJsonObject { put("type", "string") }) })
+            put("required", buildJsonArray { add(JsonPrimitive("packageName")) })
+        }
+
+        override fun describeApproval(arguments: JsonObject) = ToolApprovalHint(
+            summary = "Launch app on background VirtualDisplay: ${(arguments["packageName"] as? JsonPrimitive)?.contentOrNull.orEmpty()}",
+            riskLevel = RiskLevel.HIGH,
+            reason = "Launches an app inside an isolated L2 background VirtualDisplay",
+        )
+
+        override suspend fun execute(arguments: JsonObject, ctx: ToolExecutionContext): ToolExecutionResult {
+            val pkg = arguments["packageName"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?: error("Missing 'packageName'")
+            val res = virtualDisplayController.launchApp(pkg)
+            return res.fold(
+                onSuccess = { displayId ->
+                    ToolExecutionResult("Launched $pkg on background VirtualDisplay #$displayId.")
+                },
+                onFailure = { err ->
+                    ToolExecutionResult(err.message ?: "Failed to launch on VirtualDisplay", isError = true)
+                },
+            )
+        }
+    }
+
+    val screenSwipeTool = object : LocalTool {
+        override val name = "screen_swipe"
+        override val description = "Swipe or scroll on the active screen via Accessibility using coordinates or direction (up/down/left/right)."
+        override val requiredCapability = CapabilityId.ACCESSIBILITY
+        override val parametersSchema = buildJsonObject {
+            put("type", "object")
+            put(
+                "properties",
+                buildJsonObject {
+                    put("direction", buildJsonObject { put("type", "string") })
+                    put("x1", buildJsonObject { put("type", "integer") })
+                    put("y1", buildJsonObject { put("type", "integer") })
+                    put("x2", buildJsonObject { put("type", "integer") })
+                    put("y2", buildJsonObject { put("type", "integer") })
+                    put("durationMs", buildJsonObject { put("type", "integer") })
+                },
+            )
+        }
+
+        override fun describeApproval(arguments: JsonObject): ToolApprovalHint {
+            val dir = (arguments["direction"] as? JsonPrimitive)?.contentOrNull
+            val summary = if (!dir.isNullOrBlank()) "Swipe screen: $dir" else "Swipe screen coordinates"
+            return ToolApprovalHint(
+                summary = summary,
+                riskLevel = RiskLevel.HIGH,
+                reason = "Performs a touch swipe gesture via Accessibility",
+            )
+        }
+
+        override suspend fun execute(arguments: JsonObject, ctx: ToolExecutionContext): ToolExecutionResult =
+            ScreenActionMutex.mutex.withLock {
+                val driver = AccessibilityBridge.driver
+                    ?: return@withLock ToolExecutionResult("Accessibility service disconnected", isError = true)
+                val dm = context.resources.displayMetrics
+                val w = dm.widthPixels.coerceAtLeast(360)
+                val h = dm.heightPixels.coerceAtLeast(640)
+                val dir = arguments["direction"]?.jsonPrimitive?.contentOrNull?.lowercase(Locale.ROOT)
+                val (x1, y1, x2, y2) = when (dir) {
+                    "up" -> listOf(w / 2, (h * 0.75f).toInt(), w / 2, (h * 0.25f).toInt())
+                    "down" -> listOf(w / 2, (h * 0.25f).toInt(), w / 2, (h * 0.75f).toInt())
+                    "left" -> listOf((w * 0.8f).toInt(), h / 2, (w * 0.2f).toInt(), h / 2)
+                    "right" -> listOf((w * 0.2f).toInt(), h / 2, (w * 0.8f).toInt(), h / 2)
+                    else -> {
+                        val ax1 = arguments["x1"]?.jsonPrimitive?.intOrNull ?: error("Provide direction or (x1, y1, x2, y2)")
+                        val ay1 = arguments["y1"]?.jsonPrimitive?.intOrNull ?: error("Provide direction or (x1, y1, x2, y2)")
+                        val ax2 = arguments["x2"]?.jsonPrimitive?.intOrNull ?: error("Provide direction or (x1, y1, x2, y2)")
+                        val ay2 = arguments["y2"]?.jsonPrimitive?.intOrNull ?: error("Provide direction or (x1, y1, x2, y2)")
+                        listOf(ax1, ay1, ax2, ay2)
+                    }
+                }
+                val duration = (arguments["durationMs"]?.jsonPrimitive?.intOrNull ?: 320).coerceIn(80, 2000).toLong()
+                val ok = driver.swipe(x1, y1, x2, y2, duration)
+                ToolExecutionResult(
+                    text = if (ok) "Swiped ($x1,$y1) -> ($x2,$y2)." else "Swipe gesture was blocked or failed.",
+                    isError = !ok,
+                )
+            }
+    }
+
+    val screenLongPressTool = object : LocalTool {
+        override val name = "screen_long_press"
+        override val description = "Long-press screen coordinates via Accessibility (serialized)."
+        override val requiredCapability = CapabilityId.ACCESSIBILITY
+        override val parametersSchema = buildJsonObject {
+            put("type", "object")
+            put(
+                "properties",
+                buildJsonObject {
+                    put("x", buildJsonObject { put("type", "integer") })
+                    put("y", buildJsonObject { put("type", "integer") })
+                    put("durationMs", buildJsonObject { put("type", "integer") })
+                },
+            )
+            put("required", buildJsonArray { add(JsonPrimitive("x")); add(JsonPrimitive("y")) })
+        }
+
+        override fun describeApproval(arguments: JsonObject): ToolApprovalHint {
+            val x = (arguments["x"] as? JsonPrimitive)?.intOrNull
+            val y = (arguments["y"] as? JsonPrimitive)?.intOrNull
+            return ToolApprovalHint(
+                summary = "Long-press on screen at ($x, $y)",
+                riskLevel = RiskLevel.HIGH,
+                reason = "Performs a long-press gesture via Accessibility",
+            )
+        }
+
+        override suspend fun execute(arguments: JsonObject, ctx: ToolExecutionContext): ToolExecutionResult =
+            ScreenActionMutex.mutex.withLock {
+                val driver = AccessibilityBridge.driver
+                    ?: return@withLock ToolExecutionResult("Accessibility service disconnected", isError = true)
+                val x = arguments["x"]?.jsonPrimitive?.intOrNull ?: error("Missing 'x'")
+                val y = arguments["y"]?.jsonPrimitive?.intOrNull ?: error("Missing 'y'")
+                val duration = (arguments["durationMs"]?.jsonPrimitive?.intOrNull ?: 650).coerceIn(300, 2500).toLong()
+                val ok = driver.longPress(x, y, duration)
+                ToolExecutionResult(
+                    text = if (ok) "Long-pressed ($x, $y)." else "Long-press was blocked or failed.",
+                    isError = !ok,
+                )
+            }
+    }
+
+    val screenScreenshotTool = object : LocalTool {
+        override val name = "screen_screenshot"
+        override val description = "Capture a screenshot of the current screen via Accessibility (Android 14+; blocked on sensitive/protected apps)."
+        override val requiredCapability = CapabilityId.ACCESSIBILITY
+        override val isReadOnly = true
+        override val parametersSchema = buildJsonObject { put("type", "object") }
+
+        override fun describeApproval(arguments: JsonObject) = ToolApprovalHint(
+            summary = "Capture active screen screenshot",
+            riskLevel = RiskLevel.MEDIUM,
+            reason = "Screenshot may contain private on-screen information",
+            readOnly = true,
+            requiresExplicitApproval = true,
+        )
+
+        override suspend fun execute(arguments: JsonObject, ctx: ToolExecutionContext): ToolExecutionResult =
+            ScreenActionMutex.mutex.withLock {
+                val driver = AccessibilityBridge.driver
+                    ?: return@withLock ToolExecutionResult("Accessibility service disconnected", isError = true)
+                val png = driver.takeScreenshotPng()
+                    ?: return@withLock ToolExecutionResult("Screenshot unavailable or blocked by protected/sensitive window.", isError = true)
+                val b64 = android.util.Base64.encodeToString(png, android.util.Base64.NO_WRAP)
+                ToolExecutionResult(
+                    text = "Captured screenshot (${png.size} bytes PNG, base64 prefix=${b64.take(64)}…)",
+                    sensitivePlaceholderLabel = "screen",
+                )
+            }
+    }
+
+    val virtualDisplayCaptureTool = object : LocalTool {
+        override val name = "virtual_display_capture"
+        override val description = "Capture a frame from the L2 background VirtualDisplay and check for FLAG_SECURE protected screens."
+        override val requiredCapability = CapabilityId.VIRTUAL_DISPLAY
+        override val isReadOnly = true
+        override val parametersSchema = buildJsonObject { put("type", "object") }
+
+        override fun describeApproval(arguments: JsonObject) = ToolApprovalHint(
+            summary = "Capture background VirtualDisplay frame",
+            riskLevel = RiskLevel.LOW,
+            reason = "Reads current frame from isolated background VirtualDisplay",
+            readOnly = true,
+        )
+
+        override suspend fun execute(arguments: JsonObject, ctx: ToolExecutionContext): ToolExecutionResult {
+            if (virtualDisplayController.isFrameBlank()) {
+                val st = virtualDisplayController.status.value
+                TakeoverBridge.request(
+                    reason = "Protected screen (FLAG_SECURE) detected on background VirtualDisplay — please complete login/verification manually.",
+                    packageName = st.activePackage,
+                    displayId = st.displayId,
+                )
+                return ToolExecutionResult(
+                    text = "VirtualDisplay frame is completely blank (FLAG_SECURE protected window). Requested user takeover.",
+                    isError = true,
+                )
+            }
+            val bytes = virtualDisplayController.captureFramePng()
+                ?: return ToolExecutionResult("No frame available on VirtualDisplay.", isError = true)
+            return ToolExecutionResult(
+                text = "Captured VirtualDisplay frame (${bytes.size} bytes PNG).",
+                sensitivePlaceholderLabel = "virtual_display",
+            )
+        }
+    }
+
+    val virtualDisplayTapTool = object : LocalTool {
+        override val name = "virtual_display_tap"
+        override val description = "Tap coordinates (x, y) inside the L2 background VirtualDisplay."
+        override val requiredCapability = CapabilityId.VIRTUAL_DISPLAY
+        override val parametersSchema = buildJsonObject {
+            put("type", "object")
+            put(
+                "properties",
+                buildJsonObject {
+                    put("x", buildJsonObject { put("type", "integer") })
+                    put("y", buildJsonObject { put("type", "integer") })
+                },
+            )
+            put("required", buildJsonArray { add(JsonPrimitive("x")); add(JsonPrimitive("y")) })
+        }
+
+        override fun describeApproval(arguments: JsonObject) = ToolApprovalHint(
+            summary = "Tap (${(arguments["x"] as? JsonPrimitive)?.intOrNull}, ${(arguments["y"] as? JsonPrimitive)?.intOrNull}) on background VirtualDisplay",
+            riskLevel = RiskLevel.HIGH,
+            reason = "Injects touch input inside background VirtualDisplay",
+        )
+
+        override suspend fun execute(arguments: JsonObject, ctx: ToolExecutionContext): ToolExecutionResult {
+            val x = arguments["x"]?.jsonPrimitive?.intOrNull ?: error("Missing 'x'")
+            val y = arguments["y"]?.jsonPrimitive?.intOrNull ?: error("Missing 'y'")
+            return virtualDisplayController.tap(x, y).fold(
+                onSuccess = { ToolExecutionResult("Tapped ($x, $y) on background VirtualDisplay.") },
+                onFailure = { ToolExecutionResult(it.message ?: "VirtualDisplay tap failed", isError = true) },
+            )
+        }
+    }
+
+    val virtualDisplaySwipeTool = object : LocalTool {
+        override val name = "virtual_display_swipe"
+        override val description = "Swipe from (x1, y1) to (x2, y2) inside the L2 background VirtualDisplay."
+        override val requiredCapability = CapabilityId.VIRTUAL_DISPLAY
+        override val parametersSchema = buildJsonObject {
+            put("type", "object")
+            put(
+                "properties",
+                buildJsonObject {
+                    put("x1", buildJsonObject { put("type", "integer") })
+                    put("y1", buildJsonObject { put("type", "integer") })
+                    put("x2", buildJsonObject { put("type", "integer") })
+                    put("y2", buildJsonObject { put("type", "integer") })
+                    put("durationMs", buildJsonObject { put("type", "integer") })
+                },
+            )
+            put(
+                "required",
+                buildJsonArray {
+                    add(JsonPrimitive("x1")); add(JsonPrimitive("y1"))
+                    add(JsonPrimitive("x2")); add(JsonPrimitive("y2"))
+                },
+            )
+        }
+
+        override fun describeApproval(arguments: JsonObject) = ToolApprovalHint(
+            summary = "Swipe inside background VirtualDisplay",
+            riskLevel = RiskLevel.HIGH,
+            reason = "Injects swipe gesture inside background VirtualDisplay",
+        )
+
+        override suspend fun execute(arguments: JsonObject, ctx: ToolExecutionContext): ToolExecutionResult {
+            val x1 = arguments["x1"]?.jsonPrimitive?.intOrNull ?: error("Missing 'x1'")
+            val y1 = arguments["y1"]?.jsonPrimitive?.intOrNull ?: error("Missing 'y1'")
+            val x2 = arguments["x2"]?.jsonPrimitive?.intOrNull ?: error("Missing 'x2'")
+            val y2 = arguments["y2"]?.jsonPrimitive?.intOrNull ?: error("Missing 'y2'")
+            val dur = arguments["durationMs"]?.jsonPrimitive?.intOrNull ?: 300
+            return virtualDisplayController.swipe(x1, y1, x2, y2, dur).fold(
+                onSuccess = { ToolExecutionResult("Swiped ($x1,$y1)->($x2,$y2) on background VirtualDisplay.") },
+                onFailure = { ToolExecutionResult(it.message ?: "VirtualDisplay swipe failed", isError = true) },
+            )
+        }
+    }
+
+    val virtualDisplayTextTool = object : LocalTool {
+        override val name = "virtual_display_text"
+        override val description = "Input text into the focused field inside the L2 background VirtualDisplay."
+        override val requiredCapability = CapabilityId.VIRTUAL_DISPLAY
+        override val parametersSchema = buildJsonObject {
+            put("type", "object")
+            put("properties", buildJsonObject { put("text", buildJsonObject { put("type", "string") }) })
+            put("required", buildJsonArray { add(JsonPrimitive("text")) })
+        }
+
+        override fun describeApproval(arguments: JsonObject): ToolApprovalHint {
+            val raw = (arguments["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            return ToolApprovalHint(
+                summary = "Type on VirtualDisplay: ${formatApprovalTextPreview(raw)}",
+                riskLevel = RiskLevel.HIGH,
+                reason = "Enters text inside background VirtualDisplay",
+            )
+        }
+
+        override suspend fun execute(arguments: JsonObject, ctx: ToolExecutionContext): ToolExecutionResult {
+            val text = arguments["text"]?.jsonPrimitive?.contentOrNull ?: error("Missing 'text'")
+            return virtualDisplayController.inputText(text).fold(
+                onSuccess = { ToolExecutionResult("Entered ${text.length} char(s) on background VirtualDisplay.") },
+                onFailure = { ToolExecutionResult(it.message ?: "VirtualDisplay text input failed", isError = true) },
+            )
+        }
+    }
+
+    val virtualDisplayHandoverTool = object : LocalTool {
+        override val name = "virtual_display_handover"
+        override val description = "Pause automation and ask the user to take over manually (e.g. login, CAPTCHA, 2FA, payment)."
+        override val requiredCapability = CapabilityId.VIRTUAL_DISPLAY
+        override val parametersSchema = buildJsonObject {
+            put("type", "object")
+            put("properties", buildJsonObject { put("reason", buildJsonObject { put("type", "string") }) })
+            put("required", buildJsonArray { add(JsonPrimitive("reason")) })
+        }
+
+        override fun describeApproval(arguments: JsonObject) = ToolApprovalHint(
+            summary = "Hand over control to user",
+            riskLevel = RiskLevel.LOW,
+            reason = "Pauses background automation for manual user intervention",
+            readOnly = true,
+        )
+
+        override suspend fun execute(arguments: JsonObject, ctx: ToolExecutionContext): ToolExecutionResult {
+            val reason = arguments["reason"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val st = virtualDisplayController.status.value
+            TakeoverBridge.request(reason = reason, packageName = st.activePackage, displayId = st.displayId)
+            return ToolExecutionResult("Handover card shown to user: ${reason.ifBlank { "manual takeover" }}")
+        }
+    }
+
     return listOf(
         deviceInfoTool,
         clipboardReadTool,
@@ -554,11 +932,21 @@ fun buildAndroidDeviceTools(context: Context): List<LocalTool> {
         notificationsListTool,
         screenReadTool,
         screenClickTool,
+        screenSwipeTool,
+        screenLongPressTool,
+        screenScreenshotTool,
         screenInputTool,
         screenGlobalTool,
         openUrlTool,
         shareTextTool,
         openAppTool,
+        virtualDisplayStatusTool,
+        virtualDisplayLaunchTool,
+        virtualDisplayCaptureTool,
+        virtualDisplayTapTool,
+        virtualDisplaySwipeTool,
+        virtualDisplayTextTool,
+        virtualDisplayHandoverTool,
     )
 }
 
