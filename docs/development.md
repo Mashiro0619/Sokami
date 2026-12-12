@@ -11,7 +11,7 @@
 | 仓库 | `D:\Project\Sokami` |
 | 工具链（Node 等可执行环境） | `D:\Environments\` |
 | 下载缓存、构建缓存 | `F:\work\sokami\cache\`（由[环境脚本](#环境脚本)设置） |
-| pnpm 的 store | `F:\.pnpm-store`（由[环境脚本](#环境脚本)设置） |
+| pnpm 的 store | `F:\work\sokami\cache\pnpm-store`（由[环境脚本](#环境脚本)设置） |
 | 临时文件、探针工程、调试脚本、调试日志、截图、下载的资料 | `F:\work\sokami\<任务名>\` |
 | 开发时的应用数据 | `F:\work\sokami\dev\<配置名>\`（见[开发数据](#开发数据)） |
 
@@ -62,7 +62,7 @@
 
    | 变量 | 值 | 管什么 |
    |---|---|---|
-   | `PNPM_CONFIG_STORE_DIR` | `F:\.pnpm-store` | pnpm 的 store |
+   | `PNPM_CONFIG_STORE_DIR` | `F:\work\sokami\cache\pnpm-store` | pnpm 的 store |
    | `PNPM_CONFIG_CACHE_DIR` | `F:\work\sokami\cache\pnpm` | pnpm 的包元数据缓存 |
    | `npm_config_cache` | `F:\work\sokami\cache\npm` | npm 的缓存，直接运行 `npm`、`npx` 时用到 |
    | `COREPACK_HOME` | `F:\work\sokami\cache\corepack` | Corepack 缓存 |
@@ -74,7 +74,7 @@
    | `ANDROID_USER_HOME` | `F:\work\sokami\cache\android` | Android CLI / SDK 用户配置与缓存 |
    | `ANDROID_AVD_HOME` | `F:\work\sokami\cache\android\avd` | Android 模拟器 AVD 镜像 |
    | `SOKAMI_DEV_DATA_ROOT` | `F:\work\sokami\dev` | 开发数据的上级目录，`pnpm dev`、`pnpm start` 的包装脚本读它（[开发数据](#开发数据)） |
-   | `TEMP`、`TMP` | `F:\work\sokami\tmp` | 各工具的临时文件（下载中的压缩包、打包的中间文件、测试的临时目录）。目录不存在时脚本创建它 |
+   | `TEMP`、`TMP`、`TMPDIR` | `F:\work\sokami\tmp` | 各工具的临时文件（下载中的压缩包、打包的中间文件、测试的临时目录）。目录不存在时脚本创建它 |
 
 3. 清除 `ELECTRON_RUN_AS_NODE`（原因见[已知的坑](#已知的坑)）。
 
@@ -290,9 +290,7 @@ refactor(storage)!: 迁移文件改为按插件存放
 
 ### pnpm 的 store 跟着工程所在的盘走
 
-- 现象：在 `D:\Project\Sokami` 里 `pnpm store path` 输出 `D:\.pnpm-store\v11`；在 F 盘的探针工程里输出 `F:\.pnpm-store\v11`。不做设置的话，仓库的依赖会装进 D 盘的 store。
-- 原因：本机没有配置 store 的位置（`pnpm config get store-dir` 是 `undefined`），pnpm 默认把 store 放在工程所在的盘上。探针工程在 F 盘，所以它的 store 才在 F 盘。
-- 处理：环境脚本设 `PNPM_CONFIG_STORE_DIR=F:\.pnpm-store`，之后在仓库根 `pnpm store path` 输出 `F:\.pnpm-store\v11`。`npm_config_store_dir` 不起作用。代价是 store 与仓库不在同一个盘：硬链接不能跨盘，`node_modules` 里是复制出来的文件，占 D 盘的空间。在 D 盘的工程里实际安装这一步由 W01 第一次做，那时核对 `node_modules` 的大小。
+加载脚本后用 `pnpm store path` 核对实际目录。默认值随 `SOKAMI_WORK_ROOT` 进入 `cache\pnpm-store`，可通过 `SOKAMI_PNPM_STORE_DIR` 指定其他受控位置。已有依赖树可能记录旧位置，切换后由 pnpm 按锁文件重新安装依赖。避免手工删除共享 store。跨盘安装时 pnpm 会复制文件。
 
 ### Electron 的下载缓存落在 C 盘
 

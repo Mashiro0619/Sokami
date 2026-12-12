@@ -6,7 +6,7 @@ _sokami_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 _sokami_env_root_posix="${SOKAMI_ENV_ROOT_POSIX:-/d/Environments}"
 _sokami_work_root="${SOKAMI_WORK_ROOT:-F:\\work\\sokami}"
 _sokami_work_root_posix="${SOKAMI_WORK_ROOT_POSIX:-/f/work/sokami}"
-_sokami_pnpm_store="${SOKAMI_PNPM_STORE_DIR:-F:\\.pnpm-store}"
+_sokami_pnpm_store="${SOKAMI_PNPM_STORE_DIR:-${_sokami_work_root}\\cache\\pnpm-store}"
 _sokami_node_version="$(tr -d '[:space:]' < "$_sokami_root/.node-version")"
 _sokami_node_dir="${_sokami_env_root_posix}/node-v${_sokami_node_version}-win-x64"
 
@@ -33,6 +33,7 @@ export SOKAMI_DEV_DATA_ROOT="${_sokami_work_root}\\dev"
 mkdir -p "${_sokami_work_root_posix}/tmp"
 export TEMP="${_sokami_work_root}\\tmp"
 export TMP="${_sokami_work_root}\\tmp"
+export TMPDIR="${_sokami_work_root_posix}/tmp"
 unset ELECTRON_RUN_AS_NODE
 
 unset _sokami_root _sokami_env_root_posix _sokami_work_root _sokami_work_root_posix _sokami_pnpm_store _sokami_node_version _sokami_node_dir

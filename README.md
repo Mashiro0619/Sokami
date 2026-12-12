@@ -46,8 +46,7 @@ Sokami 是开源的个人 Agent 工作台。桌面以对话为中心，你可以
 以下为 Windows PowerShell 示例。维护者先按[开发流程](docs/development.md)加载本机环境脚本。其他开发者可直接使用已安装的 Node.js 与 pnpm，将示例中的 F 盘路径替换为自己的开发目录。启动前确认 `SOKAMI_HOME` 未指向日常使用的数据。
 
 ```powershell
-# 本仓库维护环境使用以下两行，其他环境可跳过
-# $env:SOKAMI_PNPM_STORE_DIR = "F:\work\sokami\cache\pnpm-store"
+# 本仓库维护环境加载脚本，其他环境可跳过
 # . .\scripts\env.ps1
 
 $env:SOKAMI_DEV_DATA_ROOT = "F:\work\sokami\dev"

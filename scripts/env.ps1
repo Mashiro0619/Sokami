@@ -5,7 +5,7 @@
 $sokamiRoot = Split-Path -Parent $PSScriptRoot
 $sokamiEnvRoot = if ($env:SOKAMI_ENV_ROOT) { $env:SOKAMI_ENV_ROOT } else { "D:\Environments" }
 $sokamiWorkRoot = if ($env:SOKAMI_WORK_ROOT) { $env:SOKAMI_WORK_ROOT } else { "F:\work\sokami" }
-$sokamiPnpmStore = if ($env:SOKAMI_PNPM_STORE_DIR) { $env:SOKAMI_PNPM_STORE_DIR } else { "F:\.pnpm-store" }
+$sokamiPnpmStore = if ($env:SOKAMI_PNPM_STORE_DIR) { $env:SOKAMI_PNPM_STORE_DIR } else { Join-Path $sokamiWorkRoot "cache\pnpm-store" }
 $sokamiNodeVersion = (Get-Content -Raw (Join-Path $sokamiRoot ".node-version")).Trim()
 $sokamiNodeDir = Join-Path $sokamiEnvRoot "node-v$sokamiNodeVersion-win-x64"
 
@@ -33,6 +33,7 @@ $env:SOKAMI_DEV_DATA_ROOT = Join-Path $sokamiWorkRoot "dev"
 New-Item -ItemType Directory -Force $sokamiTmp | Out-Null
 $env:TEMP = $sokamiTmp
 $env:TMP = $sokamiTmp
+$env:TMPDIR = $sokamiTmp
 Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
 
 Remove-Variable sokamiRoot, sokamiEnvRoot, sokamiWorkRoot, sokamiPnpmStore, sokamiNodeVersion, sokamiNodeDir, sokamiTmp
