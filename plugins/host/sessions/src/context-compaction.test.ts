@@ -223,6 +223,28 @@ test("the final projected budget counts injected context before any provider req
   );
 });
 
+test("optional sources only use space left by the task and mandatory context, and replay sees the same choices", async (t) => {
+  const { ctx, models, waitCompleted } = await mountSuite(t);
+  const session = ctx.sessions.create({ projectId: null, modelId: models.mainModelId, reasoning: "off" });
+  ctx.sessions.registerContextSource({ id: "catalog", order: 1, auxiliary: true, collect: () => "目录".repeat(4900) });
+  ctx.sessions.registerContextSource({ id: "recall", order: 2, auxiliary: true, collect: () => "recall-short" });
+  ctx.sessions.registerContextSource({ id: "project-rules", order: 50, collect: () => "must follow project rules" });
+  const task = "保留".repeat(2250);
+  ctx.sessions.startTurn(session.id, { text: task });
+  await waitCompleted(session.id);
+  const log = ctx.sessions.getEvents(session.id);
+  const injected = log.filter((e) => e.type === "context.message").map((e) => e.body.source);
+  assert.ok(injected.includes("recall"));
+  assert.ok(injected.includes("project-rules"));
+  assert.ok(!injected.includes("catalog"));
+  const request = models.requests.find((r) => r.messages.some((m) => m.role === "user" && m.text === task));
+  assert.ok(request);
+  const sent = JSON.stringify(request.messages);
+  assert.ok(sent.includes("recall-short") && sent.includes("must follow project rules"));
+  assert.ok(!sent.includes("目录"));
+  assert.ok(estimateProjectedInput(request) < 10000);
+});
+
 test("only native tool timelines retain previous declarations and incremental changes", () => {
   const old = { name: "old", parameters: {}, description: "x".repeat(8000) };
   const next = { name: "current", parameters: {}, description: "ok" };

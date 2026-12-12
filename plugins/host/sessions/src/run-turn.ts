@@ -35,6 +35,8 @@ import {
   DEFAULT_IMAGE_HIGH_WATER_BYTES,
   DEFAULT_IMAGE_LOW_WATER_BYTES,
   extractValidSessionMentionIds,
+  formatSystemReminder,
+  formatUserTextWithAttachments,
   type HistoryHydration,
   historyProjection,
   lastDeclaredTools,
@@ -53,6 +55,8 @@ import { createCacheWarmer } from "./cache-warming.ts";
 import { type PrecomputedCompaction, precomputeWarmCompaction, runSessionCompaction } from "./compaction.ts";
 import {
   activeWindowBoundarySeq,
+  estimateImageTokens,
+  estimateMessageTokens,
   estimateProjectedInput,
   extractLoadedRulePaths,
   inspectSessionContext,
@@ -114,9 +118,17 @@ interface IncomingUser {
   readonly text: string;
 }
 
+interface BootstrapEntry {
+  source: string;
+  text: string;
+  auxiliary?: boolean;
+}
+
 /** Contributor that injects a budgeted, immutable `context.message` per active context window (or when changed if `refreshWhenChanged` is true). */
 export interface SessionContextSource {
   readonly id: string;
+  /** Optional, independently rediscoverable content. Omitted as a whole if the active window cannot fit it. */
+  readonly auxiliary?: boolean;
   readonly order?: number;
   /** When true, re-evaluates on every turn and appends a new `context.message` only when the trimmed output changed. */
   readonly refreshWhenChanged?: boolean;
@@ -845,13 +857,83 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     return toolService.listModelDefinitions(effectiveOverrides);
   }
 
+  /** Optional discovery hints never evict an instruction, explicit reference or a tool/result pair.
+   * Make this decision before the start transaction so replay and inspection see exactly what was sent. */
+  function fitBootstrap(
+    entries: BootstrapEntry[],
+    events: readonly SessionEvent[],
+    step: StepSnapshot,
+    turnId: TurnId,
+    declaredTools: ModelToolDefinition[],
+    needDeclare: boolean,
+    contextWindow: number,
+    lockedPrompt: string | undefined,
+    incoming?: {
+      text: string | undefined;
+      attachments: readonly UserAttachment[] | undefined;
+      snapshots: readonly string[];
+      extra: readonly PendingContext[];
+    },
+  ): BootstrapEntry[] {
+    if (!entries.some((entry) => entry.auxiliary)) return entries;
+    const resources = options.getResources?.();
+    const resolveBlobPath = resources ? (id: ResourceId) => resources.getBlobPath(id) : undefined;
+    const system = stepRequest(step, [], declaredTools, lockedPrompt).system;
+    // A change of declarations invalidates a previous usage anchor. Include the exact pending
+    // declarations in this read-only estimate without mutating the persisted event sequence.
+    const baseline: readonly SessionEvent[] = needDeclare
+      ? [
+          ...events,
+          {
+            seq: (events.at(-1)?.seq ?? 0) + 1,
+            turnId,
+            createdAt: events.at(-1)?.createdAt ?? 0,
+            type: "tools.declared",
+            body: { tools: declaredTools },
+          },
+        ]
+      : events;
+    const { usage } = inspectSessionContext({
+      events: baseline,
+      contextWindow,
+      currentSystemPrompt: system,
+      currentSystemRevision: null,
+      currentTools: declaredTools,
+      nativeTimeline: nativeToolTimeline(models, step.model.id, step.provider.protocol),
+      ...(resolveBlobPath ? { resolveBlobPath } : {}),
+    });
+    const config = options.getCompactionConfig?.() ?? { enabled: true, threshold: 0.8 };
+    let free = Math.ceil(contextWindow * (config.enabled ? config.threshold : 1)) - 1 - usage.totalTokens;
+    const cost = (source: string, text: string) =>
+      estimateMessageTokens({ role: "user", text: formatSystemReminder(source, text) });
+    if (incoming) {
+      if (incoming.text !== undefined)
+        free -= estimateMessageTokens({
+          role: "user",
+          text: formatUserTextWithAttachments(incoming.text, incoming.attachments, resolveBlobPath),
+        });
+      for (const attachment of incoming.attachments ?? [])
+        if (attachment.kind === "image") free -= estimateImageTokens(attachment.width, attachment.height);
+      for (const text of incoming.snapshots) free -= cost("session-reference", text);
+      for (const extra of incoming.extra) free -= cost(extra.source, extra.text);
+    }
+    for (const entry of entries) if (!entry.auxiliary) free -= cost(entry.source, entry.text);
+    return entries.filter((entry) => {
+      if (!entry.auxiliary) return true;
+      const tokens = cost(entry.source, entry.text);
+      if (tokens > free) return false;
+      free -= tokens;
+      return true;
+    });
+  }
+
   function collectInitialContextSources(
     sessionId: SessionId,
     summary: SummaryState,
     cwd: string,
     events: readonly SessionEvent[],
     incomingUser?: IncomingUser,
-  ): Array<{ source: string; text: string }> {
+  ): BootstrapEntry[] {
     const sources = options.getContextSources?.();
     if (sources === undefined || sources.length === 0) return [];
     const liveEvents = activeNonSupersededEvents(events);
@@ -863,7 +945,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       }
     }
     const ordered = [...sources].sort((a, b) => (a.order ?? 100) - (b.order ?? 100) || a.id.localeCompare(b.id));
-    const collected: Array<{ source: string; text: string }> = [];
+    const collected: BootstrapEntry[] = [];
     for (const src of ordered) {
       const previous = latestBySource.get(src.id);
       if (previous !== undefined && src.refreshWhenChanged !== true) continue;
@@ -877,7 +959,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
         });
         if (text !== null && text.trim() !== "") {
           if (src.refreshWhenChanged === true && previous === text.trim()) continue;
-          collected.push({ source: src.id, text });
+          collected.push({ source: src.id, text, ...(src.auxiliary ? { auxiliary: true } : {}) });
         }
       } catch (error) {
         options.error("session context source failed", { sessionId, source: src.id, error });
@@ -1201,7 +1283,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       };
     }
 
-    const initialContextEntries = collectWindowBootstrapEntries(
+    const initialCandidates = collectWindowBootstrapEntries(
       sessionId,
       summary,
       cwd,
@@ -1214,6 +1296,17 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     // Freeze any `@session` mentions into immutable `context.message(source: "session-reference")` events.
     const sessionSnapshots = text === undefined ? [] : extractSessionMentions(text, sessionId);
 
+    const initialContextEntries = fitBootstrap(
+      initialCandidates,
+      events,
+      step,
+      turnId,
+      declaredTools,
+      needDeclare,
+      model.contextWindow,
+      lockedPrompt,
+      { text, attachments, snapshots: sessionSnapshots, extra: extraContexts },
+    );
     const appendTurnStart = (
       append: Parameters<SessionStore["write"]>[2] extends (a: infer A) => unknown ? A : never,
     ) => {
@@ -2239,9 +2332,9 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     project: StepSnapshot["project"],
     envInput: { date: string; os: string; project: StepSnapshot["project"]; hasTools: boolean; cwd: string },
     incomingUser?: IncomingUser,
-  ): Array<{ source: string; text: string }> {
+  ): BootstrapEntry[] {
     const prompts = options.getPrompts?.();
-    const entries: Array<{ source: string; text: string }> = [];
+    const entries: BootstrapEntry[] = [];
     const ruleRoot = cwd !== "" ? cwd : project?.path;
     if (prompts !== undefined && ruleRoot !== undefined) {
       const loadedKeys = new Set(extractLoadedRulePaths(events, ruleRoot).map(normalizeRulePathKey));
@@ -2306,7 +2399,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     const needDeclare =
       prevDeclared === undefined ? declaredTools.length > 0 : !toolsEqual(prevDeclared, declaredTools);
 
-    const missingContextSources = collectWindowBootstrapEntries(sessionId, summary, entry.cwd, preEvents, stepProject, {
+    const nextCandidates = collectWindowBootstrapEntries(sessionId, summary, entry.cwd, preEvents, stepProject, {
       date: step.date,
       os: step.os,
       project: stepProject,
@@ -2314,6 +2407,16 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       cwd: entry.cwd,
     });
 
+    const missingContextSources = fitBootstrap(
+      nextCandidates,
+      preEvents,
+      step,
+      turnId,
+      declaredTools,
+      needDeclare,
+      model.contextWindow,
+      latestSystemSnapshot(preEvents)?.content,
+    );
     const written = store.write(sessionId, time, (append) => {
       for (const ctxEntry of missingContextSources) {
         append({

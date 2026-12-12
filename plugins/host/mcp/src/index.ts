@@ -201,6 +201,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       });
       inner.sessions.registerContextSource({
         id: "mcp-catalog",
+        auxiliary: true,
         order: 35,
         refreshWhenChanged: true,
         collect: ({ sessionId, projectId }) => service.renderDeferredCatalog(projectId, sessionId),

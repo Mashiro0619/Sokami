@@ -170,6 +170,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       sessions = inner.sessions;
       inner.sessions.registerContextSource({
         id: "memory-index",
+        auxiliary: true,
         order: 25,
         refreshWhenChanged: true,
         collect: ({ projectId, events }) => service.renderIndexForContext(projectId, events),

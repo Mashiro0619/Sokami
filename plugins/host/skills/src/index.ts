@@ -376,6 +376,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       });
       inner.sessions.registerContextSource({
         id: "skills-catalog",
+        auxiliary: true,
         order: 20,
         refreshWhenChanged: true,
         collect: ({ projectId, cwd }) => service.renderCatalogForContext({ projectId, cwd }),

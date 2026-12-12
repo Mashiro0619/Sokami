@@ -133,6 +133,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       });
       inner.sessions.registerContextSource({
         id: "post-compaction-recall",
+        auxiliary: true,
         order: 35,
         refreshWhenChanged: true,
         collect: ({ sessionId, events, incomingUser }) =>
