@@ -1,20 +1,20 @@
-// Host entry of `@sokami/ext-schedules`: SQLite Cron scheduler, REAL Agent session/turn execution
-// with explicit Sokami permission modes (never implicit full_access), and DNS-checked SSRF-safe webhooks.
-
+// Each scheduled slot and its successor are committed before any external effect.
 import { newId, SokamiError } from "@sokami/contracts";
 import { defineHostPlugin, type SokamiHostContext } from "@sokami/plugin-sdk/host";
 import { z } from "zod";
 import {
-  assertWebhookUrlSafe,
+  computeDueCronRun,
   computeNextCronRun,
   parseCronExpression,
   validateTimeZone,
   validateWebhookUrl,
   type WebhookDnsLookupFn,
 } from "./cron.ts";
+import { createWebhookDelivery } from "./delivery.ts";
 
 export type SchedulePermissionMode = "plan" | "ask" | "workspace_auto" | "auto_review";
-
+export type DeliveryStatus = "none" | "pending" | "sending" | "delivered" | "failed" | "cancelled";
+export type RunStatus = "running" | "completed" | "failed" | "unconfirmed";
 export interface ScheduleJobRecord {
   readonly id: string;
   readonly name: string;
@@ -27,18 +27,28 @@ export interface ScheduleJobRecord {
   readonly enabled: boolean;
   readonly nextRunAt: number | null;
   readonly lastRunAt: number | null;
-  readonly lastStatus: string | null;
+  readonly lastStatus: RunStatus | null;
   readonly updatedAt: number;
+  readonly busy: boolean;
+  readonly lastDelivery: DeliveryStatus | null;
+  readonly pendingDeliveries: number;
+  readonly failedDeliveries: number;
 }
 
 export interface ScheduleRunRecord {
   readonly id: string;
   readonly jobId: string;
   readonly sessionId: string | null;
+  readonly turnId: string | null;
+  readonly scheduledAt: number | null;
   readonly startedAt: number;
   readonly finishedAt: number | null;
-  readonly status: "running" | "completed" | "failed";
+  readonly status: RunStatus;
   readonly summary: string;
+  readonly deliveryStatus: DeliveryStatus;
+  readonly deliveryAttempts: number;
+  readonly deliveryError: string | null;
+  readonly nextDeliveryAt: number | null;
 }
 
 export const SCHEDULES_MIGRATIONS = [
@@ -75,6 +85,39 @@ export const SCHEDULES_MIGRATIONS = [
       CREATE INDEX idx_ext_schedules_run_job ON ext_schedules__run (job_id, started_at DESC);
     `,
   },
+  {
+    version: 2,
+    sql: `
+      ALTER TABLE ext_schedules__job ADD COLUMN generation INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE ext_schedules__run RENAME TO ext_schedules__old_run;
+      CREATE TABLE ext_schedules__run (
+        id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL REFERENCES ext_schedules__job(id) ON DELETE CASCADE,
+        generation INTEGER NOT NULL DEFAULT 0,
+        session_id TEXT,
+        turn_id TEXT,
+        scheduled_at INTEGER,
+        started_at INTEGER NOT NULL,
+        finished_at INTEGER,
+        status TEXT NOT NULL CHECK (status IN ('running','completed','failed','unconfirmed')),
+        summary TEXT NOT NULL DEFAULT '',
+        stop_requested INTEGER NOT NULL DEFAULT 0,
+        delivery_status TEXT NOT NULL DEFAULT 'none' CHECK (delivery_status IN ('none','pending','sending','delivered','failed','cancelled')),
+        delivery_attempts INTEGER NOT NULL DEFAULT 0,
+        delivery_error TEXT,
+        next_delivery_at INTEGER,
+        UNIQUE (job_id, scheduled_at)
+      ) STRICT;
+      INSERT INTO ext_schedules__run (id, job_id, session_id, started_at, finished_at, status, summary)
+        SELECT id, job_id, session_id, started_at, finished_at, status, summary FROM ext_schedules__old_run;
+      DROP TABLE ext_schedules__old_run;
+      CREATE INDEX idx_ext_schedules_run_job ON ext_schedules__run (job_id, started_at DESC);
+      CREATE INDEX idx_ext_schedules_active ON ext_schedules__run (job_id) WHERE finished_at IS NULL;
+      CREATE INDEX idx_ext_schedules_due ON ext_schedules__job(next_run_at) WHERE enabled = 1;
+      CREATE INDEX idx_ext_schedules_delivery ON ext_schedules__run(next_delivery_at) WHERE delivery_status='pending';
+      CREATE INDEX idx_ext_schedules_delivery_job ON ext_schedules__run(job_id, delivery_status);
+    `,
+  },
 ];
 
 interface JobRow {
@@ -89,18 +132,31 @@ interface JobRow {
   enabled: number;
   next_run_at: number | null;
   last_run_at: number | null;
-  last_status: string | null;
+  last_status: RunStatus | null;
   updated_at: number;
+  generation: number;
+  busy: number;
+  last_delivery: DeliveryStatus | null;
+  pending_deliveries: number;
+  failed_deliveries: number;
 }
 
 interface RunRow {
   id: string;
   job_id: string;
+  generation: number;
   session_id: string | null;
+  turn_id: string | null;
+  scheduled_at: number | null;
   started_at: number;
   finished_at: number | null;
-  status: "running" | "completed" | "failed";
+  status: RunStatus;
   summary: string;
+  stop_requested: number;
+  delivery_status: DeliveryStatus;
+  delivery_attempts: number;
+  delivery_error: string | null;
+  next_delivery_at: number | null;
 }
 
 function rowToJob(row: JobRow): ScheduleJobRecord {
@@ -118,6 +174,10 @@ function rowToJob(row: JobRow): ScheduleJobRecord {
     lastRunAt: row.last_run_at,
     lastStatus: row.last_status,
     updatedAt: row.updated_at,
+    busy: row.busy === 1,
+    lastDelivery: row.last_delivery,
+    pendingDeliveries: row.pending_deliveries,
+    failedDeliveries: row.failed_deliveries,
   };
 }
 
@@ -126,10 +186,16 @@ function rowToRun(row: RunRow): ScheduleRunRecord {
     id: row.id,
     jobId: row.job_id,
     sessionId: row.session_id,
+    turnId: row.turn_id,
+    scheduledAt: row.scheduled_at,
     startedAt: row.started_at,
     finishedAt: row.finished_at,
     status: row.status,
     summary: row.summary,
+    deliveryStatus: row.delivery_status,
+    deliveryAttempts: row.delivery_attempts,
+    deliveryError: row.delivery_error,
+    nextDeliveryAt: row.next_delivery_at,
   };
 }
 
@@ -162,15 +228,7 @@ function resolveDefaultModelConfig(ctx: SokamiHostContext): {
 
 const permissionModeSchema = z.enum(["plan", "ask", "workspace_auto", "auto_review"]);
 const DEFAULT_TURN_TIMEOUT_MS = 10 * 60_000;
-const WEBHOOK_TIMEOUT_MS = 15_000;
 const MAX_SUMMARY_CHARS = 8_000;
-
-interface PendingTurnWaiter {
-  readonly sessionId: string;
-  readonly turnId: string;
-  resolve(status: string): void;
-  reject(error: Error): void;
-}
 
 export interface SchedulesRuntimeOptions {
   readonly fetchFn?: typeof fetch;
@@ -178,31 +236,33 @@ export interface SchedulesRuntimeOptions {
   readonly skipDnsCheck?: boolean;
   readonly turnTimeoutMs?: number;
   readonly tickIntervalMs?: number;
+  readonly now?: () => number;
 }
 
-/** Mounts the complete `@sokami/ext-schedules` Host runtime onto `ctx` (exported for end-to-end integration tests). */
-export function mountSchedulesRuntime(
-  ctx: SokamiHostContext,
-  options: SchedulesRuntimeOptions = {},
-): {
-  readonly executeJobById: (id: string) => Promise<ScheduleRunRecord>;
-  readonly dispose: () => void;
-} {
-  // Always use the `ext.<id>` migration namespace so `storage.purgeExternalPlugin("schedules")` removes it cleanly!
+const JOB_QUERY = `SELECT j.*,
+  EXISTS(SELECT 1 FROM ext_schedules__run WHERE job_id=j.id AND finished_at IS NULL) AS busy,
+  (SELECT delivery_status FROM ext_schedules__run WHERE job_id=j.id ORDER BY started_at DESC, rowid DESC LIMIT 1) AS last_delivery,
+  (SELECT COUNT(*) FROM ext_schedules__run WHERE job_id=j.id AND delivery_status IN ('pending','sending')) AS pending_deliveries,
+  (SELECT COUNT(*) FROM ext_schedules__run WHERE job_id=j.id AND delivery_status='failed') AS failed_deliveries
+  FROM ext_schedules__job j`;
+
+function summaryText(text: string) {
+  return text.slice(0, MAX_SUMMARY_CHARS).replace(/[\uD800-\uDBFF]$/u, "");
+}
+
+export function mountSchedulesRuntime(ctx: SokamiHostContext, options: SchedulesRuntimeOptions = {}) {
+  const now = options.now ?? Date.now;
+  const transaction = ctx.storage.transaction?.bind(ctx.storage);
+  if (!transaction)
+    throw new SokamiError("schedules.no_transaction", "Schedule execution requires SQLite transactions.");
   ctx.storage.migrate("ext.schedules", SCHEDULES_MIGRATIONS);
-
-  // Recover any stale `'running'` rows left behind by a previous Host crash or shutdown.
-  const bootNow = Date.now();
-  ctx.storage
-    .prepare(
-      `UPDATE ext_schedules__run
-       SET status = 'failed', finished_at = ?, summary = 'Interrupted by host restart.'
-       WHERE status = 'running'`,
-    )
-    .run(bootNow);
-
-  const stmtListJobs = ctx.storage.prepare("SELECT * FROM ext_schedules__job ORDER BY updated_at DESC");
-  const stmtGetJob = ctx.storage.prepare("SELECT * FROM ext_schedules__job WHERE id = ?");
+  const prepare = ctx.storage.prepare.bind(ctx.storage);
+  const stmtListJobs = prepare(`${JOB_QUERY} ORDER BY j.updated_at DESC`);
+  const stmtGetJob = prepare(`${JOB_QUERY} WHERE j.id = ?`);
+  const stmtDue = prepare(`SELECT id FROM ext_schedules__job j
+    WHERE enabled=1 AND next_run_at<=? AND NOT EXISTS (
+      SELECT 1 FROM ext_schedules__run WHERE job_id=j.id AND finished_at IS NULL)
+    ORDER BY next_run_at LIMIT 32`);
   const stmtUpsertJob = ctx.storage.prepare(
     `INSERT INTO ext_schedules__job
       (id, name, cron, time_zone, prompt, project_id, permission_mode, webhook_url, enabled, next_run_at, last_run_at, last_status, updated_at)
@@ -217,253 +277,272 @@ export function mountSchedulesRuntime(
        webhook_url = excluded.webhook_url,
        enabled = excluded.enabled,
        next_run_at = excluded.next_run_at,
-       updated_at = excluded.updated_at`,
+       generation = generation + 1, updated_at = excluded.updated_at`,
   );
-  const stmtMarkRunResult = ctx.storage.prepare(
-    `UPDATE ext_schedules__job SET last_run_at = ?, last_status = ?, next_run_at = ?, updated_at = ? WHERE id = ?`,
+  const stmtDeleteJob = prepare("DELETE FROM ext_schedules__job WHERE id=?");
+  const stmtMarkRunning = prepare(
+    `UPDATE ext_schedules__job SET next_run_at=?, last_run_at=?, last_status='running' WHERE id=?`,
   );
-  const stmtDeleteJob = ctx.storage.prepare("DELETE FROM ext_schedules__job WHERE id = ?");
-  const stmtInsertRun = ctx.storage.prepare(
-    `INSERT INTO ext_schedules__run (id, job_id, session_id, started_at, finished_at, status, summary)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  const stmtStatus = prepare(`UPDATE ext_schedules__job SET last_status=? WHERE id=?`);
+  const stmtInsertRun = prepare(`INSERT INTO ext_schedules__run (id,job_id,generation,scheduled_at,started_at,status)
+    VALUES (?,?,?,?,?,'running') ON CONFLICT(job_id,scheduled_at) DO NOTHING`);
+  const stmtAttachSession = prepare("UPDATE ext_schedules__run SET session_id=? WHERE id=?");
+  const stmtAttachTurn = prepare("UPDATE ext_schedules__run SET turn_id=? WHERE id=?");
+  const stmtUnconfirmed = prepare(
+    "UPDATE ext_schedules__run SET status='unconfirmed', stop_requested=1, summary=? WHERE id=?",
   );
-  const stmtAttachRunSession = ctx.storage.prepare(`UPDATE ext_schedules__run SET session_id = ? WHERE id = ?`);
-  const stmtFinishRun = ctx.storage.prepare(
-    `UPDATE ext_schedules__run SET finished_at = ?, status = ?, summary = ? WHERE id = ?`,
+  const stmtFinish = prepare(
+    `UPDATE ext_schedules__run SET finished_at=?, status=?, summary=?, delivery_status=?, next_delivery_at=? WHERE id=? AND finished_at IS NULL`,
   );
-  const stmtListRuns = ctx.storage.prepare(
-    `SELECT * FROM ext_schedules__run WHERE job_id = ? ORDER BY started_at DESC LIMIT 30`,
+  const stmtListRuns = prepare(
+    "SELECT * FROM ext_schedules__run WHERE job_id=? ORDER BY started_at DESC, rowid DESC LIMIT 30",
   );
-
-  const runningJobs = new Set<string>();
-  const turnWaiters = new Set<PendingTurnWaiter>();
-  const completedTurns = new Map<string, string>();
-  const MAX_COMPLETED_TURN_CACHE = 256;
-  const abortController = new AbortController();
+  const stmtGetRun = prepare("SELECT * FROM ext_schedules__run WHERE id=?");
+  const stmtPending = prepare("SELECT * FROM ext_schedules__run WHERE finished_at IS NULL");
+  const readJob = (id: string) => stmtGetJob.get(id) as unknown as JobRow | undefined;
+  const readRun = (id: string) => stmtGetRun.get(id) as unknown as RunRow;
+  const listAll = () => (stmtListJobs.all() as unknown as JobRow[]).map(rowToJob);
+  const active = new Set<string>();
   let disposed = false;
-
-  const listAll = (): ScheduleJobRecord[] => (stmtListJobs.all() as unknown as JobRow[]).map(rowToJob);
-
-  const waitForTurnCompletion = (sessionId: string, turnId: string): Promise<string> => {
-    const turnKey = `${sessionId}::${turnId}`;
-    const alreadyDone = completedTurns.get(turnKey);
-    if (alreadyDone !== undefined) {
-      completedTurns.delete(turnKey);
-      return Promise.resolve(alreadyDone);
-    }
-    const timeoutMs = options.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS;
-    return new Promise<string>((resolve, reject) => {
-      const waiter: PendingTurnWaiter = {
-        sessionId,
-        turnId,
-        resolve(status) {
-          clearTimeout(timer);
-          turnWaiters.delete(waiter);
-          resolve(status);
-        },
-        reject(error) {
-          clearTimeout(timer);
-          turnWaiters.delete(waiter);
-          reject(error);
-        },
-      };
-      const timer = setTimeout(() => {
-        turnWaiters.delete(waiter);
-        reject(new Error(`Scheduled agent turn "${turnId}" timed out after ${timeoutMs}ms.`));
-      }, timeoutMs);
-      timer.unref?.();
-      turnWaiters.add(waiter);
+  let notifyQueued = false;
+  const notify = () => {
+    if (disposed || notifyQueued) return;
+    notifyQueued = true;
+    queueMicrotask(() => {
+      notifyQueued = false;
+      if (!disposed) ctx.rpc.notify("ext/schedules/updated", { jobs: listAll() });
     });
   };
-
-  const unsubTurnCompleted = ctx.on?.("sessions/turnCompleted", (rawInfo: unknown) => {
-    const info = rawInfo as { sessionId?: string; turnId?: string; status?: string } | undefined;
-    if (info?.sessionId === undefined || info.turnId === undefined) return;
-    const status = info.status ?? "completed";
-    let matchedWaiter = false;
-    for (const waiter of [...turnWaiters]) {
-      if (waiter.sessionId === info.sessionId && waiter.turnId === info.turnId) {
-        matchedWaiter = true;
-        waiter.resolve(status);
-      }
-    }
-    if (!matchedWaiter) {
-      const turnKey = `${info.sessionId}::${info.turnId}`;
-      completedTurns.delete(turnKey);
-      completedTurns.set(turnKey, status);
-      if (completedTurns.size > MAX_COMPLETED_TURN_CACHE) {
-        const oldestKey = completedTurns.keys().next().value;
-        if (oldestKey !== undefined) completedTurns.delete(oldestKey);
-      }
-    }
+  const deliveries = createWebhookDelivery(ctx, options, notify);
+  type Completion = { turnId: string; status: string };
+  const waiters = new Map<
+    string,
+    { turnId: string | null; early?: Completion; resolve: (result: Completion) => void }
+  >();
+  const unsubTurnCompleted = ctx.on?.("sessions/turnCompleted", (raw: unknown) => {
+    const info = raw as { sessionId?: string; turnId?: string; status?: string } | undefined;
+    if (!info?.sessionId || !info.turnId) return;
+    const waiter = waiters.get(info.sessionId);
+    if (!waiter) return;
+    const result = { turnId: info.turnId, status: info.status ?? "unconfirmed" };
+    if (waiter.turnId === null) waiter.early = result;
+    else if (waiter.turnId === info.turnId) waiter.resolve(result);
   });
 
-  const unsubSessionDeleted = ctx.on?.("sessions/deleted", (rawSessionId: unknown) => {
-    if (typeof rawSessionId !== "string") return;
-    for (const waiter of [...turnWaiters]) {
-      if (waiter.sessionId === rawSessionId) {
-        waiter.reject(new Error(`Scheduled session "${rawSessionId}" was deleted before completion.`));
-      }
-    }
+  const unsubSessionDeleted = ctx.on?.("sessions/deleted", (id: unknown) => {
+    if (typeof id === "string") waiters.get(id)?.resolve({ turnId: "", status: "deleted" });
   });
 
-  const executeJob = async (
-    job: ScheduleJobRecord,
-    execOpts?: { readonly manual?: boolean },
-  ): Promise<ScheduleRunRecord> => {
-    if (runningJobs.has(job.id)) {
-      throw new SokamiError("schedules.already_running", `Job "${job.name}" is already running.`);
-    }
-    runningJobs.add(job.id);
-    const startedAt = Date.now();
-    const runId = `run_${newId("itm").slice(-10)}`;
-    stmtInsertRun.run(runId, job.id, null, startedAt, null, "running", "");
-
-    let sessionId: string | null = null;
-    let status: "completed" | "failed" = "completed";
-    let summary = "";
-
-    try {
-      if (ctx.sessions.create === undefined || ctx.sessions.startTurn === undefined) {
-        throw new SokamiError("schedules.sessions_unavailable", "Host sessions API is unavailable.");
-      }
-      const { modelId, protocol, reasoning } = resolveDefaultModelConfig(ctx);
-      const created = ctx.sessions.create({
-        projectId: job.projectId,
-        modelId,
-        protocol,
-        reasoning,
-      });
-      sessionId = created.id;
-      stmtAttachRunSession.run(sessionId, runId);
-
-      // Explicitly pin the job's configured Sokami permission mode (NEVER implicit full_access).
-      ctx.permissions.initSessionMode?.(sessionId, job.permissionMode, { override: true });
-
-      const turnId =
-        ctx.sessions.hasBeforeUserMessageHooks?.() && ctx.sessions.startTurnAsync !== undefined
-          ? await ctx.sessions.startTurnAsync(sessionId, { text: job.prompt })
-          : ctx.sessions.startTurn(sessionId, { text: job.prompt });
-
-      const turnStatus = await waitForTurnCompletion(sessionId, turnId);
-      const transcript = ctx.sessions.transcript?.(sessionId) ?? [];
-      let assistantText = "";
-      for (let i = transcript.length - 1; i >= 0; i -= 1) {
-        const entry = transcript[i];
-        if (entry === undefined || entry.role !== "assistant") continue;
-        if (entry.turnId === turnId) {
-          assistantText = entry.text;
-          break;
-        }
-        if (entry.turnId === undefined && assistantText === "") {
-          assistantText = entry.text;
-        }
-      }
-
-      if (turnStatus !== "completed") {
-        status = "failed";
-        summary =
-          assistantText.trim() !== ""
-            ? `[${turnStatus}] ${assistantText.trim()}`
-            : `Scheduled agent turn finished with status "${turnStatus}".`;
-      } else {
-        summary =
-          assistantText.trim() !== ""
-            ? assistantText.trim()
-            : `Completed scheduled agent turn in ${job.permissionMode} mode.`;
-      }
-
-      summary = summary.slice(0, MAX_SUMMARY_CHARS);
-
-      // Re-fetch live job row BEFORE webhook delivery so deleted, disabled (for scheduled ticks),
-      // or URL-changed jobs never post to stale URLs; manual `runNow` still delivers while the job exists.
-      const preWebhookRow = !disposed ? (stmtGetJob.get(job.id) as unknown as JobRow | undefined) : undefined;
-      const liveJob = preWebhookRow !== undefined ? rowToJob(preWebhookRow) : undefined;
-      const webhookAllowed = liveJob !== undefined && (execOpts?.manual === true || liveJob.enabled);
-      const targetWebhookUrl = webhookAllowed && liveJob.webhookUrl !== null ? liveJob.webhookUrl.trim() : "";
-      if (targetWebhookUrl !== "" && liveJob !== undefined) {
-        await assertWebhookUrlSafe(targetWebhookUrl, {
-          ...(options.lookupFn !== undefined ? { lookupFn: options.lookupFn } : {}),
-          ...(options.skipDnsCheck !== undefined ? { skipDnsCheck: options.skipDnsCheck } : {}),
-        });
-        const fetchFn = options.fetchFn ?? fetch;
-        const signal = AbortSignal.any([AbortSignal.timeout(WEBHOOK_TIMEOUT_MS), abortController.signal]);
-        const res = await fetchFn(targetWebhookUrl, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          redirect: "manual",
-          signal,
-          body: JSON.stringify({
-            jobId: liveJob.id,
-            jobName: liveJob.name,
-            runId,
-            sessionId,
-            permissionMode: job.permissionMode,
-            status,
-            summary,
-            triggeredAt: new Date(startedAt).toISOString(),
-          }),
-        });
-        try {
-          if (res.status >= 300 && res.status < 400) {
-            throw new Error(`Webhook delivery blocked: refused HTTP ${res.status} redirect.`);
-          }
-          if (!res.ok) {
-            throw new Error(`Webhook delivery failed with HTTP ${res.status}`);
-          }
-        } finally {
-          await res.body?.cancel().catch(() => {});
-        }
-      }
-    } catch (error) {
-      status = "failed";
-      summary = (error instanceof Error ? error.message : String(error)).slice(0, MAX_SUMMARY_CHARS);
-    } finally {
-      runningJobs.delete(job.id);
-    }
-
-    const finishedAt = Date.now();
-    if (!disposed) {
-      const latestRow = stmtGetJob.get(job.id) as unknown as JobRow | undefined;
-      if (latestRow !== undefined) {
-        const latestJob = rowToJob(latestRow);
-        let nextRunAt: number | null = null;
-        if (latestJob.enabled) {
-          try {
-            nextRunAt = computeNextCronRun(latestJob.cron, finishedAt, latestJob.timeZone);
-          } catch (error) {
-            ctx.logger.warn("failed to compute next cron run", {
-              jobId: latestJob.id,
-              error: error instanceof Error ? error.message : String(error),
-            });
-          }
-        }
-        stmtFinishRun.run(finishedAt, status, summary, runId);
-        stmtMarkRunResult.run(finishedAt, status, nextRunAt, finishedAt, latestJob.id);
-        ctx.rpc.notify("ext/schedules/updated", { jobs: listAll() });
-      }
-    }
-    return { id: runId, jobId: job.id, sessionId, startedAt, finishedAt, status, summary };
+  const finish = (id: string, status: Exclude<RunStatus, "running">, summary: string) => {
+    const finishedAt = now();
+    transaction(() => {
+      const run = readRun(id);
+      if (run.finished_at !== null) return;
+      const job = readJob(run.job_id);
+      const send =
+        status !== "unconfirmed" && job?.enabled === 1 && !!job.webhook_url && job.generation === run.generation;
+      stmtFinish.run(finishedAt, status, summaryText(summary), send ? "pending" : "none", send ? finishedAt : null, id);
+      stmtStatus.run(status, run.job_id);
+    });
+    notify();
+    deliveries.tick();
   };
 
-  const executeJobById = async (id: string): Promise<ScheduleRunRecord> => {
-    const row = stmtGetJob.get(id) as unknown as JobRow | undefined;
-    if (row === undefined) throw new SokamiError("schedules.not_found", `Schedule "${id}" not found.`);
-    return executeJob(rowToJob(row), { manual: true });
+  const finishTurn = (id: string, sessionId: string, result: Completion) => {
+    if (result.status === "deleted") {
+      finish(id, "failed", "Scheduled session deleted before completion.");
+      return;
+    }
+    if (!["completed", "interrupted", "failed"].includes(result.status)) {
+      finish(id, "unconfirmed", "Turn outcome could not be confirmed.");
+      return;
+    }
+    const transcript = ctx.sessions.transcript?.(sessionId) ?? [];
+    const assistant = transcript.findLast((entry) => entry.turnId === result.turnId && entry.role === "assistant");
+    const text = assistant?.text.trim() || `Scheduled agent turn finished with status "${result.status}".`;
+    finish(id, result.status === "completed" ? "completed" : "failed", text);
   };
 
-  const tick = (): void => {
+  const requestStop = async (run: RunRow, reason: string) => {
+    const sessionId = run.session_id;
+    if (!sessionId) {
+      finish(run.id, "failed", reason);
+      return;
+    }
+    transaction(() => {
+      stmtUnconfirmed.run(summaryText(reason), run.id);
+      stmtStatus.run("unconfirmed", run.job_id);
+    });
+    notify();
+    const session = ctx.sessions.getSummary(sessionId);
+    const last = session?.lastTurn;
+    if (!session) {
+      finish(run.id, "unconfirmed", "Scheduled session no longer exists.");
+      return;
+    }
+    // A later human turn must never be stopped as a side effect of the scheduled one.
+    if (last && run.turn_id && run.turn_id !== last.id) {
+      if (!ctx.sessions.isRunning?.(sessionId))
+        finish(run.id, "unconfirmed", "A later turn replaced the scheduled turn.");
+      return;
+    }
+    if (!ctx.sessions.stopExecutions) return;
+    const receipt = await ctx.sessions.stopExecutions({ scope: "session", sessionId, includeDescendants: true });
     if (disposed) return;
-    const now = Date.now();
-    for (const job of listAll()) {
-      if (!job.enabled || job.nextRunAt === null || job.nextRunAt > now || runningJobs.has(job.id)) continue;
-      void executeJob(job).catch((error) => {
-        ctx.logger.warn("scheduled job tick error", { jobId: job.id, error });
-      });
+    if (
+      receipt.results.some(({ state }) => state === "failed" || state === "unconfirmed") ||
+      ctx.sessions.isRunning?.(sessionId)
+    )
+      return;
+    finish(run.id, "failed", reason);
+  };
+
+  const timeout = options.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS;
+  const execute = async (job: JobRow, runId: string, startedAt: number) => {
+    if (!ctx.sessions.create || !ctx.sessions.startTurn || !ctx.permissions.initSessionMode) {
+      throw new SokamiError("schedules.sessions_unavailable", "Session or permission management is unavailable.");
+    }
+    const { id: sessionId } = ctx.sessions.create({ projectId: job.project_id, ...resolveDefaultModelConfig(ctx) });
+    stmtAttachSession.run(sessionId, runId);
+    ctx.permissions.initSessionMode(sessionId, job.permission_mode, { override: true });
+    const completed = Promise.withResolvers<Completion>();
+    const waiter: NonNullable<ReturnType<typeof waiters.get>> = { turnId: null, resolve: completed.resolve };
+    waiters.set(sessionId, waiter);
+    const timer = setTimeout(
+      () => completed.resolve({ turnId: "", status: "timeout" }),
+      Math.max(0, startedAt + timeout - now()),
+    );
+    timer.unref?.();
+    try {
+      const input = { text: job.prompt };
+      const started =
+        ctx.sessions.hasBeforeUserMessageHooks?.() && ctx.sessions.startTurnAsync
+          ? await Promise.race([ctx.sessions.startTurnAsync(sessionId, input), completed.promise])
+          : ctx.sessions.startTurn(sessionId, input);
+      if (disposed) return;
+      if (typeof started === "string") {
+        stmtAttachTurn.run(started, runId);
+        waiter.turnId = started;
+        if (waiter.early?.turnId === started) completed.resolve(waiter.early);
+      }
+      const result = typeof started === "string" ? await completed.promise : started;
+      if (disposed) return;
+      if (result.status === "timeout") {
+        await requestStop(readRun(runId), `Scheduled agent turn timed out after ${timeout}ms.`);
+      } else {
+        finishTurn(runId, sessionId, result);
+      }
+    } finally {
+      clearTimeout(timer);
+      waiters.delete(sessionId);
     }
   };
 
-  const timer = setInterval(tick, options.tickIntervalMs ?? 30_000);
+  const recover = async (run: RunRow) => {
+    const job = readJob(run.job_id);
+    if (!job) return;
+    if (run.generation === 0 && job.next_run_at !== null && job.next_run_at <= run.started_at) {
+      // Legacy runs never advanced the clock at admission. Consume the committed due slot once.
+      const slot = computeDueCronRun(job.cron, job.next_run_at, run.started_at, job.time_zone);
+      transaction(() => {
+        prepare("UPDATE ext_schedules__run SET scheduled_at=? WHERE id=?").run(slot.scheduledAt, run.id);
+        prepare("UPDATE ext_schedules__job SET next_run_at=? WHERE id=?").run(slot.nextRunAt, job.id);
+      });
+    }
+    if (run.stop_requested) {
+      await requestStop(run, run.summary);
+      return;
+    }
+    const sessionId = run.session_id;
+    const last = sessionId ? ctx.sessions.getSummary(sessionId)?.lastTurn : null;
+    if (sessionId && last && last.id === run.turn_id) {
+      if (last.status === "interrupted" && last.interruptReason === "host_restarted") {
+        finish(run.id, "unconfirmed", "Host restarted during execution. The slot will not be replayed.");
+        return;
+      }
+      if (last.status !== "running") {
+        finishTurn(run.id, sessionId, { turnId: last.id, status: last.status });
+        return;
+      }
+      if (now() < run.started_at + timeout) return;
+      await requestStop(readRun(run.id), "Scheduled agent turn timed out during recovery.");
+      return;
+    }
+    if (sessionId && ctx.sessions.isRunning?.(sessionId)) return;
+    finish(run.id, "unconfirmed", "No matching turn result after host restart. The slot will not be replayed.");
+  };
+
+  const report = (jobId: string, error: unknown) => ctx.logger.warn("schedule operation failed", { jobId, error });
+  const launch = (jobId: string, manual: boolean) => {
+    if (disposed) throw new SokamiError("schedules.disposed", "Scheduler is no longer running.");
+    const startedAt = now();
+    const runId = `run_${newId("itm")}`;
+    const job = transaction(() => {
+      const current = readJob(jobId);
+      if (!current) throw new SokamiError("schedules.not_found", `Schedule "${jobId}" not found.`);
+      if (current.busy) throw new SokamiError("schedules.already_running", `Job "${current.name}" is already running.`);
+      const slot =
+        !manual && current.enabled && current.next_run_at !== null && current.next_run_at <= startedAt
+          ? computeDueCronRun(current.cron, current.next_run_at, startedAt, current.time_zone)
+          : null;
+      if (!manual && !slot) return undefined;
+      const inserted = stmtInsertRun.run(runId, jobId, current.generation, slot?.scheduledAt ?? null, startedAt);
+      if (!Number(inserted.changes)) {
+        if (slot) prepare("UPDATE ext_schedules__job SET next_run_at=? WHERE id=?").run(slot.nextRunAt, jobId);
+        return undefined;
+      }
+      stmtMarkRunning.run(slot?.nextRunAt ?? current.next_run_at, startedAt, jobId);
+      return current;
+    });
+    if (!job) return undefined;
+    active.add(runId);
+    const task = execute(job, runId, startedAt)
+      .catch(async (error: unknown) => {
+        if (disposed) return;
+        const run = readRun(runId);
+        if (run.finished_at !== null || run.stop_requested) throw error;
+        const reason = error instanceof Error ? error.message : String(error);
+        if (run.session_id && ctx.sessions.isRunning?.(run.session_id)) await requestStop(run, reason);
+        else finish(runId, "failed", reason);
+      })
+      .finally(() => active.delete(runId));
+    void task.catch((error: unknown) => report(jobId, error));
+    notify();
+    return { runId, task };
+  };
+
+  const executeJobById = async (id: string) => {
+    const result = launch(id, true);
+    if (!result) throw new SokamiError("schedules.not_started", "Could not reserve a manual execution.");
+    await result.task;
+    return rowToRun(readRun(result.runId));
+  };
+
+  const tick = () => {
+    if (disposed) return;
+    for (const run of stmtPending.all() as unknown as RunRow[]) {
+      if (active.has(run.id)) continue;
+      active.add(run.id);
+      void recover(run)
+        .catch((error) => report(run.job_id, error))
+        .finally(() => active.delete(run.id));
+    }
+    for (const { id } of stmtDue.all(now()) as { id: string }[]) {
+      try {
+        launch(id, false);
+      } catch (error) {
+        report(id, error);
+      }
+    }
+    deliveries.tick();
+  };
+  const timer = setInterval(() => {
+    try {
+      tick();
+    } catch (error) {
+      ctx.logger.warn("Schedule tick failed", { error });
+    }
+  }, options.tickIntervalMs ?? 30_000);
   timer.unref?.();
 
   const disposeList = ctx.rpc.method("ext/schedules/list", {
@@ -474,10 +553,10 @@ export function mountSchedulesRuntime(
   const disposeUpsert = ctx.rpc.method("ext/schedules/upsert", {
     params: z.strictObject({
       id: z.string().min(1).max(64).optional(),
-      name: z.string().min(1).max(120),
+      name: z.string().trim().min(1).max(120),
       cron: z.string().min(1).max(80),
       timeZone: z.string().min(1).max(80).default("UTC"),
-      prompt: z.string().min(1).max(16_000),
+      prompt: z.string().trim().min(1).max(16_000),
       projectId: z.string().nullable().optional(),
       permissionMode: permissionModeSchema.default("plan"),
       webhookUrl: z.string().max(512).nullable().optional(),
@@ -508,11 +587,11 @@ export function mountSchedulesRuntime(
           throw new SokamiError("schedules.invalid_webhook", check.reason ?? "Blocked webhook URL");
         }
       }
-      const now = Date.now();
+      const savedAt = now();
       let nextRunAt: number | null = null;
       if (params.enabled) {
         try {
-          nextRunAt = computeNextCronRun(params.cron, now, validTz);
+          nextRunAt = computeNextCronRun(params.cron, savedAt, validTz);
         } catch (error) {
           throw new SokamiError(
             "schedules.invalid_cron",
@@ -520,26 +599,29 @@ export function mountSchedulesRuntime(
           );
         }
       }
-      const id = params.id ?? `sch_${newId("itm").slice(-10)}`;
-      const existing = stmtGetJob.get(id) as unknown as JobRow | undefined;
+      const id = params.id ?? `sch_${newId("itm")}`;
+      const existing = readJob(id);
       const projectId = params.projectId !== undefined ? params.projectId : (existing?.project_id ?? null);
-      stmtUpsertJob.run(
-        id,
-        params.name.trim(),
-        params.cron.trim(),
-        validTz,
-        params.prompt.trim(),
-        projectId,
-        params.permissionMode,
-        webhook,
-        params.enabled ? 1 : 0,
-        nextRunAt,
-        existing?.last_run_at ?? null,
-        existing?.last_status ?? null,
-        now,
-      );
+      transaction(() => {
+        stmtUpsertJob.run(
+          id,
+          params.name,
+          params.cron.trim(),
+          validTz,
+          params.prompt,
+          projectId,
+          params.permissionMode,
+          webhook,
+          params.enabled ? 1 : 0,
+          nextRunAt,
+          existing?.last_run_at ?? null,
+          existing?.last_status ?? null,
+          savedAt,
+        );
+        deliveries.cancel(id);
+      });
       const saved = rowToJob(stmtGetJob.get(id) as unknown as JobRow);
-      ctx.rpc.notify("ext/schedules/updated", { jobs: listAll() });
+      notify();
       return { job: saved };
     },
   });
@@ -547,15 +629,23 @@ export function mountSchedulesRuntime(
   const disposeDelete = ctx.rpc.method("ext/schedules/delete", {
     params: z.strictObject({ id: z.string().min(1).max(64) }),
     handler: ({ id }) => {
-      stmtDeleteJob.run(id);
-      ctx.rpc.notify("ext/schedules/updated", { jobs: listAll() });
+      transaction(() => {
+        if (readJob(id)?.busy) throw new SokamiError("schedules.already_running", "Scheduled run has not finished.");
+        deliveries.cancel(id);
+        stmtDeleteJob.run(id);
+      });
+      notify();
       return { deleted: true };
     },
   });
 
   const disposeRunNow = ctx.rpc.method("ext/schedules/runNow", {
     params: z.strictObject({ id: z.string().min(1).max(64) }),
-    handler: async ({ id }) => ({ run: await executeJobById(id) }),
+    handler: ({ id }) => {
+      const started = launch(id, true);
+      if (!started) throw new SokamiError("schedules.not_started", "Could not reserve a manual execution.");
+      return { run: rowToRun(readRun(started.runId)) };
+    },
   });
 
   const disposeHistory = ctx.rpc.method("ext/schedules/history", {
@@ -569,11 +659,9 @@ export function mountSchedulesRuntime(
     if (disposed) return;
     disposed = true;
     clearInterval(timer);
-    abortController.abort();
-    for (const waiter of [...turnWaiters]) {
-      waiter.reject(new Error("ext-schedules plugin disposed."));
-    }
-    turnWaiters.clear();
+    deliveries.dispose();
+    for (const waiter of waiters.values()) waiter.resolve({ turnId: "", status: "disposed" });
+    waiters.clear();
     unsubTurnCompleted?.();
     unsubSessionDeleted?.();
     disposeList?.();
@@ -584,7 +672,8 @@ export function mountSchedulesRuntime(
   };
 
   ctx.effect(() => dispose);
-  return { executeJobById, dispose };
+  tick();
+  return { executeJobById, tick, dispose };
 }
 
 export const plugin = defineHostPlugin({

@@ -218,6 +218,11 @@ export interface SokamiTurnExecutor {
 }
 
 export interface SokamiHostSessionSummary {
+  readonly lastTurn?: {
+    readonly id: string;
+    readonly status: "running" | "completed" | "interrupted" | "failed";
+    readonly interruptReason?: "user" | "host_shutdown" | "host_restarted";
+  } | null;
   readonly id: string;
   readonly projectId?: string | null;
   readonly modelId?: string;
@@ -254,6 +259,17 @@ export interface SokamiSessions {
   ): Promise<string>;
   hasBeforeUserMessageHooks?(): boolean;
   isRunning?(sessionId: string): boolean;
+  /** Stop and wait for the actual session execution tree. Inspect each target before releasing a lock. */
+  stopExecutions?(request: { scope: "session"; sessionId: string; includeDescendants: boolean }): Promise<{
+    operationId: string;
+    results: readonly {
+      sessionId: string;
+      kind: "turn" | "compaction" | "job";
+      id: string;
+      state: "stopped" | "alreadyEnded" | "failed" | "unconfirmed";
+      reason?: string;
+    }[];
+  }>;
   resolveCwd?(sessionId: string): string;
   transcript?(sessionId: string): readonly {
     readonly turnId?: string;

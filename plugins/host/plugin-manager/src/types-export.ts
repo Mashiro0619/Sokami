@@ -214,14 +214,66 @@ declare module "@sokami/plugin-sdk/host" {
     forget?(sessionId: string): Promise<void> | void;
   }
 
+  export interface SokamiHostSessionSummary {
+    readonly lastTurn?: {
+      readonly id: string;
+      readonly status: "running" | "completed" | "interrupted" | "failed";
+      readonly interruptReason?: "user" | "host_shutdown" | "host_restarted";
+    } | null;
+    readonly id: string;
+    readonly projectId?: string | null;
+    readonly modelId?: string;
+    readonly title?: string;
+    readonly executor?: SokamiExecutorRef | null;
+  }
+
   export interface SokamiSessions {
     registerTurnExecutor(executor: SokamiTurnExecutor): () => void;
-    getSummary(sessionId: string): { id: string; executor?: SokamiExecutorRef | null } | undefined;
+    getSummary(sessionId: string): SokamiHostSessionSummary | undefined;
+    list?(): readonly SokamiHostSessionSummary[];
+    create?(input: {
+      readonly projectId: string | null;
+      readonly modelId: string;
+      readonly protocol?: string | null;
+      readonly reasoning: string;
+      readonly executor?: SokamiExecutorRef | null;
+    }): SokamiHostSessionSummary;
+    startTurn?(
+      sessionId: string,
+      input: {
+        readonly text: string;
+        readonly attachments?: SokamiUserAttachment[];
+        readonly extraContexts?: ReadonlyArray<{ readonly source: string; readonly text: string }>;
+      },
+    ): string;
+    startTurnAsync?(
+      sessionId: string,
+      input: {
+        readonly text: string;
+        readonly attachments?: SokamiUserAttachment[];
+        readonly extraContexts?: ReadonlyArray<{ readonly source: string; readonly text: string }>;
+      },
+    ): Promise<string>;
+    hasBeforeUserMessageHooks?(): boolean;
+    isRunning?(sessionId: string): boolean;
+    /** Stop and wait for the actual session execution tree. Inspect each target before releasing a lock. */
+    stopExecutions?(request: { scope: "session"; sessionId: string; includeDescendants: boolean }): Promise<{
+      operationId: string;
+      results: readonly {
+        sessionId: string;
+        kind: "turn" | "compaction" | "job";
+        id: string;
+        state: "stopped" | "alreadyEnded" | "failed" | "unconfirmed";
+        reason?: string;
+      }[];
+    }>;
+    resolveCwd?(sessionId: string): string;
     transcript?(sessionId: string): readonly {
-      role: "user" | "assistant";
-      text: string;
-      createdAt: number;
-      executor?: string;
+      readonly turnId?: string;
+      readonly role: "user" | "assistant";
+      readonly text: string;
+      readonly createdAt: number;
+      readonly executor?: SokamiExecutorRef | string;
     }[];
   }
 

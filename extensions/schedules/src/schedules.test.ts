@@ -4,12 +4,13 @@ import { describe, it } from "node:test";
 import type { SokamiHostContext, SokamiPreparedStatement } from "@sokami/plugin-sdk/host";
 import {
   assertWebhookUrlSafe,
+  computeDueCronRun,
   computeNextCronRun,
   parseCronExpression,
   validateTimeZone,
   validateWebhookUrl,
 } from "./cron.ts";
-import { mountSchedulesRuntime, type ScheduleJobRecord, type ScheduleRunRecord } from "./host.ts";
+import { mountSchedulesRuntime, SCHEDULES_MIGRATIONS, type ScheduleJobRecord, type ScheduleRunRecord } from "./host.ts";
 
 function createTestHostContext(db: DatabaseSync): {
   ctx: SokamiHostContext;
@@ -57,6 +58,17 @@ function createTestHostContext(db: DatabaseSync): {
           db.prepare(
             "INSERT INTO storage_migration (plugin, version, applied_at) VALUES (?, ?, ?) ON CONFLICT(plugin) DO UPDATE SET version = excluded.version",
           ).run(plugin, migrations.length, Date.now());
+        }
+      },
+      transaction(fn) {
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          const result = fn();
+          db.exec("COMMIT");
+          return result;
+        } catch (error) {
+          db.exec("ROLLBACK");
+          throw error;
         }
       },
       prepare(sql) {
@@ -199,6 +211,30 @@ describe("@sokami/ext-schedules", () => {
     );
   });
 
+  it("takes the latest due slot without replaying a backlog or repeating a DST clock hour", () => {
+    const now = Date.parse("2026-12-12T10:30:00Z");
+    assert.deepEqual(computeDueCronRun("@hourly", Date.parse("2026-12-12T08:00:00Z"), now), {
+      scheduledAt: Date.parse("2026-12-12T10:00:00Z"),
+      nextRunAt: Date.parse("2026-12-12T11:00:00Z"),
+    });
+    const fall = computeDueCronRun(
+      "30 1 * * *",
+      Date.parse("2026-10-25T05:30:00Z"),
+      Date.parse("2026-11-01T06:55:00Z"),
+      "America/New_York",
+    );
+    assert.equal(fall.scheduledAt, Date.parse("2026-11-01T05:30:00Z"));
+    assert.equal(fall.nextRunAt, Date.parse("2026-11-02T06:30:00Z"));
+    const spring = computeDueCronRun(
+      "30 2 * * *",
+      Date.parse("2026-03-01T07:30:00Z"),
+      Date.parse("2026-03-08T08:00:00Z"),
+      "America/New_York",
+    );
+    assert.equal(spring.scheduledAt, Date.parse("2026-03-07T07:30:00Z"));
+    assert.equal(spring.nextRunAt, Date.parse("2026-03-09T06:30:00Z"));
+  });
+
   it("blocks HTTP, loopback, RFC1918, IMDS, IPv6-mapped IPv4, fe90::/10, and DNS-rebinding webhook URLs", async () => {
     assert.equal(validateWebhookUrl("https://hooks.example.com/notify").ok, true);
     assert.equal(validateWebhookUrl("http://hooks.example.com/notify").ok, false);
@@ -221,7 +257,223 @@ describe("@sokami/ext-schedules", () => {
     );
   });
 
-  it("executes real Agent sessions with explicit permissionMode, recovers stale runs on boot, delivers safe webhooks, and supports clean ext.schedules purge", async () => {
+  it("migrates the legacy history without replaying a still-due interrupted slot", () => {
+    const db = new DatabaseSync(":memory:");
+    const env = createTestHostContext(db);
+    env.ctx.storage.migrate("ext.schedules", SCHEDULES_MIGRATIONS.slice(0, 1));
+    const due = Date.parse("2026-12-12T08:00:00Z");
+    const started = Date.parse("2026-12-12T10:15:00Z");
+    db.prepare(
+      "INSERT INTO ext_schedules__job (id,name,cron,prompt,next_run_at,updated_at) VALUES ('j','legacy','@hourly','review',?,?)",
+    ).run(due, due);
+    db.prepare(
+      "INSERT INTO ext_schedules__run (id,job_id,started_at,finished_at,status,summary) VALUES ('ok','j',?,?,'completed','kept')",
+    ).run(due - 2000, due - 1000);
+    db.prepare("INSERT INTO ext_schedules__run (id,job_id,started_at,status) VALUES ('pending','j',?,'running')").run(
+      started,
+    );
+    const runtime = mountSchedulesRuntime(env.ctx, { now: () => started + 40_000 });
+    try {
+      assert.equal(env.startedTurns.length, 0);
+      assert.equal(db.prepare("SELECT summary FROM ext_schedules__run WHERE id='ok'").get()?.summary, "kept");
+      const stale = db.prepare("SELECT status,scheduled_at FROM ext_schedules__run WHERE id='pending'").get();
+      assert.equal(stale?.status, "unconfirmed");
+      assert.equal(stale.scheduled_at, Date.parse("2026-12-12T10:00:00Z"));
+      assert.equal(
+        db.prepare("SELECT next_run_at FROM ext_schedules__job").get()?.next_run_at,
+        Date.parse("2026-12-12T11:00:00Z"),
+      );
+      assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+    } finally {
+      runtime.dispose();
+      db.close();
+    }
+  });
+
+  it("reserves the latest due slot before starting, retries failed inserts and keeps manual runs independent", async () => {
+    const db = new DatabaseSync(":memory:");
+    const env = createTestHostContext(db);
+    let clock = Date.parse("2026-12-12T07:10:00Z");
+    const runtime = mountSchedulesRuntime(env.ctx, { now: () => clock });
+    try {
+      const save = env.rpcMethods.get("ext/schedules/upsert");
+      assert.ok(save);
+      const { job } = save({ name: "check", prompt: "review", cron: "@hourly" }) as { job: ScheduleJobRecord };
+      const row = () => db.prepare("SELECT * FROM ext_schedules__job WHERE id=?").get(job.id);
+      clock = Date.parse("2026-12-12T10:30:00Z");
+      db.exec("CREATE TRIGGER deny_run BEFORE INSERT ON ext_schedules__run BEGIN SELECT RAISE(ABORT,'disk full'); END");
+      runtime.tick();
+      assert.equal(env.createdSessions.length, 0);
+      assert.equal(row()?.next_run_at, Date.parse("2026-12-12T08:00:00Z"));
+      db.exec("DROP TRIGGER deny_run");
+      runtime.tick();
+      runtime.tick();
+      assert.equal(env.startedTurns.length, 1);
+      assert.equal(row()?.next_run_at, Date.parse("2026-12-12T11:00:00Z"));
+      assert.equal(
+        db.prepare("SELECT scheduled_at FROM ext_schedules__run").get()?.scheduled_at,
+        Date.parse("2026-12-12T10:00:00Z"),
+      );
+      await assert.rejects(runtime.executeJobById(job.id), /already running/);
+      clock = Date.parse("2026-12-12T13:25:00Z");
+      runtime.tick();
+      assert.equal(env.startedTurns.length, 1);
+      const complete = (i: number) =>
+        env.emitEvent("sessions/turnCompleted", { ...env.startedTurns[i], status: "completed" });
+      complete(0);
+      await new Promise((resolve) => setImmediate(resolve));
+      runtime.tick();
+      assert.equal(env.startedTurns.length, 2);
+      assert.equal(
+        db.prepare("SELECT MAX(scheduled_at) AS slot FROM ext_schedules__run").get()?.slot,
+        Date.parse("2026-12-12T13:00:00Z"),
+      );
+      complete(1);
+      await new Promise((resolve) => setImmediate(resolve));
+      const manual = runtime.executeJobById(job.id);
+      complete(2);
+      assert.equal((await manual).scheduledAt, null);
+      assert.equal(row()?.next_run_at, Date.parse("2026-12-12T14:00:00Z"));
+    } finally {
+      runtime.dispose();
+      db.close();
+    }
+  });
+
+  it("keeps the slot fenced until stop is confirmed, including across runtime reloads", async () => {
+    const db = new DatabaseSync(":memory:");
+    const env = createTestHostContext(db);
+    let confirmed = false;
+    let stops = 0;
+    env.ctx.sessions.isRunning = () => !confirmed;
+    env.ctx.sessions.stopExecutions = async (request) => {
+      assert.equal(request.includeDescendants, true);
+      stops++;
+      return {
+        operationId: "stop",
+        results: [
+          { id: "job", sessionId: request.sessionId, kind: "job", state: confirmed ? "stopped" : "unconfirmed" },
+        ],
+      };
+    };
+    let runtime = mountSchedulesRuntime(env.ctx, { turnTimeoutMs: 15 });
+    try {
+      const save = env.rpcMethods.get("ext/schedules/upsert");
+      assert.ok(save);
+      const { job } = save({ name: "check", prompt: "review", cron: "@hourly" }) as { job: ScheduleJobRecord };
+      const pending = runtime.executeJobById(job.id);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      const result = await pending;
+      assert.equal(result.status, "unconfirmed");
+      assert.equal(result.finishedAt, null);
+      assert.equal(stops, 1);
+      await assert.rejects(runtime.executeJobById(job.id), /already running/);
+      runtime.dispose();
+      runtime = mountSchedulesRuntime(env.ctx);
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(stops, 2);
+      assert.equal(env.startedTurns.length, 1);
+      await assert.rejects(runtime.executeJobById(job.id), /already running/);
+      confirmed = true;
+      runtime.tick();
+      await new Promise((resolve) => setImmediate(resolve));
+      const row = db.prepare("SELECT status,finished_at FROM ext_schedules__run").get();
+      assert.equal(row?.status, "failed");
+      assert.ok(row?.finished_at);
+    } finally {
+      runtime.dispose();
+      db.close();
+    }
+  });
+
+  it("recovers the exact recorded turn once and never replays its scheduled slot", async () => {
+    const db = new DatabaseSync(":memory:");
+    const env = createTestHostContext(db);
+    let clock = Date.parse("2026-12-12T07:10:00Z");
+    let runtime = mountSchedulesRuntime(env.ctx, { now: () => clock });
+    try {
+      const save = env.rpcMethods.get("ext/schedules/upsert");
+      assert.ok(save);
+      save({ name: "once", prompt: "check", cron: "@hourly" });
+      clock = Date.parse("2026-12-12T10:30:00Z");
+      runtime.tick();
+      const turn = env.startedTurns[0];
+      assert.ok(turn);
+      runtime.dispose();
+      env.ctx.sessions.getSummary = (id) => ({ id, lastTurn: { id: turn.turnId, status: "completed" } });
+      env.setTranscript(turn.sessionId, [{ turnId: turn.turnId, role: "assistant", text: "Recovered" }]);
+      runtime = mountSchedulesRuntime(env.ctx, { now: () => clock });
+      runtime.tick();
+      assert.equal(env.startedTurns.length, 1);
+      const row = db.prepare("SELECT status,summary FROM ext_schedules__run").get();
+      assert.equal(row?.status, "completed");
+      assert.equal(row.summary, "Recovered");
+    } finally {
+      runtime.dispose();
+      db.close();
+    }
+  });
+
+  it("retries only webhook delivery after restart, preserving the run summary and cancellation", async () => {
+    const db = new DatabaseSync(":memory:");
+    const env = createTestHostContext(db);
+    const keys: string[] = [];
+    let clock = Date.parse("2026-12-12T07:10:00Z");
+    const options = {
+      now: () => clock,
+      skipDnsCheck: true,
+      fetchFn: async (_url: unknown, init?: RequestInit) => {
+        keys.push(new Headers(init?.headers).get("Idempotency-Key") ?? "");
+        return new Response("", { status: keys.length === 2 ? 200 : 503 });
+      },
+    };
+    let runtime = mountSchedulesRuntime(env.ctx, options);
+    try {
+      const params = { name: "notify", prompt: "review", cron: "@daily", webhookUrl: "https://example.org/result" };
+      const save = env.rpcMethods.get("ext/schedules/upsert");
+      assert.ok(save);
+      const { job } = save(params) as { job: ScheduleJobRecord };
+      const complete = async () => {
+        const pending = runtime.executeJobById(job.id);
+        const turn = env.startedTurns.at(-1);
+        assert.ok(turn);
+        env.setTranscript(turn.sessionId, [{ turnId: turn.turnId, role: "assistant", text: "ok" }]);
+        env.emitEvent("sessions/turnCompleted", { ...turn, status: "completed" });
+        const result = await pending;
+        await new Promise((resolve) => setImmediate(resolve));
+        return db.prepare("SELECT * FROM ext_schedules__run WHERE id=?").get(result.id);
+      };
+      const first = await complete();
+      assert.equal(first?.status, "completed");
+      assert.equal(first.summary, "ok");
+      assert.equal(first.delivery_status, "pending");
+      assert.equal(first.delivery_error, "http_503");
+      runtime.dispose();
+      runtime = mountSchedulesRuntime(env.ctx, options);
+      assert.equal(keys.length, 1);
+      clock += 30_000;
+      runtime.tick();
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(keys, [first.id, first.id]);
+      assert.equal(db.prepare("SELECT delivery_status FROM ext_schedules__run").get()?.delivery_status, "delivered");
+      assert.equal(env.startedTurns.length, 1);
+      const second = await complete();
+      assert.equal(second?.delivery_status, "pending");
+      env.rpcMethods.get("ext/schedules/upsert")?.({ ...params, id: job.id, enabled: false });
+      clock += 120_000;
+      runtime.tick();
+      assert.equal(keys.length, 3);
+      assert.equal(
+        db.prepare("SELECT delivery_status FROM ext_schedules__run WHERE id=?").get(String(second.id))?.delivery_status,
+        "cancelled",
+      );
+    } finally {
+      runtime.dispose();
+      db.close();
+    }
+  });
+
+  it("exercises session and permission adapters with explicit permissionMode, recovers stale runs on boot, delivers safe webhooks, and supports clean ext.schedules purge", async () => {
     const db = new DatabaseSync(":memory:");
     const webhookBodies: Array<Record<string, unknown>> = [];
     const env = createTestHostContext(db);
@@ -273,7 +525,8 @@ describe("@sokami/ext-schedules", () => {
       assert.equal(saved.job.projectId, "prj_alpha");
 
       // Run now: executes real Agent session + pins `plan` mode + stores transcript + posts webhook
-      const runPromise = runNow({ id: saved.job.id }) as Promise<{ run: ScheduleRunRecord }>;
+      const accepted = runNow({ id: saved.job.id }) as { run: ScheduleRunRecord };
+      assert.equal(accepted.run.status, "running");
       await new Promise((r) => setTimeout(r, 15));
       assert.equal(env.createdSessions.length, 1);
       assert.equal(env.createdSessions[0]?.projectId, "prj_alpha");
@@ -285,7 +538,9 @@ describe("@sokami/ext-schedules", () => {
       env.setTranscript(sid, [{ turnId: tid, role: "assistant", text: "Zero vulnerabilities found." }]);
       env.emitEvent("sessions/turnCompleted", { sessionId: sid, turnId: tid, status: "completed" });
 
-      const { run } = await runPromise;
+      await new Promise((resolve) => setImmediate(resolve));
+      const run = (history({ jobId: saved.job.id }) as { runs: ScheduleRunRecord[] }).runs[0];
+      assert.ok(run);
       assert.equal(run.status, "completed");
       assert.equal(run.sessionId, sid);
       assert.equal(run.summary, "Zero vulnerabilities found.");
@@ -296,7 +551,7 @@ describe("@sokami/ext-schedules", () => {
       // Pause job mid-run: finishing run must NOT overwrite `next_run_at` with a non-null future schedule!
       const listRpc = env.rpcMethods.get("ext/schedules/list");
       assert.ok(listRpc !== undefined);
-      const run2Promise = runNow({ id: saved.job.id }) as Promise<{ run: ScheduleRunRecord }>;
+      const run2Promise = runtime.executeJobById(saved.job.id);
       await new Promise((r) => setTimeout(r, 15));
       const sid2 = env.createdSessions[1]?.id ?? "";
       const tid2 = env.startedTurns[1]?.turnId ?? "";
@@ -319,7 +574,7 @@ describe("@sokami/ext-schedules", () => {
       assert.equal(pausedJob?.enabled, false);
       assert.equal(pausedJob?.nextRunAt, null);
 
-      // Insert a synthetic stale `'running'` row and verify boot recovery marks it `'failed'`
+      // An interrupted reservation must never become a fabricated execution result.
       db.prepare(
         "INSERT INTO ext_schedules__run (id, job_id, session_id, started_at, finished_at, status, summary) VALUES (?, ?, ?, ?, ?, ?, ?)",
       ).run("run_stale_1", saved.job.id, null, Date.now() - 60_000, null, "running", "");
@@ -330,7 +585,7 @@ describe("@sokami/ext-schedules", () => {
       assert.ok(historyAfter !== undefined);
       const recoveredRuns = (historyAfter({ jobId: saved.job.id }) as { runs: ScheduleRunRecord[] }).runs;
       const stale = recoveredRuns.find((r) => r.id === "run_stale_1");
-      assert.equal(stale?.status, "failed");
+      assert.equal(stale?.status, "unconfirmed");
       assert.match(stale?.summary ?? "", /host restart/i);
 
       // Verify clean uninstall purge (`ext.schedules`) + re-mount

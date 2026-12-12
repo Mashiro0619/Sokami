@@ -199,6 +199,21 @@ function matchesDay(parsed: ParsedCron, w: WallClockParts): boolean {
  * - DST-safe: skips nonexistent spring-forward times and never double-fires on autumn fall-back repeated wall-clock minutes.
  */
 export function computeNextCronRun(expr: string, afterMs: number, timeZone = "UTC"): number {
+  return findCronRun(expr, timeZone, afterMs, 1);
+}
+
+/** Select only the latest due minute at or above the previously committed target. */
+export function computeDueCronRun(expr: string, scheduledAt: number, now: number, timeZone = "UTC") {
+  if (!Number.isFinite(scheduledAt) || !Number.isFinite(now) || now < scheduledAt) {
+    throw new Error("A scheduled slot cannot be accepted before its committed target");
+  }
+  return {
+    scheduledAt: findCronRun(expr, timeZone, now, -1, scheduledAt),
+    nextRunAt: computeNextCronRun(expr, now, timeZone),
+  };
+}
+
+function findCronRun(expr: string, timeZone: string, fromMs: number, direction: 1 | -1, floor?: number): number {
   const parsed = parseCronExpression(expr);
   const validTz = validateTimeZone(timeZone);
   const dtf = new Intl.DateTimeFormat("en-US", {
@@ -212,45 +227,30 @@ export function computeNextCronRun(expr: string, afterMs: number, timeZone = "UT
     hourCycle: "h23",
   });
 
-  // Start at the next whole minute strictly after `afterMs`.
-  let cursor = Math.floor(afterMs / 60_000) * 60_000 + 60_000;
-  // 8-year + 2-day horizon covers Feb 29 across non-leap century years (e.g. 2096 -> 2104).
-  const maxDeadline = cursor + (8 * 366 + 2) * 24 * 60 * 60_000;
+  // Forward is strict, backward includes the current minute. Skip only whole calendar spans
+  // with enough room for daylight-saving changes at their boundaries.
+  const minute = 60_000;
+  const forward = direction === 1;
+  let cursor = Math.floor(fromMs / minute) * minute + (forward ? minute : 0);
+  const horizon = cursor + direction * (8 * 366 + 2) * 24 * 60 * minute;
 
-  while (cursor <= maxDeadline) {
+  while (forward ? cursor <= horizon : cursor >= horizon) {
+    if (floor !== undefined && cursor <= floor) return floor;
     const w = getWallClock(cursor, dtf);
-
-    if (!parsed.months.has(w.month)) {
-      const remainingDays = daysInCalendarMonth(w.year, w.month) - w.day;
-      if (remainingDays >= 2) {
-        cursor += (remainingDays - 1) * 24 * 60 * 60_000;
-      } else if (w.hour < 21) {
-        cursor += (21 - w.hour) * 60 * 60_000;
-      } else {
-        cursor += Math.min(Math.max(1, 60 - w.minute), 15) * 60_000;
-      }
-      continue;
-    }
-
-    if (!matchesDay(parsed, w)) {
-      if (w.hour < 21) {
-        cursor += (21 - w.hour) * 60 * 60_000;
-      } else {
-        cursor += Math.min(Math.max(1, 60 - w.minute), 15) * 60_000;
-      }
-      continue;
-    }
-
-    if (!parsed.hours.has(w.hour)) {
-      cursor += Math.min(Math.max(1, 60 - w.minute), 30) * 60_000;
-      continue;
-    }
-
-    if (parsed.minutes.has(w.minute) && !isRepeatedFallBackOccurrence(cursor, w, dtf)) {
+    const hourEdge = forward ? 60 - w.minute : w.minute + 1;
+    let step = 1;
+    if (!parsed.months.has(w.month) || !matchesDay(parsed, w)) {
+      const days = forward ? daysInCalendarMonth(w.year, w.month) - w.day : w.day - 1;
+      const hours = forward ? 21 - w.hour : w.hour - 3;
+      if (!parsed.months.has(w.month) && days >= 2) step = (days - 1) * 24 * 60;
+      else if (hours > 0) step = hours * 60;
+      else step = Math.min(hourEdge, 15);
+    } else if (!parsed.hours.has(w.hour)) {
+      step = Math.min(hourEdge, 30);
+    } else if (parsed.minutes.has(w.minute) && !isRepeatedFallBackOccurrence(cursor, w, dtf)) {
       return cursor;
     }
-
-    cursor += 60_000;
+    cursor += direction * step * minute;
   }
 
   throw new Error(`No matching run time found within 8 years for cron "${expr}" (${validTz})`);
