@@ -167,6 +167,7 @@ export const ipcSchemas = {
       title: z.string().min(1).max(200),
       defaultPath: safeSaveFilename.exactOptional(),
       content: z.string().max(20 * 1024 * 1024),
+      createOnly: z.boolean().exactOptional(),
       filters: dialogFileFilters.exactOptional(),
     }),
   ]),
@@ -585,7 +586,7 @@ export function registerIpc(options: IpcOptions): void {
       })
       .then(async (result) => {
         if (result.canceled || result.filePath === undefined || result.filePath === "") return null;
-        await writeFile(result.filePath, save.content, "utf8");
+        await writeFile(result.filePath, save.content, { encoding: "utf8", flag: save.createOnly ? "wx" : "w" });
         return result.filePath;
       })
       .finally(() => openDialogs.delete(window));

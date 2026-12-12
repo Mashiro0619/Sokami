@@ -59,8 +59,12 @@ const writeParamsSchema: z.ZodType<ParamsOf<"workspace/writeFile">> = z
     sessionId: sessionIdSchema.exactOptional(),
     relPath: z.string().min(1).max(4096),
     content: z.string().max(4 * 1024 * 1024),
-    baseHash: z.string().length(64).exactOptional(),
-    force: z.boolean().exactOptional(),
+    expectedPath: z.string().min(1),
+    version: z.discriminatedUnion("kind", [
+      z.strictObject({ kind: z.literal("file"), hash: z.string().regex(/^[0-9a-f]{64}$/) }),
+      z.strictObject({ kind: z.literal("missing") }),
+    ]),
+    format: z.strictObject({ lineEnding: z.enum(["lf", "crlf"]), bom: z.boolean() }),
   })
   .refine(hasTarget, "projectId or sessionId is required");
 
@@ -156,10 +160,11 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   });
   ctx.rpc.method("workspace/writeFile", {
     params: writeParamsSchema,
-    handler: async ({ projectId, sessionId, relPath, content, baseHash, force }) => {
+    handler: async ({ projectId, sessionId, relPath, content, expectedPath, version, format }) => {
       const result = await service.writeFile(projectId, relPath, content, {
-        ...(baseHash !== undefined ? { baseHash } : {}),
-        ...(force !== undefined ? { force } : {}),
+        expectedPath,
+        version,
+        format,
         ...(sessionId !== undefined ? { sessionId } : {}),
       });
       if (result.ok) {

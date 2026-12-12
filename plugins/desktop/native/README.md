@@ -260,3 +260,5 @@ preload 与主进程一侧（来源的核对、参数的校验、对话框与窗
 - 新增一项系统能力时，在同一次改动里改 preload、主进程的校验、`NativeBridge`、`NativeService` 与本页（[新行为放在哪](../../../docs/architecture.md#新行为放在哪)）。
 - 每个窗口有自己的页面和自己的 `ctx.native`，它只能操作本窗口。
 - 本插件是桌面专用的。Android 上需要系统界面的能力由 Android 界面一侧自己实现，不经这个包。
+
+`dialog.saveTextFile` 支持 `createOnly: true`。工作副本另存时采用独占创建，目标已经存在会返回错误，原文件保持不变。

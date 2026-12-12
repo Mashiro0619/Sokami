@@ -37,7 +37,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"files"> = {
   "files.editor.diskChangedBanner": "This file was modified externally on disk.",
   "files.editor.loading": "Loading file…",
   "files.editor.loadFailed": "Could not read file",
-  "files.editor.binaryTitle": "Binary File",
+  "files.editor.binaryTitle": "Binary or non-UTF-8 file",
   "files.editor.binaryDesc": "The built-in editor does not support binary files. Open in an external editor instead.",
   "files.editor.tooLargeTitle": "File Too Large",
   "files.editor.tooLargeDesc": "This file exceeds the {maxMb} MB editor limit. Open in an external editor instead.",
@@ -47,10 +47,18 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"files"> = {
 
   "files.conflict.title": "Save Conflict: Modified Externally",
   "files.conflict.description":
-    "“{path}” changed on disk after you opened it. Discard local changes and reload, or overwrite the file on disk.",
+    "“{path}” has changed. Review all three versions and merge edits in the local column. Saving checks the disk version again.",
   "files.conflict.cancel": "Cancel",
   "files.conflict.reload": "Discard & Reload",
-  "files.conflict.overwrite": "Overwrite Disk",
+  "files.editor.saveAs": "Save a copy",
+  "files.conflict.original": "Original",
+  "files.conflict.disk": "On disk",
+  "files.conflict.local": "Local · edit to merge",
+  "files.conflict.absent": "File deleted",
+  "files.conflict.deleted":
+    "“{path}” was deleted. Recreate it with the local contents and original BOM and line endings.",
+  "files.conflict.recreate": "Recreate file",
+  "files.conflict.overwrite": "Save merged text and replace disk version",
 
   "files.dirtyClose.title": "Close Unsaved File?",
   "files.dirtyClose.description": "“{path}” has unsaved changes that will be lost if you close it.",

@@ -1,5 +1,6 @@
 // WorkspaceService: safe project-confined directory listing, optimistic-lock text I/O, ripgrep search, shallow watch.
 
+import { isUtf8 } from "node:buffer";
 import { constants as fsConstants, mkdirSync } from "node:fs";
 import { cp, lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative } from "node:path";
@@ -17,6 +18,8 @@ import {
 } from "@sokami/text-io";
 import { findProjectFiles } from "./find-files.ts";
 import {
+  type DocumentFormat,
+  type DocumentVersion,
   type WorkspaceEntry,
   WorkspaceErrorCode,
   type WorkspaceFindFilesResult,
@@ -333,7 +336,7 @@ export class WorkspaceService extends Service {
       };
     }
     const { bytes, mtimeMs } = read;
-    if (isLikelyBinary(bytes)) {
+    if (isLikelyBinary(bytes) || !isUtf8(bytes)) {
       return {
         kind: "binary",
         relPath: target.relPath,
@@ -363,10 +366,10 @@ export class WorkspaceService extends Service {
     projectId: ProjectId | null | undefined,
     relPath: string,
     content: string,
-    options?: { baseHash?: string; force?: boolean; sessionId?: SessionId },
+    options: { version: DocumentVersion; expectedPath?: string; format?: DocumentFormat; sessionId?: SessionId },
   ): Promise<WorkspaceWriteFileResult> {
     const MAX_LOCK_RETRIES = 4;
-    const sessionId = options?.sessionId;
+    const sessionId = options.sessionId;
     const toLockKey = (p: string): string =>
       process.platform === "win32" || process.platform === "darwin" ? p.toLowerCase() : p;
     let lockPath = toForwardSlashes(
@@ -385,7 +388,14 @@ export class WorkspaceService extends Service {
           return null;
         }
 
-        let existingFormat: { eol: "\r\n" | "\n"; hasBom: boolean } = { eol: "\n", hasBom: false };
+        if (options.expectedPath !== undefined && toLockKey(canonicalPath) !== toLockKey(options.expectedPath)) {
+          throw new SokamiError(WorkspaceErrorCode.targetChanged, "The workspace or file path has changed");
+        }
+        const original = options.format ?? { lineEnding: "lf", bom: false };
+        let existingFormat: { eol: "\r\n" | "\n"; hasBom: boolean } = {
+          eol: original.lineEnding === "crlf" ? "\r\n" : "\n",
+          hasBom: original.bom,
+        };
         if (target.exists) {
           const diskRead = await readBoundedRegularFile(target.realPath, relPath, this.maxReadBytes);
           if (diskRead.tooLarge) {
@@ -394,30 +404,34 @@ export class WorkspaceService extends Service {
               `File "${relPath}" (${diskRead.sizeBytes} bytes) exceeds maximum editable size (${this.maxReadBytes} bytes)`,
             );
           }
+          if (isLikelyBinary(diskRead.bytes) || !isUtf8(diskRead.bytes))
+            throw new SokamiError(WorkspaceErrorCode.notFile, "Cannot overwrite a binary file in the text editor");
           const diskHash = sha256Hex(diskRead.bytes);
           const detected = detectTextFormat(diskRead.bytes.toString("utf8"));
           existingFormat = { eol: detected.eol, hasBom: detected.hasBom };
 
-          if (options?.baseHash !== undefined && options.force !== true && diskHash !== options.baseHash) {
+          if (options.version.kind === "missing" || diskHash !== options.version.hash) {
             const diskContent = detected.body.replaceAll("\r\n", "\n");
             return {
               ok: false,
               conflict: true,
               relPath: target.relPath,
               path: canonicalPath,
-              diskHash,
+              diskVersion: { kind: "file", hash: diskHash },
+              format: { lineEnding: detected.eol === "\r\n" ? "crlf" : "lf", bom: detected.hasBom },
               diskContent,
               diskMtimeMs: diskRead.mtimeMs,
             };
           }
-        } else if (options?.baseHash !== undefined && options.baseHash !== "" && options.force !== true) {
+        } else if (options.version.kind !== "missing") {
           // File was deleted externally after the editor loaded it: report conflict instead of silently recreating it.
           return {
             ok: false,
             conflict: true,
             relPath: target.relPath,
             path: canonicalPath,
-            diskHash: "",
+            diskVersion: { kind: "missing" },
+            format: original,
             diskContent: "",
             diskMtimeMs: 0,
           };
@@ -431,9 +445,11 @@ export class WorkspaceService extends Service {
             `Content for "${relPath}" (${encodedBytes.byteLength} bytes) exceeds maximum editable size (${this.maxReadBytes} bytes)`,
           );
         }
-        await atomicWriteBytes(target.realPath, encodedBytes).catch((error: unknown) => {
-          throw new SokamiError(WorkspaceErrorCode.ioFailed, `Failed to write "${relPath}"`, { cause: error });
-        });
+        await atomicWriteBytes(target.realPath, encodedBytes, { createOnly: options.version.kind === "missing" }).catch(
+          (error: unknown) => {
+            throw new SokamiError(WorkspaceErrorCode.ioFailed, `Failed to write "${relPath}"`, { cause: error });
+          },
+        );
         const afterInfo = await lstat(target.realPath).catch(() => null);
         return {
           ok: true,

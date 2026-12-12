@@ -65,7 +65,7 @@ test("files store tracks expanded directories, dirty keys, jumps, and workspace 
   assert.equal(store.getSnapshot().jumpByTabKey[key], undefined);
 });
 
-test("files store lifts draft buffers, queues dirty-close prompts FIFO, normalizes Windows keys, and drops project prefix", () => {
+test("files store queues dirty-close prompts FIFO, normalizes Windows keys, and drops project prefix", () => {
   const store = createFilesStore();
   const projectId: ProjectId = newId("prj");
   const otherId: ProjectId = newId("prj");
@@ -80,8 +80,6 @@ test("files store lifts draft buffers, queues dirty-close prompts FIFO, normaliz
   assert.equal(fileChangeKey(projectId, "src\\Foo.TS", true), fileChangeKey(projectId, "src/foo.ts", true));
 
   store.actions.setDirty(keyA, true);
-  store.actions.setDraftBuffer(keyA, { content: "unsaved", savedText: "saved", baseHash: "h1" });
-  assert.deepEqual(store.getSnapshot().draftBuffers[keyA], { content: "unsaved", savedText: "saved", baseHash: "h1" });
 
   store.actions.enqueuePendingClose({ tabKey: keyA, projectId, relPath: "src/A.ts" });
   store.actions.enqueuePendingClose({ tabKey: keyB, projectId, relPath: "src/B.ts" });
@@ -92,11 +90,8 @@ test("files store lifts draft buffers, queues dirty-close prompts FIFO, normaliz
   assert.equal(store.getSnapshot().pendingClose?.tabKey, keyB);
 
   store.actions.setDirty(keyOther, true);
-  store.actions.setDraftBuffer(keyOther, { content: "keep", savedText: "orig" });
   store.actions.dropProject(projectId);
   assert.equal(store.getSnapshot().dirtyKeys[keyA], undefined);
-  assert.equal(store.getSnapshot().draftBuffers[keyA], undefined);
   assert.equal(store.getSnapshot().pendingClose, null);
   assert.equal(store.getSnapshot().dirtyKeys[keyOther], true);
-  assert.equal(store.getSnapshot().draftBuffers[keyOther]?.content, "keep");
 });

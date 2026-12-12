@@ -11,7 +11,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { chmod, lstat, mkdir, rename, unlink, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 
 const SYNC_RETRY_WAIT_BUF = new Int32Array(new SharedArrayBuffer(4));
@@ -87,7 +87,11 @@ export async function runWithFileLocks<T>(paths: readonly string[], task: () => 
 }
 
 /** Replace only by rename. A locked file must stay intact, even if disk space runs out during a retry. */
-export async function atomicWriteBytes(targetPath: string, data: Uint8Array): Promise<void> {
+export async function atomicWriteBytes(
+  targetPath: string,
+  data: Uint8Array,
+  options?: { createOnly?: boolean },
+): Promise<void> {
   const dir = dirname(targetPath);
   await mkdir(dir, { recursive: true });
   const tempPath = join(dir, `.sokami-tmp-${randomBytes(8).toString("hex")}`);
@@ -102,6 +106,12 @@ export async function atomicWriteBytes(targetPath: string, data: Uint8Array): Pr
     const mode = existing?.isFile() ? existing.mode & 0o777 : undefined;
     await writeFile(tempPath, data, { flag: "wx", mode });
     if (mode !== undefined) await chmod(tempPath, mode);
+    if (options?.createOnly) {
+      // Link publishes the complete file without replacing a concurrently recreated path.
+      await link(tempPath, targetPath);
+      await unlink(tempPath);
+      return;
+    }
     for (let attempt = 1; ; attempt++) {
       try {
         await rename(tempPath, targetPath);

@@ -49,6 +49,12 @@ export type WorkspaceReadFileResult =
       readonly maxBytes: number;
     };
 
+export type DocumentVersion = { kind: "file"; hash: string } | { kind: "missing" };
+export interface DocumentFormat {
+  readonly lineEnding: "crlf" | "lf";
+  readonly bom: boolean;
+}
+
 export type WorkspaceWriteFileResult =
   | {
       readonly ok: true;
@@ -63,8 +69,9 @@ export type WorkspaceWriteFileResult =
       readonly conflict: true;
       readonly relPath: string;
       readonly path: string;
-      readonly diskHash: string;
+      readonly diskVersion: DocumentVersion;
       readonly diskContent: string;
+      readonly format: DocumentFormat;
       readonly diskMtimeMs: number;
     };
 
@@ -105,6 +112,7 @@ export const WorkspaceErrorCode = {
   notDirectory: "workspace.not_directory",
   targetNotEmpty: "workspace.target_not_empty",
   ioFailed: "workspace.io_failed",
+  targetChanged: "workspace.target_changed",
 } as const;
 export type WorkspaceErrorCode = (typeof WorkspaceErrorCode)[keyof typeof WorkspaceErrorCode];
 
@@ -124,8 +132,9 @@ declare module "@sokami/contracts" {
         sessionId?: SessionId;
         relPath: string;
         content: string;
-        baseHash?: string;
-        force?: boolean;
+        expectedPath: string;
+        version: DocumentVersion;
+        format: DocumentFormat;
       };
       result: WorkspaceWriteFileResult;
     };

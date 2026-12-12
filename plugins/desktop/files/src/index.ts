@@ -27,6 +27,7 @@ import {
   type OpenWorkspaceFileOptions,
   workspaceScopeKey,
 } from "./types.ts";
+import { type DocumentWrite, WorkingCopies } from "./working-copies.ts";
 
 export type {
   FileDiagnosticItem,
@@ -68,6 +69,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   i18n.register("en-US", enUS);
 
   const store = createFilesStore();
+  const writeFile = (request: DocumentWrite) => host.request("workspace/writeFile", request);
+  const copies = new WorkingCopies((copy) => {
+    const dirty = copy.dirty;
+    if (dirty === copy.key in store.getSnapshot().dirtyKeys) return;
+    store.actions.setDirty(copy.key, dirty);
+    panel.updateTab(EDITOR_TAB_KIND, copy.key, { dirty }, copy.target.projectId ?? "global");
+  });
   const dirtyCloseResolvers = new Map<string, (allow: boolean) => void>();
   // Ref-counted shallow directory watches shared between `FileTreeTab` and open `CodeEditorTab`s.
   const watchRefCounts = new Map<string, number>();
@@ -151,10 +159,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   const resolveDirtyClose = (tabKey: string, allow: boolean): void => {
     store.actions.removePendingClose(tabKey);
-    if (allow) {
-      store.actions.setDirty(tabKey, false);
-      store.actions.clearDraftBuffer(tabKey);
-    }
     const resolve = dirtyCloseResolvers.get(tabKey);
     if (resolve !== undefined) {
       dirtyCloseResolvers.delete(tabKey);
@@ -369,15 +373,17 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         ...(sessionId !== undefined ? { sessionId } : {}),
         relPath,
       }),
-    writeFile: (projectId, relPath, content, baseHash, force, sessionId) =>
-      host.request("workspace/writeFile", {
-        projectId,
-        ...(sessionId !== undefined ? { sessionId } : {}),
-        relPath,
-        content,
-        ...(baseHash !== undefined ? { baseHash } : {}),
-        ...(force === true ? { force: true } : {}),
-      }),
+    copies,
+    writeFile,
+    saveAs: async (copy) => {
+      const path = await native.dialog.saveTextFile({
+        title: i18n.t("files.editor.saveAs"),
+        defaultPath: basenameOf(copy.target.relPath),
+        content: copy.exportText(),
+        createOnly: true,
+      });
+      if (path !== null) toast(i18n.t("files.editor.saved", { path }));
+    },
     watchDir: (projectId, relDir, sessionId) => acquireWatchDirs(projectId, [relDir], sessionId),
     unwatchDir: (projectId, relDir, sessionId) => releaseWatchDirs(projectId, [relDir], sessionId),
     quoteSelection: (input) => {
@@ -390,6 +396,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     },
     openInIde: (absPath, line, col) => panel.openInPreferredIde(absPath, line, col),
     resolveDirtyClose,
+    notifyReadError: (reason) => toast.error(i18n.t("files.editor.loadFailed"), { description: reason }),
     notifySaved: (relPath) => toast(i18n.t("files.editor.saved", { path: relPath })),
     notifySaveError: (reason) => toast.error(i18n.t("files.editor.saveFailed", { reason })),
   };

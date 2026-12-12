@@ -11,12 +11,6 @@ export interface PendingClosePrompt {
   readonly relPath: string;
 }
 
-export interface EditorDraftBuffer {
-  readonly content: string;
-  readonly savedText: string;
-  readonly baseHash?: string;
-}
-
 export interface JumpRequest {
   readonly nonce: number;
   readonly line: number;
@@ -34,8 +28,6 @@ export interface FilesViewState {
   readonly fileRevision: Readonly<Record<string, number>>;
   /** Set of currently dirty editor tab keys (`${scopeKey}\0${relPath}`). */
   readonly dirtyKeys: Readonly<Record<string, true>>;
-  /** Lifted unsaved editor buffers surviving tab unmounts, project switches, and narrow/wide transitions. */
-  readonly draftBuffers: Readonly<Record<string, EditorDraftBuffer>>;
   /** FIFO queue of pending dirty-close confirmation requests. */
   readonly pendingCloseQueue: readonly PendingClosePrompt[];
   /** Active dirty-close confirmation request (head of `pendingCloseQueue`). */
@@ -119,7 +111,6 @@ export function createFilesStore() {
       dirRevisionByProject: {},
       fileRevision: {},
       dirtyKeys: {},
-      draftBuffers: {},
       pendingCloseQueue: [],
       pendingClose: null,
       searchFocusNonce: 0,
@@ -169,25 +160,6 @@ export function createFilesStore() {
         }
         const { [tabKey]: _removed, ...dirtyKeys } = state.dirtyKeys;
         return { ...state, dirtyKeys };
-      },
-
-      setDraftBuffer: (state, tabKey: string, buffer: EditorDraftBuffer) => {
-        const prev = state.draftBuffers[tabKey];
-        if (
-          prev !== undefined &&
-          prev.content === buffer.content &&
-          prev.savedText === buffer.savedText &&
-          prev.baseHash === buffer.baseHash
-        ) {
-          return state;
-        }
-        return { ...state, draftBuffers: { ...state.draftBuffers, [tabKey]: buffer } };
-      },
-
-      clearDraftBuffer: (state, tabKey: string) => {
-        if (!(tabKey in state.draftBuffers)) return state;
-        const { [tabKey]: _removed, ...draftBuffers } = state.draftBuffers;
-        return { ...state, draftBuffers };
       },
 
       enqueuePendingClose: (state, prompt: PendingClosePrompt) => {
@@ -246,7 +218,6 @@ export function createFilesStore() {
           diagnosticsByProject,
           fileRevision: omitByPrefix(state.fileRevision, prefix),
           dirtyKeys: omitByPrefix(state.dirtyKeys, prefix),
-          draftBuffers: omitByPrefix(state.draftBuffers, prefix),
           jumpByTabKey: omitByPrefix(state.jumpByTabKey, prefix),
           pendingCloseQueue,
           pendingClose: pendingCloseQueue[0] ?? null,
@@ -269,7 +240,6 @@ export function createFilesStore() {
           dirRevisionByProject,
           fileRevision: omitByPrefix(state.fileRevision, prefix),
           dirtyKeys: omitByPrefix(state.dirtyKeys, prefix),
-          draftBuffers: omitByPrefix(state.draftBuffers, prefix),
           jumpByTabKey: omitByPrefix(state.jumpByTabKey, prefix),
           pendingCloseQueue,
           pendingClose: pendingCloseQueue[0] ?? null,

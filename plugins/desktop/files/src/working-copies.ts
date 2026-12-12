@@ -1,0 +1,158 @@
+// Per-window document owner. Keep CodeMirror's immutable tree across view destruction and save round trips.
+import { Text } from "@codemirror/state";
+import type { ProjectId, SessionId } from "@sokami/contracts";
+import type {
+  DocumentFormat,
+  DocumentVersion,
+  WorkspaceReadFileResult,
+  WorkspaceWriteFileResult,
+} from "@sokami/host-workspace/protocol";
+
+export interface FileIdentity {
+  readonly projectId: ProjectId | null;
+  readonly sessionId?: SessionId;
+  readonly relPath: string;
+}
+export interface DocumentWrite extends FileIdentity {
+  readonly expectedPath: string;
+  readonly content: string;
+  readonly format: DocumentFormat;
+  readonly version: DocumentVersion;
+}
+export type SaveConflict = Extract<WorkspaceWriteFileResult, { ok: false }>;
+type TextFile = Extract<WorkspaceReadFileResult, { kind: "text" }>;
+
+export class WorkingCopy {
+  readonly target: FileIdentity;
+  readonly key: string;
+  readonly path: string;
+  format: DocumentFormat;
+  version: DocumentVersion;
+  saved: Text;
+  doc: Text;
+  revision = 0;
+  saving: Promise<boolean> | null = null;
+  conflict: SaveConflict | null = null;
+  private readonly listeners = new Set<() => void>();
+  private readonly changed: (copy: WorkingCopy) => void;
+  private generation = 0;
+
+  constructor(key: string, target: FileIdentity, file: TextFile, changed: (copy: WorkingCopy) => void) {
+    this.key = key;
+    this.target = target;
+    this.path = file.path;
+    this.saved = Text.of(file.text.split("\n"));
+    this.doc = this.saved;
+    this.format = { bom: file.bom, lineEnding: file.lineEnding };
+    this.version = { kind: "file", hash: file.hash };
+    this.changed = changed;
+  }
+  get dirty(): boolean {
+    // Undo while a save is pending can make the old base dirty again once the save completes.
+    return this.saving !== null || !this.doc.eq(this.saved);
+  }
+  subscribe = (notify: () => void) => {
+    this.listeners.add(notify);
+    return () => {
+      this.listeners.delete(notify);
+    };
+  };
+  snapshot = () => this.generation;
+
+  private publish(render = true) {
+    this.changed(this);
+    if (!render) return;
+    this.generation++;
+    for (const notify of this.listeners) notify();
+  }
+  edit(doc: Text) {
+    if (doc === this.doc) return;
+    const wasDirty = this.dirty;
+    this.doc = doc;
+    this.revision++;
+    this.publish(wasDirty !== this.dirty);
+  }
+  discard() {
+    if (this.saving !== null) return false;
+    this.doc = this.saved;
+    this.revision++;
+    this.conflict = null;
+    this.publish();
+    return true;
+  }
+  dismissConflict() {
+    this.conflict = null;
+    this.publish();
+  }
+  save(
+    write: (request: DocumentWrite) => Promise<WorkspaceWriteFileResult>,
+    confirmed?: SaveConflict,
+  ): Promise<boolean> {
+    if (this.saving !== null) return this.saving;
+    if (!this.dirty && !confirmed) return Promise.resolve(true);
+    const submitted = this.doc;
+    const revision = this.revision;
+    const format = confirmed?.format ?? this.format;
+    const request = {
+      ...this.target,
+      expectedPath: this.path,
+      content: submitted.toString(),
+      version: confirmed?.diskVersion ?? this.version,
+      format,
+    };
+    this.saving = Promise.resolve()
+      .then(() => write(request))
+      .then((result) => {
+        if (!result.ok) {
+          this.conflict = result;
+          return false;
+        }
+        this.conflict = null;
+        this.version = { kind: "file", hash: result.hash };
+        this.format = format;
+        this.saved = submitted;
+        return this.revision === revision;
+      })
+      .finally(() => {
+        this.saving = null;
+        this.publish();
+      });
+    this.publish();
+    return this.saving;
+  }
+  exportText() {
+    const content = this.doc.toString();
+    return (
+      (this.format.bom ? "\ufeff" : "") +
+      (this.format.lineEnding === "crlf" ? content.replaceAll("\n", "\r\n") : content)
+    );
+  }
+}
+
+export class WorkingCopies {
+  private readonly unsaved = new Map<string, WorkingCopy>();
+  private readonly changed: (copy: WorkingCopy) => void;
+  constructor(changed: (copy: WorkingCopy) => void) {
+    this.changed = changed;
+  }
+  open(key: string, target: FileIdentity, file: TextFile) {
+    return (
+      this.unsaved.get(key) ??
+      new WorkingCopy(key, target, file, (copy) => {
+        if (copy.dirty) this.unsaved.set(key, copy);
+        else if (this.unsaved.get(key) === copy) this.unsaved.delete(key);
+        this.changed(copy);
+      })
+    );
+  }
+  get(key: string) {
+    return this.unsaved.get(key);
+  }
+  pending(scope?: { projectId?: string; sessionId?: string }) {
+    return Array.from(this.unsaved.values()).filter(
+      ({ target }) =>
+        (scope?.projectId === undefined || target.projectId === scope.projectId) &&
+        (scope?.sessionId === undefined || target.sessionId === scope.sessionId),
+    );
+  }
+}

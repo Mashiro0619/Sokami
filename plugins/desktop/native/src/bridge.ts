@@ -110,6 +110,8 @@ export interface PickFilesOptions {
 
 /** Options for saving a UTF-8 text file via a native save dialog. */
 export interface SaveTextFileOptions {
+  /** Require a new file. Never truncate an existing destination. */
+  readonly createOnly?: boolean;
   readonly title: string;
   readonly defaultPath?: string;
   readonly content: string;

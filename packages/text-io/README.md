@@ -13,3 +13,5 @@
 - `atomicWriteUtf8Sync(targetPath, content)`：同步版原子 UTF-8 写盘（CSPRNG + PID 同目录临时文件、Windows 瞬态锁 `Atomics.wait` 退避重试、失败自动清理临时文件），供配置与记忆文件同步写入复用。
 - `pathKey(targetPath, platform?)` / `canonicalPathKey(targetPath)` / `isWithinPath(target, root, options?)`：跨平台路径比较与包含判断——Windows 下统一 `/`、解包 `\\?\` 与 `\\?\UNC\` 扩展长度前缀（保留 `Volume{...}` 与 `\\.\` 设备路径）、保留盘符根 `c:/`、拒判空串与裸 `//` 并转小写；POSIX 下保留文件名中的字面 `\` 并折叠纯斜杠根为 `/`；`canonicalPathKey` 对不存在目标向上追溯最近存在祖先做 `realpathSync.native`；`isWithinPath` 在非 `canonicalize` 模式下先 `normalize` 消解 `..`。
 - `slicePrefixSafe(text, maxLen)` / `sliceSuffixSafe(text, maxLen)`：不切裂 UTF-16 代理对的前/后缀安全截断（`Math.floor` 归整并对 `NaN` / `<= 0` 返回空串）。
+
+`atomicWriteBytes` 的 `createOnly` 模式用同目录临时文件和硬链接发布完整内容。目标已出现或文件系统不支持硬链接时返回失败，保留已有文件。

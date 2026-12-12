@@ -1,4 +1,4 @@
-// Tests for `@sokami/host-workspace`: path confinement, BOM/CRLF preservation, baseHash conflict lock, ripgrep find, shallow watch.
+// Tests for `@sokami/host-workspace`: path confinement, BOM/CRLF preservation, document version conflict lock, ripgrep find, shallow watch.
 
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -79,7 +79,7 @@ test("workspace/list sorts dirs before files, hides .git by default, and blocks 
   }
 });
 
-test("workspace/readFile and writeFile preserve UTF-8 BOM + CRLF and enforce baseHash optimistic lock", async () => {
+test("workspace/readFile and writeFile preserve UTF-8 BOM + CRLF and enforce document version optimistic lock", async () => {
   const h = makeHarness(256);
   try {
     const filePath = join(h.projectDir, "src", "win.ts");
@@ -95,28 +95,50 @@ test("workspace/readFile and writeFile preserve UTF-8 BOM + CRLF and enforce bas
 
     // Normal save preserves BOM + CRLF!
     const write1 = await h.service.writeFile(h.projectId, "src/win.ts", "line1\nline2\nline3\n", {
-      baseHash: read1.hash,
+      version: { kind: "file", hash: read1.hash },
     });
     assert.equal(write1.ok, true);
     const savedBytes = readFileSync(filePath);
     assert.deepEqual(savedBytes.subarray(0, 3), Buffer.from([0xef, 0xbb, 0xbf]));
     assert.equal(savedBytes.subarray(3).toString("utf8"), "line1\r\nline2\r\nline3\r\n");
 
-    // External modification triggers conflict when saving with stale baseHash!
+    // External modification triggers conflict when saving with stale document version!
     writeFileSync(filePath, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from("external\r\n", "utf8")]));
-    const conflict = await h.service.writeFile(h.projectId, "src/win.ts", "mine\n", { baseHash: read1.hash });
+    const conflict = await h.service.writeFile(h.projectId, "src/win.ts", "mine\n", {
+      version: { kind: "file", hash: read1.hash },
+    });
     assert.equal(conflict.ok, false);
     if (!conflict.ok) {
       assert.equal(conflict.conflict, true);
       assert.equal(conflict.diskContent, "external\n");
     }
 
-    // Force overwrite succeeds cleanly.
-    const forced = await h.service.writeFile(h.projectId, "src/win.ts", "forced\n", {
-      baseHash: read1.hash,
-      force: true,
+    if (conflict.ok) return;
+    writeFileSync(filePath, "third version");
+    const raced = await h.service.writeFile(h.projectId, "src/win.ts", "forced\n", { version: conflict.diskVersion });
+    assert.equal(raced.ok, false);
+    assert.equal(readFileSync(filePath, "utf8"), "third version");
+    if (raced.ok) return;
+    const confirmed = await h.service.writeFile(h.projectId, "src/win.ts", "confirmed\n", {
+      version: raced.diskVersion,
     });
-    assert.equal(forced.ok, true);
+    assert.equal(confirmed.ok, true);
+    await assert.rejects(
+      () =>
+        h.service.writeFile(h.projectId, "src/win.ts", "wrong target", {
+          version: raced.diskVersion,
+          expectedPath: "other.ts",
+        }),
+      /path has changed/,
+    );
+
+    writeFileSync(filePath, Buffer.from([0x61, 0x80, 0x42]));
+    assert.equal((await h.service.readFile(h.projectId, "src/win.ts")).kind, "binary");
+    await assert.rejects(
+      () => h.service.writeFile(h.projectId, "src/win.ts", "lossy", { version: raced.diskVersion }),
+      /binary file/,
+    );
+    assert.deepEqual(readFileSync(filePath), Buffer.from([0x61, 0x80, 0x42]));
 
     // Binary and oversized detection.
     writeFileSync(join(h.projectDir, "src", "img.bin"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
@@ -156,7 +178,7 @@ test("workspace/findFiles ranks basename matches first and shallow watcher emits
   }
 });
 
-test("workspace/writeFile detects externally deleted files on baseHash and readFile normalizes mixed EOL", async () => {
+test("workspace/writeFile detects externally deleted files on document version and readFile normalizes mixed EOL", async () => {
   const h = makeHarness();
   try {
     // Mixed EOL (majority LF with one stray CRLF) must normalize cleanly to `\n` for CM6.
@@ -166,29 +188,32 @@ test("workspace/writeFile detects externally deleted files on baseHash and readF
     assert.equal(readRes.kind, "text");
     if (readRes.kind === "text") {
       assert.equal(readRes.text.includes("\r"), false);
-      // Externally delete the file, then save with previous baseHash -> must report conflict!
+      // Externally delete the file, then save with previous document version -> must report conflict!
       await import("node:fs/promises").then(({ unlink }) => unlink(mixedPath));
       const conflictRes = await h.service.writeFile(h.projectId, "src/mixed.ts", "updated\n", {
-        baseHash: readRes.hash,
+        version: { kind: "file", hash: readRes.hash },
       });
       assert.equal(conflictRes.ok, false);
       if (!conflictRes.ok) {
         assert.equal(conflictRes.conflict, true);
-        assert.equal(conflictRes.diskHash, "");
+        assert.equal(conflictRes.diskVersion.kind, "missing");
       }
       // Forced save recreates the file cleanly.
       const forcedRes = await h.service.writeFile(h.projectId, "src/mixed.ts", "updated\n", {
-        baseHash: readRes.hash,
-        force: true,
+        version: { kind: "missing" },
+        format: { lineEnding: "crlf", bom: true },
       });
       assert.equal(forcedRes.ok, true);
+      assert.equal(readFileSync(mixedPath, "utf8"), "\uFEFFupdated\r\n");
+      const raced = await h.service.writeFile(h.projectId, "src/mixed.ts", "again", { version: { kind: "missing" } });
+      assert.equal(raced.ok, false);
     }
   } finally {
     await h.cleanup();
   }
 });
 
-test("workspace/writeFile serializes concurrent saves to the same canonical path so only one succeeds per baseHash", async () => {
+test("workspace/writeFile serializes concurrent saves to the same canonical path so only one succeeds per document version", async () => {
   const h = makeHarness();
   try {
     const filePath = join(h.projectDir, "src", "notes.txt");
@@ -199,14 +224,18 @@ test("workspace/writeFile serializes concurrent saves to the same canonical path
 
     const caseInsensitiveFs = existsSync(join(h.projectDir, "src", "NOTES.TXT"));
     const results = await Promise.all([
-      h.service.writeFile(h.projectId, "src/notes.txt", "First accepted edit.\n", { baseHash: readRes.hash }),
+      h.service.writeFile(h.projectId, "src/notes.txt", "First accepted edit.\n", {
+        version: { kind: "file", hash: readRes.hash },
+      }),
       h.service.writeFile(
         h.projectId,
         caseInsensitiveFs ? "src/NOTES.TXT" : "src/notes.txt",
         "Second competing edit.\n",
-        { baseHash: readRes.hash },
+        { version: { kind: "file", hash: readRes.hash } },
       ),
-      h.service.writeFile(h.projectId, "src/notes.txt", "Third competing edit.\n", { baseHash: readRes.hash }),
+      h.service.writeFile(h.projectId, "src/notes.txt", "Third competing edit.\n", {
+        version: { kind: "file", hash: readRes.hash },
+      }),
     ]);
 
     const okResults = results.filter((r) => r.ok);
@@ -223,7 +252,7 @@ test("workspace/writeFile serializes concurrent saves to the same canonical path
       assert.equal(loser.ok, false);
       if (!loser.ok) {
         assert.equal(loser.conflict, true);
-        assert.equal(loser.diskHash, winner.hash);
+        assert.deepEqual(loser.diskVersion, { kind: "file", hash: winner.hash });
         assert.equal(loser.diskContent, diskText);
       }
     }
@@ -238,12 +267,15 @@ test("workspace/writeFile rejects existing files over maxReadBytes and watcher e
     const bigPath = join(h.projectDir, "src", "huge.txt");
     writeFileSync(bigPath, Buffer.alloc(3 * 1024 * 1024, 0x61));
     await assert.rejects(
-      () => h.service.writeFile(h.projectId, "src/huge.txt", "small\n"),
+      () => h.service.writeFile(h.projectId, "src/huge.txt", "small\n", { version: { kind: "missing" } }),
       (err: unknown) => err instanceof Error && "code" in err && err.code === "workspace.io_failed",
     );
     // Outgoing content > maxReadBytes is also rejected before writing so save #1 cannot self-lock save #2.
     await assert.rejects(
-      () => h.service.writeFile(h.projectId, "src/new-huge.txt", "x".repeat(3 * 1024 * 1024)),
+      () =>
+        h.service.writeFile(h.projectId, "src/new-huge.txt", "x".repeat(3 * 1024 * 1024), {
+          version: { kind: "missing" },
+        }),
       (err: unknown) => err instanceof Error && "code" in err && err.code === "workspace.io_failed",
     );
 
@@ -312,7 +344,10 @@ test("workspace isolates worktree sessions and lazily creates standalone scratch
 
     const listed = await service.list(null, "", false, standaloneSession);
     assert.deepEqual(listed.entries, []);
-    const wrote = await service.writeFile(null, "note.md", "hello\n", { sessionId: standaloneSession });
+    const wrote = await service.writeFile(null, "note.md", "hello\n", {
+      sessionId: standaloneSession,
+      version: { kind: "missing" },
+    });
     assert.equal(wrote.ok, true);
     assert.equal(readFileSync(join(scratchDir, "note.md"), "utf8"), "hello\n");
 
