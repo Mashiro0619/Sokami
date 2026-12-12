@@ -1,9 +1,9 @@
 // English (`en-US`) dictionary for `@sokami/desktop-search`.
 
-import type { Dictionary } from "@sokami/desktop-i18n";
+import type { Dictionary, Message } from "@sokami/desktop-i18n";
 import type { zhCN } from "./zh-CN.ts";
 
-export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"search"> = {
+export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"search"> = {
   "search.command.open": "Search Session History",
   "search.command.close": "Close Search",
   "search.sidebar.button": "Search",
@@ -61,7 +61,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"search"> = {
   "search.dialog.relaxToolOutputs": "Search tool outputs",
   "search.dialog.relaxAllKinds": "Search messages",
   "search.dialog.relaxIncludeArchived": "Show archived sessions",
-  "search.dialog.stats": "{count} match(es) ({ms}ms)",
+  "search.dialog.stats": { one: "{count} match ({ms} ms)", other: "{count} matches ({ms} ms)" },
   "search.dialog.statsMore": "{count}+ matches ({ms}ms)",
   "search.dialog.statsGrouped": "{sessions} sessions · {count} matches ({ms}ms)",
   "search.dialog.statsGroupedMore": "{sessions} sessions · {count}+ matches ({ms}ms)",

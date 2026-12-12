@@ -1,8 +1,9 @@
+import type { Message } from "@sokami/desktop-i18n";
 // English dictionary for `@sokami/desktop-remote`.
 
 import type { RemoteMessageKey } from "./zh-CN.ts";
 
-export const enUS: Record<RemoteMessageKey, string> = {
+export const enUS: Record<RemoteMessageKey, Message> = {
   "remote.common.cancel": "Cancel",
   "remote.settings.title": "Remote Access",
   "remote.settings.keywords": "remote web websocket wss lan tailscale pair token device daemon phone android",
@@ -12,7 +13,7 @@ export const enUS: Record<RemoteMessageKey, string> = {
   "remote.status.error": "Failed to Start",
   "remote.status.tlsBadge": "WSS / TLS",
   "remote.status.plainBadge": "Plain HTTP/WS",
-  "remote.status.summary": "{connections} active connection(s) · {devices} paired device(s)",
+  "remote.status.summary": "Active connections ({connections}) · Paired devices ({devices})",
   "remote.status.refresh": "Refresh",
   "remote.status.endpointsTitle": "Access URLs",
   "remote.status.endpointsEmpty": "Enable the remote server to display browser and WebSocket access URLs.",
@@ -57,7 +58,7 @@ export const enUS: Record<RemoteMessageKey, string> = {
   "remote.config.tlsPathInvalid": "TLS file path must be at most 1024 characters without newlines or null bytes.",
   "remote.config.originsTitle": "Additional allowed Origins",
   "remote.config.originsDesc":
-    "One http(s)://host[:port] per line or comma-separated; leave empty for same-origin only (no * wildcard).",
+    "Enter an HTTP or HTTPS origin such as https://host:port. Use commas or new lines to separate origins. Leave blank for same-origin access only. Wildcards are not allowed.",
   "remote.config.originsPlaceholder": "https://web.example.com",
   "remote.config.originInvalid": "Invalid origin: {origin} (must be an http/https origin without path or wildcard).",
   "remote.config.originsTooMany": "At most {max} allowed origins may be configured.",
@@ -106,11 +107,17 @@ export const enUS: Record<RemoteMessageKey, string> = {
   "remote.devices.revokeDialogTitle": 'Revoke device "{name}"?',
   "remote.devices.revokeDialogDesc":
     "All live sessions for this device will be disconnected immediately and its token will be permanently invalidated.",
-  "remote.devices.revokeAllDialogTitle": "Revoke all {count} paired device(s)?",
+  "remote.devices.revokeAllDialogTitle": {
+    one: "Revoke access for {count} paired device?",
+    other: "Revoke access for all {count} paired devices?",
+  },
   "remote.devices.revokeAllDialogDesc":
     "All active remote connections will close immediately and any active pairing code will be cancelled.",
-  "remote.devices.revokedToast": "Device revoked ({count} connection(s) closed)",
-  "remote.devices.revokedAllToast": "Revoked {devices} device(s) ({connections} connection(s) closed)",
+  "remote.devices.revokedToast": {
+    one: "Device revoked ({count} connection closed)",
+    other: "Device revoked ({count} connections closed)",
+  },
+  "remote.devices.revokedAllToast": "Devices revoked ({devices}) · Connections closed ({connections})",
   "remote.error.actionFailed": "Action failed: {message}",
   "remote.error.disconnected": "Disconnected from Host. Remote access status is unavailable.",
 };

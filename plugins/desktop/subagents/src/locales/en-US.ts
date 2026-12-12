@@ -1,9 +1,9 @@
 // English (`en-US`) dictionary for `@sokami/desktop-subagents`.
 
-import type { Dictionary } from "@sokami/desktop-i18n";
+import type { Dictionary, Message } from "@sokami/desktop-i18n";
 import type { zhCN } from "./zh-CN.ts";
 
-export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"subagents"> = {
+export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"subagents"> = {
   "subagents.bar.backToParent": "Back to Parent",
   "subagents.bar.roleBadge": "Subagent · {role}",
   "subagents.bar.runningStrip": "Subagents ({running} running / {total} total)",
@@ -13,7 +13,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"subagents"> =
   "subagents.bar.stoppedOne": "Stop requested: {role}",
   "subagents.bar.stopOneFailed": "Failed to stop “{role}”: {message}",
   "subagents.bar.stopAll": "Stop all subagents",
-  "subagents.bar.stoppedAll": "Stopped {count} child task(s)",
+  "subagents.bar.stoppedAll": { one: "Stopped {count} child task", other: "Stopped {count} child tasks" },
   "subagents.bar.stopPartial": "Stopped {count}. Failed or unconfirmed: {failed}.",
   "subagents.bar.stopAllFailed": "Failed to stop subagents: {message}",
   "subagents.bar.approvalBanner": "Subagent “{role}” is waiting for approval or input",
@@ -32,7 +32,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"subagents"> =
     "Ahead of {base} by {ahead} · behind {behind} · modified {dirty} · untracked {untracked}",
   "subagents.worktree.sheetTitle": "Review & Integrate Worktree",
   "subagents.worktree.changedFiles": "Changed files ({count})",
-  "subagents.worktree.moreFiles": "+{count} more file(s) not listed",
+  "subagents.worktree.moreFiles": { one: "+{count} more file not listed", other: "+{count} more files not listed" },
   "subagents.worktree.strategyLabel": "Integration strategy",
   "subagents.worktree.strategyMerge": "Merge",
   "subagents.worktree.strategySquash": "Squash merge",
@@ -72,7 +72,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"subagents"> =
   "subagents.settings.maxConcurrentHint": "Maximum subagents running simultaneously under one parent (1–20).",
   "subagents.settings.maxDepth": "Max delegation depth",
   "subagents.settings.maxDepthHint": "Maximum nested subagent delegation levels (1–5).",
-  "subagents.settings.depthUnit": "{count} level(s)",
+  "subagents.settings.depthUnit": { one: "{count} level", other: "{count} levels" },
   "subagents.settings.concurrentUnit": "{count}",
   "subagents.settings.saveFailed": "Failed to save subagent settings: {message}",
 };

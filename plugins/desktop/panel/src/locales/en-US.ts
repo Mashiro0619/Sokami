@@ -1,9 +1,9 @@
 // English (`en-US`) dictionary for `@sokami/desktop-panel`.
 
-import type { Dictionary } from "@sokami/desktop-i18n";
+import type { Dictionary, Message } from "@sokami/desktop-i18n";
 import type { zhCN } from "./zh-CN.ts";
 
-export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"panel"> = {
+export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"panel"> = {
   "panel.layoutUnavailable": "Could not load or save this window’s workbench layout.",
   "panel.title": "Workbench",
   "panel.backToChat": "Back to Chat",
@@ -46,7 +46,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"panel"> = {
   "panel.overview.title": "Session Overview",
   "panel.overview.subagentsSection": "Subagents",
   "panel.overview.subagentsRunning": "{count} running",
-  "panel.overview.subagentsMore": "+{count} more subagent(s)",
+  "panel.overview.subagentsMore": { one: "+{count} more subagent", other: "+{count} more subagents" },
   "panel.overview.subagentStatus.running": "Running",
   "panel.overview.subagentStatus.awaiting_approval": "Needs Approval",
   "panel.overview.subagentStatus.completed": "Completed",

@@ -51,7 +51,8 @@ export const zhCN = {
   "remote.config.tlsPairRequired": "TLS 证书与私钥必须同时填写或同时留空。",
   "remote.config.tlsPathInvalid": "TLS 文件路径长度不能超过 1024 个字符，且不能包含换行或空字符。",
   "remote.config.originsTitle": "额外允许的浏览器 Origin",
-  "remote.config.originsDesc": "每行或逗号分隔一个 http(s)://host[:port]；留空表示仅允许同源访问（禁止 * 通配符）。",
+  "remote.config.originsDesc":
+    "填写 HTTP 或 HTTPS 来源，如 https://host:port。多个来源以换行或逗号分隔。留空时仅允许同源访问，不支持通配符。",
   "remote.config.originsPlaceholder": "https://web.example.com",
   "remote.config.originInvalid": "Origin 格式无效：{origin}（需为无路径的 http/https 源且禁止 *）。",
   "remote.config.originsTooMany": "最多只能配置 {max} 个允许的 Origin。",

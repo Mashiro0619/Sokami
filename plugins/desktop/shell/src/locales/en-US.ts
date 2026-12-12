@@ -1,9 +1,9 @@
 // English (`en-US`) dictionary of the desktop plugin `shell`.
 
-import type { Dictionary } from "@sokami/desktop-i18n";
+import type { Dictionary, Message } from "@sokami/desktop-i18n";
 import type { ShellMessageKey } from "./zh-CN.ts";
 
-export const enUS: Record<ShellMessageKey, string> & Dictionary<"shell"> = {
+export const enUS: Record<ShellMessageKey, Message> & Dictionary<"shell"> = {
   "shell.command.toggleSidebar": "Toggle Sidebar",
   "shell.command.toggleAside": "Toggle Workbench Panel",
   "shell.command.toggleBottom": "Toggle Bottom Terminal",
@@ -99,8 +99,10 @@ export const enUS: Record<ShellMessageKey, string> & Dictionary<"shell"> = {
   "shell.about.updateOpenDownload": "Open Downloads",
   "shell.about.updateReleaseNotes": "Release Notes",
   "shell.about.updateBusyTitle": "Restart and Install Update?",
-  "shell.about.updateBusyDescription":
-    "{count} background task(s) are still running. Restarting now to install the update will stop them. Continue?",
+  "shell.about.updateBusyDescription": {
+    one: "{count} background task is still running. Restarting to install the update will stop it. Continue?",
+    other: "{count} background tasks are still running. Restarting to install the update will stop them. Continue?",
+  },
   "shell.about.updateBusyConfirm": "Stop Tasks & Update",
   "shell.about.updateBannerAvailable": "Update {version} available",
   "shell.about.updateBannerDownloading": "Downloading {version} · {percent}%",

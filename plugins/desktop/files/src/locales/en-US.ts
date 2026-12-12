@@ -1,9 +1,9 @@
 // English (`en-US`) dictionary for `@sokami/desktop-files`.
 
-import type { Dictionary } from "@sokami/desktop-i18n";
+import type { Dictionary, Message } from "@sokami/desktop-i18n";
 import type { zhCN } from "./zh-CN.ts";
 
-export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"files"> = {
+export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"files"> = {
   "files.tree.tabTitle": "Files",
   "files.tree.launcher": "Files",
   "files.tree.searchPlaceholder": "Search filenames (Ctrl+P)…",
@@ -78,7 +78,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"files"> = {
     "The connection closed during save. Check the disk version after reconnecting, or save a copy.",
   "files.editor.copyFailed": "Could not save the copy. Choose a new file name in a writable folder.",
   "files.editor.lineCol": "Ln {line}, Col {col}",
-  "files.editor.diagnosticsCount": "{count} issue(s)",
+  "files.editor.diagnosticsCount": { one: "{count} issue", other: "{count} issues" },
 
   "files.conflict.title": "Save Conflict: Modified Externally",
   "files.conflict.description":

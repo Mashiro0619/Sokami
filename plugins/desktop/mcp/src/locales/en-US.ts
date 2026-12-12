@@ -20,7 +20,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"mcp"> = {
   "mcp.settings.deferThreshold": "MCP deferred loading threshold",
   "mcp.settings.deferThresholdDesc":
     "When enabled MCP tools exceed this limit, servers set to “Auto” switch to on-demand loading to preserve context space.",
-  "mcp.settings.deferStatus": "{total} MCP tool(s) enabled (threshold {threshold})",
+  "mcp.settings.deferStatus": "Enabled MCP tools ({total}) · Threshold {threshold}",
   "mcp.settings.addServer": "Add MCP Server",
   "mcp.settings.editServer": "Edit MCP Server “{name}”",
   "mcp.settings.edit": "Edit",

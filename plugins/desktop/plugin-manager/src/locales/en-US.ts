@@ -1,9 +1,9 @@
 // English (`en-US`) dictionary for `@sokami/desktop-plugin-manager`.
 
-import type { Dictionary } from "@sokami/desktop-i18n";
+import type { Dictionary, Message } from "@sokami/desktop-i18n";
 import type { PluginManagerMessageKey } from "./zh-CN.ts";
 
-export const enUS: Record<PluginManagerMessageKey, string> & Dictionary<"plugin-manager"> = {
+export const enUS: Record<PluginManagerMessageKey, Message> & Dictionary<"plugin-manager"> = {
   "plugin-manager.command.open": "Manage External Plugins",
   "plugin-manager.settings.title": "Plugins",
   "plugin-manager.settings.keywords": "plugins extensions external hot reload hmr install uninstall safe mode git acp",
@@ -197,9 +197,15 @@ export const enUS: Record<PluginManagerMessageKey, string> & Dictionary<"plugin-
   "plugin-manager.toast.noUpdate": "{name} is already up to date.",
   "plugin-manager.toast.typesSynced": "Synced local type declarations to .sokami-types/",
   "plugin-manager.toast.scaffolded": "Created plugin template {id}",
-  "plugin-manager.toast.buildsPending": "{name} has {count} dependency build script(s) awaiting approval.",
+  "plugin-manager.toast.buildsPending": {
+    one: "{name} has {count} dependency build script awaiting approval.",
+    other: "{name} has {count} dependency build scripts awaiting approval.",
+  },
   "plugin-manager.toast.buildsApproved": "Approved build scripts and finished installing {name}.",
-  "plugin-manager.toast.bootFailures": "{count} external plugin(s) failed to load at startup.",
+  "plugin-manager.toast.bootFailures": {
+    one: "{count} external plugin failed to load at startup.",
+    other: "{count} external plugins failed to load at startup.",
+  },
   "plugin-manager.toast.bootCrashGuard":
     "Repeated startup failures detected. Entered Safe Mode with external plugins paused.",
 };

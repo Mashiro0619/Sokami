@@ -34,7 +34,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"computer-use"
   "computer-use.settings.accessibility": "Accessibility Permission",
   "computer-use.settings.screenRecording": "Screen Recording Permission",
   "computer-use.settings.selfGuard": "Anti-Self-Click Guard",
-  "computer-use.settings.selfGuardValue": "Locked {pids} PID(s) / {hwnds} HWND(s)",
+  "computer-use.settings.selfGuardValue": "Protected processes (PIDs · {pids}) · Protected windows (HWNDs · {hwnds})",
   "computer-use.settings.permGranted": "Granted",
   "computer-use.settings.permDenied": "Denied",
   "computer-use.settings.permUnknown": "Unknown / Checked on use",

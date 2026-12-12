@@ -1,9 +1,9 @@
 // English (`en-US`) dictionary for `@sokami/desktop-skills`.
 
-import type { Dictionary } from "@sokami/desktop-i18n";
+import type { Dictionary, Message } from "@sokami/desktop-i18n";
 import type { zhCN } from "./zh-CN.ts";
 
-export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"skills"> = {
+export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"skills"> = {
   "skills.settings.title": "Skills",
   "skills.settings.keywords": "skills slash commands agents claude codex cursor import zip local",
   "skills.settings.subtitle":
@@ -23,12 +23,14 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"skills"> = {
   "skills.settings.registryInstallAction": "Install",
   "skills.settings.registryInstalling": "Installing…",
   "skills.settings.registryResolving": "Inspecting…",
-  "skills.settings.registryConfirmTitle": "Install Remote Skill(s)?",
-  "skills.settings.registryConfirmDesc":
-    "Copy the following {count} skill(s) from {url} into Sokami's managed directory (no symlinks, no install scripts):",
+  "skills.settings.registryConfirmTitle": "Install from the registry?",
+  "skills.settings.registryConfirmDesc": {
+    one: "Copy {count} skill from {url} into Sokami’s managed directory without symlinks or install scripts?",
+    other: "Copy {count} skills from {url} into Sokami’s managed directory without symlinks or install scripts?",
+  },
   "skills.settings.registryConfirmButton": "Confirm Install",
   "skills.settings.registryOpenUrl": "Open on skills.sh",
-  "skills.settings.registryInstallDone": "Installed remote skill(s): {names}.",
+  "skills.settings.registryInstallDone": "Installed {names} from the registry.",
   "skills.settings.registryInstallSkipped": "Already installed (skipped): {names}.",
   "skills.settings.registryInstallFailed": "Failed to install remote skill: {reason}",
   "skills.settings.registrySearchFailed": "Failed to search skills.sh: {reason}",
@@ -58,7 +60,10 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"skills"> = {
   "skills.settings.emptyTitle": "No Skills Installed",
   "skills.settings.empty":
     "Import or drag in a local skill folder, SKILL.md, or .zip/.skill archive, or pick one from the “Discover” tab.",
-  "skills.settings.emptyDiscoverCta": "Browse {count} discovered external skill(s)",
+  "skills.settings.emptyDiscoverCta": {
+    one: "Browse {count} discovered external skill",
+    other: "Browse {count} discovered external skills",
+  },
   "skills.settings.noMatch": "No skills match the current filter.",
   "skills.settings.sourceProject": "Project Skills",
   "skills.settings.sourceExtra": "Custom Folder",
@@ -72,10 +77,15 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"skills"> = {
   "skills.settings.toggleFailed": "Failed to update skill state.",
   "skills.settings.refreshDone": "Rescanned: {count} installed, {externalCount} external discovered.",
   "skills.settings.actionFailed": "Action failed. Please try again.",
-  "skills.settings.untrustedBanner":
-    "This project contains {count} untrusted project skill(s); they won't inject context or shadow global skills until trusted.",
-  "skills.settings.trustedBanner":
-    "Trusted {count} project skill(s) (verified by content digest; invalidated automatically on file edits).",
+  "skills.settings.untrustedBanner": {
+    one: "This project has {count} untrusted skill. It cannot add context or override a global skill until trusted.",
+    other:
+      "This project has {count} untrusted skills. They cannot add context or override global skills until trusted.",
+  },
+  "skills.settings.trustedBanner": {
+    one: "Trusted {count} project skill by its content hash. Editing it revokes trust.",
+    other: "Trusted {count} project skills by their content hashes. Editing a skill revokes its trust.",
+  },
   "skills.settings.trustProject": "Trust Project Skills",
   "skills.settings.revokeTrust": "Revoke Trust",
   "skills.settings.untrustedBadge": "Untrusted",
@@ -94,14 +104,23 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"skills"> = {
   "skills.settings.importDoneOne": "Imported skill /{name} into Sokami.",
   "skills.settings.importSkipped": "Skill /{name} already exists; skipped.",
   "skills.settings.importBatchDone": "Batch import complete: {imported} imported, {skipped} skipped.",
-  "skills.settings.localImportDoneMany": "Imported {count} local skill(s) into Sokami.",
+  "skills.settings.localImportDoneMany": {
+    one: "Imported {count} local skill into Sokami.",
+    other: "Imported {count} local skills into Sokami.",
+  },
   "skills.settings.localOverwriteDoneOne": "Overwrote skill /{name}.",
-  "skills.settings.localOverwriteDoneMany": "Overwrote {count} local skill(s).",
+  "skills.settings.localOverwriteDoneMany": {
+    one: "Overwrote {count} local skill.",
+    other: "Overwrote {count} local skills.",
+  },
   "skills.settings.localImportFailed": "Failed to import local skill: {reason}",
   "skills.settings.conflictTitle": "Duplicate Skill Names Detected",
-  "skills.settings.conflictDescriptionAll": "{count} skill(s) already exist in Sokami. Overwrite them?",
+  "skills.settings.conflictDescriptionAll": {
+    one: "{count} skill already exists in Sokami. Overwrite it?",
+    other: "{count} skills already exist in Sokami. Overwrite them?",
+  },
   "skills.settings.conflictDescriptionPartial":
-    "Imported {imported} new skill(s). The following {skipped} skill(s) already exist. Overwrite them?",
+    "New skills imported ({imported}). Overwrite the existing skills listed below ({skipped})?",
   "skills.settings.conflictKeep": "Keep Existing",
   "skills.settings.conflictOverwrite": "Overwrite",
   "skills.settings.previewSkill": "Preview skill details",

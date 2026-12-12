@@ -1,9 +1,9 @@
 // English (`en-US`) dictionary for `@sokami/desktop-models`.
 
-import type { Dictionary } from "@sokami/desktop-i18n";
+import type { Dictionary, Message } from "@sokami/desktop-i18n";
 import type { zhCN } from "./zh-CN.ts";
 
-export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"models"> = {
+export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"models"> = {
   "models.command.openSettings": "Open Model Settings",
   "models.command.addProvider": "Add Model Provider",
   "models.page.title": "Models",
@@ -47,7 +47,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"models"> = {
   "models.list.loadFailed": "Could not load providers.",
   "models.list.emptyTitle": "No Providers Configured",
   "models.list.unsaved": "Unsaved",
-  "models.list.modelCount": "{count} model(s)",
+  "models.list.modelCount": { one: "{count} model", other: "{count} models" },
   "models.list.noModels": "No models yet",
   "models.list.protocolHost": "{protocol} · {host}",
   "models.list.more": "More actions",
@@ -57,14 +57,14 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"models"> = {
   "models.list.envMissing": "Env var missing",
   "models.list.export": "Export",
   "models.list.import": "Import",
-  "models.list.importOk": "Imported {providers} provider(s) and {models} model(s).",
+  "models.list.importOk": "Providers added ({providers}) · Models added ({models})",
   "models.list.importOkNeedsKey":
-    "Imported {providers} provider(s) and {models} model(s) ({needsKey} need an API key or env var).",
+    "Providers added ({providers}) · Models added ({models}) · Providers missing an API key or environment variable ({needsKey})",
   "models.list.importSkipped":
-    "Imported {providers} provider(s) and {models} model(s); skipped {skipped} existing model(s).",
+    "Providers added ({providers}) · Models added ({models}) · Existing models skipped ({skipped})",
   "models.list.importSkippedNeedsKey":
-    "Imported {providers} provider(s) and {models} model(s); skipped {skipped} existing ({needsKey} need an API key or env var).",
-  "models.list.importNothing": "Nothing new to import (skipped {skipped} existing model(s)).",
+    "Providers added ({providers}) · Models added ({models}) · Existing models skipped ({skipped}) · Providers missing an API key or environment variable ({needsKey})",
+  "models.list.importNothing": "Nothing new to import. Existing models skipped ({skipped})",
   "models.list.importInvalid": "Invalid file format. Choose a JSON file exported by Sokami.",
   "models.list.importFailed": "Failed to import configuration.",
   "models.list.exportFailed": "Failed to export configuration.",
@@ -150,7 +150,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"models"> = {
   "models.global.retryTitle": "Automatic Retries",
   "models.global.retryMaxAttempts": "Max retries",
   "models.global.retryOff": "Off (0)",
-  "models.global.retryTimes": "{count} time(s)",
+  "models.global.retryTimes": { one: "{count} time", other: "{count} times" },
   "models.global.retryCustom": "Custom",
   "models.global.retryAttemptsUnit": "retries",
   "models.global.retryAttemptsInvalid": "Enter an integer between 0 and 100 (0 disables retries).",
@@ -252,11 +252,11 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"models"> = {
   "models.remote.selectNone": "Clear",
   "models.remote.added": "Added",
   "models.remote.notAdded": "Not added",
-  "models.remote.submit": "Add {count} Model(s)",
+  "models.remote.submit": { one: "Add {count} Model", other: "Add {count} Models" },
   "models.remote.progress": "Adding {index} / {count}…",
   "models.remote.stop": "Stop",
   "models.remote.stopping": "Stopping…",
-  "models.remote.leftover": "{count} model(s) were not added.",
+  "models.remote.leftover": { one: "{count} model was not added.", other: "{count} models were not added." },
   "models.remote.failedItem": "{modelId}: {error}",
   "models.remote.listLabel": "Available models",
 
@@ -304,10 +304,14 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"models"> = {
   "models.removeModel.confirm": "Delete Model",
   "models.removeModel.failed": "Could not delete model.",
   "models.removeProvider.title": "Delete provider “{name}”?",
-  "models.removeProvider.bodyBoth":
-    "Deletes its {count} model(s) and saved API key. Sessions using them will need to pick another model.",
-  "models.removeProvider.bodyModels":
-    "Deletes its {count} model(s). Sessions using them will need to pick another model.",
+  "models.removeProvider.bodyBoth": {
+    one: "Deletes the saved API key and {count} model. Choose a different model for any session that uses it.",
+    other: "Deletes the saved API key and {count} models. Choose a different model for any session that uses them.",
+  },
+  "models.removeProvider.bodyModels": {
+    one: "Deletes {count} model. Choose a different model for any session that uses it.",
+    other: "Deletes {count} models. Choose a different model for any session that uses them.",
+  },
   "models.removeProvider.bodyKey": "Deletes the saved API key.",
   "models.removeProvider.bodyNone": "Removes this provider from Sokami.",
   "models.removeProvider.confirm": "Delete Provider",

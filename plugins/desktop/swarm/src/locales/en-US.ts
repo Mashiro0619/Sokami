@@ -1,9 +1,9 @@
 // English (`en-US`) dictionary for `@sokami/desktop-swarm`.
 
-import type { Dictionary } from "@sokami/desktop-i18n";
+import type { Dictionary, Message } from "@sokami/desktop-i18n";
 import type { zhCN } from "./zh-CN.ts";
 
-export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"swarm"> = {
+export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"swarm"> = {
   "swarm.tabTitle": "Swarm",
   "swarm.launcher": "Swarm",
   "swarm.command.open": "Open Swarm Collaboration Panel",
@@ -70,7 +70,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"swarm"> = {
   "swarm.roster.stateWaiting": "Waiting",
   "swarm.roster.stateStopped": "Stopped",
   "swarm.roster.stateKilled": "Killed",
-  "swarm.roster.pendingApprovals": "{count} approval(s)",
+  "swarm.roster.pendingApprovals": { one: "{count} approval", other: "{count} approvals" },
   "swarm.roster.addedBy": "Added by @{name}",
   "swarm.roster.modelLabel": "Member model",
   "swarm.roster.modelDefault": "Default",
@@ -140,7 +140,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"swarm"> = {
   "swarm.addDialog.copiesLabel": "Copies (when no shards given, 1–16)",
   "swarm.addDialog.submit": "Create & Wake",
   "swarm.addDialog.submitting": "Creating…",
-  "swarm.addDialog.addedToast": "Added {count} member(s): {names}",
+  "swarm.addDialog.addedToast": { one: "Added {count} member ({names})", other: "Added {count} members ({names})" },
   "swarm.addDialog.validationRequired": "Please enter a member name and brief",
   "swarm.addDialog.validationCopies": "Copies must be an integer between 1 and 16",
   "swarm.addDialog.validationShardsLimit": "At most 16 shards allowed (currently {count})",

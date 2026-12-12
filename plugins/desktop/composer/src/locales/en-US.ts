@@ -1,9 +1,9 @@
 // English (`en-US`) dictionary for `@sokami/desktop-composer`.
 
-import type { Dictionary } from "@sokami/desktop-i18n";
+import type { Dictionary, Message } from "@sokami/desktop-i18n";
 import type { zhCN } from "./zh-CN.ts";
 
-export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"composer"> = {
+export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"composer"> = {
   "composer.draft.conflict":
     "This draft changed elsewhere. The synced version appears below. Your copy is still in the editor.",
   "composer.draft.empty": "No text",
@@ -85,7 +85,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"composer"> = 
   "composer.queue.badgePaused": "Paused",
   "composer.queue.badgePausedHint":
     "Paused because the previous turn was interrupted or failed. Send manually, edit, or delete.",
-  "composer.queue.attachmentCount": "{count} attachment(s)",
+  "composer.queue.attachmentCount": { one: "{count} attachment", other: "{count} attachments" },
   "composer.queue.attachmentOnly": "(Attachments only)",
   "composer.queue.editPlaceholder": "Enter to save, Shift+Enter for newline",
   "composer.queue.editLabel": "Edit queued message",

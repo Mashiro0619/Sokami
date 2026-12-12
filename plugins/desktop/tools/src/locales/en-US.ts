@@ -1,16 +1,16 @@
 // English (`en-US`) dictionary for `@sokami/desktop-tools`.
 
-import type { Dictionary } from "@sokami/desktop-i18n";
+import type { Dictionary, Message } from "@sokami/desktop-i18n";
 import type { zhCN } from "./zh-CN.ts";
 
-export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"tools"> = {
+export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"tools"> = {
   "tools.name.shellStatus": "Check background job",
   "tools.name.shellWait": "Wait for background job",
   "tools.name.shellKill": "Stop background job",
   "tools.name.askUser": "Ask user questions",
   "tools.name.proposePlan": "Propose implementation plan",
   "tools.name.todoWrite": "Update task checklist",
-  "tools.summary.askUser": "Ask user {count} question(s)",
+  "tools.summary.askUser": { one: "Ask the user {count} question", other: "Ask the user {count} questions" },
   "tools.summary.proposePlan": "Propose plan: {title}",
   "tools.summary.read": "Read {path}",
   "tools.summary.readRange": "Read {path} · lines {offset}-{end}",
@@ -81,10 +81,13 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"tools"> = {
   "tools.shell.commandLabel": "Command",
   "tools.output.empty": "(No output)",
   "tools.output.image": "(Image: {mimeType})",
-  "tools.diagnostics.badge": "{count} issue(s)",
+  "tools.diagnostics.badge": { one: "{count} issue", other: "{count} issues" },
   "tools.diagnostics.more": "Show {count} more diagnostics",
   "tools.diagnostics.collapse": "Collapse diagnostics",
-  "tools.stackTrace.internalFrames": "{count} framework / dependency frame(s)",
+  "tools.stackTrace.internalFrames": {
+    one: "{count} framework / dependency frame",
+    other: "{count} framework / dependency frames",
+  },
   "tools.stackTrace.showRaw": "Raw log",
   "tools.stackTrace.showParsed": "Stack trace",
   "tools.stackTrace.jumpHint": "Open {location} in editor",
@@ -133,7 +136,10 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"tools"> = {
   "tools.subagent.waitTimedOut": "Wait timed out",
   "tools.subagent.waitAborted": "Stopped waiting",
   "tools.subagent.waitNone": "No subagents to wait for",
-  "tools.subagent.stillRunningCount": "{count} subagent(s) still running",
+  "tools.subagent.stillRunningCount": {
+    one: "{count} subagent still running",
+    other: "{count} subagents still running",
+  },
   "tools.subagent.agentCompleted": "{role} completed",
   "tools.subagent.agentFailed": "{role} failed",
   "tools.subagent.agentInterrupted": "{role} interrupted",

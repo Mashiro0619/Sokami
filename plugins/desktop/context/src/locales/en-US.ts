@@ -37,7 +37,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"context"> = {
   "context.inspector.tokens": "{count} tokens",
   "context.inspector.tokensLabel": "Tokens",
   "context.inspector.bucketMeta": "{percent}% · {chars} chars",
-  "context.inspector.bucketMetaWithImages": "{percent}% · {chars} chars · {images} image(s)",
+  "context.inspector.bucketMetaWithImages": "{percent}% · Characters ({chars}) · Images ({images})",
   "context.inspector.approxTokens": "~{count} tokens",
   "context.inspector.rulesTitle": "Loaded Project Rules (AGENTS.md / CLAUDE.md)",
   "context.inspector.rulesEmpty": "No project rule files loaded for this session.",
