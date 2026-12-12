@@ -1335,7 +1335,7 @@ private fun AttachmentChipItem(
         base64Data = if (attachment.isImage) attachment.base64Data else "",
         maxDimPx = 160,
     )
-    if (attachment.isImage) {
+    if (attachment.isImage && attachment.base64Data.isNotEmpty()) {
         val image = bmp
         Box(modifier = Modifier.size(62.dp)) {
             if (image != null) {

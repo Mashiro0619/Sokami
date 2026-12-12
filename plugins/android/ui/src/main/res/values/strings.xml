@@ -38,6 +38,13 @@
     <string name="err_copy_failed">Failed to copy (content may be too large for clipboard)</string>
     <string name="err_generic_failed">Operation failed</string>
     <string name="err_send_unconfirmed">Delivery is unconfirmed. Check the session before resending.</string>
+    <string name="err_draft_sync_failed">Could not sync the draft. Check your connection and storage.</string>
+    <string name="draft_conflict_title">Draft changed on another device</string>
+    <string name="draft_device_preview">This device · %1$d attachments\n%2$s</string>
+    <string name="draft_host_preview">Host · %1$d attachments\n%2$s</string>
+    <string name="draft_keep_device">Keep mine</string>
+    <string name="draft_use_host">Use Host draft</string>
+    <string name="draft_decide_later">Later</string>
     <string name="confirm_delete_title">Confirm delete</string>
     <string name="confirm_delete_body">Delete \"%1$s\"? This cannot be undone.</string>
 

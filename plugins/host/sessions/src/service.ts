@@ -49,6 +49,7 @@ import { findLatestBalancedPrefixSeq, planFork } from "./fork.ts";
 import {
   type CompactionEntry,
   type ContextInspection,
+  type DraftRecord,
   type DraftTarget,
   type ExecutorActivityItem,
   type ExecutorActivityStatus,
@@ -3057,25 +3058,23 @@ export class SessionService extends Service {
     return messages;
   }
 
-  getDraftRecord(target: DraftTarget): { text: string; attachments?: UserAttachment[] } {
-    const [kind, id] = this.draftKey(target);
-    const text = this.parts.store.draft(kind, id);
-    const attachments = this.parts.store.draftAttachments(kind, id);
-    return attachments.length > 0 ? { text, attachments } : { text };
+  getDraftRecord(target: DraftTarget): DraftRecord {
+    return this.parts.store.draft(...this.draftKey(target));
   }
 
-  setDraft(target: DraftTarget, text: string, attachments?: UserAttachment[]): void {
-    if (target.kind === "session") {
-      this.assertSessionWritable(target.sessionId);
-    }
+  setDraft(target: DraftTarget, text: string, expectedRevision: number, attachments: UserAttachment[] = []): number {
+    if (target.kind === "session") this.assertSessionWritable(target.sessionId);
     const [kind, id] = this.draftKey(target);
-    if (target.kind === "session" && attachments !== undefined && attachments.length > 0) {
-      this.parts.getResources?.()?.attachToSession(
-        attachments.map((a) => a.resourceId),
-        target.sessionId,
-      );
-    }
-    this.parts.store.setDraft(kind, id, text, attachments);
+    const revision = this.parts.store.setDraft(kind, id, text, attachments, expectedRevision, () => {
+      if (target.kind === "session" && attachments.length > 0) {
+        this.parts.getResources?.()?.attachToSession(
+          attachments.map((a) => a.resourceId),
+          target.sessionId,
+        );
+      }
+    });
+    if (target.kind === "session") this.parts.rpc.notify("draft/updated", { sessionId: target.sessionId, revision });
+    return revision;
   }
 
   private read(summary: SummaryState): SessionSummary {

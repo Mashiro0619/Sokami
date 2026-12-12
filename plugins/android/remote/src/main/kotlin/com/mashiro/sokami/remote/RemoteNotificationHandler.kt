@@ -1,6 +1,7 @@
 package com.mashiro.sokami.remote
 
 import com.mashiro.sokami.core.PermissionMode
+import com.mashiro.sokami.core.DraftUpdate
 import com.mashiro.sokami.core.SecretRedactor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
@@ -10,6 +11,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
 internal fun RemoteDesktopBackend.recordPendingSeq(map: LinkedHashMap<String, Long>, id: String, seq: Long) {
@@ -47,6 +49,14 @@ internal fun <T> RemoteDesktopBackend.mergePendingLocked(
 internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketClient, method: String, params: JsonObject) {
     if (client !== sock) return
     when (method) {
+        "draft/updated" -> {
+            val sessionId = (params["sessionId"] as? JsonPrimitive)?.contentOrNull ?: return
+            val revision = (params["revision"] as? JsonPrimitive)?.longOrNull ?: return
+            _state.update { current ->
+                if (current.activeSessionId == sessionId) current.copy(draftUpdate = DraftUpdate(sessionId, revision))
+                else current
+            }
+        }
         "session/updated" -> {
             val summary = (params["session"] as? JsonObject)?.let(RemoteProtocolCodec::parseSessionSummary) ?: return
             var archivedActive = false

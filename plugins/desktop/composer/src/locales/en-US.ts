@@ -4,6 +4,11 @@ import type { Dictionary } from "@sokami/desktop-i18n";
 import type { zhCN } from "./zh-CN.ts";
 
 export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"composer"> = {
+  "composer.draft.conflict":
+    "This draft changed elsewhere. The synced version appears below. Your copy is still in the editor.",
+  "composer.draft.empty": "No text",
+  "composer.draft.remote": "Use synced version",
+  "composer.draft.local": "Replace with my draft",
   "composer.input.placeholder": "Type a message…",
   "composer.input.label": "Message",
   "composer.input.tooLong": "Content too long; excess text was not pasted.",

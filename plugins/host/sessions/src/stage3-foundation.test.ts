@@ -22,6 +22,7 @@ import { stage3SessionMeta } from "./migrations/0005-stage3-session-meta.ts";
 import { queuePaused } from "./migrations/0006-queue-paused.ts";
 import { sessionExecutor } from "./migrations/0007-session-executor.ts";
 import { worktreeOwnership } from "./migrations/0008-worktree-ownership.ts";
+import { draftRevision } from "./migrations/0009-draft-revision.ts";
 import { sessionCreateSchema } from "./rpc.ts";
 import { createTurnRunner } from "./run-turn.ts";
 import { SessionService } from "./service.ts";
@@ -57,6 +58,7 @@ test("worktree ownership migration recovers known borrowers and refuses uncertai
         event.run(key, JSON.stringify({ worktree: key === "borrower" ? { ...binding, inherited: true } : binding }));
     }
     db.exec(worktreeOwnership.sql);
+    db.exec(draftRevision.sql);
     const rows = db.prepare("SELECT session_id,worktree_inherited FROM sessions_summary").all();
     assert.deepEqual(Object.fromEntries(rows.map((row) => [row.session_id, row.worktree_inherited])), {
       owner: 0,
@@ -320,6 +322,7 @@ test("TurnRunner + SessionService enforce post-step subagent delivery, StopGate 
     queuePaused,
     sessionExecutor,
     worktreeOwnership,
+    draftRevision,
   ]);
   const store = createSessionStore(ctx.storage);
 
@@ -491,6 +494,7 @@ test("SessionService drains steer enqueued during onTurnFinishing, allows enqueu
     queuePaused,
     sessionExecutor,
     worktreeOwnership,
+    draftRevision,
   ]);
   const store = createSessionStore(ctx.storage);
 
@@ -699,6 +703,7 @@ test("auto-started steer keeps Step 1 tools enabled, blocked steer does not drop
     queuePaused,
     sessionExecutor,
     worktreeOwnership,
+    draftRevision,
   ]);
   const store = createSessionStore(ctx.storage);
 

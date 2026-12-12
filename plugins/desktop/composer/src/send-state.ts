@@ -39,7 +39,9 @@ export type SendState =
 
 export interface SendStateInput {
   /** What the input area holds for the place; `undefined` before it was entered. */
-  place: Pick<PlaceState, "text" | "sending" | "stopping"> | undefined;
+  place:
+    | (Pick<PlaceState, "text" | "sending" | "stopping"> & Partial<Pick<PlaceState, "conflict" | "loaded">>)
+    | undefined;
   connected: boolean;
   /** `runningTurn()` of the place. */
   running: TurnId | null;
@@ -66,7 +68,7 @@ export function sendState(input: SendStateInput): SendState {
   if (running !== null) return place?.stopping === running ? { kind: "stopping" } : { kind: "stop" };
   if (place?.sending === true) return { kind: "sending" };
   // The content of the session is still to come: whether a turn is running there is not known yet.
-  if (!input.contentReady) return UNAVAILABLE;
+  if (!input.contentReady || place?.conflict || place?.loaded === false) return UNAVAILABLE;
   if (input.hasExternalExecutor !== true) {
     if (input.modelsStatus === "loading") return UNAVAILABLE;
     if (input.modelsStatus === "error") return { kind: "unavailable", reason: "composer.send.modelsFailed" };
@@ -93,7 +95,14 @@ export function sendState(input: SendStateInput): SendState {
 
 /** Whether the user can submit the current text/attachments/quotes as a mid-turn Steer or queued follow-up right now. */
 export function canEnqueue(input: SendStateInput): boolean {
-  if (!input.connected || input.running === null || input.place?.sending === true) return false;
+  if (
+    !input.connected ||
+    input.running === null ||
+    input.place?.sending === true ||
+    input.place?.conflict ||
+    input.place?.loaded === false
+  )
+    return false;
   if (
     input.hasExternalExecutor !== true &&
     input.hasImageAttachments === true &&

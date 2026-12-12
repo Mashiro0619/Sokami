@@ -157,25 +157,17 @@ internal suspend fun RemoteDesktopBackend.createSessionImpl(
     )
     val summary = RemoteProtocolCodec.parseSessionSummary(res["session"]?.jsonObject ?: error("Missing session"))
         ?: error("Malformed session")
-    // ALWAYS enforce the displayed/selected remote permission mode (clamped away from `full_access`)
-    // BEFORE activating the session; roll back the empty session if setting permission mode fails.
+    // Select only after confirmation. A missing acknowledgment does not prove the session is empty.
     val desiredMode = (permissionMode ?: _state.value.permissionMode)
         .takeIf { it != PermissionMode.FULL_ACCESS }
         ?: PermissionMode.WORKSPACE_AUTO
-    try {
-        sock.request(
-            "permission/setMode",
-            buildJsonObject {
-                put("sessionId", summary.id)
-                put("mode", desiredMode.wireValue)
-            },
-        )
-    } catch (e: Throwable) {
-        withContext(NonCancellable) {
-            runCatching { sock.request("session/delete", buildJsonObject { put("sessionId", summary.id) }) }
-        }
-        throw e
-    }
+    sock.request(
+        "permission/setMode",
+        buildJsonObject {
+            put("sessionId", summary.id)
+            put("mode", desiredMode.wireValue)
+        },
+    )
     // Only activate and subscribe if the user is still in the same draft state (`subSeq` unchanged and no active session) (P0-4).
     if (subSeq.get() == createSubSeq && _state.value.activeSessionId == null) {
         inNewSessionDraft = false
@@ -367,59 +359,6 @@ internal suspend fun RemoteDesktopBackend.promoteQueuedMessageImpl(messageId: St
         _state.update { cur ->
             if (cur.activeSessionId == sid) cur.copy(queuedCount = parsed.size, queuedMessages = parsed) else cur
         }
-    }
-}
-
-internal suspend fun RemoteDesktopBackend.getDraftImpl(sessionId: String?): String {
-    val sock = client ?: return ""
-    if (!sock.snapshot.value.isConnected) return ""
-    return try {
-        val target = if (sessionId != null) {
-            buildJsonObject {
-                put("kind", "session")
-                put("sessionId", sessionId)
-            }
-        } else {
-            buildJsonObject {
-                put("kind", "new")
-                put("projectId", JsonNull)
-            }
-        }
-        val res = sock.request("draft/get", buildJsonObject { put("target", target) })
-        (res["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-    } catch (ce: CancellationException) {
-        throw ce
-    } catch (_: Exception) {
-        ""
-    }
-}
-
-internal suspend fun RemoteDesktopBackend.saveDraftImpl(sessionId: String?, text: String) {
-    val sock = client ?: return
-    if (!sock.snapshot.value.isConnected) return
-    try {
-        val target = if (sessionId != null) {
-            buildJsonObject {
-                put("kind", "session")
-                put("sessionId", sessionId)
-            }
-        } else {
-            buildJsonObject {
-                put("kind", "new")
-                put("projectId", JsonNull)
-            }
-        }
-        sock.request(
-            "draft/set",
-            buildJsonObject {
-                put("target", target)
-                put("text", text)
-            },
-        )
-    } catch (ce: CancellationException) {
-        throw ce
-    } catch (_: Exception) {
-        Unit
     }
 }
 

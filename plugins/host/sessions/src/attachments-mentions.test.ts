@@ -244,7 +244,7 @@ test("non-vision model rejects image attachments with turn.images_unsupported; v
   assert.equal(userMsg.images?.[0]?.mimeType, "image/png");
 
   // Draft attachments round-trip cleanly
-  ctx.sessions.setDraft({ kind: "session", sessionId: visionSession.id }, "draft note", [att2]);
+  ctx.sessions.setDraft({ kind: "session", sessionId: visionSession.id }, "draft note", 0, [att2]);
   const draft = ctx.sessions.getDraftRecord({ kind: "session", sessionId: visionSession.id });
   assert.equal(draft.text, "draft note");
   assert.equal(draft.attachments?.length, 1);

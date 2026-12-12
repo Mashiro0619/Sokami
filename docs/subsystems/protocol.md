@@ -84,7 +84,7 @@ declare module "@sokami/contracts" {
 | `settings/` | `settings.*` | [`settings`](../../plugins/host/settings/README.md) |
 | `project/` | `project.*` | [`projects`](../../plugins/host/projects/README.md) |
 | `modelProvider/`、`model/` | `model_provider.*`、`model.*` | [`models`](../../plugins/host/models/README.md) |
-| `session/`、`turn/`、`item/`、`draft/` | `session.*`、`turn.*` | [`sessions`](../../plugins/host/sessions/README.md) |
+| `session/`、`turn/`、`item/`、`draft/` | `session.*`、`turn.*`、`draft.*` | [`sessions`](../../plugins/host/sessions/README.md) |
 | `changes/` | `changes.*` | [`changes`](../../plugins/host/changes/README.md) |
 | `workspace/` | `workspace.*` | [`workspace`](../../plugins/host/workspace/README.md) |
 | `terminal/` | `terminal.*` | [`terminals`](../../plugins/host/terminals/README.md) |
@@ -211,7 +211,8 @@ GUI 连接上的消息方向：
 多个窗口可能同时改同一个对象。规则按修改的方式分两种：
 
 - **整表单提交的对象带 `revision`。** 模型服务和模型在设置页里以表单编辑，一次提交覆盖多个字段；基于旧内容提交会悄悄抹掉另一个窗口刚做的修改。这类对象带 `revision`（不透明字符串），`modelProvider/update`、`model/update` 的参数里必须带上 GUI 载入表单时看到的那个 `revision`。
-- **单一取值的修改后写的生效。** `session/rename`、`session/setModel`、`project/rename`、`project/relocate`、`settings/set`、`draft/set` 表达的是“把这个值设成 X”，一次请求只动一个取值，不存在抹掉别的字段的问题。它们不带 `revision`，后到的覆盖先到的，所有窗口随通知看到结果。
+- **单一取值的修改后写的生效。** `session/rename`、`session/setModel`、`project/rename`、`project/relocate`、`settings/set` 表达的是“把这个值设成 X”，一次请求只动一个取值，不存在抹掉别的字段的问题。它们不带 `revision`，后到的覆盖先到的，所有窗口随通知看到结果。
+- `draft/set` 用 `expectedRevision` 同步整份草稿。冲突时返回 `draft.conflict`，由客户端保留两份供选择。详见[会话草稿](sessions.md#草稿)。
 
 单一取值的修改不用 `revision` 的理由：
 

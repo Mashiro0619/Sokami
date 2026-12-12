@@ -535,6 +535,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     }
   });
   // Live Steer/Queue updates from Host.
+  host.onNotification("draft/updated", ({ sessionId, revision }) => drafts.updated(sessionId, revision));
   host.onNotification("session/queueUpdated", ({ sessionId, messages }) => {
     store.actions.setSessionQueue(sessionId, messages);
   });
@@ -590,8 +591,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           toast.warning(i18n.t("composer.queue.blockedByHook", { reason }));
           return;
         }
-        await host.request("draft/set", {
+        const saved = await host.request("draft/set", {
           target,
+          expectedRevision: disk.revision,
           text: blockedText,
           ...(blockedAtts !== undefined && blockedAtts.length > 0 ? { attachments: [...blockedAtts] } : {}),
         });
@@ -601,9 +603,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           (after.places[key]?.text ?? "").trim() === "" &&
           (after.attachmentsByPlace[key]?.length ?? 0) === 0
         ) {
+          store.actions.saved(key, blockedText, saved.revision);
           if (blockedText !== "") {
             store.actions.setText(key, blockedText);
-            store.actions.saved(key, blockedText);
           }
           if (blockedAtts !== undefined && blockedAtts.length > 0) {
             store.actions.setAttachments(key, blockedAtts);
@@ -693,6 +695,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         },
         onChange: (target, text, composing) => drafts.change(target, text, composing),
         onBlur: (target) => drafts.save(target),
+        onResolveDraft: (target, choice) => drafts.resolve(target, choice),
         onSend: (target) => void flow.send(target),
         onEnqueue: (target, mode) => void flow.enqueue(mode, target),
         onUpdateQueued: (sessionId, messageId, text) => void flow.updateQueued(sessionId, messageId, text),

@@ -10,6 +10,8 @@ import com.mashiro.sokami.AppContainer
 import com.mashiro.sokami.AttachmentMediaLoader
 import com.mashiro.sokami.core.BackendKind
 import com.mashiro.sokami.core.ChatAttachment
+import com.mashiro.sokami.core.DraftConflict
+import com.mashiro.sokami.core.SessionDraft
 import com.mashiro.sokami.core.ModelConfig
 import com.mashiro.sokami.core.QueueMode
 import com.mashiro.sokami.core.ReasoningLevel
@@ -19,6 +21,7 @@ import com.mashiro.sokami.core.WorkspaceFileItem
 import com.mashiro.sokami.ui.R as UiR
 import com.mashiro.sokami.ui.chat.extractAtMentionPaths
 import com.mashiro.sokami.ui.navigation.PendingNewSessionDraft
+import com.mashiro.sokami.ui.navigation.DraftVersions
 import com.mashiro.sokami.ui.navigation.ShellUiEffect
 import com.mashiro.sokami.ui.navigation.SokamiRoute
 import com.mashiro.sokami.ui.navigation.SokamiShellController
@@ -29,7 +32,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,7 +55,7 @@ import java.util.concurrent.atomic.AtomicLong
  * Activity-scoped shell ViewModel owning:
  * - Incoming intent / share / shortcut / voice / wireless-ADB scan flows (surviving rotation)
  * - Per-session pending attachments map `(BackendKind, sessionId?) -> List<ChatAttachment>` (cap 4 with explicit toast)
- * - Serialized draft state machine (`draftMutex` + generation counter + `NonCancellable` save, fixing `A->B->C` race)
+ * - Serialized draft state machine with per-target revisions and a durable device copy.
  * - Uninterruptible `sendOrCreateAndSend` hosted on long-lived `appScope` (surviving rotation without orphan deletion)
  * - Debounced (250ms) `flatMapLatest` message search
  */
@@ -65,6 +67,7 @@ class MainShellViewModel(
     private val searchDebounceMs: Long = 250L,
     private val stringProvider: ShellStrings = ShellStrings.Default,
     private val mediaDecoder: MediaAttachmentDecoder? = null,
+    draftDirectory: java.io.File? = null,
 ) : ViewModel(), SokamiShellController {
 
     interface ShellStrings {
@@ -74,6 +77,7 @@ class MainShellViewModel(
         fun atMentionBinaryUnsupported(path: String): String
         fun genericFailed(): String
         fun sendUnconfirmed(): String
+        fun draftSyncFailed(): String
 
         object Default : ShellStrings {
             override fun attachImageFailed(): String = "Could not attach image"
@@ -82,6 +86,7 @@ class MainShellViewModel(
             override fun atMentionBinaryUnsupported(path: String): String = "Binary file @$path is not supported"
             override fun genericFailed(): String = "Operation failed"
             override fun sendUnconfirmed(): String = "Delivery is unconfirmed. Check the session before resending."
+            override fun draftSyncFailed(): String = "Could not sync the draft. Check your connection and storage."
         }
     }
 
@@ -129,10 +134,14 @@ class MainShellViewModel(
 
     // Serialized draft state machine
     private val draftMutex = Mutex()
+    private val drafts = ComposerDrafts(ComposerDraftStore(draftDirectory, ioDispatcher))
+    private val _conflictingDrafts = MutableStateFlow<DraftVersions?>(null)
+    override val conflictingDrafts: StateFlow<DraftVersions?> = _conflictingDrafts.asStateFlow()
     private val draftGeneration = AtomicLong(0L)
-    @Volatile private var lastDraftTarget: Pair<BackendKind, String?>? = null
+    @Volatile private var lastDraftTarget: ComposerTarget? = null
+    @Volatile private var readyDraftTarget: ComposerTarget? = null
     @Volatile private var lastDraftBackendRef: SessionBackend? = null
-    @Volatile private var suppressNextDraftSaveFor: Pair<BackendKind, String?>? = null
+    @Volatile private var suppressNextDraftSaveFor: ComposerTarget? = null
 
     init {
         viewModelScope.launch {
@@ -217,6 +226,7 @@ class MainShellViewModel(
         if (dropped) {
             _effects.tryEmit(ShellUiEffect.ToastMessage(stringProvider.attachLimitReached(MAX_ATTACHMENTS)))
         }
+        persistAttachments(kind, sessionId)
     }
 
     fun removeAttachment(kind: BackendKind, sessionId: String?, attachmentId: String) {
@@ -226,6 +236,7 @@ class MainShellViewModel(
             val next = current.filterNot { it.id == attachmentId }
             if (next.isEmpty()) map - key else map + (key to next)
         }
+        persistAttachments(kind, sessionId)
     }
 
     fun consumeAttachments(kind: BackendKind, sessionId: String?, ids: List<String>) {
@@ -342,6 +353,83 @@ class MainShellViewModel(
 
     // ---- Serialized Draft State Machine ----
 
+    private fun composerTarget(kind: BackendKind, sessionId: String?, backend: SessionBackend) = ComposerTarget(
+        kind, sessionId,
+        origin = backend.state.value.connection?.serverOrigin.takeIf { kind == BackendKind.REMOTE },
+        projectId = if (sessionId == null) _pendingNewSessionByBackend.value[kind]?.projectId else null,
+    )
+
+    private fun applyAttachments(target: ComposerTarget, attachments: List<ChatAttachment>) {
+        _attachmentsBySession.update { current ->
+            if (attachments.isEmpty()) current - target.slot else current + (target.slot to attachments)
+        }
+    }
+
+    private suspend fun editDraft(
+        target: ComposerTarget,
+        backend: SessionBackend,
+        text: String,
+        files: List<ChatAttachment>,
+        revision: Long? = null,
+    ): SessionDraft? {
+        return try {
+            val saved = drafts.save(target, backend, text, files, revision)
+            if (lastDraftTarget == target && attachmentsFor(target.kind, target.sessionId) == files) {
+                applyAttachments(target, saved.attachments)
+            }
+            saved
+        } catch (conflict: DraftConflict) {
+            if (lastDraftTarget == target) _conflictingDrafts.value = DraftVersions(drafts.local(target), conflict.current)
+            null
+        } catch (_: TimeoutCancellationException) {
+            _effects.tryEmit(ShellUiEffect.ToastMessage(stringProvider.draftSyncFailed()))
+            null
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            _effects.tryEmit(ShellUiEffect.ToastMessage(stringProvider.draftSyncFailed()))
+            null
+        }
+    }
+
+    private fun persistAttachments(kind: BackendKind, sessionId: String?) {
+        val target = lastDraftTarget?.takeIf { it.slot == (kind to sessionId) } ?: return
+        val backend = lastDraftBackendRef ?: return
+        val files = attachmentsFor(kind, sessionId)
+        appScope.launch {
+            draftMutex.withLock {
+                if (readyDraftTarget != target) return@withLock
+                editDraft(target, backend, drafts.local(target).text, files)
+            }
+        }
+    }
+
+    override fun dismissDraftConflict() {
+        _conflictingDrafts.value = null
+    }
+
+    override fun chooseDraft(useHost: Boolean, onSelected: (String) -> Unit) {
+        val conflict = _conflictingDrafts.value ?: return
+        val target = lastDraftTarget ?: return
+        val backend = lastDraftBackendRef ?: return
+        viewModelScope.launch {
+            draftMutex.withLock {
+                if (lastDraftTarget != target || _conflictingDrafts.value != conflict) return@withLock
+                val selected = if (useHost) {
+                    drafts.acceptHost(target, conflict.host)
+                } else {
+                    editDraft(target, backend, conflict.device.text, conflict.device.attachments, conflict.host.revision)
+                        ?: return@withLock
+                }
+                if (lastDraftTarget == target) {
+                    _conflictingDrafts.value = null
+                    applyAttachments(target, selected.attachments)
+                    onSelected(selected.text)
+                }
+            }
+        }
+    }
+
     override fun transitionDraftTarget(
         nextKind: BackendKind,
         nextSessionId: String?,
@@ -350,42 +438,56 @@ class MainShellViewModel(
         onClearComposerBeforeSuspend: () -> Unit,
         onDraftLoaded: (BackendKind, String?, String) -> Unit,
     ) {
-        val currentTarget = nextKind to nextSessionId
+        val currentTarget = composerTarget(nextKind, nextSessionId, nextBackend)
         val prevTarget = lastDraftTarget
         val prevBackend = lastDraftBackendRef
         val switching = prevTarget != null && prevTarget != currentTarget
-
+        val previouslyReady = prevTarget != null && readyDraftTarget == prevTarget
+        val prevFiles = prevTarget?.let { attachmentsFor(it.kind, it.sessionId) }.orEmpty()
+        val suppressed = prevTarget != null && prevTarget == suppressNextDraftSaveFor
+        if (!switching && suppressed) return
         lastDraftTarget = currentTarget
         lastDraftBackendRef = nextBackend
+        readyDraftTarget = null
         val gen = draftGeneration.incrementAndGet()
-
-        val suppressed = switching && prevTarget == suppressNextDraftSaveFor && departingText.isEmpty()
-        if (switching && prevTarget == suppressNextDraftSaveFor) {
-            suppressNextDraftSaveFor = null
-        }
         if (switching) {
+            _conflictingDrafts.value = null
             onClearComposerBeforeSuspend()
+            if (previouslyReady || prevTarget.slot == currentTarget.slot) applyAttachments(prevTarget, emptyList())
         }
 
-        // Execute save + load strictly serialized on viewModelScope (save inside NonCancellable so fast A->B->C never drops B's draft)
         viewModelScope.launch {
             draftMutex.withLock {
-                if (switching && prevBackend != null && prevTarget != null && !suppressed) {
-                    withContext(NonCancellable) {
-                        runCatching { prevBackend.saveDraft(prevTarget.second, departingText) }
-                    }
+                if (previouslyReady && prevBackend != null && !suppressed) {
+                    editDraft(prevTarget, prevBackend, departingText, prevFiles)
                 }
                 if (draftGeneration.get() != gen) return@withLock
                 val loaded = try {
-                    nextBackend.getDraft(nextSessionId)
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Exception) {
-                    ""
+                    drafts.open(currentTarget, nextBackend)
+                } catch (conflict: DraftConflict) {
+                    val local = drafts.local(currentTarget)
+                    if (draftGeneration.get() == gen) _conflictingDrafts.value = DraftVersions(local, conflict.current)
+                    local
+                } catch (failure: Exception) {
+                    if (failure is CancellationException && failure !is TimeoutCancellationException) throw failure
+                    _effects.tryEmit(ShellUiEffect.ToastMessage(stringProvider.draftSyncFailed()))
+                    try {
+                        drafts.local(currentTarget)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // A broken on-disk record must never authorize a blank write.
+                        return@withLock
+                    }
                 }
-                if (draftGeneration.get() == gen && loaded.isNotEmpty()) {
-                    onDraftLoaded(nextKind, nextSessionId, loaded)
-                }
+                if (draftGeneration.get() != gen) return@withLock
+                readyDraftTarget = currentTarget
+                val additions = attachmentsFor(nextKind, nextSessionId)
+                    .filterNot { item -> !switching && prevFiles.any { it.id == item.id } }
+                val files = (loaded.attachments + additions).distinctBy { it.id }
+                applyAttachments(currentTarget, files)
+                if (files != loaded.attachments) editDraft(currentTarget, nextBackend, loaded.text, files)
+                onDraftLoaded(nextKind, nextSessionId, loaded.text)
             }
         }
     }
@@ -396,14 +498,14 @@ class MainShellViewModel(
         backend: SessionBackend,
         text: String,
     ) {
-        val target = backendKind to sessionId
+        val target = composerTarget(backendKind, sessionId, backend)
+        if (target != lastDraftTarget || (target == suppressNextDraftSaveFor && text.isEmpty())) return
         val gen = draftGeneration.get()
+        val files = attachmentsFor(backendKind, sessionId)
         viewModelScope.launch {
             draftMutex.withLock {
-                if (draftGeneration.get() != gen || lastDraftTarget != target) return@withLock
-                withContext(NonCancellable) {
-                    runCatching { backend.saveDraft(sessionId, text) }
-                }
+                if (draftGeneration.get() != gen || readyDraftTarget != target) return@withLock
+                editDraft(target, backend, text, files)
             }
         }
     }
@@ -421,11 +523,14 @@ class MainShellViewModel(
         val prevActiveModelId = live.activeSession?.modelId
         val prevActiveReasoning = live.activeSession?.reasoning
         val wasAlreadyDraft = prevSessionId == null
+        val previous = lastDraftTarget
+        val previousFiles = attachmentsFor(originKind, prevSessionId)
+        val shouldSave = previous != null && readyDraftTarget == previous && previous != suppressNextDraftSaveFor
 
         if (!wasAlreadyDraft) {
             if (currentBackendKindProvider() == originKind) {
-                lastDraftTarget = originKind to null
-                lastDraftBackendRef = backend
+                lastDraftTarget = null
+                readyDraftTarget = null
                 draftGeneration.incrementAndGet()
                 onClearComposerAndAttachments()
             }
@@ -457,10 +562,7 @@ class MainShellViewModel(
         appScope.launch {
             draftMutex.withLock {
                 if (!wasAlreadyDraft) {
-                    if (currentBackendKindProvider() == originKind) {
-                        withContext(NonCancellable) { runCatching { backend.saveDraft(prevSessionId, departingText) } }
-                    }
-                    withContext(NonCancellable) { runCatching { backend.saveDraft(null, "") } }
+                    if (shouldSave) editDraft(previous, backend, departingText, previousFiles)
                     backend.clearActiveSession()
                 } else if (forceEnterDraft) {
                     backend.clearActiveSession()
@@ -482,147 +584,75 @@ class MainShellViewModel(
     ) {
         val mutex = sendMutexes.getValue(originKind)
         val initialSessionId = backend.state.value.activeSessionId
-        val originTarget = originKind to initialSessionId
+        val originTarget = composerTarget(originKind, initialSessionId, backend)
         val pendingSnapshot = _pendingNewSessionByBackend.value[originKind] ?: PendingNewSessionDraft()
         val baseAtts = baseAttachments.toList()
         suppressNextDraftSaveFor = originTarget
 
-        // A missing response does not prove the Host rejected the message. Never delete a created session here.
+        // Persist the precise input before any network side effect. A missing response never proves rejection.
         appScope.launch {
-            var handedOff = false
             try {
                 mutex.withLock {
-                    val atts = baseAtts.toMutableList()
+                    if (text.isBlank() && baseAtts.isEmpty()) return@withLock
+                    val snapshot = draftMutex.withLock {
+                        editDraft(originTarget, backend, text, baseAtts)
+                    }
+                    if (snapshot == null) {
+                        _effects.tryEmit(ShellUiEffect.RestoreComposerText(originKind, initialSessionId, text))
+                        return@withLock
+                    }
+                    val atts = snapshot.attachments.toMutableList()
                     if (originKind == BackendKind.LOCAL && text.contains('@')) {
                         appendLocalAtMentionAttachments(backend, text, atts)
                     }
-                    val trimmedText = text.trim()
-                    if (trimmedText.isEmpty() && atts.isEmpty()) {
-                        handedOff = true
-                        return@withLock
-                    }
                     val liveState = backend.state.value
-                    if (liveState.activeSessionId != initialSessionId) {
-                        if (text.isNotBlank()) {
-                            withContext(NonCancellable) { runCatching { backend.saveDraft(initialSessionId, text) } }
-                        }
-                        handedOff = true
-                        return@withLock
-                    }
-                    if (initialSessionId == null) {
+                    if (liveState.activeSessionId != initialSessionId ||
+                        composerTarget(originKind, initialSessionId, backend) != originTarget
+                    ) return@withLock
+                    val sid = initialSessionId ?: run {
                         val liveModels = liveState.allModels()
-                        val modelToUse = pendingSnapshot.modelId?.let { id ->
+                        val model = pendingSnapshot.modelId?.let { id ->
                             liveModels.firstOrNull { it.first.id == id || it.first.modelId == id }?.first
                         } ?: effectiveModel ?: liveModels.firstOrNull()?.first
-                        if (modelToUse == null) {
-                            withContext(NonCancellable) { runCatching { backend.saveDraft(null, text) } }
-                            handedOff = true
+                        if (model == null) {
                             _effects.tryEmit(ShellUiEffect.RestoreComposerText(originKind, null, text))
-                            _effects.tryEmit(
-                                ShellUiEffect.OpenSettings(
-                                    if (originKind == BackendKind.LOCAL) SettingsSection.MODELS else SettingsSection.REMOTE,
-                                ),
-                            )
+                            _effects.tryEmit(ShellUiEffect.OpenSettings(
+                                if (originKind == BackendKind.LOCAL) SettingsSection.MODELS else SettingsSection.REMOTE,
+                            ))
                             return@withLock
-                        }
-                        val safeReasoning = if (pendingSnapshot.reasoning != ReasoningLevel.OFF &&
-                            pendingSnapshot.reasoning in modelToUse.reasoningLevels
-                        ) {
-                            pendingSnapshot.reasoning
-                        } else {
-                            ReasoningLevel.OFF
                         }
                         val created = backend.createSession(
                             projectId = if (originKind == BackendKind.REMOTE) pendingSnapshot.projectId else null,
-                            modelId = modelToUse.id.ifBlank { modelToUse.modelId },
-                            reasoning = safeReasoning,
+                            modelId = model.id.ifBlank { model.modelId },
+                            reasoning = pendingSnapshot.reasoning.takeIf { it in model.reasoningLevels } ?: ReasoningLevel.OFF,
                             permissionMode = pendingSnapshot.permissionMode,
-                        )
-                        if (created.isFailure) {
-                            withContext(NonCancellable) { runCatching { backend.saveDraft(null, text) } }
-                            handedOff = true
-                            _effects.tryEmit(ShellUiEffect.RestoreComposerText(originKind, null, text))
-                            _effects.tryEmit(
-                                ShellUiEffect.ToastMessage(created.exceptionOrNull()?.message ?: stringProvider.genericFailed()),
-                            )
-                            return@withLock
-                        }
-                        val freshId = created.getOrNull()?.id
-                        if (freshId == null || backend.state.value.activeSessionId != freshId) {
-                            withContext(NonCancellable) {
-                                if (text.isNotBlank()) runCatching { backend.saveDraft(null, text) }
-                            }
-                            handedOff = true
-                            return@withLock
-                        }
-                        val res = backend.sendMessage(
-                            text = text,
-                            queueMode = queueMode,
-                            attachments = atts,
-                            expectedSessionId = freshId,
-                        )
-                        if (res.isSuccess) {
-                            handedOff = true
-                            updatePendingNewSession(originKind) { PendingNewSessionDraft() }
-                            onConsumeAttachments(originKind, null, baseAtts.map { it.id })
-                            withContext(NonCancellable) {
-                                runCatching { backend.saveDraft(null, "") }
-                            }
-                        } else {
-                            withContext(NonCancellable) {
-                                runCatching { backend.saveDraft(null, text) }
-                                if (backend.state.value.activeSessionId == freshId) {
-                                    if (currentBackendKindProvider() == originKind) {
-                                        lastDraftTarget = originKind to null
-                                        lastDraftBackendRef = backend
-                                    }
-                                    runCatching { backend.clearActiveSession() }
-                                    _effects.tryEmit(ShellUiEffect.RestoreComposerText(originKind, null, text))
-                                }
-                            }
-                            handedOff = true
-                            _effects.tryEmit(
-                                ShellUiEffect.ToastMessage(res.exceptionOrNull()?.message ?: stringProvider.genericFailed()),
-                            )
-                        }
-                        return@withLock
+                        ).getOrThrow()
+                        if (backend.state.value.activeSessionId != created.id) return@withLock
+                        created.id
                     }
-
-                    val targetSessionId = initialSessionId
-                    val res = backend.sendMessage(
-                        text = text,
-                        queueMode = queueMode,
-                        attachments = atts,
-                        expectedSessionId = targetSessionId,
-                    )
-                    if (res.isSuccess) {
-                        handedOff = true
-                        onConsumeAttachments(originKind, targetSessionId, baseAtts.map { it.id })
-                        withContext(NonCancellable) { runCatching { backend.saveDraft(targetSessionId, "") } }
-                    } else {
-                        withContext(NonCancellable) { runCatching { backend.saveDraft(targetSessionId, text) } }
-                        handedOff = true
-                        _effects.tryEmit(ShellUiEffect.RestoreComposerText(originKind, targetSessionId, text))
-                        _effects.tryEmit(
-                            ShellUiEffect.ToastMessage(res.exceptionOrNull()?.message ?: stringProvider.genericFailed()),
-                        )
+                    backend.sendMessage(text, queueMode, atts, expectedSessionId = sid).getOrThrow()
+                    if (initialSessionId == null && _pendingNewSessionByBackend.value[originKind] == pendingSnapshot) {
+                        updatePendingNewSession(originKind) { PendingNewSessionDraft() }
+                    }
+                    val sentIds = baseAtts.map { it.id }
+                    onConsumeAttachments(originKind, initialSessionId, sentIds)
+                    draftMutex.withLock {
+                        val current = drafts.local(originTarget)
+                        if (current.revision == snapshot.revision && current.text == snapshot.text) {
+                            editDraft(originTarget, backend, "", current.attachments.filterNot { it.id in sentIds })
+                        }
                     }
                 }
-            } catch (ce: CancellationException) {
-                if (!handedOff) {
-                    withContext(NonCancellable) {
-                        if (text.isNotBlank()) runCatching { backend.saveDraft(initialSessionId, text) }
-                    }
-                    if (ce is TimeoutCancellationException) {
-                        _effects.tryEmit(ShellUiEffect.RestoreComposerText(originKind, initialSessionId, text))
-                        _effects.tryEmit(ShellUiEffect.ToastMessage(stringProvider.sendUnconfirmed()))
-                    }
-                }
-                throw ce
+            } catch (timeout: TimeoutCancellationException) {
+                _effects.tryEmit(ShellUiEffect.RestoreComposerText(originKind, initialSessionId, text))
+                _effects.tryEmit(ShellUiEffect.ToastMessage(stringProvider.sendUnconfirmed()))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _effects.tryEmit(ShellUiEffect.RestoreComposerText(originKind, initialSessionId, text))
+                _effects.tryEmit(ShellUiEffect.ToastMessage(error.message ?: stringProvider.genericFailed()))
             } finally {
-                if (suppressNextDraftSaveFor == originTarget) {
-                    suppressNextDraftSaveFor = null
-                }
+                if (suppressNextDraftSaveFor == originTarget) suppressNextDraftSaveFor = null
             }
         }
     }
@@ -730,6 +760,7 @@ class MainShellViewModel(
                             app.getString(UiR.string.at_mention_binary_unsupported_fmt, path)
                         override fun genericFailed(): String = app.getString(UiR.string.err_generic_failed)
                         override fun sendUnconfirmed(): String = app.getString(UiR.string.err_send_unconfirmed)
+                        override fun draftSyncFailed(): String = app.getString(UiR.string.err_draft_sync_failed)
                     }
                     val decoder = object : MediaAttachmentDecoder {
                         override fun decodeImage(uri: Uri): ChatAttachment? =
@@ -749,6 +780,7 @@ class MainShellViewModel(
                         currentBackendKindProvider = { container.preferences.value.activeBackend },
                         stringProvider = strings,
                         mediaDecoder = decoder,
+                        draftDirectory = java.io.File(app.noBackupFilesDir, "composer-drafts"),
                     ) as T
                 }
             }

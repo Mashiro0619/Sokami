@@ -679,6 +679,7 @@ class RemoteUnitTest {
         val cache = InMemoryRemoteOfflineCache()
         val capturedMethods = java.util.Collections.synchronizedList(mutableListOf<String>())
         var lastRunningCount = -1
+        var savedDraftParams = ""
         var wsRef: WebSocket? = null
         try {
             server.enqueue(
@@ -702,7 +703,15 @@ class RemoteUnitTest {
                                 "session/updateMeta" -> """{"session":{"id":"ses_1","title":"Main","modelId":"m1","createdAt":1,"lastActivityAt":10,"pinned":true}}"""
                                 "turn/retry", "turn/edit" -> """{"turnId":"trn_2"}"""
                                 "turn/queuePromote" -> """{"messages":[{"id":"que_1","text":"Wait","mode":"steer"}]}"""
-                                "draft/get" -> """{"text":"saved host draft"}"""
+                                "draft/get" -> """{"text":"saved host draft","revision":8,"attachments":[{"resourceId":"paste_1","mimeType":"text/plain","filename":null,"kind":"paste","sizeBytes":3,"inlineText":"abc","lineCount":1}]}"""
+                                "draft/set" -> {
+                                    savedDraftParams = obj["params"].toString()
+                                    if (savedDraftParams.contains("stale")) {
+                                        webSocket.send("""{"jsonrpc":"2.0","id":$id,"error":{"code":-32000,"message":"Conflict","data":{"code":"draft.conflict","details":{"current":{"text":"changed elsewhere","revision":10}}}}}""")
+                                        return
+                                    }
+                                    """{"revision":9}"""
+                                }
                                 "resource/readImageDataUrl" -> """{"dataUrl":"data:image/png;base64,AAAA"}"""
                                 "changes/listSession" -> """{"turns":[{"turnId":"trn_1","files":[{"path":"/repo/a.kt","display":"a.kt","status":"modified","additions":4,"deletions":1}]}]}"""
                                 "changes/diff" -> """{"kind":"text","path":"/repo/a.kt","display":"a.kt","status":"modified","hunks":[{"oldStart":1,"oldLines":1,"newStart":1,"newLines":1,"lines":["-a","+b"]}]}"""
@@ -754,8 +763,21 @@ class RemoteUnitTest {
             backend.removeQueuedMessage("que_1").getOrThrow()
             backend.retryTurn("trn_1").getOrThrow()
             backend.editTurn("trn_1", "New prompt").getOrThrow()
-            assertEquals("saved host draft", backend.getDraft("ses_1"))
-            backend.saveDraft("ses_1", "updated draft")
+            val draft = backend.readSessionDraft(origin, "ses_1")
+            assertEquals("saved host draft", draft.text)
+            val committed = backend.writeSessionDraft(origin, "ses_1", draft.copy(text = "updated draft"))
+            assertEquals(9L, committed.revision)
+            assertTrue(savedDraftParams.contains("\"expectedRevision\":8"))
+            assertTrue(savedDraftParams.contains("\"inlineText\":\"abc\""))
+            assertTrue(savedDraftParams.contains("\"filename\":null"))
+            assertFalse("Host references must not be uploaded again", "resource/stageUpload" in capturedMethods)
+            val conflict = runCatching { backend.writeSessionDraft(origin, "ses_1", draft.copy(text = "stale")) }.exceptionOrNull()
+            assertEquals("changed elsewhere", (conflict as com.mashiro.sokami.core.DraftConflict).current.text)
+            assertTrue(runCatching { backend.writeSessionDraft(origin, "ses_other", draft) }.isFailure)
+            wsRef?.send("""{"jsonrpc":"2.0","method":"draft/updated","params":{"sessionId":"ses_1","revision":10}}""")
+            kotlinx.coroutines.withTimeout(2_000L) {
+                while (backend.state.value.draftUpdate?.revision != 10L) delay(10L)
+            }
             assertEquals("data:image/png;base64,AAAA", backend.loadRemoteImageDataUrl("res_1").getOrThrow())
             val files = backend.loadSessionChanges("ses_1").getOrThrow()
             assertEquals(1, files.size)

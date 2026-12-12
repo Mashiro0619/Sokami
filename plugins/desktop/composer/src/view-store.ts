@@ -2,7 +2,7 @@
 
 import type { ResourceId, SessionId, TurnId } from "@sokami/contracts";
 import type { Target } from "@sokami/desktop-sessions";
-import type { QueuedMessage, UserAttachment } from "@sokami/host-sessions/protocol";
+import type { DraftRecord, QueuedMessage, UserAttachment } from "@sokami/host-sessions/protocol";
 import { defineStore } from "@sokami/store";
 import type { ShownError } from "./errors.ts";
 import type { ComposerQuote } from "./types.ts";
@@ -36,6 +36,8 @@ export interface PlaceState {
   readonly text: string;
   /** The draft as the Host has it, as far as this run knows; empty until it was loaded. */
   readonly saved: string;
+  readonly revision: number;
+  readonly conflict: DraftRecord | null;
   /** `draft/get` has answered, or the place started here and has no draft to load. */
   readonly loaded: boolean;
   /** A `draft/set` is under way. */
@@ -69,6 +71,8 @@ function fresh(target: Target): PlaceState {
     target,
     text: "",
     saved: "",
+    revision: 0,
+    conflict: null,
     loaded: false,
     saving: false,
     sending: false,
@@ -113,16 +117,47 @@ export function createComposerViewStore() {
       },
       setText: (state, key: PlaceKey, text: string) =>
         withPlace(state, key, (place) => (place.text === text ? place : { ...place, text })),
-      /** The draft arrived: it goes before whatever was typed meanwhile, and nothing is lost. */
-      draftLoaded: (state, key: PlaceKey, draft: string) =>
-        withPlace(state, key, (place) =>
-          place.loaded ? place : { ...place, loaded: true, saved: draft, text: draft + place.text },
-        ),
+      reconcileDraft: (state, key: PlaceKey, record: DraftRecord, choice?: "local" | "remote") => {
+        const place = state.places[key];
+        if (!place || record.revision < place.revision) return state;
+        const local = state.attachmentsByPlace[key] ?? [];
+        const remote = record.attachments ?? [];
+        const dirty = place.text !== place.saved || !sameAttachments(local, state.savedAttachmentsByPlace[key] ?? []);
+        const different = place.text !== record.text || !sameAttachments(local, remote);
+        const conflict =
+          !choice &&
+          dirty &&
+          different &&
+          (place.loaded ? record.revision !== place.revision : !!record.text || remote.length > 0);
+        if (conflict) return withPlace(state, key, (prev) => ({ ...prev, loaded: true, conflict: record }));
+        const useRemote = choice === "remote" || (!choice && !dirty);
+        return {
+          ...state,
+          places: {
+            ...state.places,
+            [key]: {
+              ...place,
+              text: useRemote ? record.text : place.text,
+              loaded: true,
+              saved: record.text,
+              revision: record.revision,
+              conflict: null,
+            },
+          },
+          attachmentsByPlace: useRemote ? { ...state.attachmentsByPlace, [key]: remote } : state.attachmentsByPlace,
+          savedAttachmentsByPlace: { ...state.savedAttachmentsByPlace, [key]: remote },
+        };
+      },
       setSaving: (state, key: PlaceKey, saving: boolean) =>
         withPlace(state, key, (place) => (place.saving === saving ? place : { ...place, saving })),
       /** A `draft/set` was accepted: the Host has this text now. */
-      saved: (state, key: PlaceKey, text: string) =>
-        withPlace(state, key, (place) => ({ ...place, saving: false, saved: text })),
+      saved: (state, key: PlaceKey, text: string, revision?: number) =>
+        withPlace(state, key, (place) => ({
+          ...place,
+          revision: revision ?? place.revision,
+          saving: false,
+          saved: text,
+        })),
       addAttachment: (state, key: PlaceKey, attachment: UserAttachment) => {
         const existing = state.attachmentsByPlace[key] ?? [];
         if (existing.some((item) => item.resourceId === attachment.resourceId)) return state;

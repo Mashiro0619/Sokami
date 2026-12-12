@@ -4,6 +4,14 @@ import com.mashiro.sokami.core.ApprovalDecision
 import com.mashiro.sokami.core.BackendKind
 import com.mashiro.sokami.core.BackendUiState
 import com.mashiro.sokami.core.ChatAttachment
+import com.mashiro.sokami.core.ConnectionPhase
+import com.mashiro.sokami.core.DraftConflict
+import com.mashiro.sokami.core.RemoteConnectionSnapshot
+import com.mashiro.sokami.core.RemoteSessionDrafts
+import com.mashiro.sokami.core.SessionDraft
+import com.mashiro.sokami.vm.ComposerDraftStore
+import com.mashiro.sokami.vm.ComposerDrafts
+import com.mashiro.sokami.vm.ComposerTarget
 import com.mashiro.sokami.core.ClarificationAnswer
 import com.mashiro.sokami.core.ModelConfig
 import com.mashiro.sokami.core.PermissionMode
@@ -55,7 +63,7 @@ class AppPhase6UnitTest {
         Dispatchers.resetMain()
     }
 
-    private class FakeSessionBackend(
+    private open class FakeSessionBackend(
         override val kind: BackendKind = BackendKind.LOCAL,
     ) : SessionBackend {
         val mutableState = MutableStateFlow(BackendUiState(kind = kind, ready = true))
@@ -176,6 +184,51 @@ class AppPhase6UnitTest {
     )
 
     @Test
+    fun deviceDraftsSurviveRestartKeepProjectsSeparateAndPreserveOfflineConflicts() = runTest {
+        val root = java.nio.file.Files.createTempDirectory("android-drafts").toFile()
+        try {
+            fun restart() = ComposerDrafts(ComposerDraftStore(root, testDispatcher))
+            val backend = object : FakeSessionBackend(BackendKind.REMOTE), RemoteSessionDrafts {
+                var host = SessionDraft("original", revision = 3)
+                var requests = 0
+                override suspend fun readSessionDraft(origin: String, sessionId: String): SessionDraft {
+                    requests++
+                    return host
+                }
+                override suspend fun writeSessionDraft(origin: String, sessionId: String, draft: SessionDraft): SessionDraft {
+                    requests++
+                    if (host.revision != draft.revision) throw DraftConflict(host)
+                    host = draft.copy(revision = draft.revision + 1)
+                    return host
+                }
+            }
+            val online = RemoteConnectionSnapshot(ConnectionPhase.CONNECTED, "https://host")
+            backend.mutableState.value = backend.state.value.copy(connection = online)
+            val project = ComposerTarget(BackendKind.REMOTE, null, online.serverOrigin, "p1")
+            val picture = makeAttachment("image")
+            restart().save(project, backend, "draft one", listOf(picture))
+            assertEquals(SessionDraft("draft one", listOf(picture)), restart().open(project, backend))
+            assertEquals(SessionDraft(), restart().open(project.copy(projectId = "p2"), backend))
+            assertEquals(SessionDraft(), restart().open(project.copy(origin = "https://other"), backend))
+            assertEquals(0, backend.requests)
+            val key = project.copy(sessionId = "s", projectId = null)
+            assertEquals(backend.host, restart().open(key, backend))
+            backend.mutableState.value = backend.state.value.copy(connection = online.copy(phase = ConnectionPhase.DISCONNECTED))
+            restart().save(key, backend, "offline edit", listOf(picture))
+            backend.host = SessionDraft("edited elsewhere", revision = 4)
+            backend.mutableState.value = backend.state.value.copy(connection = online)
+            val error = runCatching { restart().open(key, backend) }.exceptionOrNull()
+            assertEquals(backend.host, (error as DraftConflict).current)
+            assertEquals(SessionDraft("offline edit", listOf(picture), 3), restart().local(key))
+            assertEquals("edited elsewhere", backend.host.text)
+            restart().save(key, backend, "offline edit", listOf(picture), expectedRevision = 4)
+            assertEquals(SessionDraft("offline edit", listOf(picture), 5), backend.host)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun mainShellViewModelDraftTransitionPreventsABCRaceAndPreservesEachSessionDraft() = runTest {
         val backend = FakeSessionBackend()
         backend.drafts["A"] = "Saved A"
@@ -216,6 +269,7 @@ class AppPhase6UnitTest {
         jC.join()
 
         assertEquals("Departing text from A must be saved under A", "Edited A", backend.drafts["A"])
+        assertEquals("Unloaded B must not be overwritten with a blank draft", "Saved B", backend.drafts["B"])
         assertEquals("Final restored draft must belong to C, never stale B", Triple(BackendKind.LOCAL, "C", "Saved C"), loaded.last())
     }
 

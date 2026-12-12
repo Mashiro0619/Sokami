@@ -38,6 +38,13 @@
     <string name="err_copy_failed">复制失败（内容可能超出系统剪贴板大小限制）</string>
     <string name="err_generic_failed">操作失败</string>
     <string name="err_send_unconfirmed">尚未确认消息是否送达，请先查看会话再决定是否重发。</string>
+    <string name="err_draft_sync_failed">草稿同步失败，请检查网络和存储空间。</string>
+    <string name="draft_conflict_title">另一台设备也修改了草稿</string>
+    <string name="draft_device_preview">本机 · %1$d 个附件\n%2$s</string>
+    <string name="draft_host_preview">Host · %1$d 个附件\n%2$s</string>
+    <string name="draft_keep_device">保留本机草稿</string>
+    <string name="draft_use_host">使用 Host 草稿</string>
+    <string name="draft_decide_later">稍后决定</string>
     <string name="confirm_delete_title">确认删除</string>
     <string name="confirm_delete_body">确定删除“%1$s”？该操作无法撤销。</string>
 

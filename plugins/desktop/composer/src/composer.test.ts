@@ -146,7 +146,7 @@ function setup() {
   /** Enters a place and answers its `draft/get`. */
   const enter = async (state: CurrentState, draft = ""): Promise<void> => {
     go(state);
-    take("draft/get").resolve({ text: draft });
+    take("draft/get").resolve({ revision: 0, text: draft });
     await settle();
   };
   const placeOf = (target: Target) => store.getSnapshot().places[placeKey(target)];
@@ -359,6 +359,7 @@ test("dual-pane flow resolves inactive pane view and targets send/enqueue/stop e
 
   // Inactive primary pane can also enqueue while running without stealing activePane.
   store.actions.ensure(targetPrimary);
+  store.actions.reconcileDraft(placeKey(targetPrimary), { text: "", revision: 0 });
   store.actions.setText(placeKey(targetPrimary), "steer primary");
   const enq = flow.enqueue("steer", targetPrimary);
   assert.equal(pending[0]?.method, "turn/enqueue");
@@ -433,13 +434,12 @@ test("the view store keeps each place apart and tells nobody when nothing change
   actions.setText(placeKey(a), "typed");
   actions.setText(placeKey(a), "typed");
   assert.equal(notified, 3);
-  // The draft arrives after typing: it goes in front, once.
-  actions.draftLoaded(placeKey(a), "draft ");
-  actions.draftLoaded(placeKey(a), "again ");
+  // An initial remote value never silently combines with a concurrent local edit.
+  actions.reconcileDraft(placeKey(a), { text: "draft ", revision: 1 });
   assert.equal(notified, 4);
   const place = store.getSnapshot().places[placeKey(a)];
-  assert.equal(place?.text, "draft typed");
-  assert.equal(place?.saved, "draft ");
+  assert.equal(place?.text, "typed");
+  assert.equal(place?.conflict?.text, "draft ");
   assert.equal(place?.loaded, true);
   assert.equal(store.getSnapshot().places[placeKey(b)]?.text, "");
 
@@ -460,6 +460,8 @@ test("the view store keeps each place apart and tells nobody when nothing change
     { ...store.getSnapshot().places[placeKey(created)] },
     {
       target: created,
+      revision: 0,
+      conflict: null,
       text: "first message",
       saved: "",
       loaded: true,
@@ -508,7 +510,7 @@ test("sending in a session: accepted, the text and the draft are cleared and the
   assert.equal(h.placeOf(target)?.text, "");
   assert.equal(h.placeOf(target)?.sending, false);
   // The Host still has the old draft: it is emptied.
-  assert.deepEqual(h.take("draft/set").params, { target, text: "" });
+  assert.deepEqual(h.take("draft/set").params, { expectedRevision: 0, target, text: "" });
 });
 
 test("sending in a session: a failure keeps the text as the draft and shows the error; a lost connection shows none", async () => {
@@ -525,8 +527,8 @@ test("sending in a session: a failure keeps the text as the draft and shows the 
   assert.equal(h.placeOf(target)?.sending, false);
   assert.deepEqual(h.placeOf(target)?.error, { message: "composer.error.alreadyRunning", details: null });
   const saved = h.take("draft/set");
-  assert.deepEqual(saved.params, { target, text: "hello" });
-  saved.resolve({});
+  assert.deepEqual(saved.params, { expectedRevision: 0, target, text: "hello" });
+  saved.resolve({ revision: 1 });
   await h.settle();
 
   // The next send of the place clears the error before it is known how it ends.
@@ -598,8 +600,8 @@ test("a failed session/create stays at the new-session place; a failed turn/star
   await h.settle();
   // The place the send came from is emptied, on the Host too.
   const emptied = h.take("draft/set");
-  assert.deepEqual(emptied.params, { target: origin, text: "" });
-  emptied.resolve({});
+  assert.deepEqual(emptied.params, { expectedRevision: 1, target: origin, text: "" });
+  emptied.resolve({ revision: 2 });
   h.take("turn/start").reject(failure("turn.model_unavailable"));
   await sending;
 
@@ -609,8 +611,8 @@ test("a failed session/create stays at the new-session place; a failed turn/star
   assert.equal(h.placeOf(origin)?.text, "");
   // The text is the new session's draft now.
   const draft = h.take("draft/set");
-  assert.deepEqual(draft.params, { target: session, text: "first message" });
-  draft.resolve({});
+  assert.deepEqual(draft.params, { expectedRevision: 0, target: session, text: "first message" });
+  draft.resolve({ revision: 1 });
   await h.settle();
 
   // Sending again only starts the turn.
@@ -628,7 +630,7 @@ async function saveTyped(h: ReturnType<typeof setup>): Promise<void> {
   const place = h.env.current.current;
   assert.ok(place !== null);
   h.drafts.save(place);
-  h.take("draft/set").resolve({});
+  h.take("draft/set").resolve({ revision: 1 });
   await h.settle();
 }
 
@@ -684,7 +686,7 @@ test("leaving while a send is under way: the outcome is recorded where the send 
   // The text and the error are the new session's.
   assert.equal(h.placeOf(session)?.text, "first message");
   assert.equal(h.placeOf(session)?.error?.message, "composer.error.modelUnavailable");
-  assert.deepEqual(h.take("draft/set").params, { target: session, text: "first message" });
+  assert.deepEqual(h.take("draft/set").params, { expectedRevision: 0, target: session, text: "first message" });
   // Opening it later reads no draft.
   h.go(sessionState(created));
   assert.equal(h.sent.filter((request) => request.method === "draft/get").length, 2);
@@ -699,7 +701,7 @@ test("leaving while a send is under way: the outcome is recorded where the send 
   await sending;
   assert.equal(h.placeOf(origin)?.text, "first message");
   assert.equal(h.placeOf(origin)?.error?.message, "composer.error.modelUnavailable");
-  assert.deepEqual(h.take("draft/set").params, { target: origin, text: "first message" });
+  assert.deepEqual(h.take("draft/set").params, { expectedRevision: 0, target: origin, text: "first message" });
 });
 
 test("an error is shown at its place until the next send, until it is closed, or until the place is left", async () => {
@@ -821,18 +823,23 @@ test("the three commands: their conditions", async () => {
   assert.equal(h.store.getSnapshot().focusRequests, 1);
 });
 
-test("a draft is read the first time a place is entered; what was typed meanwhile comes after it", async () => {
+test("a draft is read the first time a place is entered; a concurrent edit retains both copies", async () => {
   const h = setup();
   const sessionId: SessionId = newId("ses");
   const target: Target = { kind: "session", sessionId };
   h.go(sessionState(sessionId));
   assert.deepEqual(h.pending[0]?.params, { target });
   h.type("typed");
-  h.take("draft/get").resolve({ text: "draft " });
+  h.take("draft/get").resolve({ revision: 4, text: "draft " });
   await h.settle();
-  assert.equal(h.placeOf(target)?.text, "draft typed");
-  // What was typed before the draft arrived is unsaved text.
-  assert.deepEqual(h.take("draft/set").params, { target, text: "draft typed" });
+  assert.equal(h.placeOf(target)?.text, "typed");
+  assert.equal(h.placeOf(target)?.conflict?.text, "draft ");
+  assert.equal(h.pending.length, 0);
+  h.drafts.resolve(target, "local");
+  const write = h.take("draft/set");
+  assert.deepEqual(write.params, { expectedRevision: 4, target, text: "typed" });
+  write.resolve({ revision: 5 });
+  await h.settle();
 
   // Entering again reads nothing.
   h.go(newState());
@@ -867,7 +874,7 @@ test("a draft is saved after half a second of rest, at once on leaving, and one 
     mock.timers.tick(DRAFT_DEBOUNCE_MS - 1);
     assert.equal(h.pending.length, 0);
     mock.timers.tick(1);
-    assert.deepEqual(h.take("draft/set").params, { target, text: "ab" });
+    assert.deepEqual(h.take("draft/set").params, { expectedRevision: 0, target, text: "ab" });
 
     // While that request is out, only the latest text is remembered; it goes out when the request returns.
     const first = h.pending.length;
@@ -881,7 +888,7 @@ test("a draft is saved after half a second of rest, at once on leaving, and one 
     // The first request is the one taken above; answer it.
     h.store.actions.saved(placeKey(target), "ab");
     h.drafts.save(target);
-    assert.deepEqual(h.take("draft/set").params, { target, text: "abcd" });
+    assert.deepEqual(h.take("draft/set").params, { expectedRevision: 0, target, text: "abcd" });
 
     // Leaving the place saves at once; unconfirmed input of an input method schedules nothing.
     h.store.actions.saved(placeKey(target), "abcd");
@@ -890,9 +897,9 @@ test("a draft is saved after half a second of rest, at once on leaving, and one 
     assert.equal(h.pending.length, 0);
     h.drafts.change(target, "abcd拼音", false);
     h.go(newState());
-    assert.deepEqual(h.take("draft/set").params, { target, text: "abcd拼音" });
+    assert.deepEqual(h.take("draft/set").params, { expectedRevision: 0, target, text: "abcd拼音" });
     h.store.actions.saved(placeKey(target), "abcd拼音");
-    h.take("draft/get").resolve({ text: "" });
+    h.take("draft/get").resolve({ revision: 0, text: "" });
     await h.settle();
 
     // Emptied text is saved as empty; the window going away saves every place.
@@ -903,14 +910,14 @@ test("a draft is saved after half a second of rest, at once on leaving, and one 
     h.drafts.saveAll();
     const saves = h.pending.map((request) => request.params);
     assert.deepEqual(saves, [
-      { target, text: "x" },
-      { target: { kind: "new", projectId: null }, text: "y" },
+      { expectedRevision: 0, target, text: "x" },
+      { expectedRevision: 0, target: { kind: "new", projectId: null }, text: "y" },
     ]);
     h.pending.length = 0;
     h.store.actions.saved(placeKey(target), "x");
     h.type("");
     mock.timers.tick(DRAFT_DEBOUNCE_MS);
-    assert.deepEqual(h.take("draft/set").params, { target, text: "" });
+    assert.deepEqual(h.take("draft/set").params, { expectedRevision: 0, target, text: "" });
   } finally {
     mock.timers.reset();
   }
@@ -930,14 +937,14 @@ test("a failed save is tried again with the next change; a place that is gone is
   assert.equal(h.placeOf(target)?.saving, false);
   h.type("ab");
   h.drafts.save(target);
-  assert.deepEqual(h.pending[0]?.params, { target, text: "ab" });
+  assert.deepEqual(h.pending[0]?.params, { expectedRevision: 0, target, text: "ab" });
 
   // A lost connection is not logged; connecting again sends what is unsaved.
   h.take("draft/set").reject(disconnected());
   await h.settle();
   assert.equal(h.warnings.length, 1);
   h.drafts.connected(target);
-  assert.deepEqual(h.pending[0]?.params, { target, text: "ab" });
+  assert.deepEqual(h.pending[0]?.params, { expectedRevision: 0, target, text: "ab" });
 
   // The session is gone: no retry, the copy in memory is dropped.
   h.take("draft/set").reject(failure("session.not_found"));
@@ -969,47 +976,46 @@ test("connecting again reads the draft of the current place when it could not be
   assert.equal(h.pending.length, 0, "nothing is saved before the draft is known");
 
   h.drafts.connected(target);
-  h.take("draft/get").resolve({ text: "old " });
+  h.take("draft/get").resolve({ revision: 5, text: "old " });
   await h.settle();
-  assert.equal(h.placeOf(target)?.text, "old typed offline");
-  assert.deepEqual(h.take("draft/set").params, { target, text: "old typed offline" });
-  // A place that was read is not read again.
-  h.store.actions.saved(placeKey(target), "old typed offline");
+  assert.equal(h.placeOf(target)?.text, "typed offline");
+  assert.equal(h.placeOf(target)?.conflict?.text, "old ");
+  h.drafts.resolve(target, "remote");
+  assert.equal(h.placeOf(target)?.text, "old ");
+  assert.equal(h.pending.length, 0);
   h.drafts.connected(target);
+  h.take("draft/get").resolve({ text: "newer", revision: 6 });
+  await h.settle();
+  assert.equal(h.placeOf(target)?.text, "newer");
+  h.drafts.updated(sessionId, 6);
   assert.equal(h.pending.length, 0);
 });
 
-test("between new-session places the text follows into a place without a draft, and stays behind otherwise", async () => {
+test("new-session drafts stay within their projects", async () => {
   const a: ProjectId = newId("prj");
   const b: ProjectId = newId("prj");
   const placeA: Target = { kind: "new", projectId: a };
   const placeB: Target = { kind: "new", projectId: b };
 
-  // Text, and the place it comes to has no draft: the text follows.
   let h = setup();
   await h.enter(newState(a));
   h.type("words");
   h.go(newState(b));
-  // Leaving saves A; B's draft is read.
-  assert.deepEqual(h.take("draft/set").params, { target: placeA, text: "words" });
-  h.store.actions.saved(placeKey(placeA), "words");
-  h.take("draft/get").resolve({ text: "" });
+  const write = h.take("draft/set");
+  assert.deepEqual(write.params, { expectedRevision: 0, target: placeA, text: "words" });
+  write.resolve({ revision: 1 });
+  h.take("draft/get").resolve({ text: "", revision: 0 });
   await h.settle();
-  assert.equal(h.placeOf(placeB)?.text, "words");
-  assert.equal(h.placeOf(placeA)?.text, "");
-  const saves = h.pending.map((request) => request.params);
-  assert.deepEqual(saves, [
-    { target: placeB, text: "words" },
-    { target: placeA, text: "" },
-  ]);
+  assert.equal(h.placeOf(placeB)?.text, "");
+  assert.equal(h.placeOf(placeA)?.text, "words");
+  assert.equal(h.pending.length, 0);
 
-  // Text, and the place has a draft: the draft shows, the text stays where it was written.
   h = setup();
   await h.enter(newState(a));
   h.type("words");
   h.go(newState(b));
-  h.take("draft/set").resolve({});
-  h.take("draft/get").resolve({ text: "kept" });
+  h.take("draft/set").resolve({ revision: 1 });
+  h.take("draft/get").resolve({ revision: 0, text: "kept" });
   await h.settle();
   assert.equal(h.placeOf(placeB)?.text, "kept");
   assert.equal(h.placeOf(placeA)?.text, "words");
@@ -1032,27 +1038,24 @@ test("between new-session places the text follows into a place without a draft, 
   await h.enter(sessionState(sessionId));
   h.type("for the session");
   h.go(newState(a));
-  h.take("draft/set").resolve({});
-  h.take("draft/get").resolve({ text: "" });
+  h.take("draft/set").resolve({ revision: 1 });
+  h.take("draft/get").resolve({ revision: 0, text: "" });
   await h.settle();
   assert.equal(h.placeOf(placeA)?.text, "");
   assert.equal(h.placeOf({ kind: "session", sessionId })?.text, "for the session");
 
-  // The project of the place was removed: its text follows to "no project", and its own save finds it gone.
+  // A deleted project never writes into an unrelated new-session draft.
   h = setup();
   const none: Target = { kind: "new", projectId: null };
   await h.enter(newState(a));
   h.type("orphan");
   h.go(newState(null));
   h.take("draft/set").reject(failure("project.not_found"));
-  h.take("draft/get").resolve({ text: "" });
+  h.take("draft/get").resolve({ revision: 0, text: "" });
   await h.settle();
-  assert.equal(h.placeOf(none)?.text, "orphan");
+  assert.equal(h.placeOf(none)?.text, "");
   assert.equal(h.placeOf(placeA), undefined);
-  assert.deepEqual(
-    h.pending.map((request) => request.params),
-    [{ target: none, text: "orphan" }],
-  );
+  assert.equal(h.pending.length, 0);
 });
 
 test("shouldSendOnKeyDown honors Enter vs Ctrl+Enter mode", () => {

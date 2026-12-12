@@ -673,7 +673,7 @@ GUI 一侧因此只需要两条规则：从发出 `session/subscribe` 到收到�
 
 ## 草稿
 
-草稿是输入区里还没发送的文本，由 `sessions` 保存在 `sessions_draft` 表里，重启后还在。它不是会话事件，不进入会话历史，也不是模型可见内容。
+已建会话的未发文本与附件引用由 Host 的 `sessions_draft` 表持久化，不进入会话历史和模型请求。新会话草稿按设备和项目区分。桌面读写本机 Host，Web 与 Android 保存在各自设备，远程不能访问桌面的 `new` 位置。
 
 每个位置一份草稿。位置的类型与桌面界面的“当前位置”相同：
 
@@ -686,12 +686,12 @@ type DraftTarget =
 
 | 方法 | 参数 | 返回 | 语义 |
 |---|---|---|---|
-| `draft/get` | `target` | `{ text }` | 这个位置的草稿；没有时 `text` 是空串 |
-| `draft/set` | `target`、`text` | `{}` | 把这个位置的草稿设成 `text`，原样保存，不去空白；`text` 是空串时删除这份草稿 |
+| `draft/get` | `target` | `{ text, attachments?, revision }` | 首次读取没有记录时返回空串和修订 0 |
+| `draft/set` | `target`、`expectedRevision`、`text`、完整 `attachments?` | `{ revision }` | 仅接受当前修订，成功后增加修订号。省略附件表示空集合 |
 
 - 校验：会话位置的会话不存在返回 `session.not_found`；“新会话”位置的 `projectId` 不为 `null` 时必须是在册的项目，否则返回 `project.not_found`。
-- 并发：最后写入的生效。`draft/set` 不带修订号，没有通知；另一个窗口要到自己下一次 `draft/get` 才看到。GUI 对同一个位置的写入自己串行发出。
-- Host 不在发送时清草稿：发送被接受后由 GUI 调用 `draft/set` 传空串（[composer 的草稿](../../plugins/desktop/composer/README.md#草稿)）。
+- 修订冲突返回 `draft.conflict`，`details.current` 包含当前正文、修订和附件。客户端保留本机内容供选择。会话草稿提交后广播 `draft/updated { sessionId, revision }`，不广播正文。清空也会产生新修订，过期设备不能让已清空的草稿复活。
+- 发送被接受后，GUI 使用对应修订调用 `draft/set` 清理已发送的内容（[composer 的草稿](../../plugins/desktop/composer/README.md#草稿)）。
 - Host 自己只在一处写草稿：以 `before` [分叉](#分叉)时，在分叉的事务里把那条消息的文本存成新会话的草稿。GUI 打开新会话时照常经 `draft/get` 取到它。
 - 清理：删除会话时，它的草稿在删除事务里一并删除；项目被移除时，该项目“新会话”位置的草稿被删除。不使用项目的“新会话”位置的草稿不会被自动清理。
 - 项目的移除和草稿的清理不在一个事务里。`sessions` 启动时删除项目已不在册的“新会话”草稿，补上 Host 在两步之间被结束时漏掉的清理。

@@ -26,7 +26,6 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
@@ -38,43 +37,13 @@ internal suspend fun RemoteDesktopBackend.sendMessageImpl(
 ): Result<Unit> = runRpc {
     val trimmed = text.trim()
     if (trimmed.isEmpty() && attachments.isEmpty()) return@runRpc
-    val effectiveText = trimmed.ifEmpty { "[Image attachment]" }
+    val effectiveText = trimmed.ifEmpty { if (attachments.all { it.isImage }) "[Image attachment]" else "[File attachment]" }
     val sock = requireConnected()
     val sid = _state.value.activeSessionId ?: error("No active session")
     if (expectedSessionId != null && sid != expectedSessionId) {
         error("Active session changed before send completed")
     }
-    val stagedRefs = mutableListOf<JsonObject>()
-    for (att in attachments) {
-        val attKind = if (att.isImage) "image" else "file"
-        val res = sock.request(
-            "resource/stageUpload",
-            buildJsonObject {
-                put("sessionId", sid)
-                put("kind", attKind)
-                put("filename", att.filename)
-                put("mimeType", att.mimeType)
-                put("dataBase64", att.base64Data)
-            },
-            timeoutMs = 60_000L,
-        )
-        val resourceObj = res["resource"] as? JsonObject
-        val resourceId = (resourceObj?.get("id") as? JsonPrimitive)?.contentOrNull
-            ?: (res["resourceId"] as? JsonPrimitive)?.contentOrNull
-            ?: (res["id"] as? JsonPrimitive)?.contentOrNull
-        if (resourceId.isNullOrBlank()) {
-            error("Host rejected attachment upload (${att.filename})")
-        }
-        stagedRefs.add(
-            buildJsonObject {
-                put("resourceId", resourceId)
-                put("kind", attKind)
-                put("filename", att.filename)
-                put("mimeType", att.mimeType)
-                put("sizeBytes", (resourceObj?.get("sizeBytes") as? JsonPrimitive)?.intOrNull ?: att.sizeBytes)
-            },
-        )
-    }
+    val stagedRefs = attachments.map { requireNotNull(sock.stageAttachment(sid, it).remote).reference }
     // Re-check active session & running turn AFTER attachment uploads so stale pre-upload state never races.
     val postUploadSnap = _state.value
     if (expectedSessionId != null && postUploadSnap.activeSessionId != expectedSessionId) {

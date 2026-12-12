@@ -24,6 +24,7 @@ import {
 } from "./events.ts";
 import { applyToSummary, foldSummary, projectActiveEvents, type SummaryState } from "./fold-events.ts";
 import {
+  type DraftRecord,
   type QueuedMessage,
   QueueErrorCode,
   type QueueMode,
@@ -91,9 +92,16 @@ export interface SessionStore {
   requireSummary(sessionId: SessionId): SummaryState;
   summaries(): SummaryState[];
   remove(sessionId: SessionId): void;
-  draft(kind: DraftKind, targetId: string): string;
-  draftAttachments(kind: DraftKind, targetId: string): UserAttachment[];
-  setDraft(kind: DraftKind, targetId: string, text: string, attachments?: UserAttachment[]): void;
+  draft(kind: DraftKind, targetId: string): DraftRecord;
+  setDraft(
+    kind: DraftKind,
+    targetId: string,
+    text: string,
+    attachments: UserAttachment[],
+    expectedRevision: number,
+    attach: () => void,
+  ): number;
+  deleteProjectDraft(id: ProjectId): void;
   draftProjects(): ProjectId[];
   listQueue(sessionId: SessionId, mode?: QueueMode, options?: { excludePaused?: boolean }): QueuedMessage[];
   pauseQueue(sessionId: SessionId): boolean;
@@ -296,12 +304,18 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
   );
   const deleteSummary = storage.prepare("DELETE FROM sessions_summary WHERE session_id = ?");
   const selectDraft = storage.prepare(
-    "SELECT text, attachments_json FROM sessions_draft WHERE kind = ? AND target_id = ?",
+    "SELECT text, attachments_json, revision FROM sessions_draft WHERE kind = ? AND target_id = ?",
   );
   const upsertDraft = storage.prepare(
     "INSERT INTO sessions_draft (kind, target_id, text, attachments_json) VALUES (?, ?, ?, ?) " +
-      "ON CONFLICT (kind, target_id) DO UPDATE SET text = excluded.text, attachments_json = excluded.attachments_json",
+      "ON CONFLICT (kind, target_id) DO UPDATE SET text = excluded.text, attachments_json = excluded.attachments_json, revision = revision + 1",
   );
+  const readDraft = (kind: DraftKind, targetId: string): DraftRecord => {
+    const row = selectDraft.get(kind, targetId);
+    if (!row) return { text: "", revision: 0 };
+    const attachments = parseAttachmentsJson(String(row.attachments_json));
+    return { text: String(row.text), revision: Number(row.revision), ...(attachments?.length ? { attachments } : {}) };
+  };
   const deleteDraft = storage.prepare("DELETE FROM sessions_draft WHERE kind = ? AND target_id = ?");
   const selectDraftProjects = storage.prepare(
     "SELECT target_id FROM sessions_draft WHERE kind = 'new' AND target_id <> ''",
@@ -559,17 +573,28 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
         deleteQueueBySession.run(sessionId);
       });
     },
-    draft(kind, targetId) {
-      const text = selectDraft.get(kind, targetId)?.text;
-      return typeof text === "string" ? text : "";
+    draft: readDraft,
+    setDraft(kind, targetId, text, attachments, expectedRevision, attach) {
+      return storage.transaction(() => {
+        const current = readDraft(kind, targetId);
+        if (current.revision !== expectedRevision) {
+          throw new SokamiError("draft.conflict", "Draft changed on another client", {
+            details: {
+              current: {
+                text: current.text,
+                revision: current.revision,
+                attachments: (current.attachments ?? []).map((a) => ({ ...a })),
+              },
+            },
+          });
+        }
+        attach();
+        upsertDraft.run(kind, targetId, text, JSON.stringify(attachments));
+        return current.revision + 1;
+      });
     },
-    draftAttachments(kind, targetId) {
-      const raw = selectDraft.get(kind, targetId)?.attachments_json;
-      return parseAttachmentsJson(typeof raw === "string" ? raw : null) ?? [];
-    },
-    setDraft(kind, targetId, text, attachments = []) {
-      if (text === "" && attachments.length === 0) deleteDraft.run(kind, targetId);
-      else upsertDraft.run(kind, targetId, text, JSON.stringify(attachments));
+    deleteProjectDraft(id) {
+      deleteDraft.run("new", id);
     },
     draftProjects() {
       const ids: ProjectId[] = [];

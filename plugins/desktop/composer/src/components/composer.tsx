@@ -2,6 +2,7 @@
 
 import type { UserAttachment } from "@sokami/host-sessions/protocol";
 import { Alert, AlertAction, AlertDescription } from "@sokami/ui-desktop/components/alert";
+import { Button } from "@sokami/ui-desktop/components/button";
 import { InputGroup, InputGroupAddon, InputGroupTextarea } from "@sokami/ui-desktop/components/input-group";
 import { Popover, PopoverContent } from "@sokami/ui-desktop/components/popover";
 import { toast } from "@sokami/ui-desktop/components/sonner";
@@ -116,7 +117,7 @@ export function Composer(props: ComposerProps) {
   const enqueueable = target.kind === "session" && canEnqueue(input);
   const text = place?.text ?? "";
   const error = place?.error ?? null;
-  const inputBlocked = !connected || place?.sending === true;
+  const inputBlocked = place?.sending === true;
 
   const mentionSpanKey = activeMention === null ? null : `${activeMention.start}:${activeMention.query}`;
   const mentionOpen = activeMention !== null && mentionSpanKey !== dismissedSpan;
@@ -475,6 +476,27 @@ export function Composer(props: ComposerProps) {
             onPromote={props.onPromoteQueued}
           />
         ) : null}
+        {place?.conflict && (
+          <Alert>
+            <AlertDescription className="flex min-w-0 flex-col items-start gap-2">
+              <span>{t("composer.draft.conflict")}</span>
+              <div className="max-h-24 w-full overflow-auto whitespace-pre-wrap break-words select-text">
+                {place.conflict.text || t("composer.draft.empty")}
+                {place.conflict.attachments?.map((a) => (
+                  <div key={a.resourceId}>{a.filename ?? a.mimeType}</div>
+                ))}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="outline" size="sm" onClick={() => props.onResolveDraft(target, "remote")}>
+                  {t("composer.draft.remote")}
+                </Button>
+                <Button variant="outline" size="sm" onClick={() => props.onResolveDraft(target, "local")}>
+                  {t("composer.draft.local")}
+                </Button>
+              </div>
+            </AlertDescription>
+          </Alert>
+        )}
         {error === null ? null : (
           <Alert variant="destructive">
             <CircleAlert aria-hidden="true" />

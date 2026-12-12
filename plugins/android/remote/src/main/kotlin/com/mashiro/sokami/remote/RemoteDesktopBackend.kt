@@ -21,6 +21,8 @@ import com.mashiro.sokami.core.SecretRedactor
 import com.mashiro.sokami.core.SecretStore
 import com.mashiro.sokami.core.SensitiveMeta
 import com.mashiro.sokami.core.SessionBackend
+import com.mashiro.sokami.core.SessionDraft
+import com.mashiro.sokami.core.RemoteSessionDrafts
 import com.mashiro.sokami.core.SessionChangeDiff
 import com.mashiro.sokami.core.SessionChangeFile
 import com.mashiro.sokami.core.SessionContent
@@ -91,7 +93,7 @@ class RemoteDesktopBackend(
             else -> detail ?: "Sokami"
         }
     },
-) : SessionBackend {
+) : SessionBackend, RemoteSessionDrafts {
     override val kind: BackendKind = BackendKind.REMOTE
 
     private val pairApi = RemotePairApi(httpClient)
@@ -442,8 +444,9 @@ class RemoteDesktopBackend(
     override suspend fun editTurn(turnId: String, newText: String): Result<Unit> = editTurnImpl(turnId, newText)
     override suspend fun removeQueuedMessage(messageId: String): Result<Unit> = removeQueuedMessageImpl(messageId)
     override suspend fun promoteQueuedMessage(messageId: String, mode: QueueMode): Result<Unit> = promoteQueuedMessageImpl(messageId, mode)
-    override suspend fun getDraft(sessionId: String?): String = getDraftImpl(sessionId)
-    override suspend fun saveDraft(sessionId: String?, text: String) = saveDraftImpl(sessionId, text)
+    override suspend fun readSessionDraft(origin: String, sessionId: String) = readSessionDraftImpl(origin, sessionId)
+    override suspend fun writeSessionDraft(origin: String, sessionId: String, draft: SessionDraft) =
+        writeSessionDraftImpl(origin, sessionId, draft)
     override suspend fun loadRemoteImageDataUrl(resourceId: String, maxDimension: Int): Result<String> = loadRemoteImageDataUrlImpl(resourceId, maxDimension)
     override suspend fun loadSessionChanges(sessionId: String): Result<List<SessionChangeFile>> = loadSessionChangesImpl(sessionId)
     override suspend fun loadChangeDiff(sessionId: String, turnId: String, path: String): Result<SessionChangeDiff> = loadChangeDiffImpl(sessionId, turnId, path)

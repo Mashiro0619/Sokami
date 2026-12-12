@@ -3,6 +3,10 @@
 import type { Dictionary } from "@sokami/desktop-i18n";
 
 export const zhCN = {
+  "composer.draft.conflict": "其他窗口或设备修改了草稿。下方是同步版本，输入框中保留了本机版本。",
+  "composer.draft.empty": "无文本",
+  "composer.draft.remote": "采用同步版本",
+  "composer.draft.local": "用本机版本覆盖",
   "composer.input.placeholder": "输入消息…",
   "composer.input.label": "消息",
   "composer.input.tooLong": "内容太长，超出的部分没有粘贴进来。",

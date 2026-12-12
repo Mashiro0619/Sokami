@@ -14,3 +14,7 @@
 
 - 独立构建：`pnpm --filter @sokami/app-web run build`（输出 `apps/web/dist/`）。
 - Windows 打包（`package:win`）会自动构建 `apps/web` 并打入 `resources/web/`，由 `@sokami/host-remote` 在 `remote.serveWeb = true` 时直接托管。
+
+## 会话和草稿
+
+新会话草稿以当前浏览器、Host 地址和项目为范围。已有会话按[草稿协议](../../docs/subsystems/sessions.md#草稿)同步文本和附件引用，离线改动暂存在浏览器存储。首次读取前不发送，冲突时同时展示同步版与输入框中的本机版。首发期间切换页面或未收到回执时保留 Host 会话，请先核对实际消息再重发。调整思考强度保留会话协议。

@@ -37,7 +37,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AuthScreen } from "./components/auth-screen.tsx";
 import { ArtifactSandboxContext } from "./components/markdown-view.tsx";
 import { MessageItemView } from "./components/message-items.tsx";
@@ -45,6 +45,7 @@ import { PromptsBar } from "./components/prompts-bar.tsx";
 import { SokamiLogo } from "./components/sokami-logo.tsx";
 import { SwarmView } from "./components/swarm-view.tsx";
 import { TodoStrip } from "./components/todo-strip.tsx";
+import { createWebDrafts, type DraftKey } from "./drafts.ts";
 import { createTranslator, detectInitialLocale, type WebLocale, type WebMessageKey } from "./i18n.ts";
 import {
   type AuthFailureReason,
@@ -70,7 +71,6 @@ const STORAGE_KEY_URL = "sokami.web.serverUrl";
 const STORAGE_KEY_TOKEN = "sokami.web.token";
 const STORAGE_KEY_THEME = "sokami.web.theme";
 const STORAGE_KEY_LOCALE = "sokami.web.locale";
-const DRAFT_COMPOSER_KEY = "__draft__";
 
 const REMOTE_PERM_MODES: readonly PermissionMode[] = ["plan", "ask", "workspace_auto", "auto_review"];
 const PERM_KEYS: Record<PermissionMode, WebMessageKey> = {
@@ -189,7 +189,13 @@ function flattenModels(
 }
 
 function sortSessions(list: readonly SessionSummary[]): SessionSummary[] {
-  return [...list].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+  return [...list].sort(
+    (a, b) =>
+      Number(a.archivedAt !== undefined) - Number(b.archivedAt !== undefined) ||
+      Number(!!b.pinned) - Number(!!a.pinned) ||
+      b.lastActivityAt - a.lastActivityAt ||
+      a.id.localeCompare(b.id),
+  );
 }
 
 export function App() {
@@ -225,7 +231,6 @@ export function App() {
   const [activeTab, setActiveTab] = useState<"chat" | "swarm">("chat");
 
   const [search, setSearch] = useState("");
-  const [composerByPlace, setComposerByPlace] = useState<Readonly<Record<string, string>>>({});
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -262,20 +267,23 @@ export function App() {
   const t = useMemo(() => createTranslator(locale), [locale]);
   tRef.current = t;
 
-  const setComposerForPlace = useCallback((place: string, next: string | ((prev: string) => string)): void => {
-    setComposerByPlace((prev) => {
-      const cur = prev[place] ?? "";
-      const resolved = typeof next === "function" ? next(cur) : next;
-      if (resolved === cur) return prev;
-      if (resolved === "") {
-        if (!Object.hasOwn(prev, place)) return prev;
-        const { [place]: _drop, ...rest } = prev;
-        return rest;
-      }
-      return { ...prev, [place]: resolved };
-    });
-  }, []);
-
+  const drafts = useMemo(
+    () =>
+      createWebDrafts(
+        creds?.serverOrigin ?? "",
+        () => window.localStorage,
+        (error) => setBannerError(error instanceof Error ? error.message : String(error)),
+      ),
+    [creds?.serverOrigin],
+  );
+  const currentPlaceKey: DraftKey = activeSessionId ?? `new:${newProjectId}`;
+  const draft = useSyncExternalStore(drafts.subscribe, () => drafts.read(currentPlaceKey));
+  const setComposerForPlace = useCallback(
+    (place: DraftKey, next: string | ((prev: string) => string)): void => {
+      drafts.edit(place, typeof next === "function" ? next(drafts.read(place).text) : next);
+    },
+    [drafts],
+  );
   const resetClientState = useCallback((): void => {
     subSeqRef.current += 1;
     swarmSeqRef.current += 1;
@@ -304,7 +312,6 @@ export function App() {
     setPlans([]);
     setActiveTab("chat");
     setSearch("");
-    setComposerByPlace({});
     setNewProjectId("");
     setNewModelId("");
     setNewReasoning("off");
@@ -409,6 +416,7 @@ export function App() {
     ): Promise<void> => {
       const seq = ++subSeqRef.current;
       setSessionLoadError(null);
+      void drafts.refresh(sessionId);
       const swarmPromise = refreshSwarm(client, sessionId);
       try {
         const [sub, modeRes, pendingRes, queueRes] = await Promise.all([
@@ -434,7 +442,7 @@ export function App() {
         if (options?.throwOnError === true) throw error;
       }
     },
-    [refreshSwarm],
+    [refreshSwarm, drafts],
   );
 
   // NOTE: Intentionally omits `t` from deps so toggling `zh-CN` <-> `en-US` NEVER reconnects the WebSocket!
@@ -453,6 +461,7 @@ export function App() {
       if (disposed || clientRef.current !== client) return;
       setConnState(snap);
       if (snap.phase !== "connected") {
+        drafts.connect(null);
         stoppingRef.current = false;
         setStopping(false);
       }
@@ -468,6 +477,7 @@ export function App() {
 
     const offConnected = client.onConnected(() => {
       if (disposed || clientRef.current !== client) return;
+      drafts.connect(client);
       const seq = ++connectSeqRef.current;
       const navSeq = navSeqRef.current;
       setBannerError(null);
@@ -551,6 +561,7 @@ export function App() {
     const offs = [
       offStatus,
       offConnected,
+      client.onNotification("draft/updated", ({ sessionId, revision }) => drafts.updated(sessionId, revision)),
       client.onNotification("session/updated", ({ session }) => {
         setSessions((prev) => {
           const idx = prev.findIndex((s) => s.id === session.id);
@@ -564,7 +575,7 @@ export function App() {
         setClarifications((prev) => prev.filter((c) => c.sessionId !== sessionId));
         setPlans((prev) => prev.filter((p) => p.sessionId !== sessionId));
         setDeleteTarget((prev) => (prev?.id === sessionId ? null : prev));
-        setComposerForPlace(sessionId, "");
+        drafts.remove(sessionId);
         if (activeSessionRef.current === sessionId) {
           navSeqRef.current += 1;
           sendSeqRef.current += 1;
@@ -724,10 +735,11 @@ export function App() {
       disposed = true;
       if (swarmDebounce !== undefined) clearTimeout(swarmDebounce);
       for (const off of offs) off();
+      drafts.connect(null);
       client.dispose();
       if (clientRef.current === client) clientRef.current = null;
     };
-  }, [creds, loadSessionDetail, refreshSwarm, resetClientState, setComposerForPlace]);
+  }, [creds, drafts, loadSessionDetail, refreshSwarm, resetClientState, setComposerForPlace]);
 
   // Follow streaming updates only when user is already near the bottom of the chat timeline.
   useEffect(() => {
@@ -849,8 +861,9 @@ export function App() {
   const activeModel = allModels.find((m) => m.model.id === activeSession?.modelId)?.model ?? null;
   const draftModel = allModels.find((m) => m.model.id === newModelId)?.model ?? null;
   const runningTurn = content?.turns.find((entry) => entry.turn.status === "running")?.turn ?? null;
-  const currentPlaceKey = activeSessionId ?? DRAFT_COMPOSER_KEY;
-  const composer = composerByPlace[currentPlaceKey] ?? "";
+  const composer = draft.text;
+  const draftBlocked = !!draft.conflict || (activeSessionId !== null && draft.revision === null);
+  const hasInput = composer.trim().length > 0 || draft.attachments.length > 0;
   // Remote clients cannot run `full_access` on new draft sessions; clamp default display & creation to `workspace_auto`.
   const effectiveDraftPermMode: PermissionMode =
     draftPermMode ?? (defaultPermMode === "full_access" ? "workspace_auto" : defaultPermMode);
@@ -875,10 +888,21 @@ export function App() {
   const handleSend = async (mode: "normal" | "steer" | "queue" = "normal"): Promise<void> => {
     const client = clientRef.current;
     const targetInitial = activeSessionRef.current;
-    const sourcePlaceKey = targetInitial ?? DRAFT_COMPOSER_KEY;
-    const raw = composerByPlace[sourcePlaceKey] ?? "";
+    if (targetInitial !== activeSessionId) return;
+    const sourcePlaceKey = currentPlaceKey;
+    const captured = drafts.read(sourcePlaceKey);
+    const raw = captured.text;
     const text = raw.trim();
-    if (client === null || text.length === 0 || sendingRef.current || !connected) return;
+    if (
+      client === null ||
+      (!text && !captured.attachments.length) ||
+      sendingRef.current ||
+      !connected ||
+      captured.conflict ||
+      (targetInitial !== null && captured.revision === null)
+    )
+      return;
+    const input = { text, ...(captured.attachments.length ? { attachments: captured.attachments } : {}) };
     if (targetInitial === null && newModelId === "") {
       setBannerError(t("newSession.noModels"));
       return;
@@ -892,8 +916,6 @@ export function App() {
     setBannerError(null);
 
     let createdFreshSessionId: SessionId | null = null;
-    let committedFreshSession = false;
-    let subscribedFreshSession = false;
     try {
       let targetSession = targetInitial;
       if (targetSession === null) {
@@ -904,15 +926,13 @@ export function App() {
         });
         createdFreshSessionId = res.session.id;
 
-        // Abort & clean up orphan 0-turn session if the user switched sessions or logged out mid-create.
+        // Another client can already be using this session. Only the explicit delete action may remove it.
         if (
           clientRef.current !== client ||
           sendSeqRef.current !== sendSeq ||
           !inNewDraftRef.current ||
           activeSessionRef.current !== null
         ) {
-          void client.request("session/delete", { sessionId: createdFreshSessionId }).catch(() => {});
-          createdFreshSessionId = null;
           return;
         }
 
@@ -928,8 +948,6 @@ export function App() {
           !inNewDraftRef.current ||
           activeSessionRef.current !== null
         ) {
-          void client.request("session/delete", { sessionId: createdFreshSessionId }).catch(() => {});
-          createdFreshSessionId = null;
           return;
         }
 
@@ -937,7 +955,6 @@ export function App() {
           client.request("session/subscribe", { sessionId: createdFreshSessionId }),
           client.request("approval/listPending", {}),
         ]);
-        subscribedFreshSession = true;
 
         if (
           clientRef.current !== client ||
@@ -946,8 +963,6 @@ export function App() {
           activeSessionRef.current !== null
         ) {
           void client.request("session/unsubscribe", { sessionId: createdFreshSessionId }).catch(() => {});
-          void client.request("session/delete", { sessionId: createdFreshSessionId }).catch(() => {});
-          createdFreshSessionId = null;
           return;
         }
 
@@ -955,12 +970,12 @@ export function App() {
         navSeqRef.current += 1;
         subSeqRef.current += 1;
         targetSession = createdFreshSessionId;
-        committedFreshSession = true;
         locallyCreatedSessionIdRef.current = createdFreshSessionId;
         inNewDraftRef.current = false;
         activeSessionRef.current = targetSession;
         setActiveSessionId(targetSession);
         setContent(sub);
+        void drafts.refresh(targetSession);
         setPermMode(modeRes.mode);
         setApprovals(pendingRes.approvals);
         setClarifications(pendingRes.clarifications);
@@ -974,9 +989,9 @@ export function App() {
       }
 
       if (capturedRunningTurn !== null && (mode === "steer" || mode === "queue")) {
-        await client.request("turn/enqueue", { sessionId: targetSession, text, mode });
+        await client.request("turn/enqueue", { sessionId: targetSession, ...input, mode });
       } else {
-        await client.request("turn/start", { sessionId: targetSession, input: { text } });
+        await client.request("turn/start", { sessionId: targetSession, input });
       }
 
       if (createdFreshSessionId !== null) {
@@ -986,39 +1001,15 @@ export function App() {
         }
       }
       if (clientRef.current === client) {
-        setComposerForPlace(sourcePlaceKey, (cur) => (cur === raw ? "" : cur));
+        drafts.sent(sourcePlaceKey, captured);
       }
       if (clientRef.current === client && activeSessionRef.current === targetSession) {
         nearBottomRef.current = true;
       }
     } catch (error) {
-      if (createdFreshSessionId !== null) {
-        if (subscribedFreshSession) {
-          void client.request("session/unsubscribe", { sessionId: createdFreshSessionId }).catch(() => {});
-        }
-        void client.request("session/delete", { sessionId: createdFreshSessionId }).catch(() => {});
-        if (locallyCreatedSessionIdRef.current === createdFreshSessionId) {
-          locallyCreatedSessionIdRef.current = null;
-        }
-        if (
-          committedFreshSession &&
-          clientRef.current === client &&
-          activeSessionRef.current === createdFreshSessionId
-        ) {
-          inNewDraftRef.current = true;
-          activeSessionRef.current = null;
-          setActiveSessionId(null);
-          setContent(null);
-          setPermMode(null);
-          setSwarm(null);
-          setSwarmState("idle");
-          setQueuedCount(0);
-          setSessionLoadError(null);
-          setSessions((prev) => prev.filter((s) => s.id !== createdFreshSessionId));
-        }
-      }
       if (clientRef.current === client && sendTokenRef.current === sendToken) {
-        setBannerError(error instanceof Error ? error.message : String(error));
+        const detail = error instanceof Error ? error.message : String(error);
+        setBannerError(createdFreshSessionId ? t("newSession.checkBeforeRetry", { message: detail }) : detail);
       }
     } finally {
       if (clientRef.current === client && sendTokenRef.current === sendToken) {
@@ -1367,6 +1358,7 @@ export function App() {
                         ?.request("session/setModel", {
                           sessionId: activeSession.id,
                           modelId: activeSession.modelId,
+                          protocol: activeSession.protocol,
                           reasoning: nextReason,
                         })
                         .catch((err: unknown) => setBannerError(err instanceof Error ? err.message : String(err)));
@@ -1668,8 +1660,47 @@ export function App() {
 
               <div className="sw-safe-bottom bg-bg px-3 pt-1 sm:px-4">
                 <div className="mx-auto flex max-w-3xl flex-col gap-2 rounded-3xl bg-surface p-3 shadow-sm ring-1 ring-border transition-[box-shadow,ring-color] duration-150 focus-within:shadow-md focus-within:ring-muted/45">
+                  {draft.conflict && (
+                    <div role="alert" className="flex min-w-0 flex-col gap-2 text-sm">
+                      <strong>{t("draft.conflict")}</strong>
+                      <div className="max-h-28 overflow-auto whitespace-pre-wrap break-words">
+                        {draft.conflict.text}
+                        {draft.conflict.attachments?.map((a) => (
+                          <div key={a.resourceId}>{a.filename ?? a.mimeType}</div>
+                        ))}
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          className="rounded-md bg-surface-2 p-2"
+                          onClick={() => drafts.resolve(currentPlaceKey, "remote")}
+                        >
+                          {t("draft.remote")}
+                        </button>
+                        <button
+                          type="button"
+                          className="rounded-md bg-surface-2 p-2"
+                          onClick={() => drafts.resolve(currentPlaceKey, "local")}
+                        >
+                          {t("draft.local")}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  {draft.attachments.map((a) => (
+                    <div className="break-all text-xs" key={a.resourceId}>
+                      {a.filename ?? a.mimeType}
+                    </div>
+                  ))}
+                  {activeSessionId && draft.revision === null && connected && (
+                    <button type="button" onClick={() => void drafts.refresh(activeSessionId)}>
+                      {t("draft.retry")}
+                    </button>
+                  )}
                   <textarea
                     rows={2}
+                    readOnly={sending}
+                    onBlur={() => void drafts.save(currentPlaceKey)}
                     aria-label={t("chat.composerLabel")}
                     value={composer}
                     onChange={(e) => setComposerForPlace(currentPlaceKey, e.target.value)}
@@ -1687,7 +1718,7 @@ export function App() {
                       <>
                         <button
                           type="button"
-                          disabled={sending || composer.trim().length === 0 || !connected}
+                          disabled={sending || draftBlocked || !hasInput || !connected}
                           onClick={() => void handleSend("queue")}
                           className="rounded-full bg-surface-2 px-3 py-1.5 text-xs text-fg transition hover:opacity-90 disabled:opacity-40"
                         >
@@ -1695,7 +1726,7 @@ export function App() {
                         </button>
                         <button
                           type="button"
-                          disabled={sending || composer.trim().length === 0 || !connected}
+                          disabled={sending || draftBlocked || !hasInput || !connected}
                           onClick={() => void handleSend("steer")}
                           className="rounded-full bg-surface-2 px-3 py-1.5 text-xs text-fg transition hover:opacity-90 disabled:opacity-40"
                         >
@@ -1716,7 +1747,8 @@ export function App() {
                         type="button"
                         disabled={
                           sending ||
-                          composer.trim().length === 0 ||
+                          draftBlocked ||
+                          !hasInput ||
                           !connected ||
                           (activeSession === null && allModels.length === 0)
                         }

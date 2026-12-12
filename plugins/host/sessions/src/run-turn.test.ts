@@ -684,8 +684,18 @@ test("the params schemas hold the documented limits", async (t) => {
   assert.equal(h.accepts("draft/get", { target: { kind: "new", projectId: null } }), true);
   assert.equal(h.accepts("draft/get", { target: { kind: "new" } }), false);
   assert.equal(h.accepts("draft/get", { target: { kind: "session", projectId: null } }), false);
-  assert.equal(h.accepts("draft/set", { target: { kind: "new", projectId: null }, text: "" }), true);
-  assert.equal(h.accepts("draft/set", { target: { kind: "new", projectId: null }, text: "x".repeat(1048577) }), false);
+  assert.equal(
+    h.accepts("draft/set", { expectedRevision: 0, target: { kind: "new", projectId: null }, text: "" }),
+    true,
+  );
+  assert.equal(
+    h.accepts("draft/set", {
+      expectedRevision: 0,
+      target: { kind: "new", projectId: null },
+      text: "x".repeat(1048577),
+    }),
+    false,
+  );
 });
 
 test("fork borrows the live worktree, owners cannot remove while shared and borrowers cannot take ownership", async (t) => {
@@ -1618,7 +1628,10 @@ test("a fork after a turn starts with the source's events up to that turn's end,
       .sort(),
     [sessionId, session.id].sort(),
   );
-  assert.deepEqual(h.call("draft/get", { target: { kind: "session", sessionId: session.id } }), { text: "" });
+  assert.deepEqual(h.call("draft/get", { target: { kind: "session", sessionId: session.id } }), {
+    revision: 0,
+    text: "",
+  });
   // The source is as it was.
   assert.deepEqual(h.events(sessionId), source);
   assert.deepEqual(h.summaryRow(sessionId), sourceRow);
@@ -1664,7 +1677,10 @@ test("a fork before a message leaves out every attempt at it and keeps its text 
   assert.equal(events[6]?.type, "session.forked");
   assert.deepEqual(events[6]?.body, { from: { sessionId, turnId: retry.turnId, cut: "before" } });
   assert.deepEqual(session.lastTurn, { id: kept.turnId, status: "completed" });
-  assert.deepEqual(h.call("draft/get", { target: { kind: "session", sessionId: session.id } }), { text: "  ask\n" });
+  assert.deepEqual(h.call("draft/get", { target: { kind: "session", sessionId: session.id } }), {
+    revision: 1,
+    text: "  ask\n",
+  });
   assert.deepEqual(h.names(), ["session/updated"]);
   assert.equal(h.call("session/subscribe", { sessionId: session.id }).forkedFrom?.inheritedTurns, 1);
   assert.equal(h.summaryRow(sessionId)?.last_turn_status, "running");
@@ -1673,7 +1689,10 @@ test("a fork before a message leaves out every attempt at it and keeps its text 
   const again = h.call("session/fork", { sessionId, turnId: first.turnId, cut: "before" }).session;
   assert.deepEqual(h.events(again.id).slice(0, 6), source.slice(0, 6));
   assert.equal(h.events(again.id).length, 7);
-  assert.deepEqual(h.call("draft/get", { target: { kind: "session", sessionId: again.id } }), { text: "  ask\n" });
+  assert.deepEqual(h.call("draft/get", { target: { kind: "session", sessionId: again.id } }), {
+    revision: 1,
+    text: "  ask\n",
+  });
 
   // The rewritten message follows the turn that came along.
   const rewritten = h.send(session.id, "ask better");
@@ -1703,7 +1722,10 @@ test("a fork before the first message has no turn and no title, and the selectio
   assert.equal(session.modelId, other.id);
   assert.equal(session.reasoning, "medium");
   assert.equal(session.lastTurn, null);
-  assert.deepEqual(h.call("draft/get", { target: { kind: "session", sessionId: session.id } }), { text: "hello" });
+  assert.deepEqual(h.call("draft/get", { target: { kind: "session", sessionId: session.id } }), {
+    revision: 1,
+    text: "hello",
+  });
   assert.deepEqual(h.call("session/subscribe", { sessionId: session.id }), {
     seq: 3,
     turns: [],
@@ -1925,9 +1947,9 @@ test("deleting removes the events, the summary and the draft, then tells and dro
   const sessionId = session.id;
   h.send(sessionId, "hello").stream.end(TEXT_OUTPUT("hi"));
   await flush();
-  h.call("draft/set", { target: { kind: "session", sessionId }, text: "unsent" });
-  h.call("draft/set", { target: { kind: "session", sessionId: other.id }, text: "theirs" });
-  h.call("draft/set", { target: { kind: "new", projectId: null }, text: "new" });
+  h.call("draft/set", { expectedRevision: 0, target: { kind: "session", sessionId }, text: "unsent" });
+  h.call("draft/set", { expectedRevision: 0, target: { kind: "session", sessionId: other.id }, text: "theirs" });
+  h.call("draft/set", { expectedRevision: 0, target: { kind: "new", projectId: null }, text: "new" });
   h.trace.length = 0;
 
   assert.deepEqual(await h.callAsync("session/delete", { sessionId }), {});
@@ -2008,7 +2030,7 @@ test("deleting a session whose turn end could not be saved saves it first or fai
   assert.equal(stream.aborts, 0);
 });
 
-test("drafts are kept per place as they are, and an empty text removes them", async (t) => {
+test("drafts are revisioned per place, including clears, and reject stale or cross-device writes", async (t) => {
   const h = await mount(t);
   const model = h.addModel();
   const session = h.create(model);
@@ -2018,27 +2040,44 @@ test("drafts are kept per place as they are, and an empty text removes them", as
   const nowhere = { kind: "new", projectId: null };
   h.trace.length = 0;
 
-  for (const target of [inSession, inProject, nowhere]) assert.deepEqual(h.call("draft/get", { target }), { text: "" });
-  assert.deepEqual(h.call("draft/set", { target: inSession, text: "  for the session\n" }), {});
-  h.call("draft/set", { target: inProject, text: "for the project" });
-  h.call("draft/set", { target: nowhere, text: "for no project" });
-  assert.deepEqual(h.call("draft/get", { target: inSession }), { text: "  for the session\n" });
-  assert.deepEqual(h.call("draft/get", { target: inProject }), { text: "for the project" });
-  assert.deepEqual(h.call("draft/get", { target: nowhere }), { text: "for no project" });
+  for (const target of [inSession, inProject, nowhere])
+    assert.deepEqual(h.call("draft/get", { target }), { revision: 0, text: "" });
+  assert.deepEqual(h.call("draft/set", { expectedRevision: 0, target: inSession, text: "  for the session\n" }), {
+    revision: 1,
+  });
+  h.call("draft/set", { expectedRevision: 0, target: inProject, text: "for the project" });
+  h.call("draft/set", { expectedRevision: 0, target: nowhere, text: "for no project" });
+  assert.deepEqual(h.call("draft/get", { target: inSession }), { revision: 1, text: "  for the session\n" });
+  assert.deepEqual(h.call("draft/get", { target: inProject }), { revision: 1, text: "for the project" });
+  assert.deepEqual(h.call("draft/get", { target: nowhere }), { revision: 1, text: "for no project" });
   assert.deepEqual(h.sql("SELECT kind, target_id, text FROM sessions_draft ORDER BY text"), [
     { kind: "session", target_id: session.id, text: "  for the session\n" },
     { kind: "new", target_id: "", text: "for no project" },
     { kind: "new", target_id: project.id, text: "for the project" },
   ]);
 
-  h.call("draft/set", { target: inSession, text: "replaced" });
-  assert.deepEqual(h.call("draft/get", { target: inSession }), { text: "replaced" });
-  h.call("draft/set", { target: inSession, text: "" });
-  h.call("draft/set", { target: inSession, text: "" });
-  assert.deepEqual(h.call("draft/get", { target: inSession }), { text: "" });
-  assert.equal(h.sql("SELECT * FROM sessions_draft").length, 2);
-  // Drafts are not announced.
-  assert.deepEqual(h.trace, []);
+  h.call("draft/set", { expectedRevision: 1, target: inSession, text: "replaced" });
+  assert.deepEqual(h.call("draft/get", { target: inSession }), { revision: 2, text: "replaced" });
+  h.call("draft/set", { expectedRevision: 2, target: inSession, text: "" });
+  h.call("draft/set", { expectedRevision: 3, target: inSession, text: "" });
+  assert.deepEqual(h.call("draft/get", { target: inSession }), { revision: 4, text: "" });
+  assert.equal(h.sql("SELECT * FROM sessions_draft").length, 3);
+  assert.deepEqual(h.names(), Array(4).fill("draft/updated"));
+  assert.throws(
+    () => h.call("draft/set", { target: inSession, expectedRevision: 1, text: "stale" }, "con_r", "remote"),
+    code("draft.conflict"),
+  );
+  assert.throws(
+    () => h.call("draft/set", { target: inSession, expectedRevision: 0, text: "resurrected" }),
+    code("draft.conflict"),
+  );
+  assert.deepEqual(h.call("draft/get", { target: inSession }), { revision: 4, text: "" });
+  assert.throws(() => h.call("draft/get", { target: inProject }, "con_r", "remote"), code("permission.forbidden"));
+  assert.throws(
+    () => h.call("draft/set", { target: nowhere, text: "cross-device", expectedRevision: 1 }, "con_r", "remote"),
+    code("permission.forbidden"),
+  );
+  assert.equal(h.accepts("draft/set", { target: inSession, text: "" }), false);
 
   const unknownSession = newId("ses");
   const unknownProject = newId("prj");
@@ -2049,7 +2088,7 @@ test("drafts are kept per place as they are, and an empty text removes them", as
     code("session.not_found", { sessionId: unknownSession }),
   );
   assert.throws(
-    () => h.call("draft/set", { target: lostSession, text: "x" }),
+    () => h.call("draft/set", { expectedRevision: 0, target: lostSession, text: "x" }),
     code("session.not_found", { sessionId: unknownSession }),
   );
   assert.throws(
@@ -2057,10 +2096,10 @@ test("drafts are kept per place as they are, and an empty text removes them", as
     code("project.not_found", { projectId: unknownProject }),
   );
   assert.throws(
-    () => h.call("draft/set", { target: lostProject, text: "x" }),
+    () => h.call("draft/set", { expectedRevision: 0, target: lostProject, text: "x" }),
     code("project.not_found", { projectId: unknownProject }),
   );
-  assert.equal(h.sql("SELECT * FROM sessions_draft").length, 2);
+  assert.equal(h.sql("SELECT * FROM sessions_draft").length, 3);
 });
 
 test("removing a project sends its sessions' summaries again and drops its new-session draft", async (t) => {
@@ -2071,9 +2110,13 @@ test("removing a project sends its sessions' summaries again and drops its new-s
   const inProject = h.create(model, "off", project.id);
   const elsewhere = h.create(model, "off", kept.id);
   const without = h.create(model);
-  h.call("draft/set", { target: { kind: "new", projectId: project.id }, text: "about the app" });
-  h.call("draft/set", { target: { kind: "new", projectId: kept.id }, text: "about the other" });
-  h.call("draft/set", { target: { kind: "session", sessionId: inProject.id }, text: "in the session" });
+  h.call("draft/set", { expectedRevision: 0, target: { kind: "new", projectId: project.id }, text: "about the app" });
+  h.call("draft/set", { expectedRevision: 0, target: { kind: "new", projectId: kept.id }, text: "about the other" });
+  h.call("draft/set", {
+    expectedRevision: 0,
+    target: { kind: "session", sessionId: inProject.id },
+    text: "in the session",
+  });
   const rows = h.sql("SELECT * FROM sessions_summary ORDER BY session_id");
   const eventCount = h.sql("SELECT * FROM sessions_event").length;
   h.trace.length = 0;

@@ -26,6 +26,7 @@ import { stage3SessionMeta } from "./migrations/0005-stage3-session-meta.ts";
 import { queuePaused } from "./migrations/0006-queue-paused.ts";
 import { sessionExecutor } from "./migrations/0007-session-executor.ts";
 import { worktreeOwnership } from "./migrations/0008-worktree-ownership.ts";
+import { draftRevision } from "./migrations/0009-draft-revision.ts";
 import { SessionSettingsKey, type SessionSummary, type TurnStatus } from "./protocol.ts";
 import { recoverTurns } from "./recover-turns.ts";
 import { registerRpc } from "./rpc.ts";
@@ -126,6 +127,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     queuePaused,
     sessionExecutor,
     worktreeOwnership,
+    draftRevision,
   ]);
   const store = createSessionStore(ctx.storage, {
     onEventsCommitted: (sessionId, committed, summary) => {
@@ -139,7 +141,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   const recovered = recoverTurns(store, Date.now);
   if (recovered > 0) logger.info("interrupted turns recovered", { count: recovered });
   for (const projectId of store.draftProjects()) {
-    if (registeredProject(projectId, project) === null) store.setDraft("new", projectId, "");
+    if (registeredProject(projectId, project) === null) store.deleteProjectDraft(projectId);
   }
 
   let tools:
@@ -405,7 +407,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
       if (summary.projectId !== projectId) continue;
       rpc.notify("session/updated", { session: readSummary(summary, project) });
     }
-    store.setDraft("new", projectId, "");
+    store.deleteProjectDraft(projectId);
   });
   registerRpc(ctx, sessions);
 

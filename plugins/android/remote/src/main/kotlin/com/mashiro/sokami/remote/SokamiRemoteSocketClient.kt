@@ -46,6 +46,7 @@ class RemoteRpcException(
     val code: Int?,
     message: String,
     val errorDataCode: String? = null,
+    val errorDetails: JsonObject? = null,
 ) : RuntimeException(message)
 
 /**
@@ -57,7 +58,7 @@ class RemoteRpcException(
  * - Pre-open upgrade failures probe `/api/auth-check` so `429`/`503`/network hiccups NEVER wipe valid tokens!
  */
 class SokamiRemoteSocketClient(
-    private val serverOrigin: String,
+    internal val serverOrigin: String,
     private val token: String,
     private val deviceName: String?,
     private val httpClient: OkHttpClient,
@@ -383,9 +384,13 @@ class SokamiRemoteSocketClient(
             if (errObj != null) {
                 val code = (errObj["code"] as? JsonPrimitive)?.intOrNull
                 val msg = (errObj["message"] as? JsonPrimitive)?.contentOrNull ?: "RPC error"
-                val dataCode = ((errObj["data"] as? JsonObject)?.get("code") as? JsonPrimitive)?.contentOrNull
+                val data = errObj["data"] as? JsonObject
+                val dataCode = (data?.get("code") as? JsonPrimitive)?.contentOrNull
                 waiter.completeExceptionally(
-                    RemoteRpcException(code, SecretRedactor.redact(msg, listOf(token)), errorDataCode = dataCode),
+                    RemoteRpcException(
+                        code, SecretRedactor.redact(msg, listOf(token)), errorDataCode = dataCode,
+                        errorDetails = data?.get("details") as? JsonObject,
+                    ),
                 )
             } else {
                 waiter.complete(obj["result"] ?: buildJsonObject {})

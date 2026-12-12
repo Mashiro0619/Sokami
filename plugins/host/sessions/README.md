@@ -49,8 +49,8 @@ interface SessionService {
   interruptTurn(sessionId: SessionId, turnId: TurnId): Promise<void>;
 
   // 草稿
-  getDraftRecord(target: DraftTarget): { text: string; attachments?: UserAttachment[] };
-  setDraft(target: DraftTarget, text: string): void;
+  getDraftRecord(target: DraftTarget): DraftRecord;
+  setDraft(target: DraftTarget, text: string, expectedRevision: number, attachments?: UserAttachment[]): number;
 }
 ```
 
@@ -67,8 +67,8 @@ interface SessionService {
 | `startTurn(sessionId, input)` | `turn/start` | 发送一条消息，返回新轮次的 ID。过程见[发送与重试](#发送与重试) | `session.not_found`、`turn.already_running`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported` | 发送事务；通知；开始模型请求 |
 | `retryTurn(sessionId, turnId)` | `turn/retry` | 重试最后一个轮次，返回新轮次的 ID | `session.not_found`、`turn.not_found`、`turn.already_running`、`turn.not_last`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported` | 同 `startTurn` |
 | `interruptTurn(sessionId, turnId)` | `turn/interrupt` | 停止运行中的轮次，过程见[停止](#停止)。兑现时轮次已经结束、落库，通知已经发出 | `session.not_found`、`turn.not_found`、`turn.not_running`；结束事务失败时以那个错误拒绝 | 中止模型请求；结束事务；通知 |
-| `getDraftRecord(target)` | `draft/get` | 这个位置的草稿文本与附件；没有时返回 `{ text: "" }` | `session.not_found`：会话位置的会话不存在。`project.not_found`：“新会话”位置的 `projectId` 不为 `null`，而项目不在册 | 无 |
-| `setDraft(target, text)` | `draft/set` | 把这个位置的草稿设成 `text`，原样保存；`text` 是空串时删除这一行 | 同 `getDraftRecord` | 写或删 `sessions_draft` 的一行。没有通知 |
+| `getDraftRecord(target)` | `draft/get` | 这个位置的草稿文本与附件；没有时返回 `{ text: "", revision: 0 }` | `session.not_found`：会话位置的会话不存在。`project.not_found`：“新会话”位置的 `projectId` 不为 `null`，而项目不在册 | 无 |
+| `setDraft(target, text, expectedRevision, attachments?)` | `draft/set` | 同步完整文本、修订和附件引用 | 同 `getDraftRecord`，另有 `draft.conflict` | 比对修订后在事务中关联资源并写入，提交后发 `draft/updated` |
 
 对全部方法成立的规则：
 
@@ -269,8 +269,8 @@ interface RunningTurn {
 | `turn/retry` | 桌面 `conversation` / 远程 | `{ sessionId, turnId }` | `{ turnId }`，新轮次的 ID | `session.not_found`、`turn.not_found`、`turn.already_running`、`turn.not_last`、`turn.retry_unsupported`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported`、`permission.forbidden` | 同 `turn/start` | 否 |
 | `turn/edit` | 桌面 `conversation` / 远程 | `{ sessionId, turnId, input: { text, attachments? } }` | `{ turnId }`，新轮次的 ID | `session.not_found`、`turn.not_found`、`turn.already_running`、`session.compaction_running`、`turn.not_editable`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported`、`turn.images_unsupported`、`turn.blocked_by_hook`、`permission.forbidden` | 先 `session/rewound`（只追加 `session.rewound` 事务事件，保留会话级元信息与累计用量统计），再同 `turn/start` | 否 |
 | `turn/enqueue` / `queueList` / `queueUpdate` / `queueRemove` / `queuePromote` | 桌面 `composer` / 远程（`queueUpdate` 仅本地） | 队列增删查改与提权参数 | `{ message }` / `{ messages }` / `{}` | `session.not_found`、`permission.forbidden`（远端外部执行器） | `session/queueUpdated`、`session/queueBlocked` | 否 |
-| `draft/get` | 桌面 `composer` / 远程 | `{ target }` | `{ text, attachments? }` | `session.not_found`、`project.not_found` | 无 | 否 |
-| `draft/set` | 桌面 `composer` / 远程 | `{ target, text, attachments? }` | `{}` | `session.not_found`、`project.not_found` | 无 | 否 |
+| `draft/get` | 桌面 `composer` / 远程 | `{ target }` | `DraftRecord` | `session.not_found`、`project.not_found`、`permission.forbidden` | 无 | 否 |
+| `draft/set` | 桌面 `composer` / 远程 | `{ target, text, expectedRevision, attachments? }` | `{ revision }` | 同上及 `draft.conflict` | 已建会话发 `draft/updated` | 否 |
 
 - `session/list`、`session/subscribe` 以及其余返回值不是 Promise 的方法，处理函数是同步的：读出状态与返回之间不让出事件循环（[`rpc` 的规则](../rpc/README.md#服务)）。只有 `session/delete` 与 `turn/interrupt` 的处理函数是异步的。
 - 一次请求在返回之前引发的通知都先于它的响应发出：通知在服务方法里同步写出，响应在处理函数返回之后才写出。
@@ -481,7 +481,7 @@ CREATE TABLE sessions_draft (
 | `{ kind: "new", projectId }`，`projectId` 不为 `null` | `new` | 项目 ID |
 | `{ kind: "new", projectId: null }` | `new` | 空串 |
 
-`setDraft()` 的 `text` 非空时写入：`INSERT … ON CONFLICT (kind, target_id) DO UPDATE SET text = excluded.text`；是空串时删除这一行。`setDraft()` 之外只有一处写这张表：`fork()` 以 `before` 分叉时，在分叉事务里写入新会话的草稿。草稿被删除的三个时机：`setDraft()` 传空串；`delete()` 的删除事务；项目被移除（监听者，以及启动时的清理）。规则见[草稿](../../../docs/subsystems/sessions.md#草稿)。
+迁移 9 为已有草稿设置修订 1。空草稿也保留最新修订，直到删除会话或移除项目。`before` 分叉在分叉事务中写入新会话的初始草稿。远程只能读写已建会话，详见[草稿协议](../../../docs/subsystems/sessions.md#草稿)。
 
 ### 内存里的状态与释放
 
@@ -603,7 +603,7 @@ You write titles for conversations in Sokami, a desktop AI assistant app. The us
 - `forkedFrom.sessionId` 不随来源被删除而变：来源删除之后它指向一个不存在的会话。
 - 会话创建后不能改属另一个项目。
 - 删除会话不可恢复。
-- 草稿没有通知：另一个窗口要到下一次 `draft/get` 才看到。
+- 会话草稿的更新通知只含会话 ID 和修订号，接收端按需读取完整内容。
 - 应用在流式过程中被强行结束时，已收到的内容丢失，重开后该轮次是“已中断”且助手消息为空。
 - 自动标题每个会话只尝试一次，失败不重试；三个配置项不能在运行时修改。
 - 默认标题与自动标题按字素截断，不受 `titleMaxLength` 约束。字素簇很长时（例如连续的组合表情）它们可以超过 100 个码元；把这样的标题原样交给 `session/rename` 会得到 `-32602`。

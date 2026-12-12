@@ -170,6 +170,7 @@ export const draftGetSchema: z.ZodType<ParamsOf<"draft/get">> = z.strictObject({
 
 export const draftSetSchema: z.ZodType<ParamsOf<"draft/set">> = z.strictObject({
   target,
+  expectedRevision: z.number().int().nonnegative(),
   text: z.string().max(SessionLimits.inputTextMaxLength),
   attachments: z.array(userAttachmentSchema).max(20).exactOptional(),
 });
@@ -413,14 +414,19 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   rpc.method("draft/get", {
     params: draftGetSchema,
     allowRemote: true,
-    handler: ({ target: place }) => sessions.getDraftRecord(place),
+    handler: ({ target: place }, call) => {
+      if (call.origin === "remote" && place.kind === "new")
+        throw new SokamiError("permission.forbidden", "New drafts are device-local");
+      return sessions.getDraftRecord(place);
+    },
   });
   rpc.method("draft/set", {
     params: draftSetSchema,
     allowRemote: true,
-    handler: ({ target: place, text, attachments }) => {
-      sessions.setDraft(place, text, attachments);
-      return {};
+    handler: ({ target: place, text, attachments, expectedRevision }, call) => {
+      if (call.origin === "remote" && place.kind === "new")
+        throw new SokamiError("permission.forbidden", "New drafts are device-local");
+      return { revision: sessions.setDraft(place, text, expectedRevision, attachments) };
     },
   });
 }

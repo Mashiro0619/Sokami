@@ -25,6 +25,7 @@ data class BackendUiState(
     val contextUsage: SessionContextUsage? = null,
     val sessionChanges: List<SessionChangeFile> = emptyList(),
     val restoredDraftText: String? = null,
+    val draftUpdate: DraftUpdate? = null,
     val isOfflineCache: Boolean = false,
     val bannerError: String? = null,
 ) {

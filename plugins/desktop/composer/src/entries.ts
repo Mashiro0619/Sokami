@@ -36,6 +36,7 @@ export interface ComposerInjected {
   };
   onChange(target: Target, text: string, composing: boolean): void;
   onBlur(target: Target): void;
+  onResolveDraft(target: Target, choice: "local" | "remote"): void;
   onSend(target: Target): void;
   onEnqueue(target: Target, mode?: QueueMode): void;
   onUpdateQueued(sessionId: SessionId, messageId: QueuedMessageId, text: string): void;

@@ -535,7 +535,13 @@ export interface SessionContent {
   forkedFrom?: { sessionId: SessionId; turnId: TurnId; cut: ForkCut; inheritedTurns: number };
 }
 
-/** A place a draft belongs to: a session, or the "new session" place of a project or of no project. */
+/** Text and attachments are one revision, including an explicit clear. */
+export interface DraftRecord {
+  text: string;
+  attachments?: UserAttachment[];
+  revision: number;
+}
+
 export type DraftTarget = { kind: "session"; sessionId: SessionId } | { kind: "new"; projectId: ProjectId | null };
 
 /** What `item/delta` carries: stream events of the model layer or live tool/executor output while executing. */
@@ -659,13 +665,14 @@ declare module "@sokami/contracts" {
       params: { sessionId: SessionId; messageId: QueuedMessageId; mode?: QueueMode };
       result: { messages: QueuedMessage[] };
     };
-    "draft/get": { params: { target: DraftTarget }; result: { text: string; attachments?: UserAttachment[] } };
+    "draft/get": { params: { target: DraftTarget }; result: DraftRecord };
     "draft/set": {
-      params: { target: DraftTarget; text: string; attachments?: UserAttachment[] };
-      result: Record<string, never>;
+      params: { target: DraftTarget; text: string; expectedRevision: number; attachments?: UserAttachment[] };
+      result: { revision: number };
     };
   }
   interface Notifications {
+    "draft/updated": { sessionId: SessionId; revision: number };
     /** A summary was created or changed: insert or replace by `session.id`. Goes to every connection. */
     "session/updated": { session: SessionSummary };
     "session/removed": { sessionId: SessionId };

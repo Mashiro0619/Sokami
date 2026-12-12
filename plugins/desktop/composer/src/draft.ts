@@ -4,6 +4,7 @@
 import type { MethodName, ParamsOf, ResultOf, SessionId } from "@sokami/contracts";
 import type { Target } from "@sokami/desktop-sessions";
 import type { UserAttachment } from "@sokami/host-sessions/protocol";
+import { businessCode } from "@sokami/rpc";
 import { isDisconnected, isPlaceGone } from "./errors.ts";
 import { type ComposerViewStore, type PlaceKey, placeKey, sameAttachments } from "./view-store.ts";
 
@@ -25,10 +26,8 @@ export interface DraftsOptions {
 }
 
 export interface Drafts {
-  /**
-   * The input area is at a place now. The first time its draft is read. Coming from another "new session"
-   * place (`from`), the text follows when the place has no draft of its own.
-   */
+  updated(sessionId: SessionId, revision: number): void;
+  resolve(target: Target, choice: "local" | "remote"): void;
   enter(target: Target, from: Target | null): void;
   /** The text changed; while composing nothing is scheduled. */
   change(target: Target, text: string, composing: boolean): void;
@@ -49,13 +48,13 @@ export interface Drafts {
   dispose(): void;
 }
 
-/** Creates the draft handling over the view store. The copy in memory is never reconciled with the Host again. */
+/** Creates the draft handling over the view store. Writes use only confirmed revisions and retain both versions on a conflict. */
 export function createDrafts(options: DraftsOptions): Drafts {
   const { request, store } = options;
   const actions = store.actions;
   const timers = new Map<PlaceKey, Timer>();
-  /** The places whose `draft/get` is under way, with what waits for it. */
-  const loading = new Map<PlaceKey, (() => void)[]>();
+  const loading = new Set<PlaceKey>();
+  const pending = new Map<PlaceKey, number>();
   let disposed = false;
 
   const place = (key: PlaceKey) => store.getSnapshot().places[key];
@@ -79,22 +78,30 @@ export function createDrafts(options: DraftsOptions): Drafts {
     const sameAtts = sameAttachments(attachments, savedAttachments);
     // A request under way looks again when it returns: the Host ends up with the latest text. A send owns
     // the text until it is over. Before the draft has arrived there is nothing to compare with.
-    if (state.saving || state.sending || !state.loaded || (state.text === state.saved && sameAtts)) return;
+    if (state.saving || state.sending || state.conflict || !state.loaded || (state.text === state.saved && sameAtts))
+      return;
     const text = state.text;
     actions.setSaving(key, true);
     const params =
       attachments.length > 0 || savedAttachments.length > 0
         ? { target: state.target, text, attachments: [...attachments] }
         : { target: state.target, text };
-    request("draft/set", params).then(
-      () => {
-        actions.saved(key, text);
+    request("draft/set", { ...params, expectedRevision: state.revision }).then(
+      ({ revision }) => {
+        if (disposed || !place(key)) return;
+        actions.saved(key, text, revision);
         actions.attachmentsSaved(key, attachments);
-        save(key);
+        if ((pending.get(key) ?? 0) > revision) load(state.target, true);
+        else {
+          pending.delete(key);
+          save(key);
+        }
       },
       (error: unknown) => {
         actions.setSaving(key, false);
-        if (isPlaceGone(error)) {
+        if (businessCode(error) === "draft.conflict") {
+          load(state.target, true);
+        } else if (isPlaceGone(error)) {
           // The session was deleted or the project removed: there is no place to save to any more.
           actions.drop(key);
         } else if (!isDisconnected(error)) {
@@ -105,78 +112,55 @@ export function createDrafts(options: DraftsOptions): Drafts {
     );
   };
 
-  /** Reads the place's draft unless it has been read; `after` runs once it is there. */
-  const load = (target: Target, after?: () => void): void => {
+  const load = (target: Target, refresh = false): void => {
     const key = placeKey(target);
-    if (place(key)?.loaded !== false) {
-      after?.();
-      return;
-    }
-    const waiting = loading.get(key);
-    if (waiting !== undefined) {
-      if (after !== undefined) waiting.push(after);
-      return;
-    }
-    const callbacks = after === undefined ? [] : [after];
-    loading.set(key, callbacks);
+    const state = place(key);
+    if (disposed || !state || (!refresh && state.loaded) || loading.has(key)) return;
+    loading.add(key);
     request("draft/get", { target }).then(
-      ({ text, attachments }) => {
+      (record) => {
         loading.delete(key);
-        actions.draftLoaded(key, text);
-        if (attachments !== undefined && attachments.length > 0) {
-          actions.attachmentsLoaded(key, attachments);
-          options.onDraftAttachmentsLoaded?.(attachments);
+        if (disposed || !place(key)) return;
+        if ((pending.get(key) ?? 0) > record.revision) {
+          load(target, true);
+          return;
         }
-        for (const callback of callbacks) callback();
-        // What was typed before the draft arrived is unsaved text now.
+        pending.delete(key);
+        if (place(key)?.saving || place(key)?.sending) {
+          pending.set(key, record.revision);
+          return;
+        }
+        actions.reconcileDraft(key, record);
+        if (record.attachments?.length) options.onDraftAttachmentsLoaded?.(record.attachments);
         save(key);
       },
       (error: unknown) => {
         loading.delete(key);
-        // The place counts as not loaded: the text area starts empty, and connecting again reads once more.
         if (!isDisconnected(error)) options.logWarn("draft load failed", { target, error });
       },
     );
   };
 
   return {
-    enter(target, from) {
-      const key = placeKey(target);
+    enter(target) {
       actions.ensure(target);
-      const origin = from !== null && from.kind === "new" && target.kind === "new" ? placeKey(from) : null;
-      if (origin === null || origin === key) {
-        load(target);
-        return;
-      }
-      // Taken along now: the place it was written at may be gone (its project removed) by the time the
-      // draft of this one arrives. Nothing else writes to a place the input area has left.
-      const snap = store.getSnapshot();
-      const carried = snap.places[origin]?.text ?? "";
-      const carriedAttachments = snap.attachmentsByPlace[origin] ?? [];
-      load(target, () => {
-        const curSnap = store.getSnapshot();
-        const here = curSnap.places[key];
-        const hereAttachments = curSnap.attachmentsByPlace[key] ?? [];
-        // The text/attachments follow only into a place without a draft; otherwise they stay where written.
-        if (
-          here === undefined ||
-          here.text !== "" ||
-          hereAttachments.length > 0 ||
-          (carried === "" && carriedAttachments.length === 0)
-        ) {
-          return;
-        }
-        if (carried !== "") {
-          actions.setText(key, carried);
-          actions.setText(origin, "");
-        }
-        if (carriedAttachments.length > 0) {
-          actions.setAttachments(key, carriedAttachments);
-          actions.setAttachments(origin, []);
-        }
-        save(key);
-        save(origin);
-      });
+      load(target);
+    },
+
+    updated(sessionId, revision) {
+      const key = placeKey({ kind: "session", sessionId });
+      const here = place(key);
+      if (!here || revision <= here.revision) return;
+      pending.set(key, Math.max(revision, pending.get(key) ?? 0));
+      if (!here.saving && !here.sending) load(here.target, true);
+    },
+
+    resolve(target, choice) {
+      const key = placeKey(target);
+      const current = place(key)?.conflict;
+      if (!current) return;
+      actions.reconcileDraft(key, current, choice);
+      save(key);
     },
 
     change(target, text, composing) {
@@ -196,7 +180,9 @@ export function createDrafts(options: DraftsOptions): Drafts {
     },
 
     save(target) {
-      save(placeKey(target));
+      const key = placeKey(target);
+      if ((pending.get(key) ?? 0) > (place(key)?.revision ?? 0)) load(target, true);
+      else save(key);
     },
 
     saveAll() {
@@ -211,13 +197,14 @@ export function createDrafts(options: DraftsOptions): Drafts {
       for (const key of keys()) save(key);
       if (current === null) return;
       actions.ensure(current);
-      load(current);
+      if (!place(placeKey(current))?.saving) load(current, current.kind === "session");
     },
 
     sessionRemoved(sessionId) {
       const key = placeKey({ kind: "session", sessionId });
       unschedule(key);
       loading.delete(key);
+      pending.delete(key);
       actions.drop(key);
     },
 

@@ -22,6 +22,7 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.material3.adaptive.layout.calculatePaneScaffoldDirective
@@ -56,6 +57,8 @@ import com.mashiro.sokami.core.PermissionMode
 import com.mashiro.sokami.core.ReasoningLevel
 import com.mashiro.sokami.core.SessionBackend
 import com.mashiro.sokami.ui.R
+import com.mashiro.sokami.ui.kit.SokamiExpressiveDialog
+import com.mashiro.sokami.ui.kit.SokamiTonalButton
 import com.mashiro.sokami.ui.chat.BuiltinSlashCommand
 import com.mashiro.sokami.ui.chat.ContextInspectorBottomSheet
 import com.mashiro.sokami.ui.chat.ExpressiveSwarmBoardScreen
@@ -247,25 +250,58 @@ fun SokamiAppShell(
         }
     }
 
-    LaunchedEffect(prefs.activeBackend, activeSessionId) {
+    val draftSignal by remember(activeBackend) {
+        activeBackend.state.map {
+            Triple(it.connection?.serverOrigin, it.connection?.isConnected, it.draftUpdate)
+        }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = activeBackend.state.value.let {
+        Triple(it.connection?.serverOrigin, it.connection?.isConnected, it.draftUpdate)
+    })
+    val project = pendingNewSession.projectId.takeIf { activeSessionId == null }
+    LaunchedEffect(prefs.activeBackend, activeSessionId, draftSignal, project) {
         val targetKind = prefs.activeBackend
         val targetSid = activeSessionId
+        val before = composerTextState.text.toString()
+        val refreshingSession = targetSid != null && draftSignal.third?.sessionId == targetSid
+        var cleared = false
         shellController.transitionDraftTarget(
             nextKind = targetKind,
             nextSessionId = targetSid,
             nextBackend = activeBackend,
-            departingText = composerTextState.text.toString(),
-            onClearComposerBeforeSuspend = { composerTextState.clearText() },
+            departingText = before,
+            onClearComposerBeforeSuspend = {
+                cleared = true
+                composerTextState.clearText()
+            },
             onDraftLoaded = { loadedKind, loadedSid, draft ->
                 if (currentBackendKind == loadedKind &&
                     currentActiveSessionId == loadedSid &&
-                    draft.isNotEmpty() &&
-                    composerTextState.text.isEmpty()
+                    (composerTextState.text.isEmpty() ||
+                        (refreshingSession && !cleared && composerTextState.text.toString() == before)) &&
+                    composerTextState.text.toString() != draft
                 ) {
                     composerTextState.setTextAndPlaceCursorAtEnd(draft)
                 }
             },
         )
+    }
+
+    val draftConflict by shellController.conflictingDrafts.collectAsStateWithLifecycle()
+    draftConflict?.let { versions ->
+        fun choose(useHost: Boolean) {
+            shellController.chooseDraft(useHost) { composerTextState.setTextAndPlaceCursorAtEnd(it) }
+        }
+        SokamiExpressiveDialog(
+            title = stringResource(R.string.draft_conflict_title),
+            onDismissRequest = shellController::dismissDraftConflict,
+            confirmLabel = stringResource(R.string.draft_keep_device),
+            onConfirm = { choose(false) },
+            dismissLabel = stringResource(R.string.draft_decide_later),
+        ) {
+            Text(stringResource(R.string.draft_device_preview, versions.device.attachments.size, versions.device.text))
+            Text(stringResource(R.string.draft_host_preview, versions.host.attachments.size, versions.host.text))
+            SokamiTonalButton(onClick = { choose(true) }) { Text(stringResource(R.string.draft_use_host)) }
+        }
     }
 
     LaunchedEffect(prefs.activeBackend, activeSessionId, backendReady) {

@@ -777,6 +777,7 @@ data class FileOpBatch(
 )
 
 /** Image or file attachment submitted with a user turn (local 4-protocol vision or remote upload). */
+@kotlinx.serialization.Serializable
 data class ChatAttachment(
     val id: String,
     val filename: String,
@@ -784,7 +785,12 @@ data class ChatAttachment(
     val base64Data: String,
     val sizeBytes: Int,
     val isImage: Boolean = mimeType.startsWith("image/", ignoreCase = true),
+    val remote: RemoteAttachment? = null,
 )
+
+/** Keep every wire field, including paste text, dimensions and counts, when editing from another device. */
+@kotlinx.serialization.Serializable
+data class RemoteAttachment(val origin: String, val sessionId: String, val reference: JsonObject)
 
 /** Routing policy for L2 rootless background virtual display automation (inspired by Droidance). */
 enum class VirtualDisplayRoutingMode(val wireValue: String) {
