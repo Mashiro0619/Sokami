@@ -1,12 +1,26 @@
 // Output truncation & offloading to `@sokami/host-resources` so huge tool outputs never blow up context or RPC frames.
 
+import { createHash } from "node:crypto";
 import type { SessionId } from "@sokami/contracts";
 import type { ModelContentPart } from "@sokami/host-models/protocol";
 import type { ResourceService } from "@sokami/host-resources";
-import { ToolLimits, type ToolResult } from "./protocol.ts";
+import { ToolLimits, type ToolOutputIndexer, type ToolResult } from "./protocol.ts";
+
+const FTS_INDEX_TRIGGER_BYTES = 4096;
+const COMPACT_INDEXED_PREVIEW_BYTES = 1536;
+const COMPACT_INDEXED_PREVIEW_LINES = 30;
+const LOST_BET_PASSTHROUGH_CAP_BYTES = 16_384;
+const INDEX_EXEMPT_TOOLS = new Set([
+  "tool_output_search",
+  "session_search",
+  "memory_search",
+  "memory_list",
+  "memory_read",
+]);
 
 export interface OffloadOptions {
   resources?: Pick<ResourceService, "createFromBuffer" | "getBlobPath">;
+  outputIndexer?: ToolOutputIndexer;
   sessionId: SessionId;
   toolName: string;
   callId: string;
@@ -120,13 +134,80 @@ export async function applyOutputBudget(result: ToolResult, options: OffloadOpti
     (part): part is Extract<ModelContentPart, { type: "text" }> => part.type === "text",
   );
   const fullText = textParts.map((part) => part.text).join("\n");
-  const { preview, truncated, totalBytes, totalLines } = truncateTextHeadTail(fullText, maxBytes, maxLines);
-  if (!truncated) return result;
+  const fullBytes = Buffer.byteLength(fullText, "utf8");
+
+  // Losslessly index any sizable non-exempt tool output (> 4096 B) into SQLite FTS5 + indent line_units
+  // so models can search chunks via `tool_output_search` and post-compaction MMR recall recovers exact details.
+  let indexedHandleId: string | undefined;
+  let shapeDigest: string | null = null;
+  const isExempt = INDEX_EXEMPT_TOOLS.has(options.toolName);
+  const lostBetActive =
+    !isExempt &&
+    options.outputIndexer !== undefined &&
+    options.outputIndexer.hasLostBet(options.sessionId, options.toolName);
+
+  if (!isExempt && options.outputIndexer !== undefined && fullBytes > FTS_INDEX_TRIGGER_BYTES) {
+    try {
+      const digest = createHash("sha256").update(`${options.sessionId}:${options.callId}`).digest("hex").slice(0, 16);
+      const handleId = `out_${digest}`;
+      const indexed = options.outputIndexer.indexToolOutput({
+        handleId,
+        sessionId: options.sessionId,
+        toolName: options.toolName,
+        callId: options.callId,
+        text: fullText,
+        createdAt: Date.now(),
+      });
+      indexedHandleId = indexed.handleId;
+      shapeDigest = indexed.shapeDigest;
+    } catch {
+      // Best-effort indexing; never block tool result delivery.
+    }
+  }
+
+  // When an output > 4 KiB was losslessly indexed:
+  // - If Lost-Bet breaker is active for `(sessionId, toolName)`, pass outputs <= 16 KiB through intact!
+  // - Otherwise, replace the inline payload with a compact shape digest + short head/tail preview + `tool_output_search` handle.
+  const effectiveMaxBytes =
+    indexedHandleId !== undefined
+      ? lostBetActive
+        ? Math.min(maxBytes, LOST_BET_PASSTHROUGH_CAP_BYTES)
+        : Math.min(maxBytes, COMPACT_INDEXED_PREVIEW_BYTES)
+      : maxBytes;
+  const effectiveMaxLines =
+    indexedHandleId !== undefined && !lostBetActive ? Math.min(maxLines, COMPACT_INDEXED_PREVIEW_LINES) : maxLines;
+
+  const { preview, truncated, totalBytes, totalLines } = truncateTextHeadTail(
+    fullText,
+    effectiveMaxBytes,
+    effectiveMaxLines,
+  );
+  if (!truncated) {
+    if (indexedHandleId !== undefined) {
+      const footer = `\n\n[Indexed ${totalBytes} bytes (${totalLines} lines) as handleId="${indexedHandleId}"${lostBetActive ? " (Lost-Bet passthrough)" : ""} for tool_output_search.]`;
+      const nonTextParts = result.content.filter((part) => part.type !== "text");
+      return {
+        ...result,
+        content: [{ type: "text", text: `${fullText}${footer}` }, ...nonTextParts],
+      };
+    }
+    return result;
+  }
 
   const resourceIds = [...(result.resourceIds ?? [])];
-  let note = `\n\n[Output truncated: ${totalBytes} bytes, ${totalLines} lines.]`;
+  const hintParts: string[] = [];
+  if (shapeDigest !== null) {
+    hintParts.push(`Shape digest:\n${shapeDigest}`);
+  }
+  if (indexedHandleId !== undefined) {
+    hintParts.push(
+      `Indexed losslessly as handleId="${indexedHandleId}". Call tool_output_search({ handleId: "${indexedHandleId}", query: "..." }) to search or omit query/set offset to page sequentially.`,
+    );
+  }
 
-  if (options.resources !== undefined) {
+  // Only offload to resource blob store when exceeding the standard inline budget (`maxBytes` / `maxLines`) or when unindexed.
+  const exceedsStandardBudget = fullBytes > maxBytes || totalLines > maxLines;
+  if (options.resources !== undefined && (exceedsStandardBudget || indexedHandleId === undefined)) {
     try {
       const saved = await options.resources.createFromBuffer({
         data: Buffer.from(fullText, "utf8"),
@@ -136,12 +217,15 @@ export async function applyOutputBudget(result: ToolResult, options: OffloadOpti
         sessionId: options.sessionId,
       });
       resourceIds.push(saved.id);
-      note = `\n\n[Output truncated: ${totalBytes} bytes (${totalLines} lines). Full output saved as resourceId="${saved.id}". Call read({ resourceId: "${saved.id}", offset, limit }) to inspect more.]`;
+      hintParts.push(
+        `Full output saved as resourceId="${saved.id}". Call read({ resourceId: "${saved.id}", offset, limit }) to inspect raw lines.`,
+      );
     } catch {
       // Keep truncated preview even if offloading fails.
     }
   }
 
+  const note = `\n\n[Output truncated: ${totalBytes} bytes (${totalLines} lines).${hintParts.length > 0 ? `\n${hintParts.join("\n")}` : ""}]`;
   const nonTextParts = result.content.filter((part) => part.type !== "text");
   return {
     ...result,

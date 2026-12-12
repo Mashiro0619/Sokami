@@ -200,6 +200,25 @@ export const ToolErrorCode = {
 } as const;
 export type ToolErrorCode = (typeof ToolErrorCode)[keyof typeof ToolErrorCode];
 
+/** Optional lossless FTS5 tool-output indexer registered by `@sokami/host-search`. */
+export interface ToolOutputIndexer {
+  indexToolOutput(input: {
+    readonly handleId: string;
+    readonly sessionId: SessionId;
+    readonly toolName: string;
+    readonly callId: string;
+    readonly text: string;
+    readonly createdAt: number;
+  }): {
+    readonly handleId: string;
+    readonly totalBytes: number;
+    readonly chunkCount: number;
+    readonly shapeDigest: string | null;
+  };
+  hasLostBet(sessionId: SessionId, toolKey: string): boolean;
+  markLostBet(sessionId: SessionId, toolKey: string): void;
+}
+
 /** Shared execution and output-budget limits. */
 export const ToolLimits = {
   /** Default inline text budget per tool output before offloading to `@sokami/host-resources` (32 KiB). */

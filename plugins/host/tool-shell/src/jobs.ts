@@ -12,7 +12,7 @@ import {
   ShellLimits,
   type ShellPreference,
 } from "./protocol.ts";
-import { resolveShellInvocation } from "./shell-detect.ts";
+import { parseWslCwd, resolveShellInvocation } from "./shell-detect.ts";
 
 /** Milliseconds to let inherited stdio pipes flush after the direct child exits (prevents detached-child hangs). */
 const STDIO_EXIT_GRACE_MS = 100;
@@ -31,6 +31,8 @@ export interface ShellRunRequest {
   callId?: string;
   command: string;
   cwd: string;
+  /** Session workspace root used for OS sandbox write-allowlist scoping (defaults to `cwd` when omitted). */
+  workspaceRoot?: string;
   preference: ShellPreference;
   /** Whether PowerShell loads `$PROFILE` (`false` by default = `-NoProfile`). */
   loadProfile?: boolean;
@@ -108,10 +110,27 @@ export interface ShellJobManager {
   killAll(): void;
 }
 
+export interface ShellSandboxPreparer {
+  getMode?(): string;
+  getOrCreateSessionTempDir?(sessionId: SessionId, workspaceRoot?: string): string;
+  prepareShellExecution(input: {
+    readonly sessionId: SessionId;
+    readonly workspaceRoot: string;
+    readonly executable: string;
+    readonly args: readonly string[];
+  }): Promise<{
+    readonly executable: string;
+    readonly args: string[];
+    readonly extraEnv: Record<string, string>;
+    readonly cleanup?: () => void;
+  }>;
+}
+
 export interface ShellJobManagerOptions {
   now?: () => number;
   onJobUpdated?: (job: BackgroundJobInfo) => void;
   onJobRemoved?: (jobId: BackgroundJobId) => void;
+  getSandbox?: () => ShellSandboxPreparer | undefined;
   warn?: (message: string, fields: Record<string, unknown>) => void;
 }
 
@@ -198,25 +217,87 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
   return {
     async run(request) {
       const startedAt = now();
+      const sandbox = options.getSandbox?.();
+      const effectiveWorkspaceRoot = request.workspaceRoot ?? request.cwd;
+      const isWslCwd = process.platform === "win32" && parseWslCwd(request.cwd) !== null;
+      let sandboxTempDir: string | undefined;
+      if (sandbox?.getOrCreateSessionTempDir !== undefined && !isWslCwd) {
+        try {
+          sandboxTempDir = sandbox.getOrCreateSessionTempDir(request.sessionId, effectiveWorkspaceRoot);
+        } catch {
+          // Fall back to default tmpdir if session temp dir overlaps workspaceRoot.
+        }
+      }
       const invocation = resolveShellInvocation(request.preference, request.command, process.platform, {
         loadProfile: request.loadProfile === true,
         cwd: request.cwd,
+        ...(sandboxTempDir !== undefined ? { tempDir: sandboxTempDir } : {}),
       });
       if (request.signal.aborted) {
         invocation.cleanup?.();
         return { kind: "aborted", output: "", shell: invocation.kind, durationMs: 0 };
       }
 
-      const childEnv = scrubbedChildEnv(
-        invocation.env === undefined
-          ? undefined
-          : (Object.fromEntries(
-              Object.entries(invocation.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
-            ) as Record<string, string>),
-      );
+      let spawnExecutable = invocation.executable;
+      let spawnArgs = invocation.args;
+      let sandboxCleanup: (() => void) | undefined;
+      const mergedExtraEnv: Record<string, string> = {};
+      if (invocation.env !== undefined) {
+        for (const [k, v] of Object.entries(invocation.env)) {
+          if (v !== undefined) mergedExtraEnv[k] = v;
+        }
+      }
+      const sandboxMode = sandbox?.getMode?.();
+      const sandboxActive = sandbox !== undefined && sandboxMode !== "off";
+      if (sandboxActive && invocation.kind === "wsl") {
+        invocation.cleanup?.();
+        return {
+          kind: "exited",
+          exitCode: 126,
+          output: `Sandbox mode "${sandboxMode ?? "active"}" refuses unsandboxed WSL2 shell execution. Set sandbox.mode to "off" explicitly if WSL2 execution is intended.`,
+          shell: invocation.kind,
+          durationMs: now() - startedAt,
+        };
+      }
+      if (sandbox !== undefined) {
+        try {
+          const prepared = await sandbox.prepareShellExecution({
+            sessionId: request.sessionId,
+            workspaceRoot: effectiveWorkspaceRoot,
+            executable: spawnExecutable,
+            args: spawnArgs,
+          });
+          spawnExecutable = prepared.executable;
+          spawnArgs = prepared.args;
+          sandboxCleanup = prepared.cleanup;
+          Object.assign(mergedExtraEnv, prepared.extraEnv);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          options.warn?.("sandbox preparation failed; blocking shell execution (fail-closed)", {
+            error: msg,
+          });
+          invocation.cleanup?.();
+          return {
+            kind: "exited",
+            exitCode: 126,
+            output: `Sandbox blocked shell execution: ${msg}`,
+            shell: invocation.kind,
+            durationMs: now() - startedAt,
+          };
+        }
+      }
+      if (request.signal.aborted) {
+        invocation.cleanup?.();
+        sandboxCleanup?.();
+        return { kind: "aborted", output: "", shell: invocation.kind, durationMs: now() - startedAt };
+      }
+
+      const childEnv = scrubbedChildEnv(Object.keys(mergedExtraEnv).length > 0 ? mergedExtraEnv : undefined);
       let childExited = false;
-      const child = spawn(invocation.executable, invocation.args, {
-        cwd: request.cwd,
+      const isWslTarget = invocation.kind === "wsl" && isWslCwd;
+      const spawnCwd = isWslTarget ? undefined : request.cwd;
+      const child = spawn(spawnExecutable, spawnArgs, {
+        ...(spawnCwd !== undefined ? { cwd: spawnCwd } : {}),
         env: childEnv,
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
@@ -320,6 +401,7 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
         flushDelta();
         activeRuns.delete(job);
         invocation.cleanup?.();
+        sandboxCleanup?.();
         job.status = killed || job.killRequested ? "killed" : "exited";
         job.exitCode = code;
         job.endedAt = now();

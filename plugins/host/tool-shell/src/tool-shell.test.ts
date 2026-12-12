@@ -47,97 +47,147 @@ test("shell runs UTF-8 commands cleanly, preserves native exit codes across pipe
       assert.ok(envNotice.includes("does NOT support `&&` or `||`"));
     }
 
-    const ok = await ctx.tools.execute("shell", { command: "Write-Output '你好 Sokami'" }, execCtx);
-    assert.equal(ok.isError, false);
-    const okText = ok.content[0]?.type === "text" ? ok.content[0].text : "";
-    assert.ok(okText.includes("你好 Sokami"));
-    assert.equal(okText.includes("CLIXML"), false);
+    const isPowerShell = active.kind === "powershell" || active.kind === "pwsh";
 
-    // Bare native failure propagates exact exit code.
-    const fail = await ctx.tools.execute("shell", { command: "cmd /c 'exit 7'" }, execCtx);
-    assert.equal(fail.isError, true);
-    assert.equal(fail.details?.exitCode, 7);
+    if (isPowerShell) {
+      const ok = await ctx.tools.execute("shell", { command: "Write-Output '你好 Sokami'" }, execCtx);
+      assert.equal(ok.isError, false);
+      const okText = ok.content[0]?.type === "text" ? ok.content[0].text : "";
+      assert.ok(okText.includes("你好 Sokami"));
+      assert.equal(okText.includes("CLIXML"), false);
 
-    // P0: Trailing PowerShell statements after a failing native command MUST NOT swallow `$LASTEXITCODE`!
-    const maskedByStmt = await ctx.tools.execute(
-      "shell",
-      { command: "cmd /c 'exit 5'; Write-Output 'THIS LINE STILL RAN'" },
-      execCtx,
-    );
-    assert.equal(maskedByStmt.isError, true);
-    assert.equal(maskedByStmt.details?.exitCode, 5);
-    assert.ok(maskedByStmt.content[0]?.type === "text" && maskedByStmt.content[0].text.includes("THIS LINE STILL RAN"));
+      // Bare native failure propagates exact exit code.
+      const fail = await ctx.tools.execute("shell", { command: "cmd /c 'exit 7'" }, execCtx);
+      assert.equal(fail.isError, true);
+      assert.equal(fail.details?.exitCode, 7);
 
-    // P0: Pipelines (`2>&1 | Select-Object -Last N` and `2>&1 | Out-String`) MUST NOT mask native failures or emit CLIXML!
-    const pipeSelect = await ctx.tools.execute(
-      "shell",
-      {
-        command: `node -e "console.log('line1'); console.error('err2'); process.exit(2)" 2>&1 | Select-Object -Last 3`,
-      },
-      execCtx,
-    );
-    assert.equal(pipeSelect.isError, true);
-    assert.equal(pipeSelect.details?.exitCode, 2);
-    const pipeSelectText = pipeSelect.content[0]?.type === "text" ? pipeSelect.content[0].text : "";
-    assert.equal(pipeSelectText.includes("CLIXML"), false);
-    assert.equal(pipeSelectText.includes("\uFFFD"), false);
+      // P0: Trailing PowerShell statements after a failing native command MUST NOT swallow `$LASTEXITCODE`!
+      const maskedByStmt = await ctx.tools.execute(
+        "shell",
+        { command: "cmd /c 'exit 5'; Write-Output 'THIS LINE STILL RAN'" },
+        execCtx,
+      );
+      assert.equal(maskedByStmt.isError, true);
+      assert.equal(maskedByStmt.details?.exitCode, 5);
+      assert.ok(
+        maskedByStmt.content[0]?.type === "text" && maskedByStmt.content[0].text.includes("THIS LINE STILL RAN"),
+      );
 
-    const pipeOutStr = await ctx.tools.execute(
-      "shell",
-      { command: `node -e "console.error('boom'); process.exit(3)" 2>&1 | Out-String` },
-      execCtx,
-    );
-    assert.equal(pipeOutStr.isError, true);
-    assert.equal(pipeOutStr.details?.exitCode, 3);
+      // P0: Pipelines (`2>&1 | Select-Object -Last N` and `2>&1 | Out-String`) MUST NOT mask native failures or emit CLIXML!
+      const pipeSelect = await ctx.tools.execute(
+        "shell",
+        {
+          command: `node -e "console.log('line1'); console.error('err2'); process.exit(2)" 2>&1 | Select-Object -Last 3`,
+        },
+        execCtx,
+      );
+      assert.equal(pipeSelect.isError, true);
+      assert.equal(pipeSelect.details?.exitCode, 2);
+      const pipeSelectText = pipeSelect.content[0]?.type === "text" ? pipeSelect.content[0].text : "";
+      assert.equal(pipeSelectText.includes("CLIXML"), false);
+      assert.equal(pipeSelectText.includes("\uFFFD"), false);
 
-    // Explicit `exit 0` overrides a prior failing native exit code intentionally.
-    const explicitZero = await ctx.tools.execute("shell", { command: "cmd /c 'exit 1'; exit 0" }, execCtx);
-    assert.equal(explicitZero.isError, false);
-    assert.equal(explicitZero.details?.exitCode, 0);
+      const pipeOutStr = await ctx.tools.execute(
+        "shell",
+        { command: `node -e "console.error('boom'); process.exit(3)" 2>&1 | Out-String` },
+        execCtx,
+      );
+      assert.equal(pipeOutStr.isError, true);
+      assert.equal(pipeOutStr.details?.exitCode, 3);
 
-    // P1: Native command writing UTF-8 Chinese stderr and exiting 0 must stay exit 0 with zero CLIXML or mojibake!
-    const stderrWarn = await ctx.tools.execute(
-      "shell",
-      { command: `node -e "process.stderr.write('中文警告测试\\n'); process.exit(0)" 2>&1` },
-      execCtx,
-    );
-    assert.equal(stderrWarn.isError, false);
-    assert.equal(stderrWarn.details?.exitCode, 0);
-    const stderrWarnText = stderrWarn.content[0]?.type === "text" ? stderrWarn.content[0].text : "";
-    assert.ok(stderrWarnText.includes("中文警告测试"));
-    assert.equal(stderrWarnText.includes("CLIXML"), false);
-    assert.equal(stderrWarnText.includes("\uFFFD"), false);
+      // Explicit `exit 0` overrides a prior failing native exit code intentionally.
+      const explicitZero = await ctx.tools.execute("shell", { command: "cmd /c 'exit 1'; exit 0" }, execCtx);
+      assert.equal(explicitZero.isError, false);
+      assert.equal(explicitZero.details?.exitCode, 0);
 
-    // P2: `Write-Error` reports non-zero exit with clean Chinese message and ZERO harness wrapper script leak!
-    const writeErr = await ctx.tools.execute("shell", { command: `Write-Error "中文错误信息测试"` }, execCtx);
-    assert.equal(writeErr.isError, true);
-    assert.equal(writeErr.details?.exitCode, 1);
-    const writeErrText = writeErr.content[0]?.type === "text" ? writeErr.content[0].text : "";
-    assert.ok(writeErrText.includes("中文错误信息测试"));
-    assert.equal(writeErrText.includes("CLIXML"), false);
-    assert.equal(writeErrText.includes("$ErrorActionPreference"), false);
-    assert.equal(writeErrText.includes("__sokami_"), false);
+      // P1: Native command writing UTF-8 Chinese stderr and exiting 0 must stay exit 0 with zero CLIXML or mojibake!
+      const stderrWarn = await ctx.tools.execute(
+        "shell",
+        { command: `node -e "process.stderr.write('中文警告测试\\n'); process.exit(0)" 2>&1` },
+        execCtx,
+      );
+      assert.equal(stderrWarn.isError, false);
+      assert.equal(stderrWarn.details?.exitCode, 0);
+      const stderrWarnText = stderrWarn.content[0]?.type === "text" ? stderrWarn.content[0].text : "";
+      assert.ok(stderrWarnText.includes("中文警告测试"));
+      assert.equal(stderrWarnText.includes("CLIXML"), false);
+      assert.equal(stderrWarnText.includes("\uFFFD"), false);
 
-    // P1: On Windows PowerShell 5.1, `&&` parse error outputs clean UTF-8 (no CLIXML/mojibake) + actionable PS 5.1 hint.
-    if (active.kind === "powershell") {
-      const andAndErr = await ctx.tools.execute("shell", { command: "echo a && echo b" }, execCtx);
-      assert.equal(andAndErr.isError, true);
-      assert.equal(andAndErr.details?.exitCode, 1);
-      const andAndText = andAndErr.content[0]?.type === "text" ? andAndErr.content[0].text : "";
-      assert.equal(andAndText.includes("CLIXML"), false);
-      assert.equal(andAndText.includes("\uFFFD"), false);
-      assert.ok(andAndText.includes("Windows PowerShell 5.1"));
+      // P2: `Write-Error` reports non-zero exit with clean Chinese message and ZERO harness wrapper script leak!
+      const writeErr = await ctx.tools.execute("shell", { command: `Write-Error "中文错误信息测试"` }, execCtx);
+      assert.equal(writeErr.isError, true);
+      assert.equal(writeErr.details?.exitCode, 1);
+      const writeErrText = writeErr.content[0]?.type === "text" ? writeErr.content[0].text : "";
+      assert.ok(writeErrText.includes("中文错误信息测试"));
+      assert.equal(writeErrText.includes("CLIXML"), false);
+      assert.equal(writeErrText.includes("$ErrorActionPreference"), false);
+      assert.equal(writeErrText.includes("__sokami_"), false);
+
+      // P1: On Windows PowerShell 5.1, `&&` parse error outputs clean UTF-8 (no CLIXML/mojibake) + actionable PS 5.1 hint.
+      if (active.kind === "powershell") {
+        const andAndErr = await ctx.tools.execute("shell", { command: "echo a && echo b" }, execCtx);
+        assert.equal(andAndErr.isError, true);
+        assert.equal(andAndErr.details?.exitCode, 1);
+        const andAndText = andAndErr.content[0]?.type === "text" ? andAndErr.content[0].text : "";
+        assert.equal(andAndText.includes("CLIXML"), false);
+        assert.equal(andAndText.includes("\uFFFD"), false);
+        assert.ok(andAndText.includes("Windows PowerShell 5.1"));
+      }
+
+      // Top-level `param()` and >8 KB commands execute cleanly via the two-file UTF-8-BOM runner.
+      const paramRes = await ctx.tools.execute(
+        "shell",
+        { command: `param($x = 'PARAM_OK'); Write-Output $x` },
+        execCtx,
+      );
+      assert.equal(paramRes.isError, false);
+      assert.ok(paramRes.content[0]?.type === "text" && paramRes.content[0].text.includes("PARAM_OK"));
+
+      const bigPad = "x".repeat(9000);
+      const bigRes = await ctx.tools.execute("shell", { command: `# ${bigPad}\nWrite-Output 'BIG_OK'` }, execCtx);
+      assert.equal(bigRes.isError, false);
+      assert.ok(bigRes.content[0]?.type === "text" && bigRes.content[0].text.includes("BIG_OK"));
+    } else {
+      const ok = await ctx.tools.execute("shell", { command: "printf '%s\\n' '你好 Sokami'" }, execCtx);
+      assert.equal(ok.isError, false);
+      const okText = ok.content[0]?.type === "text" ? ok.content[0].text : "";
+      assert.ok(okText.includes("你好 Sokami"));
+      assert.equal(okText.includes("\uFFFD"), false);
+
+      const fail = await ctx.tools.execute("shell", { command: "exit 7" }, execCtx);
+      assert.equal(fail.isError, true);
+      assert.equal(fail.details?.exitCode, 7);
+
+      const pipeFail = await ctx.tools.execute(
+        "shell",
+        {
+          command: `set -o pipefail; "${process.execPath}" -e "console.log('line1'); console.error('err2'); process.exit(2)" 2>&1 | tail -n 3`,
+        },
+        execCtx,
+      );
+      assert.equal(pipeFail.isError, true);
+      assert.equal(pipeFail.details?.exitCode, 2);
+
+      const explicitZero = await ctx.tools.execute("shell", { command: "(exit 1); exit 0" }, execCtx);
+      assert.equal(explicitZero.isError, false);
+      assert.equal(explicitZero.details?.exitCode, 0);
+
+      const stderrWarn = await ctx.tools.execute(
+        "shell",
+        { command: `"${process.execPath}" -e "process.stderr.write('中文警告测试\\n'); process.exit(0)" 2>&1` },
+        execCtx,
+      );
+      assert.equal(stderrWarn.isError, false);
+      assert.equal(stderrWarn.details?.exitCode, 0);
+      const stderrWarnText = stderrWarn.content[0]?.type === "text" ? stderrWarn.content[0].text : "";
+      assert.ok(stderrWarnText.includes("中文警告测试"));
+      assert.equal(stderrWarnText.includes("\uFFFD"), false);
+
+      const bigPad = "x".repeat(9000);
+      const bigRes = await ctx.tools.execute("shell", { command: `# ${bigPad}\nprintf 'BIG_OK\\n'` }, execCtx);
+      assert.equal(bigRes.isError, false);
+      assert.ok(bigRes.content[0]?.type === "text" && bigRes.content[0].text.includes("BIG_OK"));
     }
-
-    // Top-level `param()` and >8 KB commands execute cleanly via the two-file UTF-8-BOM runner.
-    const paramRes = await ctx.tools.execute("shell", { command: `param($x = 'PARAM_OK'); Write-Output $x` }, execCtx);
-    assert.equal(paramRes.isError, false);
-    assert.ok(paramRes.content[0]?.type === "text" && paramRes.content[0].text.includes("PARAM_OK"));
-
-    const bigPad = "x".repeat(9000);
-    const bigRes = await ctx.tools.execute("shell", { command: `# ${bigPad}\nWrite-Output 'BIG_OK'` }, execCtx);
-    assert.equal(bigRes.isError, false);
-    assert.ok(bigRes.content[0]?.type === "text" && bigRes.content[0].text.includes("BIG_OK"));
   } finally {
     await ctx.fiber.dispose();
   }
@@ -163,7 +213,11 @@ test("long-running command auto-promotes to a background job and shell_kill term
 
   try {
     // Spawn a grandchild node process, print its PID, and sleep so foreground timeout triggers auto-backgrounding.
-    const cmd = `$gc = Start-Process -FilePath '${process.execPath}' -ArgumentList '-e','setTimeout(()=>{},60000)' -PassThru -WindowStyle Hidden; Write-Output "GC_PID=$($gc.Id)"; Start-Sleep -Seconds 60`;
+    const active = shellPlugin.describeActiveShell("auto");
+    const isPowerShell = active.kind === "powershell" || active.kind === "pwsh";
+    const cmd = isPowerShell
+      ? `$gc = Start-Process -FilePath '${process.execPath}' -ArgumentList '-e','setTimeout(()=>{},60000)' -PassThru -WindowStyle Hidden; Write-Output "GC_PID=$($gc.Id)"; Start-Sleep -Seconds 60`
+      : `"${process.execPath}" -e "setTimeout(()=>{},60000)" & printf 'GC_PID=%s\\n' "$!"; sleep 60`;
     const res = await ctx.tools.execute("shell", { command: cmd, timeoutMs: 2500 }, execCtx);
     assert.equal(res.isError, false);
     assert.equal(res.details?.backgrounded, true);
@@ -215,7 +269,9 @@ test("shell_wait yields immediately on steerSignal while leaving the background 
   };
 
   try {
-    const started = await ctx.tools.execute("shell", { command: "Start-Sleep -Seconds 30", background: true }, execCtx);
+    const active = shellPlugin.describeActiveShell("auto");
+    const sleepCmd = active.kind === "powershell" || active.kind === "pwsh" ? "Start-Sleep -Seconds 30" : "sleep 30";
+    const started = await ctx.tools.execute("shell", { command: sleepCmd, background: true }, execCtx);
     assert.equal(started.isError, false);
     const jobId = String(started.details?.jobId ?? "");
     assert.ok(jobId.startsWith("job_"));
@@ -305,10 +361,12 @@ test("ShellJobManager supports promoteCall, throttled live job updates, readOutp
     assert.equal(manager.get(promoted.id), undefined);
 
     // 2. killCall terminates a single foreground call cleanly as aborted.
+    const active = shellPlugin.describeActiveShell("auto");
+    const sleepCmd = active.kind === "powershell" || active.kind === "pwsh" ? "Start-Sleep -Seconds 30" : "sleep 30";
     const killPromise = manager.run({
       sessionId,
       callId: "call_kill_fg",
-      command: "Start-Sleep -Seconds 30",
+      command: sleepCmd,
       cwd: tmpdir(),
       preference: "auto",
       autoBackgroundMs: 30_000,

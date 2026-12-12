@@ -9,10 +9,11 @@ import { test } from "node:test";
 import { Context } from "@deepseek-ai/cordis";
 import { newId } from "@sokami/contracts";
 import * as toolsPlugin from "./index.ts";
-import { truncateTextHeadTail } from "./offload.ts";
+import { applyOutputBudget, truncateTextHeadTail } from "./offload.ts";
 import {
   classifyProtectedPath,
   isPathWithinRoot,
+  parseWslUncPath,
   stripWindowsExtendedPrefix,
   validateAndResolvePath,
 } from "./path-guard.ts";
@@ -62,6 +63,32 @@ test("Windows path-guard blocks NUL, mixed-slash device paths, UNC, drive-relati
     path: "C:\\work\\repo\\a.ts",
     blockedDevice: false,
   });
+
+  // Controlled WSL2 paths (`\\wsl.localhost\<distro>\...`) normalize `..`, reject leading-hyphen distro names,
+  // are accepted when baseDir itself is a WSL workspace (or allowUnc is set), and stay blocked from non-WSL workspaces.
+  assert.deepEqual(parseWslUncPath("\\\\wsl.localhost\\Ubuntu-24.04\\home\\dev\\repo"), {
+    distro: "Ubuntu-24.04",
+    linuxPath: "/home/dev/repo",
+    canonicalPrefix: "\\\\wsl.localhost\\Ubuntu-24.04",
+  });
+  assert.deepEqual(parseWslUncPath("\\\\wsl.localhost\\Ubuntu\\home\\dev\\..\\..\\etc\\passwd"), {
+    distro: "Ubuntu",
+    linuxPath: "/etc/passwd",
+    canonicalPrefix: "\\\\wsl.localhost\\Ubuntu",
+  });
+  assert.equal(parseWslUncPath("\\\\wsl.localhost\\--exec\\home"), null);
+  assert.equal(parseWslUncPath("\\\\evil-server\\share\\file.txt"), null);
+  const wslFromWindows = validateAndResolvePath("\\\\wsl.localhost\\Ubuntu\\home\\dev\\app.ts", base, {
+    platform: "win32",
+  });
+  assert.equal(wslFromWindows.ok, false);
+  if (!wslFromWindows.ok) assert.equal(wslFromWindows.reason, "unc_not_allowed");
+  const wslFromWslBase = validateAndResolvePath(
+    "\\\\wsl.localhost\\Ubuntu\\home\\dev\\app.ts",
+    "\\\\wsl.localhost\\Ubuntu\\home\\dev",
+    { platform: "win32" },
+  );
+  assert.equal(wslFromWslBase.ok, true);
 });
 
 test("Windows path-guard enforces realpath containment, dangling symlinks, junctions and ~/.sokami scratch workspace", () => {
@@ -383,4 +410,82 @@ test("ToolService supports session-scoped dynamic providers and monotone pre-gua
   disposePreGuard();
   disposeDyn();
   await ctx.fiber.dispose();
+});
+
+test("applyOutputBudget replaces >4 KiB indexed outputs with compact digest and honors Lost-Bet passthrough up to 16 KiB", async () => {
+  const ses = newId("ses");
+  const lostBets = new Set<string>();
+  const handles: string[] = [];
+  const indexer = {
+    indexToolOutput: (input: {
+      readonly handleId: string;
+      readonly sessionId: typeof ses;
+      readonly toolName: string;
+      readonly callId: string;
+      readonly text: string;
+      readonly createdAt: number;
+    }) => {
+      handles.push(input.handleId);
+      return {
+        handleId: input.handleId,
+        totalBytes: Buffer.byteLength(input.text, "utf8"),
+        chunkCount: 2,
+        unitCount: 20,
+        shapeDigest: "120 lines, 1 rare: ERROR needle",
+      };
+    },
+    hasLostBet: (_sessionId: typeof ses, toolKey: string) => lostBets.has(toolKey),
+    markLostBet: (_sessionId: typeof ses, toolKey: string) => {
+      lostBets.add(toolKey);
+    },
+  };
+
+  // 8 KiB output (> 4 KiB trigger, <= 16 KiB Lost-Bet cap, <= 32 KiB default maxBytes)
+  const payload = Array.from({ length: 100 }, (_, i) => `row-${i}: ${"x".repeat(70)}`).join("\n");
+  assert.ok(Buffer.byteLength(payload, "utf8") > 4096 && Buffer.byteLength(payload, "utf8") < 16_384);
+
+  // Before Lost-Bet: replaced with compact preview + shapeDigest + tool_output_search hint
+  const compact = await applyOutputBudget(
+    { content: [{ type: "text", text: payload }], isError: false },
+    {
+      outputIndexer: indexer,
+      sessionId: ses,
+      toolName: "shell",
+      callId: "very-long-provider-call-id-prefix-000000001",
+    },
+  );
+  assert.equal(compact.truncated, true);
+  const compactText = compact.content[0]?.type === "text" ? compact.content[0].text : "";
+  assert.ok(Buffer.byteLength(compactText, "utf8") < 3500);
+  assert.match(compactText, /Shape digest:/);
+  assert.match(compactText, /tool_output_search/);
+
+  // Long callIds sharing the first 24 chars MUST produce distinct hashed handleIds
+  await applyOutputBudget(
+    { content: [{ type: "text", text: payload }], isError: false },
+    {
+      outputIndexer: indexer,
+      sessionId: ses,
+      toolName: "shell",
+      callId: "very-long-provider-call-id-prefix-000000002",
+    },
+  );
+  assert.equal(handles.length, 2);
+  assert.notEqual(handles[0], handles[1]);
+
+  // After Lost-Bet is active: same 8 KiB output passes through intact!
+  lostBets.add("shell");
+  const passthrough = await applyOutputBudget(
+    { content: [{ type: "text", text: payload }], isError: false },
+    {
+      outputIndexer: indexer,
+      sessionId: ses,
+      toolName: "shell",
+      callId: "call_after_lost_bet",
+    },
+  );
+  assert.equal(passthrough.truncated, undefined);
+  const passText = passthrough.content[0]?.type === "text" ? passthrough.content[0].text : "";
+  assert.ok(passText.includes("row-50:"));
+  assert.match(passText, /Lost-Bet passthrough/);
 });

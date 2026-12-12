@@ -20,6 +20,7 @@ import {
   type ToolExecutionContext,
   type ToolGuard,
   type ToolHookContextEntry,
+  type ToolOutputIndexer,
   type ToolPostExecuteHook,
   type ToolPreExecuteHook,
   type ToolPreGuardHook,
@@ -37,6 +38,7 @@ export class ToolService extends Service {
   private readonly preHooks: ToolPreExecuteHook[] = [];
   private readonly postHooks: ToolPostExecuteHook[] = [];
   private resources: Pick<ResourceService, "createFromBuffer" | "getBlobPath"> | undefined;
+  private outputIndexer: ToolOutputIndexer | undefined;
 
   constructor(ctx: Context, resources?: Pick<ResourceService, "createFromBuffer" | "getBlobPath">) {
     super(ctx, "tools");
@@ -46,6 +48,16 @@ export class ToolService extends Service {
   /** Attaches or clears the optional resource store used for offloading oversized tool outputs. */
   setResources(resources: Pick<ResourceService, "createFromBuffer" | "getBlobPath"> | undefined): void {
     this.resources = resources;
+  }
+
+  /** Registers an optional FTS5 tool-output indexer (disposable effect) consumed by `applyOutputBudget`. */
+  registerOutputIndexer(indexer: ToolOutputIndexer): () => void {
+    return this.ctx.effect(() => {
+      this.outputIndexer = indexer;
+      return () => {
+        if (this.outputIndexer === indexer) this.outputIndexer = undefined;
+      };
+    });
   }
 
   /** Registers one tool definition as a disposable effect on the caller's context. */
@@ -377,6 +389,7 @@ export class ToolService extends Service {
 
     return applyOutputBudget(rawResult, {
       ...(this.resources === undefined ? {} : { resources: this.resources }),
+      ...(this.outputIndexer === undefined ? {} : { outputIndexer: this.outputIndexer }),
       sessionId: execCtx.sessionId,
       toolName: name,
       callId: execCtx.callId,

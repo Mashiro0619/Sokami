@@ -100,7 +100,7 @@ export function createShellTools(deps: ShellToolsDeps): ToolDefinition[] {
     describeTarget(args, cwd) {
       const command = typeof args.command === "string" ? args.command : "";
       const targetCwd = typeof args.cwd === "string" ? args.cwd : cwd;
-      const active = describeActiveShell(deps.getPreference());
+      const active = describeActiveShell(deps.getPreference(), targetCwd);
       return {
         kind: "shell_command",
         command,
@@ -128,6 +128,7 @@ export function createShellTools(deps: ShellToolsDeps): ToolDefinition[] {
         callId: ctx.callId,
         command: parsed.data.command,
         cwd: validatedCwd.realPath,
+        workspaceRoot: ctx.workspaceRoot,
         preference: deps.getPreference(),
         loadProfile: deps.getLoadProfile?.() === true,
         autoBackgroundMs: autoBgMs,

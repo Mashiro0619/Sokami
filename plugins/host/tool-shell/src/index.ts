@@ -6,6 +6,7 @@ import { type BackgroundJobId, isId, type ParamsOf, type SessionId, SokamiError 
 // Type only: brings in injected Host service declarations.
 import type {} from "@sokami/host-platform";
 import type {} from "@sokami/host-rpc";
+import type { SandboxService } from "@sokami/host-sandbox";
 import type {} from "@sokami/host-sessions";
 import type {} from "@sokami/host-settings";
 import type {} from "@sokami/host-tools";
@@ -51,6 +52,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   let notifyJobUpdated = (_job: BackgroundJobInfo): void => {};
   let notifyJobRemoved = (_jobId: BackgroundJobId): void => {};
   let notifyActivity = (): void => {};
+  let sandbox: Pick<SandboxService, "prepareShellExecution" | "getOrCreateSessionTempDir"> | undefined;
 
   const jobs: ShellJobManager = createShellJobManager({
     now: Date.now,
@@ -62,7 +64,19 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       notifyJobRemoved(jobId);
       notifyActivity();
     },
+    getSandbox: () => sandbox,
     warn: (message, fields) => ctx.logger.warn(message, fields),
+  });
+
+  ctx.plugin({
+    name: "tool-shell-sandbox",
+    inject: ["sandbox"],
+    apply(inner: Context) {
+      sandbox = inner.sandbox;
+      inner.effect(() => () => {
+        sandbox = undefined;
+      });
+    },
   });
 
   ctx.plugin({

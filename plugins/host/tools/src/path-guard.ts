@@ -89,6 +89,29 @@ export function isUncPath(raw: string): boolean {
   return /^[\\/]{2}[^\\/?.\s]/.test(raw);
 }
 
+const WSL_DISTRO_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
+
+/**
+ * Parses a controlled WSL2 UNC path (`\\wsl.localhost\<distro>\...` or `\\wsl$\<distro>\...`).
+ * Rejects leading-hyphen / malformed distro names, normalizes POSIX `..` segments, and NEVER matches generic SMB shares.
+ */
+export function parseWslUncPath(
+  raw: string,
+): { readonly distro: string; readonly linuxPath: string; readonly canonicalPrefix: string } | null {
+  const m = /^[\\/]{2}(?:wsl\.localhost|wsl\$)[\\/]([^\\/]+)(?:[\\/](.*))?$/iu.exec(raw);
+  if (m === null) return null;
+  const distro = m[1] ?? "";
+  if (!WSL_DISTRO_NAME_RE.test(distro) || distro === "." || distro === "..") return null;
+  const rawRest = (m[2] ?? "").replace(/\\/gu, "/");
+  const normalized = posix.normalize(`/${rawRest}`).replace(/\/+$/u, "");
+  const linuxPath = normalized === "" ? "/" : normalized;
+  return {
+    distro,
+    linuxPath,
+    canonicalPrefix: `\\\\wsl.localhost\\${distro}`,
+  };
+}
+
 /** True when `raw` is a Windows drive-relative path such as `\foo`, `/foo`, or `C:foo`. */
 export function isWindowsDriveRelative(raw: string): boolean {
   if (/^[a-z]:(?![\\/])/i.test(raw)) return true;
@@ -217,6 +240,7 @@ export function validateAndResolvePath(
   const platform = options.platform ?? process.platform;
   const api = pathApi(platform);
   const allowUnc = options.allowUnc ?? false;
+  const allowWslUnc = allowUnc || (platform === "win32" && parseWslUncPath(baseDir) !== null);
   if (rawPath.includes("\0")) {
     return { ok: false, reason: "nul_byte", message: "Path must not contain NUL bytes" };
   }
@@ -232,7 +256,8 @@ export function validateAndResolvePath(
     }
     candidate = stripped.path;
     if (isUncPath(candidate)) {
-      if (!allowUnc) {
+      const wsl = parseWslUncPath(candidate);
+      if (!allowUnc && !(allowWslUnc && wsl !== null)) {
         return { ok: false, reason: "unc_not_allowed", message: `UNC network path is not allowed: "${rawPath}"` };
       }
     } else if (isWindowsDriveRelative(candidate)) {
@@ -252,7 +277,7 @@ export function validateAndResolvePath(
       return { ok: false, reason: "device_path", message: `Win32 device path is not allowed: "${rawPath}"` };
     }
     lexicalPath = postStrip.path;
-    if (!allowUnc && isUncPath(lexicalPath)) {
+    if (!allowUnc && isUncPath(lexicalPath) && !(allowWslUnc && parseWslUncPath(lexicalPath) !== null)) {
       return { ok: false, reason: "unc_not_allowed", message: `UNC network path is not allowed: "${lexicalPath}"` };
     }
     const segCheck = validateWindowsSegments(lexicalPath);
@@ -272,7 +297,7 @@ export function validateAndResolvePath(
   const realPath = realStrip.path;
 
   if (platform === "win32") {
-    if (!allowUnc && isUncPath(realPath)) {
+    if (!allowUnc && isUncPath(realPath) && !(allowWslUnc && parseWslUncPath(realPath) !== null)) {
       return {
         ok: false,
         reason: "unc_not_allowed",
@@ -442,8 +467,8 @@ export function classifyProtectedPath(
     for (let i = 0; i < segments.length; i++) {
       const seg = segments[i] ?? "";
       const isLast = i === segments.length - 1;
-      if (seg === ".git") {
-        return { protected: true, category: "vcs", reason: "Target accesses .git repository metadata" };
+      if (seg === ".git" || (isLast && (seg === ".gitmodules" || seg === ".gitconfig"))) {
+        return { protected: true, category: "vcs", reason: `Target accesses VCS metadata "${seg}"` };
       }
       if (AGENT_CONFIG_NAMES.has(seg)) {
         return { protected: true, category: "agent_config", reason: `Target accesses agent configuration "${seg}"` };

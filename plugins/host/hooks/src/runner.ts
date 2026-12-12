@@ -3,6 +3,7 @@
 
 import { spawn } from "node:child_process";
 import { type JsonObject, newId, type SessionId } from "@sokami/contracts";
+import type { SandboxService } from "@sokami/host-sandbox";
 import { attachProcessTreeGuard, type ProcessTreeGuard, scrubbedChildEnv } from "@sokami/process-tree";
 import { expandHookCommandVars, hasHookProjectDirVar } from "./config.ts";
 import type { HookEventName, HookRule, HookRunRecord, HookSource } from "./protocol.ts";
@@ -193,16 +194,17 @@ function parseStdoutJson(
 }
 
 /** Runs one command hook rule synchronously (awaited) or in background when `rule.async === true`. */
-export function runHookCommand(options: {
+export async function runHookCommand(options: {
   rule: HookRule;
   source: HookSource;
   payload: HookExecutionPayload;
   signal?: AbortSignal;
   activeGuards?: Set<ProcessTreeGuard>;
+  sandbox?: Pick<SandboxService, "prepareProcessExecution" | "getMode">;
   onAsyncCompleted?: (record: HookRunRecord) => void;
   warn?: (message: string, fields: Record<string, unknown>) => void;
 }): Promise<HookExecResult> {
-  const { rule, source, payload, signal, activeGuards, onAsyncCompleted, warn } = options;
+  const { rule, source, payload, signal, activeGuards, sandbox, onAsyncCompleted, warn } = options;
   const runId = newId("hok", Date.now());
   const startedAt = Date.now();
   const timeoutSec = Math.min(MAX_TIMEOUT_SEC, Math.max(1, rule.timeoutSec ?? DEFAULT_TIMEOUT_SEC));
@@ -239,14 +241,74 @@ export function runHookCommand(options: {
     hasHookProjectDirVar(rule.command);
   const command = expandHookCommandVars(rule.command, effectiveProjectDir);
 
-  const env = scrubbedChildEnv({
+  const baseEnv: Record<string, string> = {
     SOKAMI_HOOK_EVENT: payload.event,
     ...(effectiveProjectDir !== undefined
       ? { SOKAMI_PROJECT_DIR: effectiveProjectDir, CLAUDE_PROJECT_DIR: effectiveProjectDir }
       : {}),
     ...(payload.sessionId !== undefined ? { SOKAMI_SESSION_ID: payload.sessionId } : {}),
     ...(payload.toolName !== undefined ? { SOKAMI_TOOL_NAME: payload.toolName } : {}),
-  });
+  };
+
+  const spawnCwd = payload.cwd ?? payload.projectDir ?? process.cwd();
+  let sandboxWrapped:
+    | {
+        readonly executable: string;
+        readonly args: string[];
+        readonly extraEnv: Record<string, string>;
+        readonly cleanup?: () => void;
+      }
+    | undefined;
+  if (sandbox !== undefined && sandbox.getMode() !== "off") {
+    try {
+      const shellExe = process.platform === "win32" ? (process.env.COMSPEC ?? "cmd.exe") : "/bin/sh";
+      const shellArgs =
+        process.platform === "win32"
+          ? usesDelayedWinVar
+            ? ["/d", "/v:on", "/s", "/c", `"${command}"`]
+            : ["/d", "/s", "/c", `"${command}"`]
+          : ["-c", command];
+      const prepared = await sandbox.prepareProcessExecution({
+        scopeKey: `hook_${runId}`,
+        workspaceRoot: effectiveProjectDir ?? spawnCwd,
+        executable: shellExe,
+        args: shellArgs,
+      });
+      sandboxWrapped = prepared;
+      Object.assign(baseEnv, prepared.extraEnv);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      warn?.("hook sandbox preparation failed; blocking hook execution (fail-closed)", {
+        runId,
+        error: msg,
+      });
+      const reason = `Sandbox blocked hook execution: ${msg}`;
+      const record: HookRunRecord = {
+        ...baseRecord,
+        durationMs: Math.max(0, Date.now() - startedAt),
+        exitCode: null,
+        outcome: "error",
+        decision: "deny",
+        reason,
+      };
+      return { record, output: { decision: "deny", reason }, blocked: true };
+    }
+  }
+  if (signal?.aborted) {
+    sandboxWrapped?.cleanup?.();
+    const reason = "Hook aborted";
+    const record: HookRunRecord = {
+      ...baseRecord,
+      durationMs: Math.max(0, Date.now() - startedAt),
+      exitCode: null,
+      outcome: "error",
+      decision: "deny",
+      reason,
+    };
+    return { record, output: { decision: "deny", reason }, blocked: true };
+  }
+
+  const env = scrubbedChildEnv(baseEnv);
 
   const execPromise = new Promise<HookExecResult>((resolve) => {
     let settled = false;
@@ -258,24 +320,33 @@ export function runHookCommand(options: {
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
 
-    const spawnCwd = payload.cwd ?? payload.projectDir ?? process.cwd();
-    const child = usesDelayedWinVar
-      ? spawn(process.env.COMSPEC ?? "cmd.exe", ["/d", "/v:on", "/s", "/c", `"${command}"`], {
-          cwd: spawnCwd,
-          env,
-          shell: false,
-          windowsVerbatimArguments: true,
-          windowsHide: true,
-          stdio: ["pipe", "pipe", "pipe"],
-        })
-      : spawn(command, {
-          cwd: spawnCwd,
-          env,
-          shell: true,
-          detached: process.platform !== "win32",
-          windowsHide: true,
-          stdio: ["pipe", "pipe", "pipe"],
-        });
+    const child =
+      sandboxWrapped !== undefined
+        ? spawn(sandboxWrapped.executable, sandboxWrapped.args, {
+            cwd: spawnCwd,
+            env,
+            shell: false,
+            detached: process.platform !== "win32",
+            windowsHide: true,
+            stdio: ["pipe", "pipe", "pipe"],
+          })
+        : usesDelayedWinVar
+          ? spawn(process.env.COMSPEC ?? "cmd.exe", ["/d", "/v:on", "/s", "/c", `"${command}"`], {
+              cwd: spawnCwd,
+              env,
+              shell: false,
+              windowsVerbatimArguments: true,
+              windowsHide: true,
+              stdio: ["pipe", "pipe", "pipe"],
+            })
+          : spawn(command, {
+              cwd: spawnCwd,
+              env,
+              shell: true,
+              detached: process.platform !== "win32",
+              windowsHide: true,
+              stdio: ["pipe", "pipe", "pipe"],
+            });
 
     // Prevent unhandled async EPIPE errors when fast-exiting hooks close stdin early!
     child.stdin?.on("error", () => {});
@@ -294,6 +365,7 @@ export function runHookCommand(options: {
       } else {
         guard.close();
       }
+      sandboxWrapped?.cleanup?.();
 
       const durationMs = Math.max(0, Date.now() - startedAt);
       const stdoutText = Buffer.concat(stdoutChunks, stdoutBytes).toString("utf8");

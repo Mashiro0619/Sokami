@@ -3,7 +3,7 @@
 import { randomBytes } from "node:crypto";
 import { unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { SokamiError } from "@sokami/contracts";
 import { findExecutableOnPath, findGitBash } from "@sokami/process-tree";
 import { type ResolvedShellKind, ShellErrorCode, type ShellPreference } from "./protocol.ts";
@@ -46,10 +46,12 @@ export function buildPowerShellFileInvocation(
   command: string,
   loadProfile = false,
   cwd?: string,
+  tempDir?: string,
 ): { args: string[]; cleanup: () => void } {
   const token = randomBytes(8).toString("hex");
-  const userScriptPath = join(tmpdir(), `sokami-ps-cmd-${token}.ps1`);
-  const wrapperScriptPath = join(tmpdir(), `sokami-ps-run-${token}.ps1`);
+  const baseDir = tempDir !== undefined && tempDir !== "" ? tempDir : tmpdir();
+  const userScriptPath = join(baseDir, `sokami-ps-cmd-${token}.ps1`);
+  const wrapperScriptPath = join(baseDir, `sokami-ps-run-${token}.ps1`);
 
   // Append `$global:__sokami_ok = $?` on a fresh line so `& '<user.ps1>'` preserves the user script's own final `$?`
   // (which PowerShell otherwise resets to `$true` on non-terminating errors inside a child script call).
@@ -161,14 +163,29 @@ function detectShell(preference: ShellPreference, platform: NodeJS.Platform = pr
   return { kind: "powershell", executable: ps51, displayName: "Windows PowerShell 5.1" };
 }
 
+/** Parses a Windows WSL2 UNC path (`\\wsl.localhost\<distro>\...` or `\\wsl$\<distro>\...`) for `-d` / `--cd`. */
+export function parseWslCwd(cwd: string | undefined): { readonly distro: string; readonly linuxPath: string } | null {
+  if (cwd === undefined || cwd === "") return null;
+  const m = /^[\\/]{2}(?:wsl\.localhost|wsl\$)[\\/]([A-Za-z0-9][A-Za-z0-9._-]{0,63})(?:[\\/](.*))?$/iu.exec(cwd);
+  if (m === null) return null;
+  const distro = m[1] ?? "";
+  if (distro === "." || distro === "..") return null;
+  const rawRest = (m[2] ?? "").replace(/\\/gu, "/");
+  const normalized = posix.normalize(`/${rawRest}`).replace(/\/+$/u, "");
+  return { distro, linuxPath: normalized === "" ? "/" : normalized };
+}
+
 /** Detects the active shell binary and constructs process spawn arguments for `command`. */
 export function resolveShellInvocation(
   preference: ShellPreference,
   command: string,
   platform: NodeJS.Platform = process.platform,
-  options?: { loadProfile?: boolean; cwd?: string },
+  options?: { loadProfile?: boolean; cwd?: string; tempDir?: string },
 ): ShellInvocation {
-  const detected = detectShell(preference, platform);
+  const wslCwd = platform === "win32" ? parseWslCwd(options?.cwd) : null;
+  // Always route WSL2 UNC working directories through `wsl.exe -d <distro> --cd <linuxPath>` regardless of preference.
+  const effectivePref: ShellPreference = wslCwd !== null ? "wsl" : preference;
+  const detected = detectShell(effectivePref, platform);
   if (detected.kind === "bash") {
     return {
       kind: "bash",
@@ -179,14 +196,23 @@ export function resolveShellInvocation(
     };
   }
   if (detected.kind === "wsl") {
+    const wslArgs =
+      wslCwd !== null
+        ? ["-d", wslCwd.distro, "--cd", wslCwd.linuxPath, "--", "bash", "-lc", command]
+        : ["bash", "-lc", command];
     return {
       kind: "wsl",
       executable: detected.executable,
-      args: ["bash", "-lc", command],
-      displayName: detected.displayName,
+      args: wslArgs,
+      displayName: wslCwd !== null ? `WSL (${wslCwd.distro})` : detected.displayName,
     };
   }
-  const { args, cleanup } = buildPowerShellFileInvocation(command, options?.loadProfile === true, options?.cwd);
+  const { args, cleanup } = buildPowerShellFileInvocation(
+    command,
+    options?.loadProfile === true,
+    options?.cwd,
+    options?.tempDir,
+  );
   return {
     kind: detected.kind,
     executable: detected.executable,
@@ -197,10 +223,19 @@ export function resolveShellInvocation(
 }
 
 /** Returns a short cached summary of the currently resolved default shell with zero disk I/O. */
-export function describeActiveShell(preference: ShellPreference = "auto"): {
+export function describeActiveShell(
+  preference: ShellPreference = "auto",
+  cwd?: string,
+): {
   kind: ResolvedShellKind;
   displayName: string;
 } {
+  if (process.platform === "win32") {
+    const wslCwd = parseWslCwd(cwd);
+    if (wslCwd !== null) {
+      return { kind: "wsl", displayName: `WSL (${wslCwd.distro})` };
+    }
+  }
   try {
     const detected = detectShell(preference);
     return { kind: detected.kind, displayName: detected.displayName };

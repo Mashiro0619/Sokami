@@ -1,0 +1,28 @@
+{
+  "name": "@sokami/host-computer-use",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./protocol": "./src/protocol.ts"
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "4.1.0",
+    "@sokami/contracts": "workspace:*",
+    "@sokami/process-tree": "workspace:*",
+    "tar-stream": "3.3.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@sokami/host-models": "workspace:*",
+    "@sokami/host-permissions": "workspace:*",
+    "@sokami/host-platform": "workspace:*",
+    "@sokami/host-resources": "workspace:*",
+    "@sokami/host-rpc": "workspace:*",
+    "@sokami/host-sessions": "workspace:*",
+    "@sokami/host-settings": "workspace:*",
+    "@sokami/host-tools": "workspace:*",
+    "@types/tar-stream": "3.1.5"
+  }
+}

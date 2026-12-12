@@ -1,0 +1,440 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { gzipSync } from "node:zlib";
+import { Context } from "@deepseek-ai/cordis";
+import { newId, type SessionId } from "@sokami/contracts";
+import type { ResourceMeta } from "@sokami/host-resources/protocol";
+import type { SessionSummary } from "@sokami/host-sessions/protocol";
+import type { ToolExecutionContext } from "@sokami/host-tools";
+import tarStream from "tar-stream";
+import { buildAgentDesktopArgv, type ComputerUseBackend, parseAgentDesktopEnvelope } from "./backend.ts";
+import { defaultReleaseAssetName, installAgentDesktopBinary } from "./binary-manager.ts";
+import { evaluateTargetPolicy, extractSnapshotIdFromRef, normalizeWindowHandle } from "./policy.ts";
+import { ComputerUseService } from "./service.ts";
+
+async function makeTarGz(entries: ReadonlyArray<{ name: string; content: Buffer }>): Promise<Buffer> {
+  const pack = tarStream.pack();
+  const chunks: Buffer[] = [];
+  pack.on("data", (chunk: unknown) => {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array));
+  });
+  for (const entry of entries) {
+    pack.entry({ name: entry.name }, entry.content);
+  }
+  pack.finalize();
+  await new Promise<void>((resolve, reject) => {
+    pack.once("end", resolve);
+    pack.once("error", reject);
+  });
+  return gzipSync(Buffer.concat(chunks));
+}
+
+function makeExecCtx(sessionId: SessionId, modelSupportsImages = true): ToolExecutionContext {
+  return {
+    sessionId,
+    turnId: newId("trn"),
+    stepId: newId("stp"),
+    callId: "call_1",
+    projectId: null,
+    cwd: ".",
+    workspaceRoot: ".",
+    sokamiDataRoot: ".",
+    delegationDepth: 0,
+    modelSupportsImages,
+    signal: new AbortController().signal,
+    onDelta: () => {},
+  };
+}
+
+describe("@sokami/host-computer-use", () => {
+  it("builds CLI argv with --headed/--session and parses JSON envelopes cleanly", () => {
+    const argv = buildAgentDesktopArgv(["type", "@s1:e4", "--stdin"], {
+      sessionId: "ses_123",
+      agentId: "ses_123",
+      headed: true,
+    });
+    assert.deepEqual(argv, ["--headed", "--session", "ses_123", "--agent-id", "ses_123", "type", "@s1:e4", "--stdin"]);
+
+    const env = parseAgentDesktopEnvelope<{ ref_count: number }>(
+      'warn: banner\n{"ok":true,"command":"snapshot","data":{"ref_count":12}}\n',
+      "",
+      0,
+    );
+    assert.equal(env.ok, true);
+    assert.equal(env.data?.ref_count, 12);
+
+    assert.equal(extractSnapshotIdFromRef("@s8f3k2p9:e14"), "s8f3k2p9");
+    assert.equal(extractSnapshotIdFromRef("invalid"), null);
+  });
+
+  it("blocks Sokami self PID/HWND/w-<dec>/app, password managers, and Windows UAC prompts", () => {
+    const selfId = { pids: [4242, 4243], hwnds: ["0x0012a4f0"] };
+
+    assert.equal(normalizeWindowHandle("w-1221872"), "0x12a4f0");
+    assert.equal(evaluateTargetPolicy({ pid: 4242 }, selfId).category, "self");
+    assert.equal(evaluateTargetPolicy({ hwnd: "0x12A4F0" }, selfId).category, "self");
+    assert.equal(evaluateTargetPolicy({ hwnd: "w-1221872" }, selfId).category, "self");
+    assert.equal(evaluateTargetPolicy({ app: "Sokami.exe" }, selfId).category, "self");
+    assert.equal(evaluateTargetPolicy({ app: "1Password.exe" }, selfId).category, "credential_vault");
+    assert.equal(evaluateTargetPolicy({ app: "KeePassXC" }, selfId).category, "credential_vault");
+    assert.equal(evaluateTargetPolicy({ app: "Bitwarden" }, selfId).category, "credential_vault");
+    assert.equal(evaluateTargetPolicy({ app: "CredentialUIBroker.exe" }, selfId).category, "os_security");
+    assert.equal(evaluateTargetPolicy({ app: "consent.exe" }, selfId).category, "os_security");
+    assert.equal(evaluateTargetPolicy({ windowTitle: "User Account Control" }, selfId).blocked, true);
+    assert.equal(evaluateTargetPolicy({ app: "Notepad.exe", pid: 9999, hwnd: "w-9999" }, selfId).blocked, false);
+  });
+
+  it("exposes ZERO tools by default, enables 5 tools per-session in memory (inherited by child), escalates POLICY_DENIED to single-use --headed, and stages screenshots", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "sokami-cu-test-"));
+    const rootSession = newId("ses");
+    const childSession = newId("ses");
+    const calls: Array<{ args: readonly string[]; headed: boolean; stdin?: string }> = [];
+    let askDecision: "allow_once" | "deny" = "allow_once";
+    let askCalls = 0;
+
+    const backend: ComputerUseBackend = {
+      runCommand: async (args, opts) => {
+        calls.push({
+          args,
+          headed: opts.headed === true,
+          ...(opts.stdin !== undefined ? { stdin: opts.stdin } : {}),
+        });
+        const cmd = args[0];
+        if (cmd === "status") {
+          return {
+            ok: true,
+            data: {
+              version: "1.4.0",
+              permissions: {
+                accessibility: { state: "granted" },
+                screen_recording: { state: "denied" },
+              },
+            } as never,
+          };
+        }
+        if (cmd === "snapshot") {
+          return {
+            ok: true,
+            data: {
+              app: "Notepad",
+              window: { id: "w-34952", title: "Untitled - Notepad" },
+              snapshot_id: "s1234",
+              ref_count: 1,
+              tree: {
+                role: "window",
+                name: "Untitled - Notepad",
+                children: [{ role: "textbox", ref_id: "@s1234:e1" }],
+              },
+            } as never,
+          };
+        }
+        if (cmd === "press" && args[1] === "Alt+F4") {
+          return {
+            ok: false,
+            error: {
+              code: "POLICY_DENIED",
+              message: "Key combo 'Alt+F4' is blocked for safety; pass --force to override",
+              suggestion: "Pass --force only if the user asked for this key combo",
+            },
+          };
+        }
+        if (cmd === "click" && opts.headed !== true) {
+          return {
+            ok: false,
+            error: {
+              code: "POLICY_DENIED",
+              message: "Control does not support headless InvokePattern; pass --headed for physical click.",
+            },
+          };
+        }
+        if (cmd === "click" && opts.headed === true) {
+          return { ok: true, data: { clicked: true } as never };
+        }
+        if (cmd === "type" || cmd === "mouse-click" || cmd === "hover" || cmd === "press") {
+          return { ok: true, data: { ok: true } as never };
+        }
+        if (cmd === "screenshot") {
+          // 1x1 transparent PNG returned in upstream `data.data` field
+          const pngB64 =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+          return { ok: true, data: { data: pngB64, format: "png", width: 1, height: 1 } as never };
+        }
+        return { ok: true, data: [] as never };
+      },
+    };
+
+    const sessionsMap = new Map<SessionId, SessionSummary>([
+      [childSession, { id: childSession, parentSessionId: rootSession } as SessionSummary],
+    ]);
+    const stagedResources: ResourceMeta[] = [];
+
+    const service = new ComputerUseService(new Context(), {
+      dataDir,
+      backend,
+      getSelfIdentity: async () => ({ pids: [5555], hwnds: ["0x5555"] }),
+      getSessions: () => ({ getSummary: (id) => sessionsMap.get(id) }),
+      getPermissions: () => ({
+        askExternal: async () => {
+          askCalls += 1;
+          return { outcome: "selected", choiceId: askDecision };
+        },
+      }),
+      getResources: () => ({
+        createFromBuffer: async (input) => {
+          const meta: ResourceMeta = {
+            id: newId("res"),
+            sha256: "abc",
+            kind: input.kind,
+            mimeType: input.mimeType,
+            filename: input.filename ?? null,
+            sizeBytes: input.data.byteLength,
+            width: 1,
+            height: 1,
+            sessionId: input.sessionId ?? null,
+            meta: null,
+            createdAt: Date.now(),
+          };
+          stagedResources.push(meta);
+          return meta;
+        },
+        ensureImageVariant: async (_id) => ({
+          mimeType: "image/png",
+          width: 1,
+          height: 1,
+          sizeBytes: 3,
+          resized: false,
+          buffer: Buffer.from("png"),
+        }),
+        delete: async () => true,
+      }),
+      getSettings: () => undefined,
+      getRpc: () => undefined,
+    });
+
+    try {
+      // 1. Default OFF -> zero tools (no Prompt Cache pollution!).
+      assert.equal(service.buildToolsForSession({ sessionId: rootSession, projectId: null, cwd: "." }).length, 0);
+      assert.equal(service.getSessionGrant(rootSession).granted, false);
+
+      // 2. Grant in memory -> 5 tools appear for both root and child subagent.
+      service.setSessionGrant(rootSession, true);
+      const tools = service.buildToolsForSession({ sessionId: rootSession, projectId: null, cwd: "." });
+      assert.equal(tools.length, 5);
+      assert.equal(service.getSessionGrant(childSession).granted, true);
+      assert.equal(service.getSessionGrant(childSession).inherited, true);
+
+      const snapshotTool = tools.find((t) => t.name === "desktop_snapshot");
+      const actTool = tools.find((t) => t.name === "desktop_act");
+      const batchTool = tools.find((t) => t.name === "desktop_batch");
+      const shotTool = tools.find((t) => t.name === "desktop_screenshot");
+      assert.ok(snapshotTool && actTool && batchTool && shotTool);
+
+      // 3. Hard blocklist blocks 1Password before CLI is even invoked!
+      const blockedVault = await snapshotTool.execute({ app: "1Password" }, makeExecCtx(rootSession));
+      assert.equal(blockedVault.isError, true);
+      assert.equal(blockedVault.outcome, "denied");
+      assert.equal(calls.length, 0);
+
+      // 4. Snapshot Notepad succeeds & caches snapshot target.
+      const snapRes = await snapshotTool.execute({ app: "Notepad" }, makeExecCtx(rootSession));
+      assert.equal(snapRes.isError, false);
+
+      // 5. `type` pipes secret text via `--stdin`, NOT process argv!
+      const typeRes = await actTool.execute(
+        { action: "type", ref: "@s1234:e1", text: "super-secret-value" },
+        makeExecCtx(rootSession),
+      );
+      assert.equal(typeRes.isError, false);
+      const typeCall = calls.find((c) => c.args[0] === "type");
+      assert.equal(typeCall?.stdin, "super-secret-value");
+      assert.equal(typeCall?.args.includes("super-secret-value"), false);
+
+      // 6. POLICY_DENIED escalates via askExternal -> single-use `--headed` retry!
+      askDecision = "allow_once";
+      const clickOk = await actTool.execute({ action: "click", ref: "@s1234:e1" }, makeExecCtx(rootSession));
+      assert.equal(clickOk.isError, false);
+      assert.equal(askCalls, 1);
+      assert.equal(calls.filter((c) => c.args[0] === "click").length, 2);
+      assert.equal(calls.at(-1)?.headed, true);
+
+      // 7. Denied escalation fails closed without running `--headed`.
+      askDecision = "deny";
+      const clickDenied = await actTool.execute({ action: "click", ref: "@s1234:e1" }, makeExecCtx(rootSession));
+      assert.equal(clickDenied.isError, true);
+      assert.equal(clickDenied.outcome, "denied");
+      assert.equal(askCalls, 2);
+
+      // 7b. Blocked dangerous key chord does NOT prompt `--headed`, and `press` forwards `--app`/`--window-id`!
+      const dangerousKey = await actTool.execute(
+        { action: "press", key: "Alt+F4", app: "Notepad", windowId: "w-34952" },
+        makeExecCtx(rootSession),
+      );
+      assert.equal(dangerousKey.isError, true);
+      assert.equal(dangerousKey.outcome, "denied");
+      assert.equal(askCalls, 2); // unchanged: did NOT escalate blocked combo to --headed!
+      const pressCall = calls.find((c) => c.args[0] === "press");
+      assert.deepEqual(pressCall?.args, ["press", "Alt+F4", "--app", "Notepad", "--window-id", "w-34952"]);
+
+      // 7c. `mouse-click` & `hover` use `--xy=x,y` (never `--x`/`--y`).
+      await actTool.execute({ action: "mouse-click", x: 100, y: 200 }, makeExecCtx(rootSession));
+      assert.deepEqual(calls.at(-1)?.args, ["mouse-click", "--xy=100,200"]);
+      await actTool.execute({ action: "hover", x: -50, y: 80 }, makeExecCtx(rootSession));
+      assert.deepEqual(calls.at(-1)?.args, ["hover", "--xy=-50,80"]);
+
+      // 7d. `desktop_batch` enforces strict allowlist & blocks `clipboard-get`, `launch`, `force: true`, and sensitive title!
+      const disallowedBatch = await batchTool.execute(
+        { commands: [{ command: "clipboard-get" }] },
+        makeExecCtx(rootSession),
+      );
+      assert.equal(disallowedBatch.isError, true);
+      assert.equal(disallowedBatch.outcome, "denied");
+
+      const forcedBatch = await batchTool.execute(
+        { commands: [{ command: "press", args: { combo: "Alt+F4", force: true } }] },
+        makeExecCtx(rootSession),
+      );
+      assert.equal(forcedBatch.isError, true);
+      assert.equal(forcedBatch.outcome, "denied");
+
+      const vaultTitleBatch = await batchTool.execute(
+        { commands: [{ command: "focus-window", args: { title: "1Password Vault" } }] },
+        makeExecCtx(rootSession),
+      );
+      assert.equal(vaultTitleBatch.isError, true);
+      assert.equal(vaultTitleBatch.outcome, "denied");
+
+      // 8. Screenshot uses positional `[PATH]` + `--screen` (NO `--output`/`--display`), reads `data.data`, stages into ctx.resources.
+      const shotRes = await shotTool.execute({ display: 0 }, makeExecCtx(rootSession, true));
+      assert.equal(shotRes.isError, false);
+      const shotArgs = calls.find((c) => c.args[0] === "screenshot")?.args ?? [];
+      assert.equal(shotArgs.includes("--output"), false);
+      assert.equal(shotArgs.includes("--display"), false);
+      assert.equal(shotArgs.includes("--screen"), true);
+      assert.equal(stagedResources.length, 1);
+      assert.ok(shotRes.content.some((p) => p.type === "image"));
+
+      // 8b. Doctor parses upstream `{ state: "granted" | "denied" }` permission objects accurately.
+      const managedDir = join(dataDir, "computer-use", "bin", "1.4.0");
+      mkdirSync(managedDir, { recursive: true });
+      writeFileSync(join(managedDir, process.platform === "win32" ? "agent-desktop.exe" : "agent-desktop"), "stub");
+      const doc = await service.doctor();
+      assert.equal(doc.binaryFound, true);
+      assert.equal(doc.binaryVersion, "1.4.0");
+      assert.equal(doc.accessibilityGranted, true);
+      assert.equal(doc.screenRecordingGranted, false);
+
+      // 9. Session delete clears memory grant.
+      service.handleSessionDeleted(rootSession);
+      assert.equal(service.getSessionGrant(rootSession).granted, false);
+    } finally {
+      service.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("installs managed agent-desktop .tar.gz archives with fail-closed checksums.txt verification and colocated helpers", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "sokami-cu-bin-"));
+    const winExe = Buffer.alloc(128, 0x42);
+    const winTarball = await makeTarGz([{ name: "agent-desktop.exe", content: winExe }]);
+    const winSha = createHash("sha256").update(winTarball).digest("hex");
+    const winAsset = defaultReleaseAssetName("1.4.0", "win32", "x64");
+    assert.equal(winAsset, "agent-desktop-v1.4.0-x86_64-pc-windows-msvc.tar.gz");
+
+    const macExe = Buffer.alloc(96, 0x33);
+    const macHelper = Buffer.alloc(80, 0x44);
+    const macTarball = await makeTarGz([
+      { name: "agent-desktop", content: macExe },
+      { name: "agent-desktop-macos-helper", content: macHelper },
+    ]);
+    const macSha = createHash("sha256").update(macTarball).digest("hex");
+    const macAsset = defaultReleaseAssetName("1.4.0", "darwin", "arm64");
+    assert.equal(macAsset, "agent-desktop-v1.4.0-aarch64-apple-darwin.tar.gz");
+
+    const checksumsText = `${winSha}  ${winAsset}\n${macSha}  ${macAsset}\n`;
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/checksums.txt")) return new Response(checksumsText, { status: 200 });
+      if (url.endsWith(`/${winAsset}`)) return new Response(new Uint8Array(winTarball), { status: 200 });
+      if (url.endsWith(`/${macAsset}`)) return new Response(new Uint8Array(macTarball), { status: 200 });
+      return new Response("not found", { status: 404 });
+    };
+
+    try {
+      // Fail closed if checksums.txt is unreachable and no expectedSha256 is provided!
+      await assert.rejects(
+        () =>
+          installAgentDesktopBinary({
+            dataDir,
+            version: "1.4.0",
+            platform: "win32",
+            arch: "x64",
+            fetchFn: async () => new Response("nope", { status: 404 }),
+          }),
+        /Refusing unverified binary installation/,
+      );
+
+      // Fail closed on custom downloadUrl without expectedSha256!
+      await assert.rejects(
+        () =>
+          installAgentDesktopBinary({
+            dataDir,
+            version: "1.4.0",
+            downloadUrl: "https://example.com/agent-desktop.tar.gz",
+            fetchFn: mockFetch,
+          }),
+        /without an explicit expectedSha256/,
+      );
+
+      // Fail closed on SHA-256 mismatch!
+      await assert.rejects(
+        () =>
+          installAgentDesktopBinary({
+            dataDir,
+            version: "1.4.0",
+            downloadUrl: `https://example.com/${winAsset}`,
+            expectedSha256: "0".repeat(64),
+            platform: "win32",
+            arch: "x64",
+            fetchFn: mockFetch,
+          }),
+        /SHA-256 checksum mismatch/,
+      );
+
+      // Windows release tarball downloads, verifies checksums.txt, and extracts agent-desktop.exe!
+      const winInstalled = await installAgentDesktopBinary({
+        dataDir,
+        version: "1.4.0",
+        platform: "win32",
+        arch: "x64",
+        fetchFn: mockFetch,
+      });
+      assert.equal(winInstalled.ok, true);
+      assert.equal(winInstalled.sha256, winSha);
+      assert.ok(existsSync(winInstalled.binaryPath));
+      assert.deepEqual(readFileSync(winInstalled.binaryPath), winExe);
+
+      // macOS release tarball extracts both agent-desktop and colocated agent-desktop-macos-helper!
+      const macDataDir = mkdtempSync(join(tmpdir(), "sokami-cu-mac-"));
+      try {
+        const macInstalled = await installAgentDesktopBinary({
+          dataDir: macDataDir,
+          version: "1.4.0",
+          platform: "darwin",
+          arch: "arm64",
+          fetchFn: mockFetch,
+        });
+        assert.ok(existsSync(macInstalled.binaryPath));
+        assert.ok(existsSync(join(macDataDir, "computer-use", "bin", "1.4.0", "agent-desktop-macos-helper")));
+      } finally {
+        rmSync(macDataDir, { recursive: true, force: true });
+      }
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+});

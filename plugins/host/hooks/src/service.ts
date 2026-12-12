@@ -4,6 +4,7 @@ import { type Context, Service } from "@deepseek-ai/cordis";
 import { type JsonObject, type ProjectId, type SessionId, SokamiError } from "@sokami/contracts";
 import type { ProjectService } from "@sokami/host-projects";
 import type { RpcService } from "@sokami/host-rpc";
+import type { SandboxService } from "@sokami/host-sandbox";
 import type { SettingsService } from "@sokami/host-settings";
 import type { StorageService } from "@sokami/host-storage";
 import type { ToolPreGuardDecision } from "@sokami/host-tools";
@@ -35,6 +36,7 @@ export interface HooksServiceDeps {
   getDataDir: () => string | undefined;
   getProjects: () => Pick<ProjectService, "get"> | undefined;
   getSettings: () => Pick<SettingsService, "get" | "set"> | undefined;
+  getSandbox?: () => Pick<SandboxService, "prepareProcessExecution" | "getMode"> | undefined;
   getRpc: () => Pick<RpcService, "notifyOrigin"> | undefined;
   warn: (message: string, fields: Record<string, unknown>) => void;
 }
@@ -287,11 +289,13 @@ export class HooksService extends Service {
           };
       }
     };
+    const sandbox = this.deps.getSandbox?.();
     const res = await runHookCommand({
       rule: { ...input.rule, async: false },
       source: resolvedSource,
       payload: defaultPayloadForEvent(input.rule.event),
       activeGuards: this.activeGuards,
+      ...(sandbox === undefined ? {} : { sandbox }),
       warn: this.deps.warn,
     });
     this.recordRun(res.record);
@@ -410,12 +414,14 @@ export class HooksService extends Service {
     contexts: string[],
     signal?: AbortSignal,
   ) {
+    const sandbox = this.deps.getSandbox?.();
     const res = await runHookCommand({
       rule,
       source,
       payload,
       ...(signal === undefined ? {} : { signal }),
       activeGuards: this.activeGuards,
+      ...(sandbox === undefined ? {} : { sandbox }),
       onAsyncCompleted: (rec) => this.recordRun(rec),
       warn: this.deps.warn,
     });

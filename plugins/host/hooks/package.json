@@ -19,6 +19,7 @@
     "@sokami/host-platform": "workspace:*",
     "@sokami/host-projects": "workspace:*",
     "@sokami/host-rpc": "workspace:*",
+    "@sokami/host-sandbox": "workspace:*",
     "@sokami/host-sessions": "workspace:*",
     "@sokami/host-settings": "workspace:*",
     "@sokami/host-storage": "workspace:*",
