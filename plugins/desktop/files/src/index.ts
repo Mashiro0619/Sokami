@@ -461,12 +461,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     store,
     connectionSource: host.connection,
     t: i18n.t,
-    listDir: (projectId, relPath, showHidden, sessionId) =>
+    listDir: (projectId, relPath, showHidden, sessionId, cursor) =>
       host.request("workspace/list", {
         projectId,
         ...(sessionId !== undefined ? { sessionId } : {}),
         relPath,
         showHidden,
+        ...(cursor ? { cursor } : {}),
       }),
     findFiles: (projectId, query, sessionId) =>
       host.request("workspace/findFiles", {

@@ -17,6 +17,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"files"> = {
   "files.tree.loading": "Loading directory…",
   "files.tree.loadFailed": "Could not read directory",
   "files.tree.retry": "Retry",
+  "files.tree.more": "Load more ({count} of {total})",
   "files.tree.truncated": "Results truncated; enter a more specific filename",
   "files.tree.menuOpen": "Open in editor",
   "files.tree.menuQuotePath": "Quote path in composer",

@@ -43,6 +43,7 @@ const listParamsSchema: z.ZodType<ParamsOf<"workspace/list">> = z
     sessionId: sessionIdSchema.exactOptional(),
     relPath: z.string().max(4096).exactOptional(),
     showHidden: z.boolean().exactOptional(),
+    cursor: z.strictObject({ version: z.string().length(64), offset: z.number().int().positive() }).exactOptional(),
   })
   .refine(hasTarget, "projectId or sessionId is required");
 
@@ -171,7 +172,8 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   });
   ctx.rpc.method("workspace/list", {
     params: listParamsSchema,
-    handler: ({ projectId, sessionId, relPath, showHidden }) => service.list(projectId, relPath, showHidden, sessionId),
+    handler: ({ projectId, sessionId, relPath, showHidden, cursor }) =>
+      service.list(projectId, relPath, showHidden, sessionId, cursor),
   });
   ctx.rpc.method("workspace/readFile", {
     params: readParamsSchema,

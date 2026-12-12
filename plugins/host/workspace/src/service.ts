@@ -18,6 +18,7 @@ import {
 } from "@sokami/text-io";
 import { findProjectFiles } from "./find-files.ts";
 import {
+  type DirectoryCursor,
   type DocumentFormat,
   type DocumentVersion,
   type WorkspaceEntry,
@@ -128,16 +129,22 @@ function toForwardSlashes(p: string): string {
   return p.replaceAll("\\", "/");
 }
 
-function compareEntries(a: WorkspaceEntry, b: WorkspaceEntry): number {
+type ListingEntry = Pick<WorkspaceEntry, "kind" | "name">;
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+const MAX_CACHED_NAMES = 500_000;
+
+function compareEntries(a: ListingEntry, b: ListingEntry): number {
   const aDir = a.kind === "dir" ? 0 : 1;
   const bDir = b.kind === "dir" ? 0 : 1;
   if (aDir !== bDir) return aDir - bDir;
-  return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+  return collator.compare(a.name, b.name) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 }
 
 export class WorkspaceService extends Service {
   private readonly deps: WorkspaceServiceDeps;
   private readonly maxReadBytes: number;
+  private readonly listings = new Map<string, ListingEntry[]>();
+  private cachedNames = 0;
 
   constructor(ctx: Context, deps: WorkspaceServiceDeps) {
     super(ctx, "workspace");
@@ -267,51 +274,63 @@ export class WorkspaceService extends Service {
     relPath?: string,
     showHidden = false,
     sessionId?: SessionId,
+    cursor?: DirectoryCursor,
   ): Promise<WorkspaceListResult> {
     const target = this.resolveInsideProject(projectId, relPath, sessionId, { allowCreate: true });
     if (!target.exists) {
       throw new SokamiError(WorkspaceErrorCode.notFound, `Directory "${target.relPath || "."}" does not exist`);
     }
-    const dirInfo = await stat(target.realPath).catch(() => null);
+    const dirInfo = await stat(target.realPath, { bigint: true }).catch(() => null);
     if (dirInfo === null || !dirInfo.isDirectory()) {
       throw new SokamiError(WorkspaceErrorCode.notDirectory, `"${target.relPath || "."}" is not a directory`);
     }
 
-    const dirents = await readdir(target.realPath, { withFileTypes: true }).catch((error: unknown) => {
-      throw new SokamiError(WorkspaceErrorCode.ioFailed, "Failed to read directory", { cause: error });
-    });
-
-    const entries: WorkspaceEntry[] = [];
-    for (const dirent of dirents) {
-      if (!showHidden && dirent.name === ".git") continue;
-      const entryRel = target.relPath === "" ? dirent.name : `${target.relPath}/${dirent.name}`;
-      const abs = join(target.realPath, dirent.name);
-      const kind: WorkspaceEntry["kind"] = dirent.isDirectory() ? "dir" : dirent.isSymbolicLink() ? "symlink" : "file";
-      let size: number | undefined;
-      let mtimeMs: number | undefined;
-      if (kind === "file") {
-        const info = await stat(abs).catch(() => null);
-        if (info !== null) {
-          size = info.size;
-          mtimeMs = info.mtimeMs;
-        }
-      }
-      entries.push({
-        name: dirent.name,
-        relPath: entryRel,
-        path: toForwardSlashes(abs),
-        kind,
-        ...(size !== undefined ? { size } : {}),
-        ...(mtimeMs !== undefined ? { mtimeMs } : {}),
-        ...(kind === "dir" && DIMMED_DIRS.has(dirent.name) ? { dimmed: true } : {}),
+    const version = sha256Hex(
+      Buffer.from([target.realPath, showHidden, dirInfo.dev, dirInfo.ino, dirInfo.mtimeNs, dirInfo.ctimeNs].join("\0")),
+    );
+    let entries = cursor?.version === version ? this.listings.get(version) : undefined;
+    if (!entries) {
+      const dirents = await readdir(target.realPath, { withFileTypes: true }).catch((error: unknown) => {
+        throw new SokamiError(WorkspaceErrorCode.ioFailed, "Failed to read directory", { cause: error });
       });
+      entries = [];
+      for (const dirent of dirents) {
+        if (!showHidden && dirent.name === ".git") continue;
+        const kind = dirent.isDirectory() ? "dir" : dirent.isSymbolicLink() ? "symlink" : "file";
+        entries.push({ name: dirent.name, kind });
+      }
+      entries.sort(compareEntries);
     }
-
-    entries.sort(compareEntries);
-    const truncated = entries.length > WorkspaceLimits.maxListEntries;
+    const previous = this.listings.get(version);
+    if (previous) {
+      this.listings.delete(version);
+      this.cachedNames -= previous.length;
+    }
+    const total = entries.length;
+    if (total > WorkspaceLimits.maxListEntries && total <= MAX_CACHED_NAMES) {
+      while (this.listings.size >= 32 || this.cachedNames + total > MAX_CACHED_NAMES) {
+        const oldest = this.listings.entries().next().value;
+        if (!oldest) break;
+        this.listings.delete(oldest[0]);
+        this.cachedNames -= oldest[1].length;
+      }
+      this.listings.set(version, entries);
+      this.cachedNames += total;
+    }
+    // A stale cursor always returns a fresh first page. Never append across directory revisions.
+    const offset = cursor?.version === version && cursor.offset < total ? cursor.offset : 0;
+    const end = offset + WorkspaceLimits.maxListEntries;
     return {
-      entries: truncated ? entries.slice(0, WorkspaceLimits.maxListEntries) : entries,
-      truncated,
+      entries: entries.slice(offset, end).map(({ name, kind }) => ({
+        name,
+        kind,
+        relPath: target.relPath ? `${target.relPath}/${name}` : name,
+        path: toForwardSlashes(join(target.realPath, name)),
+        ...(kind === "dir" && DIMMED_DIRS.has(name) ? { dimmed: true } : {}),
+      })),
+      offset,
+      total,
+      next: end < total ? { version, offset: end } : null,
     };
   }
 

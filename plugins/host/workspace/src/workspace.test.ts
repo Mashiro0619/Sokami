@@ -70,6 +70,33 @@ function makeHarness(maxReadBytes?: number) {
   };
 }
 
+test("workspace/list pages all names without per-file stats and resets stale cursors", async () => {
+  const h = makeHarness();
+  try {
+    for (let i = 0; i < 425; i++) writeFileSync(join(h.projectDir, `part${i}.ts`), "");
+    const first = await h.service.list(h.projectId);
+    assert.equal(first.total, 426);
+    assert.equal(first.entries.length, 200);
+    assert.equal(first.entries[1]?.name, "part0.ts");
+    assert.equal(
+      first.entries.some((e) => "size" in e || "mtimeMs" in e),
+      false,
+    );
+    assert.ok(first.next);
+    const second = await h.service.list(h.projectId, "", false, undefined, first.next);
+    assert.ok(second.next);
+    const last = await h.service.list(h.projectId, "", false, undefined, second.next);
+    assert.equal(last.offset, 400);
+    assert.equal(last.next, null);
+    assert.equal(last.entries.at(-1)?.name, "part424.ts");
+    assert.equal(new Set([...first.entries, ...second.entries, ...last.entries].map((e) => e.name)).size, 426);
+    const changed = await h.service.list(h.projectId, "", true, undefined, first.next);
+    assert.equal(changed.offset, 0);
+  } finally {
+    await h.cleanup();
+  }
+});
+
 test("workspace/list sorts dirs before files, hides .git by default, and blocks path traversal", async () => {
   const h = makeHarness();
   try {

@@ -4,7 +4,7 @@ import type { ProjectId, SessionId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { PanelTabComponentProps } from "@sokami/desktop-panel";
-import type { WorkspaceEntry, WorkspaceFindFileMatch, WorkspaceListResult } from "@sokami/host-workspace/protocol";
+import type { DirectoryCursor, WorkspaceFindFileMatch, WorkspaceListResult } from "@sokami/host-workspace/protocol";
 import type { Source } from "@sokami/store";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
@@ -28,6 +28,7 @@ import { Toggle } from "@sokami/ui-desktop/components/toggle";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import { RowError } from "@sokami/ui-desktop/composed/row-error";
+import { useVirtualRows } from "@sokami/ui-desktop/hooks/use-virtual-rows";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
   ChevronDown,
@@ -48,6 +49,7 @@ import {
 } from "lucide-react";
 import { type KeyboardEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { aggregateDiagnosticBadges, type DiagnosticCounts, type FilesStore } from "../store.ts";
+import { type DirCacheEntry, flattenTree, nextTreeFocus, type TreeRow, visibleDirectories } from "../tree-rows.ts";
 import { workspaceScopeKey } from "../types.ts";
 
 function HighlightedText({ text, query }: { readonly text: string; readonly query: string }) {
@@ -94,6 +96,7 @@ export interface FileTreeTabDeps {
     relPath: string,
     showHidden: boolean,
     sessionId?: SessionId,
+    cursor?: DirectoryCursor,
   ): Promise<WorkspaceListResult>;
   findFiles(
     projectId: ProjectId | null,
@@ -107,12 +110,6 @@ export interface FileTreeTabDeps {
   openInIde(absPath: string): void;
   revealInExplorer(absPath: string): void;
   copyPath(relPath: string): void;
-}
-
-interface DirCacheEntry {
-  readonly status: "loading" | "ready" | "error";
-  readonly entries: readonly WorkspaceEntry[];
-  readonly error?: string;
 }
 
 const CODE_EXTS = new Set([
@@ -194,6 +191,7 @@ export function FileTreeTab({
   const searchListId = useId();
   const [searchResults, setSearchResults] = useState<{
     status: "idle" | "loading" | "ready" | "error";
+    query?: string;
     files: readonly WorkspaceFindFileMatch[];
     truncated: boolean;
     error?: string;
@@ -208,7 +206,8 @@ export function FileTreeTab({
   activeWsKeyRef.current = wsKey;
   const dirLoadSeqRef = useRef<Map<string, number>>(new Map());
   const loadedDirRevsRef = useRef<Map<string, number>>(new Map());
-  const failedDirsRef = useRef<Set<string>>(new Set());
+  const loadGeneration = useRef(0);
+  const pendingFocus = useRef<string | null>(null);
   const lastReloadBasisRef = useRef<{
     wsKey: string | null;
     workspacePath: string | null;
@@ -220,7 +219,8 @@ export function FileTreeTab({
     () => (wsKey === null ? [] : (state.expandedByProject[wsKey] ?? [])),
     [wsKey, state.expandedByProject],
   );
-  const expandedSet = useMemo(() => new Set(expandedDirs), [expandedDirs]);
+  const visibleDirs = useMemo(() => visibleDirectories(expandedDirs), [expandedDirs]);
+  const expandedSet = useMemo(() => new Set(visibleDirs), [visibleDirs]);
   const treeRevision = wsKey === null ? 0 : (state.treeRevisionByProject[wsKey] ?? 0);
   const dirRevisions = useMemo(
     () => (wsKey === null ? {} : (state.dirRevisionByProject[wsKey] ?? {})),
@@ -240,32 +240,50 @@ export function FileTreeTab({
   }, [active, state.searchFocusNonce]);
 
   const loadDirectory = useCallback(
-    (pid: ProjectId | null, sid: SessionId | undefined, relPath: string, hidden: boolean) => {
+    (pid: ProjectId | null, sid: SessionId | undefined, relPath: string, hidden: boolean, cursor?: DirectoryCursor) => {
       const targetKey = workspaceScopeKey(pid, sid);
       const seqKey = `${targetKey}\0${relPath}`;
-      const seq = (dirLoadSeqRef.current.get(seqKey) ?? 0) + 1;
+      const seq = ++loadGeneration.current;
       dirLoadSeqRef.current.set(seqKey, seq);
       setDirCache((prev) => ({
         ...prev,
-        [relPath]: { status: "loading", entries: prev[relPath]?.entries ?? [] },
+        [relPath]: { ...prev[relPath], status: "loading", entries: prev[relPath]?.entries ?? [] },
       }));
       void deps
-        .listDir(pid, relPath, hidden, sid)
+        .listDir(pid, relPath, hidden, sid, cursor)
         .then((res) => {
           if (activeWsKeyRef.current !== targetKey || dirLoadSeqRef.current.get(seqKey) !== seq) return;
-          failedDirsRef.current.delete(relPath);
+          if (
+            cursor &&
+            res.entries[0] &&
+            document.activeElement instanceof HTMLElement &&
+            document.activeElement.dataset.pageParent === relPath &&
+            treeRef.current?.contains(document.activeElement)
+          ) {
+            pendingFocus.current = res.entries[0].relPath;
+            setFocusKey(res.entries[0].relPath);
+          }
           setDirCache((prev) => ({
             ...prev,
-            [relPath]: { status: "ready", entries: res.entries },
+            [relPath]: {
+              status: "ready",
+              entries: res.offset === 0 ? res.entries : [...(prev[relPath]?.entries ?? []), ...res.entries],
+              total: res.total,
+              next: res.next,
+            },
           }));
         })
         .catch((error: unknown) => {
           if (activeWsKeyRef.current !== targetKey || dirLoadSeqRef.current.get(seqKey) !== seq) return;
-          failedDirsRef.current.add(relPath);
           const message = error instanceof Error ? error.message : String(error);
           setDirCache((prev) => ({
             ...prev,
-            [relPath]: { status: "error", entries: [], error: message },
+            [relPath]: {
+              status: "error",
+              entries: cursor ? (prev[relPath]?.entries ?? []) : [],
+              error: message,
+              next: cursor ?? null,
+            },
           }));
         });
     },
@@ -277,20 +295,18 @@ export function FileTreeTab({
   useEffect(() => {
     dirLoadSeqRef.current.clear();
     loadedDirRevsRef.current.clear();
-    failedDirsRef.current.clear();
     lastReloadBasisRef.current = null;
     setDirCache({});
     setQuery("");
     setSearchResults({ status: "idle", files: [], truncated: false });
   }, [wsKey, scope.workspacePath]);
 
-  // Drop tracked watches & failed-dir revisions on disconnect so reconnect re-watches and retries cleanly.
+  // Re-read previously loaded directories on reconnect, including changes missed offline.
   useEffect(() => {
     if (connected) return;
     watchedRef.current.clear();
-    for (const rel of failedDirsRef.current) {
-      loadedDirRevsRef.current.delete(rel);
-    }
+    loadedDirRevsRef.current.clear();
+    lastReloadBasisRef.current = null;
   }, [connected]);
 
   // Incrementally load only newly expanded directories or directories whose `workspace/changed` revision bumped.
@@ -305,10 +321,9 @@ export function FileTreeTab({
       prevBasis.manualRefresh !== manualRefresh;
     if (fullReload) {
       loadedDirRevsRef.current.clear();
-      failedDirsRef.current.clear();
       lastReloadBasisRef.current = { wsKey, workspacePath: scope.workspacePath, showHidden, manualRefresh };
     }
-    const targets = ["", ...expandedDirs];
+    const targets = ["", ...visibleDirs];
     for (const rel of targets) {
       const rev = dirRevisions[rel] ?? 0;
       const lastLoadedRev = loadedDirRevsRef.current.get(rel);
@@ -324,7 +339,7 @@ export function FileTreeTab({
     isolatedSessionId,
     connected,
     showHidden,
-    expandedDirs,
+    visibleDirs,
     dirRevisions,
     manualRefresh,
     loadDirectory,
@@ -334,7 +349,7 @@ export function FileTreeTab({
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-watches when project relocation updates workspacePath.
   useEffect(() => {
     if (wsKey === null || !connected) return;
-    const desired = new Set<string>(["", ...expandedDirs]);
+    const desired = new Set<string>(["", ...visibleDirs]);
     const toWatch: string[] = [];
     const toUnwatch: string[] = [];
     for (const rel of desired) {
@@ -351,7 +366,7 @@ export function FileTreeTab({
       for (const rel of toUnwatch) watchedRef.current.delete(rel);
       void deps.unwatchDirs(projectId, toUnwatch, isolatedSessionId);
     }
-  }, [wsKey, scope.workspacePath, projectId, isolatedSessionId, connected, expandedDirs, deps]);
+  }, [wsKey, scope.workspacePath, projectId, isolatedSessionId, connected, visibleDirs, deps]);
 
   // Unwatch all dirs for this workspace when switching, relocating, or unmounting.
   // biome-ignore lint/correctness/useExhaustiveDependencies: tears down old watches when project relocation updates workspacePath.
@@ -368,19 +383,19 @@ export function FileTreeTab({
   // Debounced ripgrep filename search when query is non-empty (refreshes on workspace changes and manual reload).
   // biome-ignore lint/correctness/useExhaustiveDependencies: treeRevision and manualRefresh intentionally re-run search.
   useEffect(() => {
+    const seq = ++searchSeq.current;
     const trimmed = query.trim();
     if (wsKey === null || !connected || trimmed === "") {
       setSearchResults({ status: "idle", files: [], truncated: false });
       return;
     }
-    const seq = ++searchSeq.current;
-    setSearchResults((prev) => ({ ...prev, status: "loading" }));
+    setSearchResults({ status: "loading", files: [], truncated: false });
     const timer = setTimeout(() => {
       void deps
         .findFiles(projectId, trimmed, isolatedSessionId)
         .then((res) => {
           if (searchSeq.current !== seq) return;
-          setSearchResults({ status: "ready", files: res.files, truncated: res.truncated });
+          setSearchResults({ status: "ready", query: trimmed, files: res.files, truncated: res.truncated });
         })
         .catch((error: unknown) => {
           if (searchSeq.current !== seq) return;
@@ -391,48 +406,90 @@ export function FileTreeTab({
     return () => clearTimeout(timer);
   }, [wsKey, projectId, isolatedSessionId, connected, query, treeRevision, manualRefresh, deps]);
 
-  const handleTreeKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLButtonElement>, entry: WorkspaceEntry, isExpanded: boolean): void => {
-      const container = treeRef.current;
-      if (container === null) return;
-      const items = [...container.querySelectorAll<HTMLButtonElement>('[role="treeitem"]')];
-      const idx = items.indexOf(event.currentTarget);
-      if (idx === -1) return;
-      if (event.key === "ArrowDown") {
-        event.preventDefault();
-        items[Math.min(items.length - 1, idx + 1)]?.focus();
-      } else if (event.key === "ArrowUp") {
-        event.preventDefault();
-        items[Math.max(0, idx - 1)]?.focus();
-      } else if (event.key === "Home") {
-        event.preventDefault();
-        items[0]?.focus();
-      } else if (event.key === "End") {
-        event.preventDefault();
-        items.at(-1)?.focus();
-      } else if (event.key === "ArrowRight" && entry.kind === "dir") {
-        event.preventDefault();
-        if (!isExpanded && wsKey !== null) store.actions.toggleDir(wsKey, entry.relPath);
-        else items[Math.min(items.length - 1, idx + 1)]?.focus();
-      } else if (event.key === "ArrowLeft") {
-        event.preventDefault();
-        if (entry.kind === "dir" && isExpanded && wsKey !== null) {
-          store.actions.toggleDir(wsKey, entry.relPath);
-          return;
-        }
-        const slash = entry.relPath.lastIndexOf("/");
-        if (slash > 0) {
-          const parentPath = entry.relPath.slice(0, slash);
-          items.find((el) => el.dataset.relPath === parentPath)?.focus();
-        }
-      }
-    },
-    [store.actions, wsKey],
-  );
-
   const searching = query.trim() !== "";
+  const tree = useMemo(() => flattenTree(dirCache, expandedSet), [dirCache, expandedSet]);
+  const [focusKey, setFocusKey] = useState("");
+  const focusIndex = tree.focusable[tree.byKey.get(focusKey) ?? 0] ?? -1;
+  const getScrollElement = useCallback(
+    () => treeRef.current?.closest<HTMLElement>('[data-slot="scroll-area-viewport"]') ?? null,
+    [],
+  );
+  const getRowKey = useCallback((index: number) => tree.rows[index]?.key ?? String(index), [tree.rows]);
+  const virtual = useVirtualRows({
+    count: tree.rows.length,
+    getScrollElement,
+    getKey: getRowKey,
+    rowHeight: 26,
+    pinnedIndex: focusIndex,
+    enabled: active && !searching && wsKey !== null,
+  });
+  const items = virtual.getVirtualItems();
+  const lastVisible = virtual.range?.endIndex;
+  useEffect(() => {
+    if (!active || !connected || searching || lastVisible === undefined) return;
+    // A keyboard user can explicitly activate the paging row. Scrolling loads the page on approach.
+    for (let index = Math.max(0, lastVisible - 1); index <= lastVisible + 4; index++) {
+      const row = tree.rows[index];
+      if (!row || row.entry || focusKey === row.key) continue;
+      const cache = dirCache[row.parent];
+      if (cache?.status === "ready" && cache.next) {
+        loadDirectory(projectId, isolatedSessionId, row.parent, showHidden, cache.next);
+      }
+    }
+  }, [
+    active,
+    connected,
+    searching,
+    lastVisible,
+    tree.rows,
+    dirCache,
+    focusKey,
+    projectId,
+    isolatedSessionId,
+    showHidden,
+    loadDirectory,
+  ]);
+  useEffect(() => {
+    if (
+      pendingFocus.current === null ||
+      tree.rows[focusIndex]?.key !== pendingFocus.current ||
+      !items.some((item) => item.index === focusIndex)
+    )
+      return;
+    const target = treeRef.current?.querySelector<HTMLElement>(`[data-index="${focusIndex}"] [role="treeitem"]`);
+    if (target) {
+      pendingFocus.current = null;
+      target.focus({ preventScroll: true });
+    }
+  }, [items, focusIndex, tree.rows]);
+
+  const handleTreeKeyDown = (event: KeyboardEvent<HTMLButtonElement>, row: TreeRow) => {
+    if (!["ArrowDown", "ArrowUp", "Home", "End", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    event.preventDefault();
+    if (
+      wsKey !== null &&
+      row.entry?.kind === "dir" &&
+      ((event.key === "ArrowRight" && !expandedSet.has(row.key)) ||
+        (event.key === "ArrowLeft" && expandedSet.has(row.key)))
+    ) {
+      store.actions.toggleDir(wsKey, row.key);
+      return;
+    }
+    const next = nextTreeFocus(tree, row.key, event.key);
+    if (next === undefined || next === focusIndex) return;
+    const key = tree.rows[next]?.key;
+    if (!key) return;
+    pendingFocus.current = key;
+    setFocusKey(key);
+    virtual.scrollToIndex(next, { align: "auto" });
+  };
   const activeSearchIndex =
-    searching && searchResults.files.length > 0 ? Math.min(activeSearchIdx, searchResults.files.length - 1) : -1;
+    searching &&
+    searchResults.status === "ready" &&
+    searchResults.query === query.trim() &&
+    searchResults.files.length > 0
+      ? Math.min(activeSearchIdx, searchResults.files.length - 1)
+      : -1;
   const activeSearchOption = activeSearchIndex >= 0 ? searchResults.files[activeSearchIndex] : undefined;
   const activeSearchOptionId = activeSearchIndex >= 0 ? `${searchListId}-opt-${activeSearchIndex}` : undefined;
 
@@ -464,144 +521,149 @@ export function FileTreeTab({
     );
   }
 
-  const renderDirEntries = (relDir: string, depth: number) => {
+  const renderRow = (row: TreeRow, index: number) => {
+    const { entry, depth, parent } = row;
     const visualDepth = Math.min(depth, 10);
-    const cached = dirCache[relDir];
-    if (cached === undefined || (cached.status === "loading" && cached.entries.length === 0)) {
+    const tabIndex = index === focusIndex ? 0 : -1;
+    const onFocus = () => setFocusKey(row.key);
+    if (!entry) {
+      const cache = dirCache[parent];
+      const retry = cache?.status === "error";
+      const more = cache?.next;
       return (
         <div
-          className="flex items-center gap-1.5 py-1.5 text-xs text-muted-foreground"
-          style={{ paddingLeft: `${visualDepth * 14 + 12}px` }}
+          className="flex min-h-6 items-center gap-1.5 text-xs text-muted-foreground"
+          style={{ paddingLeft: visualDepth * 14 + 12 }}
         >
-          <Spinner className="size-3" />
-          <span>{t("files.tree.loading")}</span>
-        </div>
-      );
-    }
-    if (cached.status === "error") {
-      return (
-        <div className="space-y-1 py-1.5 pr-2" style={{ paddingLeft: `${visualDepth * 14 + 12}px` }}>
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <RowError className="mt-0 flex-1">
-              {cached.error !== undefined && cached.error !== ""
-                ? `${t("files.tree.loadFailed")} ${cached.error}`
-                : t("files.tree.loadFailed")}
+          {retry && (
+            <RowError className="mt-0 min-w-0 flex-1">
+              {t("files.tree.loadFailed")} {cache.error}
             </RowError>
+          )}
+          {more || retry ? (
             <Button
               type="button"
-              variant="ghost"
               size="xs"
-              onClick={() => loadDirectory(projectId, isolatedSessionId, relDir, showHidden)}
+              variant="ghost"
+              role="treeitem"
+              tabIndex={tabIndex}
+              data-page-parent={parent}
+              aria-level={depth + 1}
+              onFocus={onFocus}
+              onKeyDown={(event) => handleTreeKeyDown(event, row)}
+              aria-disabled={cache?.status === "loading"}
+              onClick={() => {
+                if (cache?.status !== "loading")
+                  loadDirectory(projectId, isolatedSessionId, parent, showHidden, more ?? undefined);
+              }}
             >
-              {t("files.tree.retry")}
+              {cache?.status === "loading"
+                ? t("files.tree.loading")
+                : retry
+                  ? t("files.tree.retry")
+                  : t("files.tree.more", { count: cache?.entries.length ?? 0, total: cache?.total ?? 0 })}
             </Button>
-          </div>
+          ) : cache?.status === "ready" ? (
+            t("files.tree.emptyDir")
+          ) : (
+            <>
+              <Spinner className="size-3" />
+              {t("files.tree.loading")}
+            </>
+          )}
         </div>
       );
     }
-    if (cached.entries.length === 0) {
-      return (
-        <div
-          className="py-1 text-xs text-muted-foreground italic"
-          style={{ paddingLeft: `${visualDepth * 14 + 26}px` }}
-        >
-          {t("files.tree.emptyDir")}
-        </div>
-      );
-    }
+    const isDir = entry.kind === "dir";
+    const isExpanded = isDir && expandedSet.has(entry.relPath);
+    const badge = diagnosticBadges.get(entry.relPath);
 
-    return cached.entries.map((entry) => {
-      const isDir = entry.kind === "dir";
-      const isExpanded = isDir && expandedSet.has(entry.relPath);
-      const badge = diagnosticBadges.get(entry.relPath);
+    return (
+      <div key={entry.relPath} role="none">
+        <ContextMenu>
+          <ContextMenuTrigger
+            render={
+              <button
+                type="button"
+                role="treeitem"
+                aria-level={depth + 1}
+                data-slot="file-tree-row"
+                data-entry-kind={entry.kind}
+                data-rel-path={entry.relPath}
+                aria-expanded={isDir ? isExpanded : undefined}
+                className={cn(
+                  "group flex min-h-6 w-full items-center gap-1.5 rounded-md py-1 pr-2 text-left text-xs transition-colors outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                  entry.dimmed === true && "text-muted-foreground",
+                )}
+                style={{ paddingLeft: `${visualDepth * 14 + 8}px` }}
+                onFocus={onFocus}
+                tabIndex={tabIndex}
+                onKeyDown={(event) => handleTreeKeyDown(event, row)}
+                onClick={() => {
+                  if (isDir) {
+                    store.actions.toggleDir(wsKey, entry.relPath);
+                  } else {
+                    deps.openFile(projectId, entry.relPath, isolatedSessionId);
+                  }
+                }}
+              />
+            }
+          >
+            {isDir ? (
+              <>
+                {isExpanded ? (
+                  <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                ) : (
+                  <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                )}
+                {isExpanded ? (
+                  <FolderOpen className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                ) : (
+                  <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                )}
+              </>
+            ) : (
+              <>
+                <span className="w-3.5 shrink-0" aria-hidden="true" />
+                {isCodeFile(entry.name) ? (
+                  <FileCode2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                ) : (
+                  <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                )}
+              </>
+            )}
+            <FileNameLabel name={entry.name} relPath={entry.relPath} />
+            <DiagnosticCountPill counts={badge} />
+          </ContextMenuTrigger>
 
-      return (
-        <div key={entry.relPath} role="none">
-          <ContextMenu>
-            <ContextMenuTrigger
-              render={
-                <button
-                  type="button"
-                  role="treeitem"
-                  aria-level={depth + 1}
-                  data-slot="file-tree-row"
-                  data-entry-kind={entry.kind}
-                  data-rel-path={entry.relPath}
-                  aria-expanded={isDir ? isExpanded : undefined}
-                  className={cn(
-                    "group flex min-h-6 w-full items-center gap-1.5 rounded-md py-1 pr-2 text-left text-xs transition-colors outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                    entry.dimmed === true && "text-muted-foreground",
-                  )}
-                  style={{ paddingLeft: `${visualDepth * 14 + 8}px` }}
-                  onKeyDown={(event) => handleTreeKeyDown(event, entry, isExpanded)}
-                  onClick={() => {
-                    if (isDir) {
-                      store.actions.toggleDir(wsKey, entry.relPath);
-                    } else {
-                      deps.openFile(projectId, entry.relPath, isolatedSessionId);
-                    }
-                  }}
-                />
-              }
-            >
-              {isDir ? (
-                <>
-                  {isExpanded ? (
-                    <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  ) : (
-                    <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  )}
-                  {isExpanded ? (
-                    <FolderOpen className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  ) : (
-                    <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  )}
-                </>
-              ) : (
-                <>
-                  <span className="w-3.5 shrink-0" aria-hidden="true" />
-                  {isCodeFile(entry.name) ? (
-                    <FileCode2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  ) : (
-                    <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  )}
-                </>
-              )}
-              <FileNameLabel name={entry.name} relPath={entry.relPath} />
-              <DiagnosticCountPill counts={badge} />
-            </ContextMenuTrigger>
-
-            <ContextMenuContent className="w-52">
-              {!isDir ? (
-                <ContextMenuItem onClick={() => deps.openFile(projectId, entry.relPath, isolatedSessionId)}>
-                  <FileText className="size-3.5 text-muted-foreground" />
-                  <span>{t("files.tree.menuOpen")}</span>
-                </ContextMenuItem>
-              ) : null}
-              <ContextMenuItem onClick={() => deps.quotePath(entry.relPath)}>
-                <MessageSquareQuote className="size-3.5 text-muted-foreground" />
-                <span>{t("files.tree.menuQuotePath")}</span>
+          <ContextMenuContent className="w-52">
+            {!isDir ? (
+              <ContextMenuItem onClick={() => deps.openFile(projectId, entry.relPath, isolatedSessionId)}>
+                <FileText className="size-3.5 text-muted-foreground" />
+                <span>{t("files.tree.menuOpen")}</span>
               </ContextMenuItem>
-              <ContextMenuItem onClick={() => deps.copyPath(entry.relPath)}>
-                <Copy className="size-3.5 text-muted-foreground" />
-                <span>{t("files.tree.menuCopyRelPath")}</span>
-              </ContextMenuItem>
-              <ContextMenuSeparator />
-              <ContextMenuItem onClick={() => deps.openInIde(entry.path)}>
-                <ExternalLink className="size-3.5 text-muted-foreground" />
-                <span>{t("files.tree.menuOpenIde")}</span>
-              </ContextMenuItem>
-              <ContextMenuItem onClick={() => deps.revealInExplorer(entry.path)}>
-                <FolderOpen className="size-3.5 text-muted-foreground" />
-                <span>{t("files.tree.menuReveal")}</span>
-              </ContextMenuItem>
-            </ContextMenuContent>
-          </ContextMenu>
-
-          {isDir && isExpanded ? renderDirEntries(entry.relPath, depth + 1) : null}
-        </div>
-      );
-    });
+            ) : null}
+            <ContextMenuItem onClick={() => deps.quotePath(entry.relPath)}>
+              <MessageSquareQuote className="size-3.5 text-muted-foreground" />
+              <span>{t("files.tree.menuQuotePath")}</span>
+            </ContextMenuItem>
+            <ContextMenuItem onClick={() => deps.copyPath(entry.relPath)}>
+              <Copy className="size-3.5 text-muted-foreground" />
+              <span>{t("files.tree.menuCopyRelPath")}</span>
+            </ContextMenuItem>
+            <ContextMenuSeparator />
+            <ContextMenuItem onClick={() => deps.openInIde(entry.path)}>
+              <ExternalLink className="size-3.5 text-muted-foreground" />
+              <span>{t("files.tree.menuOpenIde")}</span>
+            </ContextMenuItem>
+            <ContextMenuItem onClick={() => deps.revealInExplorer(entry.path)}>
+              <FolderOpen className="size-3.5 text-muted-foreground" />
+              <span>{t("files.tree.menuReveal")}</span>
+            </ContextMenuItem>
+          </ContextMenuContent>
+        </ContextMenu>
+      </div>
+    );
   };
 
   return (
@@ -632,7 +694,7 @@ export function FileTreeTab({
                 setQuery("");
                 return;
               }
-              if (!searching || searchResults.files.length === 0) return;
+              if (!searching || activeSearchIndex < 0) return;
               const count = searchResults.files.length;
               if (event.key === "ArrowDown") {
                 event.preventDefault();
@@ -769,8 +831,28 @@ export function FileTreeTab({
               </>
             )
           ) : (
-            <div ref={treeRef} role="tree" aria-label={t("files.tree.ariaLabel")}>
-              {renderDirEntries("", 0)}
+            <div
+              ref={treeRef}
+              role="tree"
+              aria-label={t("files.tree.ariaLabel")}
+              className="relative"
+              style={{ height: virtual.getTotalSize() }}
+            >
+              {items.map((item) => {
+                const row = tree.rows[item.index];
+                return row ? (
+                  <div
+                    role="none"
+                    key={item.key}
+                    ref={virtual.measureElement}
+                    data-index={item.index}
+                    className="absolute top-0 left-0 w-full"
+                    style={{ transform: `translateY(${item.start}px)` }}
+                  >
+                    {renderRow(row, item.index)}
+                  </div>
+                ) : null;
+              })}
             </div>
           )}
         </div>

@@ -12,15 +12,20 @@ export interface WorkspaceEntry {
   /** Canonical absolute path (forward slashes). */
   readonly path: string;
   readonly kind: WorkspaceEntryKind;
-  readonly size?: number;
-  readonly mtimeMs?: number;
   /** True for noisy build/dependency directories such as `node_modules`, `.git`, `dist`, `out`, `target`. */
   readonly dimmed?: boolean;
 }
 
+export interface DirectoryCursor {
+  readonly version: string;
+  readonly offset: number;
+}
+
 export interface WorkspaceListResult {
   readonly entries: readonly WorkspaceEntry[];
-  readonly truncated: boolean;
+  readonly offset: number;
+  readonly total: number;
+  readonly next: DirectoryCursor | null;
 }
 
 export type WorkspaceReadFileResult =
@@ -98,7 +103,7 @@ export interface WorkspaceChangedNotification {
 
 export const WorkspaceLimits = {
   maxReadBytes: 2 * 1024 * 1024,
-  maxListEntries: 2000,
+  maxListEntries: 200,
   maxFindResults: 200,
   maxWatchedDirsPerProject: 64,
 } as const;
@@ -124,7 +129,13 @@ declare module "@sokami/contracts" {
       result: Record<string, never>;
     };
     "workspace/list": {
-      params: { projectId?: ProjectId | null; sessionId?: SessionId; relPath?: string; showHidden?: boolean };
+      params: {
+        projectId?: ProjectId | null;
+        sessionId?: SessionId;
+        relPath?: string;
+        showHidden?: boolean;
+        cursor?: DirectoryCursor;
+      };
       result: WorkspaceListResult;
     };
     "workspace/readFile": {

@@ -16,6 +16,7 @@ export const zhCN = {
   "files.tree.loading": "正在加载目录…",
   "files.tree.loadFailed": "无法读取目录",
   "files.tree.retry": "重试",
+  "files.tree.more": "继续加载（已显示 {count} / {total}）",
   "files.tree.truncated": "结果已截断，请输入更精确的文件名",
   "files.tree.menuOpen": "在编辑区打开",
   "files.tree.menuQuotePath": "引用路径到对话框",
