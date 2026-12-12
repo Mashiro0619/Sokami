@@ -30,7 +30,7 @@ export interface ConversationActionsOptions {
   /** `ctx.sessions.rename`. */
   rename(sessionId: SessionId, title: string): Promise<void>;
   /** `ctx.sessions.fork`: resolves with the id of the new session once it is in the list. */
-  fork(sessionId: SessionId, turnId: TurnId, cut: ForkCut): Promise<SessionId>;
+  fork(sessionId: SessionId, turnId: TurnId, cut: ForkCut): Promise<SessionId | null>;
   /** Runs `sessions.open` for a session of the list. */
   open(sessionId: SessionId): void;
   /** `ctx.sessions.openNew`. */
@@ -145,7 +145,7 @@ export function createConversationActions(options: ConversationActionsOptions): 
     async fork(sessionId, turnId, cut) {
       if (store.getSnapshot().sessions[sessionId]?.fork?.phase === "pending") return;
       actions.setFork(sessionId, { turnId, cut, phase: "pending" });
-      let forked: SessionId;
+      let forked: SessionId | null;
       try {
         forked = await options.fork(sessionId, turnId, cut);
       } catch (error) {
@@ -156,6 +156,7 @@ export function createConversationActions(options: ConversationActionsOptions): 
         return;
       }
       actions.setFork(sessionId, null);
+      if (forked === null) return;
       // Only while the session it was asked in is still open in any visible pane: the user may have gone elsewhere.
       const isStillOpen = (): boolean => {
         if (options.panes !== undefined) {

@@ -745,8 +745,14 @@ test("a fork is pending until the new session is there, which is opened unless t
   assert.equal(fork(), null);
   assert.deepEqual(h.calls, [`open ${forked}`]);
 
-  // The user went elsewhere while it ran: the new session is in the sidebar, and they stay where they are.
   h.calls.length = 0;
+  const cancelled = h.actions.fork(sessionId, turnId, "after");
+  h.take().resolve(null);
+  await cancelled;
+  assert.equal(fork(), null);
+  assert.deepEqual(h.calls, []);
+
+  // The user went elsewhere while it ran: the new session is in the sidebar, and they stay where they are.
   const second = h.actions.fork(sessionId, turnId, "after");
   h.env.current = { current: { kind: "new", projectId: null }, view: null };
   h.take().resolve(newId("ses"));

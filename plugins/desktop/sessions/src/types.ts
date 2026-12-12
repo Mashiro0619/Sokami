@@ -155,9 +155,9 @@ export interface SessionsClient {
   exportMarkdown(id: SessionId, includeToolOutputs?: boolean): Promise<{ markdown: string; suggestedFilename: string }>;
   /**
    * Forks the session at one of its turns. Resolves with the id of the new session once it is in the list;
-   * the current place stays where it is.
+   * the current place stays where it is. Cancelling the workspace picker returns null.
    */
-  fork(id: SessionId, turnId: TurnId, cut: ForkCut): Promise<SessionId>;
+  fork(id: SessionId, turnId: TurnId, cut: ForkCut): Promise<SessionId | null>;
 
   readonly listSource: Source<readonly SessionSummary[]>;
   readonly listStateSource: Source<ListState>;

@@ -426,7 +426,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const forkFromCheckpoint = async (sessionId: SessionId, turnId: TurnId): Promise<void> => {
     try {
       const forkedId = await sessions.fork(sessionId, turnId, "after");
-      void ctx.commands.run("sessions.open", { sessionId: forkedId });
+      if (forkedId !== null) void ctx.commands.run("sessions.open", { sessionId: forkedId });
     } catch (error: unknown) {
       logger.warn("failed to fork from checkpoint", { sessionId, turnId, error });
       toast.error(i18n.t("changes.checkpoint.toastForkFailed"));

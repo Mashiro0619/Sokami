@@ -4,6 +4,14 @@ import type { Dictionary } from "@sokami/desktop-i18n";
 import type { zhCN } from "./zh-CN.ts";
 
 export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"sessions"> = {
+  "sessions.fork.title": "Choose a workspace for the fork",
+  "sessions.fork.description":
+    "The new conversation uses the files and uncommitted changes in the selected directory. Sessions sharing that directory see one another’s file edits.",
+  "sessions.fork.project": "Project root",
+  "sessions.fork.current": "Current workspace",
+  "sessions.fork.shared": "Also used by {count} sessions · {names}",
+  "sessions.fork.cancel": "Cancel",
+  "sessions.fork.confirm": "Create fork",
   "sessions.sidebar.new": "New Session",
   "sessions.sidebar.overview": "Overview",
   "sessions.sidebar.title": "Sessions",

@@ -9,11 +9,13 @@ import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
 import { createSessionsCommands } from "./commands.ts";
 import { ArchivedSessionsPage } from "./components/archived-sessions-page.tsx";
+import { ForkWorkspaceDialog } from "./components/fork-workspace-dialog.tsx";
 import { NewSessionButton } from "./components/new-session-button.tsx";
 import { OverviewButton } from "./components/overview-button.tsx";
 import { ProjectSessions } from "./components/project-sessions.tsx";
 import { SessionsSection } from "./components/sessions-section.tsx";
 import type { ArchivedPageInjected, ListInjected, NewSessionInjected, OverviewButtonInjected } from "./entries.ts";
+import { createForkPicker, forkWorkspaces } from "./fork-workspaces.ts";
 import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createSessionsModel } from "./model.ts";
@@ -90,7 +92,33 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     logWarn: (message, fields) => logger.warn(message, fields),
   });
   const store = createSessionsViewStore();
-  new SessionsService(ctx, model);
+  const picker = createForkPicker();
+  new SessionsService(ctx, model, async (id) => {
+    const list = model.list();
+    const source = list.find((item) => item.id === id);
+    if (!source?.projectId) return undefined;
+    const project = projects.get(source.projectId);
+    if (!project) return undefined;
+    return picker.choose(forkWorkspaces(source, list, project.path));
+  });
+  ctx.slots.register(
+    {
+      name: "shell.overlay",
+      id: "sessions.fork-workspace",
+      order: 15,
+      inject: () => ({ sources: { choices: picker.choices }, onResolve: picker.settle }),
+    },
+    ForkWorkspaceDialog,
+  );
+  ctx.effect(() => {
+    const off = host.connection.subscribe(() => {
+      if (!connected()) picker.settle(null);
+    });
+    return () => {
+      off();
+      picker.settle(null);
+    };
+  });
 
   // Returning to the workbench chat view clears unread indicators on already-visible sessions (`[S-09]`).
   ctx.effect(() =>

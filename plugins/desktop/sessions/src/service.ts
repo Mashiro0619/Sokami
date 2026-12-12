@@ -5,6 +5,7 @@ import type { ItemId, ProjectId, SessionId, TurnId } from "@sokami/contracts";
 import type { ForkCut, Item, SessionSummary } from "@sokami/host-sessions/protocol";
 import type { RpcError } from "@sokami/rpc";
 import type { Source } from "@sokami/store";
+import type { ForkDecision } from "./fork-workspaces.ts";
 import type { SessionsModel } from "./model.ts";
 import type {
   CurrentState,
@@ -28,8 +29,10 @@ export class SessionsService extends Service implements SessionsClient {
   readonly viewModeSource: Source<WorkbenchViewMode>;
   private readonly model: SessionsModel;
 
-  constructor(ctx: Context, model: SessionsModel) {
+  private readonly chooseForkWorkspace: (source: SessionId) => Promise<ForkDecision>;
+  constructor(ctx: Context, model: SessionsModel, chooseForkWorkspace: (source: SessionId) => Promise<ForkDecision>) {
     super(ctx, "sessions");
+    this.chooseForkWorkspace = chooseForkWorkspace;
     this.model = model;
     this.listSource = model.listSource;
     this.listStateSource = model.listStateSource;
@@ -145,8 +148,9 @@ export class SessionsService extends Service implements SessionsClient {
     return this.model.exportMarkdown(id, includeToolOutputs);
   }
 
-  fork(id: SessionId, turnId: TurnId, cut: ForkCut): Promise<SessionId> {
-    return this.model.fork(id, turnId, cut);
+  async fork(id: SessionId, turnId: TurnId, cut: ForkCut): Promise<SessionId | null> {
+    const workspace = await this.chooseForkWorkspace(id);
+    return workspace === null ? null : this.model.fork(id, turnId, cut, workspace);
   }
 
   itemSource(sessionId: SessionId, id: ItemId): Source<Item | undefined> {

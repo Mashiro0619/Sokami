@@ -3,6 +3,13 @@
 import type { Dictionary } from "@sokami/desktop-i18n";
 
 export const zhCN = {
+  "sessions.fork.title": "分叉到哪个工作区？",
+  "sessions.fork.description": "新会话沿用所选目录当前的文件和未提交改动。共用目录的会话会看到彼此的文件修改。",
+  "sessions.fork.project": "主项目",
+  "sessions.fork.current": "当前工作区",
+  "sessions.fork.shared": "另有 {count} 个会话使用此目录 · {names}",
+  "sessions.fork.cancel": "取消",
+  "sessions.fork.confirm": "创建分叉",
   "sessions.sidebar.new": "新会话",
   "sessions.sidebar.overview": "多会话总览",
   "sessions.sidebar.title": "会话",

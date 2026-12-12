@@ -96,7 +96,7 @@ export interface SessionsModel {
   updateMeta(id: SessionId, patch: SessionMetaPatch): Promise<void>;
   exportMarkdown(id: SessionId, includeToolOutputs?: boolean): Promise<{ markdown: string; suggestedFilename: string }>;
   /** Resolves with the id of the new session, which is in the list by then. The place does not change. */
-  fork(id: SessionId, turnId: TurnId, cut: ForkCut): Promise<SessionId>;
+  fork(id: SessionId, turnId: TurnId, cut: ForkCut, workspace?: "project" | SessionId): Promise<SessionId>;
   /** The connection is up, for the first time or again: reads the list and subscribes anew. */
   connected(): Promise<void>;
   /** The settings arrived or failed: the last opened session may be restorable now. */
@@ -953,8 +953,13 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
       });
     },
 
-    async fork(id, turnId, cut) {
-      const { session } = await request("session/fork", { sessionId: id, turnId, cut });
+    async fork(id, turnId, cut, workspace) {
+      const { session } = await request("session/fork", {
+        sessionId: id,
+        turnId,
+        cut,
+        ...(workspace !== undefined ? { workspace } : {}),
+      });
       upsert(session);
       return session.id;
     },

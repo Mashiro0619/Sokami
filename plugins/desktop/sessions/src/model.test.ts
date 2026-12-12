@@ -13,6 +13,7 @@ import type {
   UserMessageItem,
 } from "@sokami/host-sessions/protocol";
 import { CONNECTION_CLOSED, RPC_CODE, RpcError } from "@sokami/rpc";
+import { createForkPicker, forkWorkspaces } from "./fork-workspaces.ts";
 import { createSessionsModel, foldDelta, toTurnViews, VIEW_CACHE_SIZE } from "./model.ts";
 
 const MODEL_ID: ModelId = newId("mdl");
@@ -1095,6 +1096,31 @@ test("rename and remove change the mirror only when the Host answers, and reject
   assert.deepEqual(h.model.currentSource.getSnapshot().current, { kind: "new", projectId: null });
 });
 
+test("fork picker groups shared worktrees, selects the current one, and treats cancellation as a non-action", async () => {
+  const projectId = newId("prj");
+  const worktree = { id: newId("wkt"), path: "F:/branch", baseBranch: "main", branch: "sokami/task" };
+  const source = summary("source", { projectId, worktree });
+  const shared = summary("shared", { projectId, worktree: { ...worktree, inherited: true } });
+  const project = summary("project", { projectId });
+  const other = summary("other", { projectId: newId("prj"), worktree });
+  const choices = forkWorkspaces(source, [shared, other, project, source], "F:/repo");
+  assert.deepEqual(
+    choices.map((item) => [item.target, item.sharedBy]),
+    [
+      [source.id, ["shared"]],
+      ["project", ["project"]],
+    ],
+  );
+  const picker = createForkPicker();
+  const answer = picker.choose(choices);
+  picker.settle(null);
+  assert.equal(await answer, null);
+  assert.equal(await picker.choose(forkWorkspaces(project, [project], "F:/repo")), undefined);
+  const selected = picker.choose(choices);
+  picker.settle("project");
+  assert.equal(await selected, "project");
+});
+
 test("fork lists the new session when the Host answers and resolves with its id; the place stays", async () => {
   const h = await opened({ seq: 6, turns: [exchange("one", "1")] });
   const turnId = h.model.currentSource.getSnapshot().view?.turns[0]?.id;
@@ -1114,11 +1140,13 @@ test("fork lists the new session when the Host answers and resolves with its id;
   assert.deepEqual(h.sent, [`session/fork ${h.sessionId}`]);
 
   // The Host tells of the new session before it answers: the answer adds nothing.
-  const again = h.model.fork(h.sessionId, turnId, "before");
+  const again = h.model.fork(h.sessionId, turnId, "before", "project");
   const second = summary("current");
   h.model.applySessionUpdated({ session: second });
   const listed = h.model.list();
-  h.take("session/fork").resolve({ session: second });
+  const switched = h.take("session/fork");
+  assert.deepEqual(switched.params, { sessionId: h.sessionId, turnId, cut: "before", workspace: "project" });
+  switched.resolve({ session: second });
   assert.equal(await again, second.id);
   assert.equal(h.model.list(), listed);
 

@@ -218,7 +218,7 @@ interface SessionsClient {
   // 写操作
   rename(id: SessionId, title: string): Promise<void>;         // session/rename
   remove(id: SessionId): Promise<boolean>;                        // session/delete
-  fork(id: SessionId, turnId: TurnId, cut: "after" | "before"): Promise<SessionId>;  // session/fork；兑现的是新会话的 ID
+  fork(id: SessionId, turnId: TurnId, cut: "after" | "before"): Promise<SessionId | null>;  // 创建成功返回新会话 ID，取消选择返回 null
 
   // 可观察的源：@sokami/store 的 Source，三组互不影响
   readonly listSource: Source<readonly SessionSummary[]>;      // 列表
@@ -269,7 +269,7 @@ interface TurnView {                  // 协议里的 Turn，加上界面算出�
 - composer 用 `session/create` 创建会话后调用 `open()`：新会话的摘要已经随 `session/updated` 到达，通知先于那次请求的响应（[请求与通知](../../../docs/subsystems/protocol.md#请求与通知)）。
 - 未读标记：处理 `session/updated` 时，会话不是当前位置、旧摘要的 `lastTurn.status` 是 `running`、新摘要的是 `completed`，就标上；`open()` 时清除。
 - 快照不可变：每次变化产生新的数组，没变的摘要保持同一个引用。
-- `fork(id, turnId, cut)` 调用 `session/fork`：响应里的摘要进了列表之后，以新会话的 ID 兑现。它不改变当前位置，打开与否由调用方决定。新会话的 `session/updated` 先于响应到达，响应里的摘要与它相同，不再引起变化。失败时以原来的错误拒绝，列表不变。
+- `fork(id, turnId, cut)` 在项目存在工作树会话时打开工作区选择，默认选中来源的当前目录，列出主项目、各工作树的分支与路径和共用会话。分叉使用目标目录当前代码，不复制或重置未提交改动。取消或断线时返回 `null`。只有一个目录时直接分叉。新摘要进入列表后返回会话 ID，由调用方决定是否打开。
 - 镜像里的摘要与 Host 发来的只在一种情况下不同：`removedProject` 不为 `null`，而 `ctx.projects.get(removedProject.id)` 还有结果。这时镜像里的摘要是 `projectId` 等于那个 ID、`removedProject` 为 `null`，其余字段照旧；Host 发来的那一份留在模型里。`ctx.projects.listSource` 每次变化时重新判断，项目不在列表里了就换成 Host 发来的那一份。理由：Host 按它的登记解析会话的项目，界面按登记的镜像解析，两者只在 `session/updated` 与 `project/removed` 之间不一致；按镜像解析，列表、当前位置与会话标题栏在这段时间里看到的是同一个状态。`session/list` 的结果、`session/updated` 与 `session/rename` 的响应都走这一步。
 
 ### 当前位置
