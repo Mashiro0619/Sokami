@@ -2,6 +2,8 @@
 
 import type { ProjectId, SessionId } from "@sokami/contracts";
 import type { ComposerQuote } from "@sokami/desktop-composer";
+import type { Translate } from "@sokami/desktop-i18n";
+import { quoteCodeFence } from "@sokami/ui-desktop/lib/code-fence";
 
 export type FileDiagnosticSeverity = "error" | "warning" | "info" | "hint";
 
@@ -51,6 +53,7 @@ export function buildCodeSelectionQuote(input: {
   readonly endLine: number;
   readonly code: string;
   readonly lang?: string;
+  readonly t: Translate;
 }): ComposerQuote {
   const location =
     input.startLine === input.endLine
@@ -62,9 +65,9 @@ export function buildCodeSelectionQuote(input: {
       .split("\n")
       .map((line) => line.trim())
       .find((line) => line !== "") ?? "";
-  const fence = trimmed.includes("```") ? "~~~~" : "```";
+  const fence = quoteCodeFence(trimmed);
   const langTag = input.lang ?? "";
-  const markdown = `> 引用代码 \`${location}\`\n${fence}${langTag}\n${trimmed}\n${fence}`;
+  const markdown = `> ${input.t("files.editor.quoteTitle", { location })}\n${fence}${langTag}\n${trimmed}\n${fence}`;
 
   return {
     id: input.id,

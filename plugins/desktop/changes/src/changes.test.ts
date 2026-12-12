@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { newId, type SessionId, type TurnId } from "@sokami/contracts";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { FileDiff, TurnChanges } from "@sokami/host-changes/protocol";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { type DiffRequest, ReviewDiffs } from "./review-diffs.ts";
 import { draftKey } from "./review-drafts.ts";
@@ -115,7 +116,17 @@ test("review quote includes more than twenty lines and names the precise limit f
     comment: "fix",
     t: translate,
   };
+  const english = buildReviewCommentQuote({
+    ...input,
+    t: (key, params = {}) =>
+      Object.entries(params).reduce(
+        (text, [name, value]) => text.replaceAll(`{${name}}`, String(value)),
+        String(enUS[key as keyof typeof enUS]),
+      ),
+  });
+  assert.match(english.markdown, /Review comment on .*\(Old\)/);
   const quote = buildReviewCommentQuote(input);
+  assert.match(quote.markdown, /改动审查批注.*旧版/);
   assert.match(quote.markdown, /line 33/);
   const large = buildReviewCommentQuote({ ...input, lines: ["first", "x".repeat(32768), ...input.lines.slice(2)] });
   assert.match(large.markdown, /仅附第 4 至 4 行/);

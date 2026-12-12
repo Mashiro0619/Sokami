@@ -46,6 +46,7 @@ export const zhCN = {
   "files.editor.saved": "已保存 {path}",
   "files.editor.unsaved": "未保存",
   "files.editor.quoteSelection": "引用到对话框",
+  "files.editor.quoteTitle": "引用代码 `{location}`",
   "files.editor.quoted": "已将代码选区加入对话框",
   "files.editor.openInIde": "在外部编辑器中打开",
   "files.editor.reload": "重新加载",

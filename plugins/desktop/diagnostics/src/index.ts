@@ -18,7 +18,12 @@ import { z } from "zod";
 import { DiagnosticsSettingsSection } from "./components/diagnostics-settings-section.tsx";
 import { ProblemsTab, type ProblemsTabActions, type ProblemsTabDeps } from "./components/problems-tab.tsx";
 import type { DiagnosticsSettingsInjected } from "./entries.ts";
-import { buildBatchDiagnosticsQuote, buildDiagnosticQuote, toFileDiagnostics } from "./helpers.ts";
+import {
+  buildBatchDiagnosticsQuote,
+  buildDiagnosticQuote,
+  DIAGNOSTIC_QUOTE_LIMIT,
+  toFileDiagnostics,
+} from "./helpers.ts";
 import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { createDiagnosticsStore } from "./store.ts";
@@ -156,17 +161,18 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       });
     },
     sendOneToAi: (item) => {
-      composer.addQuote(buildDiagnosticQuote(item));
+      composer.addQuote(buildDiagnosticQuote(item, i18n.t));
       composer.focus();
       toast(i18n.t("diagnostics.toast.sentOne"));
     },
     sendAllErrorsToAi: (items) => {
       const errorCount = items.filter((item) => item.severity === "error").length;
-      const count = Math.min(20, errorCount || items.length);
-      const quote = buildBatchDiagnosticsQuote(items, i18n.t("diagnostics.quote.batchLabel", { count }));
+      if (!errorCount) return;
+      const count = Math.min(DIAGNOSTIC_QUOTE_LIMIT, errorCount);
+      const quote = buildBatchDiagnosticsQuote(items, i18n.t);
       composer.addQuote(quote);
       composer.focus();
-      toast(i18n.t("diagnostics.toast.sentBatch", { count }));
+      toast(i18n.t("diagnostics.toast.sentBatch", { count, total: errorCount }));
     },
   };
 

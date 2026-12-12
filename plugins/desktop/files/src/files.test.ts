@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { newId, type ProjectId, type SessionId } from "@sokami/contracts";
 import { fenceLanguageForPath } from "./cm-languages.ts";
+import { enUS } from "./locales/en-US.ts";
 import { aggregateDiagnosticBadges, createFilesStore, diagnosticMatchesPath, fileChangeKey } from "./store.ts";
 import { buildCodeSelectionQuote, editorTabKey, workspaceScopeKey } from "./types.ts";
 
@@ -24,6 +25,7 @@ test("aggregateDiagnosticBadges rolls up file errors and warnings onto ancestor 
 test("buildCodeSelectionQuote produces fenced Markdown with safe backtick escaping", () => {
   assert.equal(fenceLanguageForPath("src/app/Main.TSX"), "tsx");
   const quote = buildCodeSelectionQuote({
+    t: (key, params) => String(enUS[key as keyof typeof enUS]).replace("{location}", String(params?.location)),
     id: "q1",
     absPath: "D:/repo/src/app.ts",
     relPath: "src/app.ts",
@@ -33,6 +35,7 @@ test("buildCodeSelectionQuote produces fenced Markdown with safe backtick escapi
     lang: "ts",
   });
   assert.equal(quote.kind, "code");
+  assert.match(quote.markdown, /Code selection .*src\/app\.ts:5-7/);
   assert.equal(quote.label, "src/app.ts:5-7");
   assert.match(quote.markdown, /~~~~ts/);
   assert.match(quote.markdown, /console\.log\(md\);/);

@@ -6,6 +6,7 @@ import type { Translate } from "@sokami/desktop-i18n";
 import type { RestoreStatus, TurnChanges } from "@sokami/host-changes/protocol";
 import { defineStore } from "@sokami/store";
 import type { DiffSide } from "@sokami/ui-desktop/composed/diff-view";
+import { quoteCodeFence } from "@sokami/ui-desktop/lib/code-fence";
 
 export interface InlineReviewComment {
   readonly id: string;
@@ -92,10 +93,7 @@ export function buildReviewCommentQuote(input: ReviewCommentQuoteInput): Compose
   const preview = trimmedComment.split(/\r?\n/, 1)[0] ?? "";
   const lines = reviewLines(input.lines);
   const snippet = lines.join("\n");
-  const marker = snippet.includes("```") ? "~" : "`";
-  let width = marker === "~" ? 4 : 3;
-  for (const match of snippet.matchAll(marker === "~" ? /~+/g : /`+/g)) width = Math.max(width, match[0].length + 1);
-  const fence = marker.repeat(width);
+  const fence = quoteCodeFence(snippet);
   const notice = rangeNotice({ ...input, lines }, input.t);
   const side = input.t(input.side === "old" ? "changes.review.sideOld" : "changes.review.sideNew");
   const title = input.t("changes.review.quoteTitle", { location, side });

@@ -480,6 +480,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       directoryWatches.subscribe(projectId, sessionId, { paths: [relDir], report, editor: true }),
     quoteSelection: (input) => {
       const quote = buildCodeSelectionQuote({
+        t: i18n.t,
         id: `code-quote:${crypto.randomUUID()}`,
         ...input,
       });

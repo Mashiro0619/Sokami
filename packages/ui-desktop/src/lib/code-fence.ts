@@ -112,3 +112,11 @@ export function shouldShowCodeLineNumbers(meta: CodeFenceMeta, lineCount: number
   if (quiet || meta.noLineNumbers) return false;
   return meta.startLine !== undefined || lineCount > 1;
 }
+
+/** Use a marker longer than any matching run in quoted code, including mixed Markdown examples. */
+export function quoteCodeFence(code: string): string {
+  const marker = code.includes("```") ? "~" : "`";
+  let width = marker === "~" ? 4 : 3;
+  for (const match of code.matchAll(marker === "~" ? /~+/g : /`+/g)) width = Math.max(width, match[0].length + 1);
+  return marker.repeat(width);
+}

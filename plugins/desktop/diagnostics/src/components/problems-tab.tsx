@@ -31,7 +31,7 @@ import { TrustBanner } from "@sokami/ui-desktop/composed/trust-banner";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { AlertTriangle, CheckCircle2, CircleAlert, Info, Play, Search, ShieldCheck, Sparkles } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { type DiagnosticFilterMode, filterDiagnostics } from "../helpers.ts";
+import { DIAGNOSTIC_QUOTE_LIMIT, type DiagnosticFilterMode, filterDiagnostics } from "../helpers.ts";
 import type { DiagnosticsStore } from "../store.ts";
 
 const PROJECT_UNTRUSTED_CODE: DiagnosticsErrorCode = "diagnostics.project_untrusted";
@@ -213,7 +213,12 @@ export function ProblemsTab({ scope, updateTab, useSource, deps }: ProblemsTabPr
           {errorCount > 0 ? (
             <Button type="button" size="xs" variant="outline" onClick={() => actions.sendAllErrorsToAi(items)}>
               <Sparkles className="size-3" />
-              <span>{t("diagnostics.action.sendAllErrors", { count: errorCount })}</span>
+              <span>
+                {t("diagnostics.action.sendAllErrors", {
+                  count: Math.min(errorCount, DIAGNOSTIC_QUOTE_LIMIT),
+                  total: errorCount,
+                })}
+              </span>
             </Button>
           ) : null}
           <Tooltip disabled={!needsTrustBanner}>

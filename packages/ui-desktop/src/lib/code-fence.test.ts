@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   isShellFenceLanguage,
   parseCodeFenceMeta,
+  quoteCodeFence,
   shouldShowCodeLineNumbers,
   trimTrailingNewlines,
 } from "./code-fence.ts";
@@ -59,4 +60,9 @@ test("shouldShowCodeLineNumbers hides numbers on single-line, quiet, or noLineNu
 
   const disabled = parseCodeFenceMeta("language-js", "startLine=5 noLineNumbers");
   assert.equal(shouldShowCodeLineNumbers(disabled, 5, false), false);
+});
+
+test("quoted source cannot close its own fence", () => {
+  assert.equal(quoteCodeFence("a"), "```");
+  assert.equal(quoteCodeFence("```js\n~~~~~~\n```"), "~~~~~~~");
 });

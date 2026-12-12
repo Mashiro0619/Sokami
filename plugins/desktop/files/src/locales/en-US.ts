@@ -49,6 +49,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"files"> = {
   "files.editor.saved": "Saved {path}",
   "files.editor.unsaved": "Unsaved",
   "files.editor.quoteSelection": "Quote in composer",
+  "files.editor.quoteTitle": "Code selection `{location}`",
   "files.editor.quoted": "Added code selection to composer",
   "files.editor.openInIde": "Open in external editor",
   "files.editor.reload": "Reload",

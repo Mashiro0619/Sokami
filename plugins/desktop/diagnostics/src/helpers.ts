@@ -2,7 +2,8 @@
 
 import type { ComposerQuote } from "@sokami/desktop-composer";
 import type { FileDiagnosticItem } from "@sokami/desktop-files";
-import type { DiagnosticItem, DiagnosticSeverity } from "@sokami/host-diagnostics/protocol";
+import type { Translate } from "@sokami/desktop-i18n";
+import type { DiagnosticItem } from "@sokami/host-diagnostics/protocol";
 
 export type DiagnosticFilterMode = "all" | "error" | "warning";
 
@@ -42,19 +43,17 @@ export function filterDiagnostics(
   });
 }
 
-function severityTag(severity: DiagnosticSeverity): string {
-  return severity.toUpperCase();
-}
+export const DIAGNOSTIC_QUOTE_LIMIT = 20;
 
 /** Builds a self-contained `ComposerQuote` chip for sending one diagnostic to the AI for fixing. */
-export function buildDiagnosticQuote(item: DiagnosticItem): ComposerQuote {
+export function buildDiagnosticQuote(item: DiagnosticItem, t: Translate): ComposerQuote {
   const loc = item.col !== undefined ? `${item.relPath}:${item.line}:${item.col}` : `${item.relPath}:${item.line}`;
   const tag = item.code !== undefined ? `[${item.source}/${item.code}]` : `[${item.source}]`;
   const markdown = [
-    `> 诊断问题 \`${loc}\` (${severityTag(item.severity)} ${tag})`,
+    `> ${t("diagnostics.quote.singleTitle", { location: loc, severity: t(`diagnostics.severity.${item.severity}`), tag })}`,
     `> ${item.message}`,
     "",
-    "请帮我定位并修复该诊断问题。",
+    t("diagnostics.quote.fixOne"),
   ].join("\n");
 
   return {
@@ -70,21 +69,23 @@ export function buildDiagnosticQuote(item: DiagnosticItem): ComposerQuote {
 }
 
 /** Builds a batch `ComposerQuote` chip containing up to 20 error diagnostics from the project. */
-export function buildBatchDiagnosticsQuote(items: readonly DiagnosticItem[], label?: string): ComposerQuote {
+export function buildBatchDiagnosticsQuote(items: readonly DiagnosticItem[], t: Translate): ComposerQuote {
   const errors = items.filter((item) => item.severity === "error");
-  const list = (errors.length > 0 ? errors : items).slice(0, 20);
+  const list = errors.slice(0, DIAGNOSTIC_QUOTE_LIMIT);
+  const counts = { count: list.length, total: errors.length };
   const lines = list.map((item) => {
     const loc = item.col !== undefined ? `${item.relPath}:${item.line}:${item.col}` : `${item.relPath}:${item.line}`;
     const tag = item.code !== undefined ? `[${item.source}/${item.code}]` : `[${item.source}]`;
     return `- \`${loc}\` ${tag}: ${item.message}`;
   });
-  const extra = errors.length > list.length ? `\n（其余 ${errors.length - list.length} 条错误已省略）` : "";
-  const markdown = `> 项目诊断错误（共 ${list.length} 项）\n${lines.join("\n")}${extra}\n\n请帮我逐一修复以上代码错误。`;
+  const extra =
+    errors.length > list.length ? `\n${t("diagnostics.quote.omitted", { count: errors.length - list.length })}` : "";
+  const markdown = `> ${t("diagnostics.quote.batchTitle", counts)}\n${lines.join("\n")}${extra}\n\n${t("diagnostics.quote.fixBatch")}`;
 
   return {
     id: "diag:batch-errors",
     kind: "diagnostic",
-    label: label ?? `${list.length} diagnostics`,
+    label: t("diagnostics.quote.batchLabel", counts),
     detail: list[0]?.relPath ?? "",
     markdown,
   };
