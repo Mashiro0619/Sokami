@@ -1,0 +1,126 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { FileCatalog, FileNameDecoder } from "./file-index-engine.ts";
+import { WorkspaceFileIndex } from "./find-files.ts";
+
+test("NUL framing retains whitespace, embedded line breaks and split Unicode, never an unfinished path", () => {
+  const decoder = new FileNameDecoder();
+  const bytes = Buffer.from(" 名字 \n\t\0folder/other \0partial");
+  const paths = [
+    ...decoder.push(bytes.subarray(0, 2)),
+    ...decoder.push(bytes.subarray(2, 15)),
+    ...decoder.push(bytes.subarray(15)),
+  ];
+  assert.deepEqual(paths, [" 名字 \n\t", "folder/other "]);
+  assert.equal(decoder.complete(), false);
+});
+
+test("ranking retains bounded deterministic ties, exact prefixes and hidden directory penalty", () => {
+  const catalog = new FileCatalog();
+  try {
+    for (const path of [
+      "src/z.ts",
+      "src/za.ts",
+      "src/a.ts",
+      "src/components/button.tsx",
+      "package.json",
+      ".agents/skills/pack.ts",
+      `.agents/${"nested-directory/".repeat(30)}target-file.ts`,
+    ])
+      catalog.addFile(path);
+    const query = (query: string, dirPrefix = "", limit = 10) =>
+      catalog.search({ query, kind: "mention", dirPrefix, limit }, new Int32Array(1));
+    assert.equal(query("btn").entries[0]?.path, "src/components/button.tsx");
+    assert.equal(query("pack").entries[0]?.path, "package.json");
+    assert.equal(query(".agents/skills").entries.length, 2);
+    assert.equal(query("target").entries.length, 1);
+    assert.deepEqual(query("", "src", 2), {
+      entries: [
+        { kind: "dir", path: "src/components" },
+        { kind: "file", path: "src/a.ts" },
+      ],
+      truncated: true,
+    });
+    catalog.removePath("src/components");
+    assert.deepEqual(
+      query("", "src").entries.map((row) => row.path),
+      ["src/a.ts", "src/z.ts", "src/za.ts"],
+    );
+  } finally {
+    catalog.close();
+  }
+});
+
+test("one workspace powers both searches with distinct visibility, ignores, incremental invalidation, eviction and refresh", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sokami-index-"));
+  const index = new WorkspaceFileIndex({ maxRoots: 1 });
+  const scope = { project: "prj" };
+  const quick = { kind: "quick", query: "", limit: 40 } as const;
+  const mention = { ...quick, kind: "mention" } as const;
+  try {
+    for (const folder of [
+      ".git",
+      "node_modules",
+      ".references",
+      "tmp-cache",
+      "dist",
+      "kept-dir/sub",
+      "src/components",
+    ]) {
+      mkdirSync(join(root, folder), { recursive: true });
+      writeFileSync(join(root, folder, "main.ts"), "");
+    }
+    writeFileSync(join(root, ".gitignore"), "\uFEFF# comment\r\ntmp-cache/\r\nkept-dir/*\r\n!kept-dir/sub/\r\n");
+    writeFileSync(join(root, " 空格.ts"), "");
+    const controller = new AbortController();
+    const old = index.search(root, scope, quick, controller.signal);
+    const shared = Promise.all([index.search(root, scope, quick), index.search(root, scope, mention)]);
+    controller.abort();
+    await assert.rejects(old, { name: "AbortError" });
+    const [files, refs] = await shared;
+    assert.deepEqual(files.entries.map((row) => row.path).sort(), [
+      " 空格.ts",
+      ".gitignore",
+      "dist/main.ts",
+      "kept-dir/sub/main.ts",
+      "src/components/main.ts",
+    ]);
+    assert.equal(files.partial, undefined);
+    assert.ok(refs.entries.some((row) => row.path === "src/components" && row.kind === "dir"));
+    assert.ok(!refs.entries.some((row) => row.path.startsWith("dist")));
+    writeFileSync(join(root, "new.ts"), "");
+    index.invalidate({ root, removed: "src/components" });
+    const fresh = await index.search(root, scope, mention);
+    assert.ok(!fresh.entries.some((row) => row.path.startsWith("src/components") || row.path === "new.ts"));
+    await index.search(join(root, "src"), scope, quick);
+    assert.ok((await index.search(root, scope, quick)).entries.some((row) => row.path === "new.ts"));
+    writeFileSync(join(root, "manual.ts"), "");
+    assert.ok(
+      (await index.search(root, scope, { ...quick, refresh: true })).entries.some((row) => row.path === "manual.ts"),
+    );
+  } finally {
+    await index.dispose();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("resource limits and failed enumeration cannot be mistaken for a complete list", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sokami-index-"));
+  const limited = new WorkspaceFileIndex({ budgetBytes: 1 });
+  const error = new WorkspaceFileIndex({ binary: join(root, "missing-rg") });
+  const query = { kind: "quick", query: "", limit: 80 } as const;
+  try {
+    for (let i = 0; i < 30; i++) writeFileSync(join(root, `source-${i}.ts`), "");
+    const result = await limited.search(root, { project: null }, query);
+    assert.equal(result.truncated, true);
+    assert.equal(result.partial, "budget");
+    assert.ok(result.entries.length < 30);
+    await assert.rejects(error.search(root, { project: null }, query), { code: "workspace.io_failed" });
+  } finally {
+    await Promise.all([limited.dispose(), error.dispose()]);
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -84,6 +84,7 @@
       "!node_modules/web-tree-sitter/**/*.map"
     ],
     "asarUnpack": [
+      "out/main/file-index-worker.js",
       "node_modules/@silvia-odwyer/photon-node/**",
       "node_modules/@vscode/ripgrep/**",
       "node_modules/@vscode/ripgrep-*/**",

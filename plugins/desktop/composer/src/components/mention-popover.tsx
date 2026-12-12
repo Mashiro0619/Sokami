@@ -22,13 +22,23 @@ export type MentionCandidate =
   | { kind: "session"; entry: SessionReferenceEntry }
   | { kind: "external"; entry: ExternalReferenceEntry };
 
+export interface MentionResults {
+  candidates: readonly MentionCandidate[];
+  truncated: boolean;
+  partial: "indexing" | "timeout" | "budget" | undefined;
+  failed: boolean;
+}
+
 export interface MentionPopoverProps {
   readonly listboxId: string;
   readonly candidates: readonly MentionCandidate[];
   readonly activeIndex: number;
   readonly dirPrefix: string | null;
   readonly loading: boolean;
-  readonly error: string | null;
+  readonly failed: boolean;
+  readonly partial: MentionResults["partial"];
+  readonly truncated: boolean;
+  onRetry(): void;
   readonly t: Translate;
   onHover(index: number): void;
   onSelect(candidate: MentionCandidate): void;
@@ -41,7 +51,10 @@ export function MentionPopover({
   activeIndex,
   dirPrefix,
   loading,
-  error,
+  failed,
+  partial,
+  truncated,
+  onRetry,
   t,
   onHover,
   onSelect,
@@ -79,11 +92,8 @@ export function MentionPopover({
       ) : null}
       <ScrollArea className="max-h-[min(16rem,calc(var(--available-height,16rem)-2.5rem))]">
         <div id={listboxId} role="listbox" aria-label={t("composer.mention.label")} className="p-1">
-          {error !== null ? (
-            <div className="px-2 py-1.5">
-              <RowError className="mt-0">{t("composer.mention.failed")}</RowError>
-            </div>
-          ) : candidates.length === 0 ? (
+          {candidates.length === 0 &&
+          (failed || partial === "budget" || partial === "timeout") ? null : candidates.length === 0 ? (
             <div className="px-2.5 py-2 text-xs text-muted-foreground">
               {loading ? t("composer.mention.loading") : t("composer.mention.empty")}
             </div>
@@ -178,6 +188,19 @@ export function MentionPopover({
           )}
         </div>
       </ScrollArea>
+      {failed || partial || truncated ? (
+        <div role="status" className="flex items-center gap-2 border-t px-3 py-1.5 text-xs text-muted-foreground">
+          <div className="min-w-0 flex-1">
+            {failed && <RowError className="mt-0">{t("composer.mention.failed")}</RowError>}
+            {partial ? t(`composer.mention.${partial}`) : truncated ? t("composer.mention.truncated") : null}
+          </div>
+          {(failed || partial === "budget" || partial === "timeout") && (
+            <Button type="button" size="xs" variant="outline" onClick={onRetry}>
+              {t("composer.mention.retry")}
+            </Button>
+          )}
+        </div>
+      ) : null}
     </div>
   );
 }

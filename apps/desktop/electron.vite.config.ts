@@ -73,6 +73,7 @@ export default defineConfig({
           index: resolve(import.meta.dirname, "src/main/index.ts"),
           // The Host entry is built next to the main process, which forks it as `host.js`.
           host: resolve(import.meta.dirname, "../host/src/main.ts"),
+          "file-index-worker": resolve(import.meta.dirname, "../../plugins/host/workspace/src/file-index-worker.ts"),
           // Companion Windows zero-UAC ACL restricted-token runner invoked by `@sokami/host-sandbox`.
           "win-acl-runner": resolve(import.meta.dirname, "../../plugins/host/sandbox/src/win-acl-runner.ts"),
         },

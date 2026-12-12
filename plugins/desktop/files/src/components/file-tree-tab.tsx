@@ -4,7 +4,7 @@ import type { ProjectId, SessionId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { PanelTabComponentProps } from "@sokami/desktop-panel";
-import type { DirectoryCursor, WorkspaceFindFileMatch, WorkspaceListResult } from "@sokami/host-workspace/protocol";
+import type { DirectoryCursor, WorkspaceFindFilesResult, WorkspaceListResult } from "@sokami/host-workspace/protocol";
 import type { Source } from "@sokami/store";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
@@ -51,6 +51,12 @@ import { type KeyboardEvent, useCallback, useEffect, useId, useMemo, useRef, use
 import { aggregateDiagnosticBadges, type DiagnosticCounts, type FilesStore } from "../store.ts";
 import { type DirCacheEntry, flattenTree, nextTreeFocus, type TreeRow, visibleDirectories } from "../tree-rows.ts";
 import { workspaceScopeKey } from "../types.ts";
+
+const SEARCH_PENDING: WorkspaceFindFilesResult & { status: "loading" } = {
+  status: "loading",
+  files: [],
+  truncated: false,
+};
 
 function HighlightedText({ text, query }: { readonly text: string; readonly query: string }) {
   const q = query.trim().toLowerCase();
@@ -101,8 +107,10 @@ export interface FileTreeTabDeps {
   findFiles(
     projectId: ProjectId | null,
     query: string,
-    sessionId?: SessionId,
-  ): Promise<{ files: readonly WorkspaceFindFileMatch[]; truncated: boolean }>;
+    sessionId: SessionId | undefined,
+    options: { preview: boolean; refresh: boolean },
+    signal: AbortSignal,
+  ): Promise<WorkspaceFindFilesResult>;
   watchDirs(
     projectId: ProjectId | null,
     relPaths: string[],
@@ -193,18 +201,11 @@ export function FileTreeTab({
   const [query, setQuery] = useState("");
   const [activeSearchIdx, setActiveSearchIdx] = useState(0);
   const searchListId = useId();
-  const [searchResults, setSearchResults] = useState<{
-    status: "idle" | "loading" | "ready" | "error";
-    query?: string;
-    files: readonly WorkspaceFindFileMatch[];
-    truncated: boolean;
-    error?: string;
-  }>({ status: "idle", files: [], truncated: false });
   const [dirCache, setDirCache] = useState<Readonly<Record<string, DirCacheEntry>>>({});
   const [manualRefresh, setManualRefresh] = useState(0);
   const treeRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const searchSeq = useRef(0);
+  const lastSearchRefresh = useRef(0);
   const [missedWatches, setMissedWatches] = useState(0);
   const activeWsKeyRef = useRef<string | null>(wsKey);
   activeWsKeyRef.current = wsKey;
@@ -302,7 +303,6 @@ export function FileTreeTab({
     lastReloadBasisRef.current = null;
     setDirCache({});
     setQuery("");
-    setSearchResults({ status: "idle", files: [], truncated: false });
   }, [wsKey, scope.workspacePath]);
 
   // Re-read previously loaded directories on reconnect, including changes missed offline.
@@ -354,33 +354,61 @@ export function FileTreeTab({
     return deps.watchDirs(projectId, ["", ...visibleDirs], isolatedSessionId, setMissedWatches);
   }, [wsKey, scope.workspacePath, projectId, isolatedSessionId, connected, active, visibleDirs, deps, manualRefresh]);
 
-  // Debounced ripgrep filename search when query is non-empty (refreshes on workspace changes and manual reload).
-  // biome-ignore lint/correctness/useExhaustiveDependencies: treeRevision and manualRefresh intentionally re-run search.
-  useEffect(() => {
-    const seq = ++searchSeq.current;
-    const trimmed = query.trim();
-    if (wsKey === null || !connected || trimmed === "") {
-      setSearchResults({ status: "idle", files: [], truncated: false });
-      return;
-    }
-    setSearchResults({ status: "loading", files: [], truncated: false });
-    const timer = setTimeout(() => {
-      void deps
-        .findFiles(projectId, trimmed, isolatedSessionId)
-        .then((res) => {
-          if (searchSeq.current !== seq) return;
-          setSearchResults({ status: "ready", query: trimmed, files: res.files, truncated: res.truncated });
-        })
-        .catch((error: unknown) => {
-          if (searchSeq.current !== seq) return;
-          const message = error instanceof Error && error.message !== "" ? error.message : String(error);
-          setSearchResults({ status: "error", files: [], truncated: false, error: message });
-        });
-    }, 90);
-    return () => clearTimeout(timer);
-  }, [wsKey, projectId, isolatedSessionId, connected, query, treeRevision, manualRefresh, deps]);
-
   const searching = query.trim() !== "";
+  const request = useMemo(
+    () => ({
+      wsKey,
+      root: scope.workspacePath,
+      projectId,
+      sessionId: isolatedSessionId,
+      active,
+      connected,
+      query: query.trim(),
+      treeRevision,
+      manualRefresh,
+    }),
+    [wsKey, scope.workspacePath, projectId, isolatedSessionId, active, connected, query, treeRevision, manualRefresh],
+  );
+  const [reply, setReply] = useState<
+    (WorkspaceFindFilesResult & { request: typeof request; status: "ready" | "error"; error?: string }) | null
+  >(null);
+  const searchResults = reply?.request === request ? reply : SEARCH_PENDING;
+
+  useEffect(() => {
+    if (!request.wsKey || !request.active || !request.connected || !request.query) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const fetch = async (preview: boolean): Promise<void> => {
+      const refresh = lastSearchRefresh.current !== request.manualRefresh;
+      lastSearchRefresh.current = request.manualRefresh;
+      const result = await deps.findFiles(
+        request.projectId,
+        request.query,
+        request.sessionId,
+        { preview, refresh },
+        signal,
+      );
+      if (signal.aborted) return;
+      setReply({ request, status: "ready", ...result });
+      if (result.partial === "indexing" && preview) await fetch(false);
+    };
+    const timer = setTimeout(() => {
+      void fetch(true).catch((error: unknown) => {
+        if (!signal.aborted)
+          setReply({
+            request,
+            status: "error",
+            files: [],
+            truncated: false,
+            error: error instanceof Error ? error.message : String(error),
+          });
+      });
+    }, 18);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [request, deps]);
   const tree = useMemo(() => flattenTree(dirCache, expandedSet), [dirCache, expandedSet]);
   const [focusKey, setFocusKey] = useState("");
   const focusIndex = tree.focusable[tree.byKey.get(focusKey) ?? 0] ?? -1;
@@ -458,10 +486,7 @@ export function FileTreeTab({
     virtual.scrollToIndex(next, { align: "auto" });
   };
   const activeSearchIndex =
-    searching &&
-    searchResults.status === "ready" &&
-    searchResults.query === query.trim() &&
-    searchResults.files.length > 0
+    searching && searchResults.status === "ready" && searchResults.files.length > 0
       ? Math.min(activeSearchIdx, searchResults.files.length - 1)
       : -1;
   const activeSearchOption = activeSearchIndex >= 0 ? searchResults.files[activeSearchIndex] : undefined;
@@ -731,14 +756,27 @@ export function FileTreeTab({
           </Button>
         </div>
       )}
+      {searching &&
+        searchResults.partial &&
+        (searchResults.partial !== "indexing" || searchResults.files.length > 0) && (
+          <div role="status" className="flex items-center gap-1 px-2 py-1 text-xs text-muted-foreground">
+            <span>{t(`files.tree.${searchResults.partial}`)}</span>
+            {searchResults.partial !== "indexing" && (
+              <Button type="button" size="xs" variant="ghost" onClick={() => setManualRefresh((n) => n + 1)}>
+                {t("files.tree.retry")}
+              </Button>
+            )}
+          </div>
+        )}
       {/* Tree or Search Results */}
       <ScrollArea className="min-h-0 flex-1">
         <div className="p-1.5">
           {searching ? (
-            searchResults.status === "loading" && searchResults.files.length === 0 ? (
+            (searchResults.status === "loading" || searchResults.partial === "indexing") &&
+            searchResults.files.length === 0 ? (
               <div className="flex h-24 items-center justify-center gap-2 text-xs text-muted-foreground">
                 <Spinner className="size-3.5" />
-                <span>{t("files.tree.loading")}</span>
+                <span>{t(searchResults.partial ? "files.tree.indexing" : "files.tree.searching")}</span>
               </div>
             ) : searchResults.status === "error" ? (
               <div className="flex flex-col items-start gap-2 p-2">
@@ -751,7 +789,7 @@ export function FileTreeTab({
                   {t("files.tree.retry")}
                 </Button>
               </div>
-            ) : searchResults.files.length === 0 ? (
+            ) : searchResults.files.length === 0 && searchResults.partial ? null : searchResults.files.length === 0 ? (
               <Empty className="min-h-24 border-0 py-6">
                 <EmptyHeader>
                   <EmptyDescription>{t("files.tree.noMatches")}</EmptyDescription>
@@ -773,6 +811,7 @@ export function FileTreeTab({
                         key={item.relPath}
                         id={`${searchListId}-opt-${idx}`}
                         type="button"
+                        tabIndex={-1}
                         variant="ghost"
                         size="xs"
                         role="option"
@@ -805,7 +844,7 @@ export function FileTreeTab({
                     );
                   })}
                 </div>
-                {searchResults.truncated ? (
+                {searchResults.truncated && !searchResults.partial ? (
                   <div role="status" className="px-2 py-1.5 text-xs text-muted-foreground">
                     {t("files.tree.truncated")}
                   </div>

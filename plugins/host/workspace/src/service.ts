@@ -16,7 +16,7 @@ import {
   runWithFileLocks,
   sha256Hex,
 } from "@sokami/text-io";
-import { findProjectFiles } from "./find-files.ts";
+import { type FileIndexQuery, WorkspaceFileIndex } from "./find-files.ts";
 import {
   type DirectoryCursor,
   type DocumentFormat,
@@ -145,6 +145,7 @@ export class WorkspaceService extends Service {
   private readonly maxReadBytes: number;
   private readonly listings = new Map<string, ListingEntry[]>();
   private cachedNames = 0;
+  private readonly index = new WorkspaceFileIndex();
 
   constructor(ctx: Context, deps: WorkspaceServiceDeps) {
     super(ctx, "workspace");
@@ -469,6 +470,8 @@ export class WorkspaceService extends Service {
             throw new SokamiError(WorkspaceErrorCode.ioFailed, `Failed to write "${relPath}"`, { cause: error });
           },
         );
+        if (options.version.kind === "missing" || /(?:^|\/)(?:\.gitignore|\.ignore|\.rgignore)$/.test(target.relPath))
+          this.index.invalidate({ root: target.realRoot });
         const afterInfo = await lstat(target.realPath).catch(() => null);
         return {
           ok: true,
@@ -495,10 +498,68 @@ export class WorkspaceService extends Service {
     query: string,
     limit?: number,
     sessionId?: SessionId,
+    options?: Pick<FileIndexQuery, "preview" | "refresh">,
+    signal?: AbortSignal,
   ): Promise<WorkspaceFindFilesResult> {
-    const { realRoot } = this.resolveWorkspaceRoot(projectId, sessionId, { allowCreate: true });
-    const cappedLimit = Math.min(Math.max(1, limit ?? 80), WorkspaceLimits.maxFindResults);
-    return findProjectFiles(realRoot, query, cappedLimit);
+    const { realRoot, effectiveProjectId } = this.resolveWorkspaceRoot(projectId, sessionId, { allowCreate: true });
+    const { entries, ...status } = await this.index.search(
+      realRoot,
+      { project: effectiveProjectId, ...(sessionId ? { session: sessionId } : {}) },
+      {
+        kind: "quick",
+        query,
+        limit: Math.min(Math.max(1, limit ?? 80), WorkspaceLimits.maxFindResults),
+        ...options,
+      },
+      signal,
+    );
+    return {
+      ...status,
+      files: entries.map(({ path }) => ({
+        name: path.slice(path.lastIndexOf("/") + 1),
+        relPath: path,
+        path: toForwardSlashes(join(realRoot, path)),
+      })),
+    };
+  }
+
+  async findReferences(
+    input: {
+      projectId?: ProjectId | null;
+      sessionId?: SessionId;
+      query?: string;
+      dirPrefix?: string;
+      limit?: number;
+      preview?: boolean;
+      refresh?: boolean;
+    },
+    signal?: AbortSignal,
+  ) {
+    const { projectId, sessionId, query, limit, ...options } = input;
+    const { realRoot, effectiveProjectId } = this.resolveWorkspaceRoot(projectId, sessionId, { allowCreate: true });
+    const { entries, ...status } = await this.index.search(
+      realRoot,
+      { project: effectiveProjectId, ...(sessionId ? { session: sessionId } : {}) },
+      {
+        kind: "mention",
+        query: query ?? "",
+        limit: Math.max(1, Math.min(200, limit ?? 30)),
+        ...options,
+      },
+      signal,
+    );
+    return {
+      ...status,
+      entries: entries.map(({ kind, path }) => ({ kind, path, name: path.slice(path.lastIndexOf("/") + 1) })),
+    };
+  }
+
+  invalidateFiles(target: { project?: string; session?: string; root?: string; removed?: string }): void {
+    this.index.invalidate(target);
+  }
+
+  disposeFileIndex(): Promise<void> {
+    return this.index.dispose();
   }
 
   watch(
@@ -537,10 +598,12 @@ export class WorkspaceService extends Service {
   }
 
   dropProject(projectId: ProjectId): Promise<void> {
+    this.index.invalidate({ project: projectId });
     return this.deps.watcher.dropProject(projectId);
   }
 
   dropSession(sessionId: SessionId): Promise<void> {
+    this.index.invalidate({ session: sessionId });
     return this.deps.watcher.dropSession(sessionId);
   }
 

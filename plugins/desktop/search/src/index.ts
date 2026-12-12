@@ -220,16 +220,19 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onRecordRecentQuery: recordRecentQuery,
         onRemoveRecentQuery: deleteRecentQuery,
         onClearRecentQueries: clearRecentQueries,
-        onQuery: (params: {
-          query: string;
-          projectId?: ProjectId | null;
-          sessionId?: SessionId;
-          includeToolOutputs?: boolean;
-          includeArchived?: boolean;
-          includeSubagents?: boolean;
-          kinds?: SearchDocKind[];
-          limit?: number;
-        }) => host.request("search/query", params),
+        onQuery: (
+          params: {
+            query: string;
+            projectId?: ProjectId | null;
+            sessionId?: SessionId;
+            includeToolOutputs?: boolean;
+            includeArchived?: boolean;
+            includeSubagents?: boolean;
+            kinds?: SearchDocKind[];
+            limit?: number;
+          },
+          signal: AbortSignal,
+        ) => host.request("search/query", params, { signal }),
         onStatus: async () => (await host.request("search/status", {})).status,
         onOpenSession: (sessionId: SessionId, turnId?: TurnId | null, expandTraces?: boolean) =>
           revealAndOpen(sessionId, turnId, false, expandTraces),

@@ -79,6 +79,7 @@ const INITIAL_LIMIT = 40;
 const LOAD_MORE_STEP = 40;
 const MAX_LIMIT = 100;
 const PREVIEW_HITS_PER_SESSION = 3;
+const EMPTY_RESULTS: readonly SearchHit[] = [];
 
 export interface SearchOverlayState {
   readonly open: boolean;
@@ -99,16 +100,19 @@ export interface SearchDialogProps {
   onRecordRecentQuery(query: string): void;
   onRemoveRecentQuery(query: string): void;
   onClearRecentQueries(): void;
-  onQuery(params: {
-    query: string;
-    projectId?: ProjectId | null;
-    sessionId?: SessionId;
-    includeToolOutputs?: boolean;
-    includeArchived?: boolean;
-    includeSubagents?: boolean;
-    kinds?: SearchDocKind[];
-    limit?: number;
-  }): Promise<{ hits: SearchHit[]; totalMs: number; hasMore: boolean }>;
+  onQuery(
+    params: {
+      query: string;
+      projectId?: ProjectId | null;
+      sessionId?: SessionId;
+      includeToolOutputs?: boolean;
+      includeArchived?: boolean;
+      includeSubagents?: boolean;
+      kinds?: SearchDocKind[];
+      limit?: number;
+    },
+    signal: AbortSignal,
+  ): Promise<{ hits: SearchHit[]; totalMs: number; hasMore: boolean }>;
   onStatus(): Promise<SearchStatus>;
   onOpenSession(sessionId: SessionId, turnId?: TurnId | null, expandTraces?: boolean): void;
   onOpenInSplit(sessionId: SessionId, turnId?: TurnId | null, expandTraces?: boolean): void;
@@ -175,11 +179,6 @@ export function SearchDialog({
     ids: [],
   });
 
-  const [rawHits, setRawHits] = useState<readonly SearchHit[]>([]);
-  const [hasMore, setHasMore] = useState(false);
-  const [totalMs, setTotalMs] = useState<number | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [queryError, setQueryError] = useState<string | null>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [status, setStatus] = useState<SearchStatus | null>(null);
   const [refreshSeq, setRefreshSeq] = useState(0);
@@ -188,8 +187,6 @@ export function SearchDialog({
 
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const reqGenRef = useRef(0);
-  const loadingSlow = useLasting(loading);
 
   // Refresh clock while dialog is open for accurate relative ages.
   useEffect(() => {
@@ -268,57 +265,19 @@ export function SearchDialog({
   const trimmedQuery = query.trim();
   const expansionKey = `${trimmedQuery}|${effectiveProjectFilter}|${effectiveSessionId ?? ""}|${kindFilter}`;
 
-  // Debounced live query.
-  useEffect(() => {
+  // A fresh identity also covers A → B → A, reconnect and reopening with the same text.
+  const request = useMemo(() => {
     void refreshSeq;
-    if (!overlay.open) return;
-    if (trimmedQuery === "") {
-      setRawHits([]);
-      setHasMore(false);
-      setTotalMs(null);
-      setQueryError(null);
-      setLoading(false);
-      setSelectedIndex(0);
-      return;
-    }
-    if (!connected) {
-      setLoading(false);
-      return;
-    }
-    const gen = ++reqGenRef.current;
-    const timer = setTimeout(() => {
-      setLoading(true);
-      setQueryError(null);
-      const params = resolveSearchQueryParams({
-        query: trimmedQuery,
-        projectFilter: effectiveProjectFilter,
-        sessionId: effectiveSessionId,
-        kindFilter,
-        includeArchived,
-        includeSubagents,
-        limit,
-      });
-      void onQuery(params)
-        .then((res) => {
-          if (reqGenRef.current !== gen) return;
-          setRawHits(res.hits);
-          setHasMore(res.hasMore);
-          setTotalMs(res.totalMs);
-          setSelectedIndex(0);
-        })
-        .catch((error) => {
-          if (reqGenRef.current !== gen) return;
-          const message = error instanceof Error ? error.message : String(error);
-          setRawHits([]);
-          setHasMore(false);
-          setTotalMs(null);
-          setQueryError(message);
-        })
-        .finally(() => {
-          if (reqGenRef.current === gen) setLoading(false);
-        });
-    }, 100);
-    return () => clearTimeout(timer);
+    if (!overlay.open || !connected || !trimmedQuery) return null;
+    return resolveSearchQueryParams({
+      query: trimmedQuery,
+      projectFilter: effectiveProjectFilter,
+      sessionId: effectiveSessionId,
+      kindFilter,
+      includeArchived,
+      includeSubagents,
+      limit,
+    });
   }, [
     overlay.open,
     connected,
@@ -330,8 +289,49 @@ export function SearchDialog({
     includeSubagents,
     limit,
     refreshSeq,
-    onQuery,
   ]);
+  const [reply, setReply] = useState<{
+    request: NonNullable<typeof request>;
+    hits: readonly SearchHit[];
+    hasMore: boolean;
+    totalMs: number | null;
+    error: string | null;
+  } | null>(null);
+  const current = reply?.request === request ? reply : null;
+  const rawHits = current?.hits ?? EMPTY_RESULTS;
+  const queryError = current?.error ?? null;
+  const hasMore = current?.hasMore ?? false;
+  const totalMs = current?.totalMs ?? null;
+  const loading = request !== null && !current;
+  const loadingSlow = useLasting(loading);
+  useEffect(() => {
+    if (!request) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = setTimeout(() => {
+      void onQuery(request, signal).then(
+        (res) => {
+          if (signal.aborted) return;
+          setReply({ request, ...res, error: null });
+          setSelectedIndex(0);
+        },
+        (error) => {
+          if (signal.aborted) return;
+          setReply({
+            request,
+            hits: [],
+            hasMore: false,
+            totalMs: null,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        },
+      );
+    }, 100);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [request, onQuery]);
 
   const effectiveIncludeArchived = includeArchived || effectiveSessionId !== null;
 

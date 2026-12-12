@@ -1,10 +1,10 @@
-// Ripgrep `--files` runner for fast project filename search (ASAR-unpacked safe on packaged Windows builds).
-
-import { spawn } from "node:child_process";
+// One lazily started filename worker per Host. No worktree paths or file bodies are sent to the renderer here.
 import { existsSync } from "node:fs";
-import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
+import { SokamiError } from "@sokami/contracts";
 import { rgPath } from "@vscode/ripgrep";
-import type { WorkspaceFindFileMatch } from "./protocol.ts";
+import { WorkspaceErrorCode, type WorkspaceSearchStatus } from "./protocol.ts";
 
 const ASAR_SEGMENT_RE = /([\\/])app\.asar([\\/])/i;
 
@@ -17,158 +17,132 @@ function resolveRipgrepBinary(): string {
   return existsSync(rgPath) ? rgPath : "rg";
 }
 
-const FIND_FILES_TIMEOUT_MS = 10_000;
-
-function listProjectFilesRaw(projectRoot: string, maxBytes = 8 * 1024 * 1024): Promise<string[]> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(
-      resolveRipgrepBinary(),
-      [
-        "--files",
-        "--hidden",
-        "--glob",
-        "!.git",
-        "--glob",
-        "!node_modules",
-        "--glob",
-        "!/.references/",
-        "--color",
-        "never",
-      ],
-      {
-        cwd: projectRoot,
-        stdio: ["ignore", "pipe", "pipe"],
-        windowsHide: true,
-      },
-    );
-
-    const chunks: Buffer[] = [];
-    let totalBytes = 0;
-    let capped = false;
-    let timedOut = false;
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      try {
-        child.kill();
-      } catch {
-        // ignore
-      }
-    }, FIND_FILES_TIMEOUT_MS);
-    timer.unref?.();
-
-    child.stdout.on("data", (chunk: Buffer) => {
-      if (capped || timedOut) return;
-      totalBytes += chunk.byteLength;
-      if (totalBytes > maxBytes) {
-        capped = true;
-        child.kill();
-        return;
-      }
-      chunks.push(chunk);
-    });
-    child.stderr.resume();
-    child.once("error", (err) => {
-      clearTimeout(timer);
-      reject(err);
-    });
-    child.once("close", () => {
-      clearTimeout(timer);
-      const text = Buffer.concat(chunks).toString("utf8");
-      const files: string[] = [];
-      for (const raw of text.split(/\r?\n/)) {
-        const clean = raw.trim().replaceAll("\\", "/");
-        if (clean !== "") files.push(clean);
-      }
-      resolve(files);
-    });
-  });
+export interface FileIndexQuery {
+  kind: "quick" | "mention";
+  query: string;
+  limit: number;
+  dirPrefix?: string;
+  preview?: boolean;
+  refresh?: boolean;
 }
 
-function isWordBoundary(text: string, index: number): boolean {
-  if (index === 0) return true;
-  const prev = text[index - 1];
-  return prev === "/" || prev === "-" || prev === "_" || prev === ".";
+export interface IndexedPath {
+  kind: "file" | "dir";
+  path: string;
 }
 
-/** Scores how well `relPath` matches a lowercased query (higher is better; `-1` means no match). */
-export function scoreFileMatch(relPath: string, queryLower: string): number {
-  const query = queryLower.replaceAll("\\", "/").toLowerCase();
-  if (query === "") return 1;
-  const lower = relPath.replaceAll("\\", "/").toLowerCase();
-  const base = basename(lower);
-  const inHiddenDir = lower
-    .split("/")
-    .slice(0, -1)
-    .some((seg) => seg.startsWith("."));
-  const queryTargetsHidden = query.startsWith(".") || query.includes("/.");
-  const hiddenPenalty = inHiddenDir && !queryTargetsHidden ? 80 : 0;
+export interface FileIndexResult extends WorkspaceSearchStatus {
+  entries: IndexedPath[];
+}
 
-  if (base === query) return Math.max(1, 1000 - hiddenPenalty);
-  if (base.startsWith(query)) return Math.max(1, 800 - base.length - hiddenPenalty);
-  const baseIdx = base.indexOf(query);
-  if (baseIdx !== -1) return Math.max(1, 600 - baseIdx - base.length * 0.1 - hiddenPenalty);
-  const pathIdx = lower.indexOf(query);
-  if (pathIdx !== -1) return Math.max(1, 400 - pathIdx - lower.length * 0.05 - hiddenPenalty);
-
-  // Ordered subsequence match is restricted to the filename (unless the query includes `/`)
-  // so long queries like `license` never match unrelated paths like `plugins/.../conversation/src/errors.ts`.
-  // Try each start position of `query[0]` and exempt jumps onto token boundaries (`-`, `_`, `.`, `/`)
-  // so abbreviations such as `cpal` -> `command-palette.tsx` match cleanly while noisy mid-word spans are rejected.
-  const hasSlash = query.includes("/");
-  const target = hasSlash ? lower : base;
-  const firstChar = query[0];
-  let best = -1;
-  for (let start = 0; start < target.length; start += 1) {
-    if (target[start] !== firstChar) continue;
-    let qi = 0;
-    let score = 100;
-    let prevMatch = -1;
-    let maxGap = 0;
-    let maxInnerGap = 0;
-    for (let i = start; i < target.length && qi < query.length; i += 1) {
-      if (target[i] !== query[qi]) continue;
-      const boundary = isWordBoundary(target, i);
-      if (prevMatch === i - 1) {
-        score += 12;
-      } else if (prevMatch !== -1) {
-        const gap = i - prevMatch - 1;
-        if (gap > maxGap) maxGap = gap;
-        if (!boundary && gap > maxInnerGap) maxInnerGap = gap;
-      }
-      if (boundary) score += 10;
-      prevMatch = i;
-      qi += 1;
+export type IndexMessage =
+  | {
+      type: "search";
+      id: number;
+      root: string;
+      project: string | null;
+      session?: string;
+      query: FileIndexQuery;
+      cancelled: Int32Array;
     }
-    if (qi !== query.length) break;
-    if (!hasSlash && query.length >= 4 && maxInnerGap > 6) continue;
-    const candidate = Math.max(1, score - Math.min(maxGap, 16) * 2 - target.length * 0.1 - hiddenPenalty);
-    if (candidate > best) best = candidate;
-  }
-  return best;
+  | { type: "invalidate"; root?: string; project?: string; session?: string; removed?: string }
+  | { type: "cancel"; id: number }
+  | { type: "close" };
+
+export type IndexReply = { id: number; result: FileIndexResult } | { id: number; error: string };
+
+interface Pending {
+  settle(reply: IndexReply): void;
 }
 
-/** Finds and ranks project files matching `query` using `@vscode/ripgrep`. */
-export async function findProjectFiles(
-  projectRoot: string,
-  query: string,
-  limit: number,
-): Promise<{ readonly files: readonly WorkspaceFindFileMatch[]; readonly truncated: boolean }> {
-  const all = await listProjectFilesRaw(projectRoot);
-  const q = query.trim().toLowerCase().replaceAll("\\", "/");
+export interface IndexOptions {
+  binary: string;
+  budgetBytes: number;
+  maxRoots: number;
+  timeoutMs: number;
+}
 
-  const scored: { relPath: string; score: number }[] = [];
-  for (const relPath of all) {
-    const score = scoreFileMatch(relPath, q);
-    if (score > 0) scored.push({ relPath, score });
+export class WorkspaceFileIndex {
+  private worker: Worker | undefined;
+  private next = 0;
+  private readonly pending = new Map<number, Pending>();
+  private readonly options: IndexOptions;
+
+  constructor(limits?: Partial<IndexOptions>) {
+    this.options = {
+      binary: resolveRipgrepBinary(),
+      budgetBytes: 320 * 1024 * 1024,
+      maxRoots: 6,
+      timeoutMs: 30000,
+      ...limits,
+    };
   }
 
-  scored.sort((a, b) => b.score - a.score || a.relPath.localeCompare(b.relPath));
-  const truncated = scored.length > limit;
-  const slice = scored.slice(0, limit).map(({ relPath }) => ({
-    name: basename(relPath),
-    relPath,
-    path: join(projectRoot, relPath).replaceAll("\\", "/"),
-  }));
-  return { files: slice, truncated };
+  private start(): Worker {
+    if (this.worker) return this.worker;
+    const entry = import.meta.url.endsWith(".ts") ? "./file-index-worker.ts" : "./file-index-worker.js";
+    const filename = fileURLToPath(new URL(entry, import.meta.url)).replace(ASAR_SEGMENT_RE, "$1app.asar.unpacked$2");
+    const worker = new Worker(filename, {
+      workerData: this.options,
+      execArgv: [],
+    });
+    const failed = (error: string) => {
+      if (this.worker !== worker) return;
+      this.worker = undefined;
+      for (const [id, call] of this.pending) call.settle({ id, error });
+    };
+    worker.on("error", (error) => failed(error.message));
+    worker.on("exit", (code) => failed(`File index exited (${code})`));
+    worker.on("message", (reply: IndexReply) => this.pending.get(reply.id)?.settle(reply));
+    this.worker = worker;
+    return worker;
+  }
+
+  async search(
+    root: string,
+    scope: { project: string | null; session?: string },
+    query: FileIndexQuery,
+    signal?: AbortSignal,
+  ): Promise<FileIndexResult> {
+    signal?.throwIfAborted();
+    const worker = this.start();
+    const id = ++this.next;
+    const cancelled = new Int32Array(new SharedArrayBuffer(4));
+    worker.ref();
+    return new Promise<FileIndexResult>((resolve, reject) => {
+      const finish = () => {
+        signal?.removeEventListener("abort", abort);
+        this.pending.delete(id);
+        if (!this.pending.size) worker.unref();
+      };
+      const abort = () => {
+        Atomics.store(cancelled, 0, 1);
+        worker.postMessage({ type: "cancel", id } satisfies IndexMessage);
+        finish();
+        reject(signal?.reason);
+      };
+      this.pending.set(id, {
+        settle(reply) {
+          finish();
+          if ("error" in reply) reject(new SokamiError(WorkspaceErrorCode.ioFailed, reply.error));
+          else resolve(reply.result);
+        },
+      });
+      signal?.addEventListener("abort", abort, { once: true });
+      worker.postMessage({ type: "search", id, root, ...scope, query, cancelled } satisfies IndexMessage);
+    });
+  }
+
+  invalidate(target: Omit<Extract<IndexMessage, { type: "invalidate" }>, "type">): void {
+    this.worker?.postMessage({ type: "invalidate", ...target } satisfies IndexMessage);
+  }
+
+  async dispose(): Promise<void> {
+    const worker = this.worker;
+    if (!worker) return;
+    worker.ref();
+    const stopped = new Promise<void>((resolve) => worker.once("exit", () => resolve()));
+    worker.postMessage({ type: "close" } satisfies IndexMessage);
+    await stopped;
+  }
 }

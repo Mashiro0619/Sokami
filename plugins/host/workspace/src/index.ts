@@ -75,6 +75,8 @@ const findParamsSchema: z.ZodType<ParamsOf<"workspace/findFiles">> = z
     projectId: projectIdSchema.nullable().exactOptional(),
     sessionId: sessionIdSchema.exactOptional(),
     query: z.string().max(512),
+    preview: z.boolean().exactOptional(),
+    refresh: z.boolean().exactOptional(),
     limit: z.number().int().min(1).max(WorkspaceLimits.maxFindResults).exactOptional(),
   })
   .refine(hasTarget, "projectId or sessionId is required");
@@ -96,6 +98,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   const logger = ctx.logger;
   const watcher = createWatchManager({
     onFailed: (payload) => ctx.rpc.notifyOrigin("local", "workspace/watchFailed", payload),
+    onNamesChanged: (root, removed) => service.invalidateFiles({ root, ...(removed ? { removed } : {}) }),
     onChanged: (payload) => {
       ctx.rpc.notifyOrigin("local", "workspace/changed", payload);
     },
@@ -139,6 +142,10 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     inject: ["sessions"],
     apply(inner: Context) {
       sessions = inner.sessions;
+      inner.on("sessions/workspaceMutated", (projectId, sessionId) => {
+        if (projectId) service.invalidateFiles({ project: projectId });
+        else if (sessionId) service.invalidateFiles({ session: sessionId });
+      });
       inner.on("sessions/deleted", (sessionId) => service.dropSession(sessionId));
       inner.effect(() => () => {
         sessions = undefined;
@@ -148,6 +155,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
 
   ctx.effect(() => () => {
     void watcher.dispose();
+    return service.disposeFileIndex();
   });
 
   ctx.on("projects/removed", (projectId) => service.dropProject(projectId));
@@ -207,7 +215,8 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   });
   ctx.rpc.method("workspace/findFiles", {
     params: findParamsSchema,
-    handler: ({ projectId, sessionId, query, limit }) => service.findFiles(projectId, query, limit, sessionId),
+    handler: ({ projectId, sessionId, query, limit, ...options }, call) =>
+      service.findFiles(projectId, query, limit, sessionId, options, call.signal),
   });
   ctx.rpc.method("workspace/watch", {
     params: watchParamsSchema,

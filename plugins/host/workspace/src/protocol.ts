@@ -87,9 +87,14 @@ export interface WorkspaceFindFileMatch {
   readonly path: string;
 }
 
-export interface WorkspaceFindFilesResult {
-  readonly files: readonly WorkspaceFindFileMatch[];
+export interface WorkspaceSearchStatus {
   readonly truncated: boolean;
+  /** Omitted for complete enumeration even if only the top K matches were returned. */
+  readonly partial?: "indexing" | "budget" | "timeout";
+}
+
+export interface WorkspaceFindFilesResult extends WorkspaceSearchStatus {
+  readonly files: readonly WorkspaceFindFileMatch[];
 }
 
 export interface WorkspaceChangedNotification {
@@ -156,7 +161,14 @@ declare module "@sokami/contracts" {
       result: WorkspaceWriteFileResult;
     };
     "workspace/findFiles": {
-      params: { projectId?: ProjectId | null; sessionId?: SessionId; query: string; limit?: number };
+      params: {
+        projectId?: ProjectId | null;
+        sessionId?: SessionId;
+        query: string;
+        limit?: number;
+        preview?: boolean;
+        refresh?: boolean;
+      };
       result: WorkspaceFindFilesResult;
     };
     /** Replaces all watches for this connection and workspace. Paths are ordered by priority. */

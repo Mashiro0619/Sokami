@@ -1,14 +1,13 @@
-// Host plugin `references`: bounded project file/dir indexing and session search for `@` mentions.
+// Host plugin `references`: shared workspace file/dir lookup and session search for `@` mentions.
 
 import { type Context, Service } from "@deepseek-ai/cordis";
 import { isId, type ParamsOf, type ProjectId, type SessionId, SokamiError } from "@sokami/contracts";
-import type {} from "@sokami/host-projects";
-import type { ProjectErrorCode } from "@sokami/host-projects/protocol";
 import type {} from "@sokami/host-rpc";
 import type {} from "@sokami/host-sessions";
+import type {} from "@sokami/host-workspace";
 import { z } from "zod";
-import { ProjectFileIndex, scoreTextMatch } from "./indexer.ts";
-import type { ExternalReferenceEntry, FileReferenceEntry, SessionReferenceEntry } from "./protocol.ts";
+import { scoreTextMatch } from "./indexer.ts";
+import type { ExternalReferenceEntry, SessionReferenceEntry } from "./protocol.ts";
 
 const EXTERNAL_PROVIDER_TIMEOUT_MS = 1500;
 const MAX_ITEMS_PER_EXTERNAL_PROVIDER = 500;
@@ -22,7 +21,6 @@ export type ExternalReferenceProvider = (input: {
 
 /** `ctx.references`: fast fuzzy file/dir, session, and external resource lookup for composer `@` mentions. */
 export class ReferenceService extends Service {
-  private readonly fileIndex = new ProjectFileIndex();
   private readonly externalProviders: ExternalReferenceProvider[] = [];
   private readonly externalTimeoutMs: number;
 
@@ -42,11 +40,16 @@ export class ReferenceService extends Service {
     });
   }
 
-  async listExternal(input: {
-    projectId?: ProjectId | null;
-    query?: string;
-    limit?: number;
-  }): Promise<ExternalReferenceEntry[]> {
+  async listExternal(
+    input: {
+      projectId?: ProjectId | null;
+      query?: string;
+      limit?: number;
+    },
+    signal?: AbortSignal,
+    onFailure?: () => void,
+  ): Promise<ExternalReferenceEntry[]> {
+    signal?.throwIfAborted();
     const limit = Math.max(1, Math.min(50, input.limit ?? 15));
     const query = (input.query ?? "").trim();
     const projectId = input.projectId ?? null;
@@ -57,19 +60,15 @@ export class ReferenceService extends Service {
     // never stalls local `@` file/session autocomplete!
     const settled = await Promise.allSettled(
       providers.map(async (provider) => {
-        const controller = new AbortController();
-        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = AbortSignal.timeout(this.externalTimeoutMs);
+        const stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
+        const aborted = Promise.withResolvers<never>();
+        const cancel = () => aborted.reject(stop.reason);
+        stop.addEventListener("abort", cancel, { once: true });
         try {
-          const timeoutPromise = new Promise<never>((_, reject) => {
-            timer = setTimeout(() => {
-              controller.abort();
-              reject(new Error(`external reference provider timed out after ${this.externalTimeoutMs}ms`));
-            }, this.externalTimeoutMs);
-            timer.unref?.();
-          });
           const items = await Promise.race([
-            Promise.resolve(provider({ projectId, query, limit, signal: controller.signal })),
-            timeoutPromise,
+            Promise.resolve(provider({ projectId, query, limit, signal: stop })),
+            aborted.promise,
           ]);
           const capped: ExternalReferenceEntry[] = [];
           const count = Math.min(items.length, MAX_ITEMS_PER_EXTERNAL_PROVIDER);
@@ -79,16 +78,18 @@ export class ReferenceService extends Service {
           }
           return capped;
         } finally {
-          if (timer !== undefined) clearTimeout(timer);
+          stop.removeEventListener("abort", cancel);
         }
       }),
     );
 
+    signal?.throwIfAborted();
     const perProviderLists: ExternalReferenceEntry[][] = [];
     for (const res of settled) {
       if (res.status === "fulfilled") {
         if (res.value.length > 0) perProviderLists.push(res.value);
       } else {
+        onFailure?.();
         this.ctx.logger.warn("external reference provider failed", {
           error: res.reason instanceof Error ? res.reason.message : String(res.reason),
         });
@@ -145,55 +146,14 @@ export class ReferenceService extends Service {
       .map((item) => item.entry);
   }
 
-  invalidateProject(key?: string): void {
-    this.fileIndex.invalidate(key);
-  }
-
-  dropProject(key: string): void {
-    this.fileIndex.drop(key);
-  }
-
-  async listFiles(input: {
-    projectId?: ProjectId | null;
-    sessionId?: SessionId;
-    query?: string;
-    dirPrefix?: string;
-    limit?: number;
-  }): Promise<{ entries: FileReferenceEntry[]; truncated: boolean }> {
-    const searchOpts = {
-      ...(input.query === undefined ? {} : { query: input.query }),
-      ...(input.dirPrefix === undefined ? {} : { dirPrefix: input.dirPrefix }),
-      ...(input.limit === undefined ? {} : { limit: input.limit }),
-    };
-
-    if (input.sessionId !== undefined) {
+  async listFiles(input: ParamsOf<"reference/listFiles">, signal?: AbortSignal) {
+    let projectId = input.projectId ?? null;
+    if (input.sessionId) {
       const summary = this.ctx.sessions.getSummary(input.sessionId);
-      if (summary !== undefined) {
-        if (summary.worktree !== undefined && summary.worktree !== null) {
-          return this.fileIndex.search(`wt:${summary.id}`, summary.worktree.path, searchOpts);
-        }
-        if (summary.projectId !== null) {
-          const project = this.ctx.projects.get(summary.projectId);
-          if (project !== undefined && !("removedAt" in project)) {
-            return this.fileIndex.search(project.id, project.path, searchOpts);
-          }
-        }
-        // Standalone / projectless session scratch workspace (`<dataDir>/workspaces/<sessionId>`).
-        const cwd = this.ctx.sessions.resolveCwd(summary.id);
-        return this.fileIndex.search(`ses:${summary.id}`, cwd, searchOpts);
-      }
-    }
-
-    if (input.projectId === undefined || input.projectId === null) {
-      return { entries: [], truncated: false };
-    }
-    const project = this.ctx.projects.get(input.projectId);
-    if (project === undefined || "removedAt" in project) {
-      throw new SokamiError("project.not_found" satisfies ProjectErrorCode, "the project does not exist", {
-        details: { projectId: input.projectId },
-      });
-    }
-    return this.fileIndex.search(project.id, project.path, searchOpts);
+      if (!summary) throw new SokamiError("session.not_found", "Session is unavailable");
+      projectId = summary.projectId;
+    } else if (!projectId) return { entries: [], truncated: false };
+    return this.ctx.workspace.findReferences({ ...input, projectId }, signal);
   }
 
   listSessions(input: { query?: string; excludeSessionId?: SessionId; limit?: number }): SessionReferenceEntry[] {
@@ -226,7 +186,7 @@ declare module "@deepseek-ai/cordis" {
 }
 
 export const name = "references";
-export const inject = ["rpc", "projects", "sessions"];
+export const inject = ["rpc", "workspace", "sessions"];
 export const Config = z.strictObject({});
 
 const projectIdSchema = z.custom<ProjectId>((value) => isId("prj", value));
@@ -237,6 +197,8 @@ const listFilesSchema: z.ZodType<ParamsOf<"reference/listFiles">> = z.strictObje
   sessionId: sessionIdSchema.exactOptional(),
   query: z.string().max(500).exactOptional(),
   dirPrefix: z.string().max(1000).exactOptional(),
+  preview: z.boolean().exactOptional(),
+  refresh: z.boolean().exactOptional(),
   limit: z.number().int().min(1).max(200).exactOptional(),
 });
 
@@ -257,7 +219,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   ctx.rpc.method("reference/listFiles", {
     params: listFilesSchema,
-    handler: (params) => service.listFiles(params),
+    handler: (params, call) => service.listFiles(params, call.signal),
   });
   ctx.rpc.method("reference/listSessions", {
     params: listSessionsSchema,
@@ -265,24 +227,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
   ctx.rpc.method("reference/listExternal", {
     params: listExternalSchema,
-    handler: async (params) => ({ entries: await service.listExternal(params) }),
-  });
-
-  ctx.on("projects/removed", (projectId: ProjectId) => {
-    service.dropProject(projectId);
-  });
-  ctx.on("projects/relocated", (projectId: ProjectId) => {
-    service.invalidateProject(projectId);
-  });
-  ctx.on("sessions/workspaceMutated", (projectId: ProjectId | null, sessionId?: SessionId) => {
-    if (projectId !== null) service.invalidateProject(projectId);
-    if (sessionId !== undefined) {
-      service.invalidateProject(`wt:${sessionId}`);
-      service.invalidateProject(`ses:${sessionId}`);
-    }
-  });
-  ctx.on("sessions/deleted", (sessionId: SessionId) => {
-    service.dropProject(`wt:${sessionId}`);
-    service.dropProject(`ses:${sessionId}`);
+    handler: async (params, call) => {
+      let failed = false;
+      const entries = await service.listExternal(params, call.signal, () => {
+        failed = true;
+      });
+      return { entries, failed };
+    },
   });
 }

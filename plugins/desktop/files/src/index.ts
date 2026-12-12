@@ -418,13 +418,18 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         showHidden,
         ...(cursor ? { cursor } : {}),
       }),
-    findFiles: (projectId, query, sessionId) =>
-      host.request("workspace/findFiles", {
-        projectId,
-        ...(sessionId !== undefined ? { sessionId } : {}),
-        query,
-        limit: 80,
-      }),
+    findFiles: (projectId, query, sessionId, options, signal) =>
+      host.request(
+        "workspace/findFiles",
+        {
+          projectId,
+          ...(sessionId !== undefined ? { sessionId } : {}),
+          query,
+          limit: 80,
+          ...options,
+        },
+        { signal },
+      ),
     watchDirs: (projectId, paths, sessionId, report) =>
       directoryWatches.subscribe(projectId, sessionId, { paths, report, editor: false }),
     openFile: (projectId, relPath, sessionId) =>

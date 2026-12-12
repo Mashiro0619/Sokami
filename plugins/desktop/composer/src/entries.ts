@@ -11,7 +11,7 @@ import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type { QueueMode, SessionLimits, SessionSummary, UserAttachment } from "@sokami/host-sessions/protocol";
 import type { Source } from "@sokami/store";
 import type { ReadTextPage } from "@sokami/ui-desktop/lib/text-pages";
-import type { MentionCandidate } from "./components/mention-popover.tsx";
+import type { MentionResults } from "./components/mention-popover.tsx";
 import type { MidTurnSendMode, SendKeyMode } from "./settings.ts";
 import type { COMPOSER_CHILDREN } from "./slots.ts";
 import type { SlashCommandItem } from "./types.ts";
@@ -54,7 +54,14 @@ export interface ComposerInjected {
   onClearQuotes(target: Target): void;
   onReadResourceText: ReadTextPage<ResourceId>;
   getFreshDraft?(target: Target): { text: string; sending: boolean; attachments: readonly UserAttachment[] };
-  onQueryMentions(input: { target: Target; query: string; dirPrefix?: string }): Promise<MentionCandidate[]>;
+  onQueryMentions(input: {
+    target: Target;
+    query: string;
+    dirPrefix?: string;
+    refresh: boolean;
+    signal: AbortSignal;
+    preview(results: MentionResults): void;
+  }): Promise<MentionResults>;
   onQuerySlash(input: { target: Target; query: string }): Promise<SlashCommandItem[]>;
 }
 

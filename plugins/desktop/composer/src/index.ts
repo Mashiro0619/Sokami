@@ -14,7 +14,7 @@ import { z } from "zod";
 import type {} from "./commands.ts";
 import { Composer } from "./components/composer.tsx";
 import { ComposerSettingsSection } from "./components/composer-settings.tsx";
-import type { MentionCandidate } from "./components/mention-popover.tsx";
+import type { MentionCandidate, MentionResults } from "./components/mention-popover.tsx";
 import { createDrafts } from "./draft.ts";
 import {
   type ComposerInjected,
@@ -469,73 +469,74 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       return null;
     });
 
-  const onQueryMentions = async ({
+  const onQueryMentions: ComposerInjected["onQueryMentions"] = async ({
     target,
     query,
     dirPrefix,
-  }: {
-    target: Target;
-    query: string;
-    dirPrefix?: string;
-  }): Promise<MentionCandidate[]> => {
-    if (host.connection.getSnapshot().state !== "connected") return [];
-    const projectId =
-      target.kind === "new"
-        ? target.projectId
-        : (sessions.list().find((s) => s.id === target.sessionId)?.projectId ?? null);
+    refresh,
+    signal,
+    preview,
+  }) => {
     const currentSessionId = target.kind === "session" ? target.sessionId : null;
-
-    const filesPromise =
-      currentSessionId !== null || projectId !== null
-        ? host.request("reference/listFiles", {
-            ...(currentSessionId !== null ? { sessionId: currentSessionId } : {}),
-            ...(projectId !== null ? { projectId } : {}),
-            query,
-            ...(dirPrefix === undefined ? {} : { dirPrefix }),
-            limit: 20,
-          })
-        : Promise.resolve({ entries: [], truncated: false });
-
-    const sessionsPromise =
+    const projectId = target.kind === "new" ? target.projectId : (sessions.get(target.sessionId)?.projectId ?? null);
+    const files: MentionCandidate[] = [];
+    const others: MentionCandidate[] = [];
+    let failed = false;
+    let partial: MentionResults["partial"];
+    let truncated = false;
+    const snapshot = (): MentionResults => ({ candidates: [...files, ...others], failed, truncated, partial });
+    const readFiles = async (initial: boolean): Promise<void> => {
+      if (!currentSessionId && !projectId) return;
+      const result = await host.request(
+        "reference/listFiles",
+        {
+          ...(currentSessionId ? { sessionId: currentSessionId } : {}),
+          projectId,
+          query,
+          ...(dirPrefix === undefined ? {} : { dirPrefix }),
+          limit: 20,
+          preview: initial,
+          refresh: initial && refresh,
+        },
+        { signal },
+      );
+      if (signal.aborted) return;
+      files.length = 0;
+      for (const entry of result.entries)
+        files.push(entry.kind === "dir" ? { kind: "dir", entry } : { kind: "file", entry });
+      partial = result.partial;
+      truncated = result.truncated;
+      if (files.length) preview(snapshot());
+      if (initial && partial === "indexing") await readFiles(false);
+    };
+    const [fileResult, externalResult, sessionResult] = await Promise.allSettled([
+      readFiles(true),
       dirPrefix === undefined
-        ? host.request("reference/listSessions", {
-            query,
-            ...(currentSessionId === null ? {} : { excludeSessionId: currentSessionId }),
-            limit: 6,
-          })
-        : Promise.resolve({ sessions: [] });
-
-    const externalPromise =
+        ? host.request("reference/listExternal", { projectId, query, limit: 8 }, { signal })
+        : undefined,
       dirPrefix === undefined
-        ? host.request("reference/listExternal", {
-            projectId,
-            query,
-            limit: 8,
-          })
-        : Promise.resolve({ entries: [] });
-
-    const [filesRes, sessionsRes, externalRes] = await Promise.allSettled([
-      filesPromise,
-      sessionsPromise,
-      externalPromise,
+        ? host.request(
+            "reference/listSessions",
+            { query, ...(currentSessionId ? { excludeSessionId: currentSessionId } : {}), limit: 6 },
+            { signal },
+          )
+        : undefined,
     ]);
-    const candidates: MentionCandidate[] = [];
-    if (filesRes.status === "fulfilled") {
-      for (const entry of filesRes.value.entries) {
-        candidates.push(entry.kind === "dir" ? { kind: "dir", entry } : { kind: "file", entry });
-      }
+    signal.throwIfAborted();
+    if (fileResult.status === "rejected") {
+      failed = true;
+      partial = undefined;
     }
-    if (externalRes.status === "fulfilled") {
-      for (const entry of externalRes.value.entries) {
-        candidates.push({ kind: "external", entry });
-      }
+    if (externalResult.status === "rejected") failed = true;
+    else if (externalResult.value) {
+      if (externalResult.value.failed) failed = true;
+      for (const entry of externalResult.value.entries) others.push({ kind: "external", entry });
     }
-    if (sessionsRes.status === "fulfilled") {
-      for (const entry of sessionsRes.value.sessions) {
-        candidates.push({ kind: "session", entry });
-      }
+    if (sessionResult.status === "rejected") failed = true;
+    else if (sessionResult.value) {
+      for (const entry of sessionResult.value.sessions) others.push({ kind: "session", entry });
     }
-    return candidates;
+    return snapshot();
   };
 
   // Follow all visible panes (primary, secondary, and right aside panel) independently so switching focus never steals drafts.

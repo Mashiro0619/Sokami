@@ -2,6 +2,8 @@
 
 桌面端全量会话检索插件（对应 Host 插件 [`@sokami/host-search`](../../host/search/README.md)）。
 
+变更查询词、筛选、范围或重新连接后，弹窗立即清除上次命中与预览，取消上一条请求。输入防抖期间和等待响应期间，Enter 与分屏快捷键只接受当前查询已经返回的结果。
+
 ## 职责
 
 - 提供服务 `ctx.search`（`open(initialQuery?)`、`close()`）并注册全局命令 `search.open`（默认快捷键 `Ctrl+Shift+F`）。

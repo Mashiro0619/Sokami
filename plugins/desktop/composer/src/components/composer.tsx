@@ -11,7 +11,16 @@ import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button
 import { readTextPages } from "@sokami/ui-desktop/lib/text-pages";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { CircleAlert, CornerDownLeft, ListPlus, Plus, Upload, X } from "lucide-react";
-import { type ClipboardEvent, type DragEvent, type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
+import {
+  type ClipboardEvent,
+  type DragEvent,
+  type KeyboardEvent,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { type ComposerProps, INPUT_MAX_LENGTH, MAX_ATTACHMENTS_PER_PLACE } from "../entries.ts";
 import {
   type ActiveMention,
@@ -28,7 +37,7 @@ import { type ActiveSlash, applySlashReplacement, detectSlashAtCursor } from "..
 import type { ComposerQuote, SlashCommandItem } from "../types.ts";
 import { placeKey } from "../view-store.ts";
 import { AttachmentsBar } from "./attachments-bar.tsx";
-import { type MentionCandidate, MentionPopover } from "./mention-popover.tsx";
+import { type MentionCandidate, MentionPopover, type MentionResults } from "./mention-popover.tsx";
 import { QueueBar } from "./queue-bar.tsx";
 import { QuotesBar } from "./quotes-bar.tsx";
 import { SendButton } from "./send-button.tsx";
@@ -83,20 +92,14 @@ export function Composer(props: ComposerProps) {
 
   const [activeMention, setActiveMention] = useState<ActiveMention | null>(null);
   const [dirPrefix, setDirPrefix] = useState<string | null>(null);
-  const [candidates, setCandidates] = useState<readonly MentionCandidate[]>([]);
+  const [mentionRetry, retryMentions] = useState(0);
+  const previousRetry = useRef(0);
   const [activeIndex, setActiveIndex] = useState(0);
-  const [loadingMentions, setLoadingMentions] = useState(false);
-  const [mentionError, setMentionError] = useState<string | null>(null);
   const [dismissedSpan, setDismissedSpan] = useState<string | null>(null);
-  const querySeq = useRef(0);
 
   const [activeSlash, setActiveSlash] = useState<ActiveSlash | null>(null);
-  const [slashItems, setSlashItems] = useState<readonly SlashCommandItem[]>([]);
   const [slashActiveIndex, setSlashActiveIndex] = useState(0);
-  const [loadingSlash, setLoadingSlash] = useState(false);
-  const [slashError, setSlashError] = useState<string | null>(null);
   const [dismissedSlashSpan, setDismissedSlashSpan] = useState<string | null>(null);
-  const slashSeq = useRef(0);
 
   const hasImageAttachments = attachments.some((item) => item.kind === "image");
   const imagesUnsupported =
@@ -130,10 +133,8 @@ export function Composer(props: ComposerProps) {
   useEffect(() => {
     setActiveMention(null);
     setDirPrefix(null);
-    setCandidates([]);
     setDismissedSpan(null);
     setActiveSlash(null);
-    setSlashItems([]);
     setDismissedSlashSpan(null);
   }, [key]);
 
@@ -152,63 +153,88 @@ export function Composer(props: ComposerProps) {
     element.setSelectionRange(element.value.length, element.value.length);
   }, [key, focusRequests, isActive]);
 
-  // Fetch fuzzy `@` mention candidates when an active mention is open.
+  // Hide the previous selection synchronously, including before the next debounce and across A → B → A.
+  const workspace = props.useSessions((list) =>
+    target.kind === "session" ? list.find((session) => session.id === target.sessionId)?.worktree?.id : undefined,
+  );
+  const mentionRequest = useMemo(
+    () => (mentionOpen ? { target, workspace, connected, mentionSpanKey, dirPrefix, mentionRetry } : null),
+    [target, workspace, connected, mentionOpen, mentionSpanKey, dirPrefix, mentionRetry],
+  );
+  const [mentions, setMentions] = useState<(MentionResults & { request: typeof mentionRequest }) | null>(null);
+  const currentMentions = mentions?.request === mentionRequest ? mentions : null;
+  const candidates = currentMentions?.candidates ?? [];
+  const loadingMentions = mentionOpen && !currentMentions;
   const mentionQuery = activeMention?.query ?? "";
   useEffect(() => {
-    if (!mentionOpen) return;
-    const seq = ++querySeq.current;
-    setLoadingMentions(true);
-    setMentionError(null);
+    if (!mentionRequest) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const publish = (results: MentionResults) => {
+      if (signal.aborted) return;
+      setMentions({ ...results, request: mentionRequest });
+      setActiveIndex((index) => (index < results.candidates.length ? index : 0));
+    };
+    setActiveIndex(0);
     const timer = setTimeout(() => {
+      const refresh = previousRetry.current !== mentionRequest.mentionRetry;
+      previousRetry.current = mentionRequest.mentionRetry;
       void props
         .onQueryMentions({
-          target,
+          target: mentionRequest.target,
           query: mentionQuery,
-          ...(dirPrefix === null ? {} : { dirPrefix }),
+          signal,
+          refresh,
+          preview: publish,
+          ...(mentionRequest.dirPrefix === null ? {} : { dirPrefix: mentionRequest.dirPrefix }),
         })
-        .then((next) => {
-          if (querySeq.current !== seq) return;
-          setCandidates(next);
-          setActiveIndex(0);
-          setMentionError(null);
-          setLoadingMentions(false);
-        })
-        .catch((err: unknown) => {
-          if (querySeq.current !== seq) return;
-          setCandidates([]);
-          setMentionError(err instanceof Error ? err.message : String(err));
-          setLoadingMentions(false);
-        });
-    }, 50);
-    return () => clearTimeout(timer);
-  }, [mentionOpen, mentionQuery, dirPrefix, target, props.onQueryMentions]);
+        .then(publish, () => publish({ candidates: [], failed: true, partial: undefined, truncated: false }));
+    }, 25);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [mentionRequest, mentionQuery, props.onQueryMentions]);
 
-  // Fetch unified `/` slash items when slash popover is open.
   const slashQuery = activeSlash?.query ?? "";
+  const slashRequest = useMemo(
+    () => (slashOpen ? { target, slashQuery, slashSpanKey } : null),
+    [target, slashOpen, slashQuery, slashSpanKey],
+  );
+  const [slashReply, setSlashReply] = useState<{
+    request: typeof slashRequest;
+    items: readonly SlashCommandItem[];
+    error: string | null;
+  } | null>(null);
+  const currentSlash = slashReply?.request === slashRequest ? slashReply : null;
+  const slashItems = currentSlash?.items ?? [];
+  const loadingSlash = slashOpen && !currentSlash;
+  const slashError = currentSlash?.error ?? null;
   useEffect(() => {
-    if (!slashOpen) return;
-    const seq = ++slashSeq.current;
-    setLoadingSlash(true);
-    setSlashError(null);
+    if (!slashRequest) return;
+    let disposed = false;
     const timer = setTimeout(() => {
-      void props
-        .onQuerySlash({ target, query: slashQuery })
-        .then((next) => {
-          if (slashSeq.current !== seq) return;
-          setSlashItems(next);
+      void props.onQuerySlash({ target: slashRequest.target, query: slashRequest.slashQuery }).then(
+        (items) => {
+          if (disposed) return;
+          setSlashReply({ request: slashRequest, items, error: null });
           setSlashActiveIndex(0);
-          setSlashError(null);
-          setLoadingSlash(false);
-        })
-        .catch((err: unknown) => {
-          if (slashSeq.current !== seq) return;
-          setSlashItems([]);
-          setSlashError(err instanceof Error ? err.message : String(err));
-          setLoadingSlash(false);
-        });
+        },
+        (error) => {
+          if (!disposed)
+            setSlashReply({
+              request: slashRequest,
+              items: [],
+              error: error instanceof Error ? error.message : String(error),
+            });
+        },
+      );
     }, 30);
-    return () => clearTimeout(timer);
-  }, [slashOpen, slashQuery, target, props.onQuerySlash]);
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+    };
+  }, [slashRequest, props.onQuerySlash]);
 
   const syncMention = (nextText: string, cursor: number): void => {
     if (composing.current) return;
@@ -314,6 +340,10 @@ export function Composer(props: ComposerProps) {
         setDirPrefix(null);
         return;
       }
+      if (event.key === "Tab" && !event.shiftKey && loadingMentions) {
+        event.preventDefault();
+        return;
+      }
       if (event.key === "ArrowDown" && candidates.length > 0) {
         event.preventDefault();
         setActiveIndex((idx) => (idx + 1) % candidates.length);
@@ -324,7 +354,7 @@ export function Composer(props: ComposerProps) {
         setActiveIndex((idx) => (idx - 1 + candidates.length) % candidates.length);
         return;
       }
-      if (event.key === "Tab" && candidates.length > 0) {
+      if (event.key === "Tab" && !event.shiftKey && candidates.length > 0) {
         event.preventDefault();
         const chosen = candidates[activeIndex] ?? candidates[0];
         if (chosen !== undefined) {
@@ -337,7 +367,7 @@ export function Composer(props: ComposerProps) {
         return;
       }
       if (event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
-        if (loadingMentions) {
+        if (loadingMentions || (!candidates.length && (currentMentions?.failed || currentMentions?.partial))) {
           // Do not accidentally send raw `@foo` while mention candidates are still loading!
           event.preventDefault();
           return;
@@ -374,7 +404,8 @@ export function Composer(props: ComposerProps) {
         return;
       }
       if (
-        (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.metaKey)) &&
+        ((event.key === "Tab" && !event.shiftKey) ||
+          (event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.metaKey)) &&
         (loadingSlash || slashItems.length > 0)
       ) {
         event.preventDefault();
@@ -571,7 +602,10 @@ export function Composer(props: ComposerProps) {
                 activeIndex={activeIndex}
                 dirPrefix={dirPrefix}
                 loading={loadingMentions}
-                error={mentionError}
+                failed={currentMentions?.failed ?? false}
+                partial={currentMentions?.partial}
+                truncated={currentMentions?.truncated ?? false}
+                onRetry={() => retryMentions((count) => count + 1)}
                 t={t}
                 onHover={setActiveIndex}
                 onSelect={applyCandidate}

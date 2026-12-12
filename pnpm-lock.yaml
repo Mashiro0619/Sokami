@@ -3103,15 +3103,15 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
-      '@sokami/host-projects':
-        specifier: workspace:*
-        version: link:../projects
       '@sokami/host-rpc':
         specifier: workspace:*
         version: link:../rpc
       '@sokami/host-sessions':
         specifier: workspace:*
         version: link:../sessions
+      '@sokami/host-workspace':
+        specifier: workspace:*
+        version: link:../workspace
 
   plugins/host/remote:
     dependencies:

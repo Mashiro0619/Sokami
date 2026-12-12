@@ -2,6 +2,7 @@
 // Types and constants only — browser-safe for Desktop GUI `import type`.
 
 import type { ProjectId, SessionId } from "@sokami/contracts";
+import type { WorkspaceSearchStatus } from "@sokami/host-workspace/protocol";
 
 export interface FileReferenceEntry {
   kind: "file" | "dir";
@@ -42,9 +43,11 @@ declare module "@sokami/contracts" {
         query?: string;
         /** Optional directory prefix (POSIX-style, e.g. `"src/components"`) for `@dir` Tab drill-down. */
         dirPrefix?: string;
+        preview?: boolean;
+        refresh?: boolean;
         limit?: number;
       };
-      result: { entries: FileReferenceEntry[]; truncated: boolean };
+      result: WorkspaceSearchStatus & { entries: FileReferenceEntry[] };
     };
     "reference/listSessions": {
       params: {
@@ -60,7 +63,7 @@ declare module "@sokami/contracts" {
         query?: string;
         limit?: number;
       };
-      result: { entries: ExternalReferenceEntry[] };
+      result: { entries: ExternalReferenceEntry[]; failed: boolean };
     };
   }
 }

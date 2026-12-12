@@ -13,3 +13,13 @@
 - 导出独立工作区：`workspace/exportSession` 将 `<dataDir>/workspaces/<sessionId>` 以 `verbatimSymlinks: true` 安全复制到用户选定的外部空目录，拒绝自我/父子嵌套及非空目标目录，避免删除原会话时误删已注册项目。
 
 `workspace/readFile` 在合法工作区内区分 `text`、`binary`、`too_large` 和 `missing`。文件消失时返回原相对路径和规范绝对目标，工作区不可访问与实际读取失败仍返回错误。
+
+## 文件名检索
+
+`workspace/findFiles` 与 [`reference/listFiles`](../references/README.md) 通过同一工作区服务解析项目、工作树或独立会话的真实根目录。文件树仍按目录列举，保留被忽略文件的可见性。两个检索入口共用相对路径、浅层监听和失效处理。快速打开只返回文件，引用也能下钻到含有可见文件的目录。
+
+Host 首次检索启动独立 Worker。相同根目录的并发请求只启动一次 ripgrep，按 NUL 分隔读取完整路径，遵循忽略文件并排除 `.git`、`.references` 和 `node_modules`。索引在 Worker 内维护，SQLite 内存表记录路径到排序数据的对应关系。每次查询只保留最相关的前 K 项。查询取消时停止该请求的排名，最后一位使用者离开 350 ms 后终止尚未完成的扫描。
+
+缓存按最近使用顺序保留至多 6 个根目录，路径、SQLite 记录和排名数据合计估算上限 320 MiB。删除文件或子目录直接移出索引。新增文件、忽略规则改变、Agent 报告工作区改动或项目重新定位时，废弃受影响的索引。没有监听的外部改动在下次刷新或 30 秒有效期结束后的查询中发现。
+
+传入 `preview: true` 可以先取正在构建的索引结果。返回 `partial: "indexing"` 时，同一个查询再请求一次并省略 `preview`，即可等待现有扫描完成。达到内存预算或 30 秒扫描时限分别返回 `partial: "budget"`、`partial: "timeout"`，可用 `refresh: true` 重新枚举。只有 `truncated: true` 而未返回 `partial` 时，表示索引完整且命中超过返回条数。进程启动失败或异常退出按错误返回。

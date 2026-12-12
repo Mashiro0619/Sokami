@@ -10,7 +10,7 @@ import { newId, type ProjectId, type SessionId } from "@sokami/contracts";
 import type { ConnectionId } from "@sokami/host-rpc";
 import { isPathWithinRoot, validateAndResolvePath } from "../../tools/src/path-guard.ts";
 import { DocumentClaims } from "./document-claims.ts";
-import { scoreFileMatch } from "./find-files.ts";
+import { scoreFileMatch } from "./file-index-engine.ts";
 import { type WorkspaceChangedNotification, WorkspaceErrorCode } from "./protocol.ts";
 import { WorkspaceService } from "./service.ts";
 import { createWatchManager } from "./watcher.ts";
@@ -64,6 +64,7 @@ function makeHarness(maxReadBytes?: number) {
     service,
     events,
     async cleanup() {
+      await service.disposeFileIndex();
       await watcher.dispose();
       rmSync(root, { recursive: true, force: true });
     },
