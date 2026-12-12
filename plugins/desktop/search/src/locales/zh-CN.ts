@@ -49,6 +49,8 @@ export const zhCN = {
   "search.dialog.rebuilding": "重建中…",
   "search.dialog.rebuildDone": "索引已重建（{sessions} 个会话 · {docs} 条记录）",
   "search.dialog.statusSummary": "已索引 {sessions} 个会话 · {docs} 条",
+  "search.dialog.incomplete": "索引不完整，请在设置中重建后重试。",
+  "search.dialog.unavailable": "无法读取检索索引状态。",
   "search.dialog.indexing": "索引回填中…",
   "search.dialog.hint": "输入关键词检索历史对话，支持中文词组与英文前缀匹配。",
   "search.dialog.recentSearches": "最近搜索",

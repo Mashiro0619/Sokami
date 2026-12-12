@@ -11,6 +11,8 @@
 - 工具输出以 `(session_id, handle_id)` 定位。`tool.result` 提交后按会话顺序读取已授权的资源并核对 SHA-256，分叉共享同一不可变资源，重试、回退和删除会作废在途读取并撤下过期的全文、分块与召回行。索引丢失或回填中断后从活动事件重建。旧版只有索引副本的结果若已丢失，无法从预览恢复。
 - 通过 `ctx.tools.registerOutputIndexer` 对超过 4096 字节的大工具输出做无损代码围栏分块（`search_tool_chunks`）与缩进感知行单元（`search_tool_units`）索引，附带 JSON/日志统计形态摘要与按会话 Lost-Bet 熔断器；提供 `tool_output_search` 动态工具支持检索与字节游标顺序翻页，并在上下文压缩后通过 `post-compaction-recall` 上下文源按当前用户输入做 `λ = 0.7` MMR（2048 B 预算）推式召回。
 - 索引全部透明 Markdown 记忆（`search_memories_fts` + 可选 OpenAI 兼容远程 `/v1/embeddings` 加权 RRF 混合检索，设置项 `search.embeddingBaseUrl` / `search.embeddingModel` / `search.embeddingApiKey` 默认关闭），暴露 `search/queryMemories` RPC 供 `@sokami/host-memory` 的 `memory_search` 工具与桌面端调用。远程向量补建与检索共用范围条件，每批最多 32 条。项目查询只发送该项目的记忆，全局查询只发送全局记忆，混合查询在没有项目身份时只包含全局记忆。
-- 启动后按每批 20 个会话异步分片回填，不阻塞 Host 启动；监听 `sessions/eventAppended` 与 `sessions/deleted` 实时增量更新（含首条消息默认标题入库与归档状态同步），并在全量与增量索引中排除 `session.rewound` 裁掉及被 `retryOf` 取代的废弃轮次。
+- 启动先比对主库各会话末尾事件序号与索引库的已提交进度。只重建缺口、待补工具结果和中断的会话，并清理主库已删除的会话。空会话也记录进度。普通增量写入与进度一起提交，手动重建遍历全部会话。
+- 回退、重试和分叉先隔离受影响的会话，再按控制事件确定有效范围。每页读取最多 64 条、512 KiB 正文，单条超限单独处理。每页之间让出 Host 线程，长重建期间由临时 Worker 做被动 WAL 检查点，业务写入仍在原连接。完成前复核新增事件，并在同一事务内更新活动工具结果、待补标记和会话进度。中断后从受影响的会话起点重建。
+- `search/status` 与 `search/rebuild` 用 `indexing` 表示正在回填。回填或工具正文补建失败时 `ready` 为假。失败会话的未完成文档保持隐藏，其他会话仍可搜索。
 - 通过 `ctx.tools.registerDynamicProvider` 注册受 `search.modelToolEnabled`（默认 `true`）控制的 `session_search` 只读工具，自动过滤调用方当前进行中的 `turnId`，默认 `includeArchived: false`、`includeSubagents: false`（支持按需传参开启）。
 - 暴露 RPC：`search/query`（支持 `projectId`、`sessionId`、`includeToolOutputs`、`includeArchived`、`includeSubagents`、精细 `kinds` 过滤与 `hasMore` 标志）、`search/rebuild`、`search/status`；每条命中同时提供单行 `snippet` 与保留换行的多行 `preview`（均以 `\uFDD0`/`\uFDD1` 非字符哨兵包裹高亮区间），同会话跨消息共现回退命中标明 `matchMode: "session"`。

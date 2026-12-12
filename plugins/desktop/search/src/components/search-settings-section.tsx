@@ -12,7 +12,8 @@ import { RowError } from "@sokami/ui-desktop/composed/row-error";
 import { SettingGroup, SettingRow } from "@sokami/ui-desktop/composed/setting-row";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { RefreshCw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useIndexStatus } from "./use-index-status.ts";
 
 export interface SearchSettingsSectionProps {
   readonly t: Translate;
@@ -40,23 +41,11 @@ export function SearchSettingsSection({
   const modelToolEnabled = useModelToolEnabled() ?? true;
   const defaultScope = useModelToolDefaultScope() ?? "project";
 
-  const [status, setStatus] = useState<SearchStatus | null>(null);
   const [rebuilding, setRebuilding] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const rebuildingSlow = useLasting(rebuilding);
 
-  useEffect(() => {
-    if (!connected) return;
-    let alive = true;
-    void onStatus()
-      .then((next) => {
-        if (alive) setStatus(next);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [connected, onStatus]);
+  const { status, unavailable } = useIndexStatus(connected && !rebuilding, onStatus);
 
   const handleToggleEnabled = (checked: boolean): void => {
     setSaveError(null);
@@ -79,7 +68,10 @@ export function SearchSettingsSection({
     setSaveError(null);
     try {
       const next = await onRebuild();
-      setStatus(next);
+      if (!next.ready) {
+        setSaveError(t("search.dialog.incomplete"));
+        return;
+      }
       toast(t("search.dialog.rebuildDone", { sessions: next.indexedSessions, docs: next.documentCount }));
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : String(error));
@@ -88,15 +80,20 @@ export function SearchSettingsSection({
     }
   };
 
-  const indexDescription =
-    status === null
-      ? t("search.settings.indexHint")
-      : status.indexing
-        ? t("search.dialog.indexing")
-        : t("search.dialog.statusSummary", {
-            sessions: status.indexedSessions,
-            docs: status.documentCount,
-          });
+  const indexDescription = unavailable
+    ? t("search.dialog.unavailable")
+    : rebuilding
+      ? t("search.dialog.indexing")
+      : status === null
+        ? t("search.settings.indexHint")
+        : status.indexing
+          ? t("search.dialog.indexing")
+          : !status.ready
+            ? t("search.dialog.incomplete")
+            : t("search.dialog.statusSummary", {
+                sessions: status.indexedSessions,
+                docs: status.documentCount,
+              });
 
   return (
     <SettingGroup title={t("search.settings.groupTitle")}>

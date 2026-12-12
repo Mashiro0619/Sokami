@@ -75,6 +75,7 @@ import {
 } from "../search-helpers.ts";
 import { SearchPreviewPane } from "./search-preview-pane.tsx";
 import { SearchSessionPicker } from "./search-session-picker.tsx";
+import { useIndexStatus } from "./use-index-status.ts";
 
 const INITIAL_LIMIT = 40;
 const LOAD_MORE_STEP = 40;
@@ -181,7 +182,7 @@ export function SearchDialog({
   });
 
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [status, setStatus] = useState<SearchStatus | null>(null);
+  const { status, unavailable } = useIndexStatus(overlay.open && connected, onStatus);
   const [refreshSeq, setRefreshSeq] = useState(0);
   const [mobilePreviewOpen, setMobilePreviewOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -225,13 +226,11 @@ export function SearchDialog({
     return () => clearTimeout(timer);
   }, [overlay.open, overlay.initialQuery]);
 
-  // Refresh index status on dialog open or reconnect.
+  const wasIndexing = useRef(false);
   useEffect(() => {
-    if (!overlay.open || !connected) return;
-    void onStatus()
-      .then((next) => setStatus(next))
-      .catch(() => {});
-  }, [overlay.open, connected, onStatus]);
+    if (wasIndexing.current && status?.ready) setRefreshSeq((n) => n + 1);
+    wasIndexing.current = status?.indexing === true;
+  }, [status]);
 
   const sessionsById = useMemo(() => {
     const map = new Map<SessionId, SessionSummary>();
@@ -1192,7 +1191,16 @@ export function SearchDialog({
         {/* Informative Footer Strip */}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/20 px-3.5 py-2 text-xs text-muted-foreground">
           <span className="inline-flex items-center gap-1.5 tabular-nums">
-            {totalMs !== null && trimmedQuery !== "" ? (
+            {unavailable ? (
+              t("search.dialog.unavailable")
+            ) : status?.indexing ? (
+              <>
+                <Spinner className="size-3" />
+                <span>{t("search.dialog.indexing")}</span>
+              </>
+            ) : status && !status.ready ? (
+              t("search.dialog.incomplete")
+            ) : totalMs !== null && trimmedQuery !== "" ? (
               matchedSessionCount > 1 ? (
                 hasMore ? (
                   t("search.dialog.statsGroupedMore", {
@@ -1214,11 +1222,6 @@ export function SearchDialog({
               )
             ) : status === null ? (
               ""
-            ) : status.indexing ? (
-              <>
-                <Spinner className="size-3" />
-                <span>{t("search.dialog.indexing")}</span>
-              </>
             ) : (
               t("search.dialog.statusSummary", {
                 sessions: status.indexedSessions,

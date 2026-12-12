@@ -38,6 +38,10 @@ Hook 拦截的 Steer 或排队消息保留原 ID、正文、附件及 `blockedRe
 
 `getMessageItemId(sessionId, turnId, seq)` 只供 Host 内的会话检索定位消息。按会话和事件序号查主键，核对轮次，仅对用户消息和助手消息返回条目 ID，不加载完整历史。
 
+Host 搜索用 `listSearchHeads()` 一次读取每条现存会话的末尾事件序号，用 `getSearchHead(sessionId)` 单独复核。会话已删除时后者报 `session.not_found`。这两个方法和 `readSearchPage(sessionId, afterSeq, throughSeq, limit, controlsOnly = false)` 都是只读调用，不补建历史投影，也不对外提供 RPC。
+
+检索页按原序号返回 `(afterSeq, throughSeq]` 内的用户消息、助手消息、工具结果及控制事件。控制事件包括回退、分叉和带 `retryOf` 的轮次开始。传 `controlsOnly = true` 时只返回这些控制事件。每页受事件数和正文 JSON 的 UTF-8 字节数（512 KiB）限制，首条超限时单独返回。序号允许跳跃，续读用本页最后一条的序号，空页才表示本次读取结束。搜索服务负责按控制事件过滤非活动历史。
+
 `ctx.sessions`，类 `SessionService`。v0.1 里调用它的只有本插件的 RPC 层（`src/rpc.ts`）：每个 RPC 方法的处理函数只做一件事，把校验过的参数交给下表里对应的服务方法；业务检查、写库、发通知都在服务方法里。
 
 ```ts

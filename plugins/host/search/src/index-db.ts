@@ -384,10 +384,14 @@ export class SearchIndexDb {
     }
     unlinkDbFiles(this.dbPath);
     this.db = this.createFresh();
+    this.needsBackfill = true;
     this.prepareStatements();
   }
 
   private prepareStatements(): void {
+    // A session is hidden before its first page is changed. Startup restores the same
+    // isolation from the committed per-session cursors before accepting any queries.
+    this.db.exec("CREATE TEMP TABLE search_hidden(session_id TEXT PRIMARY KEY) WITHOUT ROWID");
     this.stmtFindExisting = this.db.prepare(
       "SELECT doc_id FROM search_docs_raw WHERE session_id = ? AND seq = ? AND kind = ?",
     );
@@ -423,6 +427,7 @@ export class SearchIndexDb {
     this.stmtCountDocs = this.db.prepare("SELECT count(*) AS cnt FROM search_docs_raw");
     this.stmtCountSessions = this.db.prepare("SELECT count(DISTINCT session_id) AS cnt FROM search_docs_raw");
     const commonFilterWhere =
+      " AND r.session_id NOT IN (SELECT session_id FROM search_hidden) " +
       "  AND (? = 0 OR (? = 1 AND r.project_id IS NULL) OR (? = 2 AND r.project_id = ?)) " +
       "  AND (? = 1 OR r.is_subagent = 0) " +
       "  AND (? = 1 OR r.is_archived = 0) " +
@@ -459,7 +464,7 @@ export class SearchIndexDb {
     this.stmtQueryTitleCandidates = this.db.prepare(
       "SELECT r.doc_id, r.session_id, r.project_id, r.seq, r.turn_id, r.kind, r.tool_name, r.title, r.content, r.created_at, 0.0 AS score " +
         "FROM search_docs_raw r " +
-        "WHERE r.kind = 'title' " +
+        "WHERE r.kind = 'title' AND r.session_id NOT IN (SELECT session_id FROM search_hidden) " +
         "  AND (? = 0 OR (? = 1 AND r.project_id IS NULL) OR (? = 2 AND r.project_id = ?)) " +
         "  AND (? = 1 OR r.is_subagent = 0) " +
         "  AND (? = 1 OR r.is_archived = 0) " +
@@ -484,11 +489,78 @@ export class SearchIndexDb {
   }
 
   setBackfillState(state: "in_progress" | "complete"): void {
+    if (state === "complete") this.setMeta("cursors_initialized", "1");
     this.setMeta("backfill_state", state);
     this.needsBackfill = state !== "complete";
   }
 
-  private runInTx(fn: () => void): void {
+  /** A missing/invalid cursor is never treated as an empty session. */
+  pendingSessions(heads: ReadonlyMap<SessionId, number>): Set<SessionId> {
+    const pending = new Set<SessionId>();
+    const cursors = new Map<SessionId, number>();
+    for (const row of this.db
+      .prepare("SELECT key, value FROM search_meta WHERE key GLOB 'through:*' OR key GLOB 'pending_tool:*'")
+      .all()) {
+      const key = String(row.key);
+      const id = key.slice(key.indexOf(":") + 1);
+      if (!isId("ses", id)) continue;
+      if (key.startsWith("pending_tool:")) pending.add(id);
+      else cursors.set(id, Number(row.value));
+    }
+    for (const [id, seq] of heads) if (seq !== cursors.get(id)) pending.add(id);
+    for (const id of cursors.keys()) if (!heads.has(id)) pending.add(id);
+    // Existing databases predating cursors can also have deleted orphan documents.
+    if (!this.getMeta("cursors_initialized")) {
+      for (const row of this.db
+        .prepare(
+          "SELECT DISTINCT session_id FROM search_docs_raw UNION SELECT DISTINCT session_id FROM search_tool_outputs",
+        )
+        .all()) {
+        if (isId("ses", row.session_id) && !heads.has(row.session_id)) pending.add(row.session_id);
+      }
+    }
+    return pending;
+  }
+
+  setBackgroundCheckpoint(active: boolean): void {
+    // Leave a hard fallback for a worker failure or a long-lived reader.
+    this.db.exec(
+      active
+        ? "PRAGMA cache_size=-16384; PRAGMA wal_autocheckpoint=8192"
+        : "PRAGMA cache_size=-2000; PRAGMA wal_autocheckpoint=1000",
+    );
+  }
+
+  hideSession(id: SessionId): void {
+    this.db.prepare("INSERT OR IGNORE INTO search_hidden VALUES (?)").run(id);
+    this.setMeta(`through:${id}`, "-1");
+  }
+
+  publishSession(id: SessionId, through: number): void {
+    this.setMeta(`through:${id}`, String(through));
+    this.db.prepare("DELETE FROM search_hidden WHERE session_id=?").run(id);
+  }
+
+  /** Each page is committed separately so foreground writes can interleave with a long rebuild. */
+  removeDocumentPage(id: SessionId, limit: number): boolean {
+    const rows = this.db
+      .prepare("SELECT doc_id, kind, title, content FROM search_docs_raw WHERE session_id=? LIMIT ?")
+      .all(id, limit) as Array<{ doc_id: number; kind: string; title: string; content: string }>;
+    if (!rows.length) return false;
+    this.runInTx(() => {
+      for (const row of rows) {
+        this.deleteIndexedRow(row);
+        this.stmtDeleteRawById.run(row.doc_id);
+      }
+    });
+    return rows.length === limit;
+  }
+
+  runInTx(fn: () => void): void {
+    if (this.db.isTransaction) {
+      fn();
+      return;
+    }
     this.db.exec("BEGIN IMMEDIATE");
     try {
       fn();
@@ -557,17 +629,6 @@ export class SearchIndexDb {
     });
   }
 
-  /** Resets all session search tables cleanly (used by `search/rebuild`). */
-  clearAll(): void {
-    this.runInTx(() => {
-      this.db.exec("DELETE FROM search_docs");
-      this.db.exec("INSERT INTO search_docs_trigram(search_docs_trigram) VALUES('delete-all')");
-      this.db.exec("DELETE FROM search_docs_raw");
-      this.stmtSetMeta.run("backfill_state", "in_progress");
-    });
-    this.needsBackfill = true;
-  }
-
   private ftsColumnsFor(
     doc: IndexDocumentInput,
     cleanTitle: string,
@@ -597,27 +658,6 @@ export class SearchIndexDb {
         this.stmtDeleteRawById.run(existing.doc_id);
       }
       this.insertNormalizedDoc(doc, cleanTitle, cleanContent);
-    });
-  }
-
-  /** Replaces all documents belonging to one session inside a single transaction. */
-  replaceSessionDocuments(sessionId: SessionId, docs: readonly IndexDocumentInput[]): void {
-    this.runInTx(() => {
-      const existingRows = this.stmtListSessionDocs.all(sessionId) as Array<{
-        doc_id: number;
-        kind: string;
-        title: string;
-        content: string;
-      }>;
-      for (const row of existingRows) this.deleteIndexedRow(row);
-      this.stmtDeleteRawBySession.run(sessionId);
-
-      for (const doc of docs) {
-        const cleanTitle = doc.title.trim();
-        const cleanContent = doc.content.trim();
-        if (doc.kind === "title" ? cleanTitle === "" : cleanContent === "") continue;
-        this.insertNormalizedDoc(doc, cleanTitle, cleanContent);
-      }
     });
   }
 
@@ -715,6 +755,10 @@ export class SearchIndexDb {
       this.db.prepare("DELETE FROM search_tool_units_raw WHERE session_id = ?").run(sessionId);
 
       this.db.prepare("DELETE FROM search_tool_outputs WHERE session_id = ?").run(sessionId);
+      this.db.prepare("DELETE FROM search_hidden WHERE session_id=?").run(sessionId);
+      this.db
+        .prepare("DELETE FROM search_meta WHERE key IN (?,?)")
+        .run(`through:${sessionId}`, `pending_tool:${sessionId}`);
       this.db.prepare("DELETE FROM search_lost_bets WHERE session_id = ?").run(sessionId);
     });
   }

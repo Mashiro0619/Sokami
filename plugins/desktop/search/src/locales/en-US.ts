@@ -50,6 +50,8 @@ export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"search"> = {
   "search.dialog.rebuilding": "Rebuilding…",
   "search.dialog.rebuildDone": "Index rebuilt ({sessions} sessions · {docs} docs)",
   "search.dialog.statusSummary": "Indexed {sessions} sessions · {docs} docs",
+  "search.dialog.incomplete": "Index incomplete. Rebuild it in Settings and try again.",
+  "search.dialog.unavailable": "Unable to read search index status.",
   "search.dialog.indexing": "Indexing…",
   "search.dialog.hint": "Enter keywords to search past conversations (supports CJK and English prefixes).",
   "search.dialog.recentSearches": "Recent searches",

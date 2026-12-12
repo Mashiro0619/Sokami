@@ -38,7 +38,159 @@ function makeSummary(id: SessionId, projectId: ProjectId | null, title: string):
   };
 }
 
+function source(summaries: SessionSummary[], events: (id: SessionId) => readonly SessionEvent[]) {
+  const getSearchHead = (id: SessionId) => events(id).at(-1)?.seq ?? 0;
+  return {
+    getSummary: (id: SessionId) => summaries.find((s) => s.id === id),
+    listSearchHeads: () => new Map(summaries.map((s) => [s.id, getSearchHead(s.id)])),
+    getSearchHead,
+    readSearchPage: (id: SessionId, after: number, through: number, limit: number, controlsOnly = false) =>
+      events(id)
+        .filter(
+          (e) =>
+            e.seq > after &&
+            e.seq <= through &&
+            (!controlsOnly || e.type === "session.rewound" || e.type === "turn.started" || e.type === "session.forked"),
+        )
+        .slice(0, limit),
+  };
+}
+
 describe("host-search", () => {
+  it("persists independent cursors, replays an interrupted page and repairs only the affected sessions", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sokami-search-cursor-"));
+    const dbPath = join(dir, "search-index.db");
+    const a = newId("ses"),
+      b = newId("ses"),
+      empty = newId("ses");
+    const list = [makeSummary(a, null, "first"), makeSummary(b, null, "other"), makeSummary(empty, null, "")];
+    const message = (seq: number, text: string): SessionEvent => ({
+      type: "user.message",
+      turnId: newId("trn"),
+      seq,
+      createdAt: 100 + seq,
+      body: { itemId: newId("itm"), text },
+    });
+    const log = Array.from({ length: 180 }, (_, i) => message(i * 2 + 1, `pagedneedle${i}`));
+    const other = message(1, "isolatedneedle");
+    const sessions = source(list, (id) => (id === a ? log : id === b ? [other] : []));
+    const reads = new Set<SessionId>();
+    let fail = false;
+    const page = sessions.readSearchPage;
+    sessions.readSearchPage = (...args) => {
+      reads.add(args[0]);
+      if (fail && args[0] === a && args[1] > 0) throw Error("test read failed");
+      return page(...args);
+    };
+    const warnings: string[] = [];
+    const make = () =>
+      new SearchService(new Context(), {
+        dbPath,
+        getSettings: () => undefined,
+        getSessions: () => sessions,
+        warn: (msg) => warnings.push(msg),
+      });
+    let service = make();
+    try {
+      assert.equal((await service.scheduleBackfill()).ready, true);
+      assert.equal(service.query({ query: "pagedneedle179" }).hits.length, 1);
+      service.dispose();
+      reads.clear();
+      service = make();
+      assert.equal((await service.scheduleBackfill()).ready, true);
+      assert.equal(reads.size, 0);
+      service.dispose();
+      const raw = new DatabaseSync(dbPath);
+      raw.prepare("INSERT INTO search_meta(key,value) VALUES(?,?)").run(`pending_tool:${b}`, "1");
+      raw.close();
+      service = make();
+      assert.equal((await service.scheduleBackfill()).ready, true);
+      assert.deepEqual([...reads], [b]);
+      reads.clear();
+      service.dispose();
+      log.push(message(1017, "laterneedle"));
+      fail = true;
+      service = make();
+      const pass = service.scheduleBackfill();
+      assert.equal(service.query({ query: "pagedneedle0" }).hits.length, 0);
+      assert.equal(service.query({ query: "isolatedneedle" }).hits.length, 1);
+      assert.equal((await pass).ready, false);
+      assert.equal(service.query({ query: "pagedneedle0" }).hits.length, 0);
+      assert.deepEqual([...reads], [a]);
+      assert.equal(warnings.length, 1);
+      service.dispose();
+      fail = false;
+      service = make();
+      assert.equal((await service.scheduleBackfill()).ready, true);
+      assert.equal(service.query({ query: "laterneedle" }).hits.length, 1);
+      assert.deepEqual([...reads], [a]);
+      service.dispose();
+      reads.clear();
+      list.splice(1, 1);
+      service = make();
+      const deletion = service.scheduleBackfill();
+      assert.equal(service.query({ query: "isolatedneedle" }).hits.length, 0);
+      assert.equal((await deletion).ready, true);
+      assert.equal(reads.size, 0);
+    } finally {
+      service.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not expose partial pages and rechecks a moving tail and rewind during a queued rebuild", async () => {
+    const id = newId("ses"),
+      summary = makeSummary(id, null, "probe");
+    const turn = newId("trn");
+    const message = (seq: number, text: string): SessionEvent => ({
+      type: "user.message",
+      turnId: turn,
+      seq,
+      createdAt: 100 + seq,
+      body: { itemId: newId("itm"), text },
+    });
+    const events = Array.from({ length: 150 }, (_, i) =>
+      message(i + 1, i === 145 ? "abandonedfragment" : `initialneedle${i}`),
+    );
+    const sessions = source([summary], () => events);
+    const warnings: string[] = [];
+    const service = new SearchService(new Context(), {
+      dbPath: ":memory:",
+      getSessions: () => sessions,
+      getSettings: () => undefined,
+      warn: (msg) => warnings.push(msg),
+    });
+    try {
+      const run = service.rebuild();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.equal(service.query({ query: "initialneedle0" }).hits.length, 0);
+      const appended = message(500, "appendedneedle");
+      events.push(appended);
+      service.onEventAppended(id, appended, summary);
+      assert.equal((await run).ready, true);
+      assert.equal(service.query({ query: "appendedneedle" }).hits.length, 1);
+      const rebuilding = service.rebuild();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const rewind: SessionEvent = {
+        type: "session.rewound",
+        seq: 501,
+        turnId: null,
+        createdAt: 800,
+        body: { keepThroughSeq: 12, fromTurnId: turn },
+      };
+      events.push(rewind, message(505, "branchedneedle"));
+      service.onEventAppended(id, rewind, summary);
+      assert.equal((await rebuilding).ready, true);
+      assert.equal(service.query({ query: "appendedneedle" }).hits.length, 0);
+      assert.equal(service.query({ query: "abandonedfragment" }).hits.length, 0);
+      assert.equal(service.query({ query: "initialneedle2" }).hits[0]?.seq, 3);
+      assert.equal(service.query({ query: "branchedneedle" }).hits.length, 1);
+      assert.deepEqual(warnings, []);
+    } finally {
+      service.dispose();
+    }
+  });
+
   it("preserves archived bytes in forks and removes superseded chunks, ordered reads and recall units", async () => {
     const parent = newId("ses"),
       child = newId("ses"),
@@ -66,12 +218,13 @@ describe("host-search", () => {
       },
     };
     const summaries = [makeSummary(parent, null, "one"), makeSummary(child, null, "two")];
+    const parentEvents: SessionEvent[] = [result];
     const warnings: string[] = [];
     let corrupt = false;
     const service = new SearchService(new Context(), {
       dbPath: ":memory:",
       getSettings: () => undefined,
-      getSessions: () => ({ list: () => summaries, getEvents: () => [result] }),
+      getSessions: () => source(summaries, (id) => (id === parent ? parentEvents : [result])),
       readOutput: async (sid, id) => {
         assert.equal(id, resourceId);
         assert.ok(sid === parent || sid === child);
@@ -101,16 +254,19 @@ describe("host-search", () => {
         first,
       );
       assert.equal(service.collectPostCompactionRecall(parent, history, { itemId: "empty", text: "" }), null);
-      service.indexSession(makeSummary(parent, null, "one"), [
-        result,
-        {
-          type: "session.rewound",
-          seq: 2,
-          turnId: null,
-          createdAt: 600,
-          body: { keepThroughSeq: 0, fromTurnId: turnId },
-        },
-      ]);
+      const rewind: SessionEvent = {
+        type: "session.rewound",
+        seq: 2,
+        turnId: null,
+        createdAt: 600,
+        body: { keepThroughSeq: 0, fromTurnId: turnId },
+      };
+      parentEvents.push(rewind);
+      assert.ok(summaries[0]);
+      service.onEventAppended(parent, rewind, summaries[0]);
+      assert.equal(read(parent), undefined);
+      await service.scheduleBackfill();
+      parentEvents.pop();
       assert.equal(read(parent), undefined);
       assert.equal(service.searchToolOutput({ sessionId: parent, query: "UNIQUE_ARCHIVED_NEEDLE" }).matches.length, 0);
       assert.equal(read(child), bytes.toString());
@@ -264,10 +420,7 @@ describe("host-search", () => {
       const ctx = new Context();
       const service = new SearchService(ctx, {
         dbPath,
-        getSessions: () => ({
-          list: () => [summary1, summary2],
-          getEvents: (id) => (id === ses1 ? events1 : events2),
-        }),
+        getSessions: () => source([summary1, summary2], (id) => (id === ses1 ? events1 : events2)),
         getSettings: () => ({
           get: (key) => {
             if (key === "search.modelToolEnabled") return modelToolEnabled as never;
@@ -417,6 +570,7 @@ describe("host-search", () => {
         service.onEventAppended(ses1, rewindEvent, summary1);
         assert.equal(service.query({ query: "进程树回收" }).hits.length, 0);
         assert.equal(service.query({ query: "KILL_ON_JOB_CLOSE", includeToolOutputs: true }).hits.length, 0);
+        await service.scheduleBackfill();
         const rewoundHits = service.query({ query: "量子退火" }).hits;
         assert.equal(rewoundHits.length, 1);
         assert.equal(rewoundHits[0]?.turnId, turnEdited);
@@ -505,12 +659,7 @@ describe("host-search", () => {
       const ctx = new Context();
       const service = new SearchService(ctx, {
         dbPath,
-        getSessions: () => ({
-          list: () => [summaryA, summaryU, summaryUnordered],
-          getSummary: (id) =>
-            id === sesA ? summaryA : id === sesUnscoped ? summaryU : id === sesUnordered ? summaryUnordered : undefined,
-          getEvents: (id) => eventsBySession.get(id) ?? [],
-        }),
+        getSessions: () => source([summaryA, summaryU, summaryUnordered], (id) => eventsBySession.get(id) ?? []),
         getSettings: () => ({
           get: (key) => {
             if (key === "search.modelToolEnabled") return true as never;
@@ -968,11 +1117,7 @@ describe("host-search", () => {
     const ctx = new Context();
     const service = new SearchService(ctx, {
       dbPath,
-      getSessions: () => ({
-        list: () => summaries,
-        getSummary: (id) => summaries.find((s: { id: SessionId }) => s.id === id),
-        getEvents: (id) => (eventsBySession.get(id) ?? []) as never,
-      }),
+      getSessions: () => source(summaries, (id) => (eventsBySession.get(id) ?? []) as SessionEvent[]),
       getSettings: () => ({ get: () => undefined as never }),
       warn: () => {},
     });

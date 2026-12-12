@@ -69,7 +69,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
 
   const dbPath = join(ctx.platform.paths().data, "search-index.db");
-  let sessions: Pick<SessionService, "list" | "getSummary" | "getEvents"> | undefined;
+  let sessions: Pick<SessionService, "listSearchHeads" | "getSearchHead" | "readSearchPage" | "getSummary"> | undefined;
   let credentials: Pick<CredentialsService, "get" | "set" | "delete"> | undefined;
 
   let resources: ResourceService | undefined;
@@ -138,11 +138,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         collect: ({ sessionId, events, incomingUser }) =>
           service.collectPostCompactionRecall(sessionId, events, incomingUser),
       });
-      // Non-blocking chunked backfill when freshly created, incomplete, or empty while sessions already exist.
-      const { documentCount } = service.status();
-      if (service.needsBackfill || (documentCount === 0 && inner.sessions.list().length > 0)) {
-        void service.scheduleBackfill();
-      }
+      // Compare per-session cursors even after a clean stop. An empty session may legitimately have zero hits.
+      void service.scheduleBackfill();
       inner.effect(() => () => {
         sessions = undefined;
       });

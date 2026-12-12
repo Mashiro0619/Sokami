@@ -9,7 +9,7 @@
 - 提供服务 `ctx.search`（`open(initialQuery?)`、`close()`）并注册全局命令 `search.open`（默认快捷键 `Ctrl+Shift+F`）。
 - 在 `workbench.sidebar.top` 提供检索入口按钮（悬停/聚焦展示快捷键）。
 - 在 `shell.overlay` 挂载专注的全文检索模态框，支持中英混合防抖检索、项目与指定会话严格联动筛选、内容类型筛选、默认按会话分组卡片与宽窗多行上下文预览、点击/回车精准滚动定位并高亮命中轮次（经 `conversation.revealTurn`），以及 `Ctrl+Enter` 右侧分屏直开。
-- 在「设置 → 对话」（`settings.chat.section`）统一暴露 `search.modelToolEnabled`、`search.modelToolDefaultScope` 与本地 FTS5 索引状态/重建入口；搜索弹窗本身不混入模型工具权限或索引维护设置。
+- 在「设置 → 对话」（`settings.chat.section`）统一暴露 `search.modelToolEnabled`、`search.modelToolDefaultScope` 与本地 FTS5 索引状态/重建入口；搜索弹窗本身不混入模型工具权限或索引维护设置。弹窗和设置在索引回填期间每秒刷新状态，结束后弹窗重查当前检索词。未完成的重建提示在设置中重试，不显示成功通知。
 
 ## 界面
 

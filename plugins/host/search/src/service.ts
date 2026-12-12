@@ -18,6 +18,7 @@ import type { SessionSummary } from "@sokami/host-sessions/protocol";
 import type { SettingsService } from "@sokami/host-settings";
 import type { DynamicToolProvider, ToolDefinition } from "@sokami/host-tools";
 import { z } from "zod";
+import { SearchCheckpoint } from "./checkpoint.ts";
 import {
   computeVectorSpaceFingerprint,
   type EmbeddingClientConfig,
@@ -42,13 +43,17 @@ import {
 } from "./protocol.ts";
 import { capToolOutputForIndex, formatSnippetForModel } from "./text.ts";
 
-const BACKFILL_BATCH_SIZE = 20;
+const PAGE_SIZE = 64;
+type SearchSessions = Pick<SessionService, "listSearchHeads" | "getSearchHead" | "readSearchPage" | "getSummary">;
+type ResultEvent = Extract<SessionEvent, { type: "tool.result" }>;
+type Output = {
+  createdAt: number;
+  body: Pick<ResultEvent["body"], "outputRef" | "resourceIds" | "toolName" | "callId">;
+};
 
 export interface SearchServiceDeps {
   dbPath: string;
-  getSessions: () =>
-    | (Pick<SessionService, "list" | "getEvents"> & Partial<Pick<SessionService, "getSummary">>)
-    | undefined;
+  getSessions: () => SearchSessions | undefined;
   readOutput?: (sessionId: SessionId, id: ResourceId) => Promise<Buffer>;
   getSettings: () => (Pick<SettingsService, "get"> & Partial<Pick<SettingsService, "set">>) | undefined;
   getCredentials?: () => Pick<CredentialsService, "get" | "set" | "delete"> | undefined;
@@ -71,52 +76,30 @@ const toolOutputSearchArgs = z.strictObject({
   limit: z.number().int().min(1).max(20).optional(),
 });
 
-const SEARCH_METADATA_EVENTS = new Set<SessionEvent["type"]>([
-  "session.created",
-  "session.renamed",
-  "session.meta_updated",
-  "session.model_changed",
-  "permission.mode_changed",
-  "system.snapshot",
-  "title.requested",
-  "session.forked",
-]);
-
-function filterActiveEventsForSearch(events: readonly SessionEvent[]): SessionEvent[] {
-  let hasRewind = false;
-  for (const evt of events) {
-    if (evt.type === "session.rewound") {
-      hasRewind = true;
-      break;
+/** Rewinds hide intervals of the original log. A later rewind can itself supersede a retry. */
+function branchFilter(controls: readonly SessionEvent[]) {
+  const hidden: { from: number; to: number }[] = [];
+  for (const event of controls) {
+    if (event.type !== "session.rewound") continue;
+    let from = event.body.keepThroughSeq;
+    for (let last = hidden.at(-1); last && last.to >= from; last = hidden.at(-1)) {
+      from = Math.min(from, last.from);
+      hidden.pop();
     }
+    hidden.push({ from, to: event.seq });
   }
-  const active: SessionEvent[] = hasRewind ? [] : [...events];
-  if (hasRewind) {
-    for (const evt of events) {
-      if (evt.type === "session.rewound") {
-        const keep = evt.body.keepThroughSeq;
-        let writeIdx = 0;
-        for (let i = 0; i < active.length; i += 1) {
-          const prev = active[i];
-          if (prev !== undefined && (prev.seq <= keep || SEARCH_METADATA_EVENTS.has(prev.type))) {
-            active[writeIdx] = prev;
-            writeIdx += 1;
-          }
-        }
-        active.length = writeIdx;
-      } else {
-        active.push(evt);
-      }
-    }
-  }
-  const supersededTurns = new Set<string>();
-  for (const evt of active) {
-    if (evt.type === "turn.started" && evt.body.retryOf !== undefined) {
-      supersededTurns.add(evt.body.retryOf);
-    }
-  }
-  if (supersededTurns.size === 0) return active;
-  return active.filter((evt) => evt.turnId === null || !supersededTurns.has(evt.turnId));
+  // Both passes consume events in ascending seq. The ranges are disjoint.
+  let cursor = 0;
+  const visible = (seq: number) => {
+    let range = hidden[cursor];
+    while (range && range.to < seq) range = hidden[++cursor];
+    return !range || seq <= range.from;
+  };
+  const superseded = new Set<string>();
+  for (const event of controls)
+    if (event.type === "turn.started" && event.body.retryOf && visible(event.seq)) superseded.add(event.body.retryOf);
+  cursor = 0;
+  return (event: SessionEvent) => visible(event.seq) && (event.turnId === null || !superseded.has(event.turnId));
 }
 
 /** Extracts zero or one searchable document from a single immutable `SessionEvent`. */
@@ -216,12 +199,13 @@ export function extractEventDocument(
 export class SearchService extends Service {
   private readonly deps: SearchServiceDeps;
   private readonly db: SearchIndexDb;
+  private readonly checkpoint: SearchCheckpoint;
   private indexing = false;
   private disposed = false;
-  private backfillImmediate: ReturnType<typeof setImmediate> | undefined;
-  private backfillResolve: (() => void) | undefined;
   private activeBackfill: Promise<SearchStatus> | null = null;
-  private pendingClearRebuild = false;
+  private readonly hidden = new Set<SessionId>();
+  private readonly pending = new Map<SessionId, boolean>();
+  private unavailable = false;
   private readonly outputs = new Map<SessionId, { tail: Promise<void>; failed: boolean }>();
   private readonly postCompactionSeen = new Map<SessionId, Set<string>>();
   private readonly lastCompactionTs = new Map<SessionId, number>();
@@ -236,6 +220,7 @@ export class SearchService extends Service {
     super(ctx, "search");
     this.deps = deps;
     this.db = new SearchIndexDb(deps.dbPath);
+    this.checkpoint = new SearchCheckpoint(this.db, deps.warn);
   }
 
   /** Subscribes to DB self-heal recreation events (e.g. so `memory` immediately re-indexes Markdown memories). */
@@ -271,7 +256,7 @@ export class SearchService extends Service {
     for (let depth = 0; depth < 16; depth += 1) {
       if (visited.has(currentId)) break;
       visited.add(currentId);
-      const parent = sessions.getSummary?.(currentId) ?? sessions.list().find((s) => s.id === currentId);
+      const parent = sessions.getSummary(currentId);
       if (parent === undefined) break;
       if (parent.archivedAt !== undefined) archived = true;
       if (parent.kind !== "subagent" || parent.parentSessionId === undefined) {
@@ -282,84 +267,74 @@ export class SearchService extends Service {
     return { parentSessionId: currentId, isArchived: archived };
   }
 
-  /** Incrementally indexes one newly committed session event. */
+  /** Incremental events and the cursor commit together. Failed writes cannot advance over a gap. */
   onEventAppended(sessionId: SessionId, event: SessionEvent, summary: SessionSummary): void {
     if (this.disposed) return;
     try {
+      if (event.type === "session.rewound") {
+        this.lastCompactionTs.delete(sessionId);
+        this.postCompactionSeen.delete(sessionId);
+        this.lastPostCompactionRecall.delete(sessionId);
+        this.postCompactionPromptBudget.delete(sessionId);
+      }
       if (event.type === "compaction.completed" && event.body.status === "completed") {
         this.db.clearSessionLostBets(sessionId);
         this.lastCompactionTs.set(sessionId, event.createdAt);
         this.postCompactionSeen.delete(sessionId);
         this.lastPostCompactionRecall.delete(sessionId);
         this.postCompactionPromptBudget.set(sessionId, 3);
+      }
+      if (
+        event.type === "session.rewound" ||
+        event.type === "session.forked" ||
+        (event.type === "turn.started" && event.body.retryOf !== undefined)
+      ) {
+        this.requestRepair(sessionId);
+        return;
+      }
+      // The active pager catches ordinary tail appends. Only changed visibility requires a fresh pass.
+      if (this.hidden.has(sessionId)) {
+        if (event.type === "session.meta_updated" || event.type === "session.renamed") this.requestRepair(sessionId);
         return;
       }
       const { parentSessionId, isArchived } = this.resolveSessionLineage(summary);
-      if (event.type === "session.rewound" || (event.type === "turn.started" && event.body.retryOf !== undefined)) {
-        if (event.type === "session.rewound") {
-          this.lastCompactionTs.delete(sessionId);
-          this.postCompactionSeen.delete(sessionId);
-          this.lastPostCompactionRecall.delete(sessionId);
-          this.postCompactionPromptBudget.delete(sessionId);
+      const meta = { isSubagent: summary.kind === "subagent", parentSessionId, isArchived };
+      const archived = event.type === "tool.result" && event.body.outputRef;
+      this.db.runInTx(() => {
+        if (event.type === "session.meta_updated") this.db.updateSessionArchived(sessionId, isArchived);
+        else if (event.type === "session.renamed")
+          this.db.updateSessionTitle(sessionId, summary.projectId, event.body.title, event.createdAt, meta);
+        else {
+          if (event.type === "user.message" && summary.title.trim() !== "")
+            this.db.ensureSessionTitle(sessionId, summary.projectId, summary.title, event.createdAt, meta);
+          const doc = extractEventDocument(sessionId, event, summary, parentSessionId, isArchived);
+          if (doc) this.db.upsertDocument(doc);
         }
-        const sessions = this.deps.getSessions();
-        if (sessions !== undefined) {
-          this.indexSession(summary, sessions.getEvents(sessionId));
-        }
-        return;
-      }
-      if (event.type === "session.meta_updated") {
-        this.db.updateSessionArchived(sessionId, isArchived);
-        return;
-      }
-      if (event.type === "session.renamed") {
-        this.db.updateSessionTitle(sessionId, summary.projectId, event.body.title, event.createdAt, {
-          isSubagent: summary.kind === "subagent",
-          parentSessionId,
-          isArchived,
-        });
-        return;
-      }
-      if (event.type === "user.message" && summary.title.trim() !== "") {
-        this.db.ensureSessionTitle(sessionId, summary.projectId, summary.title, event.createdAt, {
-          isSubagent: summary.kind === "subagent",
-          parentSessionId,
-          isArchived,
-        });
-      }
-      if (event.type === "tool.result" && event.body.outputRef) this.enqueueOutputs(sessionId, [event]);
-      const doc = extractEventDocument(sessionId, event, summary, parentSessionId, isArchived);
-      if (doc !== null) {
-        this.db.upsertDocument(doc);
-      }
+        if (archived) this.db.markPendingOutput(sessionId, true);
+        this.db.setMeta(`through:${sessionId}`, String(event.seq));
+      });
+      if (event.type === "tool.result" && archived) this.enqueueOutputs(sessionId, [event]);
     } catch (error) {
       this.deps.warn("failed to incrementally index session event", {
         sessionId,
         seq: event.seq,
-        error: error instanceof Error ? error.message : String(error),
+        error: String(error),
       });
+      this.requestRepair(sessionId);
     }
   }
 
-  /** Indexes forked sessions whose inherited events were copied directly in SQLite. */
+  /** Inherited events are copied in SQLite without individual notifications. */
   onSessionCreated(sessionId: SessionId): void {
     if (this.disposed) return;
     const sessions = this.deps.getSessions();
-    if (sessions === undefined) return;
-    try {
-      const summary = sessions.getSummary?.(sessionId) ?? sessions.list().find((s) => s.id === sessionId);
-      if (summary === undefined) return;
-      const events = sessions.getEvents(sessionId);
-      // Only forked sessions already have > 1 event right at creation time.
-      if (events.length > 1) {
-        this.indexSession(summary, events);
-      }
-    } catch (error) {
-      this.deps.warn("failed to index newly created forked session", {
-        sessionId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+    if (!sessions) return;
+    if (
+      this.hidden.has(sessionId) ||
+      this.outputs.has(sessionId) ||
+      this.db.getMeta(`through:${sessionId}`) !== String(sessions.getSearchHead(sessionId))
+    )
+      this.requestRepair(sessionId);
   }
 
   /** Removes all indexed documents for a deleted session. */
@@ -371,9 +346,11 @@ export class SearchService extends Service {
     this.postCompactionPromptBudget.delete(sessionId);
     try {
       this.outputs.delete(sessionId);
-      this.db.markPendingOutput(sessionId, false);
+      this.pending.delete(sessionId);
       this.db.deleteSession(sessionId);
+      this.hidden.delete(sessionId);
     } catch (error) {
+      this.requestRepair(sessionId);
       this.deps.warn("failed to delete session from search index", {
         sessionId,
         error: error instanceof Error ? error.message : String(error),
@@ -394,178 +371,212 @@ export class SearchService extends Service {
     }
   }
 
-  /** Indexes one complete session synchronously from its decoded event stream. */
-  indexSession(summary: SessionSummary, events: readonly SessionEvent[], rebuild = false): void {
-    if (this.disposed) return;
-    const isSubagent = summary.kind === "subagent";
-    const { parentSessionId, isArchived } = this.resolveSessionLineage(summary);
-    const docs: IndexDocumentInput[] = [];
-    if (summary.title.trim() !== "") {
-      docs.push({
-        sessionId: summary.id,
-        projectId: summary.projectId,
-        isSubagent,
-        parentSessionId,
-        isArchived,
-        seq: 0,
-        turnId: null,
-        kind: "title",
-        title: summary.title.trim(),
-        content: summary.title.trim(),
-        createdAt: summary.lastActivityAt,
-      });
-    }
-    const activeEvents = filterActiveEventsForSearch(events);
-    for (const event of activeEvents) {
-      if (event.type === "session.renamed") continue;
-      const doc = extractEventDocument(summary.id, event, summary, parentSessionId, isArchived);
-      if (doc !== null) docs.push(doc);
-    }
-    this.db.replaceSessionDocuments(summary.id, docs);
-    this.outputs.delete(summary.id);
-    const handles = new Map<string, Extract<SessionEvent, { type: "tool.result" }>>();
-    const sources = new Set([summary.id]);
-    for (const event of activeEvents) if (event.type === "session.forked") sources.add(event.body.from.sessionId);
-    for (const event of activeEvents) {
-      if (event.type !== "tool.result") continue;
-      const { outputRef, callId, content } = event.body;
-      if (outputRef) handles.set(outputRef.handleId, event);
-      else {
-        // v7 handles were derived from the issuing session and call. Only inherit a handle recorded in that event.
-        const footer = content.find((p) => p.type === "text");
-        if (!footer?.text.includes('handleId="out_')) continue;
-        for (const source of sources) {
-          const handle = `out_${createHash("sha256").update(`${source}:${callId}`).digest("hex").slice(0, 16)}`;
-          if (!footer.text.includes(`handleId="${handle}"`)) continue;
-          handles.set(handle, event);
-          if (source !== summary.id && this.db.legacyOutput(summary.id, handle) === undefined) {
-            const text = this.db.legacyOutput(source, handle);
-            if (text !== undefined)
-              this.db.indexToolOutput({
-                sessionId: summary.id,
-                handleId: handle,
-                toolName: event.body.toolName,
-                callId,
-                text,
-                createdAt: event.createdAt,
-              });
-          }
-          break;
-        }
-      }
-    }
-    const retained = this.db.reconcileToolOutputs(summary.id, new Set(handles.keys()), rebuild);
-    const missing = [...handles]
-      .filter(([handle, event]) => event.body.outputRef && !retained.has(handle))
-      .map(([, event]) => event);
-    if (missing.length) this.enqueueOutputs(summary.id, missing);
-    else this.db.markPendingOutput(summary.id, false);
+  private hide(id: SessionId, rebuild = false): void {
+    this.outputs.delete(id);
+    this.hidden.add(id);
+    this.lastPostCompactionRecall.delete(id);
+    this.pending.set(id, rebuild || this.pending.get(id) === true);
+    this.db.hideSession(id);
   }
 
-  /**
-   * Starts non-blocking chunked backfill (20 sessions per `setImmediate` batch), coalescing concurrent
-   * callers cleanly and fetching fresh summaries per session so concurrent renames are never overwritten.
-   */
-  scheduleBackfill(options?: { clearFirst?: boolean }): Promise<SearchStatus> {
-    if (this.disposed) return Promise.resolve(this.status());
-    const sessions = this.deps.getSessions();
-    if (sessions === undefined) return Promise.resolve(this.status());
-
-    if (this.activeBackfill !== null) {
-      if (options?.clearFirst === true) {
-        this.pendingClearRebuild = true;
-      }
-      return this.activeBackfill;
+  private requestRepair(id: SessionId): void {
+    try {
+      this.hide(id);
+      void this.runQueue();
+    } catch (error) {
+      this.unavailable = true;
+      this.deps.warn("failed to isolate incomplete search index", { sessionId: id, error: String(error) });
     }
+  }
 
-    const runLoop = async (initialClear: boolean): Promise<SearchStatus> => {
-      let clearNext = initialClear;
-      for (;;) {
-        if (this.disposed) return this.status();
-        const currentSessions = this.deps.getSessions();
-        if (currentSessions === undefined) return this.status();
+  /** Bootstrap from the authoritative session tails, including empty sessions and deleted orphans. */
+  scheduleBackfill(options?: { clearFirst?: boolean }): Promise<SearchStatus> {
+    const sessions = this.deps.getSessions();
+    if (this.disposed || !sessions) return Promise.resolve(this.status());
+    if (this.activeBackfill && !options?.clearFirst) return this.activeBackfill;
+    try {
+      const heads = sessions.listSearchHeads();
+      const stale = this.db.pendingSessions(heads);
+      for (const id of this.hidden) stale.add(id);
+      if (options?.clearFirst) for (const id of heads.keys()) stale.add(id);
+      this.db.runInTx(() => {
+        for (const id of stale) this.hide(id, options?.clearFirst);
+      });
+      this.unavailable = false;
+      if (!stale.size && !this.activeBackfill) {
+        if (this.db.needsBackfill) this.db.setBackfillState("complete");
+        return Promise.resolve(this.status());
+      }
+      return this.runQueue();
+    } catch (error) {
+      this.unavailable = true;
+      this.deps.warn("failed to prepare session search backfill", { error: String(error) });
+      return Promise.resolve(this.status());
+    }
+  }
 
-        this.indexing = true;
-        const rebuild = clearNext;
-        if (clearNext) {
-          this.db.clearAll();
-          clearNext = false;
-        } else {
-          this.db.setBackfillState("in_progress");
+  private runQueue(): Promise<SearchStatus> {
+    if (this.activeBackfill) return this.activeBackfill;
+    this.db.setBackfillState("in_progress");
+    this.checkpoint.start();
+    this.indexing = true;
+    const run = async () => {
+      try {
+        while (!this.disposed && this.pending.size) {
+          await this.checkpoint.pause();
+          if (this.disposed) break;
+          const next = this.pending.entries().next();
+          if (next.done) break;
+          const [id, rebuild] = next.value;
+          this.pending.delete(id);
+          const sessions = this.deps.getSessions();
+          if (!sessions) break;
+          try {
+            const summary = sessions.getSummary(id);
+            if (!summary) {
+              this.db.deleteSession(id);
+              this.hidden.delete(id);
+              continue;
+            }
+            await this.repair(sessions, summary, rebuild);
+          } catch (error) {
+            if (this.disposed) break;
+            this.deps.warn("backfill failed to index session", { sessionId: id, error: String(error) });
+          }
         }
-
-        const sessionIds = currentSessions.list().map((s) => s.id);
-        let cursor = 0;
-        let hadDbError = false;
-
-        await new Promise<void>((resolve) => {
-          const finishStep = (): void => {
-            this.backfillResolve = undefined;
-            resolve();
-          };
-          this.backfillResolve = finishStep;
-          const step = async (): Promise<void> => {
-            this.backfillImmediate = undefined;
-            if (this.disposed) {
-              finishStep();
-              return;
-            }
-            const batchIds = sessionIds.slice(cursor, cursor + BACKFILL_BATCH_SIZE);
-            for (const sid of batchIds) {
-              if (this.disposed) break;
-              try {
-                // Re-fetch fresh summary at indexing time so concurrent renames/metadata edits are never reverted!
-                const fresh = currentSessions.getSummary?.(sid) ?? currentSessions.list().find((s) => s.id === sid);
-                if (fresh === undefined) continue;
-                const events = currentSessions.getEvents(sid);
-                this.indexSession(fresh, events, rebuild);
-                const pending = this.outputs.get(sid);
-                if (pending) {
-                  await pending.tail;
-                  if (pending.failed) hadDbError = true;
-                }
-              } catch (error) {
-                const code = (error as { code?: unknown })?.code;
-                if (code === "session.not_found") continue;
-                hadDbError = true;
-                this.deps.warn("backfill failed to index session", {
-                  sessionId: sid,
-                  error: error instanceof Error ? error.message : String(error),
-                });
-              }
-            }
-            cursor += batchIds.length;
-            if (!this.disposed && cursor < sessionIds.length) {
-              this.backfillImmediate = setImmediate(step);
-            } else {
-              finishStep();
-            }
-          };
-          this.backfillImmediate = setImmediate(step);
-        });
-
-        if (this.disposed) return this.status();
-        if (this.pendingClearRebuild) {
-          this.pendingClearRebuild = false;
-          clearNext = true;
-          continue;
-        }
-        if (!hadDbError) {
+        if (!this.disposed && !this.hidden.size && !this.hasFailedOutputs() && !this.unavailable)
           this.db.setBackfillState("complete");
-        }
+      } catch (error) {
+        this.unavailable = true;
+        this.deps.warn("session search backfill failed", { error: String(error) });
+      } finally {
         this.indexing = false;
-        return this.status();
-      }
-    };
-
-    const promise = runLoop(options?.clearFirst === true).finally(() => {
-      if (this.activeBackfill === promise) {
         this.activeBackfill = null;
+        if (!this.disposed) this.checkpoint.stop();
       }
-      this.indexing = false;
+      return this.status();
+    };
+    this.activeBackfill = run();
+    return this.activeBackfill;
+  }
+
+  private hasFailedOutputs(): boolean {
+    for (const batch of this.outputs.values()) if (batch.failed) return true;
+    return false;
+  }
+
+  private async repair(sessions: SearchSessions, summary: SessionSummary, rebuild: boolean): Promise<void> {
+    const id = summary.id;
+    const live = () =>
+      !this.disposed && this.hidden.has(id) && !this.pending.has(id) && this.deps.getSessions() !== undefined;
+    let through = sessions.getSearchHead(id);
+    const controls: SessionEvent[] = [];
+    const sources = new Set([id]);
+    let after = 0;
+    while (live()) {
+      const rows = sessions.readSearchPage(id, after, through, PAGE_SIZE, true);
+      const last = rows.at(-1);
+      if (!last) break;
+      for (const event of rows) {
+        if (event.type === "session.forked") sources.add(event.body.from.sessionId);
+        else controls.push(event);
+      }
+      after = last.seq;
+      await this.checkpoint.pause();
+    }
+    if (!live()) return;
+    const active = branchFilter(controls);
+    const { parentSessionId, isArchived } = this.resolveSessionLineage(summary);
+    const handles = new Map<string, Output>();
+    while (live() && this.db.removeDocumentPage(id, PAGE_SIZE)) await this.checkpoint.pause();
+    after = 0;
+    while (live()) {
+      const page = sessions.readSearchPage(id, after, through, PAGE_SIZE);
+      const last = page.at(-1);
+      if (!last) {
+        // An append that committed while we yielded must be indexed before publishing.
+        const tail = sessions.getSearchHead(id);
+        if (tail === through) break;
+        after = through;
+        through = tail;
+        continue;
+      }
+      this.db.runInTx(() => {
+        for (const event of page) {
+          if (!active(event) || event.type === "session.renamed") continue;
+          const doc = extractEventDocument(id, event, summary, parentSessionId, isArchived);
+          if (doc) this.db.upsertDocument(doc);
+          if (event.type === "tool.result") this.collectHandle(id, event, sources, handles);
+        }
+      });
+      after = last.seq;
+      await this.checkpoint.pause();
+    }
+    if (!live()) return;
+    const latest = sessions.getSummary(id);
+    if (!latest) return;
+    const lineage = this.resolveSessionLineage(latest);
+    const missing: Output[] = [];
+    this.db.runInTx(() => {
+      if (latest.title !== summary.title)
+        this.db.updateSessionTitle(id, latest.projectId, latest.title, latest.lastActivityAt, {
+          ...lineage,
+          isSubagent: latest.kind === "subagent",
+        });
+      else
+        this.db.ensureSessionTitle(id, latest.projectId, latest.title, latest.lastActivityAt, {
+          ...lineage,
+          isSubagent: latest.kind === "subagent",
+        });
+      if (lineage.isArchived !== isArchived) this.db.updateSessionArchived(id, lineage.isArchived);
+      const retained = this.db.reconcileToolOutputs(id, new Set(handles.keys()), rebuild);
+      for (const [handle, output] of handles) if (output.body.outputRef && !retained.has(handle)) missing.push(output);
+      this.db.markPendingOutput(id, missing.length > 0);
+      this.db.publishSession(id, through);
     });
-    this.activeBackfill = promise;
-    return promise;
+    this.hidden.delete(id);
+    if (missing.length) {
+      this.enqueueOutputs(id, missing);
+      await this.outputs.get(id)?.tail;
+    }
+  }
+
+  private collectHandle(
+    id: SessionId,
+    event: ResultEvent,
+    sources: Set<SessionId>,
+    handles: Map<string, Output>,
+  ): void {
+    const { outputRef, callId, content, toolName, resourceIds } = event.body;
+    // Only the immutable reference is needed between pages. Leave the preview on disk.
+    const output: Output = {
+      createdAt: event.createdAt,
+      body: { callId, toolName, ...(outputRef ? { outputRef } : {}), ...(resourceIds ? { resourceIds } : {}) },
+    };
+    if (outputRef) {
+      handles.set(outputRef.handleId, output);
+      return;
+    }
+    const footer = content.find((part) => part.type === "text");
+    if (!footer?.text.includes('handleId="out_')) return;
+    for (const source of sources) {
+      const handle = `out_${createHash("sha256").update(`${source}:${callId}`).digest("hex").slice(0, 16)}`;
+      if (!footer.text.includes(`handleId="${handle}"`)) continue;
+      handles.set(handle, output);
+      if (source !== id && this.db.legacyOutput(id, handle) === undefined) {
+        const text = this.db.legacyOutput(source, handle);
+        if (text !== undefined)
+          this.db.indexToolOutput({
+            sessionId: id,
+            handleId: handle,
+            toolName,
+            callId,
+            text,
+            createdAt: event.createdAt,
+          });
+      }
+      break;
+    }
   }
 
   /** Full chunked rebuild triggered by user RPC (`search/rebuild`). */
@@ -574,6 +585,8 @@ export class SearchService extends Service {
   }
 
   querySessionMessages(query: string, sessions: Pick<SessionService, "getSummary" | "getMessageItemId">) {
+    if (!this.indexing && (this.unavailable || this.hidden.size))
+      throw new SokamiError("search.unavailable", "Session search index is incomplete");
     const result = this.query(
       {
         query,
@@ -627,6 +640,7 @@ export class SearchService extends Service {
     },
     failOnError = false,
   ): { hits: SearchHit[]; totalMs: number; hasMore: boolean } {
+    if (this.unavailable) throw new SokamiError("search.unavailable", "Session search is unavailable");
     if (this.disposed) return { hits: [], totalMs: 0, hasMore: false };
     return this.db.query({
       ...options,
@@ -637,7 +651,12 @@ export class SearchService extends Service {
         });
         if (isCorrupt && !this.disposed) {
           try {
+            this.outputs.clear();
+            this.pending.clear();
+            this.hidden.clear();
+            this.checkpoint.stop();
             this.db.recreateFresh();
+            if (this.indexing) this.checkpoint.start();
             for (const listener of [...this.recreateListeners]) {
               try {
                 listener();
@@ -645,7 +664,7 @@ export class SearchService extends Service {
                 // Ignore secondary resync errors during recovery.
               }
             }
-            void this.scheduleBackfill();
+            void this.scheduleBackfill({ clearFirst: true });
           } catch (recreateErr) {
             this.deps.warn("failed to recreate corrupt search index", {
               error: recreateErr instanceof Error ? recreateErr.message : String(recreateErr),
@@ -670,7 +689,8 @@ export class SearchService extends Service {
     }
     const { documentCount, indexedSessions } = this.db.counts();
     return {
-      ready: !this.indexing,
+      ready:
+        !this.indexing && !this.unavailable && !this.hidden.size && !this.db.needsBackfill && !this.hasFailedOutputs(),
       indexing: this.indexing,
       documentCount,
       indexedSessions,
@@ -682,13 +702,9 @@ export class SearchService extends Service {
   // ── Tool-output lossless FTS5 indexing, Lost-Bet breaker & post-compaction MMR recall ──────────
 
   /** Serialize blob reads per session. Rewind, retry and deletion invalidate in-flight work before it can publish. */
-  private enqueueOutputs(
-    sessionId: SessionId,
-    events: readonly Extract<SessionEvent, { type: "tool.result" }>[],
-  ): void {
+  private enqueueOutputs(sessionId: SessionId, events: readonly Output[]): void {
     const batch = this.outputs.get(sessionId) ?? { tail: Promise.resolve(), failed: false };
     this.outputs.set(sessionId, batch);
-    this.db.markPendingOutput(sessionId, true);
     const live = () => !this.disposed && this.outputs.get(sessionId) === batch;
     const tail = batch.tail
       .then(async () => {
@@ -755,7 +771,7 @@ export class SearchService extends Service {
     readonly offset?: number;
     readonly limit?: number;
   }): ToolOutputSearchResult {
-    if (this.disposed) return { mode: "search", matches: [] };
+    if (this.disposed || this.hidden.has(options.sessionId) || this.unavailable) return { mode: "search", matches: [] };
     return this.db.searchToolOutput(options);
   }
 
@@ -773,7 +789,8 @@ export class SearchService extends Service {
     }[],
     incomingUser?: { readonly itemId: string; readonly text: string },
   ): string | null {
-    if (this.disposed || events === undefined || events.length === 0) return null;
+    if (this.disposed || this.hidden.has(sessionId) || this.unavailable || events === undefined || events.length === 0)
+      return null;
 
     // Resolve the latest active completed compaction and the latest user message strictly after it.
     let compactionSeq: number | undefined;
@@ -1123,6 +1140,16 @@ export class SearchService extends Service {
           ...(parsed.data.offset !== undefined ? { offset: parsed.data.offset } : {}),
           ...(parsed.data.limit !== undefined ? { limit: parsed.data.limit } : {}),
         });
+        if (
+          !res.matches.length &&
+          (this.unavailable || this.hidden.has(execCtx.sessionId) || this.outputs.get(execCtx.sessionId)?.failed)
+        ) {
+          return {
+            content: [{ type: "text", text: "Tool output is not fully indexed. Retry after the index has recovered." }],
+            isError: true,
+            outcome: "error",
+          };
+        }
         if (res.matches.length === 0) {
           return {
             content: [{ type: "text", text: "No matching indexed tool output chunks found." }],
@@ -1161,14 +1188,13 @@ export class SearchService extends Service {
   }
 
   dispose(): void {
+    if (this.disposed) return;
     this.disposed = true;
     this.indexing = false;
-    if (this.backfillImmediate !== undefined) {
-      clearImmediate(this.backfillImmediate);
-      this.backfillImmediate = undefined;
-    }
-    this.backfillResolve?.();
-    this.backfillResolve = undefined;
+    this.outputs.clear();
+    this.hidden.clear();
+    this.pending.clear();
+    this.checkpoint.stop();
     this.db.close();
   }
 }

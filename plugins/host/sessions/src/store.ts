@@ -33,6 +33,7 @@ import {
   type SummaryState,
 } from "./fold-events.ts";
 import { createHistoryProjection } from "./history.ts";
+import { outlineBody, outlineKinds } from "./migrations/0016-event-outline.ts";
 import {
   type DraftQuote,
   type DraftRecord,
@@ -98,6 +99,14 @@ export interface SessionStore {
     fn: (append: Append, inherited: SummaryState) => T,
   ): { result: T; summary: SummaryState };
   events(sessionId: SessionId): SessionEvent[];
+  listSearchHeads(): Map<SessionId, number>;
+  readSearchPage(
+    sessionId: SessionId,
+    afterSeq: number,
+    throughSeq: number,
+    limit: number,
+    controlsOnly?: boolean,
+  ): SessionEvent[];
   retainTurnEvents(sessionId: SessionId): () => void;
   messageItemId(sessionId: SessionId, turnId: TurnId, seq: number): ItemId | undefined;
   lastSeq(sessionId: SessionId): number;
@@ -158,6 +167,7 @@ export interface SessionStore {
 }
 
 const EVENT_COLUMNS = "seq, type, turn_id, created_at, body_json";
+const SEARCH_PAGE_BYTES = 512 * 1024;
 const SUMMARY_COLUMNS =
   "session_id, project_id, title, model_id, protocol, reasoning, created_at, last_activity_at, " +
   "last_turn_id, last_turn_status, last_turn_interrupt_reason, " +
@@ -318,6 +328,57 @@ function freezeEvent(event: SessionEvent): SessionEvent {
     for (const v of Object.values(current)) if (v !== null && typeof v === "object") stack.push(v);
   }
   return event;
+}
+
+/** Search reads immutable event ranges, never materializing history pages or replaying a session. */
+export function createSearchReader(
+  storage: Pick<StorageService, "prepare">,
+): Pick<SessionStore, "listSearchHeads" | "readSearchPage"> {
+  // A reverse primary-key seek per summary avoids grouping every event in the database.
+  const heads = storage.prepare(`SELECT s.session_id, COALESCE((
+    SELECT e.seq FROM sessions_event AS e WHERE e.session_id=s.session_id ORDER BY e.seq DESC LIMIT 1
+  ),0) AS through_seq FROM sessions_summary AS s`);
+  // The outline holds the complete control bodies. Only message and tool pages need the table's large JSON.
+  const page = (controlsOnly: boolean) =>
+    storage.prepare(`SELECT seq,type,turn_id,created_at,${controlsOnly ? outlineBody : "body_json"} AS body_json
+    FROM sessions_event INDEXED BY sessions_event_outline
+    WHERE session_id=? AND seq>? AND seq<=? AND ${outlineKinds}
+      AND type IN ('session.rewound','session.forked','turn.started'${controlsOnly ? "" : ",'user.message','assistant.message','tool.result'"})
+      AND (type <> 'turn.started' OR (${outlineBody}) IS NULL OR json_type(${outlineBody},'$.retryOf') IS NOT NULL)
+    ORDER BY seq LIMIT ?`);
+  const full = page(false);
+  const controls = page(true);
+  return {
+    listSearchHeads() {
+      const result = new Map<SessionId, number>();
+      for (const { session_id, through_seq } of heads.iterate()) {
+        if (!isId("ses", session_id) || typeof through_seq !== "number") throw new Error("Malformed search head");
+        result.set(session_id, through_seq);
+      }
+      return result;
+    },
+    readSearchPage(sessionId, afterSeq, throughSeq, limit, controlsOnly = false) {
+      if (!Number.isSafeInteger(limit) || limit < 1)
+        throw new RangeError("Search page limit must be a positive integer");
+      const rows = controlsOnly ? controls : full;
+      const result: SessionEvent[] = [];
+      let bytes = 0;
+      for (const { seq, type, turn_id, created_at, body_json } of rows.iterate(
+        sessionId,
+        afterSeq,
+        throughSeq,
+        limit,
+      )) {
+        if (typeof body_json !== "string") throw new Error("Malformed search event body");
+        bytes += Buffer.byteLength(body_json);
+        // Always admit the first event. Otherwise a single large result could strand the cursor.
+        if (bytes > SEARCH_PAGE_BYTES && result.length) break;
+        result.push(decodeEvent(sessionId, { seq, type, turn_id, created_at, body_json }));
+        if (bytes >= SEARCH_PAGE_BYTES) break;
+      }
+      return result;
+    },
+  };
 }
 
 /** Compiles the statements and returns the store. The migration has run. */
@@ -648,6 +709,7 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
       }
       return { result: written.result, summary: written.summary };
     },
+    ...createSearchReader(storage),
     events,
     retainTurnEvents,
     history,

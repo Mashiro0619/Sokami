@@ -353,7 +353,29 @@ export class SessionService extends Service {
     return [...this.stopGates];
   }
 
-  /** Returns the full decoded event log for `sessionId` (used by search indexing, memory distillation and export). */
+  /** Read only the committed sequence numbers for search startup and reconciliation. */
+  listSearchHeads(): Map<SessionId, number> {
+    return this.parts.store.listSearchHeads();
+  }
+
+  getSearchHead(sessionId: SessionId): number {
+    const { store } = this.parts;
+    store.requireSummary(sessionId);
+    return store.lastSeq(sessionId);
+  }
+
+  /** Gaps are normal. Only an empty page exhausts the pinned search range. */
+  readSearchPage(
+    sessionId: SessionId,
+    afterSeq: number,
+    throughSeq: number,
+    limit: number,
+    controlsOnly = false,
+  ): SessionEvent[] {
+    return this.parts.store.readSearchPage(sessionId, afterSeq, throughSeq, limit, controlsOnly);
+  }
+
+  /** Returns the full decoded event log for `sessionId` (used by memory distillation and export). */
   getEvents(sessionId: SessionId): SessionEvent[] {
     const { store } = this.parts;
     store.requireSummary(sessionId);
