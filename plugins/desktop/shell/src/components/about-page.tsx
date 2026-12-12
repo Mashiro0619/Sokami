@@ -42,6 +42,8 @@ const REJECT_KEYS: Record<HomeTargetRejectReason, ShellMessageKey> = {
 
 const MODE_KEYS: Record<InstallMode, ShellMessageKey> = {
   nsis: "shell.about.mode.nsis",
+  macos: "shell.about.mode.macos",
+  linux: "shell.about.mode.linux",
   portable: "shell.about.mode.portable",
   zip: "shell.about.mode.zip",
   unpackaged: "shell.about.mode.unpackaged",
@@ -299,6 +301,11 @@ export function AboutPage({
   const updateDescription = (() => {
     switch (updateState.status) {
       case "unsupported":
+        if (updateState.installMode === "macos" || updateState.installMode === "linux")
+          return t(updateState.installMode === "macos" ? "shell.about.manualMac" : "shell.about.manualLinux", {
+            arch: updateState.architecture ?? "",
+          });
+        if (updateState.reason === "manual") return t("shell.about.updateManualOnly");
         return t(
           updateState.reason === "unpackaged" ? "shell.about.updateUnpackaged" : "shell.about.updateUnconfigured",
         );
@@ -437,6 +444,16 @@ export function AboutPage({
           }
         >
           <div className="flex flex-wrap items-center gap-2">
+            {(updateState.status === "unsupported" || updateState.status === "error") && updateState.downloadPageUrl ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => handleOpenUpdateUrl(updateState.downloadPageUrl ?? "")}
+              >
+                <ExternalLink className="size-3.5" aria-hidden="true" />
+                {t("shell.about.updateOpenDownload")}
+              </Button>
+            ) : null}
             {updateState.status === "available" ? (
               <>
                 {updateState.canAutoInstall ? (
@@ -469,7 +486,7 @@ export function AboutPage({
                   {t("shell.about.updateReleaseNotes")}
                 </Button>
               </>
-            ) : (
+            ) : updateState.status === "unsupported" && updateState.downloadPageUrl ? null : (
               <Button
                 variant="outline"
                 size="sm"

@@ -1,11 +1,11 @@
-// Three-target multi-shape updater (`nsis` | `portable` | `zip` | `unpackaged`).
+// Only NSIS with a pinned manifest key can install. Other distributions use the manual release page.
 // - `nsis`: fetches `latest.yml`, verifies canonical SHA-512 on `.tmp` download (and re-verifies at install time),
 //   atomic rename, opt-in silent install with `--force-run`.
 // - `portable` / `zip`: read-only check against `latest.yml` (`canAutoInstall: false`), opens verified HTTPS release URL.
 // - Enforces `redirect: "manual"` with same-origin HTTPS checks on every hop, bounded YAML streaming, resettable 60s
 //   idle timeout during downloads, strict SemVer without downgrades, and `.exe`-only containment inside `downloadDir`.
 
-import { createHash, createPrivateKey, createPublicKey, sign, timingSafeEqual, verify } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, randomUUID, sign, timingSafeEqual, verify } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -104,12 +104,16 @@ export function semverGt(candidate: string, current: string): boolean {
 /** Detects Windows distribution shape cleanly from runtime layout. */
 export function detectInstallMode(input: {
   readonly packaged: boolean;
+  readonly platform?: NodeJS.Platform;
   readonly execPath: string;
   readonly resourcesPath: string;
   readonly env: NodeJS.ProcessEnv;
   readonly fileExists?: (path: string) => boolean;
 }): InstallMode {
   if (!input.packaged) return "unpackaged";
+  const platform = input.platform ?? process.platform;
+  if (platform === "darwin") return "macos";
+  if (platform !== "win32") return "linux";
   const portable = input.env.PORTABLE_EXECUTABLE_FILE?.trim();
   if (portable !== undefined && portable !== "") return "portable";
   const check = input.fileExists ?? existsSync;
@@ -307,6 +311,7 @@ export async function verifyFileSha512(filePath: string, expectedDigest: string)
 export function signLatestYmlPayload(payload: Uint8Array | string, privateKeyPem: string): string {
   const data = typeof payload === "string" ? Buffer.from(payload, "utf8") : Buffer.from(payload);
   const key = createPrivateKey(normalizePem(privateKeyPem));
+  if (key.asymmetricKeyType !== "ed25519") throw new Error("Expected an Ed25519 signing key");
   return sign(null, data, key).toString("base64");
 }
 
@@ -331,7 +336,7 @@ export function verifyLatestYmlSignature(
   try {
     const data = typeof payload === "string" ? Buffer.from(payload, "utf8") : Buffer.from(payload);
     const key = createPublicKey(normalizedKey);
-    return verify(null, data, key, sigBytes);
+    return key.asymmetricKeyType === "ed25519" && verify(null, data, key, sigBytes);
   } catch {
     return false;
   }
@@ -646,7 +651,7 @@ function pruneSupersededInstallers(downloadDir: string, keepFilePath: string | n
   const keepName = keepFilePath !== null ? basename(keepFilePath).toLowerCase() : null;
   try {
     for (const entry of readdirSync(downloadDir)) {
-      if (!entry.toLowerCase().endsWith(".exe")) continue;
+      if (!/^Sokami-Setup-[0-9a-z.+-]+\.exe$/iu.test(entry)) continue;
       if (keepName !== null && entry.toLowerCase() === keepName) continue;
       try {
         rmSync(join(downloadDir, entry), { force: true });
@@ -845,7 +850,14 @@ export function createUpdateController(options: UpdateControllerOptions): Update
   const validatedReleasePage = validateReleaseUrl(options.releasePageUrl, allowInsecure);
   const pinnedPublicKey =
     options.ed25519PublicKeyPem !== undefined ? normalizePem(options.ed25519PublicKeyPem) || undefined : undefined;
-  const requireAuthenticode = options.requireAuthenticode === true;
+  const requireAuthenticode =
+    options.requireAuthenticode === true || Boolean(options.allowedPublisherThumbprints?.length);
+  const manualPage = validatedReleasePage ?? "https://github.com/Mashiro0619/Sokami/releases/latest";
+  const canInstall = options.installMode === "nsis" && pinnedPublicKey !== undefined && normalizedFeed !== null;
+  const manualOnly =
+    (options.installMode === "nsis" && !canInstall) ||
+    options.installMode === "macos" ||
+    options.installMode === "linux";
   const allowedPublisherThumbprints = options.allowedPublisherThumbprints;
   const verifyAuthenticode =
     options.verifyAuthenticodeFn ??
@@ -866,8 +878,14 @@ export function createUpdateController(options: UpdateControllerOptions): Update
   let state: UpdateState =
     options.installMode === "unpackaged" && !allowInsecure
       ? { status: "unsupported", reason: "unpackaged", installMode: options.installMode }
-      : normalizedFeed === null
-        ? { status: "unsupported", reason: "unconfigured", installMode: options.installMode }
+      : manualOnly || normalizedFeed === null
+        ? {
+            status: "unsupported",
+            reason: normalizedFeed === null ? "unconfigured" : "manual",
+            installMode: options.installMode,
+            downloadPageUrl: manualPage,
+            architecture: process.arch,
+          }
         : { status: "idle", installMode: options.installMode };
 
   let revision = 0;
@@ -895,8 +913,8 @@ export function createUpdateController(options: UpdateControllerOptions): Update
   let disposed = false;
 
   const setState = (next: UpdateState): void => {
-    state = next;
-    if (!disposed) options.onStateChanged(next);
+    state = next.status === "error" ? { ...next, downloadPageUrl: manualPage } : next;
+    if (!disposed) options.onStateChanged(state);
   };
 
   const clearPoll = (): void => {
@@ -933,6 +951,7 @@ export function createUpdateController(options: UpdateControllerOptions): Update
       setState({ status: "checking", installMode: options.installMode, manual });
     }
 
+    let verifyingManifest = false;
     inflightCheck = (async () => {
       try {
         const res = await fetchUpdateSafe(fetchFn, `${normalizedFeed}/latest.yml`, feedOrigin, allowInsecure, {
@@ -948,6 +967,7 @@ export function createUpdateController(options: UpdateControllerOptions): Update
         const rawBytes = await readBoundedBytes(res, MAX_YAML_BYTES, "latest.yml");
         if (disposed || downloadAbort !== null || thisCheckAbort.signal.aborted) return;
         if (pinnedPublicKey !== undefined) {
+          verifyingManifest = true;
           const sigRes = await fetchUpdateSafe(fetchFn, `${normalizedFeed}/latest.yml.sig`, feedOrigin, allowInsecure, {
             headers: { "Cache-Control": "no-cache" },
             signal: AbortSignal.any([thisCheckAbort.signal, AbortSignal.timeout(idleTimeoutMs)]),
@@ -991,9 +1011,11 @@ export function createUpdateController(options: UpdateControllerOptions): Update
           });
         } else {
           revision += 1;
-          const downloadPageUrl = validatedReleasePage ?? `${normalizedFeed}/`;
+          const downloadPageUrl = manualPage;
           const notesUrl =
-            parsed.releaseNotesUrl !== undefined && isTrustedNotesUrl(parsed.releaseNotesUrl, feedOrigin)
+            pinnedPublicKey !== undefined &&
+            parsed.releaseNotesUrl !== undefined &&
+            isTrustedNotesUrl(parsed.releaseNotesUrl, feedOrigin)
               ? parsed.releaseNotesUrl
               : downloadPageUrl;
           candidate = { revision, parsed, notesUrl, downloadPageUrl };
@@ -1009,7 +1031,7 @@ export function createUpdateController(options: UpdateControllerOptions): Update
             notesUrl,
             downloadPageUrl,
             ...(parsed.size !== undefined ? { bytes: parsed.size } : {}),
-            canAutoInstall: options.installMode === "nsis",
+            canAutoInstall: canInstall,
           });
         }
         const jitter = 0.8 + Math.random() * 0.4;
@@ -1022,7 +1044,11 @@ export function createUpdateController(options: UpdateControllerOptions): Update
           BACKOFF_STEPS_MS[Math.min(failCount, BACKOFF_STEPS_MS.length - 1)] ?? BACKOFF_STEPS_MS[0] ?? 600_000;
         failCount += 1;
         // Preserve an already-verified staged installer on transient manual or background check failures.
-        if (prevState.status === "ready" && readyFile !== null && existsSync(readyFile.path)) {
+        if (verifyingManifest) {
+          candidate = null;
+          readyFile = null;
+          setState({ status: "error", installMode: options.installMode, stage: "verify", message });
+        } else if (prevState.status === "ready" && readyFile !== null && existsSync(readyFile.path)) {
           setState(prevState);
         } else if (inflightCheckManual) {
           setState({ status: "error", installMode: options.installMode, stage: "check", message });
@@ -1041,7 +1067,8 @@ export function createUpdateController(options: UpdateControllerOptions): Update
   };
 
   const download = async (expectedRevision: number): Promise<void> => {
-    if (disposed || normalizedFeed === null || feedOrigin === null || options.installMode !== "nsis") return;
+    if (disposed || !canInstall || normalizedFeed === null || feedOrigin === null)
+      throw new Error("A signed NSIS update channel is required");
     if (downloadAbort !== null) {
       await inflightDownload;
       return;
@@ -1101,8 +1128,7 @@ export function createUpdateController(options: UpdateControllerOptions): Update
         const artifactUrl = resolveArtifactUrl(normalizedFeed, target.parsed.path);
         mkdirSync(options.downloadDir, { recursive: true });
         const finalPath = safeDownloadPath(options.downloadDir, target.parsed.path);
-        tmpPath = `${finalPath}.tmp`;
-        if (existsSync(tmpPath)) rmSync(tmpPath, { force: true });
+        tmpPath = `${finalPath}.${randomUUID()}.tmp`;
         armIdleTimer();
         const res = await fetchUpdateSafe(fetchFn, artifactUrl.href, feedOrigin, allowInsecure, {
           signal: controller.signal,
@@ -1120,7 +1146,7 @@ export function createUpdateController(options: UpdateControllerOptions): Update
           throw new Error("update package exceeds size limit");
         }
 
-        const activeStream = createWriteStream(tmpPath);
+        const activeStream = createWriteStream(tmpPath, { flags: "wx" });
         fileStream = activeStream;
         activeStream.on("error", (err) => {
           streamError = err instanceof Error ? err : new Error(String(err));
@@ -1204,6 +1230,7 @@ export function createUpdateController(options: UpdateControllerOptions): Update
           reader.releaseLock();
         }
 
+        controller.signal.throwIfAborted();
         const valid = await verifyFileSha512(tmpPath, target.parsed.sha512);
         if (!valid) {
           rmSync(tmpPath, { force: true });
@@ -1231,6 +1258,7 @@ export function createUpdateController(options: UpdateControllerOptions): Update
           }
         }
 
+        controller.signal.throwIfAborted();
         // Replace atomically without pre-deleting `finalPath`, then prune any superseded `.exe` files.
         renameSync(tmpPath, finalPath);
         pruneSupersededInstallers(options.downloadDir, finalPath);
@@ -1300,14 +1328,20 @@ export function createUpdateController(options: UpdateControllerOptions): Update
   };
 
   const install = async (expectedRevision: number): Promise<void> => {
-    if (options.installMode !== "nsis") {
+    if (disposed || !canInstall || options.installMode !== "nsis") {
       throw new Error("in-app update install is only supported on NSIS installations");
     }
     if (readyFile === null || readyFile.revision !== expectedRevision || !existsSync(readyFile.path)) {
       throw new Error("no verified update package ready for this revision");
     }
     // Re-verify SHA-512 immediately before launching installer to prevent post-download TOCTOU tampering.
-    const valid = await verifyFileSha512(readyFile.path, readyFile.sha512);
+    const selected = readyFile;
+    const ensureCurrent = () => {
+      if (disposed || selected !== readyFile || state.status !== "ready" || state.revision !== expectedRevision)
+        throw new Error("The selected update changed during verification");
+    };
+    const valid = await verifyFileSha512(selected.path, selected.sha512);
+    ensureCurrent();
     if (!valid) {
       const tampered = readyFile;
       readyFile = null;
@@ -1326,7 +1360,8 @@ export function createUpdateController(options: UpdateControllerOptions): Update
       throw new Error("update package failed SHA-512 verification before launch");
     }
     if (requireAuthenticode) {
-      const sigCheck = await verifyAuthenticode(readyFile.path);
+      const sigCheck = await verifyAuthenticode(selected.path);
+      ensureCurrent();
       if (!sigCheck.trusted) {
         const tampered = readyFile;
         readyFile = null;
@@ -1345,7 +1380,7 @@ export function createUpdateController(options: UpdateControllerOptions): Update
         throw new Error(`update package failed Authenticode verification before launch (${sigCheck.statusHex})`);
       }
     }
-    await options.onLaunchInstaller(readyFile.path, readyFile.sha512);
+    await options.onLaunchInstaller(selected.path, selected.sha512);
   };
 
   if (autoCheck && normalizedFeed !== null && state.status !== "unsupported") {

@@ -218,7 +218,7 @@ API Key 等凭据加密保存。保存的位置、密文文件的读写顺序和
 | 连接检查、获取模型列表 | Host | 用户在模型设置里点对应的按钮 |
 | `tool-web` 网页抓取 | Host（[`tool-web`](../../plugins/host/tool-web/README.md)） | Agent 经策略或审批调用 `web_fetch` 时发起；直连时执行 DNS SSRF 校验并阻断私网/元数据地址。**代理模式说明**：当用户配置本机规则代理时，先做本地 DNS SSRF 预检，随后在 `CONNECT` 中保留原始域名以便规则代理按域名路由（见 `tool-web.test.ts`） |
 | 远程 MCP（Streamable HTTP） | Host（[`mcp`](../../plugins/host/mcp/README.md)） | 仅用户配置的远程 MCP 服务；拒绝非 `http(s)`、URL 凭据、SSRF/元数据地址、30x 重定向与 HTTPS→HTTP 降级，响应体积上限 32 MiB |
-| 更新检查与下载（默认未配置） | 主进程（`updater.ts`） | 默认处于 `unconfigured` 禁用态；仅在构建期注入更新源且用户触发时发起（`credentials: "omit"`，校验 `latest.yml` SHA-512；见 [v0.4 起](#v04-起)） |
+| 更新检查与下载 | 主进程（`updater.ts`） | 配置更新源后可定期检查，网络请求不带凭据。仅 Windows 安装版支持应用内安装，须验证清单 Ed25519 签名、安装包 SHA-512 和构建配置要求的 Authenticode。详见[发布与更新](../releases.md)。 |
 | 内置隔离浏览器 | 主进程（`WebContentsView`） | 仅用户在浏览器面板输入地址或 Agent 经审批调用浏览器工具时，在独立会话分区发起（经 `onBeforeRequest` 与 DNS 元数据检查守卫） |
 | 外部插件依赖 / Git 安装 | Host（[`plugin-manager`](../../plugins/host/plugin-manager/README.md)） | 仅在用户显式点击安装/更新/批准构建脚本或确认 Agent 自写工具 `plugin_*` 时，按需调用本机 `pnpm` / `npm` / `git`（默认关闭生命周期脚本，`GIT_*` 环境加固） |
 | 外部 Agent 子进程（如 ACP） | 外部插件子进程（[`acp`](../../extensions/acp/README.md)） | 仅在用户主动安装、配置并选用对应外部 Agent 执行会话轮次时，由该本机 CLI 进程自行通信。**说明**：外部插件清单不含 `credentials` 权限，`acp` 无法调用 `ctx.credentials`，其自定义 `env_json` 仅作为本机配置保存；`agentsChanged` 通知经 `notifyOrigin("local", ...)` 严格隔离在本地 |
@@ -237,7 +237,7 @@ API Key 等凭据加密保存。保存的位置、密文文件的读写顺序和
 
 ## v0.4 起
 
-已落地：7 项 `electronFuses` 加固（含 `runAsNode: false` 与 ASAR 完整性校验）、严格全文 `licenses.json`、NSIS/Portable/Zip 三形态打包、自定义卸载器 DPAPI 保护，以及默认未配置的自研更新器骨架（`credentials: "omit"` 与 `latest.yml` SHA-512 校验）。**仍待首次启用在线自动更新前补齐（延后项）**：Windows 正式代码签名证书、`WinVerifyTrust` Authenticode 验签与 `latest.yml` Ed25519 离线签名校验。设计见[分发与外部插件](../../.agents/notes/proposed/feature/2026-11-16-distribution-and-external-plugins.md)。
+Windows 安装版缺少可信通道或签名验证失败时，使用构建配置指定的手动下载页。清单签名、安装包签名与平台实机验收分别记录。卸载时须确认目录归属并保护其他实例的运行时密钥。详见[发布与更新](../releases.md)和[迁移与清理](../../apps/desktop/README.md#迁移和清理)。
 
 ## v0.5 起
 

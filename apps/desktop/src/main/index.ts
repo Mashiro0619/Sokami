@@ -67,7 +67,13 @@ import {
 import { getMainLocale, setMainLocale, text } from "./strings.ts";
 import { computeActivityCounts, createTrayController, formatActivitySummaryText, type TrayController } from "./tray.ts";
 import { readWindowsTaskbarTheme, resolveTrayIconPath, resolveTrayIconPaths, WM_SETTINGCHANGE } from "./tray-theme.ts";
-import { createUpdateController, detectInstallMode, semverGt, verifyFileSha512 } from "./updater.ts";
+import {
+  createUpdateController,
+  detectInstallMode,
+  semverGt,
+  verifyFileSha512,
+  verifyWindowsAuthenticode,
+} from "./updater.ts";
 import {
   applyBounds,
   buildContextMenuTemplate,
@@ -419,22 +425,25 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     });
   });
 
-  if (process.platform === "win32" && installMode !== "nsis") {
+  if (process.platform === "win32" && (installMode === "portable" || installMode === "zip")) {
     const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? process.env.windir ?? "C:\\Windows";
     const icaclsPath = join(systemRoot, "System32", "icacls.exe");
     const appDir = dirname(process.execPath);
     execFile(icaclsPath, [appDir], { timeout: 3_000, windowsHide: true }, (err, stdout) => {
-      if (err !== null) return;
+      if (err !== null) {
+        log.info("main", "could not inspect application folder permissions", { installMode, appDir, error: err });
+        return;
+      }
       const out = String(stdout ?? "");
       const hasRestrictedPackagesAce =
         out.includes("S-1-15-2-2") ||
         /ALL RESTRICTED APPLICATION PACKAGES/iu.test(out) ||
         out.includes("所有受限制的应用程序包");
       if (!hasRestrictedPackagesAce) {
-        log.warn("main", "windows AppContainer restricted packages ACL missing on executable directory", {
+        log.info("main", "no explicit AppContainer permission was identified in the application folder listing", {
           installMode,
           appDir,
-          hint: `Sandboxed renderers (e.g. built-in browser) may crash with -2147483645 (0x80000003). Grant RX to *S-1-15-2-2 via icacls or install with the NSIS setup package.`,
+          hint: "Check renderer startup before diagnosing an ACL failure. Folder listings alone cannot determine effective permissions.",
         });
       }
     });
@@ -483,7 +492,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
   const feedUrl = readBuildDefine(() => __SOKAMI_UPDATE_FEED_URL__);
   const releasePageUrl = readBuildDefine(() => __SOKAMI_RELEASE_PAGE_URL__);
   const updatePublicKey = readBuildDefine(() => __SOKAMI_UPDATE_PUBLIC_KEY__);
-  const requireAuthenticode = readBuildDefine(() => __SOKAMI_UPDATE_REQUIRE_AUTHENTICODE__) === "1";
+  const requireAuthenticode = /^(?:1|true)$/i.test(readBuildDefine(() => __SOKAMI_UPDATE_REQUIRE_AUTHENTICODE__) ?? "");
   const publisherThumbprintsRaw = readBuildDefine(() => __SOKAMI_UPDATE_PUBLISHER_THUMBPRINTS__);
   const allowedPublisherThumbprints =
     publisherThumbprintsRaw !== undefined
@@ -1111,11 +1120,18 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
         }
         if (pendingInstaller !== undefined && existsSync(pendingInstaller.path)) {
           try {
-            // Re-verify SHA-512 immediately before `spawn` to eliminate the shutdown TOCTOU window (P1-20).
-            const intact = await verifyFileSha512(pendingInstaller.path, pendingInstaller.sha512);
+            // Repeat both configured checks at the final handoff after Host shutdown.
+            const trusted =
+              !(requireAuthenticode || allowedPublisherThumbprints?.length) ||
+              (
+                await verifyWindowsAuthenticode(pendingInstaller.path, {
+                  allowedPublisherThumbprints: allowedPublisherThumbprints ?? [],
+                })
+              ).trusted;
+            const intact = trusted && (await verifyFileSha512(pendingInstaller.path, pendingInstaller.sha512));
             if (!intact) {
               if (!logClosed) {
-                log.error("updater", "refusing to launch installer: SHA-512 mismatch right before spawn", {
+                log.error("updater", "refusing to launch installer: verification failed at final handoff", {
                   path: pendingInstaller.path,
                 });
               }

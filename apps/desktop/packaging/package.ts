@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from "node:crypto";
 import {
   closeSync,
+  createReadStream,
   existsSync,
   mkdirSync,
   openSync,
@@ -104,6 +105,8 @@ const BLANK_SIGNING_ENV_KEYS = [
 export function cleanPackagingEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const cleanEnv: NodeJS.ProcessEnv = { ...baseEnv };
   delete cleanEnv.ELECTRON_RUN_AS_NODE;
+  // The detached manifest key belongs only to the final signing step.
+  delete cleanEnv.SOKAMI_UPDATE_ED25519_PRIVATE_KEY;
   delete cleanEnv.npm_execpath;
   delete cleanEnv.npm_config_user_agent;
   // GitHub Actions expands unset secrets to `""`. On macOS, app-builder-lib checks `cscLink == null` rather than
@@ -198,8 +201,20 @@ function assertReleaseNotInUse(): void {
   }
 }
 
+/** Hash the actual stream written by the packager. Peak memory is independent of installer size. */
+export async function hashArtifact(path: string): Promise<{ size: number; sha512: string }> {
+  const hash = createHash("sha512");
+  let size = 0;
+  for await (const chunk of createReadStream(path)) {
+    hash.update(chunk);
+    size += chunk.byteLength;
+  }
+  if (!size) throw new Error("Cannot publish an empty installer");
+  return { size, sha512: hash.digest("base64") };
+}
+
 /** Writes `release/latest.yml` matching the exact hyphenated NSIS setup executable produced by electron-builder. */
-function writeLatestYml(): void {
+async function writeLatestYml(): Promise<void> {
   const pkg = JSON.parse(readFileSync(join(desktopDir, "package.json"), "utf8")) as {
     version?: string;
     build?: { productName?: string };
@@ -214,15 +229,14 @@ function writeLatestYml(): void {
   if (!existsSync(setupPath)) {
     throw new Error(`Expected NSIS installer at "${setupPath}" to generate latest.yml.`);
   }
-  const bytes = readFileSync(setupPath);
-  const sha512 = createHash("sha512").update(bytes).digest("base64");
+  const { size, sha512 } = await hashArtifact(setupPath);
   const releaseDate = new Date().toISOString();
   const yaml = [
     `version: ${version}`,
     "files:",
     `  - url: ${setupName}`,
     `    sha512: ${sha512}`,
-    `    size: ${bytes.byteLength}`,
+    `    size: ${size}`,
     `path: ${setupName}`,
     `sha512: ${sha512}`,
     `releaseDate: '${releaseDate}'`,
@@ -230,7 +244,7 @@ function writeLatestYml(): void {
   ].join("\n");
   const outPath = join(desktopDir, "release", "latest.yml");
   writeFileSync(outPath, yaml, "utf8");
-  console.log(`Generated latest.yml for ${setupName} (${bytes.byteLength} bytes) -> ${outPath}`);
+  console.log(`Generated latest.yml for ${setupName} (${size} bytes) -> ${outPath}`);
 
   const ed25519KeyPem = process.env.SOKAMI_UPDATE_ED25519_PRIVATE_KEY?.trim();
   const ed25519PubPem = process.env.SOKAMI_UPDATE_PUBLIC_KEY?.trim();
@@ -242,11 +256,13 @@ function writeLatestYml(): void {
   const sigPath = `${outPath}.sig`;
   if (ed25519KeyPem !== undefined && ed25519KeyPem !== "") {
     const key = createPrivateKey(ed25519KeyPem.replaceAll("\\n", "\n"));
+    if (key.asymmetricKeyType !== "ed25519")
+      throw new Error("SOKAMI_UPDATE_ED25519_PRIVATE_KEY must be an Ed25519 private key.");
     const payloadBuf = Buffer.from(yaml, "utf8");
     const sigBuf = sign(null, payloadBuf, key);
     if (ed25519PubPem !== undefined && ed25519PubPem !== "") {
       const pubKey = createPublicKey(ed25519PubPem.replaceAll("\\n", "\n"));
-      if (!verify(null, payloadBuf, pubKey, sigBuf)) {
+      if (pubKey.asymmetricKeyType !== "ed25519" || !verify(null, payloadBuf, pubKey, sigBuf)) {
         throw new Error(
           "Generated latest.yml.sig failed verification against SOKAMI_UPDATE_PUBLIC_KEY (mismatched keypair).",
         );
@@ -348,6 +364,21 @@ export async function packageDesktop(target: PackageTarget, arch?: PackageArch):
   if (target === "win" && resolvedArch === "arm64") {
     throw new Error("Windows ARM64 packaging is not supported yet (package.json win targets are x64-only).");
   }
+  if (target === "win") {
+    const requireSignature = process.env.SOKAMI_UPDATE_REQUIRE_AUTHENTICODE?.trim() ?? "";
+    if (!/^(?:|0|1|true|false)$/i.test(requireSignature)) throw new Error("Invalid SOKAMI_UPDATE_REQUIRE_AUTHENTICODE");
+    const pins = process.env.SOKAMI_UPDATE_PUBLISHER_THUMBPRINTS?.split(",")
+      .map((s) => s.trim().replaceAll(":", ""))
+      .filter(Boolean);
+    if (pins?.some((pin) => !/^[\da-f]{64}$/i.test(pin)))
+      throw new Error("Invalid Authenticode publisher certificate SHA-256");
+    if (
+      Boolean(process.env.SOKAMI_UPDATE_PUBLIC_KEY?.trim()) !==
+      Boolean(process.env.SOKAMI_UPDATE_ED25519_PRIVATE_KEY?.trim())
+    ) {
+      throw new Error("SOKAMI_UPDATE_PUBLIC_KEY and SOKAMI_UPDATE_ED25519_PRIVATE_KEY must be configured together");
+    }
+  }
   const cleanEnv = cleanPackagingEnv(process.env);
 
   assertElectronDistReady(target);
@@ -383,7 +414,7 @@ export async function packageDesktop(target: PackageTarget, arch?: PackageArch):
 
   if (target === "win") assertReleaseNotInUse();
   await runStep("electron-builder", buildElectronBuilderArgs(target, resolvedArch), cleanEnv);
-  if (target === "win") writeLatestYml();
+  if (target === "win") await writeLatestYml();
 }
 
 const isMain = process.argv[1] !== undefined && resolve(process.argv[1]) === resolve(import.meta.filename);

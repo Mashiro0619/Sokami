@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
@@ -6,6 +9,7 @@ import {
   cleanPackagingEnv,
   defaultArchForTarget,
   electronBinaryPath,
+  hashArtifact,
   parsePackageArgs,
 } from "./package.ts";
 
@@ -72,4 +76,22 @@ test("cleanPackagingEnv strips pnpm, Electron run-as-node, and blank signing env
   assert.equal(cleaned.CSC_LINK, undefined);
   assert.equal(cleaned.CSC_KEY_PASSWORD, undefined);
   assert.equal(cleaned.WIN_CSC_LINK, "base64-cert-data");
+});
+
+test("manifest hashing streams exact bytes and the signing key stays out of build children", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sokami-manifest-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "test.exe");
+  const bytes = Buffer.alloc(2 * 1024 * 1024 + 13, 0xfa);
+  writeFileSync(path, bytes);
+  assert.deepEqual(await hashArtifact(path), {
+    size: bytes.length,
+    sha512: createHash("sha512").update(bytes).digest("base64"),
+  });
+  writeFileSync(path, "");
+  await assert.rejects(hashArtifact(path), /empty installer/);
+  assert.equal(
+    cleanPackagingEnv({ SOKAMI_UPDATE_ED25519_PRIVATE_KEY: "isolated" }).SOKAMI_UPDATE_ED25519_PRIVATE_KEY,
+    undefined,
+  );
 });

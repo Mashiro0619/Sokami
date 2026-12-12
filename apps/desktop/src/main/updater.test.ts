@@ -46,11 +46,18 @@ describe("desktop updater", () => {
 
   it("detects unpackaged, portable, nsis, and zip install modes", () => {
     assert.equal(
-      detectInstallMode({ packaged: false, execPath: "C:\\a\\Sokami.exe", resourcesPath: "C:\\a\\r", env: {} }),
+      detectInstallMode({
+        platform: "win32",
+        packaged: false,
+        execPath: "C:\\a\\Sokami.exe",
+        resourcesPath: "C:\\a\\r",
+        env: {},
+      }),
       "unpackaged",
     );
     assert.equal(
       detectInstallMode({
+        platform: "win32",
         packaged: true,
         execPath: "C:\\temp\\Sokami.exe",
         resourcesPath: "C:\\temp\\r",
@@ -60,6 +67,7 @@ describe("desktop updater", () => {
     );
     assert.equal(
       detectInstallMode({
+        platform: "win32",
         packaged: true,
         execPath: "D:\\Apps\\Sokami\\Sokami.exe",
         resourcesPath: "D:\\Apps\\Sokami\\resources",
@@ -70,6 +78,7 @@ describe("desktop updater", () => {
     );
     assert.equal(
       detectInstallMode({
+        platform: "win32",
         packaged: true,
         execPath: "D:\\Apps\\Sokami\\Sokami.exe",
         resourcesPath: "D:\\Apps\\Sokami\\resources",
@@ -80,6 +89,7 @@ describe("desktop updater", () => {
     );
     assert.equal(
       detectInstallMode({
+        platform: "win32",
         packaged: true,
         execPath: "D:\\Apps\\Sokami\\Sokami.exe",
         resourcesPath: "D:\\Apps\\Sokami\\resources",
@@ -119,9 +129,52 @@ describe("desktop updater", () => {
     );
   });
 
+  it("requires a trusted NSIS channel and keeps macOS and Linux on manual downloads", async () => {
+    const manualPage = "https://example.com/releases";
+    for (const installMode of ["macos", "linux", "nsis"] as const) {
+      if (installMode !== "nsis")
+        assert.equal(
+          detectInstallMode({
+            platform: installMode === "macos" ? "darwin" : "linux",
+            packaged: true,
+            execPath: "/opt/Sokami",
+            resourcesPath: "/opt",
+            env: {},
+          }),
+          installMode,
+        );
+      let contacted = false;
+      const ctrl = createUpdateController({
+        installMode,
+        currentVersion: "1.0.0",
+        feedUrl: "https://example.com/signed",
+        releasePageUrl: manualPage,
+        downloadDir: freshUpdaterDir("manual"),
+        fetchFn: async () => {
+          contacted = true;
+          throw new Error("unexpected fetch");
+        },
+        onStateChanged: () => {},
+        onLaunchInstaller: () => assert.fail("no launch"),
+      });
+      const state = ctrl.getState();
+      assert.equal(state.status, "unsupported");
+      assert.equal(state.downloadPageUrl, manualPage);
+      await ctrl.check();
+      await assert.rejects(ctrl.download(1));
+      await assert.rejects(ctrl.install(1));
+      assert.equal(contacted, false);
+      ctrl.dispose();
+    }
+  });
   it("downloads, verifies SHA-512, blocks cross-origin redirects, preserves ready on poll, and catches TOCTOU tampering", async () => {
     const goodPayload = Buffer.from("fake-nsis-installer-binary-payload-v0.2.0");
     const goodSha512 = createHash("sha512").update(goodPayload).digest("base64");
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519", {
+      publicKeyEncoding: { type: "spki", format: "pem" },
+      privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    });
+    const manifest = `version: 0.2.0\npath: Sokami-Setup-0.2.0.exe\nsha512: ${goodSha512}\nfiles:\n  - url: Sokami-Setup-0.2.0.exe\n    size: ${goodPayload.byteLength}\n`;
     let serveTampered = false;
     let redirectCrossOrigin = false;
 
@@ -133,9 +186,12 @@ describe("desktop updater", () => {
           return;
         }
         res.writeHead(200, { "Content-Type": "text/yaml" });
-        res.end(
-          `version: 0.2.0\npath: Sokami-Setup-0.2.0.exe\nsha512: ${goodSha512}\nfiles:\n  - url: Sokami-Setup-0.2.0.exe\n    size: ${goodPayload.byteLength}\n`,
-        );
+        res.end(manifest);
+        return;
+      }
+      if (req.url === "/latest.yml.sig") {
+        res.writeHead(200);
+        res.end(signLatestYmlPayload(manifest, privateKey));
         return;
       }
       if (req.url === "/Sokami-Setup-0.2.0.exe") {
@@ -160,6 +216,7 @@ describe("desktop updater", () => {
       currentVersion: "0.1.0",
       installMode: "nsis",
       feedUrl,
+      ed25519PublicKeyPem: publicKey,
       downloadDir: dlDir,
       allowInsecureHttpForTest: true,
       onLaunchInstaller: (p) => {
@@ -240,6 +297,45 @@ describe("desktop updater", () => {
     }
   });
 
+  it("revokes a previously staged installer when a later manifest signature fails", async () => {
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519", {
+      publicKeyEncoding: { type: "spki", format: "pem" },
+      privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    });
+    const payload = "test executable";
+    const manifest = `version: 2.0.0\npath: Sokami-Setup-2.0.0.exe\nsha512: ${createHash("sha512").update(payload).digest("base64")}\n`;
+    let invalid = false;
+    const ctrl = createUpdateController({
+      installMode: "nsis",
+      currentVersion: "1.0.0",
+      feedUrl: "https://updates.example.com/windows",
+      releasePageUrl: "https://updates.example.com/releases",
+      ed25519PublicKeyPem: publicKey,
+      downloadDir: freshUpdaterDir("revoked"),
+      fetchFn: async (input) => {
+        const url = String(input);
+        if (url.endsWith(".sig")) return new Response(invalid ? "invalid" : signLatestYmlPayload(manifest, privateKey));
+        return new Response(url.endsWith(".yml") ? manifest : payload);
+      },
+      onStateChanged: () => {},
+      onLaunchInstaller: () => assert.fail("invalid signature must revoke the candidate"),
+    });
+    try {
+      await ctrl.check();
+      await ctrl.download(1);
+      assert.equal(ctrl.getState().status, "ready");
+      invalid = true;
+      await ctrl.check(false);
+      const state = ctrl.getState();
+      assert.equal(state.status, "error");
+      assert.equal(state.stage, "verify");
+      assert.equal(state.downloadPageUrl, "https://updates.example.com/releases");
+      await assert.rejects(ctrl.download(1), /expired/);
+      await assert.rejects(ctrl.install(1), /no verified/);
+    } finally {
+      ctrl.dispose();
+    }
+  });
   it("allows GitHub Releases HTTPS redirects, blocks HTTPS->HTTP downgrades & credentials, isolates downloadPageUrl, and guards check/download races", async () => {
     const visited: string[] = [];
     const mockFetch: typeof fetch = async (input) => {
@@ -319,7 +415,7 @@ describe("desktop updater", () => {
     );
     const customCtrl = createUpdateController({
       currentVersion: "0.1.0",
-      installMode: "nsis",
+      installMode: "zip",
       feedUrl: "https://updates.example.com/feed",
       releasePageUrl: "https://updates.example.com/releases",
       downloadDir: freshUpdaterDir("custom-feed-ctrl"),
@@ -344,6 +440,11 @@ describe("desktop updater", () => {
 
     let resolveSlowCheck: (() => void) | undefined;
     let checkCalls = 0;
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519", {
+      publicKeyEncoding: { type: "spki", format: "pem" },
+      privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    });
+    const manifest = `version: 0.2.0\npath: Sokami-0.2.0.exe\nsha512: ${sha}\nreleaseNotesUrl: https://phishing.example.com/dl\n`;
     const raceFetch: typeof fetch = async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       if (url.endsWith("/latest.yml")) {
@@ -354,11 +455,10 @@ describe("desktop updater", () => {
             init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
           });
         }
-        return new Response(
-          `version: 0.2.0\npath: Sokami-0.2.0.exe\nsha512: ${sha}\nreleaseNotesUrl: https://phishing.example.com/dl\n`,
-          { status: 200 },
-        );
+        return new Response(manifest, { status: 200 });
       }
+      if (url.endsWith("/latest.yml.sig"))
+        return new Response(signLatestYmlPayload(manifest, privateKey), { status: 200 });
       // Download streams slowly until cancelled.
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
@@ -374,6 +474,7 @@ describe("desktop updater", () => {
       installMode: "nsis",
       feedUrl: "https://github.com/org/sokami/releases/latest/download",
       releasePageUrl: fixedReleasePage,
+      ed25519PublicKeyPem: publicKey,
       downloadDir: dlDir,
       fetchFn: raceFetch,
       onLaunchInstaller: () => {},
@@ -653,7 +754,7 @@ describe("desktop updater", () => {
     };
     const ghCtrl = createUpdateController({
       currentVersion: "0.1.0",
-      installMode: "nsis",
+      installMode: "portable",
       feedUrl: "https://github.com/org/sokami/releases/latest/download",
       downloadDir: dir,
       fetchFn: ghFetch,

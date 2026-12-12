@@ -21,6 +21,8 @@ concurrency:
 jobs:
   build-windows:
     name: Build Windows x64 (NSIS / Portable / Zip)
+    outputs:
+      installer_signature: ${{ steps.windows_assets.outputs.signature }}
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
@@ -81,8 +83,11 @@ jobs:
         run: pnpm package:win
 
       - name: Collect artifacts and compute SHA-512 checksums
+        id: windows_assets
         shell: pwsh
         env:
+          REQUIRE_AUTHENTICODE: ${{ vars.SOKAMI_UPDATE_REQUIRE_AUTHENTICODE }}
+          PUBLISHERS: ${{ vars.SOKAMI_UPDATE_PUBLISHER_THUMBPRINTS }}
           SOKAMI_UPDATE_PUBLIC_KEY: ${{ vars.SOKAMI_UPDATE_PUBLIC_KEY }}
         run: |
           $ErrorActionPreference = "Stop"
@@ -110,6 +115,13 @@ jobs:
           } elseif (-not [string]::IsNullOrWhiteSpace($env:SOKAMI_UPDATE_PUBLIC_KEY)) {
             throw "SOKAMI_UPDATE_PUBLIC_KEY is set but latest.yml.sig is missing: $sigPath"
           }
+          $sig = Get-AuthenticodeSignature -LiteralPath (Join-Path $rel "Sokami-Setup-$pkgVer.exe")
+          $identity = if ($sig.Status -eq 'Valid') { $sig.SignerCertificate.GetCertHashString([Security.Cryptography.HashAlgorithmName]::SHA256).ToLowerInvariant() } else { "" }
+          $pins = @($env:PUBLISHERS.Split(',') | ForEach-Object { $_.Trim().Replace(':', '').ToLowerInvariant() } | Where-Object { $_ })
+          if ($env:REQUIRE_AUTHENTICODE -notmatch '^(|1|0|true|false)$') { throw "Invalid SOKAMI_UPDATE_REQUIRE_AUTHENTICODE" }
+          if (($env:REQUIRE_AUTHENTICODE -match '^(1|true)$' -or $pins.Count -gt 0) -and -not $identity) { throw "An Authenticode-signed installer is required" }
+          if ($pins.Count -gt 0 -and $pins -notcontains $identity) { throw "Unexpected NSIS signer" }
+          "signature=$($sig.Status)/$identity" >> $env:GITHUB_OUTPUT
           $sums = @()
           foreach ($f in ($files | Sort-Object Name)) {
             Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $stage $f.Name) -Force
@@ -129,6 +141,8 @@ jobs:
 
   build-macos:
     name: Build macOS (DMG / Zip)
+    outputs:
+      arch: ${{ steps.mac_assets.outputs.arch }}
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
@@ -172,7 +186,9 @@ jobs:
         run: pnpm package:mac
 
       - name: Collect macOS artifacts and compute SHA-512 checksums
+        id: mac_assets
         run: |
+          echo "arch=$(node -p process.arch)" >> "$GITHUB_OUTPUT"
           set -euo pipefail
           stage="${RUNNER_TEMP}/sokami-mac-release"
           rm -rf "$stage"
@@ -275,6 +291,8 @@ jobs:
 
   build-android:
     name: Build Android Release APK
+    outputs:
+      certificate: ${{ steps.android_asset.outputs.certificate }}
     if: ${{ github.event_name == 'push' || inputs.build_android }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -323,15 +341,26 @@ jobs:
         id: android_signing
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
+          if [[ -n "${ANDROID_KEYSTORE_BASE64}${ANDROID_KEYSTORE_PASSWORD}${ANDROID_KEY_ALIAS}${ANDROID_KEY_PASSWORD}" ]]; then
+            : "${ANDROID_KEYSTORE_BASE64:?Incomplete Android release signing configuration}"
+            : "${ANDROID_KEYSTORE_PASSWORD:?Incomplete Android release signing configuration}"
+            : "${ANDROID_KEY_ALIAS:?Incomplete Android release signing configuration}"
+            : "${ANDROID_KEY_PASSWORD:?Incomplete Android release signing configuration}"
+            umask 077
             ks="${RUNNER_TEMP}/sokami-release.jks"
             printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '[:space:]' | base64 --decode > "$ks"
             chmod 600 "$ks"
+            expected="$(keytool -exportcert -keystore "$ks" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" | sha256sum | cut -d' ' -f1)"
+            echo "certificate=$expected" >> "$GITHUB_OUTPUT"
             echo "signed=true" >> "$GITHUB_OUTPUT"
             echo "keystore_path=$ks" >> "$GITHUB_OUTPUT"
           else
+            echo "::notice::Android release signing is not configured. No Android asset will be included in the draft release."
             echo "signed=false" >> "$GITHUB_OUTPUT"
             echo "keystore_path=" >> "$GITHUB_OUTPUT"
           fi
@@ -349,8 +378,11 @@ jobs:
         if: always()
         run: rm -f "${RUNNER_TEMP}/sokami-release.jks"
 
-      - name: Collect APK and compute SHA-512 checksum
+      - name: Verify release APK identity, version and signature
+        id: android_asset
         env:
+          EXPECTED_CERT: ${{ steps.android_signing.outputs.certificate }}
+          PINNED_CERT: ${{ vars.ANDROID_RELEASE_CERT_SHA256 }}
           SIGNED: ${{ steps.android_signing.outputs.signed }}
         run: |
           set -euo pipefail
@@ -366,6 +398,24 @@ jobs:
             base="Sokami-${safe_ref}-android-unsigned.apk"
           fi
           test -f "$apk"
+          tools="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}/build-tools/37.0.0"
+          package="$("$tools/aapt" dump badging "$apk" | sed -n '1p')"
+          [[ "$package" == *"name='com.mashiro.sokami'"* ]] || { echo "Unexpected Android application ID"; exit 1; }
+          code="$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' apps/android/app/build.gradle.kts)"
+          [[ "$code" =~ ^[1-9][0-9]*$ && "$package" == *"versionCode='$code'"* ]] || { echo "Unexpected Android versionCode"; exit 1; }
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            [[ "$package" == *"versionName='$raw_ref'"* ]] || { echo "APK version does not match the tag"; exit 1; }
+          fi
+          if [ "$SIGNED" = "true" ]; then
+            report="$("$tools/apksigner" verify --verbose --print-certs "$apk")"
+            actual="$(printf '%s\n' "$report" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+            [[ "$actual" =~ ^[0-9a-f]{64}$ && "$actual" == "$EXPECTED_CERT" ]] || { echo "Unexpected APK signing identity"; exit 1; }
+            if [[ -n "$PINNED_CERT" && "$actual" != "${PINNED_CERT,,}" ]]; then
+              echo "APK certificate does not match the release pin"
+              exit 1
+            fi
+            echo "certificate=$actual" >> "$GITHUB_OUTPUT"
+          fi
           cp "$apk" "${stage}/${base}"
           (cd "$stage" && sha512sum "$base" > SHA512SUMS-android.txt)
           ls -lh "$stage"
@@ -373,7 +423,7 @@ jobs:
       - name: Upload Android release artifact
         uses: actions/upload-artifact@v7
         with:
-          name: sokami-android
+          name: ${{ steps.android_asset.outputs.certificate != '' && 'sokami-android' || 'internal-android-unsigned' }}
           path: ${{ runner.temp }}/sokami-android-release/*
           if-no-files-found: error
           retention-days: 14
@@ -386,19 +436,36 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Download build artifacts
+      - name: Checkout release validation scripts
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js from .node-version
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Download candidate assets only
         uses: actions/download-artifact@v8
         with:
-          path: ${{ runner.temp }}/release-assets
-          merge-multiple: true
+          pattern: sokami-*
+          path: ${{ runner.temp }}/release-input
 
-      - name: Merge SHA512SUMS.txt
-        working-directory: ${{ runner.temp }}/release-assets
+      - name: Verify checksums and stage only deliverable artifacts
+        env:
+          MAC_ARCH: ${{ needs.build-macos.outputs.arch }}
+          WINDOWS_SIGNATURE: ${{ needs.build-windows.outputs.installer_signature }}
+          ANDROID_CERTIFICATE: ${{ needs.build-android.outputs.certificate }}
+          SOKAMI_UPDATE_PUBLIC_KEY: ${{ vars.SOKAMI_UPDATE_PUBLIC_KEY }}
         run: |
           set -euo pipefail
-          cat SHA512SUMS-*.txt > SHA512SUMS.txt
-          rm -f SHA512SUMS-*.txt
-          cat SHA512SUMS.txt
+          node scripts/release-assets.ts
+          (cd "$RUNNER_TEMP/release-assets" && sha512sum --check --strict SHA512SUMS.txt)
+          if [[ -z "$ANDROID_CERTIFICATE" ]]; then
+            echo "Android release APK unavailable. Unsigned APKs are internal build artifacts only." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Create draft GitHub Release
         env:

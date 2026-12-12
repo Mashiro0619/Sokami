@@ -185,6 +185,7 @@
       ]
     },
     "mac": {
+      "artifactName": "${productName}-${version}-mac-${arch}.${ext}",
       "icon": "build/icon.png",
       "category": "public.app-category.developer-tools",
       "files": [

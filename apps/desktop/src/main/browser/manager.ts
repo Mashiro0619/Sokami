@@ -23,6 +23,7 @@ import {
   validateBrowserUrl,
 } from "../browser-url.ts";
 import type { MainLog } from "../log.ts";
+import { text } from "../strings.ts";
 import { type DownloadLedgerEntry, executeBrowserAction, TabDownloadLedger } from "./actionability.ts";
 import { BrowserManagerError, type PendingJsDialog, TabCdpSession } from "./cdp-session.ts";
 import {
@@ -948,11 +949,14 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
       const aclHint =
         process.platform === "win32" &&
         details.exitCode === WIN_STATUS_BREAKPOINT_EXIT_CODE &&
-        options.installMode !== undefined &&
-        options.installMode !== "nsis"
-          ? " — on Windows portable/zip builds, verify ALL RESTRICTED APPLICATION PACKAGES (*S-1-15-2-2) has Read&Execute ACL on the app folder or use the NSIS installer"
+        (options.installMode === "portable" || options.installMode === "zip")
+          ? text("browser.installHint")
           : "";
-      const message = `Renderer process gone: ${details.reason} (${details.exitCode})${aclHint}`;
+      const message = text("browser.processGone", {
+        reason: details.reason,
+        code: String(details.exitCode),
+        hint: aclHint,
+      });
       tab.loading = false;
       tab.lastError = message;
       tab.cachedSnapshot = null;

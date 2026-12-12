@@ -791,7 +791,7 @@ electron-builder 的配置在 `package.json` 的 `build` 字段：
 
 ## 限制与后续
 
-- 已支持多窗口共享同一 Host 进程、系统托盘（含后台运行保护与按窗口跟踪隐藏状态）、`electronFuses` 7 项加固、三件套多形态更新器（默认未配置，含 SHA-512 校验与 GitHub Releases 受控重定向；Authenticode / Ed25519 验签延后）、自定义 NSIS 安全卸载页（含 DPAPI 保护）与 `zh-CN` / `en-US` 双语界面及主进程对话框。
+- 已支持多窗口共享同一 Host 进程、系统托盘（含后台运行保护与按窗口跟踪隐藏状态）、`electronFuses` 7 项加固、[分发与更新器](../../docs/releases.md)（安装版要求可信清单，支持发布者指纹核对）、自定义 NSIS 安全卸载页（含 DPAPI 保护）与 `zh-CN` / `en-US` 双语界面及主进程对话框。
 - Host 退出后不自动重启；重新启动不重新读补丁。补丁写错时要重新打开应用，启动失败视图没有“重试”。
 - 结束不回应的 Host 只有启动失败视图的“重试”这一条路；工作台出现之后 Host 不回应时，界面只有等待，要结束它只能退出应用，主进程等 10 秒后结束进程。
 - 启动失败视图与 Host 意外退出的提示条都拿不到 Host 标准错误的内容，只有退出码。原文在 `logs/main-<日期>.log` 里。
@@ -800,7 +800,7 @@ electron-builder 的配置在 `package.json` 的 `build` 字段：
 
 ### 首次公开分发前
 
-代码签名证书（首版已拍板暂不签名，在线自动更新延后）与干净 Windows 虚拟机安装/卸载向导点击验收，设计见[分发与外部插件](../../.agents/notes/proposed/feature/2026-11-16-distribution-and-external-plugins.md)，安全方面的条目见[安全页](../../docs/subsystems/security.md#v04-起)。
+正式构建的证书配置和干净系统安装、升级、卸载验收见[发布与更新](../../docs/releases.md)。
 
 ### Android
 

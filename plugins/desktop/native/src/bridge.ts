@@ -185,14 +185,16 @@ export interface TrayPrefs {
   readonly alwaysShow: boolean;
 }
 
-/** Detected Windows distribution shape. */
-export type InstallMode = "nsis" | "portable" | "zip" | "unpackaged";
+/** Installed platform and Windows distribution format. */
+export type InstallMode = "nsis" | "portable" | "zip" | "macos" | "linux" | "unpackaged";
 
 /** State machine of the three-target desktop updater. */
 export type UpdateState =
   | {
       readonly status: "unsupported";
-      readonly reason: "unpackaged" | "unconfigured";
+      readonly reason: "unpackaged" | "unconfigured" | "manual";
+      readonly downloadPageUrl?: string;
+      readonly architecture?: string;
       readonly installMode: InstallMode;
     }
   | { readonly status: "idle"; readonly installMode: InstallMode; readonly checkedAt?: number }
@@ -227,6 +229,7 @@ export type UpdateState =
       readonly status: "error";
       readonly installMode: InstallMode;
       readonly stage: "check" | "download" | "verify";
+      readonly downloadPageUrl?: string;
       readonly version?: string;
       readonly message: string;
     };
