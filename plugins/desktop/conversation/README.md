@@ -1,5 +1,7 @@
 # @sokami/desktop-conversation
 
+长压缩记录在展开时通过 `session/readCompaction` 分块读取。加载失败可重试，折叠或离开时取消续读并释放正文。只含时间线标记的一页仍提供加载更早消息的入口。
+
 当前轮有图片无法读取或超过预算时，`model.image_unavailable` 提示检查或减少附件，详情显示受影响文件。历史中未送入模型的图片有单独的省略标记。
 
 主区的内容：新会话视图、会话标题栏、对话记录、轮次状态与错误提示、滚动跟随，以及当 `panel` 可用时按根会话所属[工作区](../panel/README.md#布局与工作区)定位右侧工作台的「子智能体」标签页（列表视图 + Codex 风格详情视图 `← [SubagentOrb] <role>   模型 · 档位` + 完整对话流与直发输入）。它把一个组件注册到 `shell` 的 `workbench.main`，并声明 `conversation.item`、`conversation.turn.footer`、`conversation.new.attention` 与 `conversation.composer` 插槽；输入区本身属于 [composer](../composer/README.md)。

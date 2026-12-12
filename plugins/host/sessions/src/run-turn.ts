@@ -1,3 +1,4 @@
+import { notificationTimeline } from "./timeline.ts";
 // Runs turns: accepts a message or retry, drives the multi-step Agent Loop (model -> bounded tool batch ->
 // deferred post-batch notices -> compaction -> steer boundary drain -> next step -> turn completion -> queue
 // auto-start), handles repeat-tool guards, strict tool-batch ordering, and clean aborts.
@@ -3052,8 +3053,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
         seq: rewindSeq,
         fromTurnId: firstRemovedTurnId,
         removedTurnIds,
-        ...(folded.compactions === undefined ? {} : { compactions: folded.compactions }),
-        ...(folded.markers === undefined ? {} : { markers: folded.markers }),
+        ...notificationTimeline(folded),
         ...(folded.forkedFrom === undefined ? {} : { inheritedTurns: folded.forkedFrom.inheritedTurns }),
         todos: folded.todos ?? null,
       });

@@ -2,6 +2,7 @@ package com.mashiro.sokami.remote
 
 import com.mashiro.sokami.core.AssistantBlock
 import com.mashiro.sokami.core.ConversationItem
+import com.mashiro.sokami.core.HistoryEntryTooLarge
 import com.mashiro.sokami.core.SessionHistoryCursor
 import com.mashiro.sokami.core.SessionReducer
 import kotlinx.coroutines.CoroutineScope
@@ -40,6 +41,61 @@ class RemoteHistoryUnitTest {
         {"turn":{"id":"t","status":"running","startedAt":1},"items":[
         {"id":"a","type":"userMessage","text":"first"},{"id":"b","type":"userMessage","text":"stale"}]}]}"""
     private fun parse(raw: String) = Json.parseToJsonElement(raw).jsonObject
+
+    @Test
+    fun annotationOnlyPagesAndUnchangedTimelineMergeIdenticallyOnlineAndOffline() {
+        val latest = """{"seq":21,"turns":[],"olderCursor":{"generation":4,"beforeSeq":9},
+            "compactions":[{"id":"b","afterSeq":10,"summary":"preview","deferred":true}],
+            "markers":[{"kind":"model","seq":12,"modelName":"new"}]}"""
+        val previous = parse("""{"seq":20,"turns":[],
+            "compactions":[{"id":"a","afterSeq":4,"summary":"older"},{"id":"b","afterSeq":10,"summary":"stale"}],
+            "markers":[{"kind":"model","seq":2,"modelName":"first"},{"kind":"model","seq":12,"modelName":"stale"}]}""")
+        val loaded = SessionReducer.prependHistory(
+            RemoteProtocolCodec.parseSessionContent(parse(latest)), cursor, RemoteProtocolCodec.parseSessionContent(previous),
+        )
+        assertEquals(listOf("a", "b"), loaded.compactions.map { it.id })
+        assertEquals("preview", loaded.compactions.last().summary)
+        assertTrue(loaded.compactions.last().deferred)
+        assertEquals(listOf("first", "new"), loaded.markers.map { it.label })
+        val cached = RemoteOfflineCacheCodec.prependPage(latest, cursor, previous)!!.second
+        assertEquals(loaded, RemoteProtocolCodec.parseSessionContent(parse(cached)))
+        val delta = parse("""{"seq":22,"turns":[],"timelineUnchanged":true}""")
+        val unchanged = SessionReducer.mergeDeltaContent(loaded, RemoteProtocolCodec.parseSessionContent(delta), timelineUnchanged = true)
+        assertSame(loaded.markers, unchanged.markers)
+        assertSame(loaded.compactions, unchanged.compactions)
+        val snapshot = parse(RemoteOfflineCacheCodec.mergeSubscribePayload(cached, delta).second)
+        assertNull(snapshot["timelineUnchanged"])
+        assertEquals(unchanged, RemoteProtocolCodec.parseSessionContent(snapshot))
+        val replace = parse("""{"seq":23,"turns":[],"markers":[{"seq":19,"kind":"permissionMode","mode":"ask"}]}""")
+        val replaced = SessionReducer.mergeDeltaContent(unchanged, RemoteProtocolCodec.parseSessionContent(replace))
+        assertTrue(replaced.compactions.isEmpty())
+        assertEquals("ask", replaced.markers.single().label)
+        assertEquals(replaced, RemoteProtocolCodec.parseSessionContent(parse(RemoteOfflineCacheCodec.mergeSubscribePayload(snapshot.toString(), replace).second)))
+        for (method in listOf("session/markersUpdated", "session/rewound")) {
+            val params = parse("""{"sessionId":"s","seq":26,"markers":[],"removedTurnIds":[],"resync":true}""")
+            assertNull(SubscriptionProgress(0).accept(method, params))
+            assertNull(RemoteOfflineCacheCodec.applyLiveNotification(cached, method, params))
+        }
+    }
+
+    @Test
+    fun excessiveMarkerOnlyTimelineKeepsItsNewestRowAndForcesFreshSubscription() {
+        val name = "x".repeat(4096)
+        val rows = (1..360).joinToString(",") { """{"kind":"model","seq":$it,"modelName":"$name"}""" }
+        val (seq, cached) = RemoteOfflineCacheCodec.mergeSubscribePayload(null, parse("""{"seq":360,"turns":[],"markers":[$rows]}"""))
+        assertEquals(0L, seq)
+        assertTrue(cached.toByteArray().size <= RemoteOfflineCacheCodec.MAX_ROW_PAYLOAD_BYTES)
+        assertEquals(360L, RemoteProtocolCodec.parseSessionContent(parse(cached)).markers.last().seq)
+    }
+
+    @Test
+    fun oversizedCheckpointAndInterruptedReadsNeverReturnPartialJson() = runBlocking {
+        val raw = """{"chunk":"😀🌎","nextOffset":2}"""
+        assertTrue(runCatching { readHistoryJson(3, { true }) { parse(raw) } }.exceptionOrNull() is HistoryEntryTooLarge)
+        assertTrue(runCatching { readHistoryJson(100, { true }) { parse("""{"chunk":"😀🌎","nextOffset":4}""") } }.isFailure)
+        var current = true
+        assertNull(readHistoryJson(100, { current }) { current = false; parse(raw) })
+    }
 
     @Test
     fun deferredToolOutputShowsItsPreviewWithoutTreatingItAsTheCompleteResult() {
@@ -81,6 +137,9 @@ class RemoteHistoryUnitTest {
     fun resumesFromWatermarkReadsChunksAndResubscribesOnGapOrStaleReference() = runBlocking {
         val subscribes = AtomicInteger()
         val reads = AtomicInteger()
+        val checkpointReads = AtomicInteger()
+        val preview = """{"id":"checkpoint","afterSeq":11,"summary":"small","deferred":true}"""
+        val first = """{"summary":"🧩摘要 """
         val socket = AtomicReference<WebSocket>()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val server = MockWebServer()
@@ -102,7 +161,25 @@ class RemoteHistoryUnitTest {
                             webSocket.send(delta(1, "duplicate"))
                             webSocket.send(delta(2, "-live"))
                         }
-                        head
+                        head.replace("\"seq\":22", "\"seq\":22,\"compactions\":[$preview]")
+                    }
+                    "session/readCompaction" -> {
+                        val params = req["params"]!!.jsonObject
+                        assertEquals("checkpoint", params["itemId"]!!.jsonPrimitive.content)
+                        assertEquals("11", params["version"].toString())
+                        val offset = params["offset"].toString().toInt()
+                        val attempt = checkpointReads.incrementAndGet()
+                        val next = first.codePointCount(0, first.length)
+                        if (offset == 0) {
+                            """{"chunk":${JsonPrimitive(first)},"nextOffset":$next}"""
+                        } else {
+                            assertEquals(next, offset)
+                            val itemId = if (attempt == 2) "other" else "checkpoint"
+                            val version = if (attempt == 4) 12 else 11
+                            val deferred = attempt == 6
+                            val tail = """全文","id":"$itemId","afterSeq":$version,"deferred":$deferred}"""
+                            """{"chunk":${JsonPrimitive(tail)},"nextOffset":null}"""
+                        }
                     }
                     "session/readPage" -> {
                         assertEquals("9", req["params"]!!.jsonObject["cursor"]!!.jsonObject["beforeSeq"].toString())
@@ -144,6 +221,10 @@ class RemoteHistoryUnitTest {
             assertEquals("snapshot-live", (reply.blocks.single() as AssistantBlock.Text).text)
             backend.readOlder("s", cursor).getOrThrow()
             assertEquals(listOf("a", "b", "c"), items().map { it.id })
+            val checkpoint = backend.state.value.content!!.compactions.single()
+            repeat(3) { assertTrue(backend.readCompaction("s", checkpoint).isFailure) }
+            assertEquals("🧩摘要 全文", backend.readCompaction("s", checkpoint).getOrThrow().summary)
+            assertSame(checkpoint, backend.state.value.content!!.compactions.single())
             backend.readFullItem("s", "t", items()[1] as ConversationItem.Deferred).getOrThrow()
             assertEquals("long message 你好 🌍", (items()[1] as ConversationItem.UserMessage).text)
             socket.get().send(delta(4, "gap"))
@@ -157,6 +238,8 @@ class RemoteHistoryUnitTest {
             assertSame(stale, items().first())
             socket.get().send("""{"jsonrpc":"2.0","method":"session/rewound","params":{"sessionId":"s","removedTurnIds":["t"],"seq":23}}""")
             withTimeout(6_000) { while (subscribes.get() != 4) delay(15) }
+            socket.get().send("""{"jsonrpc":"2.0","method":"session/markersUpdated","params":{"sessionId":"s","seq":24,"markers":[],"resync":true}}""")
+            withTimeout(6_000) { while (subscribes.get() < 5) delay(15) }
         } finally {
             backend.disconnect(clearToken = false)
             delay(50)

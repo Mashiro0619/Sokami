@@ -1,8 +1,10 @@
 // Collapsible compaction boundary divider rendered via `@sokami/ui-desktop` `Marker`, `Card`, and `Alert`.
 
+import type { SessionId } from "@sokami/contracts";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { CompactionEntry } from "@sokami/host-sessions/protocol";
 import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
+import { Button } from "@sokami/ui-desktop/components/button";
 import { Card, CardContent } from "@sokami/ui-desktop/components/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@sokami/ui-desktop/components/collapsible";
 import { Marker, MarkerContent, MarkerIcon } from "@sokami/ui-desktop/components/marker";
@@ -11,10 +13,13 @@ import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { ChevronRight, CircleAlert, Minimize2 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { type ReadCompaction, readFullCompaction } from "../read-compaction.ts";
 
 export interface CompactionMarkerProps {
   readonly compaction: CompactionEntry;
+  readonly sessionId: SessionId;
+  readonly read: ReadCompaction;
   /** False when disconnected from Host so running compactions stop spinning. */
   readonly connected?: boolean;
   readonly t: Translate;
@@ -48,8 +53,25 @@ function FilePathLine({ filePath }: { readonly filePath: string }) {
 }
 
 /** Renders a collapsible timeline divider showing that earlier messages were compacted into a summary. */
-export function CompactionMarker({ compaction, connected = true, t }: CompactionMarkerProps) {
+export function CompactionMarker({ compaction: entry, sessionId, read, connected = true, t }: CompactionMarkerProps) {
   const [open, setOpen] = useState(false);
+  const [content, setContent] = useState<CompactionEntry | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!open || !entry.deferred || !connected || failed) return;
+    const controller = new AbortController();
+    void readFullCompaction(read, sessionId, entry, controller.signal).then(
+      (value) => {
+        if (!controller.signal.aborted) setContent(value);
+      },
+      () => {
+        if (!controller.signal.aborted) setFailed(true);
+      },
+    );
+    return () => controller.abort();
+  }, [open, entry, sessionId, read, connected, failed]);
+  const compaction =
+    entry.deferred && content?.id === entry.id && content.afterSeq === entry.afterSeq ? content : entry;
 
   if (compaction.status === "running") {
     return (
@@ -73,7 +95,7 @@ export function CompactionMarker({ compaction, connected = true, t }: Compaction
 
   const hasError = compaction.error !== undefined && compaction.error !== "";
   const hasFiles = compaction.readFiles.length > 0 || compaction.modifiedFiles.length > 0;
-  const expandable = compaction.summary !== "" || hasError || hasFiles;
+  const expandable = compaction.deferred || compaction.summary !== "" || hasError || hasFiles;
 
   if (!expandable) {
     return (
@@ -87,7 +109,17 @@ export function CompactionMarker({ compaction, connected = true, t }: Compaction
   }
 
   return (
-    <Collapsible open={open} onOpenChange={setOpen} className="my-0">
+    <Collapsible
+      open={open}
+      onOpenChange={(value) => {
+        setOpen(value);
+        if (!value) {
+          setContent(null);
+          setFailed(false);
+        }
+      }}
+      className="my-0"
+    >
       <CollapsibleTrigger
         render={
           <button
@@ -112,13 +144,26 @@ export function CompactionMarker({ compaction, connected = true, t }: Compaction
           className="rounded-2xl border-0 bg-secondary/45 shadow-none ring-1 ring-foreground/6 dark:bg-card/85 dark:ring-foreground/8"
         >
           <CardContent className="flex flex-col gap-3 text-xs">
-            {hasError && (
+            {compaction.deferred &&
+              (!connected ? (
+                <span>{t("conversation.header.disconnected")}</span>
+              ) : failed ? (
+                <div role="alert">
+                  {t("conversation.history.itemFailed")}{" "}
+                  <Button size="sm" variant="outline" onClick={() => setFailed(false)}>
+                    {t("conversation.transcript.retryLoad")}
+                  </Button>
+                </div>
+              ) : (
+                <span role="status">{t("conversation.history.reading")}</span>
+              ))}
+            {!compaction.deferred && hasError && (
               <Alert variant="destructive">
                 <CircleAlert aria-hidden="true" />
                 <AlertDescription>{compaction.error}</AlertDescription>
               </Alert>
             )}
-            {compaction.summary !== "" && (
+            {!compaction.deferred && compaction.summary !== "" && (
               <div className="max-h-72 overflow-y-auto scroll-fade-y pr-1 whitespace-pre-wrap break-words leading-relaxed text-foreground">
                 {compaction.summary}
               </div>

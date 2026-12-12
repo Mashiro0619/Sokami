@@ -14,7 +14,7 @@
 | `session/list` | 取全部会话的摘要 | [会话摘要](#会话摘要) |
 | `session/start`、`session/getSendReceipt`、`session/create`、`session/rename`、`session/setModel` | 新建、改名、切换模型或思考强度 | [新建与修改](#新建与修改) |
 | `session/delete` | 删除会话 | [删除](#删除) |
-| `session/subscribe`、`session/readPage`、`session/readItem`、`session/unsubscribe` | 订阅会话和回读历史 | [订阅](#订阅) |
+| `session/subscribe`、`session/readPage`、`session/readItem`、`session/readCompaction`、`session/unsubscribe` | 订阅会话和回读历史 | [订阅](#订阅) |
 | `turn/start` | 发送一条消息 | [发送](#发送) |
 | `turn/interrupt` | 停止运行中的轮次 | [停止](#停止) |
 | `turn/edit` | 按消息 ID 从选中消息前分叉并重发 | [失败与重试](#失败与重试) |
@@ -507,6 +507,7 @@ Host 在收尾完成之前被结束（崩溃、被强行结束、超过平台的
 interface SessionContent {
   olderCursor?: {generation: number; beforeSeq: number};
   turnOffset?: number;                              // 当前页第一轮前有多少轮，零时省略
+  timelineUnchanged?: true;                         // 增量响应保留已有压缩和切换记录
   subscriptionCursor?: number;                      // 仅订阅响应，作用域为这条连接上的这个会话
   seq: number;                                     // 内容对应到第几条事件：会话当前最后一条事件的序号
   turns: Array<{ turn: Turn; items: Item[] }>;     // 按轮次开始的先后；items 按产生的先后
@@ -520,6 +521,8 @@ interface SessionContent {
 ```
 
 - `forkedFrom` 取自最后一条 `session.forked`。`inheritedTurns` 把已被取代的轮次也算在内；带不带 `afterSeq` 它都在响应里，值相同。GUI 用它在复制来的轮次与新会话自己的轮次之间标出分界，并给出打开来源的入口；来源不在会话列表里时这个入口不可用。
+- `compactions` 与 `markers` 按活动序号与轮次和条目共享预算和游标。只有时间线记录的一页也可以继续回读。客户端向前翻页时分别按压缩 ID 与切换序号合并，保留较新版本。增量响应带 `timelineUnchanged: true` 时沿用现有时间线，否则替换。超出预算的变更要求重新订阅当前会话。
+- 压缩记录超过 4 KiB 时只返回标为 `deferred` 的摘要预览。展开时用 `session/readCompaction`，携带会话、记录 ID、`afterSeq` 版本和偏移。与正文分块一样，只按 Host 的 `nextOffset` 续读，拼接后校验记录身份和版本。回退后不可见的摘要不能续读。
 - 首次只加载最近一页。增量返回变化的完整轮次。回读早期历史时，同一轮可能跨页，分叉分界用 `turnOffset` 和 `inheritedTurns` 共同定位。
 - 运行中的轮次总是在 `turns` 里，与 `afterSeq` 无关。它的最后一个条目是正在生成的助手消息：没有 `completedAt`，`blocks` 是到此刻为止收到的全部内容，其中已经收到 `block.end` 的块是完整的块。之后到达的 `item/delta` 接在它后面。
 - 中途订阅的 GUI 从块本身判断思考是否结束：还在生成的条目里，既没有 `durationMs` 也没有 `redacted` 的思考块还在接收。

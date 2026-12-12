@@ -712,6 +712,7 @@ object RemoteProtocolCodec {
         val id = obj.str("id") ?: return null
         return CompactionCheckpoint(
             id = id,
+            deferred = obj.bool("deferred") == true,
             afterTurnId = obj.str("afterTurnId"),
             afterSeq = obj.lng("afterSeq"),
             status = obj.str("status") ?: "completed",

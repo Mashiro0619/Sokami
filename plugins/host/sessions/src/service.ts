@@ -1,3 +1,4 @@
+import { notificationTimeline } from "./timeline.ts";
 // SessionService: ctx.sessions. Sessions, their content, turns, compactions, audit events, queue and drafts.
 
 import { realpathSync } from "node:fs";
@@ -1371,6 +1372,11 @@ export class SessionService extends Service {
   readPage(sessionId: SessionId, cursor: SessionHistoryCursor, origin: ConnectionOrigin): SessionContent {
     this.parts.store.requireSummary(sessionId);
     return this.parts.store.history.page(sessionId, origin, undefined, cursor);
+  }
+
+  readCompaction(params: Parameters<SessionStore["history"]["readCompaction"]>[0]) {
+    this.parts.store.requireSummary(params.sessionId);
+    return this.parts.store.history.readCompaction(params);
   }
 
   readHistoryItem(params: Parameters<SessionStore["history"]["readItem"]>[0]) {
@@ -3321,7 +3327,8 @@ export class SessionService extends Service {
     this.parts.rpc.notifyTopic(sessionTopic(sessionId), "session/markersUpdated", {
       sessionId,
       seq,
-      markers,
+      markers: [],
+      ...notificationTimeline({ markers }),
     });
   }
 

@@ -98,6 +98,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.mashiro.sokami.core.AssistantBlock
 import com.mashiro.sokami.core.CompactionCheckpoint
+import com.mashiro.sokami.core.HistoryEntryTooLarge
 import com.mashiro.sokami.core.ConversationItem
 import com.mashiro.sokami.core.FileOpBatch
 import com.mashiro.sokami.core.InterruptReason
@@ -213,22 +214,15 @@ fun ExpressiveMessageTimeline(
     val markersByTurn = remember(markers) {
         markers.groupBy { it.turnId }
     }
-    val leadingMarkers = remember(markersByTurn) { markersByTurn[""].orEmpty() }
-    val leadingCompactions = remember(compactionsAfterTurn) { compactionsAfterTurn[""].orEmpty() }
-    val orphanedMarkers = remember(markers, turnIndexById) {
-        markers.filter { it.turnId.isNotEmpty() && it.turnId !in turnIndexById }
-    }
-    val orphanedCompactions = remember(compactions, turnIndexById) {
-        compactions.filter { !it.afterTurnId.isNullOrEmpty() && it.afterTurnId !in turnIndexById }
-    }
-    val leadingMeta = remember(leadingMarkers, leadingCompactions) {
-        mergeTurnMetaChronologically(leadingMarkers, leadingCompactions)
-    }
-    val orphanedMeta = remember(orphanedMarkers, orphanedCompactions) {
-        mergeTurnMetaChronologically(orphanedMarkers, orphanedCompactions)
-    }
-    val leadingItemCount = (if (leadingMeta.isNotEmpty()) 1 else 0) + (if (olderCursor != null) 1 else 0)
     val lastSegmentKeyByTurn = timeline.lastSegmentKeyByTurn
+    // A page may consist only of annotations whose owning turns are still on an earlier page.
+    val leadingMeta = remember(markers, compactions, lastSegmentKeyByTurn) {
+        mergeTurnMetaChronologically(
+            markers.filter { it.turnId !in lastSegmentKeyByTurn },
+            compactions.filter { it.afterTurnId.orEmpty() !in lastSegmentKeyByTurn },
+        )
+    }
+    val leadingItemCount = leadingMeta.size + (if (olderCursor != null) 1 else 0)
 
     val remoteBitmapCache = remember(sessionId) { mutableStateMapOf<String, ImageBitmap>() }
     val batchById = remember(fileBatches) { fileBatches.associateBy { it.id } }
@@ -432,19 +426,21 @@ fun ExpressiveMessageTimeline(
                         }
                     }
                 }
-                if (leadingMeta.isNotEmpty()) {
-                    item(key = "timeline_leading_meta") {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            leadingMeta.forEach { meta ->
-                                when (meta) {
-                                    is TurnMetaItem.Marker -> SessionMarkerDivider(marker = meta.marker)
-                                    is TurnMetaItem.Compaction -> CompactionCheckpointPill(
-                                        checkpoint = meta.checkpoint,
-                                        onInspect = { inspectedCompaction = meta.checkpoint },
-                                    )
-                                }
-                            }
+                itemsIndexed(
+                    items = leadingMeta,
+                    key = { _, meta ->
+                        when (meta) {
+                            is TurnMetaItem.Marker -> "marker_${meta.marker.seq}"
+                            is TurnMetaItem.Compaction -> "checkpoint_${meta.checkpoint.id}"
                         }
+                    },
+                ) { _, meta ->
+                    when (meta) {
+                        is TurnMetaItem.Marker -> SessionMarkerDivider(marker = meta.marker)
+                        is TurnMetaItem.Compaction -> CompactionCheckpointPill(
+                            checkpoint = meta.checkpoint,
+                            onInspect = { inspectedCompaction = meta.checkpoint },
+                        )
                     }
                 }
                 itemsIndexed(
@@ -613,21 +609,6 @@ fun ExpressiveMessageTimeline(
                                     checkpoint = meta.checkpoint,
                                     onInspect = { inspectedCompaction = meta.checkpoint },
                                 )
-                            }
-                        }
-                    }
-                }
-                if (orphanedMeta.isNotEmpty()) {
-                    item(key = "timeline_orphaned_meta") {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            orphanedMeta.forEach { meta ->
-                                when (meta) {
-                                    is TurnMetaItem.Marker -> SessionMarkerDivider(marker = meta.marker)
-                                    is TurnMetaItem.Compaction -> CompactionCheckpointPill(
-                                        checkpoint = meta.checkpoint,
-                                        onInspect = { inspectedCompaction = meta.checkpoint },
-                                    )
-                                }
                             }
                         }
                     }
@@ -806,7 +787,17 @@ fun ExpressiveMessageTimeline(
     }
 
     // Compaction Checkpoint Detail Modal Sheet
-    inspectedCompaction?.let { cmp ->
+    inspectedCompaction?.let { selected ->
+        val preview = compactions.firstOrNull { it.id == selected.id } ?: return@let
+        var attempt by remember(preview) { mutableStateOf(0) }
+        var result by remember(preview, attempt) { mutableStateOf<Result<CompactionCheckpoint>?>(null) }
+        LaunchedEffect(sessionId, preview, attempt, historyReader) {
+            if (preview.deferred && sessionId != null && historyReader != null && result?.isSuccess != true) {
+                result = null
+                result = historyReader.readCompaction(sessionId, preview)
+            }
+        }
+        val cmp = result?.getOrNull() ?: preview
         val intFmt = remember { NumberFormat.getIntegerInstance() }
         SokamiModalBottomSheet(onDismissRequest = { inspectedCompaction = null }) {
             Column(
@@ -850,6 +841,23 @@ fun ExpressiveMessageTimeline(
                         }
                     }
                 }
+                if (cmp.deferred) {
+                    Text(stringResource(R.string.history_compaction_preview), style = MaterialTheme.typography.labelLarge)
+                    val failed = result?.isFailure == true
+                    Text(
+                        text = stringResource(when {
+                            historyReader == null -> R.string.history_offline
+                            result?.exceptionOrNull() is HistoryEntryTooLarge -> R.string.history_compaction_too_large
+                            failed -> R.string.history_read_failed
+                            else -> R.string.history_loading
+                        }),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (failed) LocalSokamiColors.current.danger else cs.onSurfaceVariant,
+                    )
+                    if (failed && historyReader != null) {
+                        SokamiOutlinedButton(onClick = { attempt++ }) { Text(stringResource(R.string.action_retry)) }
+                    }
+                }
                 if (!cmp.error.isNullOrBlank()) {
                     Text(
                         text = cmp.error!!,
@@ -864,11 +872,15 @@ fun ExpressiveMessageTimeline(
                             .heightIn(max = sheetBodyMaxHeight)
                             .verticalScroll(rememberScrollState()),
                     ) {
-                        SokamiMarkdown(
-                            text = cmp.summary,
-                            scale = markdownScale,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        if (cmp.deferred) {
+                            Text(cmp.summary, style = MaterialTheme.typography.bodyMedium)
+                        } else {
+                            SokamiMarkdown(
+                                text = cmp.summary,
+                                scale = markdownScale,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(10.dp))

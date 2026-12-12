@@ -210,8 +210,8 @@ function sameHistoryMetadata(view: SessionView, content: SessionContent): boolea
     snapshot.stats,
     snapshot.todos,
     snapshot.forkedFrom,
-    snapshot.compactions,
-    snapshot.markers,
+    content.timelineUnchanged ? undefined : snapshot.compactions,
+    content.timelineUnchanged ? undefined : snapshot.markers,
   ];
   return JSON.stringify(values(view)) === JSON.stringify(values(content));
 }
@@ -514,6 +514,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
         }
         const incoming = toTurnViews(content);
         const current = incremental ? before : undefined;
+        const timeline = content.timelineUnchanged && current ? current : content;
         const turns = current ? mergeChangedTurns(current.turns, incoming) : incoming;
         const kept = new Set<ItemId>();
         for (const { items: turnItems } of content.turns) {
@@ -559,8 +560,8 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
             ...(olderCursor ? { olderCursor } : {}),
             ...(turnOffset ? { turnOffset } : {}),
             ...(before?.ownTurnId ? { ownTurnId: before.ownTurnId } : {}),
-            ...(content.compactions === undefined ? {} : { compactions: content.compactions }),
-            ...(content.markers === undefined ? {} : { markers: content.markers }),
+            ...(timeline.compactions === undefined ? {} : { compactions: timeline.compactions }),
+            ...(timeline.markers === undefined ? {} : { markers: timeline.markers }),
             ...(content.todos === undefined ? {} : { todos: content.todos }),
             stats: content.stats ?? null,
             forkedFrom: content.forkedFrom ?? null,
@@ -1280,6 +1281,11 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
       if (bufferUpdate(sessionId, seq, () => client.applyMarkersUpdated(payload))) return;
       const view = liveView(sessionId);
       if (view === undefined) return;
+      if (payload.resync) {
+        const entry = liveSubs.get(sessionId);
+        if (entry) runSubscribeRequest(sessionId, entry, true);
+        return;
+      }
       const { markers: _prev, ...rest } = view;
       setView({
         ...rest,
@@ -1301,6 +1307,11 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
       if (bufferUpdate(sessionId, seq, () => client.applySessionRewound(payload))) return;
       const view = liveView(sessionId);
       if (view === undefined) return;
+      if (payload.resync || view.olderCursor) {
+        const entry = liveSubs.get(sessionId);
+        if (entry) runSubscribeRequest(sessionId, entry, true);
+        return;
+      }
       const removed = new Set<TurnId>(removedTurnIds);
       const stores = items.get(sessionId);
       const keptTurns: TurnView[] = [];

@@ -1,6 +1,8 @@
 package com.mashiro.sokami.remote
 
+import com.mashiro.sokami.core.CompactionCheckpoint
 import com.mashiro.sokami.core.ConversationItem
+import com.mashiro.sokami.core.HistoryEntryTooLarge
 import com.mashiro.sokami.core.SessionHistoryCursor
 import com.mashiro.sokami.core.SessionReducer
 import kotlinx.coroutines.Dispatchers
@@ -20,10 +22,13 @@ import kotlinx.serialization.json.put
 
 internal const val STALE_HISTORY = "session.history_stale"
 
+internal fun requiresTimelineResync(method: String, params: JsonObject): Boolean =
+    (method == "session/markersUpdated" || method == "session/rewound") && params["resync"] == JsonPrimitive(true)
+
 /** Validate only connection-local progress. Host event seq can legitimately skip non-broadcast events. */
 internal class SubscriptionProgress(var cursor: Long?) {
     fun accept(method: String, params: JsonObject): Boolean? {
-        if (method == "session/rewound") return null
+        if (method == "session/rewound" || requiresTimelineResync(method, params)) return null
         if (method != "turn/started" && method != "turn/completed" &&
             method != "item/delta" && method != "item/started" && method != "item/completed"
         ) return true
@@ -93,27 +98,15 @@ internal suspend fun RemoteDesktopBackend.readFullItemImpl(
     turnId: String,
     item: ConversationItem.Deferred,
 ): Result<Unit> = historyRead(sessionId) { sock, current ->
-    var offset = 0L
-    val buffer = StringBuilder()
-    while (current()) {
-        val reply = sock.request("session/readItem", buildJsonObject {
+    val raw = readHistoryJson(item.bytes, current, liveItem = true) { offset ->
+        sock.request("session/readItem", buildJsonObject {
             put("sessionId", sessionId)
             put("turnId", turnId)
             put("itemId", item.id)
             put("version", item.version)
             put("offset", offset)
         })
-        if (!current()) return@historyRead
-        val chunk = requireNotNull((reply["chunk"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull)
-        require(chunk.isNotEmpty() && buffer.length.toLong() + chunk.length <= item.bytes)
-        buffer.append(chunk)
-        if (reply["nextOffset"] is JsonNull) break
-        val next = requireNotNull((reply["nextOffset"] as? JsonPrimitive)?.longOrNull)
-        require(next > offset && next <= item.bytes)
-        offset = next
-    }
-    if (!current()) return@historyRead
-    val raw = Json.parseToJsonElement(buffer.toString()).jsonObject
+    } ?: return@historyRead
     require((raw["type"] as? JsonPrimitive)?.contentOrNull == item.type)
     val loaded = RemoteProtocolCodec.parseItem(raw)
     _state.update { old ->
@@ -121,4 +114,56 @@ internal suspend fun RemoteDesktopBackend.readFullItemImpl(
         if (!current() || old.activeSessionId != sessionId || content == null) old
         else old.copy(content = SessionReducer.expandItem(content, turnId, item, loaded))
     }
+}
+
+// Unlike an item preview, a compaction preview carries no byte count. Bound the assembled
+// JSON independently of frame size. Keep the full result only while its details are open.
+private const val MAX_COMPACTION_CHARS = 8L * 1024 * 1024
+
+internal suspend fun RemoteDesktopBackend.readCompactionImpl(
+    sessionId: String,
+    preview: CompactionCheckpoint,
+): Result<CompactionCheckpoint> {
+    var loaded: CompactionCheckpoint? = null
+    return historyRead(sessionId) { sock, current ->
+        require(preview.deferred)
+        val version = requireNotNull(preview.afterSeq)
+        val raw = readHistoryJson(MAX_COMPACTION_CHARS, current) { offset ->
+            sock.request("session/readCompaction", buildJsonObject {
+                put("sessionId", sessionId)
+                put("itemId", preview.id)
+                put("version", version)
+                put("offset", offset)
+            })
+        } ?: return@historyRead
+        require((raw["summary"] as? JsonPrimitive)?.isString == true)
+        val full = requireNotNull(RemoteProtocolCodec.parseCompactionCheckpoint(raw))
+        require(full.id == preview.id && full.afterSeq == version && !full.deferred)
+        if (current() && state.value.content?.compactions?.contains(preview) == true) loaded = full
+    }.mapCatching { checkNotNull(loaded) }
+}
+
+/** SQLite offsets count code points. Only live in-memory items may advance in UTF-16 units. */
+internal suspend fun readHistoryJson(
+    maxChars: Long,
+    current: () -> Boolean,
+    liveItem: Boolean = false,
+    request: suspend (Long) -> JsonObject,
+): JsonObject? {
+    var offset = 0L
+    val buffer = StringBuilder()
+    while (current()) {
+        val reply = request(offset)
+        if (!current()) return null
+        val chunk = requireNotNull((reply["chunk"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull)
+        val points = chunk.codePointCount(0, chunk.length)
+        require(points in 1..16_384)
+        if (buffer.length.toLong() + chunk.length > maxChars) throw HistoryEntryTooLarge()
+        buffer.append(chunk)
+        if (reply["nextOffset"] is JsonNull) return Json.parseToJsonElement(buffer.toString()).jsonObject
+        val next = requireNotNull((reply["nextOffset"] as? JsonPrimitive)?.longOrNull)
+        require(next == offset + points || (liveItem && next == offset + chunk.length))
+        offset = next
+    }
+    return null
 }

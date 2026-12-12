@@ -355,6 +355,8 @@ export type CompactionStatus = "running" | "completed" | "failed" | "interrupted
 
 /** One compaction checkpoint in a session timeline (rendered as a collapsible Marker). */
 export interface CompactionEntry {
+  /** An excerpt only. Resolve by id and afterSeq before showing the full checkpoint. */
+  deferred?: true;
   id: ItemId;
   /** The turn immediately preceding this compaction, or `null` if none. */
   afterTurnId: TurnId | null;
@@ -553,6 +555,8 @@ export interface SessionHistoryCursor {
 }
 
 export interface SessionContent {
+  /** Incremental responses leave the previously loaded timeline intact when unchanged. */
+  timelineUnchanged?: true;
   olderCursor?: SessionHistoryCursor;
   turnOffset?: number;
   subscriptionCursor?: number;
@@ -560,7 +564,7 @@ export interface SessionContent {
   seq: number;
   /** Chronological. A page boundary can split a single dense turn. */
   turns: { turn: Turn; items: Item[] }[];
-  /** Compaction checkpoints present in this session, when any exist. */
+  /** Compaction checkpoints covered by this page, when any exist. */
   compactions?: CompactionEntry[];
   /** Coalesced model / reasoning / protocol and permission-mode switch markers in chronological order. */
   markers?: SessionMarker[];
@@ -754,6 +758,10 @@ declare module "@sokami/contracts" {
     "session/delete": { params: { sessionId: SessionId }; result: Record<string, never> };
     "session/subscribe": { params: { sessionId: SessionId; afterSeq?: number }; result: SessionContent };
     "session/readPage": { params: { sessionId: SessionId; cursor: SessionHistoryCursor }; result: SessionContent };
+    "session/readCompaction": {
+      params: { sessionId: SessionId; itemId: ItemId; version: number; offset: number };
+      result: { chunk: string; nextOffset: number | null };
+    };
     "session/readItem": {
       params: { sessionId: SessionId; turnId: TurnId; itemId: ItemId; version: number; offset: number };
       result: { chunk: string; nextOffset: number | null };
@@ -846,11 +854,12 @@ declare module "@sokami/contracts" {
     /** Compaction checkpoint started or finished for a subscribed session. */
     "session/compactionUpdated": { sessionId: SessionId; compaction: CompactionEntry };
     /** Switch timeline markers changed for a subscribed session (after model/reasoning/protocol or permission switch). */
-    "session/markersUpdated": { sessionId: SessionId; seq: number; markers: SessionMarker[] };
+    "session/markersUpdated": { resync?: true; sessionId: SessionId; seq: number; markers: SessionMarker[] };
     /** Whole-log session telemetry update pushed after settled steps, tools, or compactions. */
     "session/statsUpdated": { sessionId: SessionId; stats: SessionStats };
     /** In-place message edit or checkpoint rewind removed the session tail starting at `fromTurnId`. */
     "session/rewound": {
+      resync?: true;
       sessionId: SessionId;
       seq: number;
       fromTurnId: TurnId;

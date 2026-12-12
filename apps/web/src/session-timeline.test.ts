@@ -36,6 +36,29 @@ const delta = (subscriptionCursor: number, text: string) => ({
   },
 });
 
+test("older timeline-only pages keep the newest version of an overlapping checkpoint", () => {
+  const c = {
+    id: newId("itm"),
+    afterTurnId: turn.id,
+    afterSeq: 20,
+    firstKeptSeq: 1,
+    status: "completed" as const,
+    trigger: "manual" as const,
+    mode: "prefix_replay" as const,
+    summary: "latest",
+    readFiles: [],
+    modifiedFiles: [],
+    createdAt: 20,
+  };
+  const older = { ...c, id: newId("itm"), afterSeq: 10 };
+  const merged = prependPage(
+    { ...live, compactions: [c], olderCursor: cursor },
+    { seq: 20, turns: [], compactions: [older, { ...c, summary: "obsolete" }] },
+  );
+  assert.deepEqual(merged.compactions, [older, c]);
+  assert.deepEqual(merged.turns, live.turns);
+});
+
 test("same-turn paging deduplicates overlap without rolling back newer state or sequence", () => {
   const first: Item = { id: newId("itm"), type: "userMessage", startedAt: 1, completedAt: 1, text: "hello" };
   const page: SessionContent = { seq: 31, turns: [{ turn, items: [first, { ...tool, outputPreview: "old" }] }] };

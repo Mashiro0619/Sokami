@@ -14,12 +14,13 @@ import {
 import { type Item, type SessionContent, SessionErrorCode, type SessionHistoryCursor, type Turn } from "./protocol.ts";
 import { createEmptySessionStats, foldSessionStats, hasSessionStatsActivity } from "./stats.ts";
 
-type Metadata = Omit<SessionContent, "turns" | "seq">;
+import { createTimeline, type TimelineHead } from "./timeline.ts";
+
 interface Head {
   seq: number;
   generation: number;
   count: number;
-  metadata: Metadata;
+  metadata: TimelineHead;
 }
 const maxTurns = 30;
 const itemLimit = 32 * 1024;
@@ -130,6 +131,7 @@ export function createHistoryProjection(
     snapshotBytes += bytes;
     return JSON.stringify(preview(item, version, bytes));
   }
+  const timeline = createTimeline(storage);
   const getHead = storage.prepare("SELECT * FROM sessions_history WHERE session_id=?");
   const saveHead = storage.prepare("INSERT OR REPLACE INTO sessions_history VALUES(?,?,?,?,?)");
   const clearTurns = storage.prepare("DELETE FROM sessions_history_turn WHERE session_id=?");
@@ -202,7 +204,8 @@ export function createHistoryProjection(
   }
 
   function rebuild(id: SessionId, raw: readonly SessionEvent[] = events(id)): Head {
-    const { turns, seq, ...metadata } = foldContent(id, raw, undefined, options);
+    const { turns, seq, ...all } = foldContent(id, raw, undefined, options);
+    const metadata = timeline.replace(id, seq, all);
     const generation = raw.findLast((e) => e.type === "session.rewound")?.seq ?? 0;
     const positions = new Map<TurnId, { first: number; last: number }>();
     for (const e of projectActiveEvents(raw)) {
@@ -269,12 +272,7 @@ export function createHistoryProjection(
       if (!turn) throw new Error(`Missing history turn ${e.turnId}`);
       let completed: string | null = null;
       if (e.type === "turn.completed") {
-        if (meta.markers?.at(-1)?.turnId === e.turnId) {
-          const tail = lastItem.get(id, e.turnId)?.item_id;
-          meta.markers = meta.markers.map((m) =>
-            m.turnId === e.turnId && m.afterItemId === tail ? { ...m, afterItemId: null } : m,
-          );
-        }
+        if (timeline.settle(id, e.turnId, lastItem.get(id, e.turnId)?.item_id)) meta.timelineSeq = e.seq;
         completed = JSON.stringify(completedTurn(JSON.parse(String(turn.turn_json)), e));
       } else if ("itemId" in e.body) {
         const existing = getItem.get(id, e.turnId, e.body.itemId);
@@ -327,7 +325,7 @@ export function createHistoryProjection(
       )
     ) {
       const { turns: _, seq: _seq, ...metadata } = foldContent(id, events(id), undefined, options);
-      h.metadata = metadata;
+      h.metadata = timeline.replace(id, h.seq, metadata);
     }
     saveHead.run(id, h.seq, h.generation, h.count, JSON.stringify(h.metadata));
   }
@@ -355,7 +353,9 @@ export function createHistoryProjection(
     if (afterSeq !== undefined && afterSeq < h.generation) stale();
     const before = cursor?.beforeSeq ?? h.seq + 1;
     const delta = afterSeq !== undefined;
-    const result: SessionContent = { seq: h.seq, turns: [], ...h.metadata };
+    const { timelineSeq = 0, ...header } = h.metadata;
+    const result: SessionContent = { seq: h.seq, turns: [], ...header };
+    if (delta && afterSeq >= timelineSeq && timelineSeq > 0) result.timelineUnchanged = true;
     const budget = (origin === "remote" ? 256 : 512) * 1024;
     let remaining = budget - 512 - Buffer.byteLength(JSON.stringify(result));
     const rows = delta ? changedTurns.all(id, afterSeq, maxTurns + 1) : olderTurns.all(id, before, maxTurns + 1);
@@ -368,38 +368,71 @@ export function createHistoryProjection(
     const fill = () => {
       let boundary = before;
       let offset = 0;
-      for (const row of rows) {
-        const turnJson = String(row.turn_json);
-        const cost = Buffer.byteLength(turnJson) + 32;
-        if (result.turns.length >= maxTurns || remaining < cost) {
-          if (delta || !result.turns.length) stale();
-          result.olderCursor = { generation: h.generation, beforeSeq: boundary };
-          break;
+      const annotations = timeline.descending(id, before);
+      let next = result.timelineUnchanged ? undefined : annotations.next().value;
+      const stop = () => {
+        if (delta || boundary === before) stale();
+        result.olderCursor = { generation: h.generation, beforeSeq: boundary };
+        return false;
+      };
+      const drain = (through: number) => {
+        while (next && next.seq > through) {
+          if (remaining < next.bytes) return stop();
+          remaining -= next.bytes;
+          if (next.checkpoint) {
+            result.compactions ??= [];
+            result.compactions.push(JSON.parse(next.json));
+          } else {
+            result.markers ??= [];
+            result.markers.push(JSON.parse(next.json));
+          }
+          boundary = next.seq;
+          next = annotations.next().value;
         }
-        remaining -= cost;
-        const turn: Turn = JSON.parse(turnJson);
-        materialize(id, turn.id, Number(row.first_seq), Number(row.last_seq));
-        const selected: Item[] = [];
-        for (const source of items.iterate(id, turn.id, before)) {
-          const active = turn.id === running ? live?.get(String(source.item_id)) : undefined;
-          const json = active ? snapshot(id, turn.id, active) : String(source.item_json);
-          const bytes = Buffer.byteLength(json) + 1;
-          if (remaining < bytes) {
-            if (delta || (!selected.length && !result.turns.length)) stale();
-            result.olderCursor = { generation: h.generation, beforeSeq: boundary };
+        return true;
+      };
+      try {
+        // Deltas which changed the timeline replace it as a unit, or request a fresh
+        // bounded subscription. A normal page interleaves annotations by event seq.
+        if (delta) drain(0);
+        for (const row of rows) {
+          const turnJson = String(row.turn_json);
+          const cost = Buffer.byteLength(turnJson) + 32;
+          if (result.turns.length >= maxTurns || remaining < cost) {
+            stop();
             break;
           }
-          remaining -= bytes;
-          selected.push(JSON.parse(json));
-          boundary = Number(source.first_seq);
+          remaining -= cost;
+          const turn: Turn = JSON.parse(turnJson);
+          materialize(id, turn.id, Number(row.first_seq), Number(row.last_seq));
+          const selected: Item[] = [];
+          for (const source of items.iterate(id, turn.id, before)) {
+            if (!drain(Number(source.first_seq))) break;
+            const active = turn.id === running ? live?.get(String(source.item_id)) : undefined;
+            const json = active ? snapshot(id, turn.id, active) : String(source.item_json);
+            const bytes = Buffer.byteLength(json) + 1;
+            if (remaining < bytes) {
+              stop();
+              break;
+            }
+            remaining -= bytes;
+            selected.push(JSON.parse(json));
+            boundary = Number(source.first_seq);
+          }
+          if (!result.olderCursor) drain(Number(row.first_seq));
+          if (selected.length || !result.olderCursor) {
+            result.turns.push({ turn, items: selected.reverse() });
+            offset = Number(row.ordinal);
+          }
+          if (result.olderCursor) break;
+          boundary = Number(row.first_seq);
         }
-        if (selected.length || !result.olderCursor) {
-          result.turns.push({ turn, items: selected.reverse() });
-          offset = Number(row.ordinal);
-        }
-        if (result.olderCursor) break;
-        boundary = Number(row.first_seq);
+        if (!result.olderCursor) drain(0);
+      } finally {
+        annotations.return(undefined);
       }
+      result.markers?.reverse();
+      result.compactions?.reverse();
       result.turns.reverse();
       if (!delta && offset > 0) result.turnOffset = offset;
       return result;
@@ -468,6 +501,10 @@ export function createHistoryProjection(
     release,
     page,
     readItem,
+    readCompaction(params: ParamsOf<"session/readCompaction">) {
+      current(params.sessionId);
+      return timeline.readCompaction(params);
+    },
     stats: (id: SessionId) => current(id).metadata.stats ?? createEmptySessionStats(),
   };
 }

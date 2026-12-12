@@ -186,7 +186,8 @@ internal fun BackendUiState.toChatBodySlice(): ChatBodyUiState {
     return ChatBodyUiState(
         activeSessionId = activeSessionId,
         activeSession = ses,
-        hasSessionContent = ses != null && !c?.turns.isNullOrEmpty(),
+        hasSessionContent = ses != null && c != null &&
+            (c.turns.isNotEmpty() || c.olderCursor != null || c.compactions.isNotEmpty() || c.markers.isNotEmpty()),
         turns = c?.turns.orEmpty(),
         olderCursor = c?.olderCursor,
         todos = c?.todos,

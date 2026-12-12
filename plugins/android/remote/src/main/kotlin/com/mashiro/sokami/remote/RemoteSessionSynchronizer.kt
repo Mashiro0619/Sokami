@@ -356,7 +356,7 @@ internal suspend fun RemoteDesktopBackend.loadSessionDetail(
             val fetchedContent = RemoteProtocolCodec.parseSessionContent(sub, isDelta = usedAfterSeq)
             val effectiveBase = if (usedAfterSeq) baseContent else null
             val mergedBase = if (effectiveBase != null) {
-                SessionReducer.mergeDeltaContent(effectiveBase, fetchedContent)
+                SessionReducer.mergeDeltaContent(effectiveBase, fetchedContent, timelineUnchanged = sub["timelineUnchanged"] == JsonPrimitive(true))
             } else {
                 fetchedContent
             }
@@ -476,6 +476,7 @@ internal suspend fun RemoteDesktopBackend.loadSessionDetail(
                 return loadSessionDetail(sock, sessionId, forceFullSync = true, retryOverflow = false)
             }
             refreshSwarmInternal(sock, sessionId)
+            if (forceFullSync && "changes" in sock.snapshot.value.plugins) refreshSessionChangesQuiet(sock, sessionId)
             launchContextUsageRefresh(sock, sessionId)
         }
     } catch (ce: CancellationException) {

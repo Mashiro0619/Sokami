@@ -426,7 +426,7 @@ internal fun CompactionCheckpointPill(
             "${intFmt.format(checkpoint.tokensBefore)} → ${intFmt.format(checkpoint.tokensAfter)}"
         else -> null
     }
-    val clickable = checkpoint.summary.isNotBlank() || !checkpoint.error.isNullOrBlank()
+    val clickable = checkpoint.deferred || checkpoint.summary.isNotBlank() || !checkpoint.error.isNullOrBlank()
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()

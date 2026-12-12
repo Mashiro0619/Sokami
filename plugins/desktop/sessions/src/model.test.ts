@@ -186,6 +186,25 @@ test("the list is read on connection and sorted by the most recent activity", as
   assert.equal(h.model.get(newId("ses")), undefined);
 });
 
+test("an empty timeline delta retains loaded annotations and a large replacement resubscribes", async () => {
+  const item = exchange("q", "a");
+  const marker = {
+    kind: "permissionMode" as const,
+    seq: 5,
+    createdAt: 50,
+    turnId: item.turn.id,
+    afterItemId: null,
+    previousMode: "ask",
+    mode: "plan",
+  };
+  const h = await opened({ seq: 5, turns: [item], markers: [marker] });
+  h.model.resubscribe();
+  await h.subscribed({ seq: 5, turns: [], timelineUnchanged: true });
+  assert.deepEqual(h.model.currentSource.getSnapshot().view?.markers, [marker]);
+  h.model.applyMarkersUpdated({ sessionId: h.sessionId, seq: 6, markers: [], resync: true });
+  assert.deepEqual(h.take("session/subscribe").params, { sessionId: h.sessionId });
+});
+
 test("session/updated inserts and replaces by id; unchanged summaries keep their objects", async () => {
   const h = setup();
   void h.model.connected();

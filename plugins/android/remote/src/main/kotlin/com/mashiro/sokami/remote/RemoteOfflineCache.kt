@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import com.mashiro.sokami.core.SecretRedactor
 import com.mashiro.sokami.core.SessionContent
 import com.mashiro.sokami.core.SessionHistoryCursor
+import com.mashiro.sokami.core.SessionReducer
 import com.mashiro.sokami.core.SessionSummary
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -42,6 +43,7 @@ interface RemoteOfflineCache {
 object RemoteOfflineCacheCodec {
     const val MAX_ROW_PAYLOAD_BYTES = 1_450_000
     private val AUTHORITATIVE_SNAPSHOT_KEYS = setOf("turns", "seq", "compactions", "markers", "todos", "stats", "forkedFrom", "_cacheTruncated")
+    private val TIMELINE_KEYS = setOf("compactions", "markers")
 
     fun mergeSubscribePayload(
         baseRaw: String?,
@@ -83,18 +85,21 @@ object RemoteOfflineCacheCodec {
         val baseSeq = (baseObj?.get("seq") as? JsonPrimitive)?.longOrNull ?: 0L
         val deltaSeq = (delta["seq"] as? JsonPrimitive)?.longOrNull ?: 0L
         val mergedSeq = maxOf(baseSeq, deltaSeq)
+        val timelineSource = if (delta["timelineUnchanged"] == JsonPrimitive(true)) baseObj else delta
+        val timeline = TIMELINE_KEYS.associateWith { timelineSource?.get(it) as? JsonArray }.toMutableMap()
 
         fun buildPayload(turnList: List<JsonObject>, isTruncated: Boolean): String {
             val obj = buildJsonObject {
-                // Keep non-snapshot metadata from base; whole-session projections come strictly from delta.
+                // Never persist the transport-only timelineUnchanged flag in a materialized snapshot.
                 if (baseObj != null) {
                     for ((k, v) in baseObj) {
                         if (k !in AUTHORITATIVE_SNAPSHOT_KEYS) put(k, v)
                     }
                 }
                 for ((k, v) in delta) {
-                    if (k != "turns" && k != "seq" && k != "_cacheTruncated") put(k, v)
+                    if (k != "turns" && k != "seq" && k != "_cacheTruncated" && k != "timelineUnchanged" && k !in TIMELINE_KEYS) put(k, v)
                 }
+                timeline.forEach { (key, rows) -> if (rows != null) put(key, rows) }
                 // Force `seq = 0` whenever historical turns were truncated so online resume runs a full `session/subscribe`.
                 put("seq", if (isTruncated) 0L else mergedSeq)
                 if (isTruncated) put("_cacheTruncated", true)
@@ -106,11 +111,16 @@ object RemoteOfflineCacheCodec {
         var truncated = baseTruncated || deltaTruncated
         var kept = orderedTurns.values.toList()
         var serialized = buildPayload(kept, truncated)
-        // Drop oldest turns if payload exceeds CursorWindow safety ceiling (1.45 MiB < 2 MiB hard Android limit).
-        while (serialized.toByteArray(Charsets.UTF_8).size > MAX_ROW_PAYLOAD_BYTES && kept.size > 1) {
+        // A long sequence of marker-only updates can exceed CursorWindow even with no turns.
+        // Trim the oldest rows from each projection but retain its newest row whenever possible.
+        while (serialized.toByteArray(Charsets.UTF_8).size > MAX_ROW_PAYLOAD_BYTES &&
+            (kept.size > 1 || timeline.values.any { (it?.size ?: 0) > 1 })
+        ) {
             truncated = true
-            val drop = maxOf(1, kept.size / 4)
-            kept = kept.drop(drop)
+            if (kept.size > 1) kept = kept.drop(maxOf(1, kept.size / 4))
+            for ((key, rows) in timeline) {
+                if (rows != null && rows.size > 1) timeline[key] = JsonArray(rows.drop(maxOf(1, rows.size / 4)))
+            }
             serialized = buildPayload(kept, isTruncated = true)
         }
         if (serialized.toByteArray(Charsets.UTF_8).size > MAX_ROW_PAYLOAD_BYTES) {
@@ -131,6 +141,15 @@ object RemoteOfflineCacheCodec {
         val merged = recent.toMutableMap()
         merged.remove("olderCursor")
         page["olderCursor"]?.let { merged["olderCursor"] = it }
+        for (key in TIMELINE_KEYS) {
+            val rows = page[key] as? JsonArray ?: continue
+            val identity = if (key == "markers") "seq" else "id"
+            val order = if (key == "markers") "seq" else "afterSeq"
+            merged[key] = JsonArray(SessionReducer.prependTimeline(
+                rows, (recent[key] as? JsonArray).orEmpty(),
+                { it.jsonObject.getValue(identity) }, { it.jsonObject.getValue(order).jsonPrimitive.longOrNull ?: 0L },
+            ))
+        }
         val older = JsonObject(mapOf("turns" to (page["turns"] as? JsonArray ?: return null)))
         return mergeSubscribePayload(older.toString(), JsonObject(merged)).takeIf { it.first > 0L }
     }
@@ -168,6 +187,7 @@ object RemoteOfflineCacheCodec {
             turns[id] = entry
         }
         for ((method, params) in updates) {
+            if (requiresTimelineResync(method, params)) continue
             val candidate = params.number("seq")
             when (method) {
                 "session/statsUpdated" -> metadata["stats"] = params["stats"] as? JsonObject ?: continue

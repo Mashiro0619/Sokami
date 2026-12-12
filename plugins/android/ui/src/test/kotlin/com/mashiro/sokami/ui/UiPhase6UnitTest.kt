@@ -392,6 +392,18 @@ class UiPhase6UnitTest {
     }
 
     @Test
+    fun pagesWithOnlyAnnotationsOrAnOlderCursorStillShowTheTimeline() {
+        val session = SessionSummary(id = "s", title = "Chat", modelId = "m", reasoning = ReasoningLevel.MEDIUM, createdAt = 1L, lastActivityAt = 2L)
+        val state = BackendUiState(kind = BackendKind.REMOTE, ready = true, sessions = listOf(session), activeSessionId = "s")
+        val empty = SessionContent(15L, emptyList())
+        fun visible(content: SessionContent) = state.copy(content = content).toChatBodySlice().hasSessionContent
+        assertFalse(visible(empty))
+        assertTrue(visible(empty.copy(compactions = listOf(com.mashiro.sokami.core.CompactionCheckpoint("checkpoint")))))
+        assertTrue(visible(empty.copy(markers = listOf(com.mashiro.sokami.core.SessionMarker("model", 4L)))))
+        assertTrue(visible(empty.copy(olderCursor = com.mashiro.sokami.core.SessionHistoryCursor(1L, 9L))))
+    }
+
+    @Test
     fun narrowUiSlicesRemainEqualAcrossPureStreamingTextDeltas() {
         val model = ModelConfig(id = "m1", providerId = "p1", modelId = "gpt-5", name = "GPT-5")
         val provider = ModelProviderConfig("p1", "OpenAI", ModelProtocol.OPENAI_COMPLETIONS, "https://api.openai.com/v1", models = listOf(model))

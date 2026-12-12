@@ -767,6 +767,8 @@
     <string name="history_earlier">Load earlier messages</string>
     <string name="history_expand">Read full item (%1$d bytes)</string>
     <string name="history_loading">Loading history…</string>
+    <string name="history_compaction_preview">Checkpoint preview</string>
+    <string name="history_compaction_too_large">This checkpoint exceeds the Android memory limit. Open it on desktop to read the full summary.</string>
     <string name="history_offline">Reconnect to load more</string>
     <string name="history_read_failed">Could not load this part of the conversation. Check the connection and retry.</string>
     <string name="drawer_search_offline">Offline search covered titles and %1$d cached conversations. Some messages may be missing.</string>

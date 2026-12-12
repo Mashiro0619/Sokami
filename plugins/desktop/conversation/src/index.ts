@@ -273,6 +273,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onDelete: (sessionId) => void ctx.commands.run("sessions.delete", { sessionId }),
         onNewSession: openNew,
         onReloadSessions: () => void sessions.reload(),
+        onReadCompaction: (params) => host.request("session/readCompaction", params),
         onReadOlder: (sessionId) => sessions.readOlder(sessionId),
         onReadItem: (sessionId, turnId, itemId) => sessions.readItem(sessionId, turnId, itemId),
         onResubscribe: (sessionId) => sessions.resubscribe(sessionId),
@@ -442,6 +443,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           await innerSubagents.reload();
           return res;
         },
+        onReadCompaction: (params) => host.request("session/readCompaction", params),
         onReadOlder: (sessionId) => sessions.readOlder(sessionId),
         onReadItem: (sessionId, turnId, itemId) => sessions.readItem(sessionId, turnId, itemId),
         onResubscribe: (sessionId) => innerSessions.resubscribe(sessionId),

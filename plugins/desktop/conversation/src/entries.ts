@@ -1,3 +1,4 @@
+import type { ReadCompaction } from "./read-compaction.ts";
 // The props of the registrations of the desktop plugin `conversation`, derived from the slot map and what they inject.
 
 import type { ItemId, ModelProviderId, ProjectId, ResourceId, SessionId, TurnId } from "@sokami/contracts";
@@ -70,6 +71,7 @@ export interface MainInjected {
   /** Reloads the session list after an error. */
   onReloadSessions(): void;
   /** Subscribes to the given (or active) session again. */
+  onReadCompaction: ReadCompaction;
   onReadOlder(sessionId: SessionId): void;
   onReadItem(sessionId: SessionId, turnId: TurnId, itemId: ItemId): Promise<void>;
   onResubscribe(sessionId?: SessionId): void;

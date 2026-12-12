@@ -264,6 +264,7 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
                         }
                     }
                 }
+                if (requiresTimelineResync(method, params)) return
                 if (method == "item/delta") {
                     val turnId = params["turnId"]?.jsonPrimitive?.contentOrNull
                     val itemId = params["itemId"]?.jsonPrimitive?.contentOrNull

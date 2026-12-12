@@ -6,8 +6,10 @@ import com.mashiro.sokami.core.BackendKind
 import com.mashiro.sokami.core.BackendUiState
 import com.mashiro.sokami.core.ChatAttachment
 import com.mashiro.sokami.core.ClarificationAnswer
+import com.mashiro.sokami.core.CompactionCheckpoint
 import com.mashiro.sokami.core.ConnectionPhase
 import com.mashiro.sokami.core.ContextInspection
+import com.mashiro.sokami.core.HistoryEntryTooLarge
 import com.mashiro.sokami.core.KeyLostException
 import com.mashiro.sokami.core.PendingApproval
 import com.mashiro.sokami.core.PermissionMode
@@ -450,6 +452,8 @@ class RemoteDesktopBackend(
         Result.success(block())
     } catch (ce: CancellationException) {
         throw ce
+    } catch (e: HistoryEntryTooLarge) {
+        Result.failure(e)
     } catch (e: Exception) {
         val msg = SecretRedactor.redact(e.message ?: "Request failed")
         _state.update { it.copy(bannerError = msg) }
@@ -464,6 +468,8 @@ class RemoteDesktopBackend(
         readOlderImpl(sessionId, cursor)
     override suspend fun readFullItem(sessionId: String, turnId: String, item: ConversationItem.Deferred): Result<Unit> =
         readFullItemImpl(sessionId, turnId, item)
+    override suspend fun readCompaction(sessionId: String, preview: CompactionCheckpoint): Result<CompactionCheckpoint> =
+        readCompactionImpl(sessionId, preview)
     override suspend fun clearActiveSession() = clearActiveSessionImpl()
     override suspend fun sendDraft(target: RemoteSendTarget, draft: SessionDraft, first: FirstTurnSettings?, queueMode: QueueMode?) =
         sendDraftImpl(target, draft, first, queueMode)

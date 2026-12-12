@@ -1,3 +1,4 @@
+import type { ReadCompaction } from "../read-compaction.ts";
 // Right Workbench panel tab for viewing and interacting with subagents:
 // single `子智能体` tab hosting a Codex-style detail view (`← [Orb] <role>   Model · Effort` + Transcript + Composer)
 // and a subagents list view anchored to the active main conversation.
@@ -63,6 +64,7 @@ export interface SubagentsPanelTabDeps {
   onSetAsideSession(sessionId: SessionId | null): void;
   onRetryDelivery(sessionId: SessionId): Promise<number>;
   onStopAll(parentSessionId: SessionId): Promise<ExecutionStopReceipt>;
+  onReadCompaction: ReadCompaction;
   onReadOlder(sessionId: SessionId): void;
   onReadItem(sessionId: SessionId, turnId: TurnId, itemId: ItemId): Promise<void>;
   onResubscribe(sessionId: SessionId): void;
@@ -289,6 +291,7 @@ function SubagentSessionDetail({
               sessionId={sessionId}
               turns={asideView.turns}
               history={asideView}
+              onReadCompaction={deps.onReadCompaction}
               onReadOlder={deps.onReadOlder}
               onReadItem={deps.onReadItem}
               {...(asideView.compactions === undefined ? {} : { compactions: asideView.compactions })}

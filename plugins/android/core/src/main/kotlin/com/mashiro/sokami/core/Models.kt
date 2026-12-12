@@ -474,6 +474,7 @@ data class CompactionCheckpoint(
     val error: String? = null,
     val createdAt: Long = 0L,
     val completedAt: Long? = null,
+    val deferred: Boolean = false,
 )
 
 /** Model or permission-mode switch marker divider in the chat timeline. */

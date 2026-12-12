@@ -1,3 +1,4 @@
+import type { ReadCompaction } from "../read-compaction.ts";
 // The transcript: the one scrolling region of a conversation, its turns, the boundary of a fork, the "to bottom"
 // button and the announcements.
 
@@ -51,6 +52,7 @@ const ANNOUNCEMENT = {
 export interface TranscriptProps extends TurnContext {
   turns: readonly TurnView[];
   history: SessionView;
+  onReadCompaction: ReadCompaction;
   onReadOlder(sessionId: SessionView["sessionId"]): void;
   /** Compaction checkpoints rendered as collapsible timeline Markers. */
   compactions?: readonly CompactionEntry[];
@@ -119,6 +121,7 @@ export function Transcript(props: TranscriptProps) {
   const {
     history,
     onReadOlder,
+    onReadCompaction,
     turns,
     compactions = NO_COMPACTIONS,
     markers = NO_MARKERS,
@@ -174,6 +177,8 @@ export function Transcript(props: TranscriptProps) {
         {afterForkItems.map((entry) =>
           entry.kind === "compaction" ? (
             <CompactionMarker
+              sessionId={context.sessionId}
+              read={onReadCompaction}
               key={entry.compaction.id}
               compaction={entry.compaction}
               connected={context.connected}
@@ -498,6 +503,35 @@ export function Transcript(props: TranscriptProps) {
     }
   }, [history.ownTurnId, lastTurnId, rows]);
 
+  const olderControl = history.olderCursor ? (
+    <div className="absolute inset-x-0 top-2 flex items-center justify-center gap-2">
+      {history.olderError ? (
+        <span role="alert" className="text-xs text-destructive">
+          {t("conversation.history.pageFailed")}
+        </span>
+      ) : null}
+      <Button size="sm" variant="ghost" onClick={requestOlder} disabled={history.loadingOlder || !context.connected}>
+        {t(history.loadingOlder ? "conversation.history.reading" : "conversation.history.older")}
+      </Button>
+    </div>
+  ) : null;
+  if (!turns.length && (history.olderCursor || compactions.length)) {
+    return (
+      <div className="relative flex min-h-0 flex-1 flex-col gap-2 overflow-auto px-4 pt-14">
+        {olderControl}
+        {compactions.map((entry) => (
+          <CompactionMarker
+            key={entry.id}
+            compaction={entry}
+            t={t}
+            sessionId={sessionId}
+            read={onReadCompaction}
+            connected={context.connected}
+          />
+        ))}
+      </div>
+    );
+  }
   if (turns.length === 0) {
     return (
       <div
@@ -558,23 +592,7 @@ export function Transcript(props: TranscriptProps) {
         >
           <PinTurn.Provider value={pin}>
             <div className="relative w-full" style={{ height: rows.getTotalSize() }}>
-              {history.olderCursor ? (
-                <div className="absolute inset-x-0 top-2 flex items-center justify-center gap-2">
-                  {history.olderError ? (
-                    <span role="alert" className="text-xs text-destructive">
-                      {t("conversation.history.pageFailed")}
-                    </span>
-                  ) : null}
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={requestOlder}
-                    disabled={history.loadingOlder || !context.connected}
-                  >
-                    {t(history.loadingOlder ? "conversation.history.reading" : "conversation.history.older")}
-                  </Button>
-                </div>
-              ) : null}
+              {olderControl}
               {rows.getVirtualItems().map((row) => {
                 const index = row.index;
                 const entry = entries[index];
@@ -601,7 +619,14 @@ export function Transcript(props: TranscriptProps) {
                       ? byTurn
                           .get(null)
                           ?.map((c) => (
-                            <CompactionMarker key={c.id} compaction={c} connected={context.connected} t={t} />
+                            <CompactionMarker
+                              sessionId={context.sessionId}
+                              read={onReadCompaction}
+                              key={c.id}
+                              compaction={c}
+                              connected={context.connected}
+                              t={t}
+                            />
                           ))
                       : null}
                     {index === boundary ? boundaryRow : null}
@@ -637,6 +662,8 @@ export function Transcript(props: TranscriptProps) {
                     {boundaryItems.map((entry) =>
                       entry.kind === "compaction" ? (
                         <CompactionMarker
+                          sessionId={context.sessionId}
+                          read={onReadCompaction}
                           key={entry.compaction.id}
                           compaction={entry.compaction}
                           connected={context.connected}

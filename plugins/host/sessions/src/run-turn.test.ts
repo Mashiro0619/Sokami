@@ -615,6 +615,7 @@ test("session, turn, receipt and draft methods are registered", async (t) => {
     "session/getSendReceipt",
     "session/inspectContext",
     "session/list",
+    "session/readCompaction",
     "session/readItem",
     "session/readPage",
     "session/refreshPrompt",
@@ -742,6 +743,61 @@ test("startup marks unfinished sends interrupted without replaying or losing the
     h.events(id).some((e) => e.type === "user.message"),
     false,
   );
+});
+
+test("large timelines paginate by sequence and recover deferred summaries without splitting emoji", async (t) => {
+  const h = await mount(t);
+  const session = h.create(h.addModel());
+  const sessionId = session.id;
+  const summary = "标记🙂汉字".repeat(10000);
+  const entry = newId("itm");
+  let seq = 1;
+  for (let i = 0; i < 180; i++) {
+    const body = JSON.stringify({
+      itemId: i === 179 ? entry : newId("itm"),
+      summary: i === 179 ? summary : "x".repeat(2190),
+      firstKeptSeq: 1,
+      readFiles: ["file"],
+      modifiedFiles: [],
+      promptUsed: "",
+      status: "completed",
+    });
+    h.exec(
+      `INSERT INTO sessions_event(session_id,seq,type,turn_id,created_at,body_json) VALUES('${sessionId}',${++seq},'compaction.completed',NULL,1,'${body}')`,
+    );
+  }
+  let content = h.call("session/subscribe", { sessionId }, "remote_conn", "remote");
+  const latest = content.compactions?.at(-1);
+  assert.equal(latest?.deferred, true);
+  assert.equal(latest?.id, entry);
+  const seen = new Set();
+  for (;;) {
+    assert.ok(Buffer.byteLength(JSON.stringify(content)) < 256 * 1024);
+    for (const c of content.compactions ?? []) {
+      assert.equal(seen.has(c.id), false);
+      seen.add(c.id);
+    }
+    if (!content.olderCursor) break;
+    content = h.call("session/readPage", { sessionId, cursor: content.olderCursor }, "remote_conn", "remote");
+  }
+  assert.equal(seen.size, 180);
+  assert.equal(h.call("session/subscribe", { sessionId, afterSeq: seq }).timelineUnchanged, true);
+  let offset: number | null = 0;
+  const result: string[] = [];
+  while (offset !== null) {
+    const part: { chunk: string; nextOffset: number | null } = h.call("session/readCompaction", {
+      sessionId,
+      itemId: entry,
+      version: seq,
+      offset,
+    });
+    result.push(part.chunk);
+    offset = part.nextOffset;
+  }
+  assert.equal(JSON.parse(result.join("")).summary, summary);
+  assert.throws(() => h.call("session/readCompaction", { sessionId, itemId: entry, version: seq - 1, offset: 0 }), {
+    code: "session.history_stale",
+  });
 });
 
 test("the params schemas hold the documented limits", async (t) => {

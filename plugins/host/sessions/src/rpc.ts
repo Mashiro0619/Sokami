@@ -403,6 +403,16 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
     allowRemote: true,
     handler: ({ sessionId: id, cursor }, call) => sessions.readPage(id, cursor, call.origin),
   });
+  rpc.method("session/readCompaction", {
+    params: z.strictObject({
+      sessionId,
+      itemId,
+      version: z.number().int().positive(),
+      offset: z.number().int().nonnegative(),
+    }),
+    allowRemote: true,
+    handler: (params) => sessions.readCompaction(params),
+  });
   rpc.method("session/readItem", {
     params: readItemSchema,
     allowRemote: true,

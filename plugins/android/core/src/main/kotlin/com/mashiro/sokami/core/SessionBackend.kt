@@ -185,10 +185,13 @@ interface SessionBackend {
     fun clearBannerError()
 }
 
+class HistoryEntryTooLarge : IllegalStateException("History entry exceeds the Android memory limit")
+
 /** Remote-only explicit paging and deferred reads. In-memory items stay scoped to one selected session. */
 interface SessionHistoryReader {
     suspend fun readOlder(sessionId: String, cursor: SessionHistoryCursor): Result<Unit>
     suspend fun readFullItem(sessionId: String, turnId: String, item: ConversationItem.Deferred): Result<Unit>
+    suspend fun readCompaction(sessionId: String, preview: CompactionCheckpoint): Result<CompactionCheckpoint>
 }
 
 object SessionExporter {

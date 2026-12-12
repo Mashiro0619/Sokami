@@ -32,18 +32,37 @@ function joinTurns(older: Entry[], newer: Entry[]) {
   return [...byId.values()];
 }
 
+function mergeTimeline<T>(older: T[] | undefined, moreRecent: T[] | undefined, identity: (e: T) => string | number) {
+  if (!older?.length) return moreRecent;
+  if (!moreRecent?.length) return older;
+  const keep = new Set(moreRecent.map(identity));
+  return [...older.filter((e) => !keep.has(identity(e))), ...moreRecent];
+}
+
 export function prependPage(current: SessionContent, page: SessionContent): SessionContent {
-  const { olderCursor: _old, ...rest } = current;
+  const { olderCursor: _old, turnOffset: _offset, ...rest } = current;
+  const compactions = mergeTimeline(page.compactions, current.compactions, (c) => c.id);
+  const markers = mergeTimeline(page.markers, current.markers, (m) => m.seq);
   return {
     ...rest,
     turns: joinTurns(page.turns, current.turns),
+    ...(page.turnOffset ? { turnOffset: page.turnOffset } : {}),
+    ...(compactions ? { compactions } : {}),
+    ...(markers ? { markers } : {}),
     ...(page.olderCursor ? { olderCursor: page.olderCursor } : {}),
   };
 }
 
 function mergeIncrement(current: SessionContent, delta: SessionContent): SessionContent {
-  const { todos: _old, ...rest } = current;
-  return { ...rest, ...delta, turns: delta.turns.length ? joinTurns(current.turns, delta.turns) : current.turns };
+  const { todos: _old, compactions, markers, ...rest } = current;
+  const { timelineUnchanged, ...updated } = delta;
+  return {
+    ...rest,
+    ...(timelineUnchanged && compactions ? { compactions } : {}),
+    ...(timelineUnchanged && markers ? { markers } : {}),
+    ...updated,
+    turns: delta.turns.length ? joinTurns(current.turns, delta.turns) : current.turns,
+  };
 }
 
 function mergeDelta(previous: ItemDelta | undefined, next: ItemDelta): ItemDelta | undefined {

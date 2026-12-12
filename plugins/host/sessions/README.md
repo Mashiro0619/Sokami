@@ -285,13 +285,14 @@ interface RunningTurn {
 | `session/setModel` | 桌面 `models` / 远程 | `{ sessionId, modelId, protocol?, reasoning }` | `{ session: SessionSummary }` | `session.not_found`、`model.not_found` | 有变化时 `session/updated`、`session/markersUpdated` | 否 |
 | `session/setExecutor` | 桌面 `composer` / 外部执行器插件（仅本地） | `{ sessionId, executor: SessionExecutorRef \| null }` | `{ session: SessionSummary }` | `session.not_found`、`turn.already_running` | 有变化时追加 `session.executor_changed` 并 `session/updated` | 否 |
 | `session/fork` | 桌面 `sessions` / 远程 | `{ sessionId, turnId, cut, workspace? }` | `{ session: SessionSummary }`，新会话的摘要 | `session.not_found`、`turn.not_found`、`turn.not_ended`、`permission.forbidden`（远端外部执行器） | `session/updated`（新会话） | 否 |
-| `session/rewind` | 桌面 `changes` / 远程 | `{ sessionId, throughTurnId }` | `{ removedTurnIds, seq }` | `session.not_found`、`turn.not_found`、`turn.already_running`、`session.compaction_running`、`turn.not_editable`、`permission.forbidden`（远端外部执行器） | 仅回退对话。需要同时恢复文件时由 [Changes](../changes/README.md) 调用内部 `previewRewind` 和 `withCheckpointLock`，持锁期间拒绝启动新轮次、解绑工作树、删除和其他回退，文件恢复记录随回退事件在同一事务提交。追加 `session.rewound` 保留 `throughTurnId` 并抹除后续轮次（严禁跨越 `activeWindowBoundarySeq` 压缩边界），取消缓存保活/预压缩，清理被回退外部执行器状态，发出 `session/rewound`（含 `todos`/`compactions`/`markers`）、`session/updated` 与统计更新 | 否 |
+| `session/rewind` | 桌面 `changes` / 远程 | `{ sessionId, throughTurnId }` | `{ removedTurnIds, seq }` | `session.not_found`、`turn.not_found`、`turn.already_running`、`session.compaction_running`、`turn.not_editable`、`permission.forbidden`（远端外部执行器） | 仅回退对话。需要同时恢复文件时由 [Changes](../changes/README.md) 调用内部 `previewRewind` 和 `withCheckpointLock`，持锁期间拒绝启动新轮次、解绑工作树、删除和其他回退，文件恢复记录随回退事件在同一事务提交。追加 `session.rewound` 保留 `throughTurnId` 并抹除后续轮次（严禁跨越 `activeWindowBoundarySeq` 压缩边界），取消缓存保活/预压缩，清理被回退外部执行器状态，发出 `session/rewound`（含 `todos` 与时间线或 `resync` 标记）、`session/updated` 与统计更新 | 否 |
 | `session/inspectContext` | 桌面 `context` / 远程 | `{ sessionId }` | `ContextInspection`（远端调用自动脱敏宿主绝对路径） | `session.not_found`、`permission.forbidden`（远端外部执行器） | 无 | 否 |
 | `session/compact` | 桌面 `context` / 远程 | `{ sessionId, instructions? }` | `{ compaction: CompactionEntry }` | `session.not_found`、`turn.already_running`、`session.compaction_running`、`permission.forbidden`（远端外部执行器） | `session/compactionUpdated`、`session/contextUsage`、`session/statsUpdated` | 否 |
 | `session/refreshPrompt` | 桌面 `context` / 远程 | `{ sessionId }` | `{ revision, updated }` | `session.not_found`、`turn.already_running`、`session.compaction_running`、`permission.forbidden`（远端外部执行器） | 有变化时追加 `system.snapshot`/`tools.declared` 并推 `session/contextUsage` | 否 |
 | `session/delete` | 桌面 `sessions` / 远程 | `{ sessionId }` | `{}` | `session.not_found` | 有运行中的轮次时先是它的 `item/completed`、`turn/completed`、`session/updated`；最后 `session/removed` | 否 |
 | `session/subscribe` | 桌面及远程 | `{ sessionId, afterSeq? }` | `SessionContent`，含订阅水位、最近一页或有变化的轮次 | `session.not_found`、`session.history_stale`、越界 `-32602` | 无 | 否 |
 | `session/readPage` | 桌面及远程 | `{ sessionId, cursor }` | 更早一页，可能与当前页共享一轮 | `session.not_found`、`session.history_stale` | 无 | 否 |
+| `session/readCompaction` | 桌面及远程 | `{ sessionId, itemId, version, offset }` | `{ chunk, nextOffset }`，按 [时间线规则](../../../docs/subsystems/sessions.md#订阅) 读取延后加载的摘要 | `session.not_found`、`session.history_stale` | 无 | 否 |
 | `session/readItem` | 桌面及远程 | `{ sessionId, turnId, itemId, version, offset }` | `{ chunk, nextOffset }` | `session.not_found`、`session.history_stale` | 无 | 否 |
 | `session/unsubscribe` | 桌面 `sessions` / 远程 | `{ sessionId }` | `{}` | — | 无 | 否 |
 | `turn/start` | 桌面 `composer` / 远程 | `{ operationId?, sessionId, input: { text, attachments? } }` | `{ turnId }` | `session.not_found`、`turn.already_running`、`turn.executor_unavailable`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported`、`permission.forbidden`（远端外部执行器） | [时序表](#一个轮次的时序)的全部通知（外部执行器轮次发射 `executor.*` 增量与条目），前五条先于响应 | 否 |
@@ -303,7 +304,7 @@ interface RunningTurn {
 | `draft/get` | 桌面 `composer` / 远程 | `{ target }` | `DraftRecord` | `session.not_found`、`project.not_found`、`permission.forbidden` | 无 | 否 |
 | `draft/set` | 桌面 `composer` / 远程 | `{ target, text, expectedRevision, attachments? }` | `{ revision }` | 同上及 `draft.conflict` | 已建会话发 `draft/updated` | 否 |
 
-- `session/list`、`session/subscribe` 以及其余返回值不是 Promise 的方法，处理函数是同步的：读出状态与返回之间不让出事件循环（[`rpc` 的规则](../rpc/README.md#服务)）。只有 `session/delete` 与 `turn/interrupt` 的处理函数是异步的。
+- `session/list`、`session/subscribe` 以及其余返回值不是 Promise 的方法，处理函数是同步的：读出状态与返回之间不让出事件循环（[`rpc` 的规则](../rpc/README.md#服务)）。首发、带回执的发送、带异步 Hook 的轮次、压缩、删除与停止可以异步完成。
 - 一次请求在返回之前引发的通知都先于它的响应发出：通知在服务方法里同步写出，响应在处理函数返回之后才写出。
 - 返回里的摘要与同一次调用发出的 `session/updated` 的内容相同。
 - 模型请求失败不是 RPC 错误：`turn/start` 已经成功返回，失败记录在会话里，经 `item/completed` 与 `turn/completed` 到达。
@@ -393,7 +394,7 @@ export type TurnErrorCode = (typeof TurnErrorCode)[keyof typeof TurnErrorCode];
 | `session/statsUpdated` | `ctx.rpc.notifyTopic` | `{ sessionId, stats: SessionStats }`（步/工具/轮次/重试/压缩/自动标题/编辑回退落库后紧随主事件推送；启动补记不发送） |
 | `session/contextUsage` | `ctx.rpc.notifyTopic` | `{ sessionId, usage: ContextUsageSummary }`（六维上下文占用与 `promptOutdated` 状态更新） |
 | `session/compactionUpdated` | `ctx.rpc.notifyTopic` | `{ sessionId, compaction: CompactionEntry }`（手动/阈值/溢出压缩开始、完成或失败时推送） |
-| `session/markersUpdated` | `ctx.rpc.notifyTopic` | `{ sessionId, seq, markers: SessionMarker[] }`（模型或权限模式切换标记更新） |
+| `session/markersUpdated` | `ctx.rpc.notifyTopic` | `{ sessionId, seq, markers: SessionMarker[], resync? }`，标记或回退通知的时间线超过 128 KiB 时带 `resync`，客户端重新订阅该会话 |
 | `session/rewound` | `ctx.rpc.notifyTopic` | `{ sessionId, seq, fromTurnId, removedTurnIds, compactions?, markers?, inheritedTurns?, todos? }`（`session/rewind` 写库后发出，通知客户端裁剪回退的轮次与条目并同步最新 `todos` 投影） |
 
 - `topic` 是 `session:<会话 ID>`。`notify` 发给所有完成握手的连接，`notifyTopic` 发给订阅了这个 `topic` 的连接。

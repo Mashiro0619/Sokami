@@ -715,6 +715,9 @@ export function App() {
       client.onNotification("item/started", (data) => timeline.notify({ method: "item/started", data })),
       client.onNotification("item/completed", (data) => timeline.notify({ method: "item/completed", data })),
       client.onNotification("item/delta", (data) => timeline.notify({ method: "item/delta", data })),
+      client.onNotification("session/markersUpdated", ({ sessionId, resync }) => {
+        if (resync) timeline.rewound(sessionId);
+      }),
       client.onNotification("session/rewound", ({ sessionId }) => {
         historyAnchors.delete(sessionId);
         timeline.rewound(sessionId);

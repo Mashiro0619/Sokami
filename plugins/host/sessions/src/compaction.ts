@@ -1,3 +1,4 @@
+import { previewCompaction } from "./timeline.ts";
 // Auto & Manual Context Compaction:
 // - Dual summary mode:
 //   1. `prefix_replay` when compacting with the session's own model and safely below window capacity
@@ -215,7 +216,7 @@ function notifyCompactionAndStats(
   hasUsage: boolean,
 ): void {
   const topic = sessionTopic(sessionId);
-  rpc.notifyTopic(topic, "session/compactionUpdated", { sessionId, compaction });
+  rpc.notifyTopic(topic, "session/compactionUpdated", { sessionId, compaction: previewCompaction(compaction) });
   if (hasUsage) {
     const stats = store.history.stats(sessionId);
     if (hasSessionStatsActivity(stats)) {

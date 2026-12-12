@@ -192,20 +192,21 @@ object SessionReducer {
     /**
      * Merges an incremental `session/subscribe({ afterSeq })` delta onto an existing [SessionContent]
      * without wiping prior turns when `delta.turns` only contains newly touched turns (or is empty).
-     * Whole-session projections (`compactions`, `markers`, `stats`, `todos`) are always authoritative on `delta`.
+     * The Host explicitly signals when the loaded timeline can be reused. Otherwise even omission clears it.
      */
     fun mergeDeltaContent(
         base: SessionContent,
         delta: SessionContent,
         hasTodosField: Boolean = true,
+        timelineUnchanged: Boolean = false,
     ): SessionContent {
         if (delta.seq < base.seq) return base
         return SessionContent(
             seq = maxOf(base.seq, delta.seq),
             turns = mergeTurnPages(base.turns, delta.turns),
             todos = if (hasTodosField) delta.todos else (delta.todos ?: base.todos),
-            compactions = delta.compactions,
-            markers = delta.markers,
+            compactions = if (timelineUnchanged) base.compactions else delta.compactions,
+            markers = if (timelineUnchanged) base.markers else delta.markers,
             stats = delta.stats,
             readOnlyUnreadable = base.readOnlyUnreadable || delta.readOnlyUnreadable,
             olderCursor = base.olderCursor,
@@ -234,7 +235,20 @@ object SessionReducer {
         page.olderCursor?.let { next ->
             require(next.generation == cursor.generation && next.beforeSeq < cursor.beforeSeq) { "Invalid history page cursor" }
         }
-        return current.copy(turns = mergeTurnPages(page.turns, current.turns), olderCursor = page.olderCursor)
+        return current.copy(
+            turns = mergeTurnPages(page.turns, current.turns),
+            compactions = prependTimeline(page.compactions, current.compactions, { it.id }, { it.afterSeq ?: 0L }),
+            markers = prependTimeline(page.markers, current.markers, { it.seq }, { it.seq }),
+            olderCursor = page.olderCursor,
+        )
+    }
+
+    /** Also used for the on-disk JSON projection. An overlapping row from the live window wins. */
+    fun <T, K> prependTimeline(older: List<T>, current: List<T>, key: (T) -> K, seq: (T) -> Long): List<T> {
+        if (older.isEmpty()) return current
+        val byKey = older.associateByTo(linkedMapOf(), key)
+        current.associateByTo(byKey, key)
+        return byKey.values.sortedBy(seq)
     }
 
     fun expandItem(current: SessionContent, turnId: String, preview: ConversationItem.Deferred, loaded: ConversationItem): SessionContent {

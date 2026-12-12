@@ -143,6 +143,7 @@ function SessionView({
               sessionId={sessionId}
               turns={view.turns}
               history={view}
+              onReadCompaction={main.onReadCompaction}
               onReadOlder={main.onReadOlder}
               onReadItem={main.onReadItem}
               {...(view.compactions === undefined ? {} : { compactions: view.compactions })}

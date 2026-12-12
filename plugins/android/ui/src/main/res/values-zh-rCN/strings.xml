@@ -765,6 +765,8 @@
     <string name="history_earlier">加载更早的消息</string>
     <string name="history_expand">读取完整内容（%1$d 字节）</string>
     <string name="history_loading">正在读取历史…</string>
+    <string name="history_compaction_preview">压缩记录预览</string>
+    <string name="history_compaction_too_large">这条压缩记录超出 Android 内存限制，请在桌面端阅读完整摘要。</string>
     <string name="history_offline">重新连接后可继续读取</string>
     <string name="history_read_failed">无法读取这部分会话内容，请检查连接后重试。</string>
     <string name="drawer_search_offline">离线检索了会话标题和 %1$d 份缓存正文。部分消息可能未缓存。</string>
