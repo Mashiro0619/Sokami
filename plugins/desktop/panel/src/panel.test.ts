@@ -289,6 +289,17 @@ test("shared worktrees share a group, separate roots and standalone sessions do 
   assert.equal(model.tabsSource.getSnapshot().length, 0);
 });
 
+test("legacy tabs for a missing session or a malformed binding cannot fall back to a project", () => {
+  const project = newId("prj");
+  const tabs = [
+    { kind: "file", key: "normal", params: {} },
+    { kind: "file", key: "moved", params: { sessionId: newId("ses") } },
+    { kind: "file", key: "invalid", params: { sessionId: "invalid" } },
+  ];
+  const migrated = splitLegacyLayout({ [project]: { tabs, active: { kind: "file", key: "invalid" } } }, () => null);
+  assert.deepEqual(migrated[project], { tabs: [tabs[0]], active: null });
+});
+
 test("simultaneous windows cannot claim the same slot, and a released slot is reusable", async () => {
   const occupied = new Set<string>();
   const locks = {

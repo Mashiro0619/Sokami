@@ -47,14 +47,17 @@ function completed(transaction: IDBTransaction) {
 
 export function splitLegacyLayout(
   legacy: PersistedPanelLayout,
-  resolve: (projectId: ProjectId | null, sessionId: SessionId) => PanelScopeId,
+  resolve: (projectId: ProjectId | null, sessionId: SessionId) => PanelScopeId | null,
 ): PersistedPanelLayout {
   const groups: Record<string, { tabs: PersistedPanelTab[]; active: PersistedScopeLayout["active"] }> = {};
   for (const [id, group] of Object.entries(legacy)) {
     if (id !== "global" && !isId("prj", id)) continue;
     for (const tab of group.tabs) {
       const sessionId = tab.params.sessionId;
-      const target = isId("ses", sessionId) ? resolve(id === "global" ? null : id, sessionId) : id;
+      // A missing or moved session is never evidence that its file belongs in the main project.
+      const target =
+        sessionId == null ? id : isId("ses", sessionId) ? resolve(id === "global" ? null : id, sessionId) : null;
+      if (target === null) continue;
       groups[target] ??= { tabs: [], active: null };
       const next = groups[target];
       next.tabs.push(tab);
@@ -84,7 +87,7 @@ export class WindowLayouts {
     sessionStorage.setItem(preferredSlotKey, String(slot));
     return { db: await openDatabase(), slot };
   }
-  async load(legacy: () => PersistedPanelLayout): Promise<PersistedPanelLayout> {
+  async load(legacy: () => Promise<PersistedPanelLayout | null>): Promise<PersistedPanelLayout> {
     const { db, slot } = await this.ready;
     const tx = db.transaction("scopes", "readonly");
     const store = tx.objectStore("scopes");
@@ -97,9 +100,13 @@ export class WindowLayouts {
       if (row.success) out[row.data.id] = row.data.layout;
     }
     if (slot === 0 && !imported.result) {
+      // Never hold a database transaction open across a network read. Retry an unavailable legacy
+      // source at the next launch without touching existing local layouts.
+      const saved = await legacy();
+      if (saved === null) return out;
       const migrate = db.transaction("scopes", "readwrite");
       const target = migrate.objectStore("scopes");
-      for (const [id, layout] of Object.entries(legacy())) {
+      for (const [id, layout] of Object.entries(saved)) {
         if (out[id]) continue;
         out[id] = layout;
         target.put({ id, layout }, [slot, id]);

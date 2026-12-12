@@ -249,34 +249,48 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     };
   });
 
-  // Import the former shared setting once. All subsequent writes target a single window/workspace pair.
+  // Only the initial import in the primary window depends on Host settings and workspace identities.
   let loaded = true;
-  let hydrating = false;
-  const tryHydrate = () => {
-    if (hydrating) return;
+  const importReady = Promise.withResolvers<void>();
+  const readLegacy = async () => {
+    if (!loaded) return null;
+    const check = () => {
+      const legacy = layoutSetting.getSnapshot();
+      if (
+        settings.status.getSnapshot() === "failed" ||
+        (legacy && (Object.keys(legacy).length === 0 || sessions.listStateSource.getSnapshot().status !== "loading"))
+      )
+        importReady.resolve();
+    };
+    const offSettings = settings.status.subscribe(check);
+    const offSessions = sessions.listStateSource.subscribe(check);
+    check();
+    await importReady.promise;
+    offSettings();
+    offSessions();
+    if (!loaded) return null;
     const legacy = layoutSetting.getSnapshot();
-    if (
-      legacy === undefined ||
-      (Object.keys(legacy).length > 0 && sessions.listStateSource.getSnapshot().status === "loading")
-    )
-      return;
-    hydrating = true;
-    void layouts
-      .load(() => splitLegacyLayout(legacy, scopeIdFor))
-      .then((saved) => {
-        if (!loaded) return;
-        model.hydrateLayout(saved);
-        if (projects.status === "ready") model.pruneProjects(new Set(projects.list().map((project) => project.id)));
-      })
-      .catch((error) => {
-        if (!loaded) return;
-        layoutError(error);
-        model.hydrateLayout(legacy);
-      });
+    if (!legacy || (Object.keys(legacy).length > 0 && sessions.listStateSource.getSnapshot().status !== "ready")) {
+      layoutError(new Error("Legacy settings or session identities unavailable, deferring layout migration"));
+      return null;
+    }
+    return splitLegacyLayout(legacy, (projectId, sessionId) => {
+      const summary = sessions.get(sessionId);
+      return summary?.projectId === projectId ? panelScopeId(projectId, sessionId, summary.worktree?.id) : null;
+    });
   };
-  tryHydrate();
-  ctx.effect(() => layoutSetting.subscribe(tryHydrate));
-  ctx.effect(() => sessions.listStateSource.subscribe(tryHydrate));
+  void layouts
+    .load(readLegacy)
+    .then((saved) => {
+      if (!loaded) return;
+      model.hydrateLayout(saved);
+      if (projects.status === "ready") model.pruneProjects(new Set(projects.list().map((project) => project.id)));
+    })
+    .catch((error) => {
+      if (!loaded) return;
+      layoutError(error);
+      model.hydrateLayout({});
+    });
   host.onNotification("session/removed", ({ sessionId }) => {
     model.removeScope(sessionId);
     asideOpenByScope.delete(sessionId);
@@ -287,6 +301,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const detectingStore = createStore<boolean>(false);
   ctx.effect(() => () => {
     loaded = false;
+    importReady.resolve();
   });
 
   const refreshIdes = (refresh = false): void => {
