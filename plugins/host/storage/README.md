@@ -130,6 +130,8 @@ CREATE TABLE IF NOT EXISTS storage_migration (
 - 这张表由 `storage` 在打开数据库后直接建立，不经过 `migrate`。它自己的结构版本记在同一张表里，`plugin` 为 `storage`，v0.1 是 `1`。
 - 别的插件不读写这张表。
 
+`storage_meta` 存放数据库的键值元数据。用户在[桌面数据迁移](../../../apps/desktop/README.md#迁移和清理)时选择清理旧数据，迁移程序会在目标库的离线副本写入 `home_transfer_id`。它是这次复制的唯一标识，供启动后核对目标库。新建空库不生成该标识，后续迁移选择清理旧数据时生成新值。
+
 `storage` 没有设置键、没有 RPC 方法、不发事件。
 
 ## 配置

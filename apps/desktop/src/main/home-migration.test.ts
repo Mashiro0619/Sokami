@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import {
+  copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmdirSync,
   rmSync,
   symlinkSync,
@@ -34,6 +37,8 @@ function setup(t: TestContext, legacy = false) {
   mkdirSync(join(sourceHome, "data"));
   const db = new DatabaseSync(join(sourceHome, "data", "sokami.db"));
   db.exec("CREATE TABLE storage_migration(plugin TEXT PRIMARY KEY,version INTEGER,applied_at INTEGER)");
+  db.exec("CREATE TABLE storage_meta(key TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL) STRICT");
+  db.exec("CREATE TABLE work(id INTEGER PRIMARY KEY, content TEXT); INSERT INTO work VALUES(1,'kept')");
   db.close();
   mkdirSync(join(sourceHome, "credentials", "models"), { recursive: true });
   writeFileSync(join(sourceHome, "credentials", "models", "crd_1"), Buffer.from("encrypted").toString("base64"));
@@ -88,6 +93,95 @@ test("unknown files, legacy registration and source changes all prevent automati
   writeFileSync(sentinel, "mine");
   assert.equal(removableHome(fresh.options.sourceHome, fresh.options.sourceElectron), undefined);
   assert.equal(readFileSync(sentinel, "utf8"), "mine");
+});
+
+test("source cleanup requires the transferred database even when a new empty database can boot", async (t) => {
+  for (const scenario of [
+    "missing",
+    "recreated",
+    "corrupt",
+    "cleared",
+    "changed-proof",
+    "replaced-source",
+    "replaced-source-db",
+    "old-transfer",
+  ]) {
+    const { base, options, boot } = setup(t);
+    await migrateHomeDirectory(options);
+    const paths = boot();
+    const source = join(options.sourceHome, "data", "sokami.db");
+    const target = join(options.targetHome, "data", "sokami.db");
+    const original = readFileSync(source);
+    const progress = join(options.targetElectron, "home-transfer.json");
+    if (scenario === "missing") rmSync(target);
+    if (scenario === "recreated") {
+      renameSync(target, join(base, "detached.db"));
+      const db = new DatabaseSync(target);
+      db.exec("CREATE TABLE storage_migration(plugin TEXT PRIMARY KEY,version INTEGER,applied_at INTEGER)");
+      db.exec("CREATE TABLE storage_meta(key TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL) STRICT");
+      db.exec("CREATE TABLE work(id INTEGER PRIMARY KEY, content TEXT)");
+      db.close();
+    }
+    if (scenario === "corrupt") writeFileSync(target, "broken");
+    if (scenario === "cleared" || scenario === "changed-proof") {
+      // Same path and file identity, valid SQLite schema, but unrelated contents.
+      const db = new DatabaseSync(target);
+      db.exec("DELETE FROM work");
+      db.exec(scenario === "cleared" ? "DELETE FROM storage_meta" : "UPDATE storage_meta SET value='other'");
+      db.close();
+    }
+    if (scenario === "replaced-source") {
+      const aside = join(base, "source-original");
+      renameSync(options.sourceHome, aside);
+      cpSync(aside, options.sourceHome, { recursive: true });
+    }
+    if (scenario === "replaced-source-db") {
+      const aside = join(base, "source-original.db");
+      renameSync(source, aside);
+      copyFileSync(aside, source);
+    }
+    if (scenario === "old-transfer") {
+      const record = JSON.parse(readFileSync(progress, "utf8"));
+      delete record.proof;
+      writeFileSync(progress, JSON.stringify(record));
+    }
+    await assert.rejects(
+      finishHomeMigration(paths, async () => {}),
+      /verify_failed/,
+      scenario,
+    );
+    assert.deepEqual(readFileSync(source), original, scenario);
+    assert.ok(existsSync(join(options.sourceHome, "credentials", "models", "crd_1")), scenario);
+    const record = JSON.parse(readFileSync(progress, "utf8"));
+    assert.equal(record.phase, scenario === "old-transfer" ? "retained" : "awaiting_boot", scenario);
+    if (scenario === "old-transfer") {
+      assert.equal(record.removeOld, false);
+      await finishHomeMigration(paths, async () => assert.fail("must not reconsider a legacy cleanup"));
+      assert.deepEqual(readFileSync(source), original);
+    }
+  }
+});
+
+test("legitimate writes in the migrated WAL retain the proof and the original content", async (t) => {
+  const { options, boot } = setup(t);
+  await migrateHomeDirectory(options);
+  const paths = boot();
+  const target = join(options.targetHome, "data", "sokami.db");
+  const db = new DatabaseSync(target);
+  try {
+    db.exec("PRAGMA journal_mode=WAL; INSERT INTO work VALUES(2,'new')");
+    await finishHomeMigration(paths, async () => {});
+    assert.equal(existsSync(options.sourceHome), false);
+    assert.deepEqual(
+      db
+        .prepare("SELECT content FROM work ORDER BY id")
+        .all()
+        .map((row) => row.content),
+      ["kept", "new"],
+    );
+  } finally {
+    db.close();
+  }
 });
 
 test("regular folders containing unrelated data get a child directory, even with a lookalike database", (t) => {

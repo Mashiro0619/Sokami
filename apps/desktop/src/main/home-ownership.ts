@@ -87,7 +87,21 @@ export function registerHome(root: string, electron: string, createdByMigration 
   return owner;
 }
 
-export function isSokamiDatabase(root: string, verify = false): boolean {
+const TRANSFER_KEY = "home_transfer_id";
+
+/** Only the checked staging copy is opened for writing, while both Hosts are stopped. */
+export function stampStagedDatabase(staging: string, transferId: string): void {
+  const db = new DatabaseSync(join(staging, "data", "sokami.db"), { allowExtension: false });
+  try {
+    db.prepare(
+      "INSERT INTO storage_meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+    ).run(TRANSFER_KEY, transferId);
+  } finally {
+    db.close();
+  }
+}
+
+export function isSokamiDatabase(root: string, verify = false, transferId?: string): boolean {
   const folder = join(root, "data");
   const file = join(folder, "sokami.db");
   try {
@@ -95,6 +109,11 @@ export function isSokamiDatabase(root: string, verify = false): boolean {
     const db = new DatabaseSync(file, { readOnly: true, allowExtension: false });
     try {
       if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='storage_migration'").get())
+        return false;
+      if (
+        transferId !== undefined &&
+        db.prepare("SELECT value FROM storage_meta WHERE key=?").get(TRANSFER_KEY)?.value !== transferId
+      )
         return false;
       return !verify || db.prepare("PRAGMA quick_check(1)").get()?.quick_check === "ok";
     } finally {
