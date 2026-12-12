@@ -194,6 +194,15 @@ class AppPhase6UnitTest {
     )
 
     @Test
+    fun filenamesReflectTheJpegSentToTheModel() {
+        assertEquals("20.jpg", AttachmentMediaLoader.jpegFilename("20.png"))
+        assertEquals("示例.v2.jpg", AttachmentMediaLoader.jpegFilename("照片/示例.v2.HEIC"))
+        assertEquals("input.JPEG", AttachmentMediaLoader.jpegFilename("input.JPEG"))
+        assertEquals("preview.jpg", AttachmentMediaLoader.jpegFilename("preview"))
+        assertEquals("image.jpg", AttachmentMediaLoader.jpegFilename(".webp"))
+    }
+
+    @Test
     fun removingAnInFlightRemoteAttachmentCancelsItsTransferAndKeepsTheText() = runTest {
         var cancelled = false
         var started = false

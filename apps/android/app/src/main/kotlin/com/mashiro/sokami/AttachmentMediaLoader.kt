@@ -81,25 +81,33 @@ object AttachmentMediaLoader {
             } ?: return null
 
             val oriented = applyExifOrientation(decoded, orientation)
-            val scaled = if (oriented.width > MAX_IMAGE_DIM || oriented.height > MAX_IMAGE_DIM) {
-                val ratio = minOf(MAX_IMAGE_DIM.toFloat() / oriented.width, MAX_IMAGE_DIM.toFloat() / oriented.height)
-                Bitmap.createScaledBitmap(
-                    oriented,
-                    (oriented.width * ratio).toInt().coerceAtLeast(1),
-                    (oriented.height * ratio).toInt().coerceAtLeast(1),
-                    true,
-                )
-            } else {
-                oriented
+            var scaled = oriented
+            try {
+                if (oriented.width > MAX_IMAGE_DIM || oriented.height > MAX_IMAGE_DIM) {
+                    val ratio = minOf(MAX_IMAGE_DIM.toFloat() / oriented.width, MAX_IMAGE_DIM.toFloat() / oriented.height)
+                    scaled = Bitmap.createScaledBitmap(
+                        oriented,
+                        (oriented.width * ratio).toInt().coerceAtLeast(1),
+                        (oriented.height * ratio).toInt().coerceAtLeast(1),
+                        true,
+                    )
+                }
+                encodeBitmapAsAttachment(scaled, displayName)
+            } finally {
+                if (scaled !== oriented) scaled.recycle()
+                if (oriented !== decoded) oriented.recycle()
+                decoded.recycle()
             }
-            val att = encodeBitmapAsAttachment(scaled, displayName)
-            if (scaled !== oriented) scaled.recycle()
-            if (oriented !== decoded) oriented.recycle()
-            decoded.recycle()
-            att
         }.getOrNull()
 
-    fun encodeBitmapAsAttachment(bmp: Bitmap, displayName: String): ChatAttachment? {
+    internal fun jpegFilename(displayName: String): String {
+        val name = displayName.substringAfterLast('/').substringAfterLast('\\').trim()
+        val stem = name.substringBeforeLast('.').trimEnd('.', ' ')
+        if (stem.isBlank()) return "image.jpg"
+        return if (name.endsWith(".jpg", true) || name.endsWith(".jpeg", true)) name else "$stem.jpg"
+    }
+
+    private fun encodeBitmapAsAttachment(bmp: Bitmap, displayName: String): ChatAttachment? {
         val needsFlatten = bmp.hasAlpha()
         val source: Bitmap = if (needsFlatten) {
             Bitmap.createBitmap(bmp.width, bmp.height, Bitmap.Config.ARGB_8888).also { flat ->
@@ -115,10 +123,9 @@ object AttachmentMediaLoader {
         try {
             for (quality in intArrayOf(82, 68, 52)) {
                 val out = ByteArrayOutputStream()
-                source.compress(Bitmap.CompressFormat.JPEG, quality, out)
-                val bytes = out.toByteArray()
-                if (bytes.size <= MAX_ATTACHMENT_BYTES) {
-                    encodedBytes = bytes
+                if (!source.compress(Bitmap.CompressFormat.JPEG, quality, out)) continue
+                if (out.size() in 1..MAX_ATTACHMENT_BYTES) {
+                    encodedBytes = out.toByteArray()
                     break
                 }
             }
@@ -128,7 +135,7 @@ object AttachmentMediaLoader {
         val finalBytes = encodedBytes ?: return null
         return ChatAttachment(
             id = UUID.randomUUID().toString(),
-            filename = displayName,
+            filename = jpegFilename(displayName),
             mimeType = "image/jpeg",
             base64Data = Base64.encodeToString(finalBytes, Base64.NO_WRAP),
             sizeBytes = finalBytes.size,
