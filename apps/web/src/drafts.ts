@@ -129,6 +129,8 @@ export function createWebDrafts(origin: string, storage: () => DraftStorage, war
     }
   }
   return {
+    origin,
+    warn,
     read,
     refresh,
     save,

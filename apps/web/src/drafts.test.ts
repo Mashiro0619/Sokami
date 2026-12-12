@@ -4,6 +4,7 @@ import { newId } from "@sokami/contracts";
 import type { DraftRecord } from "@sokami/host-sessions/protocol";
 import { createWebDrafts, webDraftText } from "./drafts.ts";
 import type { SokamiRemoteClient } from "./rpc-client.ts";
+import type { StoredUpload, UploadStore } from "./upload-store.ts";
 import { createWebUploads } from "./uploads.ts";
 
 function setup() {
@@ -84,6 +85,67 @@ test("file reservations stay on their own draft, block partial attachments and r
   await transfers.add("new:b", [new File(["12345678"], "large.txt", { type: "text/plain" })]);
   assert.equal(transfers.snapshot()[0]?.problem, "upload.limit");
   assert.equal(drafts.read("new:b").text, "other");
+});
+
+test("an interrupted upload recovers the actual device file, and confirmed send and removal release its backup", async () => {
+  const { make, errors } = setup();
+  const stored = new Map<string, StoredUpload>();
+  const storage: UploadStore = {
+    async list() {
+      return [...stored.values()];
+    },
+    async put(row) {
+      stored.set(row.id, row);
+    },
+    async remove(id) {
+      stored.delete(id);
+    },
+  };
+  let fail = true;
+  const peer = {
+    async request(method: string) {
+      if (method === "resource/uploadLimits")
+        return {
+          mimeTypes: ["text/plain"],
+          maxBytes: 9,
+          maxTotalBytes: 20,
+          maxFiles: 3,
+          chunkBytes: 9,
+          filenameMaxLength: 20,
+        };
+      if (method === "resource/beginUpload") return { uploadId: "temp" };
+      if (method === "resource/cancelUpload") return {};
+      if (fail) throw new Error("lost connection");
+      return {
+        nextOffset: 4,
+        resource: { id: newId("res"), kind: "file", sizeBytes: 4, filename: "x.txt", mimeType: "text/plain" },
+      };
+    },
+  } as Pick<SokamiRemoteClient, "request">;
+  const first = createWebUploads(make(), storage);
+  await first.connect(peer);
+  const file = new File(["data"], "x.txt", { type: "text/plain" });
+  await first.add("new:p1", [file, file]);
+  assert.equal(stored.size, 2);
+  first.connect(null);
+  const restored = make();
+  const uploads = createWebUploads(restored, storage);
+  await uploads.connect(peer);
+  const [a, b] = uploads.snapshot();
+  assert.ok(a && b);
+  assert.equal(await a.file.text(), "data");
+  assert.equal(a.key, "new:p1");
+  assert.equal(a.problem, "upload.failed");
+  uploads.cancel(b.id);
+  assert.equal(stored.size, 1);
+  fail = false;
+  await uploads.retry(a.id);
+  assert.equal(restored.read("new:p1").attachments.length, 1);
+  assert.equal(stored.size, 1);
+  restored.sent("new:p1", restored.read("new:p1"));
+  assert.equal(stored.size, 0);
+  uploads.connect(null);
+  assert.deepEqual(errors, []);
 });
 
 test("unsent new drafts remain local to one project and one host", () => {
