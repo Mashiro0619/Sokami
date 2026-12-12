@@ -10,7 +10,7 @@
 | [会话](sessions.md) | 会话、轮次、步骤、条目；会话事件及其字段；发送、停止、失败与重试、退出与重开；事务边界；订阅与通知的时序；上下文的构成；自动标题；草稿 | Host `sessions`；桌面 `sessions`、`conversation`、`composer` |
 | [模型层](models.md) | 模型服务与模型；思考强度；请求入口与流事件；适配器；助手输出与 `replay`；历史与换模型；错误分类；超时与重试；连接检查；用量 | Host `models`、`model-pi-ai`；桌面 `models` |
 | [桌面 GUI](desktop-gui.md) | 界面的三层；插槽；组件拿数据的通道；store 与客户端模型；命令与快捷键；词典；v0.1 的插槽表 | 全部桌面 GUI 插件；`packages/store`、`packages/ui-desktop` |
-| [安全](security.md) | 信任边界；渲染进程基线；内容安全策略；preload 接口；凭据；依赖；网络 | `apps/desktop`；桌面 `native`、`conversation`；Host `credentials`、`logger` |
+| [安全](security.md) | [各执行入口的权限与隔离](security.md#执行入口与隔离)、渲染进程、IPC、凭据与网络 | `apps/desktop`、`apps/host`、Host `permissions`、`sandbox`、`credentials`、`plugin-manager` |
 
 ## 什么写在这里，什么写在插件的 README
 

@@ -4,6 +4,8 @@
 
 依赖的服务：`storage`、`rpc`、`credentials`、`settings`。
 
+一个模型服务可以配置多个模型，共用服务的认证设置。每个服务至多保存一份本地 API Key 引用，可另设一个环境变量名。请求优先读本地密文，没有本地引用才查该变量。解密失败或配置的环境变量没有值时返回凭据错误。两者都未设置时，交给适配器处理无需 Key 的服务。见[取用顺序](src/requests.ts)。
+
 本插件不认识任何协议，也不发 HTTP 请求：它保存配置、取凭据、按协议找到适配器并把调用交给它。配置对象、流事件、`AssistantOutput`、错误分类的含义见[模型层](../../../docs/subsystems/models.md)，这里写签名和每个方法的行为。
 
 ## 服务
@@ -194,7 +196,7 @@ type ModelPatch = Partial<Omit<ModelInput, "providerId">>;
 | `apiKey` | 步骤 | 中途失败 |
 |---|---|---|
 | 省略 | 读行并检查，改行 | — |
-| 字符串 | 读行并检查；生成一个新的 `crd_` ID，`await ctx.credentials.set(新 ID, Key)`；改行（`credential_id` 换成新 ID，`key_hint` 换成新的）；`await ctx.credentials.delete(旧 ID)` | `set` 失败：什么都没变，错误原样上抛。改行失败：删掉新凭据，抛出原错误，旧 Key 仍然有效。删旧凭据失败：修改已经生效，照常返回，记一条 `warn`（`stale credential not deleted`，带凭据 ID）；留下的密文文件没有记录引用，不会被用到 |
+| 字符串 | 校验合并后的配置，写入新凭据，再提交引用变更和旧凭据回收记录 | 提交前失败时保留旧引用，清理未引用的新密文。提交后回收旧密文失败时发出警告，保留回收记录待重试。 |
 | `null` | 校验合并后的配置，提交清空凭据引用和回收记录，通知后删除旧密文 | 校验或事务失败时原凭据仍可用。回收失败会记录警告，下一次启动时重试。 |
 
 迁移 0006 新增 `models_credential_cleanup(credential_id TEXT PRIMARY KEY)`。写新密文前先登记 ID，提交服务引用时在同一事务撤销登记，旧 ID 同时进入回收表。插件启动时只重试表中的未引用 ID，成功后移除记录。
