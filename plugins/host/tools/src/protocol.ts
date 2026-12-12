@@ -121,6 +121,8 @@ export interface ToolResult {
   details?: JsonObject;
   /** Offloaded resource IDs when output exceeded inline budget. */
   resourceIds?: ResourceId[];
+  /** Immutable text backing the compact preview. The handle survives forks of this event. */
+  outputRef?: { resourceId: ResourceId; handleId: string; sha256: string };
   truncated?: boolean;
   /** Explicit terminal outcome when not inferred from `isError`. */
   outcome?: "completed" | "error" | "interrupted" | "denied";
@@ -204,19 +206,7 @@ export type ToolErrorCode = (typeof ToolErrorCode)[keyof typeof ToolErrorCode];
 
 /** Optional lossless FTS5 tool-output indexer registered by `@sokami/host-search`. */
 export interface ToolOutputIndexer {
-  indexToolOutput(input: {
-    readonly handleId: string;
-    readonly sessionId: SessionId;
-    readonly toolName: string;
-    readonly callId: string;
-    readonly text: string;
-    readonly createdAt: number;
-  }): {
-    readonly handleId: string;
-    readonly totalBytes: number;
-    readonly chunkCount: number;
-    readonly shapeDigest: string | null;
-  };
+  describeOutput(text: string): string | null;
   hasLostBet(sessionId: SessionId, toolKey: string): boolean;
   markLostBet(sessionId: SessionId, toolKey: string): void;
 }

@@ -24,6 +24,8 @@ export interface OffloadOptions {
   sessionId: SessionId;
   toolName: string;
   callId: string;
+  turnId: string;
+  stepId: string;
   maxBytes?: number;
   maxLines?: number;
 }
@@ -136,80 +138,19 @@ export async function applyOutputBudget(result: ToolResult, options: OffloadOpti
   const fullText = textParts.map((part) => part.text).join("\n");
   const fullBytes = Buffer.byteLength(fullText, "utf8");
 
-  // Losslessly index any sizable non-exempt tool output (> 4096 B) into SQLite FTS5 + indent line_units
-  // so models can search chunks via `tool_output_search` and post-compaction MMR recall recovers exact details.
-  let indexedHandleId: string | undefined;
-  let shapeDigest: string | null = null;
-  const isExempt = INDEX_EXEMPT_TOOLS.has(options.toolName);
-  const lostBetActive =
-    !isExempt &&
-    options.outputIndexer !== undefined &&
-    options.outputIndexer.hasLostBet(options.sessionId, options.toolName);
+  const indexer =
+    !INDEX_EXEMPT_TOOLS.has(options.toolName) && fullBytes > FTS_INDEX_TRIGGER_BYTES
+      ? options.outputIndexer
+      : undefined;
+  const ordinary = truncateTextHeadTail(fullText, maxBytes, maxLines);
+  if (!ordinary.truncated && !indexer) return result;
 
-  if (!isExempt && options.outputIndexer !== undefined && fullBytes > FTS_INDEX_TRIGGER_BYTES) {
-    try {
-      const digest = createHash("sha256").update(`${options.sessionId}:${options.callId}`).digest("hex").slice(0, 16);
-      const handleId = `out_${digest}`;
-      const indexed = options.outputIndexer.indexToolOutput({
-        handleId,
-        sessionId: options.sessionId,
-        toolName: options.toolName,
-        callId: options.callId,
-        text: fullText,
-        createdAt: Date.now(),
-      });
-      indexedHandleId = indexed.handleId;
-      shapeDigest = indexed.shapeDigest;
-    } catch {
-      // Best-effort indexing; never block tool result delivery.
-    }
-  }
-
-  // When an output > 4 KiB was losslessly indexed:
-  // - If Lost-Bet breaker is active for `(sessionId, toolName)`, pass outputs <= 16 KiB through intact!
-  // - Otherwise, replace the inline payload with a compact shape digest + short head/tail preview + `tool_output_search` handle.
-  const effectiveMaxBytes =
-    indexedHandleId !== undefined
-      ? lostBetActive
-        ? Math.min(maxBytes, LOST_BET_PASSTHROUGH_CAP_BYTES)
-        : Math.min(maxBytes, COMPACT_INDEXED_PREVIEW_BYTES)
-      : maxBytes;
-  const effectiveMaxLines =
-    indexedHandleId !== undefined && !lostBetActive ? Math.min(maxLines, COMPACT_INDEXED_PREVIEW_LINES) : maxLines;
-
-  const { preview, truncated, totalBytes, totalLines } = truncateTextHeadTail(
-    fullText,
-    effectiveMaxBytes,
-    effectiveMaxLines,
-  );
-  if (!truncated) {
-    if (indexedHandleId !== undefined) {
-      const footer = `\n\n[Indexed ${totalBytes} bytes (${totalLines} lines) as handleId="${indexedHandleId}"${lostBetActive ? " (Lost-Bet passthrough)" : ""} for tool_output_search.]`;
-      const nonTextParts = result.content.filter((part) => part.type !== "text");
-      return {
-        ...result,
-        content: [{ type: "text", text: `${fullText}${footer}` }, ...nonTextParts],
-      };
-    }
-    return result;
-  }
-
+  // Only advertise an output handle after its immutable bytes have been stored. FTS is rebuilt from committed events.
   const resourceIds = [...(result.resourceIds ?? [])];
-  const hintParts: string[] = [];
-  if (shapeDigest !== null) {
-    hintParts.push(`Shape digest:\n${shapeDigest}`);
-  }
-  if (indexedHandleId !== undefined) {
-    hintParts.push(
-      `Indexed losslessly as handleId="${indexedHandleId}". Call tool_output_search({ handleId: "${indexedHandleId}", query: "..." }) to search or omit query/set offset to page sequentially.`,
-    );
-  }
-
-  // Only offload to resource blob store when exceeding the standard inline budget (`maxBytes` / `maxLines`) or when unindexed.
-  const exceedsStandardBudget = fullBytes > maxBytes || totalLines > maxLines;
-  if (options.resources !== undefined && (exceedsStandardBudget || indexedHandleId === undefined)) {
+  let saved: Awaited<ReturnType<ResourceService["createFromBuffer"]>> | undefined;
+  if (options.resources) {
     try {
-      const saved = await options.resources.createFromBuffer({
+      saved = await options.resources.createFromBuffer({
         data: Buffer.from(fullText, "utf8"),
         kind: "tool_output",
         mimeType: "text/plain; charset=utf-8",
@@ -217,20 +158,51 @@ export async function applyOutputBudget(result: ToolResult, options: OffloadOpti
         sessionId: options.sessionId,
       });
       resourceIds.push(saved.id);
-      hintParts.push(
-        `Full output saved as resourceId="${saved.id}". Call read({ resourceId: "${saved.id}", offset, limit }) to inspect raw lines.`,
-      );
     } catch {
-      // Keep truncated preview even if offloading fails.
+      // The normal inline budget still applies. Never shrink a recoverable result to an index-only preview.
     }
   }
-
-  const note = `\n\n[Output truncated: ${totalBytes} bytes (${totalLines} lines).${hintParts.length > 0 ? `\n${hintParts.join("\n")}` : ""}]`;
-  const nonTextParts = result.content.filter((part) => part.type !== "text");
+  if (!saved && !ordinary.truncated) return result;
+  const hints: string[] = [];
+  let outputRef: ToolResult["outputRef"];
+  let display = ordinary;
+  if (saved && indexer) {
+    const digest = createHash("sha256")
+      .update(JSON.stringify([options.sessionId, options.turnId, options.stepId, options.callId, saved.sha256]))
+      .digest("hex")
+      .slice(0, 32);
+    const handleId = `out_${digest}`;
+    outputRef = { handleId, resourceId: saved.id, sha256: saved.sha256 };
+    const lostBet = indexer.hasLostBet(options.sessionId, options.toolName);
+    display = truncateTextHeadTail(
+      fullText,
+      Math.min(maxBytes, lostBet ? LOST_BET_PASSTHROUGH_CAP_BYTES : COMPACT_INDEXED_PREVIEW_BYTES),
+      lostBet ? maxLines : Math.min(maxLines, COMPACT_INDEXED_PREVIEW_LINES),
+    );
+    if (display.truncated) {
+      const shape = indexer.describeOutput(fullText);
+      if (shape) hints.push(`Shape digest:\n${shape}`);
+    }
+    hints.push(
+      `Use tool_output_search with handleId="${handleId}" and query or byte offset.${lostBet && !display.truncated ? " (Lost-Bet passthrough)" : ""}`,
+    );
+  }
+  if (saved) {
+    hints.push(
+      `Full output saved as resourceId="${saved.id}". Call read({ resourceId: "${saved.id}", offset, limit }) to inspect raw lines.`,
+    );
+  } else {
+    hints.push("Full output could not be saved. Omitted content is unavailable.");
+  }
+  const note = `\n\n[Output${display.truncated ? " truncated" : ""}: ${display.totalBytes} bytes (${display.totalLines} lines).\n${hints.join("\n")}]`;
   return {
     ...result,
-    content: [{ type: "text", text: `${preview}${note}` }, ...nonTextParts],
-    truncated: true,
+    content: [
+      { type: "text", text: `${display.preview}${note}` },
+      ...result.content.filter((part) => part.type !== "text"),
+    ],
+    ...(display.truncated ? { truncated: true } : {}),
+    ...(outputRef ? { outputRef } : {}),
     ...(resourceIds.length > 0 ? { resourceIds } : {}),
   };
 }

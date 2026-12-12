@@ -167,6 +167,7 @@ export type NewEvent =
         isError: boolean;
         truncated?: boolean;
         resourceIds?: ResourceId[];
+        outputRef?: { resourceId: ResourceId; handleId: string; sha256: string };
         details?: JsonObject;
         durationMs: number;
         outcome: "completed" | "error" | "interrupted" | "denied";
@@ -720,6 +721,13 @@ const eventSchema: z.ZodType<NewEvent> = z.discriminatedUnion("type", [
       isError: z.boolean(),
       truncated: z.boolean().exactOptional(),
       resourceIds: z.array(resourceId).exactOptional(),
+      outputRef: z
+        .strictObject({
+          resourceId,
+          handleId: z.string().regex(/^out_[0-9a-f]{32}$/),
+          sha256: z.string().regex(/^[0-9a-f]{64}$/),
+        })
+        .exactOptional(),
       details: jsonObject.exactOptional(),
       durationMs: z.number(),
       outcome: z.enum(["completed", "error", "interrupted", "denied"]),

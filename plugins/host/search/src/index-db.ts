@@ -20,7 +20,7 @@ import {
 } from "./text.ts";
 
 export const SEARCH_DB_APPLICATION_ID = 0x534b4d53; // "SKMS"
-export const SEARCH_DB_SCHEMA_VERSION = 7;
+export const SEARCH_DB_SCHEMA_VERSION = 8;
 export const TOOL_OUTPUT_REPLACE_TRIGGER_BYTES = 4096;
 export const TOOL_OUTPUT_CAP_BYTES = 16_384;
 const ORDERED_LINE_BACK_BYTES = 512;
@@ -91,6 +91,17 @@ export interface RawHitRow {
   score: number;
 }
 
+const TOOL_OUTPUT_TABLE = `CREATE TABLE IF NOT EXISTS search_tool_outputs (
+  handle_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  tool_name TEXT NOT NULL,
+  call_id TEXT NOT NULL,
+  total_bytes INTEGER NOT NULL,
+  raw_text TEXT NOT NULL,
+  shape_digest TEXT,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (session_id, handle_id)
+);`;
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS search_meta (
   key TEXT PRIMARY KEY,
@@ -130,16 +141,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search_docs_trigram USING fts5(
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS search_docs_vocab USING fts5vocab(search_docs, row);
 
-CREATE TABLE IF NOT EXISTS search_tool_outputs (
-  handle_id TEXT PRIMARY KEY,
-  session_id TEXT NOT NULL,
-  tool_name TEXT NOT NULL,
-  call_id TEXT NOT NULL,
-  total_bytes INTEGER NOT NULL,
-  raw_text TEXT NOT NULL,
-  shape_digest TEXT,
-  created_at INTEGER NOT NULL
-);
+${TOOL_OUTPUT_TABLE}
 CREATE INDEX IF NOT EXISTS idx_search_tool_outputs_session ON search_tool_outputs(session_id, created_at);
 
 CREATE TABLE IF NOT EXISTS search_tool_chunks_raw (
@@ -291,7 +293,10 @@ export class SearchIndexDb {
     }
     this.db = this.openOrRecreate();
     this.prepareStatements();
-    if (this.getMeta("backfill_state") !== "complete") {
+    if (
+      this.getMeta("backfill_state") !== "complete" ||
+      this.db.prepare("SELECT 1 FROM search_meta WHERE key GLOB 'pending_tool:*' LIMIT 1").get()
+    ) {
       this.needsBackfill = true;
     }
   }
@@ -299,6 +304,7 @@ export class SearchIndexDb {
   private openOrRecreate(): DatabaseSync {
     const existed = this.dbPath !== ":memory:" && existsSync(this.dbPath);
     let db: DatabaseSync | undefined;
+    let migrating = false;
     try {
       db = new DatabaseSync(this.dbPath, { timeout: 1000 });
       if (this.dbPath !== ":memory:") {
@@ -308,6 +314,20 @@ export class SearchIndexDb {
       if (existed) {
         const appRow = db.prepare("PRAGMA application_id").get() as { application_id?: number } | undefined;
         const verRow = db.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined;
+        if (appRow?.application_id === SEARCH_DB_APPLICATION_ID && verRow?.user_version === 7) {
+          // For v7 some outputs exist only in this table. Never discard it on a failed upgrade.
+          migrating = true;
+          db.exec(`BEGIN IMMEDIATE;
+            ALTER TABLE search_tool_outputs RENAME TO tool_outputs_v7;
+            ${TOOL_OUTPUT_TABLE}
+            INSERT INTO search_tool_outputs SELECT * FROM tool_outputs_v7;
+            DROP TABLE tool_outputs_v7;
+            CREATE INDEX idx_search_tool_outputs_session ON search_tool_outputs(session_id, created_at);
+            INSERT OR REPLACE INTO search_meta (key, value) VALUES ('backfill_state','in_progress');
+            PRAGMA user_version = ${SEARCH_DB_SCHEMA_VERSION};
+            COMMIT;`);
+          return db;
+        }
         if (appRow?.application_id !== SEARCH_DB_APPLICATION_ID || verRow?.user_version !== SEARCH_DB_SCHEMA_VERSION) {
           db.close();
           db = undefined;
@@ -322,7 +342,7 @@ export class SearchIndexDb {
       db.close();
       db = undefined;
       return this.createFresh();
-    } catch {
+    } catch (error) {
       if (db !== undefined) {
         try {
           db.close();
@@ -330,6 +350,7 @@ export class SearchIndexDb {
           // Ignore close error on corrupt handle.
         }
       }
+      if (migrating || (error as { errcode?: number }).errcode === 5) throw error;
       try {
         unlinkDbFiles(this.dbPath);
       } catch {
@@ -455,6 +476,11 @@ export class SearchIndexDb {
 
   setMeta(key: string, value: string): void {
     this.stmtSetMeta.run(key, value);
+  }
+
+  markPendingOutput(sessionId: SessionId, pending: boolean): void {
+    if (pending) this.setMeta(`pending_tool:${sessionId}`, "1");
+    else this.db.prepare("DELETE FROM search_meta WHERE key=?").run(`pending_tool:${sessionId}`);
   }
 
   setBackfillState(state: "in_progress" | "complete"): void {
@@ -1053,6 +1079,45 @@ export class SearchIndexDb {
 
   // ── Tool-output FTS5 indexing, Lost-Bet breaker & post-compaction MMR recall ──────────────────
 
+  legacyOutput(sessionId: SessionId, handleId: string): string | undefined {
+    return this.db
+      .prepare("SELECT raw_text FROM search_tool_outputs WHERE session_id=? AND handle_id=?")
+      .get(sessionId, handleId)?.raw_text as string | undefined;
+  }
+
+  /** A fork can address the original handle without owning the source session's index rows. */
+  reconcileToolOutputs(sessionId: SessionId, active: ReadonlySet<string>, rebuild = false): Set<string> {
+    const retained = new Set<string>();
+    const stale: string[] = [];
+    for (const row of this.db.prepare("SELECT handle_id FROM search_tool_outputs WHERE session_id=?").all(sessionId)) {
+      const id = String(row.handle_id);
+      // Legacy handles may have no backing resource. Preserve their only copy across a manual rebuild.
+      if (active.has(id) && (!rebuild || id.length === 20)) retained.add(id);
+      else stale.push(id);
+    }
+    if (stale.length)
+      this.runInTx(() => {
+        for (const id of stale) this.deleteToolOutput(sessionId, id);
+        this.clearSessionLostBets(sessionId);
+      });
+    return retained;
+  }
+
+  private deleteToolOutput(sessionId: SessionId, handleId: string): void {
+    for (const [table, key] of [
+      ["chunks", "chunk_id"],
+      ["units", "unit_id"],
+    ] as const) {
+      const raw = `search_tool_${table}_raw`;
+      const where = "WHERE session_id=? AND handle_id=?";
+      this.db
+        .prepare(`DELETE FROM search_tool_${table} WHERE rowid IN (SELECT ${key} FROM ${raw} ${where})`)
+        .run(sessionId, handleId);
+      this.db.prepare(`DELETE FROM ${raw} ${where}`).run(sessionId, handleId);
+    }
+    this.db.prepare("DELETE FROM search_tool_outputs WHERE session_id=? AND handle_id=?").run(sessionId, handleId);
+  }
+
   /** Indexes a large tool output losslessly into code-fence-aware chunks + indent-aware `line_units`. */
   indexToolOutput(input: {
     readonly handleId: string;
@@ -1068,24 +1133,12 @@ export class SearchIndexDb {
     const units = extractIndentLineUnits(input.text, { maxUnitBytes: 2048, ancestorFactor: 8 });
 
     this.runInTx(() => {
-      // Remove any previous chunks & line units for this handle so handle replacement never leaves orphan FTS rows.
-      const prevChunks = this.db
-        .prepare("SELECT chunk_id FROM search_tool_chunks_raw WHERE handle_id = ?")
-        .all(input.handleId) as Array<{ chunk_id: number }>;
-      if (prevChunks.length > 0) {
-        const delChunkFts = this.db.prepare("DELETE FROM search_tool_chunks WHERE rowid = ?");
-        for (const r of prevChunks) delChunkFts.run(r.chunk_id);
-        this.db.prepare("DELETE FROM search_tool_chunks_raw WHERE handle_id = ?").run(input.handleId);
-      }
-      const prevUnits = this.db
-        .prepare("SELECT unit_id FROM search_tool_units_raw WHERE handle_id = ?")
-        .all(input.handleId) as Array<{ unit_id: number }>;
-      if (prevUnits.length > 0) {
-        const delUnitFts = this.db.prepare("DELETE FROM search_tool_units WHERE rowid = ?");
-        for (const r of prevUnits) delUnitFts.run(r.unit_id);
-        this.db.prepare("DELETE FROM search_tool_units_raw WHERE handle_id = ?").run(input.handleId);
-      }
-
+      if (
+        this.db
+          .prepare("SELECT 1 FROM search_tool_outputs WHERE session_id=? AND handle_id=?")
+          .get(input.sessionId, input.handleId)
+      )
+        this.deleteToolOutput(input.sessionId, input.handleId);
       this.db
         .prepare(
           "INSERT OR REPLACE INTO search_tool_outputs (handle_id, session_id, tool_name, call_id, total_bytes, raw_text, shape_digest, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",

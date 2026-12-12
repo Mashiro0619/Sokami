@@ -1524,6 +1524,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
             isError: result.isError,
             ...(result.truncated === undefined ? {} : { truncated: result.truncated }),
             ...(result.resourceIds === undefined ? {} : { resourceIds: result.resourceIds }),
+            ...(result.outputRef === undefined ? {} : { outputRef: result.outputRef }),
             ...(result.details === undefined ? {} : { details: result.details }),
             durationMs,
             outcome,

@@ -1,11 +1,13 @@
 // SearchService (`ctx.search`): incremental indexing, non-blocking backfill, RPC query/rebuild, and `session_search` tool.
 
+import { createHash } from "node:crypto";
 import { type Context, Service } from "@deepseek-ai/cordis";
 import {
   type CredentialId,
   isId,
   newId,
   type ProjectId,
+  type ResourceId,
   type SessionId,
   SokamiError,
   type TurnId,
@@ -27,7 +29,6 @@ import {
   type IndexedMemoryInput,
   SEARCH_DB_SCHEMA_VERSION,
   SearchIndexDb,
-  type ToolOutputIndexResult,
   type ToolOutputSearchResult,
 } from "./index-db.ts";
 import {
@@ -48,6 +49,7 @@ export interface SearchServiceDeps {
   getSessions: () =>
     | (Pick<SessionService, "list" | "getEvents"> & Partial<Pick<SessionService, "getSummary">>)
     | undefined;
+  readOutput?: (sessionId: SessionId, id: ResourceId) => Promise<Buffer>;
   getSettings: () => (Pick<SettingsService, "get"> & Partial<Pick<SettingsService, "set">>) | undefined;
   getCredentials?: () => Pick<CredentialsService, "get" | "set" | "delete"> | undefined;
   warn: (message: string, fields: Record<string, unknown>) => void;
@@ -220,6 +222,7 @@ export class SearchService extends Service {
   private backfillResolve: (() => void) | undefined;
   private activeBackfill: Promise<SearchStatus> | null = null;
   private pendingClearRebuild = false;
+  private readonly outputs = new Map<SessionId, { tail: Promise<void>; failed: boolean }>();
   private readonly postCompactionSeen = new Map<SessionId, Set<string>>();
   private readonly lastCompactionTs = new Map<SessionId, number>();
   private readonly lastPostCompactionRecall = new Map<
@@ -324,6 +327,7 @@ export class SearchService extends Service {
           isArchived,
         });
       }
+      if (event.type === "tool.result" && event.body.outputRef) this.enqueueOutputs(sessionId, [event]);
       const doc = extractEventDocument(sessionId, event, summary, parentSessionId, isArchived);
       if (doc !== null) {
         this.db.upsertDocument(doc);
@@ -366,6 +370,8 @@ export class SearchService extends Service {
     this.lastPostCompactionRecall.delete(sessionId);
     this.postCompactionPromptBudget.delete(sessionId);
     try {
+      this.outputs.delete(sessionId);
+      this.db.markPendingOutput(sessionId, false);
       this.db.deleteSession(sessionId);
     } catch (error) {
       this.deps.warn("failed to delete session from search index", {
@@ -389,7 +395,7 @@ export class SearchService extends Service {
   }
 
   /** Indexes one complete session synchronously from its decoded event stream. */
-  indexSession(summary: SessionSummary, events: readonly SessionEvent[]): void {
+  indexSession(summary: SessionSummary, events: readonly SessionEvent[], rebuild = false): void {
     if (this.disposed) return;
     const isSubagent = summary.kind === "subagent";
     const { parentSessionId, isArchived } = this.resolveSessionLineage(summary);
@@ -416,6 +422,44 @@ export class SearchService extends Service {
       if (doc !== null) docs.push(doc);
     }
     this.db.replaceSessionDocuments(summary.id, docs);
+    this.outputs.delete(summary.id);
+    const handles = new Map<string, Extract<SessionEvent, { type: "tool.result" }>>();
+    const sources = new Set([summary.id]);
+    for (const event of activeEvents) if (event.type === "session.forked") sources.add(event.body.from.sessionId);
+    for (const event of activeEvents) {
+      if (event.type !== "tool.result") continue;
+      const { outputRef, callId, content } = event.body;
+      if (outputRef) handles.set(outputRef.handleId, event);
+      else {
+        // v7 handles were derived from the issuing session and call. Only inherit a handle recorded in that event.
+        const footer = content.find((p) => p.type === "text");
+        if (!footer?.text.includes('handleId="out_')) continue;
+        for (const source of sources) {
+          const handle = `out_${createHash("sha256").update(`${source}:${callId}`).digest("hex").slice(0, 16)}`;
+          if (!footer.text.includes(`handleId="${handle}"`)) continue;
+          handles.set(handle, event);
+          if (source !== summary.id && this.db.legacyOutput(summary.id, handle) === undefined) {
+            const text = this.db.legacyOutput(source, handle);
+            if (text !== undefined)
+              this.db.indexToolOutput({
+                sessionId: summary.id,
+                handleId: handle,
+                toolName: event.body.toolName,
+                callId,
+                text,
+                createdAt: event.createdAt,
+              });
+          }
+          break;
+        }
+      }
+    }
+    const retained = this.db.reconcileToolOutputs(summary.id, new Set(handles.keys()), rebuild);
+    const missing = [...handles]
+      .filter(([handle, event]) => event.body.outputRef && !retained.has(handle))
+      .map(([, event]) => event);
+    if (missing.length) this.enqueueOutputs(summary.id, missing);
+    else this.db.markPendingOutput(summary.id, false);
   }
 
   /**
@@ -442,6 +486,7 @@ export class SearchService extends Service {
         if (currentSessions === undefined) return this.status();
 
         this.indexing = true;
+        const rebuild = clearNext;
         if (clearNext) {
           this.db.clearAll();
           clearNext = false;
@@ -459,7 +504,7 @@ export class SearchService extends Service {
             resolve();
           };
           this.backfillResolve = finishStep;
-          const step = (): void => {
+          const step = async (): Promise<void> => {
             this.backfillImmediate = undefined;
             if (this.disposed) {
               finishStep();
@@ -473,7 +518,12 @@ export class SearchService extends Service {
                 const fresh = currentSessions.getSummary?.(sid) ?? currentSessions.list().find((s) => s.id === sid);
                 if (fresh === undefined) continue;
                 const events = currentSessions.getEvents(sid);
-                this.indexSession(fresh, events);
+                this.indexSession(fresh, events, rebuild);
+                const pending = this.outputs.get(sid);
+                if (pending) {
+                  await pending.tail;
+                  if (pending.failed) hadDbError = true;
+                }
               } catch (error) {
                 const code = (error as { code?: unknown })?.code;
                 if (code === "session.not_found") continue;
@@ -631,24 +681,56 @@ export class SearchService extends Service {
 
   // ── Tool-output lossless FTS5 indexing, Lost-Bet breaker & post-compaction MMR recall ──────────
 
-  indexToolOutput(input: {
-    readonly handleId: string;
-    readonly sessionId: SessionId;
-    readonly toolName: string;
-    readonly callId: string;
-    readonly text: string;
-    readonly createdAt: number;
-  }): ToolOutputIndexResult {
-    if (this.disposed) {
-      return {
-        handleId: input.handleId,
-        totalBytes: Buffer.byteLength(input.text, "utf8"),
-        chunkCount: 0,
-        unitCount: 0,
-        shapeDigest: null,
-      };
-    }
-    return this.db.indexToolOutput(input);
+  /** Serialize blob reads per session. Rewind, retry and deletion invalidate in-flight work before it can publish. */
+  private enqueueOutputs(
+    sessionId: SessionId,
+    events: readonly Extract<SessionEvent, { type: "tool.result" }>[],
+  ): void {
+    const batch = this.outputs.get(sessionId) ?? { tail: Promise.resolve(), failed: false };
+    this.outputs.set(sessionId, batch);
+    this.db.markPendingOutput(sessionId, true);
+    const live = () => !this.disposed && this.outputs.get(sessionId) === batch;
+    const tail = batch.tail
+      .then(async () => {
+        for (const event of events) {
+          if (!live()) return;
+          const { outputRef: ref, resourceIds, toolName, callId } = event.body;
+          if (!ref) continue;
+          try {
+            if (!resourceIds?.includes(ref.resourceId) || !this.deps.readOutput)
+              throw new Error("Missing tool output resource");
+            const bytes = await this.deps.readOutput(sessionId, ref.resourceId);
+            if (!live()) return;
+            if (createHash("sha256").update(bytes).digest("hex") !== ref.sha256)
+              throw new Error("Tool output checksum mismatch");
+            this.db.indexToolOutput({
+              sessionId,
+              handleId: ref.handleId,
+              toolName,
+              callId,
+              createdAt: event.createdAt,
+              text: bytes.toString("utf8"),
+            });
+          } catch (error) {
+            if (!live()) return;
+            batch.failed = true;
+            this.deps.warn("failed to index archived tool output", {
+              sessionId,
+              resourceId: ref.resourceId,
+              error: String(error),
+            });
+          }
+        }
+        if (live() && batch.tail === tail && !batch.failed) {
+          this.db.markPendingOutput(sessionId, false);
+          this.outputs.delete(sessionId);
+        }
+      })
+      .catch((error) => {
+        batch.failed = true;
+        this.deps.warn("failed to finalize tool output index", { sessionId, error: String(error) });
+      });
+    batch.tail = tail;
   }
 
   hasLostBet(sessionId: SessionId, toolKey: string): boolean {
@@ -1042,6 +1124,7 @@ export class SearchService extends Service {
         if (!parsed.success) {
           return { content: [{ type: "text", text: parsed.error.message }], isError: true, outcome: "error" };
         }
+        await this.outputs.get(execCtx.sessionId)?.tail;
         const res = this.searchToolOutput({
           sessionId: execCtx.sessionId,
           ...(parsed.data.handleId !== undefined ? { handleId: parsed.data.handleId } : {}),

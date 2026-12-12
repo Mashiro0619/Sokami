@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { Context } from "@deepseek-ai/cordis";
 import { newId, type ProjectId, type SessionId, type TurnId } from "@sokami/contracts";
@@ -37,6 +39,115 @@ function makeSummary(id: SessionId, projectId: ProjectId | null, title: string):
 }
 
 describe("host-search", () => {
+  it("preserves archived bytes in forks and removes superseded chunks, ordered reads and recall units", async () => {
+    const parent = newId("ses"),
+      child = newId("ses"),
+      resourceId = newId("res"),
+      turnId = newId("trn");
+    const handleId = `out_${"a".repeat(32)}`;
+    const bytes = Buffer.from(`  { "hosted_tool" : [1,  2] }\n${"汉字".repeat(900)}\nUNIQUE_ARCHIVED_NEEDLE`);
+    const ref = { handleId, resourceId, sha256: createHash("sha256").update(bytes).digest("hex") };
+    const result: SessionEvent = {
+      seq: 1,
+      createdAt: 500,
+      type: "tool.result",
+      turnId,
+      body: {
+        itemId: newId("itm"),
+        stepId: newId("stp"),
+        toolName: "read",
+        callId: "same",
+        isError: false,
+        content: [{ type: "text", text: "preview" }],
+        outcome: "completed",
+        durationMs: 1,
+        resourceIds: [resourceId],
+        outputRef: ref,
+      },
+    };
+    const summaries = [makeSummary(parent, null, "one"), makeSummary(child, null, "two")];
+    const warnings: string[] = [];
+    let corrupt = false;
+    const service = new SearchService(new Context(), {
+      dbPath: ":memory:",
+      getSettings: () => undefined,
+      getSessions: () => ({ list: () => summaries, getEvents: () => [result] }),
+      readOutput: async (sid, id) => {
+        assert.equal(id, resourceId);
+        assert.ok(sid === parent || sid === child);
+        return corrupt ? Buffer.from("bad") : bytes;
+      },
+      warn: (msg) => warnings.push(msg),
+    });
+    const read = (sessionId: SessionId) =>
+      service.searchToolOutput({ sessionId, handleId, offset: 0 }).matches[0]?.text;
+    try {
+      await service.rebuild();
+      assert.equal(read(parent), bytes.toString());
+      assert.equal(read(child), bytes.toString());
+      assert.equal(read(newId("ses")), undefined);
+      service.indexSession(makeSummary(parent, null, "one"), [
+        result,
+        {
+          type: "session.rewound",
+          seq: 2,
+          turnId: null,
+          createdAt: 600,
+          body: { keepThroughSeq: 0, fromTurnId: turnId },
+        },
+      ]);
+      assert.equal(read(parent), undefined);
+      assert.equal(service.searchToolOutput({ sessionId: parent, query: "UNIQUE_ARCHIVED_NEEDLE" }).matches.length, 0);
+      assert.equal(read(child), bytes.toString());
+      service.onSessionDeleted(parent);
+      assert.equal(read(child), bytes.toString());
+      assert.deepEqual(warnings, []);
+      corrupt = true;
+      await service.rebuild();
+      assert.equal(read(child), undefined);
+      assert.equal(warnings.length, 2);
+      assert.equal(service.needsBackfill, true);
+      corrupt = false;
+      await service.rebuild();
+      assert.equal(read(child), bytes.toString());
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it("migrates a v7 cache without losing the only copy of legacy text", () => {
+    const dir = mkdtempSync(join(tmpdir(), "legacy-index-"));
+    const path = join(dir, "search.db"),
+      sessionId = newId("ses"),
+      handleId = "out_0123456789abcdef";
+    try {
+      const db = new SearchIndexDb(path);
+      db.indexToolOutput({ sessionId, handleId, text: "legacy only", callId: "c1", toolName: "read", createdAt: 1 });
+      db.close();
+      const legacy = new DatabaseSync(path);
+      legacy.exec("PRAGMA user_version=7; CREATE UNIQUE INDEX old_single_handle ON search_tool_outputs(handle_id)");
+      legacy.close();
+      const migrated = new SearchIndexDb(path);
+      try {
+        const child = newId("ses");
+        migrated.indexToolOutput({
+          sessionId: child,
+          handleId,
+          text: "fork",
+          callId: "c1",
+          toolName: "read",
+          createdAt: 2,
+        });
+        assert.equal(migrated.legacyOutput(sessionId, handleId), "legacy only");
+        assert.equal(migrated.legacyOutput(child, handleId), "fork");
+        assert.equal(migrated.needsBackfill, true);
+      } finally {
+        migrated.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
   it("generates CJK bigrams, prevents FTS5 operator injection, caps tool output, and builds sentinel highlights", () => {
     assert.equal(buildCjkBigrams("全文检索索引"), "全文 文检 检索 索索 索引 引");
     assert.equal(buildCjkBigrams("猫"), "猫");

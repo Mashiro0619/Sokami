@@ -5,6 +5,7 @@ import type { Context } from "@deepseek-ai/cordis";
 import { type CredentialId, isId, type ParamsOf, type ProjectId, type SessionId } from "@sokami/contracts";
 import type { CredentialsService } from "@sokami/host-credentials";
 import type {} from "@sokami/host-platform";
+import type { ResourceService } from "@sokami/host-resources";
 import type {} from "@sokami/host-rpc";
 import type { SessionService } from "@sokami/host-sessions";
 import type {} from "@sokami/host-settings";
@@ -12,6 +13,7 @@ import type {} from "@sokami/host-tools";
 import { z } from "zod";
 import { SearchSettingsKey } from "./protocol.ts";
 import { SearchService } from "./service.ts";
+import { buildStatisticalShapeDigest } from "./text.ts";
 
 export type { SearchService } from "./service.ts";
 
@@ -70,7 +72,24 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   let sessions: Pick<SessionService, "list" | "getSummary" | "getEvents"> | undefined;
   let credentials: Pick<CredentialsService, "get" | "set" | "delete"> | undefined;
 
+  let resources: ResourceService | undefined;
+  ctx.plugin({
+    name: "search",
+    inject: ["resources"],
+    apply(inner: Context) {
+      resources = inner.resources;
+      inner.effect(() => () => {
+        resources = undefined;
+      });
+    },
+  });
+
   const service = new SearchService(ctx, {
+    readOutput: async (sessionId, id) => {
+      if (!resources?.isOwnedBySession(id, sessionId) || resources.get(id)?.kind !== "tool_output")
+        throw new Error("No owned tool output resource");
+      return resources.readBuffer(id);
+    },
     dbPath,
     getSessions: () => sessions,
     getSettings: () => ctx.settings,
@@ -135,7 +154,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     apply(inner: Context) {
       inner.tools.registerDynamicProvider(service.createDynamicToolProvider());
       inner.tools.registerOutputIndexer({
-        indexToolOutput: (input) => service.indexToolOutput(input),
+        describeOutput: (text) => buildStatisticalShapeDigest(text, 512),
         hasLostBet: (sessionId, toolKey) => service.hasLostBet(sessionId, toolKey),
         markLostBet: (sessionId, toolKey) => service.markLostBet(sessionId, toolKey),
       });

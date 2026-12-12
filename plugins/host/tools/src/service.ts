@@ -393,6 +393,8 @@ export class ToolService extends Service {
       sessionId: execCtx.sessionId,
       toolName: name,
       callId: execCtx.callId,
+      stepId: execCtx.stepId,
+      turnId: execCtx.turnId,
     });
   }
 }

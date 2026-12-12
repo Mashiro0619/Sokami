@@ -3245,6 +3245,9 @@ importers:
       '@sokami/host-platform':
         specifier: workspace:*
         version: link:../platform
+      '@sokami/host-resources':
+        specifier: workspace:*
+        version: link:../resources
       '@sokami/host-rpc':
         specifier: workspace:*
         version: link:../rpc

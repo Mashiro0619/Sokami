@@ -2,6 +2,7 @@
 // output offloading, tool registry and fail-closed guards.
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -415,25 +416,24 @@ test("ToolService supports session-scoped dynamic providers and monotone pre-gua
 test("applyOutputBudget replaces >4 KiB indexed outputs with compact digest and honors Lost-Bet passthrough up to 16 KiB", async () => {
   const ses = newId("ses");
   const lostBets = new Set<string>();
-  const handles: string[] = [];
+  const resources = {
+    getBlobPath: () => undefined,
+    createFromBuffer: async ({ data }: { data: Uint8Array }) => ({
+      id: newId("res"),
+      sha256: createHash("sha256").update(data).digest("hex"),
+      kind: "tool_output" as const,
+      filename: null,
+      meta: null,
+      width: null,
+      height: null,
+      mimeType: "text/plain",
+      sessionId: ses,
+      sizeBytes: data.length,
+      createdAt: 1,
+    }),
+  };
   const indexer = {
-    indexToolOutput: (input: {
-      readonly handleId: string;
-      readonly sessionId: typeof ses;
-      readonly toolName: string;
-      readonly callId: string;
-      readonly text: string;
-      readonly createdAt: number;
-    }) => {
-      handles.push(input.handleId);
-      return {
-        handleId: input.handleId,
-        totalBytes: Buffer.byteLength(input.text, "utf8"),
-        chunkCount: 2,
-        unitCount: 20,
-        shapeDigest: "120 lines, 1 rare: ERROR needle",
-      };
-    },
+    describeOutput: () => "120 lines, 1 rare: ERROR needle",
     hasLostBet: (_sessionId: typeof ses, toolKey: string) => lostBets.has(toolKey),
     markLostBet: (_sessionId: typeof ses, toolKey: string) => {
       lostBets.add(toolKey);
@@ -449,6 +449,9 @@ test("applyOutputBudget replaces >4 KiB indexed outputs with compact digest and 
     { content: [{ type: "text", text: payload }], isError: false },
     {
       outputIndexer: indexer,
+      resources,
+      turnId: "turn",
+      stepId: "step",
       sessionId: ses,
       toolName: "shell",
       callId: "very-long-provider-call-id-prefix-000000001",
@@ -461,17 +464,45 @@ test("applyOutputBudget replaces >4 KiB indexed outputs with compact digest and 
   assert.match(compactText, /tool_output_search/);
 
   // Long callIds sharing the first 24 chars MUST produce distinct hashed handleIds
-  await applyOutputBudget(
+  const second = await applyOutputBudget(
     { content: [{ type: "text", text: payload }], isError: false },
     {
       outputIndexer: indexer,
+      resources,
+      turnId: "turn",
+      stepId: "step",
       sessionId: ses,
       toolName: "shell",
       callId: "very-long-provider-call-id-prefix-000000002",
     },
   );
-  assert.equal(handles.length, 2);
-  assert.notEqual(handles[0], handles[1]);
+  assert.ok(compact.outputRef);
+  assert.deepEqual(compact.resourceIds, [compact.outputRef.resourceId]);
+  assert.notEqual(compact.outputRef.handleId, second.outputRef?.handleId);
+  const opts = {
+    sessionId: ses,
+    turnId: "turn",
+    stepId: "step2",
+    callId: "very-long-provider-call-id-prefix-000000001",
+    toolName: "shell",
+    outputIndexer: indexer,
+  };
+  const raw = { content: [{ type: "text" as const, text: payload }], isError: false };
+  const repeated = await applyOutputBudget(raw, { ...opts, resources });
+  assert.notEqual(compact.outputRef.handleId, repeated.outputRef?.handleId);
+  assert.equal(await applyOutputBudget(raw, opts), raw);
+  const failed = await applyOutputBudget(raw, {
+    ...opts,
+    maxBytes: 1024,
+    resources: {
+      ...resources,
+      createFromBuffer: async () => {
+        throw new Error("full");
+      },
+    },
+  });
+  assert.equal(failed.outputRef, undefined);
+  assert.match(JSON.stringify(failed.content), /unavailable/);
 
   // After Lost-Bet is active: same 8 KiB output passes through intact!
   lostBets.add("shell");
@@ -479,6 +510,9 @@ test("applyOutputBudget replaces >4 KiB indexed outputs with compact digest and 
     { content: [{ type: "text", text: payload }], isError: false },
     {
       outputIndexer: indexer,
+      resources,
+      turnId: "turn",
+      stepId: "step",
       sessionId: ses,
       toolName: "shell",
       callId: "call_after_lost_bet",
