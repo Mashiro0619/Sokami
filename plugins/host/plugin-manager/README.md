@@ -1,6 +1,6 @@
 # @sokami/host-plugin-manager
 
-Host 外部插件运行时与生命周期管理插件：负责 `<根目录>/plugins/` 下的零构建 TypeScript/TSX/CSS 编译（`rolldown@1.2.19`）、Node 24 `module.registerHooks` 单例共享、双端事务性热重载（HMR）与失败回滚、按需 `pnpm`/`npm`/`git` 依赖与仓库安装（含 `pnpm-workspace.yaml` `allowBuilds` AST 审批与 29 项 `GIT_*`/`SSH_*` 环境变量清洗）、崩溃循环安全模式，以及 8 个受强制审批保护的 Agent 自写工具。
+Host 外部插件运行时与生命周期管理插件：负责 `<根目录>/plugins/` 下的零构建 TypeScript/TSX/CSS 编译（`rolldown@1.2.19`）、Node 24 `module.registerHooks` 单例共享、双端事务性热重载（HMR）与跨端失败回滚、按需 `pnpm`/`npm`/`git` 依赖与仓库安装（含 `pnpm-workspace.yaml` `allowBuilds` AST 审批与 29 项 `GIT_*`/`SSH_*` 环境变量清洗）、崩溃循环安全模式，以及 2 个受强制审批保护的收敛型 Agent 插件工具（`plugin_inspect`、`plugin_manage`）。
 
 ## 服务
 
@@ -36,7 +36,7 @@ Host 外部插件运行时与生命周期管理插件：负责 `<根目录>/plug
 
 ## Agent 工具
 
-向 `ctx.tools` 注册 8 个工具：`plugin_list`、`plugin_inspect`、`plugin_scaffold`、`plugin_reload`、`plugin_set_enabled`、`plugin_install`、`plugin_uninstall`、`plugin_approve_builds`。全部写操作均声明 `category: "write"`、`kind: "meta"`、`forceAsk: true` 并附带 `forceAskReason` 与 `nextStep` 提示；`plugin_reload` 支持 `precheckOnly: true` 只读预检。
+向 `ctx.tools` 注册 2 个收敛后的核心工具：`plugin_inspect`（只读 `list` / `inspect` / `precheck`；仅远程 `git` 来源探测触发 `forceAsk: true`）与 `plugin_manage`（写操作 `scaffold` / `install` / `reload` / `set_enabled` / `uninstall` / `approve_builds` / `sync_types`，全部声明 `category: "write"`、`kind: "meta"`、`forceAsk: true` 并附带 `forceAskReason` 与 `nextStep` 提示）。压缩包解压采用流式 `yauzl` + `tar-stream`，`.module.css` 作用域化采用 PostCSS AST，开发链接模式（`kind: "link"`）内置 `chokidar` 防抖自动 HMR 监听，且桌面端挂载失败时自动联动回滚 Host 与桌面双端修订。
 
 ## 单例与隔离约定
 

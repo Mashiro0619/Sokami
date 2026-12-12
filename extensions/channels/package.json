@@ -1,0 +1,29 @@
+{
+  "name": "@sokami/ext-channels",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Sokami 官方捆绑多平台 IM 频道网关插件：零第三方重型 SDK，纯 Node 支持飞书、微信 iLink、钉钉、Telegram、Discord 与 QQ，内置严格白名单/配对门禁与移动端双向审批回传。",
+  "author": "Sokami",
+  "engines": {
+    "sokami": ">=0.1.0"
+  },
+  "sokami": {
+    "manifestVersion": 1,
+    "id": "channels",
+    "displayName": "IM 频道网关",
+    "description": "连接飞书、微信、钉钉、Telegram、Discord 与 QQ，将消息路由到 Sokami 会话并支持移动端审批回传。",
+    "permissions": [
+      "network",
+      "filesystem",
+      "credentials",
+      "sessions",
+      "storage",
+      "ui"
+    ],
+    "host": "./src/host.ts",
+    "desktop": {
+      "entry": "./src/desktop.tsx"
+    }
+  }
+}

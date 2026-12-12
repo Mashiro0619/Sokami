@@ -4,10 +4,15 @@ import { realpathSync } from "node:fs";
 import { createRequire, registerHooks } from "node:module";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import * as acpSdk from "@agentclientprotocol/sdk";
+import * as acpSdkV2 from "@agentclientprotocol/sdk/experimental/v2";
+import * as acpSdkUnstable from "@agentclientprotocol/sdk/unstable";
 import type { Context, Fiber } from "@deepseek-ai/cordis";
 import * as cordis from "@deepseek-ai/cordis";
 import * as contracts from "@sokami/contracts";
 import { SokamiError } from "@sokami/contracts";
+import * as pluginSdk from "@sokami/plugin-sdk";
+import * as pluginSdkHost from "@sokami/plugin-sdk/host";
 import * as processTree from "@sokami/process-tree";
 import * as textIo from "@sokami/text-io";
 import { pathKey } from "@sokami/text-io";
@@ -35,8 +40,13 @@ function getSingletons(): SingletonTable {
   let table = g[SINGLETON_GLOBAL_KEY] as SingletonTable | undefined;
   if (table === undefined) {
     table = {
+      "@agentclientprotocol/sdk": acpSdk as unknown as Record<string, unknown>,
+      "@agentclientprotocol/sdk/unstable": acpSdkUnstable as unknown as Record<string, unknown>,
+      "@agentclientprotocol/sdk/experimental/v2": acpSdkV2 as unknown as Record<string, unknown>,
       "@deepseek-ai/cordis": cordis as unknown as Record<string, unknown>,
       "@sokami/contracts": contracts as unknown as Record<string, unknown>,
+      "@sokami/plugin-sdk": pluginSdk as unknown as Record<string, unknown>,
+      "@sokami/plugin-sdk/host": pluginSdkHost as unknown as Record<string, unknown>,
       zod: zodMod as unknown as Record<string, unknown>,
       "@sokami/process-tree": processTree as unknown as Record<string, unknown>,
       "@sokami/text-io": textIo as unknown as Record<string, unknown>,
@@ -224,6 +234,30 @@ export interface LoadedExternalPlugin {
   readonly name: string;
   readonly inject?: readonly string[] | Record<string, unknown>;
   readonly apply: (ctx: Context, config?: unknown) => unknown;
+  readonly config?: unknown;
+}
+
+function parseOptionalPluginConfig(pluginId: string, schemaCandidate: unknown): unknown {
+  if (
+    schemaCandidate === undefined ||
+    schemaCandidate === null ||
+    typeof schemaCandidate !== "object" ||
+    typeof (schemaCandidate as { safeParse?: unknown }).safeParse !== "function"
+  ) {
+    return undefined;
+  }
+  const parsed = (
+    schemaCandidate as {
+      safeParse(raw: unknown): { success: true; data: unknown } | { success: false; error: unknown };
+    }
+  ).safeParse({});
+  if (!parsed.success) {
+    throw new SokamiError(
+      PluginErrorCode.loadFailed,
+      `host plugin "${pluginId}" Config schema rejected default empty config: ${parsed.error instanceof Error ? parsed.error.message : String(parsed.error)}`,
+    );
+  }
+  return parsed.data;
 }
 
 function normalizePluginExport(pluginId: string, raw: Record<string, unknown>): LoadedExternalPlugin {
@@ -247,10 +281,12 @@ function normalizePluginExport(pluginId: string, raw: Record<string, unknown>): 
     Array.isArray(target.inject) || (typeof target.inject === "object" && target.inject !== null)
       ? (target.inject as readonly string[] | Record<string, unknown>)
       : undefined;
+  const config = parseOptionalPluginConfig(pluginId, target.Config ?? raw.Config);
   return {
     // Always namespace the Cordis fiber as `ext.<id>` so rpc/settings/credentials/tools/logger track ownership cleanly.
     name: `ext.${pluginId}`,
     ...(inject !== undefined ? { inject } : {}),
+    ...(config !== undefined ? { config } : {}),
     apply: target.apply as (ctx: Context, config?: unknown) => unknown,
   };
 }
@@ -306,7 +342,7 @@ export async function importAndMountHostPlugin(
   }
 
   const mount = ctx.plugin.bind(ctx) as (plugin: LoadedExternalPlugin, config?: unknown) => Fiber & PromiseLike<Fiber>;
-  const fiber = mount(normalized, undefined);
+  const fiber = mount(normalized, normalized.config);
 
   const verdict = await new Promise<{ ok: true } | { ok: false; error: unknown; missing?: string[] }>(
     (resolveMount) => {

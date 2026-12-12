@@ -6,6 +6,8 @@ import type {
   ExternalSkillCandidate,
   ExternalSkillRootInfo,
   ProjectSkillsTrustInfo,
+  RegistrySkillHit,
+  ResolvedRemoteSkill,
   SkillDetail,
   SkillDiagnostic,
   SkillRootInfo,
@@ -79,11 +81,13 @@ import {
   Check,
   ChevronDown,
   Download,
+  ExternalLink,
   Eye,
   FileArchive,
   FolderInput,
   FolderOpen,
   FolderPlus,
+  Globe,
   Info,
   RefreshCw,
   Search,
@@ -124,6 +128,13 @@ export interface SkillsSettingsProps {
   onRevokeProjectTrust(projectId: NonNullable<ProjectSkillsTrustInfo["projectId"]>): Promise<void>;
   onGetSkill(name: string, key?: string): Promise<SkillDetail>;
   onOpenFolder(path: string): void;
+  onSearchRegistry(query: string): Promise<RegistrySkillHit[]>;
+  onResolveRemote(source: string): Promise<{ source: string; url: string; skills: ResolvedRemoteSkill[] }>;
+  onInstallRemote(
+    source: string,
+    overwrite?: boolean,
+  ): Promise<{ imported: string[]; skipped: string[]; failed: Array<{ name: string; reason: string }> }>;
+  onOpenExternal(url: string): void;
 }
 
 interface PendingLocalConflict {
@@ -166,11 +177,27 @@ export function SkillsSettingsPage({
   onRevokeProjectTrust,
   onGetSkill,
   onOpenFolder,
+  onSearchRegistry,
+  onResolveRemote,
+  onInstallRemote,
+  onOpenExternal,
 }: SkillsSettingsProps) {
   const state = useSkillsState();
   const connected = useConnected();
 
-  const [tab, setTab] = useState<"installed" | "discover">("installed");
+  const [tab, setTab] = useState<"installed" | "discover" | "registry">("installed");
+  const [registryQuery, setRegistryQuery] = useState("");
+  const [registryHits, setRegistryHits] = useState<readonly RegistrySkillHit[]>([]);
+  const [registrySearched, setRegistrySearched] = useState(false);
+  const [registryLoading, setRegistryLoading] = useState(false);
+  const [registryResolvingSource, setRegistryResolvingSource] = useState<string | null>(null);
+  const [registryInstallingSource, setRegistryInstallingSource] = useState<string | null>(null);
+  const [pendingRemotePreview, setPendingRemotePreview] = useState<{
+    readonly source: string;
+    readonly url: string;
+    readonly overwrite: boolean;
+    readonly skills: readonly ResolvedRemoteSkill[];
+  } | null>(null);
   const [query, setQuery] = useState("");
   const [sourceFilter, setSourceFilter] = useState<string>("all");
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -483,6 +510,75 @@ export function SkillsSettingsPage({
     }
   };
 
+  const handleSearchRegistry = async (): Promise<void> => {
+    const trimmed = registryQuery.trim();
+    if (trimmed === "") return;
+    setActionError(null);
+    setRegistryLoading(true);
+    try {
+      const hits = await onSearchRegistry(trimmed);
+      setRegistryHits(hits);
+      setRegistrySearched(true);
+    } catch (error) {
+      setActionError(
+        t("skills.settings.registrySearchFailed", {
+          reason: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    } finally {
+      setRegistryLoading(false);
+    }
+  };
+
+  const handleRequestRemoteInstall = async (source: string, overwrite = false): Promise<void> => {
+    setActionError(null);
+    setRegistryResolvingSource(source);
+    try {
+      const resolved = await onResolveRemote(source);
+      setPendingRemotePreview({
+        source: resolved.source,
+        url: resolved.url,
+        overwrite,
+        skills: resolved.skills,
+      });
+    } catch (error) {
+      setActionError(
+        t("skills.settings.registryInstallFailed", {
+          reason: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    } finally {
+      setRegistryResolvingSource(null);
+    }
+  };
+
+  const handleConfirmRemoteInstall = async (): Promise<void> => {
+    if (pendingRemotePreview === null) return;
+    const { source, overwrite } = pendingRemotePreview;
+    setPendingRemotePreview(null);
+    setActionError(null);
+    setRegistryInstallingSource(source);
+    try {
+      const res = await onInstallRemote(source, overwrite);
+      if (res.imported.length > 0) {
+        toast.success(t("skills.settings.registryInstallDone", { names: res.imported.join(", ") }));
+      } else if (res.skipped.length > 0) {
+        toast(t("skills.settings.registryInstallSkipped", { names: res.skipped.join(", ") }));
+      } else if (res.failed.length > 0) {
+        const first = res.failed[0];
+        setActionError(t("skills.settings.registryInstallFailed", { reason: first?.reason ?? "unknown" }));
+      }
+    } catch (error) {
+      setActionError(
+        t("skills.settings.registryInstallFailed", {
+          reason: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    } finally {
+      setRegistryInstallingSource(null);
+    }
+  };
+
   return (
     <section
       aria-label={t("skills.settings.title")}
@@ -511,7 +607,7 @@ export function SkillsSettingsPage({
         <Tabs
           value={tab}
           onValueChange={(next) => {
-            if (next === "installed" || next === "discover") setTab(next);
+            if (next === "installed" || next === "discover" || next === "registry") setTab(next);
           }}
         >
           <TabsList aria-label={t("skills.settings.title")}>
@@ -521,6 +617,7 @@ export function SkillsSettingsPage({
             <TabsTrigger value="discover">
               {t("skills.settings.tabDiscover", { count: state.externalCandidates.length })}
             </TabsTrigger>
+            <TabsTrigger value="registry">{t("skills.settings.tabRegistry")}</TabsTrigger>
           </TabsList>
         </Tabs>
 
@@ -546,7 +643,7 @@ export function SkillsSettingsPage({
                 <TooltipContent className="max-w-xs">{t("skills.settings.addDirTooltip")}</TooltipContent>
               </Tooltip>
             </>
-          ) : dedupedUnimportedDirs.length > 0 ? (
+          ) : tab === "discover" && dedupedUnimportedDirs.length > 0 ? (
             <Button
               type="button"
               size="sm"
@@ -572,34 +669,40 @@ export function SkillsSettingsPage({
 
       {actionError !== null ? <RowError>{actionError}</RowError> : null}
 
-      {/* Search bar using official InputGroup */}
-      <InputGroup className="h-8">
-        <InputGroupAddon align="inline-start" className="pr-0 text-muted-foreground">
-          <Search className="size-3.5" />
-        </InputGroupAddon>
-        <InputGroupInput
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-            if (e.key === "Escape" && query !== "") {
-              e.preventDefault();
-              e.stopPropagation();
-              setQuery("");
-            }
-          }}
-          placeholder={t("skills.settings.searchPlaceholder")}
-          aria-label={t("skills.settings.searchPlaceholder")}
-          className="h-8 text-sm"
-        />
-        {query !== "" ? (
-          <InputGroupAddon align="inline-end" className="pr-1">
-            <InputGroupButton size="icon-xs" aria-label={t("skills.settings.clearSearch")} onClick={() => setQuery("")}>
-              <X />
-            </InputGroupButton>
+      {/* Search bar using official InputGroup (hidden on online registry tab which has its own query form) */}
+      {tab !== "registry" ? (
+        <InputGroup className="h-8">
+          <InputGroupAddon align="inline-start" className="pr-0 text-muted-foreground">
+            <Search className="size-3.5" />
           </InputGroupAddon>
-        ) : null}
-      </InputGroup>
+          <InputGroupInput
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === "Escape" && query !== "") {
+                e.preventDefault();
+                e.stopPropagation();
+                setQuery("");
+              }
+            }}
+            placeholder={t("skills.settings.searchPlaceholder")}
+            aria-label={t("skills.settings.searchPlaceholder")}
+            className="h-8 text-sm"
+          />
+          {query !== "" ? (
+            <InputGroupAddon align="inline-end" className="pr-1">
+              <InputGroupButton
+                size="icon-xs"
+                aria-label={t("skills.settings.clearSearch")}
+                onClick={() => setQuery("")}
+              >
+                <X />
+              </InputGroupButton>
+            </InputGroupAddon>
+          ) : null}
+        </InputGroup>
+      ) : null}
 
       {/* TAB 1: Installed & Active Skills */}
       {tab === "installed" ? (
@@ -822,7 +925,7 @@ export function SkillsSettingsPage({
             </SettingGroup>
           ) : null}
         </>
-      ) : (
+      ) : tab === "discover" ? (
         /* TAB 2: Discover External Tool Skills (Read-only, Opt-in Import) */
         <div className="flex flex-col gap-4">
           <Alert>
@@ -935,6 +1038,140 @@ export function SkillsSettingsPage({
                             {t("skills.settings.importAction")}
                           </Button>
                         )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </SettingGroup>
+          )}
+        </div>
+      ) : (
+        /* TAB 3: Online Registry (`skills.sh`) */
+        <div className="flex flex-col gap-4">
+          <Alert>
+            <Globe aria-hidden="true" className="text-muted-foreground" />
+            <AlertDescription className="text-xs leading-relaxed">{t("skills.settings.registryHint")}</AlertDescription>
+          </Alert>
+          <form
+            className="flex flex-wrap items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSearchRegistry();
+            }}
+          >
+            <InputGroup className="h-8 min-w-60 flex-1">
+              <InputGroupAddon align="inline-start" className="pr-0 text-muted-foreground">
+                <Globe className="size-3.5" aria-hidden="true" />
+              </InputGroupAddon>
+              <InputGroupInput
+                value={registryQuery}
+                onChange={(e) => setRegistryQuery(e.target.value)}
+                placeholder={t("skills.settings.registryPlaceholder")}
+                aria-label={t("skills.settings.registryPlaceholder")}
+                disabled={!connected}
+                className="h-8 text-sm"
+              />
+              {registryQuery !== "" ? (
+                <InputGroupAddon align="inline-end" className="pr-1">
+                  <InputGroupButton
+                    type="button"
+                    size="icon-xs"
+                    aria-label={t("skills.settings.clearSearch")}
+                    onClick={() => {
+                      setRegistryQuery("");
+                      setRegistryHits([]);
+                      setRegistrySearched(false);
+                    }}
+                  >
+                    <X className="size-3" />
+                  </InputGroupButton>
+                </InputGroupAddon>
+              ) : null}
+            </InputGroup>
+            <Button type="submit" size="sm" disabled={!connected || registryLoading || registryQuery.trim() === ""}>
+              <Search className="size-3.5" aria-hidden="true" />
+              {registryLoading ? t("skills.settings.registrySearching") : t("skills.settings.registrySearchAction")}
+            </Button>
+            {registryQuery.includes("/") ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={!connected || registryInstallingSource !== null || registryResolvingSource !== null}
+                onClick={() => void handleRequestRemoteInstall(registryQuery.trim())}
+              >
+                <Download className="size-3.5" aria-hidden="true" />
+                {registryResolvingSource === registryQuery.trim()
+                  ? t("skills.settings.registryResolving")
+                  : t("skills.settings.registryDirectInstall")}
+              </Button>
+            ) : null}
+          </form>
+
+          {registryHits.length === 0 ? (
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <Globe className="size-5" />
+                </EmptyMedia>
+                <EmptyTitle>
+                  {registrySearched ? t("skills.settings.registryNoResults") : t("skills.settings.tabRegistry")}
+                </EmptyTitle>
+                <EmptyDescription>{t("skills.settings.registryEmpty")}</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          ) : (
+            <SettingGroup title={`${t("skills.settings.tabRegistry")} (${registryHits.length})`}>
+              <div className="flex flex-col divide-y divide-border">
+                {registryHits.map((hit) => {
+                  const isResolving = registryResolvingSource === hit.source;
+                  const isInstalling = registryInstallingSource === hit.source;
+                  const alreadyInstalled = state.skills.some((s) => s.name === hit.name && s.managed === true);
+                  return (
+                    <div key={hit.source} className="flex items-center justify-between gap-3 py-2.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate font-mono text-sm font-medium">/{hit.name}</span>
+                          {hit.installs !== undefined ? (
+                            <Badge variant="secondary" className="text-xs font-normal">
+                              {t("skills.settings.registryInstalls", { count: hit.installs })}
+                            </Badge>
+                          ) : null}
+                          {alreadyInstalled ? (
+                            <Badge variant="outline" className="text-xs font-normal">
+                              {t("skills.settings.statusImported")}
+                            </Badge>
+                          ) : null}
+                        </div>
+                        <p className="truncate font-mono text-xs text-muted-foreground">{hit.source}</p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {hit.url !== undefined ? (
+                          <IconActionButton
+                            tooltip={t("skills.settings.registryOpenUrl")}
+                            size="icon-xs"
+                            onClick={() => onOpenExternal(hit.url as string)}
+                          >
+                            <ExternalLink className="size-3.5" aria-hidden="true" />
+                          </IconActionButton>
+                        ) : null}
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant={alreadyInstalled ? "outline" : "default"}
+                          disabled={!connected || registryInstallingSource !== null || registryResolvingSource !== null}
+                          onClick={() => void handleRequestRemoteInstall(hit.source, alreadyInstalled)}
+                        >
+                          <Download className="size-3" aria-hidden="true" />
+                          {isResolving
+                            ? t("skills.settings.registryResolving")
+                            : isInstalling
+                              ? t("skills.settings.registryInstalling")
+                              : alreadyInstalled
+                                ? t("skills.settings.reimportUpdate")
+                                : t("skills.settings.registryInstallAction")}
+                        </Button>
                       </div>
                     </div>
                   );
@@ -1070,6 +1307,34 @@ export function SkillsSettingsPage({
           return handleRemove(removeSkillTarget);
         }}
       />
+
+      <ConfirmDialog
+        open={pendingRemotePreview !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingRemotePreview(null);
+        }}
+        title={t("skills.settings.registryConfirmTitle")}
+        description={t("skills.settings.registryConfirmDesc", {
+          url: pendingRemotePreview?.url ?? "",
+          count: pendingRemotePreview?.skills.length ?? 0,
+        })}
+        cancelLabel={t("skills.settings.confirmCancel")}
+        confirmLabel={t("skills.settings.registryConfirmButton")}
+        onConfirm={handleConfirmRemoteInstall}
+      >
+        {pendingRemotePreview !== null && pendingRemotePreview.skills.length > 0 ? (
+          <div className="flex max-h-48 flex-col gap-1.5 overflow-y-auto text-xs">
+            {pendingRemotePreview.skills.map((skill) => (
+              <div key={skill.name} className="rounded-md border border-border/70 px-2.5 py-1.5">
+                <div className="font-mono font-medium">/{skill.name}</div>
+                {skill.description !== "" ? (
+                  <p className="line-clamp-2 text-muted-foreground">{skill.description}</p>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </ConfirmDialog>
 
       <ConfirmDialog
         open={removeDirTarget !== null}

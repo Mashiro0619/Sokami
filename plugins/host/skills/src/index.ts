@@ -12,6 +12,12 @@ import { z } from "zod";
 import { SkillSettingsKey } from "./protocol.ts";
 import { SkillsService } from "./service.ts";
 
+export {
+  assertPublicRemoteHost,
+  isPrivateOrReservedIp,
+  parseAndValidateRemoteSkillSource,
+  validateRemoteGitRef,
+} from "./remote.ts";
 export type { SkillsService } from "./service.ts";
 
 declare module "@deepseek-ai/cordis" {
@@ -72,6 +78,24 @@ const importLocalSchema: z.ZodType<ParamsOf<"skills/importLocal">> = z.strictObj
 
 const removeSchema: z.ZodType<ParamsOf<"skills/remove">> = z.strictObject({
   name: z.string().min(1).max(64),
+});
+
+const searchRegistrySchema: z.ZodType<ParamsOf<"skills/searchRegistry">> = z.strictObject({
+  query: z.string().trim().min(1).max(200),
+  owner: z.string().trim().min(1).max(100).exactOptional(),
+  limit: z.number().int().min(1).max(50).exactOptional(),
+});
+
+const resolveRemoteSchema: z.ZodType<ParamsOf<"skills/resolveRemote">> = z.strictObject({
+  source: z.string().trim().min(1).max(512),
+  ref: z.string().trim().min(1).max(128).exactOptional(),
+});
+
+const installRemoteSchema: z.ZodType<ParamsOf<"skills/installRemote">> = z.strictObject({
+  source: z.string().trim().min(1).max(512),
+  skills: z.array(z.string().trim().min(1).max(64)).max(32).exactOptional(),
+  ref: z.string().trim().min(1).max(128).exactOptional(),
+  overwrite: z.boolean().exactOptional(),
 });
 
 const skillToolArgsSchema = z.object({
@@ -223,6 +247,20 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           service.removeManaged(skillName);
           return { ok: true as const };
         },
+      });
+      inner.rpc.method("skills/searchRegistry", {
+        params: searchRegistrySchema,
+        handler: async (params, call) => ({
+          skills: await service.searchRegistry({ ...params, signal: call.signal }),
+        }),
+      });
+      inner.rpc.method("skills/resolveRemote", {
+        params: resolveRemoteSchema,
+        handler: (params, call) => service.resolveRemote({ ...params, signal: call.signal }),
+      });
+      inner.rpc.method("skills/installRemote", {
+        params: installRemoteSchema,
+        handler: (params, call) => service.installRemote({ ...params, signal: call.signal }),
       });
       inner.effect(() => () => {
         rpc = undefined;

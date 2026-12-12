@@ -1,11 +1,12 @@
-// Agent self-authoring tools (`plugin_*`) with mandatory high-risk approval (`forceAsk: true`),
-// in-memory compiler precheck before HMR reload, and authoritative `nextStep` hints.
+// Consolidated Agent self-authoring tools (`plugin_inspect` read + `plugin_manage` write/`forceAsk`)
+// cutting ~75% schema token overhead while preserving strict manual confirmation & `nextStep` hints.
 
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import type { JsonObject } from "@sokami/contracts";
 import type { ToolDefinition, ToolResult, ToolService } from "@sokami/host-tools";
 import type { PluginInstallSource, PluginScaffoldTarget } from "./protocol.ts";
+import type { PluginScaffoldTemplate } from "./scaffold.ts";
 import type { PluginManagerService } from "./service.ts";
 
 const FULL_TRUST_REASON =
@@ -49,7 +50,6 @@ function strArrayArg(args: JsonObject, key: string): string[] | undefined {
 
 function isSafeAbsolutePath(value: string): boolean {
   if (value === "" || value.includes("\0")) return false;
-  // Block Windows UNC / device paths (`\\server\share`, `//server/share`, `\\?\...`) in agent plugin tools.
   if (value.startsWith("\\\\") || value.startsWith("//")) return false;
   if (process.platform === "win32") return /^[a-zA-Z]:[\\/]/.test(value);
   return isAbsolute(value);
@@ -95,57 +95,46 @@ function parseSourceArg(args: JsonObject): PluginInstallSource {
   throw new Error('source "kind" must be one of: local, link, archive, git, bundled');
 }
 
-/** Builds the 8 focused Agent plugin management & self-authoring tool definitions. */
+/** Builds the 2 consolidated Agent plugin tools (`plugin_inspect` read + `plugin_manage` write). */
 export function buildPluginAgentTools(manager: PluginManagerService): ToolDefinition[] {
-  const pluginList: ToolDefinition = {
-    name: "plugin_list",
-    description:
-      "List all installed external Sokami plugins, their lifecycle state (active/disabled/failed/pending_builds/safe_mode), revisions, errors, and available official bundled plugins. Read-only.",
-    category: "read",
-    concurrency: "shared",
-    parameters: {
-      type: "object",
-      properties: {},
-      additionalProperties: false,
-    },
-    describeTarget: () => ({
-      kind: "meta",
-      summary: "列出已安装的外部插件与官方内置扩展",
-    }),
-    execute: async () => {
-      const data = manager.list();
-      return jsonResult({
-        ok: true,
-        ...data,
-        nextStep: data.safeMode
-          ? "当前处于安全模式，外部插件未加载。可排查失败插件后提示用户在“设置 → 插件”点击恢复插件并重启。"
-          : data.pendingRestart
-            ? `插件 ${data.pendingRestartIds.join(", ")} 需要重启应用才能完成生效。`
-            : "可调用 plugin_scaffold 创建新插件，或调用 plugin_reload 对开发中的插件执行预编译检查与热重载。",
-      });
-    },
-  };
-
   const pluginInspect: ToolDefinition = {
     name: "plugin_inspect",
     description:
-      "Inspect a candidate plugin source (local directory, dev-link, .zip/.tgz archive, Git URL, or official bundledId) without installing it. Reports manifest metadata, declared permissions, compatibility, dependencies, and bundled binaries. Read-only.",
+      "Read-only plugin inspection: action='list' lists installed & bundled plugins; action='inspect' validates a candidate source (local/link/archive/git/bundled) without installing; action='precheck' compiles an installed plugin in memory without reloading.",
     category: "read",
     concurrency: "shared",
     parameters: {
       type: "object",
       properties: {
-        kind: { type: "string", enum: ["local", "link", "archive", "git", "bundled"] },
-        path: { type: "string", description: "Absolute path for local, link, or archive sources." },
-        url: { type: "string", description: "Git repository URL for git source (no embedded credentials)." },
-        ref: { type: "string", description: "Optional Git branch, tag, or 40-char commit SHA." },
-        subdir: { type: "string", description: "Optional subdirectory inside the Git repo." },
+        action: {
+          type: "string",
+          enum: ["list", "inspect", "precheck"],
+          description: "Operation: 'list' (default), 'inspect' (source metadata), or 'precheck' (compile dry-run).",
+        },
+        id: { type: "string", description: "Installed plugin id (required for action='precheck')." },
+        kind: {
+          type: "string",
+          enum: ["local", "link", "archive", "git", "bundled"],
+          description: "Source kind (required for action='inspect').",
+        },
+        path: { type: "string", description: "Absolute local path for local/link/archive inspect." },
+        url: { type: "string", description: "Git URL for git inspect (no embedded credentials)." },
+        ref: { type: "string", description: "Optional Git branch/tag/SHA." },
+        subdir: { type: "string", description: "Optional Git subdirectory." },
         bundledId: { type: "string", description: "Official bundled plugin id (e.g. 'acp')." },
       },
-      required: ["kind"],
+      required: ["action"],
       additionalProperties: false,
     },
     describeTarget: (args) => {
+      const action = strArg(args, "action") ?? "list";
+      if (action === "list") {
+        return { kind: "meta", summary: "列出已安装的外部插件与官方内置扩展" };
+      }
+      if (action === "precheck") {
+        const id = strArg(args, "id") ?? "?";
+        return { kind: "meta", summary: `预编译检查插件 ${id}（只读，不热重载）` };
+      }
       const kind = strArg(args, "kind") ?? "unknown";
       const targetPath = strArg(args, "path");
       const targetUrl = strArg(args, "url");
@@ -169,412 +158,403 @@ export function buildPluginAgentTools(manager: PluginManagerService): ToolDefini
       return { kind: "meta", summary: `检查外部插件来源 (${kind}): ${bundledId ?? targetPath ?? targetUrl ?? ""}` };
     },
     execute: async (args) => {
-      try {
-        const source = parseSourceArg(args);
-        const info = await manager.inspect(source);
+      const action = strArg(args, "action") ?? "list";
+      if (action === "list") {
+        const data = manager.list();
         return jsonResult({
           ok: true,
-          inspect: info,
-          nextStep:
-            info.hasBundledBinaries && source.kind === "archive"
-              ? "该压缩包包含预编译二进制文件，安装会被拒绝。请改用源码仓库并通过 allowBuilds 显式审批构建脚本。"
-              : info.compatible
-                ? "清单校验通过。如确认信任此插件，可向用户说明权限与来源后调用 plugin_install。"
-                : `版本不兼容（${info.compatibilityReason ?? "未知原因"}）。仅在用户明确同意承担风险时传 acceptRisk: true。`,
+          ...data,
+          nextStep: data.safeMode
+            ? "当前处于安全模式，外部插件未加载。可排查失败插件后提示用户在“设置 → 插件”点击恢复插件并重启。"
+            : data.pendingRestart
+              ? `插件 ${data.pendingRestartIds.join(", ")} 需要重启应用才能完成生效。`
+              : "可调用 plugin_manage(action: 'scaffold') 创建新插件，或调用 plugin_inspect(action: 'precheck', id: '...') 预检代码。",
         });
-      } catch (error) {
-        return errorResult(error, "请核对来源路径/URL 与 package.json 中的 sokami 清单字段后重试。");
       }
+      if (action === "precheck") {
+        const id = strArg(args, "id");
+        if (id === undefined) {
+          return errorResult(
+            new Error('missing required string field "id"'),
+            "请先调用 plugin_inspect(action: 'list') 查看插件 id。",
+          );
+        }
+        try {
+          const pre = await manager.precheck(id);
+          return jsonResult(
+            {
+              ok: pre.ok,
+              precheck: pre,
+              nextStep: pre.ok
+                ? `预编译通过，无语法或打包错误。现在可调用 plugin_manage(action: 'reload', id: '${id}', changeSummary: '...') 执行热重载。`
+                : `编译检查失败，请根据错误定位修复源码后再次调用 plugin_inspect(action: 'precheck', id: '${id}') 验证。`,
+            },
+            !pre.ok,
+          );
+        } catch (error) {
+          return errorResult(error, "请核对插件 id 与目录是否存在。");
+        }
+      }
+      if (action === "inspect") {
+        try {
+          const source = parseSourceArg(args);
+          const info = await manager.inspect(source);
+          return jsonResult({
+            ok: true,
+            inspect: info,
+            nextStep:
+              info.hasBundledBinaries && source.kind === "archive"
+                ? "该压缩包包含预编译二进制文件，安装会被拒绝。请改用源码仓库并通过 allowBuilds 显式审批构建脚本。"
+                : info.compatible
+                  ? "清单校验通过。如确认信任此插件，可向用户说明权限与来源后调用 plugin_manage(action: 'install', ...)。"
+                  : `版本不兼容（${info.compatibilityReason ?? "未知原因"}）。仅在用户明确同意承担风险时传 acceptRisk: true。`,
+          });
+        } catch (error) {
+          return errorResult(error, "请核对来源路径/URL 与 package.json 中的 sokami 清单字段后重试。");
+        }
+      }
+      return errorResult(new Error(`unknown plugin_inspect action "${action}"`), "请使用 list / inspect / precheck。");
     },
   };
 
-  const pluginScaffold: ToolDefinition = {
-    name: "plugin_scaffold",
+  const pluginManage: ToolDefinition = {
+    name: "plugin_manage",
     description:
-      "Generate a zero-build TypeScript/TSX starter external plugin (host, desktop, or both), refresh `.sokami-types/`, and optionally link & hot-load it immediately. Always requires manual confirmation.",
+      "Mutating plugin lifecycle & authoring operations (always requires manual confirmation): action='scaffold' | 'install' | 'reload' | 'set_enabled' | 'uninstall' | 'approve_builds' | 'sync_types'.",
     category: "write",
     concurrency: "exclusive",
     parameters: {
       type: "object",
       properties: {
-        id: { type: "string", description: "Plugin id matching ^[a-z][a-z0-9-]{2,31}$." },
-        displayName: { type: "string", description: "Human-readable plugin display name." },
-        description: { type: "string", description: "Optional short description." },
+        action: {
+          type: "string",
+          enum: ["scaffold", "install", "reload", "set_enabled", "uninstall", "approve_builds", "sync_types"],
+          description: "Lifecycle operation to perform.",
+        },
+        id: { type: "string", description: "Plugin id." },
+        displayName: { type: "string", description: "Human-readable name (for action='scaffold')." },
+        description: { type: "string", description: "Optional description (for action='scaffold')." },
         target: {
           type: "string",
           enum: ["host", "desktop", "both"],
-          description: "Which sides to generate (default both).",
+          description: "Entry target for action='scaffold' (default: 'both').",
         },
-        directory: {
+        template: {
           type: "string",
-          description: "Optional absolute destination directory (default <plugins>/workspace/<id>).",
+          enum: ["basic", "tool", "panel"],
+          description: "Starter template for action='scaffold' (default: 'basic').",
         },
-        linkAndLoad: { type: "boolean", description: "If true, also register as dev-link and hot-load right away." },
-      },
-      required: ["id", "displayName"],
-      additionalProperties: false,
-    },
-    describeTarget: (args) => {
-      const id = strArg(args, "id") ?? "?";
-      const displayName = strArg(args, "displayName") ?? id;
-      const directory = strArg(args, "directory");
-      const dirPart = directory !== undefined ? `，目标目录：${directory}` : "";
-      const link = boolArg(args, "linkAndLoad") === true ? "并立即链接热加载" : "（仅生成文件）";
-      return {
-        kind: "meta",
-        forceAsk: true,
-        forceAskReason: FULL_TRUST_REASON,
-        summary: `创建外部插件脚手架 "${displayName}" (${id})${dirPart}${link}`,
-      };
-    },
-    execute: async (args) => {
-      try {
-        const id = strArg(args, "id");
-        const displayName = strArg(args, "displayName");
-        if (id === undefined || displayName === undefined) {
-          throw new Error('both "id" and "displayName" are required');
-        }
-        const description = strArg(args, "description");
-        const target = strArg(args, "target") as PluginScaffoldTarget | undefined;
-        const directory = strArg(args, "directory");
-        if (directory !== undefined && !isSafeAbsolutePath(directory)) {
-          throw new Error(`"directory" must be a local absolute path: ${directory}`);
-        }
-        const linkAndLoad = boolArg(args, "linkAndLoad");
-        const out = await manager.scaffold({
-          id,
-          displayName,
-          ...(description !== undefined ? { description } : {}),
-          ...(target !== undefined ? { target } : {}),
-          ...(directory !== undefined ? { directory } : {}),
-          ...(linkAndLoad !== undefined ? { linkAndLoad } : {}),
-        });
-        return jsonResult({
-          ok: true,
-          ...out,
-          nextStep: linkAndLoad
-            ? `插件 ${id} 已生成并热加载。修改 ${out.dir}/src/ 下的 TS/TSX 后，先调用 plugin_reload(id: "${id}", precheckOnly: true) 校验，再热重载。`
-            : `脚手架已生成于 ${out.dir}。完善代码后可调用 plugin_install(kind: "link", path: "${out.dir}") 链接并加载。`,
-        });
-      } catch (error) {
-        return errorResult(
-          error,
-          "请检查插件 ID 格式（3–32 位小写字母/数字/连字符，不可与内置插件重名）及目标目录是否已存在。",
-        );
-      }
-    },
-  };
-
-  const pluginReload: ToolDefinition = {
-    name: "plugin_reload",
-    description:
-      "Compile-precheck or transactionally hot-reload an installed external plugin (both Host ESM and Desktop TSX/CSS with automatic rollback on runtime failure). Pass `precheckOnly: true` for a read-only in-memory compile check with no side effects.",
-    category: "write",
-    concurrency: "exclusive",
-    parameters: {
-      type: "object",
-      properties: {
-        id: { type: "string", description: "Installed plugin id." },
-        precheckOnly: {
-          type: "boolean",
-          description: "When true, only runs in-memory TS/TSX compilation check without touching live fibers.",
-        },
-        changeSummary: {
+        directory: { type: "string", description: "Optional absolute directory for action='scaffold'." },
+        linkAndLoad: { type: "boolean", description: "Link and hot-load immediately after action='scaffold'." },
+        kind: {
           type: "string",
-          description: "Short summary / diff explanation of your plugin edits for the user approval prompt.",
+          enum: ["local", "link", "archive", "git", "bundled"],
+          description: "Source kind (for action='install').",
         },
+        path: { type: "string", description: "Absolute path for local/link/archive install." },
+        url: { type: "string", description: "Git URL for git install." },
+        ref: { type: "string", description: "Optional Git branch/tag/SHA." },
+        subdir: { type: "string", description: "Optional Git subdirectory." },
+        bundledId: { type: "string", description: "Official bundled plugin id (e.g. 'acp')." },
+        acceptRisk: { type: "boolean", description: "Acknowledge incompatibility risk during install." },
+        allowBuilds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Explicitly approved npm build-script package keys (for install).",
+        },
+        packages: {
+          type: "array",
+          items: { type: "string" },
+          description: "Pending build packages to approve (for action='approve_builds').",
+        },
+        enabled: { type: "boolean", description: "Target enabled state (for action='set_enabled' or 'install')." },
+        deleteData: { type: "boolean", description: "Delete ext_<id>__* data when uninstalling." },
+        changeSummary: { type: "string", description: "Brief summary of changes (for action='reload')." },
       },
-      required: ["id"],
+      required: ["action"],
       additionalProperties: false,
     },
     describeTarget: (args) => {
-      const id = strArg(args, "id") ?? "?";
-      const precheckOnly = boolArg(args, "precheckOnly") === true;
-      const note = sanitizeNote(strArg(args, "changeSummary"));
-      if (precheckOnly) {
-        return { kind: "meta", summary: `预编译检查外部插件 "${id}"（只读，不改动运行态）` };
-      }
-      return {
-        kind: "meta",
-        forceAsk: true,
-        forceAskReason: note !== undefined ? `${FULL_TRUST_REASON}\nChange summary: ${note}` : FULL_TRUST_REASON,
-        summary: `热重载外部插件 "${id}"${note !== undefined ? ` — ${note}` : ""}`,
-      };
-    },
-    execute: async (args) => {
-      const id = strArg(args, "id");
-      if (id === undefined) return errorResult(new Error('missing required field "id"'), "请传入已安装插件的 id。");
-      const precheckOnly = boolArg(args, "precheckOnly") === true;
-      try {
-        const res = await manager.reload(id, { precheckOnly });
-        return jsonResult({
-          ok: true,
-          precheckOnly,
-          ...res,
-          nextStep: precheckOnly
-            ? `预编译通过，无语法或打包错误。现在可调用 plugin_reload(id: "${id}", changeSummary: "...") 执行热重载。`
-            : res.restartRequired
-              ? `插件 "${id}" 包含原生 .node 扩展，无法进程内卸载 DLL；请提示用户在“设置 → 插件”点击立即重启。`
-              : `插件 "${id}" 已完成双端热重载（Host rev=${res.plugin.hostRev ?? "-"}，Desktop rev=${res.desktopRev ?? "-"}），可立即验证新行为。`,
-        });
-      } catch (error) {
-        return errorResult(
-          error,
-          `修复上述错误后先调用 plugin_reload(id: "${id}", precheckOnly: true) 验证。原有可用版本已自动保持或回滚，未被破坏。`,
-          { pluginId: id, precheckOnly },
-        );
-      }
-    },
-  };
-
-  const pluginSetEnabled: ToolDefinition = {
-    name: "plugin_set_enabled",
-    description: "Enable or disable an installed external plugin live (requires manual confirmation).",
-    category: "write",
-    concurrency: "exclusive",
-    parameters: {
-      type: "object",
-      properties: {
-        id: { type: "string" },
-        enabled: { type: "boolean" },
-      },
-      required: ["id", "enabled"],
-      additionalProperties: false,
-    },
-    describeTarget: (args) => {
-      const id = strArg(args, "id") ?? "?";
-      const enabled = boolArg(args, "enabled") === true;
-      return {
-        kind: "meta",
-        forceAsk: true,
-        forceAskReason: FULL_TRUST_REASON,
-        summary: `${enabled ? "启用" : "停用"}外部插件 "${id}"`,
-      };
-    },
-    execute: async (args) => {
-      try {
-        const id = strArg(args, "id");
-        const enabled = boolArg(args, "enabled");
-        if (id === undefined || enabled === undefined) throw new Error('"id" and "enabled" are required');
-        const res = await manager.setEnabled(id, enabled);
-        return jsonResult({
-          ok: true,
-          ...res,
-          nextStep: res.restartRequired
-            ? "该插件包含原生 .node 扩展，需重启应用以完全释放。"
-            : `插件 "${id}" 当前状态：${res.plugin.state}。`,
-        });
-      } catch (error) {
-        return errorResult(error, "请先调用 plugin_list 核对插件 id 与当前状态。");
-      }
-    },
-  };
-
-  const pluginInstall: ToolDefinition = {
-    name: "plugin_install",
-    description:
-      "Install or dev-link an external plugin from a local folder, link, archive (.zip/.tgz), Git repo, or official bundledId. Always call `plugin_inspect` first and present permissions/warnings clearly. Always requires manual confirmation.",
-    category: "write",
-    concurrency: "exclusive",
-    parameters: {
-      type: "object",
-      properties: {
-        kind: { type: "string", enum: ["local", "link", "archive", "git", "bundled"] },
-        path: { type: "string" },
-        url: { type: "string" },
-        ref: { type: "string" },
-        subdir: { type: "string" },
-        bundledId: { type: "string" },
-        enabled: { type: "boolean" },
-        acceptRisk: { type: "boolean" },
-        overwrite: { type: "boolean" },
-        allowBuilds: { type: "array", items: { type: "string" } },
-      },
-      required: ["kind"],
-      additionalProperties: false,
-    },
-    describeTarget: (args) => {
-      const kind = strArg(args, "kind") ?? "?";
-      const target = strArg(args, "path") ?? strArg(args, "url") ?? strArg(args, "bundledId") ?? "";
-      const ref = strArg(args, "ref");
-      const subdir = strArg(args, "subdir");
-      const allowBuilds = strArrayArg(args, "allowBuilds") ?? [];
-      const flags: string[] = [];
-      if (ref !== undefined) flags.push(`ref=${ref}`);
-      if (subdir !== undefined) flags.push(`subdir=${subdir}`);
-      if (boolArg(args, "overwrite") === true) flags.push("覆盖已有版本");
-      if (boolArg(args, "acceptRisk") === true) flags.push("豁免版本兼容性");
-      if (allowBuilds.length > 0) flags.push(`允许执行构建脚本=${allowBuilds.join(",")}`);
-      const detailLine = flags.length > 0 ? ` [${flags.join("；")}]` : "";
-      const reason =
-        allowBuilds.length > 0
-          ? `${FULL_TRUST_REASON}\nWarning: also allows dependency build scripts for: ${allowBuilds.join(", ")}`
-          : FULL_TRUST_REASON;
-      return {
-        kind: "meta",
-        forceAsk: true,
-        forceAskReason: reason,
-        summary: `安装外部插件 (${kind}): ${target}${detailLine}`,
-      };
-    },
-    execute: async (args, execCtx) => {
-      const jobId = `job_${randomUUID().slice(0, 12)}`;
-      const onAbort = (): void => {
-        manager.cancelInstall(jobId);
-      };
-      execCtx.signal.addEventListener("abort", onAbort, { once: true });
-      try {
-        const source = parseSourceArg(args);
-        const enabled = boolArg(args, "enabled");
-        const acceptRisk = boolArg(args, "acceptRisk");
-        const overwrite = boolArg(args, "overwrite");
-        const allowBuilds = strArrayArg(args, "allowBuilds");
-        const res = await manager.install({
-          source,
-          jobId,
-          ...(enabled !== undefined ? { enabled } : {}),
-          ...(acceptRisk !== undefined ? { acceptRisk } : {}),
-          ...(overwrite !== undefined ? { overwrite } : {}),
-          ...(allowBuilds !== undefined ? { allowBuilds } : {}),
-        });
-        return jsonResult({
-          ok: true,
-          ...res,
-          nextStep:
-            res.pendingBuilds.length > 0
-              ? `插件已暂存，但有 ${res.pendingBuilds.length} 个依赖的构建脚本被默认拦截：${res.pendingBuilds.join(", ")}。请向用户说明后再调用 plugin_approve_builds。`
-              : res.restartRequired
-                ? "安装完成，需要重启应用后生效。"
-                : `插件 "${res.plugin.id}" v${res.plugin.version} 已安装并处于 ${res.plugin.state} 状态。`,
-        });
-      } catch (error) {
-        return errorResult(error, "请检查来源、兼容性与编译错误信息；如需先查看详情请调用 plugin_inspect。");
-      } finally {
-        execCtx.signal.removeEventListener("abort", onAbort);
-      }
-    },
-  };
-
-  const pluginUninstall: ToolDefinition = {
-    name: "plugin_uninstall",
-    description:
-      "Uninstall an external plugin. Dev-linked source directories are never deleted. Optionally set `deleteData: true` to wipe the plugin's SQLite tables (`ext_<safeId>__*`, where `-` becomes `_`), settings (`ext.<id>.*`), and encrypted credentials. Always requires manual confirmation.",
-    category: "write",
-    concurrency: "exclusive",
-    parameters: {
-      type: "object",
-      properties: {
-        id: { type: "string" },
-        deleteData: { type: "boolean", description: "Also erase plugin database tables, settings, and credentials." },
-      },
-      required: ["id"],
-      additionalProperties: false,
-    },
-    describeTarget: (args) => {
-      const id = strArg(args, "id") ?? "?";
-      const wipe = boolArg(args, "deleteData") === true ? "（同时永久删除插件数据与凭据）" : "";
-      return {
-        kind: "meta",
-        forceAsk: true,
-        forceAskReason:
-          boolArg(args, "deleteData") === true
-            ? "Uninstalling with deleteData permanently erases the plugin's SQLite tables, settings, and encrypted credentials."
-            : FULL_TRUST_REASON,
-        summary: `卸载外部插件 "${id}"${wipe}`,
-      };
-    },
-    execute: async (args) => {
-      try {
-        const id = strArg(args, "id");
-        if (id === undefined) throw new Error('"id" is required');
-        const deleteData = boolArg(args, "deleteData");
-        const res = await manager.uninstall(id, deleteData === undefined ? undefined : { deleteData });
-        return jsonResult({
-          ok: true,
-          ...res,
-          nextStep: res.deferred
-            ? "插件目录正被占用，已标记为延迟卸载，将在下次重启应用时自动清理。"
-            : `插件 "${id}" 已卸载完成。`,
-        });
-      } catch (error) {
-        return errorResult(error, "请调用 plugin_list 核对插件是否仍存在。");
-      }
-    },
-  };
-
-  const pluginApproveBuilds: ToolDefinition = {
-    name: "plugin_approve_builds",
-    description:
-      "Approve specific pending dependency build scripts (`preinstall`/`install`/`postinstall`/`prepare`) for an external plugin and re-run installation. Rejects stale or wildcard package keys. Always requires manual confirmation.",
-    category: "write",
-    concurrency: "exclusive",
-    parameters: {
-      type: "object",
-      properties: {
-        id: { type: "string" },
-        packages: { type: "array", items: { type: "string" }, minItems: 1 },
-      },
-      required: ["id", "packages"],
-      additionalProperties: false,
-    },
-    describeTarget: (args) => {
-      const id = strArg(args, "id") ?? "?";
-      const pkgs = strArrayArg(args, "packages") ?? [];
-      return {
-        kind: "meta",
-        forceAsk: true,
-        forceAskReason: `Approving npm build scripts executes arbitrary install/postinstall code locally for: ${pkgs.join(", ")}`,
-        summary: `批准插件 "${id}" 的依赖构建脚本：${pkgs.join(", ")}`,
-      };
-    },
-    execute: async (args, execCtx) => {
-      const jobId = `job_${randomUUID().slice(0, 12)}`;
-      const onAbort = (): void => {
-        manager.cancelInstall(jobId);
-      };
-      execCtx.signal.addEventListener("abort", onAbort, { once: true });
-      try {
-        const id = strArg(args, "id");
-        const packages = strArrayArg(args, "packages");
-        if (id === undefined || packages === undefined || packages.length === 0) {
-          throw new Error('"id" and non-empty "packages" are required');
+      const action = strArg(args, "action") ?? "unknown";
+      const id = strArg(args, "id") ?? strArg(args, "bundledId") ?? "?";
+      switch (action) {
+        case "scaffold": {
+          const target = strArg(args, "target") ?? "both";
+          const linkAndLoad = boolArg(args, "linkAndLoad") === true;
+          return {
+            kind: "meta",
+            forceAsk: true,
+            forceAskReason: linkAndLoad
+              ? `${FULL_TRUST_REASON} Creating and hot-loading plugin "${id}" executes its code immediately.`
+              : "Scaffolding writes new TypeScript plugin files under Sokami's plugin workspace.",
+            summary: `生成插件脚手架 ${id}（${target}${linkAndLoad ? "，生成后立即链接热加载" : ""}）`,
+          };
         }
-        const res = await manager.approveBuilds({ id, packages, jobId });
-        return jsonResult({
-          ok: true,
-          ...res,
-          nextStep:
-            res.pendingBuilds.length > 0
-              ? `仍有待批准的构建脚本：${res.pendingBuilds.join(", ")}。`
-              : res.restartRequired
-                ? "构建脚本已执行完毕，因包含 .node 原生扩展需重启应用。"
-                : `插件 "${id}" 的依赖已就绪并处于 ${res.plugin.state} 状态。`,
-        });
-      } catch (error) {
-        return errorResult(error, "若提示 stale_approval，请先调用 plugin_list 重新读取最新的 pendingBuilds 列表。");
-      } finally {
-        execCtx.signal.removeEventListener("abort", onAbort);
+        case "install": {
+          const kind = strArg(args, "kind") ?? "?";
+          const loc = strArg(args, "path") ?? strArg(args, "url") ?? strArg(args, "bundledId") ?? "";
+          return {
+            kind: "meta",
+            forceAsk: true,
+            forceAskReason: `${FULL_TRUST_REASON} Installing from ${kind} (${loc}) will compile and activate third-party code.`,
+            summary: `安装外部插件 (${kind}): ${loc}`,
+          };
+        }
+        case "reload": {
+          const note = sanitizeNote(strArg(args, "changeSummary"));
+          return {
+            kind: "meta",
+            forceAsk: true,
+            forceAskReason: `${FULL_TRUST_REASON} Hot-reloading "${id}" executes newly edited TypeScript code inside Host/Desktop.`,
+            summary: `热重载插件 ${id}${note !== undefined ? `（${note}）` : ""}`,
+          };
+        }
+        case "set_enabled": {
+          const enabled = boolArg(args, "enabled") !== false;
+          return {
+            kind: "meta",
+            forceAsk: true,
+            forceAskReason: enabled
+              ? `${FULL_TRUST_REASON} Enabling "${id}" loads and executes its code immediately.`
+              : `Disabling "${id}" unloads its active services and UI slots.`,
+            summary: `${enabled ? "启用" : "停用"}插件 ${id}`,
+          };
+        }
+        case "uninstall": {
+          const deleteData = boolArg(args, "deleteData") === true;
+          return {
+            kind: "meta",
+            forceAsk: true,
+            forceAskReason: deleteData
+              ? `Uninstalling "${id}" with deleteData=true permanently drops all ext_${id}__* tables, settings, and credentials.`
+              : `Uninstalling "${id}" removes the external plugin from Sokami.`,
+            summary: `卸载插件 ${id}${deleteData ? "（并彻底清空插件数据）" : ""}`,
+          };
+        }
+        case "approve_builds": {
+          const pkgs = strArrayArg(args, "packages") ?? [];
+          return {
+            kind: "meta",
+            forceAsk: true,
+            forceAskReason: `Approving npm build scripts (${pkgs.join(", ")}) executes arbitrary install/postinstall scripts during dependency installation.`,
+            summary: `审批并执行插件 ${id} 的构建脚本: ${pkgs.join(", ")}`,
+          };
+        }
+        case "sync_types":
+          return {
+            kind: "meta",
+            forceAsk: true,
+            forceAskReason: "Writes refreshed .sokami-types declarations into Sokami's plugin workspace.",
+            summary: "刷新本地 .sokami-types 插件类型声明",
+          };
+        default:
+          return {
+            kind: "meta",
+            forceAsk: true,
+            forceAskReason: FULL_TRUST_REASON,
+            summary: `执行插件管理操作: ${action}`,
+          };
+      }
+    },
+    execute: async (args) => {
+      const action = strArg(args, "action");
+      switch (action) {
+        case "scaffold": {
+          const id = strArg(args, "id");
+          const displayName = strArg(args, "displayName");
+          if (id === undefined || displayName === undefined) {
+            return errorResult(
+              new Error('missing required fields "id" and "displayName"'),
+              "请提供合法的插件 id 与 displayName。",
+            );
+          }
+          const rawTarget = strArg(args, "target");
+          const target: PluginScaffoldTarget =
+            rawTarget === "host" || rawTarget === "desktop" || rawTarget === "both" ? rawTarget : "both";
+          const rawTemplate = strArg(args, "template");
+          const template: PluginScaffoldTemplate =
+            rawTemplate === "tool" || rawTemplate === "panel" ? rawTemplate : "basic";
+          const description = strArg(args, "description");
+          const directory = strArg(args, "directory");
+          if (directory !== undefined && !isSafeAbsolutePath(directory)) {
+            return errorResult(
+              new Error(`"directory" must be a local absolute path: ${directory}`),
+              "请改用本机绝对路径或省略 directory 使用默认插件工作区。",
+            );
+          }
+          const linkAndLoad = boolArg(args, "linkAndLoad") === true;
+          try {
+            const out = await manager.scaffold({
+              id,
+              displayName,
+              ...(description !== undefined ? { description } : {}),
+              target,
+              template,
+              ...(directory !== undefined ? { directory } : {}),
+              linkAndLoad,
+            });
+            return jsonResult({
+              ok: true,
+              scaffold: out,
+              nextStep: linkAndLoad
+                ? `插件 ${id} 已生成并热加载。修改 ${out.dir}/src/ 下的 TS/TSX 后，可先调用 plugin_inspect(action: 'precheck', id: '${id}') 校验，或保存文件等待自动热重载。`
+                : `脚手架已生成于 ${out.dir}。完善代码后可调用 plugin_manage(action: 'install', kind: 'link', path: '${out.dir}') 链接并加载。`,
+            });
+          } catch (error) {
+            return errorResult(error, "请检查插件 id 格式（^[a-z][a-z0-9-]{2,31}$）或目标目录是否已存在。");
+          }
+        }
+        case "install": {
+          try {
+            const source = parseSourceArg(args);
+            const acceptRisk = boolArg(args, "acceptRisk");
+            const allowBuilds = strArrayArg(args, "allowBuilds");
+            const enabled = boolArg(args, "enabled");
+            const res = await manager.install({
+              source,
+              jobId: `tool_${randomUUID().slice(0, 12)}`,
+              ...(acceptRisk !== undefined ? { acceptRisk } : {}),
+              ...(allowBuilds !== undefined ? { allowBuilds } : {}),
+              ...(enabled !== undefined ? { enabled } : {}),
+            });
+            return jsonResult({
+              ok: true,
+              ...res,
+              nextStep:
+                res.pendingBuilds.length > 0
+                  ? `插件已安装但尚有待审批的构建脚本（${res.pendingBuilds.join(", ")}）。需用户确认后调用 plugin_manage(action: 'approve_builds', id: '${res.plugin.id}', packages: [...])。`
+                  : res.restartRequired
+                    ? `插件 ${res.plugin.id} 包含原生模块，需重启应用才能完全生效。`
+                    : `插件 ${res.plugin.id} 已成功安装并处于 ${res.plugin.state} 状态。`,
+            });
+          } catch (error) {
+            return errorResult(
+              error,
+              "请先调用 plugin_inspect(action: 'inspect', ...) 排查清单/兼容性/依赖错误后再重新安装。",
+            );
+          }
+        }
+        case "reload": {
+          const id = strArg(args, "id");
+          if (id === undefined) {
+            return errorResult(new Error('missing required string field "id"'), "请提供已安装的插件 id。");
+          }
+          try {
+            const pre = await manager.precheck(id);
+            if (!pre.ok) {
+              return errorResult(
+                Object.assign(new Error(pre.error ?? "precheck failed"), { code: "plugin.compile_failed" }),
+                `修复上述错误后先调用 plugin_inspect(action: 'precheck', id: '${id}') 验证。原有可用版本已自动保持或回滚，未被破坏。`,
+                { warnings: pre.warnings },
+              );
+            }
+            const res = await manager.reload(id);
+            return jsonResult({
+              ok: true,
+              reload: res,
+              nextStep: res.restartRequired
+                ? `插件 ${id} 包含原生 .node 扩展，代码已更新，需提示用户重启应用生效。`
+                : `插件 ${id} 热重载完成（hostReloaded=${String(res.hostReloaded)}, desktopRev=${String(res.desktopRev ?? "none")}）。`,
+            });
+          } catch (error) {
+            return errorResult(
+              error,
+              `修复上述错误后先调用 plugin_inspect(action: 'precheck', id: '${id}') 验证。原有可用版本已自动保持或回滚，未被破坏。`,
+            );
+          }
+        }
+        case "set_enabled": {
+          const id = strArg(args, "id");
+          const enabled = boolArg(args, "enabled");
+          if (id === undefined || enabled === undefined) {
+            return errorResult(
+              new Error('missing required fields "id" and boolean "enabled"'),
+              "请先调用 plugin_inspect(action: 'list') 核对插件 id。",
+            );
+          }
+          try {
+            const res = await manager.setEnabled(id, enabled);
+            return jsonResult({
+              ok: true,
+              ...res,
+              nextStep: res.restartRequired
+                ? `插件 ${id} 状态已更新，需重启应用以完全释放/加载原生模块。`
+                : `插件 ${id} 已${enabled ? "启用" : "停用"}。`,
+            });
+          } catch (error) {
+            return errorResult(error, "请先调用 plugin_inspect(action: 'list') 核对插件 id 与当前状态。");
+          }
+        }
+        case "uninstall": {
+          const id = strArg(args, "id");
+          if (id === undefined) {
+            return errorResult(new Error('missing required string field "id"'), "请提供要卸载的插件 id。");
+          }
+          const deleteData = boolArg(args, "deleteData") === true;
+          try {
+            const res = await manager.uninstall(id, { deleteData });
+            return jsonResult({
+              ok: true,
+              ...res,
+              nextStep: res.restartRequired
+                ? `插件 ${id} 已标记待卸载，重启应用后自动完成文件与数据清理。`
+                : `插件 ${id} 已卸载${deleteData ? "并清空专属数据" : ""}。`,
+            });
+          } catch (error) {
+            return errorResult(error, "请调用 plugin_inspect(action: 'list') 核对插件是否仍存在。");
+          }
+        }
+        case "approve_builds": {
+          const id = strArg(args, "id");
+          const packages = strArrayArg(args, "packages");
+          if (id === undefined || packages === undefined || packages.length === 0) {
+            return errorResult(
+              new Error('missing required fields "id" and non-empty "packages"'),
+              "请先调用 plugin_inspect(action: 'list') 查看该插件的 pendingBuilds 列表。",
+            );
+          }
+          try {
+            const res = await manager.approveBuilds({
+              id,
+              packages,
+              jobId: `build_${randomUUID().slice(0, 12)}`,
+            });
+            return jsonResult({
+              ok: true,
+              ...res,
+              nextStep: res.restartRequired
+                ? `构建脚本已执行，插件 ${id} 需重启应用以加载更新后的原生模块。`
+                : `构建脚本已完成，插件 ${id} 当前状态为 ${res.plugin.state}。`,
+            });
+          } catch (error) {
+            return errorResult(
+              error,
+              "若提示 stale_approval，请先调用 plugin_inspect(action: 'list') 重新读取最新的 pendingBuilds 列表。",
+            );
+          }
+        }
+        case "sync_types": {
+          const res = manager.syncTypes();
+          return jsonResult({
+            ok: true,
+            types: res,
+            nextStep: `已刷新 ${res.dir} 中的 @sokami/plugin-sdk 类型声明。`,
+          });
+        }
+        default:
+          return errorResult(
+            new Error(`unknown plugin_manage action "${action ?? ""}"`),
+            "请使用 scaffold / install / reload / set_enabled / uninstall / approve_builds / sync_types。",
+          );
       }
     },
   };
 
-  return [
-    pluginList,
-    pluginInspect,
-    pluginScaffold,
-    pluginReload,
-    pluginSetEnabled,
-    pluginInstall,
-    pluginUninstall,
-    pluginApproveBuilds,
-  ];
+  return [pluginInspect, pluginManage];
 }
 
-/** Registers all external plugin self-authoring tools on `tools` (disposed automatically with caller's Cordis fiber). */
-export function registerPluginAgentTools(
-  tools: Pick<ToolService, "register">,
-  manager: PluginManagerService,
-): () => void {
+/** Registers the 2 consolidated plugin Agent tools into `ctx.tools` and returns a disposer. */
+export function registerPluginAgentTools(tools: ToolService, manager: PluginManagerService): () => void {
   const disposers = buildPluginAgentTools(manager).map((def) => tools.register(def));
   return () => {
     for (const dispose of disposers) dispose();

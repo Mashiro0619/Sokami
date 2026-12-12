@@ -2,7 +2,16 @@
 // Built exclusively on `@sokami/ui-desktop` official shadcn primitives (`base-rhea`), zero hardcoded strings,
 // zero `dark:` classes, zero native DOM `title=`, and three-layer `@sokami/store` subscriptions.
 
-import { createStore, type Source, type Store } from "@sokami/store";
+import type {
+  SokamiDesktopContext,
+  SokamiExecutorActivityItem,
+  SokamiExecutorMessageItem,
+  SokamiSessionSummary,
+  SokamiTarget,
+  SokamiTranslateFn,
+  SokamiUseSourceFn,
+} from "@sokami/plugin-sdk/desktop";
+import { createStore, type Store } from "@sokami/store";
 import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
@@ -63,6 +72,7 @@ import { z } from "zod";
 import { DEFAULT_HANDOFF_TOKEN_BUDGET, MAX_HANDOFF_TOKEN_BUDGET, MIN_HANDOFF_TOKEN_BUDGET } from "./handoff.ts";
 import type {
   AcpAgentRecord,
+  AcpCatalogPreset,
   AcpCheckResult,
   AcpDetectEntry,
   AcpDiffItem,
@@ -70,86 +80,19 @@ import type {
   AcpInstallProgress,
   AcpPermissionTier,
   AcpProfileKind,
-  AcpUsageSummary,
 } from "./types.ts";
 
 const EXECUTOR_KIND = "ext.acp";
 const SETTING_DEFAULT_TIER = "ext.acp.defaultPermissionTier";
 const SETTING_HANDOFF_BUDGET = "ext.acp.handoffTokenBudget";
 
-type TranslateFn = (key: string, params?: Record<string, string | number>) => string;
-type UseSourceFn<T> = <R = T>(selector?: (state: T) => R) => R;
-
-interface TargetLike {
-  readonly kind: "session" | "new";
-  readonly sessionId?: string;
-  readonly projectId?: string | null;
-}
-
-interface SessionSummaryLike {
-  readonly id: string;
-  readonly projectId: string | null;
-  readonly executor?: { readonly kind: string; readonly id: string; readonly name?: string } | null;
-}
-
-interface ExecutorMessageItemLike {
-  readonly type: "executorMessage";
-  readonly id: string;
-  readonly executor: { readonly kind: string; readonly id: string; readonly name?: string };
-  readonly startedAt: number;
-  readonly completedAt?: number;
-  readonly text: string;
-  readonly thinking?: string;
-  readonly handoffSummary?: string;
-  readonly outcome?: "completed" | "interrupted" | "failed";
-  readonly error?: string;
-  readonly usage?: AcpUsageSummary;
-}
-
-interface ExecutorActivityItemLike {
-  readonly type: "executorActivity";
-  readonly id: string;
-  readonly activityId: string;
-  readonly executor: { readonly kind: string; readonly id: string; readonly name?: string };
-  readonly kind: string;
-  readonly title: string;
-  readonly status: "running" | "completed" | "error" | "interrupted" | "unknown";
-  readonly detail?: string;
-  readonly output?: string;
-  readonly diffs?: readonly AcpDiffItem[];
-  readonly startedAt: number;
-  readonly completedAt?: number;
-  readonly durationMs?: number;
-}
-
-interface DesktopContextLike {
-  host: {
-    connection: Source<{ state: string }>;
-    request(method: string, params: unknown): Promise<unknown>;
-    onConnected(fn: () => void): () => void;
-    onNotification(name: string, fn: (payload: unknown) => void): () => void;
-  };
-  sessions: {
-    listSource: Source<readonly SessionSummaryLike[]>;
-    get(id: string): SessionSummaryLike | undefined;
-  };
-  settings: {
-    source(key: string): Source<unknown>;
-    set(key: string, value: unknown): Promise<void>;
-  };
-  slots: {
-    register(meta: Record<string, unknown>, component: ComponentType<never>): () => void;
-  };
-  commands: {
-    run(id: string, args?: unknown): Promise<unknown>;
-  };
-  i18n: {
-    t: TranslateFn;
-    register(locale: string, dict: Record<string, string>): void;
-  };
-  plugin(def: { name: string; inject: readonly string[]; apply(inner: unknown): void }): void;
-  effect(fn: () => (() => void) | undefined): () => void;
-}
+type TranslateFn = SokamiTranslateFn;
+type UseSourceFn<T> = SokamiUseSourceFn<T>;
+type TargetLike = SokamiTarget;
+type SessionSummaryLike = SokamiSessionSummary;
+type ExecutorMessageItemLike = SokamiExecutorMessageItem;
+type ExecutorActivityItemLike = SokamiExecutorActivityItem;
+type DesktopContextLike = SokamiDesktopContext;
 
 interface InstallLogLine {
   readonly id: number;
@@ -169,6 +112,7 @@ interface AcpClientState {
   readonly connectEpoch: number;
   readonly agents: readonly AcpAgentRecord[];
   readonly detect: readonly AcpDetectEntry[];
+  readonly catalog: readonly AcpCatalogPreset[];
   readonly loading: boolean;
   /** Keyed by `${sessionId}:${agentId}`. */
   readonly sessionTiers: Readonly<Record<string, AcpPermissionTier>>;
@@ -195,6 +139,10 @@ const ZH_CN: Record<string, string> = {
   "ext.acp.settings.budgetSaved": "已保存交接预算。",
   "ext.acp.settings.budgetInvalid": "预算需在 {min} 至 {max} 之间。",
   "ext.acp.settings.detectGroup": "官方预设与本机检测（只读）",
+  "ext.acp.settings.catalogGroup": "社区 ACP Agent 预设目录（{count}）",
+  "ext.acp.settings.catalogHint": "点击快速添加社区兼容 ACP 的编码 Agent 模板（命令可随时编辑）。",
+  "ext.acp.settings.catalogShow": "展开社区目录",
+  "ext.acp.settings.catalogHide": "收起社区目录",
   "ext.acp.settings.cliDetected": "CLI 已就绪：{path}",
   "ext.acp.settings.cliMissing": "未检测到 CLI（{cmd}）",
   "ext.acp.settings.adapterReady": "适配器可用：{path}",
@@ -272,6 +220,8 @@ const ZH_CN: Record<string, string> = {
   "ext.acp.item.handoff": "便携交接",
   "ext.acp.item.usage": "输入 {input} · 输出 {output} token",
   "ext.acp.item.usageCached": "输入 {input}（缓存 {cached}）· 输出 {output} token",
+  "ext.acp.item.usageContext": "上下文 {used} / {size}",
+  "ext.acp.item.usageCost": "费用 {amount} {currency}",
   "ext.acp.item.status.running": "执行中",
   "ext.acp.item.status.completed": "已完成",
   "ext.acp.item.status.error": "失败",
@@ -299,6 +249,10 @@ const EN_US: Record<string, string> = {
   "ext.acp.settings.budgetSaved": "Saved handoff budget.",
   "ext.acp.settings.budgetInvalid": "Budget must be between {min} and {max}.",
   "ext.acp.settings.detectGroup": "Official Presets & Local Detection (Read-only)",
+  "ext.acp.settings.catalogGroup": "Community ACP Agent Catalog ({count})",
+  "ext.acp.settings.catalogHint": "Quickly add presets for community ACP-compatible coding agents (editable anytime).",
+  "ext.acp.settings.catalogShow": "Show Catalog",
+  "ext.acp.settings.catalogHide": "Hide Catalog",
   "ext.acp.settings.cliDetected": "CLI ready: {path}",
   "ext.acp.settings.cliMissing": "CLI not found ({cmd})",
   "ext.acp.settings.adapterReady": "Adapter ready: {path}",
@@ -379,6 +333,8 @@ const EN_US: Record<string, string> = {
   "ext.acp.item.handoff": "Handoff",
   "ext.acp.item.usage": "In {input} · Out {output} tokens",
   "ext.acp.item.usageCached": "In {input} (cached {cached}) · Out {output} tokens",
+  "ext.acp.item.usageContext": "Context {used} / {size}",
+  "ext.acp.item.usageCost": "Cost {amount} {currency}",
   "ext.acp.item.status.running": "Running",
   "ext.acp.item.status.completed": "Completed",
   "ext.acp.item.status.error": "Failed",
@@ -692,8 +648,10 @@ function AcpSettingsPage(props: SettingsPageProps) {
   const connected = props.useConnection((c) => c.state === "connected");
   const agents = props.useStore((s) => s.agents);
   const detect = props.useStore((s) => s.detect);
+  const catalog = props.useStore((s) => s.catalog);
   const loading = props.useStore((s) => s.loading);
   const installs = props.useStore((s) => s.installs);
+  const [catalogOpen, setCatalogOpen] = useState(false);
   const rawDefaultTier = props.useDefaultTier();
   const defaultTier: AcpPermissionTier =
     rawDefaultTier === "auto_workspace" || rawDefaultTier === "auto_all" ? rawDefaultTier : "ask";
@@ -764,6 +722,24 @@ function AcpSettingsPage(props: SettingsPageProps) {
         name: entry.displayName,
         command: cmd,
         args: [],
+        env: {},
+        defaultPermissionTier: defaultTier,
+        enabled: true,
+      });
+      toast.success(t("ext.acp.settings.quickAdded", { name: created.name }));
+    } catch (err) {
+      toast.error(t("ext.acp.settings.actionFailed", { error: errorMessageOf(err) }));
+    }
+  };
+
+  const handleQuickAddPreset = async (preset: AcpCatalogPreset): Promise<void> => {
+    try {
+      const profile: AcpProfileKind = preset.id === "codex" || preset.id === "claude" ? preset.id : "custom";
+      const created = await props.onCreateAgent({
+        profile,
+        name: preset.displayName,
+        command: preset.command,
+        args: [...preset.args],
         env: {},
         defaultPermissionTier: defaultTier,
         enabled: true,
@@ -893,6 +869,46 @@ function AcpSettingsPage(props: SettingsPageProps) {
           );
         })}
       </SettingGroup>
+
+      {catalog.length > 0 ? (
+        <SettingGroup title={t("ext.acp.settings.catalogGroup", { count: catalog.length })}>
+          <div className="flex flex-col gap-2 px-3 py-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-muted-foreground">{t("ext.acp.settings.catalogHint")}</p>
+              <Button type="button" variant="outline" size="xs" onClick={() => setCatalogOpen((prev) => !prev)}>
+                {catalogOpen ? t("ext.acp.settings.catalogHide") : t("ext.acp.settings.catalogShow")}
+              </Button>
+            </div>
+            {catalogOpen ? (
+              <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-2">
+                {catalog.map((preset) => (
+                  <div
+                    key={preset.id}
+                    className="flex items-center justify-between gap-2 rounded-md border border-border/70 px-2.5 py-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-xs font-medium text-foreground">{preset.displayName}</div>
+                      <div className="truncate font-mono text-xs text-muted-foreground">
+                        {[preset.command, ...preset.args].join(" ")}
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="secondary"
+                      disabled={!connected}
+                      onClick={() => void handleQuickAddPreset(preset)}
+                    >
+                      <Plus className="size-3" aria-hidden="true" />
+                      {t("ext.acp.settings.quickAdd")}
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        </SettingGroup>
+      ) : null}
 
       <SettingGroup title={t("ext.acp.settings.agentsGroup")}>
         {agents.length === 0 ? (
@@ -1439,11 +1455,45 @@ function ExecutorMessageCard({
   const hasText = item.text !== "" || (streaming && !hasThinking && !hasHandoff);
   const hasError = item.error !== undefined;
   const usage = item.usage;
-  const hasUsage =
-    !streaming && usage !== undefined && (usage.inputTokens !== undefined || usage.outputTokens !== undefined);
+  const hasTokenUsage = usage !== undefined && (usage.inputTokens !== undefined || usage.outputTokens !== undefined);
+  const hasContextUsage = usage !== undefined && usage.contextUsed !== undefined && usage.contextSize !== undefined;
+  const hasCostUsage = usage !== undefined && usage.costAmount !== undefined;
+  const hasUsage = !streaming && (hasTokenUsage || hasContextUsage || hasCostUsage);
 
   if (!hasHandoff && !hasThinking && !hasText && !hasError && !hasUsage) {
     return null;
+  }
+
+  const usageSegments: string[] = [];
+  if (hasTokenUsage && usage !== undefined) {
+    usageSegments.push(
+      usage.cachedTokens !== undefined && usage.cachedTokens > 0
+        ? t("ext.acp.item.usageCached", {
+            input: usage.inputTokens ?? 0,
+            cached: usage.cachedTokens,
+            output: usage.outputTokens ?? 0,
+          })
+        : t("ext.acp.item.usage", {
+            input: usage.inputTokens ?? 0,
+            output: usage.outputTokens ?? 0,
+          }),
+    );
+  }
+  if (hasContextUsage && usage !== undefined) {
+    usageSegments.push(
+      t("ext.acp.item.usageContext", {
+        used: usage.contextUsed ?? 0,
+        size: usage.contextSize ?? 0,
+      }),
+    );
+  }
+  if (hasCostUsage && usage !== undefined) {
+    usageSegments.push(
+      t("ext.acp.item.usageCost", {
+        amount: (usage.costAmount ?? 0).toFixed(4),
+        currency: usage.costCurrency ?? "USD",
+      }),
+    );
   }
 
   return (
@@ -1494,19 +1544,8 @@ function ExecutorMessageCard({
         </Alert>
       ) : null}
 
-      {!streaming && usage !== undefined && (usage.inputTokens !== undefined || usage.outputTokens !== undefined) ? (
-        <p className="text-xs text-muted-foreground">
-          {usage.cachedTokens !== undefined && usage.cachedTokens > 0
-            ? t("ext.acp.item.usageCached", {
-                input: usage.inputTokens ?? 0,
-                cached: usage.cachedTokens,
-                output: usage.outputTokens ?? 0,
-              })
-            : t("ext.acp.item.usage", {
-                input: usage.inputTokens ?? 0,
-                output: usage.outputTokens ?? 0,
-              })}
-        </p>
+      {hasUsage && usageSegments.length > 0 ? (
+        <p className="text-xs text-muted-foreground">{usageSegments.join(" · ")}</p>
       ) : null}
     </div>
   );
@@ -1622,6 +1661,7 @@ export function apply(ctx: DesktopContextLike): void {
     connectEpoch: 0,
     agents: [],
     detect: [],
+    catalog: [],
     loading: false,
     sessionTiers: {},
     draftExecutors: {},
@@ -1635,15 +1675,17 @@ export function apply(ctx: DesktopContextLike): void {
     const seq = ++refreshSeq;
     store.update((prev) => ({ ...prev, loading: true }));
     try {
-      const [listRes, detectRes] = (await Promise.all([
+      const [listRes, detectRes, catalogRes] = (await Promise.all([
         ctx.host.request("ext/acp/list", {}),
         ctx.host.request("ext/acp/detect", {}),
-      ])) as [{ agents: AcpAgentRecord[] }, { entries: AcpDetectEntry[] }];
+        ctx.host.request("ext/acp/catalog", {}).catch(() => ({ presets: [] })),
+      ])) as [{ agents: AcpAgentRecord[] }, { entries: AcpDetectEntry[] }, { presets: AcpCatalogPreset[] }];
       if (seq !== refreshSeq) return;
       store.update((prev) => ({
         ...prev,
         agents: listRes.agents,
         detect: detectRes.entries,
+        catalog: Array.isArray(catalogRes.presets) ? catalogRes.presets : prev.catalog,
         loading: false,
       }));
     } catch {

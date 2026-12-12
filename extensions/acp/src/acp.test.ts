@@ -26,10 +26,19 @@ import * as sessionsPlugin from "@sokami/host-sessions";
 import * as settingsPlugin from "@sokami/host-settings";
 import * as storagePlugin from "@sokami/host-storage";
 import * as toolsPlugin from "@sokami/host-tools";
-import { AcpClient, type AcpNormalizedUpdate, detectAcpDialect, mapPermissionOptionKind } from "./acp-client.ts";
+import {
+  AcpClient,
+  type AcpNormalizedUpdate,
+  AcpRpcError,
+  detectAcpDialect,
+  isHardReconnectFailure,
+  mapPermissionOptionKind,
+  normalizeUsage,
+  selectRejectOption,
+} from "./acp-client.ts";
 import { buildPortableHandoff, isLeadingSlashCommand, needsFreshThreadForCrashRecovery } from "./handoff.ts";
 import { evaluatePermissionTierAutoReply, formatUserInputForAcp } from "./host.ts";
-import { BUILTIN_ACP_PROFILES, estimateTokensPessimistic, sliceSuffixSafe } from "./profiles.ts";
+import { ACP_AGENT_CATALOG, BUILTIN_ACP_PROFILES, estimateTokensPessimistic, sliceSuffixSafe } from "./profiles.ts";
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const FAKE_SERVER = join(THIS_DIR, "fake-acp-server.mjs");
@@ -457,6 +466,8 @@ test("evaluatePermissionTierAutoReply: enforces ask / auto_workspace / auto_all 
     ".env.",
     ".env ",
     ".git/config",
+    ".gitconfig",
+    ".gitmodules",
     ".sokami/settings.json",
     ".agents/skills/foo.md",
     ".claude/settings.json",
@@ -470,6 +481,11 @@ test("evaluatePermissionTierAutoReply: enforces ask / auto_workspace / auto_all 
     "https://example.invalid/a.ts",
     "C:relative.ts",
     "\\root-relative.ts",
+    "//attacker.invalid/share/a.ts",
+    "/\\attacker.invalid/share/a.ts",
+    "\\/attacker.invalid/share/a.ts",
+    "src/CON.txt",
+    "src/nul",
     "src/a\0.ts",
   ]) {
     assert.equal(
@@ -574,12 +590,12 @@ test("end-to-end bundled plugin load via @sokami/host-plugin-manager: compile ho
   new TestPlatform(ctx);
   const fakeRpc = new TestRpc(ctx);
   await ctx.plugin(storagePlugin);
-  await ctx.plugin(credentialsPlugin, {});
-  await ctx.plugin(settingsPlugin, {});
-  await ctx.plugin(projectsPlugin, {});
-  await ctx.plugin(modelsPlugin, {});
+  await ctx.plugin(credentialsPlugin);
+  await ctx.plugin(settingsPlugin);
+  await ctx.plugin(projectsPlugin, projectsPlugin.Config.parse({}));
+  await ctx.plugin(modelsPlugin, modelsPlugin.Config.parse({}));
   await ctx.plugin(toolsPlugin, {});
-  await ctx.plugin(sessionsPlugin, {});
+  await ctx.plugin(sessionsPlugin, sessionsPlugin.Config.parse({}));
   await ctx.plugin(permissionsPlugin, {});
   await ctx.plugin(pluginManagerPlugin, {});
 
@@ -816,4 +832,59 @@ test("end-to-end bundled plugin load via @sokami/host-plugin-manager: compile ho
   assert.equal(tables.length, 0);
   // Keep newId imported check clean
   assert.ok(newId("agt").startsWith("agt_"));
+});
+
+test("Wave B1: official SDK wire fixes, UsageUpdate, hard reconnect classification, codex-acp reject & catalog", async (t) => {
+  // 1. Official ACP UsageUpdate ({ used, size, cost }) normalization
+  const usage = normalizeUsage({
+    used: 42_000,
+    size: 200_000,
+    cost: { amount: 0.12, currency: "USD" },
+  });
+  assert.deepEqual(usage, {
+    contextUsed: 42_000,
+    contextSize: 200_000,
+    costAmount: 0.12,
+    costCurrency: "USD",
+  });
+
+  // 2. Hard reconnect failure classification (`acpx`-aligned)
+  assert.equal(isHardReconnectFailure(new AcpRpcError("session/resume", "Unauthorized", -32000)), true);
+  assert.equal(isHardReconnectFailure(new Error("HTTP 429 rate limit exceeded")), true);
+  assert.equal(isHardReconnectFailure(new AcpRpcError("session/resume", "invalid params", -32602)), true);
+  assert.equal(isHardReconnectFailure(new AcpRpcError("session/resume", "session not found", -32002)), false);
+  assert.equal(isHardReconnectFailure(new AcpRpcError("session/resume", "Method not found", -32601)), false);
+
+  // 3. `codex-acp` explicit reject option selection
+  const rejectChoice = selectRejectOption([
+    { id: "allow_1", label: "Allow once", kind: "allow", rawKind: "allow_once" },
+    { id: "deny_1", label: "Reject once", kind: "reject", rawKind: "reject_once" },
+    { id: "deny_all", label: "Always reject", kind: "reject", rawKind: "reject_always" },
+  ]);
+  assert.deepEqual(rejectChoice, { outcome: "selected", optionId: "deny_1" });
+  assert.deepEqual(selectRejectOption([{ id: "allow_1", label: "Allow", kind: "allow" }]), { outcome: "cancelled" });
+
+  // 4. Extended catalog includes >= 20 agents and preserves "Claude Agent" display name
+  assert.ok(ACP_AGENT_CATALOG.length >= 20);
+  const claudeCatalog = ACP_AGENT_CATALOG.find((p) => p.id === "claude");
+  assert.equal(claudeCatalog?.displayName, "Claude Agent");
+
+  // 5. v1 `session/set_config_option` MUST send `configId` (fake-acp-server rejects missing configId with -32602)
+  const v1Client = AcpClient.spawn({
+    command: process.execPath,
+    args: [FAKE_SERVER, "v1"],
+    cwd: process.cwd(),
+  });
+  t.after(async () => {
+    await v1Client.close();
+  });
+  const initV1 = await v1Client.initialize();
+  assert.equal(initV1.dialect, "v1");
+  const created = await v1Client.createSession(process.cwd());
+  // Fire concurrent serialized writes (`setConfigOption` x3 in parallel) — must never throw `WritableStream is locked`!
+  await Promise.all([
+    v1Client.setConfigOption(created.sessionId, "reasoning_effort", "high"),
+    v1Client.setConfigOption(created.sessionId, "reasoning_effort", "medium"),
+    v1Client.setConfigOption(created.sessionId, "auto_approve", true),
+  ]);
 });

@@ -108,8 +108,20 @@ export interface AcpDiffItem {
   patch?: string;
 }
 
+export interface AcpCatalogPreset {
+  readonly id: string;
+  readonly displayName: string;
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly installHint?: string;
+}
+
 export interface AcpUsageSummary {
   inputTokens?: number;
   outputTokens?: number;
   cachedTokens?: number;
+  contextUsed?: number;
+  contextSize?: number;
+  costAmount?: number;
+  costCurrency?: string;
 }

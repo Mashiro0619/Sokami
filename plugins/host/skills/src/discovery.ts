@@ -49,6 +49,8 @@ export interface SkillRootSpec {
   readonly dir: string;
   readonly source: SkillSourceKind;
   readonly label: string;
+  /** When true, also descend into standard skill hidden directories (`.agents`, `.claude`, `.codex`, `.sokami`, ...). */
+  readonly includeAllowedHiddenDirs?: boolean;
 }
 
 export interface ExternalSkillRootSpec {
@@ -95,6 +97,89 @@ export function isSafeSkillDirName(name: string): boolean {
   );
 }
 
+function shouldIncludeInternalSkills(env: NodeJS.ProcessEnv = process.env): boolean {
+  const val = env.INSTALL_INTERNAL_SKILLS?.trim().toLowerCase();
+  return val === "1" || val === "true";
+}
+
+function isValidPluginManifestRelPath(value: unknown): value is string {
+  return typeof value === "string" && value.startsWith("./") && !value.includes("\0");
+}
+
+function readContainedJson(baseReal: string, relPath: string): Record<string, unknown> | null {
+  try {
+    const full = join(baseReal, relPath);
+    if (!existsSync(full)) return null;
+    const realTarget = realpathSync.native(full);
+    if (!isWithinCanonicalDir(realTarget, baseReal)) return null;
+    const parsed: unknown = JSON.parse(readFileSync(realTarget, "utf8"));
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Collects local skill search directories declared in `.claude-plugin/marketplace.json` or `.claude-plugin/plugin.json`. */
+function collectClaudePluginSkillDirs(projectDir: string): string[] {
+  const baseReal = canonicalPath(projectDir);
+  const dirs: string[] = [];
+  const addContained = (candidate: string): void => {
+    try {
+      const resolved = resolve(candidate);
+      const targetReal = existsSync(resolved) ? realpathSync.native(resolved) : resolved;
+      if (isWithinCanonicalDir(targetReal, baseReal)) {
+        dirs.push(resolved);
+      }
+    } catch {
+      // Skip invalid or escaping candidate paths.
+    }
+  };
+
+  const visitPlugin = (pluginBase: string, plugin: Record<string, unknown>): void => {
+    const skillsList = Array.isArray(plugin.skills) ? plugin.skills : [];
+    for (const rawSkillPath of skillsList) {
+      if (!isValidPluginManifestRelPath(rawSkillPath)) continue;
+      const candidate = resolve(pluginBase, rawSkillPath);
+      // Pass `candidate` directly (never `dirname(candidate)`, which would widen a root-level skill into scanning the entire repo!).
+      addContained(candidate);
+    }
+    addContained(join(pluginBase, "skills"));
+  };
+
+  const marketplace = readContainedJson(baseReal, ".claude-plugin/marketplace.json");
+  if (marketplace !== null) {
+    const metadata =
+      typeof marketplace.metadata === "object" && marketplace.metadata !== null && !Array.isArray(marketplace.metadata)
+        ? (marketplace.metadata as Record<string, unknown>)
+        : undefined;
+    const pluginRoot = metadata?.pluginRoot;
+    if (pluginRoot === undefined || isValidPluginManifestRelPath(pluginRoot)) {
+      const plugins = Array.isArray(marketplace.plugins) ? marketplace.plugins : [];
+      for (const rawEntry of plugins) {
+        if (typeof rawEntry !== "object" || rawEntry === null || Array.isArray(rawEntry)) continue;
+        const entry = rawEntry as Record<string, unknown>;
+        if (entry.source !== undefined && !isValidPluginManifestRelPath(entry.source)) continue;
+        const pluginBase = resolve(
+          baseReal,
+          typeof pluginRoot === "string" ? pluginRoot : "",
+          typeof entry.source === "string" ? entry.source : "",
+        );
+        if (isWithinCanonicalDir(canonicalPath(pluginBase), baseReal)) {
+          visitPlugin(pluginBase, entry);
+        }
+      }
+    }
+  }
+
+  const singlePlugin = readContainedJson(baseReal, ".claude-plugin/plugin.json");
+  if (singlePlugin !== null) {
+    visitPlugin(baseReal, singlePlugin);
+  }
+  return dirs;
+}
+
 /** Collects active discovery roots from lowest to highest precedence (NEVER auto-imports external global tool dirs). */
 export function buildSkillRoots(options: {
   dataDir?: string | undefined;
@@ -136,6 +221,10 @@ export function buildSkillRoots(options: {
   // 4. Project roots (highest precedence; gated by Trust-by-Digest until explicitly approved).
   if (options.cwd !== undefined && options.cwd.trim() !== "") {
     const cwd = resolve(options.cwd);
+    for (const pluginSkillDir of collectClaudePluginSkillDirs(cwd)) {
+      const relLabel = toPosixRel(cwd, pluginSkillDir) || ".claude-plugin";
+      push({ dir: pluginSkillDir, source: "project", label: relLabel });
+    }
     push({ dir: join(cwd, ".codex", "skills"), source: "project", label: ".codex/skills" });
     push({ dir: join(cwd, ".claude", "skills"), source: "project", label: ".claude/skills" });
     push({ dir: join(cwd, ".agents", "skills"), source: "project", label: ".agents/skills" });
@@ -146,16 +235,34 @@ export function buildSkillRoots(options: {
 }
 
 /** Collects read-only external tool skill directories shown to the user for explicit opt-in import. */
-export function buildExternalSkillRoots(options?: { homeDir?: string }): ExternalSkillRootSpec[] {
+export function buildExternalSkillRoots(options?: {
+  homeDir?: string;
+  env?: NodeJS.ProcessEnv;
+}): ExternalSkillRootSpec[] {
   const home = options?.homeDir ?? homedir();
+  const env = options?.env ?? process.env;
+  const claudeHome = env.CLAUDE_CONFIG_DIR?.trim();
+  const codexHome = env.CODEX_HOME?.trim();
+  const xdgConfigHome = env.XDG_CONFIG_HOME?.trim();
+
+  const claudeDir = claudeHome ? join(claudeHome, "skills") : join(home, ".claude", "skills");
+  const claudeLabel = claudeHome ? "$CLAUDE_CONFIG_DIR/skills" : "~/.claude/skills";
+  const codexDir = codexHome ? join(codexHome, "skills") : join(home, ".codex", "skills");
+  const codexLabel = codexHome ? "$CODEX_HOME/skills" : "~/.codex/skills";
+  const opencodeDir = xdgConfigHome
+    ? join(xdgConfigHome, "opencode", "skills")
+    : join(home, ".config", "opencode", "skills");
+  const opencodeLabel = xdgConfigHome ? "$XDG_CONFIG_HOME/opencode/skills" : "~/.config/opencode/skills";
+
   const candidates: ExternalSkillRootSpec[] = [
     { id: "agents", dir: join(home, ".agents", "skills"), label: "~/.agents/skills" },
-    { id: "claude", dir: join(home, ".claude", "skills"), label: "~/.claude/skills" },
-    { id: "codex", dir: join(home, ".codex", "skills"), label: "~/.codex/skills" },
+    { id: "claude", dir: claudeDir, label: claudeLabel },
+    { id: "codex", dir: codexDir, label: codexLabel },
     { id: "cursor", dir: join(home, ".cursor", "skills"), label: "~/.cursor/skills" },
+    { id: "antigravity-config", dir: join(home, ".gemini", "config", "skills"), label: "~/.gemini/config/skills" },
     { id: "antigravity", dir: join(home, ".gemini", "antigravity", "skills"), label: "~/.gemini/antigravity/skills" },
     { id: "gemini", dir: join(home, ".gemini", "skills"), label: "~/.gemini/skills" },
-    { id: "opencode", dir: join(home, ".config", "opencode", "skills"), label: "~/.config/opencode/skills" },
+    { id: "opencode", dir: opencodeDir, label: opencodeLabel },
   ];
   const roots: ExternalSkillRootSpec[] = [];
   const seen = new Set<string>();
@@ -266,6 +373,9 @@ function scanRoot(
           });
           return;
         }
+        if (parsed.value.internal && !shouldIncludeInternalSkills()) {
+          return;
+        }
         const relFromRoot = toPosixRel(rootReal, realFile);
         const relNormalized = process.platform === "win32" ? relFromRoot.toLowerCase() : relFromRoot;
         const key =
@@ -303,7 +413,13 @@ function scanRoot(
 
     const ignored = loadLocalIgnoredNames(realDir);
     const subdirs = entries
-      .filter((entry) => !SKIP_DIRS.has(entry.name) && !ignored.has(entry.name) && !entry.name.startsWith("."))
+      .filter(
+        (entry) =>
+          !SKIP_DIRS.has(entry.name) &&
+          !ignored.has(entry.name) &&
+          (!entry.name.startsWith(".") ||
+            (root.includeAllowedHiddenDirs === true && ALLOWED_LOCAL_HIDDEN_DIRS.has(entry.name))),
+      )
       .sort((a, b) => a.name.localeCompare(b.name));
 
     for (const entry of subdirs) {
@@ -1203,7 +1319,7 @@ export function loadSkillDetail(summary: SkillSummary): SkillDetail {
   };
 }
 
-/** Reads one companion file inside `baseDir`, strictly rejecting path traversal or symlink escapes. */
+/** Reads one companion file inside `baseDir`, strictly rejecting path traversal, dotfiles, SKIP_DIRS, or symlink escapes. */
 export function readSkillCompanionFile(
   baseDir: string,
   relativeFile: string,
@@ -1212,6 +1328,26 @@ export function readSkillCompanionFile(
   if (cleaned === "" || cleaned.startsWith("/") || /^[a-zA-Z]:/.test(cleaned) || cleaned.includes("\0")) {
     return { ok: false, message: `Invalid skill companion path: "${relativeFile}"` };
   }
+  const validateSegments = (segments: readonly string[]): { ok: false; message: string } | null => {
+    if (segments.length === 0 || segments.length > MAX_SCAN_DEPTH + 1) {
+      return { ok: false, message: `Companion path exceeds max depth (${MAX_SCAN_DEPTH}): "${relativeFile}"` };
+    }
+    for (const seg of segments) {
+      const lower = seg.toLowerCase();
+      if (
+        seg === "." ||
+        seg === ".." ||
+        SKIP_DIRS.has(seg) ||
+        SKIP_DIRS.has(lower) ||
+        (seg.startsWith(".") && lower !== ".sokami")
+      ) {
+        return { ok: false, message: `Companion path segment is not permitted: "${relativeFile}"` };
+      }
+    }
+    return null;
+  };
+  const lexicalErr = validateSegments(cleaned.split("/").filter((s) => s !== ""));
+  if (lexicalErr !== null) return lexicalErr;
   const baseReal = canonicalPath(baseDir);
   const candidate = resolve(baseReal, cleaned);
   if (!existsSync(candidate)) {
@@ -1221,6 +1357,10 @@ export function readSkillCompanionFile(
   if (!isWithinCanonicalDir(realTarget, baseReal)) {
     return { ok: false, message: `Companion path escapes skill directory: "${relativeFile}"` };
   }
+  // Re-validate resolved canonical segments so intra-skill symlinks (e.g. `helper.txt -> .env`) cannot bypass dotfile/SKIP_DIRS/depth guards.
+  const resolvedRel = relative(baseReal, realTarget).replaceAll("\\", "/");
+  const resolvedErr = validateSegments(resolvedRel.split("/").filter((s) => s !== ""));
+  if (resolvedErr !== null) return resolvedErr;
   try {
     const st = statSync(realTarget);
     if (!st.isFile()) {

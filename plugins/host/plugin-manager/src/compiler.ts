@@ -4,14 +4,21 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { SokamiError } from "@sokami/contracts";
 import { isWithinPath, sha256Hex } from "@sokami/text-io";
+import postcss from "postcss";
+import selectorParser from "postcss-selector-parser";
 import { type Plugin as RolldownPlugin, rolldown } from "rolldown";
 import type { ParsedPluginManifest } from "./manifest.ts";
 import { PluginErrorCode } from "./protocol.ts";
 
 /** Bare modules supplied directly by the Host runtime singleton table. */
 export const HOST_SINGLETON_SPECIFIERS: ReadonlySet<string> = new Set([
+  "@agentclientprotocol/sdk",
+  "@agentclientprotocol/sdk/unstable",
+  "@agentclientprotocol/sdk/experimental/v2",
   "@deepseek-ai/cordis",
   "@sokami/contracts",
+  "@sokami/plugin-sdk",
+  "@sokami/plugin-sdk/host",
   "zod",
   "@sokami/process-tree",
   "@sokami/text-io",
@@ -26,6 +33,8 @@ export const DESKTOP_SHARED_SPECIFIERS: ReadonlySet<string> = new Set([
   "react-dom/client",
   "@deepseek-ai/cordis",
   "@sokami/contracts",
+  "@sokami/plugin-sdk",
+  "@sokami/plugin-sdk/desktop",
   "@sokami/store",
   "lucide-react",
   "zod",
@@ -82,10 +91,10 @@ function containmentGuardPlugin(pluginRealDir: string): RolldownPlugin {
 }
 
 /**
- * Scopes `.module.css` class selectors (`.foo` → `.ext_<safeId>_<hash>_foo`) and collects raw `.css` files.
- * Needed because `rolldown@1.2.19` removed experimental built-in CSS bundling.
+ * Scopes `.module.css` class selectors (`.foo` → `.ext_<safeId>_<hash>_foo`) via real PostCSS +
+ * `postcss-selector-parser` AST traversal (never corrupts `url(...)`, `content: ".foo"`, or `@keyframes`).
  */
-function scopeCssModule(
+export function scopeCssModule(
   css: string,
   pluginId: string,
   filePath: string,
@@ -93,24 +102,29 @@ function scopeCssModule(
   const safeId = pluginId.replaceAll("-", "_");
   const hash = sha256Hex(`${filePath}:${css}`).slice(0, 6);
   const classes: Record<string, string> = {};
-  const withoutComments = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const root = postcss.parse(css, { from: filePath });
 
-  // Scope class selectors appearing in selector positions (outside property values after `:` or inside strings/urls).
-  const scoped = withoutComments.replace(
-    /(^|[{},>\s+~(:])\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g,
-    (full, prefix: string, cls: string) => {
-      // Avoid rewriting numeric decimals or at-rule arguments (already excluded by `[a-zA-Z_-]` start).
-      if (cls.startsWith("ext_")) return full;
-      let mapped = classes[cls];
+  const transformSelector = selectorParser((selectors) => {
+    selectors.walkClasses((node) => {
+      if (node.value.startsWith("ext_")) return;
+      let mapped = classes[node.value];
       if (mapped === undefined) {
-        mapped = `ext_${safeId}_${hash}_${cls}`;
-        classes[cls] = mapped;
+        mapped = `ext_${safeId}_${hash}_${node.value}`;
+        classes[node.value] = mapped;
       }
-      return `${prefix}.${mapped}`;
-    },
-  );
+      node.value = mapped;
+    });
+  });
 
-  return { css: scoped, classes };
+  root.walkRules((rule) => {
+    const parent = rule.parent;
+    if (parent !== undefined && parent.type === "atrule" && /keyframes$/i.test(parent.name)) {
+      return;
+    }
+    rule.selector = transformSelector.processSync(rule.selector);
+  });
+
+  return { css: root.toString(), classes };
 }
 
 function cssCollectorPlugin(pluginId: string, collected: string[]): RolldownPlugin {
@@ -379,8 +393,13 @@ export function nextCompiledRevision(pluginsDir: string, pluginId: string, inMem
   return highest + 1;
 }
 
-/** Removes old `rev-*` directories while keeping the newest `keep` revisions (best-effort on Windows). */
-export function pruneCompiledRevisions(pluginsDir: string, pluginId: string, keep = 2): void {
+/** Removes old `rev-*` directories while keeping the newest `keep` revisions plus any explicitly pinned revs. */
+export function pruneCompiledRevisions(
+  pluginsDir: string,
+  pluginId: string,
+  keep = 2,
+  pinnedRevs?: ReadonlySet<number>,
+): void {
   const base = resolve(pluginsDir, ".compiled", pluginId);
   let revs: { name: string; num: number }[];
   try {
@@ -395,6 +414,7 @@ export function pruneCompiledRevisions(pluginsDir: string, pluginId: string, kee
     return;
   }
   for (const old of revs.slice(keep)) {
+    if (pinnedRevs?.has(old.num) === true) continue;
     try {
       rmSync(join(base, old.name), { recursive: true, force: true });
     } catch {

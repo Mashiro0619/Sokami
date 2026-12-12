@@ -4,12 +4,13 @@
 
 ## 架构与核心能力
 
-- **零构建双端入口**：`src/host.ts`（Host 端）与 `src/desktop.tsx` + `src/desktop.css`（桌面端），仅依赖 Host 运行时单例与桌面共享模块，不在 `package.json` 声明 `dependencies`。
+- **零构建双端入口**：`src/host.ts`（Host 端）与 `src/desktop.tsx` + `src/desktop.css`（桌面端），基于官方 `@sokami/plugin-sdk` 类型契约与 `@agentclientprotocol/sdk` 运行时单例，不在 `package.json` 声明 `dependencies`。
 - **双代 ACP v1 + v2 协议**（`src/acp-client.ts`）：
-  - 严格 `\n` NDJSON 帧解析（单行无换行上限 16 MiB 防内存耗尽），忽略 EOF 截断残行以透出真实退出码与 `stderr`。
-  - 有符号 32 位安全请求 ID（自 `2 ** 30` 起步）。
+  - 基于官方 `@agentclientprotocol/sdk`（`ndJsonStream`、`RequestError`、`MessageTooLargeError`、标准协议方法常量）实现 NDJSON 帧解析、单行上限（16 MiB）与 JSON-RPC 批处理拒收，并在进程退出时吸收 EPIPE 以透出真实退出码与 `stderr`。
+  - 有符号 32 位安全请求 ID（自 `2 ** 30` 起步），支持双向 `$/cancel_request` 取消传播。
   - 兼容式 `initialize` 同时发送 v2（`info`/`capabilities`）与 v1（`clientInfo`/`clientCapabilities`）；针对 Antigravity 返回 `protocolVersion: 2` 但携带 v1 `agentInfo` 的特例，严格以 `"info" in response` 判定 v2。
-  - 支持 v1 同步 `session/prompt` 与 v2 异步 `state_update: idle` 结算、v1 `session/load` 与 v2 `session/resume`（`replayFrom: { type: "start" }`）、v1 `null` 不变 vs v2 `null` 清空语义、v1 `oldText/newText` 与 v2 `git_patch` Diff、`session/request_permission` ID-only `toolCall` 回填与中止时全量取消。
+  - 修复并支持 v1 `session/set_config_option`（`configId`）、v2 `subject.toolCall` 权限回填、`UsageUpdate.{used,size,cost}`、v2 `Notice.{severity,title,message}`、v2 过期 `state_update: idle` 竞态防误结、v2 无重放 `session/resume` 与 v1 `session/resume` → `session/load` 优先降级、v1 `null` 不变 vs v2 `null` 清空语义、v1 `oldText/newText` 与 v2 `git_patch` Diff、`acpx` 风格重连硬失败区分（认证/限流/参数错误不误删线程）以及 `codex-acp` 显式拒绝选项回填。
+  - 内置 `ACP_AGENT_CATALOG` 22 个主流 ACP 代理预设（通过 `ext/acp/catalog` 暴露）。
   - Windows 安全拉起：`detached: false`、Win32 Job Object 进程树托管（`@sokami/process-tree`）与环境变量清洗（剥离 `ELECTRON_RUN_AS_NODE`、`SOKAMI_*` 及未显式配置的 API Key 变量）。
 - **便携式上下文交接**（`src/handoff.ts`）：
   - 默认 `16_000` token 预算（悲观 1 UTF-8 字节/token，可配 `1_000`–`128_000`），仅挑选完整 `user`/`assistant` 文本消息（不做 LLM 摘要，不含思考、原生工具态与附件），绝不截断当前用户消息。

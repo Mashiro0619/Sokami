@@ -1,0 +1,27 @@
+{
+  "name": "@sokami/ext-schedules",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Sokami 官方捆绑零依赖定时任务插件：支持夏令时（DST）安全 Cron 调度、SQLite 运行历史、显式 Sokami 权限模式约束（永不隐式 autoApprove）与 SSRF 防护 Webhook 推送。",
+  "author": "Sokami",
+  "engines": {
+    "sokami": ">=0.1.0"
+  },
+  "sokami": {
+    "manifestVersion": 1,
+    "id": "schedules",
+    "displayName": "定时任务（Schedules）",
+    "description": "按 Cron 表达式与时区定期唤醒 Agent 执行巡检、日报或自动化任务，严格遵守 Sokami 权限模式与 SSRF 护栏。",
+    "permissions": [
+      "network",
+      "sessions",
+      "storage",
+      "ui"
+    ],
+    "host": "./src/host.ts",
+    "desktop": {
+      "entry": "./src/desktop.tsx"
+    }
+  }
+}

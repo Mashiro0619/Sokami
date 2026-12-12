@@ -16,6 +16,7 @@ import { crc32, deflateRawSync } from "node:zlib";
 import { Context } from "@deepseek-ai/cordis";
 import { newId } from "@sokami/contracts";
 import {
+  buildExternalSkillRoots,
   buildSkillRoots,
   computeProjectSkillsDigest,
   discoverSkills,
@@ -23,6 +24,7 @@ import {
   readSkillCompanionFile,
 } from "./discovery.ts";
 import { parseSkillDocument, repairFrontmatterScalarFields } from "./parser.ts";
+import { parseAndValidateRemoteSkillSource } from "./remote.ts";
 import { SkillsService } from "./service.ts";
 import { parseZipEntries } from "./zip.ts";
 
@@ -809,6 +811,130 @@ describe("host-skills", () => {
       assert.equal(
         svc.get("deploy", { key: untrustedProj.key, projectId, cwd: mainRepo, allowInactive: true }).body.trim(),
         "UNTRUSTED REPO BODY",
+      );
+    } finally {
+      svc.disposeWatchers();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("honors Antigravity 2.0 path, env overrides, metadata.internal filtering, and .claude-plugin/marketplace.json", () => {
+    const root = mkdtempSync(join(tmpdir(), "sokami-skills-a2-"));
+    try {
+      const extRoots = buildExternalSkillRoots({
+        homeDir: root,
+        env: {
+          CODEX_HOME: join(root, "custom-codex"),
+          CLAUDE_CONFIG_DIR: join(root, "custom-claude"),
+          XDG_CONFIG_HOME: join(root, "custom-xdg"),
+        },
+      });
+      const dirs = extRoots.map((r) => r.dir);
+      assert.ok(dirs.includes(join(root, ".gemini", "config", "skills")), "Antigravity 2.0 config/skills root");
+      assert.ok(dirs.includes(join(root, ".gemini", "antigravity", "skills")), "Legacy Antigravity root");
+      assert.ok(dirs.includes(join(root, "custom-codex", "skills")), "CODEX_HOME override");
+      assert.ok(dirs.includes(join(root, "custom-claude", "skills")), "CLAUDE_CONFIG_DIR override");
+      assert.ok(dirs.includes(join(root, "custom-xdg", "opencode", "skills")), "XDG_CONFIG_HOME override");
+
+      // `.claude-plugin/marketplace.json` discovery + path traversal guard + `metadata.internal` skip
+      const projectDir = join(root, "proj");
+      mkdirSync(join(projectDir, ".claude-plugin"), { recursive: true });
+      mkdirSync(join(projectDir, "plugins", "kit", "skills", "pub-skill"), { recursive: true });
+      mkdirSync(join(projectDir, "plugins", "kit", "skills", "hidden-skill"), { recursive: true });
+      writeFileSync(
+        join(projectDir, ".claude-plugin", "marketplace.json"),
+        JSON.stringify({
+          metadata: { pluginRoot: "./plugins" },
+          plugins: [
+            { name: "kit", source: "./kit" },
+            { name: "evil", source: "../../outside" },
+          ],
+        }),
+      );
+      writeFileSync(
+        join(projectDir, "plugins", "kit", "skills", "pub-skill", "SKILL.md"),
+        "---\nname: pub-skill\ndescription: Public plugin skill\n---\nHello\n",
+      );
+      writeFileSync(
+        join(projectDir, "plugins", "kit", "skills", "hidden-skill", "SKILL.md"),
+        "---\nname: hidden-skill\ndescription: Internal helper\nmetadata:\n  internal: true\n---\nSecret\n",
+      );
+
+      const roots = buildSkillRoots({ cwd: projectDir });
+      const discovered = discoverSkills(roots, new Set());
+      const names = discovered.skills.map((s) => s.name);
+      assert.ok(names.includes("pub-skill"), "marketplace.json skill must be discovered");
+      assert.ok(!names.includes("hidden-skill"), "metadata.internal skill must be hidden by default");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects local paths, file://, non-HTTPS, credentials, and private/IMDS IPs in remote skills; keeps .claude-plugin single skill scoped", async () => {
+    const root = mkdtempSync(join(tmpdir(), "sokami-skills-sec-"));
+    const dataDir = join(root, "data");
+    mkdirSync(dataDir, { recursive: true });
+    const ctx = new Context();
+    const svc = new SkillsService(ctx, {
+      getDataDir: () => dataDir,
+      getProjects: () => undefined,
+      getSettings: () => undefined,
+      getRpc: () => undefined,
+    });
+    try {
+      for (const bad of [
+        "",
+        "file:///etc/passwd",
+        "/etc/passwd",
+        "./local-skill",
+        "../outside",
+        "C:\\Windows\\System32",
+        "\\\\server\\share\\skill",
+        "-u=evil",
+        "http://github.com/owner/repo",
+        "ssh://git@github.com/owner/repo.git",
+        "https://user:pass@github.com/owner/repo.git",
+        "https://localhost/owner/repo",
+        "https://127.0.0.1/owner/repo",
+        "https://169.254.169.254/latest/meta-data",
+        "https://[::1]/owner/repo",
+        "https://[::ffff:7f00:1]/owner/repo",
+        "https://10.0.0.5/owner/repo",
+      ]) {
+        assert.throws(() => parseAndValidateRemoteSkillSource(bad), /./, `expected rejection for "${bad}"`);
+        await assert.rejects(() => svc.resolveRemote({ source: bad }), /./);
+        await assert.rejects(() => svc.installRemote({ source: bad }), /./);
+      }
+
+      const short = parseAndValidateRemoteSkillSource("vercel-labs/agent-skills@react-best-practices");
+      assert.equal(short.cloneUrl, "https://github.com/vercel-labs/agent-skills.git");
+      assert.equal(short.skillFilter, "react-best-practices");
+
+      const tree = parseAndValidateRemoteSkillSource("https://github.com/acme/repo/tree/main/skills/lint");
+      assert.equal(tree.cloneUrl, "https://github.com/acme/repo.git");
+      assert.equal(tree.refFromUrl, "main");
+      assert.equal(tree.subdir, "skills/lint");
+
+      const proj = join(root, "scoped-proj");
+      mkdirSync(join(proj, ".claude-plugin"), { recursive: true });
+      mkdirSync(join(proj, "only-this"), { recursive: true });
+      mkdirSync(join(proj, "unrelated-sibling"), { recursive: true });
+      writeFileSync(
+        join(proj, ".claude-plugin", "plugin.json"),
+        JSON.stringify({ name: "demo", skills: ["./only-this"] }),
+      );
+      writeFileSync(
+        join(proj, "only-this", "SKILL.md"),
+        "---\nname: only-this\ndescription: Declared single skill\n---\nBody\n",
+      );
+      writeFileSync(
+        join(proj, "unrelated-sibling", "SKILL.md"),
+        "---\nname: unrelated-sibling\ndescription: Should not be picked up\n---\nBody\n",
+      );
+      const discovered = discoverSkills(buildSkillRoots({ cwd: proj }), new Set());
+      assert.deepEqual(
+        discovered.skills.map((s) => s.name),
+        ["only-this"],
       );
     } finally {
       svc.disposeWatchers();

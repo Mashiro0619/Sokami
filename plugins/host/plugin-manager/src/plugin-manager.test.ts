@@ -10,7 +10,7 @@ import { crc32, gzipSync } from "node:zlib";
 import { Context, Service } from "@deepseek-ai/cordis";
 import { isSokamiError, SokamiError } from "@sokami/contracts";
 import { extractPluginArchive, parseTarEntries, parseZipEntries } from "./archive.ts";
-import { compileDesktopPlugin, compileHostPlugin, precheckPlugin, stripAnsi } from "./compiler.ts";
+import { compileDesktopPlugin, compileHostPlugin, precheckPlugin, scopeCssModule, stripAnsi } from "./compiler.ts";
 import {
   checkPluginCompatibility,
   diffPermissions,
@@ -236,7 +236,7 @@ test("manifest validation supports optional permissions, SVG safety, reserved id
   assert.deepEqual(scanPluginBinaries(dir, { skipNodeModules: true }), ["bad.node"]);
 });
 
-test("archive extractor unpacks .zip and .tgz (with wrapper dir) and blocks traversal, links, bad CRC, and binaries", (t) => {
+test("archive extractor unpacks .zip and .tgz (with wrapper dir) and blocks traversal, links, bad CRC, and binaries", async (t) => {
   const base = makeTempDir();
   t.after(() => rmSync(base, { recursive: true, force: true }));
 
@@ -246,7 +246,7 @@ test("archive extractor unpacks .zip and .tgz (with wrapper dir) and blocks trav
   ]);
   const tgzPath = join(base, "demo.tgz");
   writeFileSync(tgzPath, gzipSync(validTar));
-  const outTgz = extractPluginArchive(tgzPath, join(base, "out-tgz"));
+  const outTgz = await extractPluginArchive(tgzPath, join(base, "out-tgz"));
   assert.equal(outTgz.fileCount, 2);
   assert.ok(existsSync(join(outTgz.rootDir, "package.json")));
 
@@ -256,32 +256,52 @@ test("archive extractor unpacks .zip and .tgz (with wrapper dir) and blocks trav
   ]);
   const zipPath = join(base, "demo.zip");
   writeFileSync(zipPath, validZip);
-  const outZip = extractPluginArchive(zipPath, join(base, "out-zip"));
+  const outZip = await extractPluginArchive(zipPath, join(base, "out-zip"));
   assert.equal(outZip.fileCount, 2);
   assert.ok(existsSync(join(outZip.rootDir, "package.json")));
 
   // Traversal, symlink, hardlink, bad CRC, and pre-bundled binary rejections.
-  assert.throws(() => parseTarEntries(buildTar([{ name: "../escape.txt", content: "x" }])), /unsafe path segment/);
-  assert.throws(
+  await assert.rejects(
+    () => parseTarEntries(buildTar([{ name: "../escape.txt", content: "x" }])),
+    /unsafe path segment/,
+  );
+  await assert.rejects(
     () => parseTarEntries(buildTar([{ name: "link", typeFlag: "2", linkName: "/etc/passwd" }])),
     /link entry/,
   );
-  assert.throws(() => parseTarEntries(buildTar([{ name: "hard", typeFlag: "1", linkName: "a" }])), /link entry/);
-  assert.throws(
+  await assert.rejects(() => parseTarEntries(buildTar([{ name: "hard", typeFlag: "1", linkName: "a" }])), /link entry/);
+  await assert.rejects(
     () => parseTarEntries(buildTar([{ name: "native.node", content: "x" }])),
     (err) => isSokamiError(err) && err.code === PluginErrorCode.unsafeBinary,
   );
-  assert.throws(() => parseZipEntries(buildZip([{ name: "../bad.txt", content: "x" }])), /unsafe path segment/);
-  assert.throws(
+  await assert.rejects(
+    () => parseZipEntries(buildZip([{ name: "../bad.txt", content: "x" }])),
+    (err) =>
+      isSokamiError(err) &&
+      err.code === PluginErrorCode.invalidArchive &&
+      /unsafe path segment|invalid relative path/.test(err.message),
+  );
+  await assert.rejects(
     () => parseZipEntries(buildZip([{ name: "sym", content: "target", unixMode: 0o120777 }])),
     /symbolic link/,
   );
-  assert.throws(() => parseZipEntries(buildZip([{ name: "a.txt", content: "hi", badCrc: true }])), /CRC-32/);
-  assert.throws(
+  await assert.rejects(() => parseZipEntries(buildZip([{ name: "a.txt", content: "hi", badCrc: true }])), /CRC-32/);
+  await assert.rejects(
     () => parseZipEntries(buildZip([{ name: "evil.dll", content: "mz" }])),
     (err) => isSokamiError(err) && err.code === PluginErrorCode.unsafeBinary,
   );
-  assert.throws(() => parseZipEntries(buildZip([{ name: "CON.txt", content: "x" }])), /invalid filename/);
+  await assert.rejects(() => parseZipEntries(buildZip([{ name: "CON.txt", content: "x" }])), /invalid filename/);
+
+  // PostCSS AST CSS Modules scoping: preserves `content: ".foo"`, `url(a.png)`, and `@keyframes` while scoping `.card`.
+  const scoped = scopeCssModule(
+    `.card { content: ".raw"; background: url(icon.png); }\n@keyframes spin { from { opacity: 0.5; } to { opacity: 1; } }`,
+    "demo-ui",
+    "card.module.css",
+  );
+  assert.ok(scoped.classes.card?.startsWith("ext_demo_ui_"));
+  assert.ok(scoped.css.includes('content: ".raw"'), "CSS string property must not be corrupted");
+  assert.ok(scoped.css.includes("url(icon.png)"), "url() property must not be corrupted");
+  assert.ok(scoped.css.includes("@keyframes spin"), "@keyframes must not be corrupted");
 });
 
 test("compiler bundles TS enum + TSX + scoped .module.css and reports ANSI-free diagnostics", async (t) => {
@@ -496,4 +516,75 @@ test("PluginManagerService handles singletons, transitive HMR reload, syntax rej
   assert.equal(safeList.plugins[0]?.state, "safe_mode");
   assert.equal(safeList.plugins[0]?.hostLoaded, false);
   await safePm.disposeExternalPlugins();
+});
+
+test("watcher ignores only paths relative to plugin root & cross-side desktop HMR failure rolls back cleanly", async (t) => {
+  const { shouldIgnorePluginWatchPath } = await import("./watcher.ts");
+  // Ancestor `/dist/` or `/out/` directory MUST NOT suppress watching a linked plugin inside it!
+  assert.equal(shouldIgnorePluginWatchPath("D:/dist/my-plugin", "D:/dist/my-plugin/src/host.ts"), false);
+  assert.equal(shouldIgnorePluginWatchPath("D:/dist/my-plugin", "D:/dist/my-plugin/dist/out.js"), true);
+  assert.equal(shouldIgnorePluginWatchPath("D:/out/my-plugin", "D:/out/my-plugin/node_modules/pkg/index.js"), true);
+
+  // Cross-side HMR rollback: when desktop mount fails on rev-2, both desktop bundle AND host rev roll back to rev-1,
+  // `desktopReports` clears so rev-1 ok report is accepted, and record metadata reverts cleanly.
+  const base = mkdtempSync(join(tmpdir(), "sokami-pm-rollback-"));
+  const pluginsDir = join(base, "plugins");
+  const linkSource = join(base, "rollback-plugin");
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+
+  writeSamplePlugin(linkSource, { id: "rb-demo", version: "1.0.0", helperValue: "v1", withDesktop: true });
+  const ctx = new Context();
+  const syncEvents: Array<{ action: string; rev?: number }> = [];
+  const pm = new PluginManagerService(ctx, {
+    rootCtx: ctx,
+    logger: ctx.logger("pm-rb"),
+    pluginsDir,
+    appVersion: "0.1.0",
+    safeMode: false,
+    notifyChanged: () => {},
+    notifyProgress: () => {},
+    notifyDesktopSync: (ev) => {
+      syncEvents.push(ev.action === "load" ? { action: "load", rev: ev.bundle.rev } : { action: ev.action });
+    },
+    notifyBootStable: () => {},
+    purgeData: {
+      purgeStorage: () => ({ droppedObjects: 0, removedMigration: false }),
+      deleteSettingsByPrefix: () => 0,
+      purgeCredentialsOwner: async () => {},
+    },
+  });
+  t.after(async () => {
+    await pm.disposeExternalPlugins();
+  });
+
+  await pm.bootExternalPlugins();
+  const installed = await pm.install({ source: { kind: "link", path: linkSource } });
+  const rev1 = installed.plugin.desktopRev;
+  assert.ok(rev1 !== undefined);
+  pm.reportDesktop({ id: "rb-demo", rev: rev1, ok: true });
+  assert.equal(pm.getSummary("rb-demo")?.desktopLoaded, true);
+
+  // Reload to v2 -> succeeds on Host, then renderer reports desktop mount failure for rev2!
+  writeSamplePlugin(linkSource, { id: "rb-demo", version: "2.0.0", helperValue: "v2", withDesktop: true });
+  const reloaded = await pm.reload("rb-demo");
+  const rev2 = reloaded.desktopRev;
+  assert.ok(rev2 !== undefined && rev2 > rev1);
+  assert.equal(pm.getSummary("rb-demo")?.version, "2.0.0");
+
+  pm.reportDesktop({ id: "rb-demo", rev: rev2, ok: false, error: "Renderer blew up" });
+  // Wait briefly for async host rollback under mutex to complete.
+  await new Promise((r) => setTimeout(r, 80));
+
+  // Renderer now loads restored rev1 and reports ok -> MUST be accepted (not dropped by `rev < existing.rev`)!
+  pm.reportDesktop({ id: "rb-demo", rev: rev1, ok: true });
+  const restored = pm.getSummary("rb-demo");
+  assert.equal(restored?.version, "1.0.0");
+  assert.equal(restored?.desktopRev, rev1);
+  assert.equal(restored?.desktopLoaded, true);
+  assert.equal(restored?.state, "active");
+  assert.equal(
+    (ctx as unknown as { get(k: string): { getInfo(): { value: string } } }).get("demoExt").getInfo().value,
+    "v1",
+  );
+  assert.equal(syncEvents.at(-1)?.rev, rev1);
 });

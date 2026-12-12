@@ -248,6 +248,24 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onOpenFolder: (path: string) => {
           void native.shell.showItemInFolder(path);
         },
+        onSearchRegistry: async (query: string) => {
+          const { skills } = await host.request("skills/searchRegistry", { query, limit: 20 });
+          return skills;
+        },
+        onResolveRemote: async (source: string) => {
+          return await host.request("skills/resolveRemote", { source });
+        },
+        onInstallRemote: async (source: string, overwrite?: boolean) => {
+          const res = await host.request("skills/installRemote", {
+            source,
+            ...(overwrite === undefined ? {} : { overwrite }),
+          });
+          await reload();
+          return res;
+        },
+        onOpenExternal: (url: string) => {
+          void native.shell.openExternal(url);
+        },
       }),
     },
     SkillsSettingsPage,

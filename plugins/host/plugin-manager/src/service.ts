@@ -14,10 +14,12 @@ import {
   compileDesktopPlugin,
   compileHostPlugin,
   nextCompiledRevision,
+  type PrecheckResult,
   precheckPlugin,
   pruneCompiledRevisions,
 } from "./compiler.ts";
 import { importAndMountHostPlugin, type MountedExternalHost } from "./host-loader.ts";
+import { MAX_INSTALLED_PLUGIN_BYTES, MAX_INSTALLED_PLUGIN_FILES } from "./installer.ts";
 import {
   checkPluginCompatibility,
   diffPermissions,
@@ -61,8 +63,9 @@ import {
   writeDesktopAssetRoutes,
   writeRegistry,
 } from "./registry.ts";
-import { scaffoldPlugin } from "./scaffold.ts";
+import { type PluginScaffoldTemplate, scaffoldPlugin } from "./scaffold.ts";
 import { syncPluginTypes } from "./types-export.ts";
+import { LinkPluginWatcher } from "./watcher.ts";
 
 /** Progress reporter handed to optional Git / dependency installation drivers. */
 export type ProgressEmitter = (update: {
@@ -235,6 +238,24 @@ export class PluginManagerService extends Service {
   private readonly revCounters = new Map<string, number>();
   private readonly restartRequiredIds = new Set<string>();
   private readonly activeJobs = new Map<string, AbortController>();
+  private readonly pendingDesktopRollbacks = new Map<
+    string,
+    {
+      readonly rev: number;
+      readonly prevRecord: StoredPluginRecord;
+      readonly prevIconDataUrl?: string;
+      readonly prevAssetsRoot?: string;
+      readonly prevDesktopBundle?: PluginDesktopBundle;
+      readonly hostRollback?: {
+        readonly rev: number;
+        readonly revDir: string;
+        readonly entryPath: string;
+        readonly pluginRealDir: string;
+        readonly hash: string;
+      };
+    }
+  >();
+  private readonly linkWatcher: LinkPluginWatcher;
   private installDriver: ExternalInstallDriver | undefined;
   private booted = false;
   private disposing = false;
@@ -244,6 +265,13 @@ export class PluginManagerService extends Service {
     this.deps = deps;
     this.now = deps.now ?? (() => new Date().toISOString());
     this.installDriver = deps.installDriver;
+    this.linkWatcher = new LinkPluginWatcher({
+      onReload: async (pluginId) => {
+        if (this.disposing || !this.records.get(pluginId)?.enabled) return;
+        await this.reload(pluginId);
+      },
+      logger: this.deps.logger,
+    });
   }
 
   /** Attaches or replaces the Git / npm dependency installation driver. */
@@ -367,6 +395,8 @@ export class PluginManagerService extends Service {
   /** Unloads every mounted external Host plugin in reverse mount order during Host shutdown. */
   async disposeExternalPlugins(): Promise<void> {
     this.disposing = true;
+    await this.linkWatcher.dispose();
+    this.pendingDesktopRollbacks.clear();
     for (const controller of this.activeJobs.values()) {
       controller.abort();
     }
@@ -577,7 +607,9 @@ export class PluginManagerService extends Service {
         storedSource = { kind: "bundled", bundledId: params.source.bundledId };
       } else if (params.source.kind === "archive") {
         emit({ phase: "extracting", message: "正在校验并解压压缩包…", percent: 20 });
-        const extracted = extractPluginArchive(params.source.path, join(tempDir, "pkg"), { forbidBinaries: true });
+        const extracted = await extractPluginArchive(params.source.path, join(tempDir, "pkg"), {
+          forbidBinaries: true,
+        });
         stagedDir = extracted.rootDir;
         storedSource = { kind: "archive", path: resolve(params.source.path) };
       } else {
@@ -684,6 +716,7 @@ export class PluginManagerService extends Service {
         } else {
           const finalDir = installedDirFor(this.deps.pluginsDir, targetId);
           mkdirSync(join(this.deps.pluginsDir, "installed"), { recursive: true });
+          let finalDirVacated = false;
           if (existing !== undefined && existing.source.kind !== "link" && existsSync(finalDir)) {
             if (existing.hasNativeAddon && this.mountedHosts.has(targetId)) {
               restartRequired = true;
@@ -697,37 +730,85 @@ export class PluginManagerService extends Service {
               await renameDirWithRetry(finalDir, backupDir);
               previousVersion = existing.version;
               previousDir = backupDir;
+              finalDirVacated = true;
             } catch {
               try {
                 // Locked directory on Windows — copy safely (preserving validated in-tree symlinks inside node_modules).
-                copyPluginTreeSafe(finalDir, backupDir, { skipNodeModules: false, allowInternalSymlinks: true });
+                copyPluginTreeSafe(finalDir, backupDir, {
+                  skipNodeModules: false,
+                  allowInternalSymlinks: true,
+                  maxFiles: MAX_INSTALLED_PLUGIN_FILES,
+                  maxBytes: MAX_INSTALLED_PLUGIN_BYTES,
+                });
                 previousVersion = existing.version;
                 previousDir = backupDir;
-                if (!removeOrTrashDir(this.deps.pluginsDir, finalDir, `${targetId}-prev`)) {
+                if (removeOrTrashDir(this.deps.pluginsDir, finalDir, `${targetId}-prev`)) {
+                  finalDirVacated = true;
+                } else {
                   restartRequired = true;
                 }
               } catch (backupError) {
                 // Restore previously active plugin before failing so an update error never leaves it dead.
                 if (existing.enabled && !this.deps.safeMode && !this.disposing) {
-                  await this.activateRecordSafe(existing);
+                  const activated = await this.activateRecordSafe(existing);
                   this.syncRoutesFile();
+                  if (activated.desktopBundle !== undefined) {
+                    this.deps.notifyDesktopSync({ action: "load", bundle: activated.desktopBundle });
+                  }
                 }
                 throw backupError;
               }
             }
           }
-          if (!existsSync(finalDir)) {
-            try {
-              await renameDirWithRetry(stagedDir, finalDir);
-            } catch {
-              copyPluginTreeSafe(stagedDir, finalDir, { skipNodeModules: false, allowInternalSymlinks: true });
+          try {
+            if (!existsSync(finalDir)) {
+              finalDirVacated = true;
+              try {
+                await renameDirWithRetry(stagedDir, finalDir);
+              } catch {
+                copyPluginTreeSafe(stagedDir, finalDir, {
+                  skipNodeModules: false,
+                  allowInternalSymlinks: true,
+                  maxFiles: MAX_INSTALLED_PLUGIN_FILES,
+                  maxBytes: MAX_INSTALLED_PLUGIN_BYTES,
+                });
+              }
+            } else {
+              // Directory stayed locked — copy files into fresh sibling shouldn't silently mix; fail loudly or mark restart.
+              throw new SokamiError(
+                PluginErrorCode.busy,
+                `插件目录 "${finalDir}" 正被占用，请重启 Sokami 后重试安装或更新`,
+              );
             }
-          } else {
-            // Directory stayed locked — copy files into fresh sibling shouldn't silently mix; fail loudly or mark restart.
-            throw new SokamiError(
-              PluginErrorCode.busy,
-              `插件目录 "${finalDir}" 正被占用，请重启 Sokami 后重试安装或更新`,
-            );
+          } catch (installMoveError) {
+            if (existing !== undefined) {
+              try {
+                if (finalDirVacated && previousDir !== undefined && existsSync(previousDir)) {
+                  const restoreFrom = previousDir;
+                  removeOrTrashDir(this.deps.pluginsDir, finalDir, `${targetId}-partial`);
+                  if (!existsSync(finalDir)) {
+                    await renameDirWithRetry(restoreFrom, finalDir).catch(() => {
+                      copyPluginTreeSafe(restoreFrom, finalDir, {
+                        skipNodeModules: false,
+                        allowInternalSymlinks: true,
+                        maxFiles: MAX_INSTALLED_PLUGIN_FILES,
+                        maxBytes: MAX_INSTALLED_PLUGIN_BYTES,
+                      });
+                    });
+                  }
+                }
+                if (existing.enabled && !this.deps.safeMode && !this.disposing) {
+                  const activated = await this.activateRecordSafe(existing);
+                  this.syncRoutesFile();
+                  if (activated.desktopBundle !== undefined) {
+                    this.deps.notifyDesktopSync({ action: "load", bundle: activated.desktopBundle });
+                  }
+                }
+              } catch {
+                // Best-effort restore; preserve original installMoveError.
+              }
+            }
+            throw installMoveError;
           }
           installDir = finalDir;
         }
@@ -871,6 +952,27 @@ export class PluginManagerService extends Service {
     return { plugin: res.plugin, restartRequired: res.restartRequired };
   }
 
+  /** Dry-run compile & manifest validation for an installed plugin without touching its live fiber. */
+  async precheck(id: string): Promise<PrecheckResult> {
+    const rec = this.requireRecord(id);
+    const manifest = readPluginManifest(rec.installDir);
+    if (manifest.id !== id) {
+      throw new SokamiError(
+        PluginErrorCode.invalidManifest,
+        `plugin manifest id changed from "${id}" to "${manifest.id}"`,
+      );
+    }
+    const compat = checkPluginCompatibility(manifest, this.deps.appVersion);
+    const exempt = isCompatibilityExempt(this.exemptions, id, manifest.version, this.deps.appVersion, {
+      platform: process.platform,
+      enginesSokami: manifest.enginesSokami ?? "",
+    });
+    if (!compat.compatible && !exempt) {
+      throw new SokamiError(PluginErrorCode.incompatible, compat.reason ?? `插件 "${id}" 不兼容当前版本`);
+    }
+    return await precheckPlugin(manifest);
+  }
+
   /**
    * Transactional dual-side HMR reload (or `precheckOnly: true` dry compile check).
    * Compiles the new source BEFORE touching the live Host fiber; if mounting the new revision throws,
@@ -971,18 +1073,21 @@ export class PluginManagerService extends Service {
         throw compileError;
       }
 
+      const prevDesktopBundle = this.desktopBundles.get(id);
+      const hostRollbackInfo =
+        prevMounted === undefined
+          ? undefined
+          : {
+              rev: prevMounted.rev,
+              revDir: resolve(this.deps.pluginsDir, ".compiled", id, `rev-${prevMounted.rev}`),
+              entryPath: prevMounted.entryPath,
+              pluginRealDir: prevMounted.pluginRealDir,
+              hash: prevMounted.hash,
+            };
+
       let hostReloaded = false;
       if (compiledHost !== undefined) {
-        const rollbackInfo =
-          prevMounted === undefined
-            ? undefined
-            : {
-                rev: prevMounted.rev,
-                revDir: resolve(this.deps.pluginsDir, ".compiled", id, `rev-${prevMounted.rev}`),
-                entryPath: prevMounted.entryPath,
-                pluginRealDir: prevMounted.pluginRealDir,
-                hash: prevMounted.hash,
-              };
+        const rollbackInfo = hostRollbackInfo;
         if (prevMounted !== undefined) {
           this.mountedHosts.delete(id);
           this.removeFromMountOrder(id);
@@ -1041,7 +1146,9 @@ export class PluginManagerService extends Service {
         hostReloaded = true;
       }
 
-      // Host activation succeeded — commit new record & icon metadata now.
+      // Host activation succeeded — snapshot previous metadata for cross-side rollback, then commit new record & icon.
+      const prevIconDataUrl = this.iconCache.get(id);
+      const prevAssetsRoot = this.assetsRoots.get(id);
       if (manifest.iconDataUrl !== undefined) this.iconCache.set(id, manifest.iconDataUrl);
       else this.iconCache.delete(id);
       this.records.set(id, updatedRecord);
@@ -1065,6 +1172,14 @@ export class PluginManagerService extends Service {
           this.assetsRoots.delete(id);
         }
         this.syncRoutesFile();
+        this.pendingDesktopRollbacks.set(id, {
+          rev: bundle.rev,
+          prevRecord: rec,
+          ...(prevIconDataUrl !== undefined ? { prevIconDataUrl } : {}),
+          ...(prevAssetsRoot !== undefined ? { prevAssetsRoot } : {}),
+          ...(prevDesktopBundle !== undefined ? { prevDesktopBundle } : {}),
+          ...(hostRollbackInfo !== undefined ? { hostRollback: hostRollbackInfo } : {}),
+        });
         this.deps.notifyDesktopSync({ action: "load", bundle });
       } else if (this.desktopBundles.delete(id)) {
         this.desktopReports.delete(id);
@@ -1073,7 +1188,17 @@ export class PluginManagerService extends Service {
         this.deps.notifyDesktopSync({ action: "unload", pluginId: id });
       }
 
-      pruneCompiledRevisions(this.deps.pluginsDir, id, 2);
+      const pinnedRevs = new Set<number>();
+      const activeHostRev = this.mountedHosts.get(id)?.rev;
+      if (activeHostRev !== undefined) pinnedRevs.add(activeHostRev);
+      if (desktopRev !== undefined) pinnedRevs.add(desktopRev);
+      const pendingRb = this.pendingDesktopRollbacks.get(id);
+      if (pendingRb !== undefined) {
+        pinnedRevs.add(pendingRb.rev);
+        if (pendingRb.prevDesktopBundle !== undefined) pinnedRevs.add(pendingRb.prevDesktopBundle.rev);
+        if (pendingRb.hostRollback !== undefined) pinnedRevs.add(pendingRb.hostRollback.rev);
+      }
+      pruneCompiledRevisions(this.deps.pluginsDir, id, 2, pinnedRevs);
       this.restartRequiredIds.delete(id);
       this.deps.notifyChanged({ reason: "reloaded", pluginId: id, pendingRestart: this.restartRequiredIds.size > 0 });
       return {
@@ -1617,6 +1742,7 @@ export class PluginManagerService extends Service {
     readonly displayName: string;
     readonly description?: string;
     readonly target?: PluginScaffoldTarget;
+    readonly template?: PluginScaffoldTemplate;
     readonly directory?: string;
     readonly linkAndLoad?: boolean;
   }): Promise<{
@@ -1631,6 +1757,7 @@ export class PluginManagerService extends Service {
       displayName: params.displayName,
       ...(params.description !== undefined ? { description: params.description } : {}),
       target: params.target ?? "both",
+      ...(params.template !== undefined ? { template: params.template } : {}),
       ...(params.directory !== undefined ? { directory: params.directory } : {}),
     });
     if (params.linkAndLoad === true) {
@@ -1661,6 +1788,7 @@ export class PluginManagerService extends Service {
     readonly error?: string;
     readonly details?: string;
   }): { readonly ok: true } {
+    if (!this.records.has(params.id)) return { ok: true };
     const existing = this.desktopReports.get(params.id);
     if (existing !== undefined && params.rev < existing.rev) return { ok: true };
     this.desktopReports.set(params.id, {
@@ -1675,6 +1803,114 @@ export class PluginManagerService extends Service {
         rev: params.rev,
         error: params.error,
       });
+      // Prevent cross-side HMR rollback skew: serialize the entire rollback inside `runExclusive(id)` and re-verify
+      // live plugin state so concurrent uninstall/disable/newer-reload cannot be resurrected or overwritten.
+      const pending = this.pendingDesktopRollbacks.get(params.id);
+      if (pending !== undefined && pending.rev === params.rev) {
+        void this.runExclusive(params.id, async () => {
+          if (this.disposing) return;
+          const liveRollback = this.pendingDesktopRollbacks.get(params.id);
+          if (liveRollback === undefined || liveRollback.rev !== params.rev) return;
+          const liveRec = this.records.get(params.id);
+          if (liveRec === undefined || !liveRec.enabled) {
+            this.pendingDesktopRollbacks.delete(params.id);
+            return;
+          }
+          this.pendingDesktopRollbacks.delete(params.id);
+          // Clear the failed higher-rev report so the renderer's subsequent ok report for the lower restored rev is accepted!
+          this.desktopReports.delete(params.id);
+          this.records.set(params.id, liveRollback.prevRecord);
+          if (liveRollback.prevIconDataUrl !== undefined) this.iconCache.set(params.id, liveRollback.prevIconDataUrl);
+          else this.iconCache.delete(params.id);
+          if (liveRollback.prevAssetsRoot !== undefined) this.assetsRoots.set(params.id, liveRollback.prevAssetsRoot);
+          else this.assetsRoots.delete(params.id);
+          this.persistRegistry();
+
+          if (liveRollback.prevDesktopBundle !== undefined) {
+            this.desktopBundles.set(params.id, liveRollback.prevDesktopBundle);
+            this.syncRoutesFile();
+            this.deps.notifyDesktopSync({ action: "load", bundle: liveRollback.prevDesktopBundle });
+          } else {
+            this.desktopBundles.delete(params.id);
+            this.syncRoutesFile();
+            this.deps.notifyDesktopSync({ action: "unload", pluginId: params.id });
+          }
+
+          const current = this.mountedHosts.get(params.id);
+          if (liveRollback.hostRollback !== undefined && existsSync(liveRollback.hostRollback.entryPath)) {
+            const hostInfo = liveRollback.hostRollback;
+            if (current !== undefined) {
+              this.mountedHosts.delete(params.id);
+              this.removeFromMountOrder(params.id);
+              await current.dispose();
+            }
+            if (this.disposing || this.records.get(params.id)?.enabled !== true) return;
+            const restored = await importAndMountHostPlugin(this.deps.rootCtx, { id: params.id, ...hostInfo });
+            this.mountedHosts.set(params.id, restored);
+            this.mountOrder.push(params.id);
+            this.hostErrors.delete(params.id);
+            this.deps.logger.warn("rolled back host side after desktop HMR mount failure", {
+              id: params.id,
+              failedRev: params.rev,
+              restoredRev: hostInfo.rev,
+            });
+          } else if (liveRollback.hostRollback === undefined && current !== undefined && current.rev === params.rev) {
+            // Unload a newly-added Host entry introduced by the failed revision so Host matches rolled-back prevRecord.
+            this.mountedHosts.delete(params.id);
+            this.removeFromMountOrder(params.id);
+            await current.dispose();
+            this.hostErrors.delete(params.id);
+            this.deps.logger.warn("unloaded newly-added host entry after desktop HMR mount failure", {
+              id: params.id,
+              failedRev: params.rev,
+            });
+          } else if (liveRollback.hostRollback !== undefined && current !== undefined && current.rev === params.rev) {
+            // Rollback bundle file is missing on disk; still dispose the failed revision's Host fiber so it never stays live.
+            this.mountedHosts.delete(params.id);
+            this.removeFromMountOrder(params.id);
+            await current.dispose();
+            this.hostErrors.set(params.id, {
+              message: `Cross-side HMR rollback target rev-${liveRollback.hostRollback.rev} is missing on disk; unloaded failed host rev-${params.rev}`,
+            });
+            this.deps.logger.warn("unloaded failed host entry because rollback artifact was missing", {
+              id: params.id,
+              failedRev: params.rev,
+              expectedRollbackRev: liveRollback.hostRollback.rev,
+            });
+          }
+          // Best-effort cleanup of failed revision artifacts so repeated failures never crowd out the healthy rev.
+          try {
+            rmSync(resolve(this.deps.pluginsDir, ".compiled", params.id, `rev-${params.rev}`), {
+              recursive: true,
+              force: true,
+            });
+          } catch {
+            // Transient Windows file lock — ignore.
+          }
+          this.deps.notifyChanged({
+            reason: "reloaded",
+            pluginId: params.id,
+            pendingRestart: this.restartRequiredIds.size > 0,
+          });
+        }).catch((err: unknown) => {
+          const details = errorDetails(err);
+          this.hostErrors.set(params.id, {
+            message: `Cross-side HMR host rollback failed: ${errorMessage(err)}`,
+            ...(details !== undefined ? { details } : {}),
+          });
+          this.deps.logger.error("cross-side HMR host rollback failed", { id: params.id, error: err });
+          this.deps.notifyChanged({
+            reason: "desktop_reported",
+            pluginId: params.id,
+            pendingRestart: this.restartRequiredIds.size > 0,
+          });
+        });
+      }
+    } else {
+      const rollback = this.pendingDesktopRollbacks.get(params.id);
+      if (rollback !== undefined && rollback.rev <= params.rev) {
+        this.pendingDesktopRollbacks.delete(params.id);
+      }
     }
     this.deps.notifyChanged({
       reason: "desktop_reported",
@@ -1699,7 +1935,7 @@ export class PluginManagerService extends Service {
     }
     if (source.kind === "archive") {
       // Allow inspection to report bundled binaries cleanly instead of aborting early with an opaque error.
-      const extracted = extractPluginArchive(source.path, join(tempDir, "pkg"), { forbidBinaries: false });
+      const extracted = await extractPluginArchive(source.path, join(tempDir, "pkg"), { forbidBinaries: false });
       return { pluginDir: extracted.rootDir };
     }
     if (this.installDriver === undefined) {
@@ -1751,6 +1987,10 @@ export class PluginManagerService extends Service {
   ): Promise<{ readonly ok: boolean; readonly desktopBundle?: PluginDesktopBundle }> {
     if (this.disposing) return { ok: false };
     const id = rec.id;
+    // Always watch enabled `kind: "link"` directories even if initial activation fails so fixing the file recovers via auto-HMR!
+    if (rec.source.kind === "link" && rec.enabled && existsSync(rec.installDir)) {
+      this.linkWatcher.watch(id, rec.installDir);
+    }
     let manifest: ParsedPluginManifest;
     try {
       manifest = readPluginManifest(rec.installDir);
@@ -1836,11 +2076,26 @@ export class PluginManagerService extends Service {
       }
     }
 
-    pruneCompiledRevisions(this.deps.pluginsDir, id, 2);
+    const pinnedRevs = new Set<number>();
+    const activeHostRev = this.mountedHosts.get(id)?.rev;
+    if (activeHostRev !== undefined) pinnedRevs.add(activeHostRev);
+    if (desktopBundle !== undefined) pinnedRevs.add(desktopBundle.rev);
+    const pendingRb = this.pendingDesktopRollbacks.get(id);
+    if (pendingRb !== undefined) {
+      pinnedRevs.add(pendingRb.rev);
+      if (pendingRb.prevDesktopBundle !== undefined) pinnedRevs.add(pendingRb.prevDesktopBundle.rev);
+      if (pendingRb.hostRollback !== undefined) pinnedRevs.add(pendingRb.hostRollback.rev);
+    }
+    pruneCompiledRevisions(this.deps.pluginsDir, id, 2, pinnedRevs);
+    if (rec.source.kind === "link") {
+      this.linkWatcher.watch(id, rec.installDir);
+    }
     return { ok: true, ...(desktopBundle !== undefined ? { desktopBundle } : {}) };
   }
 
   private async deactivatePlugin(id: string, options: { readonly unloadDesktop: boolean }): Promise<void> {
+    await this.linkWatcher.unwatch(id);
+    this.pendingDesktopRollbacks.delete(id);
     const mounted = this.mountedHosts.get(id);
     if (mounted !== undefined) {
       this.mountedHosts.delete(id);

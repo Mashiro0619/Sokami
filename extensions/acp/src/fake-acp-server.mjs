@@ -320,11 +320,15 @@ rl.on("line", (line) => {
   if (msg.method === "session/resume") {
     const sid = msg.params?.sessionId;
     const rec = sessions.get(sid);
-    if (!rec || msg.params?.replayFrom?.type !== "start") {
-      send({ jsonrpc: "2.0", id: msg.id, error: { code: -32001, message: "invalid resume" } });
+    if (!rec) {
+      send({ jsonrpc: "2.0", id: msg.id, error: { code: -32001, message: "session not found" } });
       return;
     }
     rec.resumes = (rec.resumes ?? 0) + 1;
+    // Emit a stale `idle` snapshot on v2 resume (matching real ACP v2 spec) to verify stale-idle race guard.
+    if (mode === "v2") {
+      sendUpdate(sid, { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
+    }
     send({ jsonrpc: "2.0", id: msg.id, result: { resumed: true } });
     return;
   }
@@ -335,6 +339,10 @@ rl.on("line", (line) => {
     msg.method === "session/set_config_option"
   ) {
     const sid = msg.params?.sessionId;
+    if (msg.method === "session/set_config_option" && typeof msg.params?.configId !== "string") {
+      send({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "missing configId" } });
+      return;
+    }
     const rec = sessions.get(sid);
     if (rec) rec.lastConfig = { method: msg.method, params: msg.params };
     send({ jsonrpc: "2.0", id: msg.id, result: { ok: true } });

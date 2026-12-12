@@ -14,6 +14,12 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { newId, SokamiError } from "@sokami/contracts";
+import type {
+  SokamiActivityHandle,
+  SokamiHostContext,
+  SokamiMessageHandle,
+  SokamiTurnRunContext,
+} from "@sokami/plugin-sdk/host";
 import {
   attachProcessTreeGuard,
   findExecutableOnPath,
@@ -27,6 +33,8 @@ import {
   type AcpNormalizedUpdate,
   type AcpPermissionReply,
   type AcpPermissionRequest,
+  isHardReconnectFailure,
+  selectRejectOption,
 } from "./acp-client.ts";
 import {
   buildPortableHandoff,
@@ -35,12 +43,11 @@ import {
   MIN_HANDOFF_TOKEN_BUDGET,
   needsFreshThreadForCrashRecovery,
 } from "./handoff.ts";
-import { BUILTIN_ACP_PROFILES, getBuiltinProfile, sliceSuffixSafe } from "./profiles.ts";
+import { ACP_AGENT_CATALOG, BUILTIN_ACP_PROFILES, getBuiltinProfile, sliceSuffixSafe } from "./profiles.ts";
 import type {
   AcpAgentRecord,
   AcpCheckResult,
   AcpDetectEntry,
-  AcpDiffItem,
   AcpFailureState,
   AcpHandoffState,
   AcpInstallProgress,
@@ -59,161 +66,18 @@ const SETTING_DEFAULT_TIER = "ext.acp.defaultPermissionTier";
 const SETTING_HANDOFF_BUDGET = "ext.acp.handoffTokenBudget";
 
 const SENSITIVE_PATH_SEGMENT_RE =
-  /(?:^|[\\/])(?:\.env(?:\.|$|[\\/])|\.git(?=$|[\\/])|\.sokami(?=$|[\\/])|\.agents(?=$|[\\/])|\.claude(?=$|[\\/])|\.codex(?=$|[\\/])|\.mcp\.json(?=$|[\\/])|\.ssh(?=$|[\\/])|\.aws(?=$|[\\/])|\.gnupg(?=$|[\\/])|\.npmrc(?=$|[\\/])|\.pypirc(?=$|[\\/])|\.netrc(?=$|[\\/])|authorized_keys(?=$|[\\/])|known_hosts(?=$|[\\/])|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.|$|[\\/])|sokami\.db(?:$|-|[\\/])|[^\\/]+\.(?:pem|key|p12|pfx)(?=$|[\\/]))/i;
+  /(?:^|[\\/])(?:\.env(?:\.|$|[\\/])|\.git(?=$|[\\/])|\.git(?:config|modules)(?=$|[\\/])|\.sokami(?=$|[\\/])|\.agents(?=$|[\\/])|\.claude(?=$|[\\/])|\.codex(?=$|[\\/])|\.mcp\.json(?=$|[\\/])|\.ssh(?=$|[\\/])|\.aws(?=$|[\\/])|\.gnupg(?=$|[\\/])|\.npmrc(?=$|[\\/])|\.pypirc(?=$|[\\/])|\.netrc(?=$|[\\/])|authorized_keys(?=$|[\\/])|known_hosts(?=$|[\\/])|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.|$|[\\/])|sokami\.db(?:$|-|[\\/])|[^\\/]+\.(?:pem|key|p12|pfx)(?=$|[\\/]))/i;
+const WINDOWS_RESERVED_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 const URL_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
 const COLON_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const WIN_DRIVE_ABS_RE = /^[a-zA-Z]:[\\/]/;
 const MAX_EXTERNAL_CHOICE_ID_LEN = 128;
 const SHELL_LIKE_KINDS = new Set(["shell", "execute", "exec", "command", "bash", "powershell", "terminal", "run"]);
 
-// Structural Host context interfaces so `extensions/acp` compiles standalone outside the workspace.
-interface PreparedStatementLike {
-  get(...params: unknown[]): Record<string, unknown> | undefined;
-  all(...params: unknown[]): Record<string, unknown>[];
-  run(...params: unknown[]): { changes: number };
-}
-
-interface StorageLike {
-  migrate(plugin: string, migrations: ReadonlyArray<{ version: number; sql: string }>): void;
-  prepare(sql: string): PreparedStatementLike;
-}
-
-interface RpcLike {
-  method(name: string, def: { params: z.ZodType; handler: (params: never) => unknown }): void;
-  notify(name: string, payload: unknown): void;
-  notifyOrigin?(origin: "local" | "remote", name: string, payload: unknown): void;
-}
-
-interface SettingsLike {
-  declare(key: string, spec: { schema: z.ZodType; default: unknown }): void;
-  get(key: string): unknown;
-}
-
-interface PlatformLike {
-  paths(): { data: string; credentials: string; logs: string; plugins: string };
-  registerActivityProvider?(
-    id: string,
-    provider: () => { pluginInstalls?: number; items?: ReadonlyArray<{ kind: "plugin_install"; label: string }> },
-  ): () => void;
-  notifyActivityChanged?(): void;
-}
-
-interface PermissionsLike {
-  getMode?(sessionId?: string): string;
-  askExternal(input: {
-    sessionId: string;
-    turnId: string;
-    toolName: string;
-    title: string;
-    description?: string;
-    command?: string;
-    paths?: string[];
-    riskLevel?: "low" | "medium" | "high" | "critical";
-    externalAgentName: string;
-    choices: ReadonlyArray<{ id: string; label: string; kind: "allow" | "allow_always" | "reject" }>;
-    signal?: AbortSignal;
-  }): Promise<{ outcome: "selected"; choiceId: string } | { outcome: "cancelled" }>;
-}
-
-interface ActivityHandleLike {
-  readonly itemId: string;
-  readonly activityId: string;
-  update(patch: {
-    title?: string;
-    detail?: string;
-    output?: string;
-    appendOutput?: string;
-    diffs?: AcpDiffItem[];
-    status?: "running" | "completed" | "error" | "interrupted" | "unknown";
-  }): void;
-  complete(input: {
-    status: "completed" | "error" | "interrupted" | "unknown";
-    title?: string;
-    detail?: string;
-    output?: string;
-    diffs?: AcpDiffItem[];
-  }): void;
-}
-
-interface MessageHandleLike {
-  readonly itemId: string;
-  appendText(delta: string): void;
-  appendThinking(delta: string): void;
-  complete(input?: {
-    text?: string;
-    thinking?: string;
-    handoffSummary?: string;
-    outcome?: "completed" | "interrupted" | "failed";
-    error?: string;
-    usage?: AcpUsageSummary;
-  }): void;
-}
-
-interface AttachmentLike {
-  readonly resourceId: string;
-  readonly kind: "image" | "paste" | "file";
-  readonly filename: string | null;
-  readonly mimeType: string;
-  readonly sizeBytes: number;
-  readonly inlineText?: string;
-}
-
-interface TurnRunContextLike {
-  readonly sessionId: string;
-  readonly turnId: string;
-  readonly cwd: string;
-  readonly executor: { kind: string; id: string; name?: string };
-  readonly input: {
-    readonly text: string;
-    readonly attachments?: readonly AttachmentLike[];
-    readonly extraContexts?: ReadonlyArray<{ readonly source: string; readonly text: string }>;
-  };
-  readonly signal: AbortSignal;
-  priorTranscript(): Array<{
-    turnId?: string;
-    role: "user" | "assistant";
-    text: string;
-    executor?: { kind: string; id: string; name?: string };
-  }>;
-  recordInput(info: {
-    prompt: string;
-    handoffUsed?: boolean;
-    handoffMessageCount?: number;
-    handoffDeferred?: boolean;
-    nativeThreadId?: string;
-  }): void;
-  startMessage(options?: { handoffSummary?: string }): MessageHandleLike;
-  startActivity(input: { activityId: string; kind: string; title: string; detail?: string }): ActivityHandleLike;
-}
-
-interface SessionsLike {
-  registerTurnExecutor(executor: {
-    readonly kind: string;
-    validate?(ref: { kind: string; id: string; name?: string }): void;
-    runTurn(runCtx: TurnRunContextLike): Promise<{ status: "completed" | "interrupted" | "failed"; error?: string }>;
-    forget?(sessionId: string): Promise<void> | void;
-  }): () => void;
-  getSummary(
-    sessionId: string,
-  ): { id: string; executor?: { kind: string; id: string; name?: string } | null } | undefined;
-}
-
-interface LoggerLike {
-  info(message: string, fields?: Record<string, unknown>): void;
-  warn(message: string, fields?: Record<string, unknown>): void;
-  error(message: string, fields?: Record<string, unknown>): void;
-}
-
-interface AcpHostContext {
-  storage: StorageLike;
-  rpc: RpcLike;
-  sessions: SessionsLike;
-  permissions: PermissionsLike;
-  settings: SettingsLike;
-  platform: PlatformLike;
-  logger: LoggerLike;
-  effect(fn: () => (() => Promise<void> | void) | undefined): () => void;
-}
+type AcpHostContext = SokamiHostContext;
+type ActivityHandleLike = SokamiActivityHandle;
+type MessageHandleLike = SokamiMessageHandle;
+type TurnRunContextLike = SokamiTurnRunContext;
 
 interface ThreadRow {
   sessionId: string;
@@ -456,20 +320,25 @@ function isSafeWorkspaceTargetPath(rawPath: string, absRoot: string): boolean {
     // Reject non-file URI schemes (`data:`, `git:`) and Windows drive-relative paths (`C:foo`).
     return false;
   }
-  if (candidate.startsWith("\\\\") || /^\\(?!\\)/.test(candidate)) {
+  // Reject UNC paths (`\\host\share`, `//host/share`, `/\host/share`, `\/host/share`) and root-relative `\path`.
+  if (/^[\\/]{2}/u.test(candidate) || candidate.startsWith("\\")) {
     return false;
   }
   const withoutDrive = WIN_DRIVE_ABS_RE.test(candidate) ? candidate.slice(2) : candidate;
   // Reject NTFS Alternate Data Streams (`file.txt:stream`) and embedded colons.
   if (withoutDrive.includes(":")) return false;
-  // Reject Windows trailing dots/spaces normalization tricks (`.env.`, `.env `).
+  // Reject Windows trailing dots/spaces normalization tricks (`.env.`, `.env `) and reserved DOS device names.
   for (const segment of withoutDrive.split(/[\\/]/)) {
-    if (segment !== "" && segment !== "." && segment !== ".." && /[. ]$/.test(segment)) {
-      return false;
+    if (segment !== "" && segment !== "." && segment !== "..") {
+      if (/[. ]$/.test(segment) || WINDOWS_RESERVED_DEVICE_RE.test(segment)) {
+        return false;
+      }
     }
   }
   if (SENSITIVE_PATH_SEGMENT_RE.test(candidate)) return false;
   const absTarget = resolve(absRoot, candidate);
+  // Check lexical containment BEFORE canonicalization so `realpathSync.native` is never invoked on an out-of-root/UNC path.
+  if (!isWithinPath(absTarget, absRoot, { canonicalize: false })) return false;
   if (!isWithinPath(absTarget, absRoot, { canonicalize: true })) return false;
   const canonTarget = canonicalPathKey(absTarget);
   if (canonTarget === "" || SENSITIVE_PATH_SEGMENT_RE.test(canonTarget)) return false;
@@ -926,7 +795,9 @@ export function apply(ctx: AcpHostContext): void {
 
         if (nativeThreadId !== null && !pooled.loadedThreadIds.has(nativeThreadId)) {
           const canResume =
-            dialect === "v2" ? client.info?.supportsResume === true : client.info?.supportsLoad === true;
+            dialect === "v2"
+              ? client.info?.supportsResume === true
+              : client.info?.supportsResume === true || client.info?.supportsLoad === true;
           if (!canResume) {
             nativeThreadId = null;
             handoffState = "pending";
@@ -936,6 +807,11 @@ export function apply(ctx: AcpHostContext): void {
               await client.resumeSession(nativeThreadId, runCtx.cwd);
               pooled.loadedThreadIds.add(nativeThreadId);
             } catch (resumeErr) {
+              // Hard failures (auth, billing, rate-limit, invalid params) must surface directly
+              // instead of silently wiping and recreating the user's native thread (`acpx` best practice).
+              if (isHardReconnectFailure(resumeErr)) {
+                throw resumeErr;
+              }
               ctx.logger.warn("ACP session resume failed; starting fresh thread with portable handoff", {
                 sessionId: runCtx.sessionId,
                 agentId: agent.id,
@@ -1162,13 +1038,13 @@ export function apply(ctx: AcpHostContext): void {
               return;
             }
             case "usage":
-              latestUsage = update.usage;
+              latestUsage = { ...latestUsage, ...update.usage };
               return;
             case "notice":
               ensureMessage().appendThinking(`[Notice] ${update.text}\n`);
               return;
             case "state_update":
-              if (update.usage !== undefined) latestUsage = update.usage;
+              if (update.usage !== undefined) latestUsage = { ...latestUsage, ...update.usage };
               return;
             case "mode_update":
             case "config_update":
@@ -1204,12 +1080,13 @@ export function apply(ctx: AcpHostContext): void {
               signal: combined,
             });
             if (reply.outcome !== "selected") {
-              return { outcome: "cancelled" };
+              // On user/turn abort keep `cancelled`; otherwise decline gracefully via reject option (`codex-acp` fix).
+              return combined.aborted ? { outcome: "cancelled" } : selectRejectOption(req.options);
             }
             const realOptionId = choiceToOptionId.get(reply.choiceId);
             return realOptionId !== undefined
               ? { outcome: "selected", optionId: realOptionId }
-              : { outcome: "cancelled" };
+              : selectRejectOption(req.options);
           },
         });
 
@@ -1218,7 +1095,10 @@ export function apply(ctx: AcpHostContext): void {
           pooled = null;
         }
 
-        const finalUsage = promptResult.usage ?? latestUsage;
+        const finalUsage =
+          latestUsage === undefined && promptResult.usage === undefined
+            ? undefined
+            : { ...latestUsage, ...promptResult.usage };
         const aborted = runCtx.signal.aborted || promptResult.stopReason === "cancelled";
         const failed = !aborted && (promptResult.stopReason === "error" || promptResult.error !== undefined);
 
@@ -1343,6 +1223,11 @@ export function apply(ctx: AcpHostContext): void {
   ctx.rpc.method("ext/acp/list", {
     params: z.strictObject({}),
     handler: () => ({ agents: listAgents() }),
+  });
+
+  ctx.rpc.method("ext/acp/catalog", {
+    params: z.strictObject({}),
+    handler: () => ({ presets: ACP_AGENT_CATALOG }),
   });
 
   ctx.rpc.method("ext/acp/create", {
@@ -1566,16 +1451,13 @@ export function apply(ctx: AcpHostContext): void {
       }
       const args =
         pnpmBin !== null
-          ? ["add", "--ignore-scripts", "--no-optional", meta.adapterPackage]
-          : ["install", "--ignore-scripts", "--no-audit", "--no-fund", "--omit=optional", meta.adapterPackage];
+          ? ["add", "--ignore-scripts", meta.adapterPackage]
+          : ["install", "--ignore-scripts", "--no-audit", "--no-fund", meta.adapterPackage];
       const launch = resolveSafeSubprocessLaunch(toolBin, args);
       if ("error" in launch) {
         throw new SokamiError(AcpErrorCode.packageManagerMissing, launch.error);
       }
       const env = scrubbedChildEnv({ npm_config_manage_package_manager_versions: "false" }, launch.env);
-      if (launch.command === process.execPath && "electron" in process.versions) {
-        env.ELECTRON_RUN_AS_NODE = "1";
-      }
 
       const installId = randomUUID();
       const emit = (payload: AcpInstallProgress): void => {

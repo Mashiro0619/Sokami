@@ -1,17 +1,27 @@
-// Dual-generation ACP (Agent Client Protocol) v1 + v2 NDJSON stdio JSON-RPC 2.0 client.
-// Handles:
-// - Strict `\n` NDJSON framing (ignores trailing truncated EOF line so real exit codes surface)
-// - Signed int32-safe RPC request IDs starting at `2 ** 30`
-// - Negotiating `initialize` payload (sends v2 `info`/`capabilities` + v1 `clientInfo`/`clientCapabilities`)
+// Dual-generation ACP (Agent Client Protocol) v1 + v2 NDJSON stdio client powered by `@agentclientprotocol/sdk`.
+// Uses official `ndJsonStream`, `RequestError`, `MessageTooLargeError`, and protocol method constants from
+// `@agentclientprotocol/sdk`, paired with a thin dual-dialect + Antigravity shim:
+// - Official `ndJsonStream` NDJSON framing, JSON-RPC batch rejection, and max-message byte caps
+// - Negotiating `initialize` payload (v2 `info`/`capabilities` + v1 `clientInfo`/`clientCapabilities`)
 // - Antigravity quirk: detects v2 via `"info" in response`, NOT `protocolVersion === 2`
-// - v1 direct `session/prompt` response vs v2 async `state_update: idle` completion
-// - v1 `session/load` vs v2 `session/resume` (`replayFrom: { type: "start" }`)
-// - v1 `null` = unchanged vs v2 `null` = clear on `tool_call_update`
-// - v1 `{ path, oldText?, newText }` and v2 `git_patch` diff extraction
-// - `session/request_permission` v1 & v2 normalization, ID-only toolCall backfill, and cancel-all on abort
+// - v1 `session/set_config_option` (`configId`), v2 `subject.toolCall`, `UsageUpdate.{used,size,cost}`,
+//   v2 `Notice.{severity,title,message}`, stale v2 `state_update: idle` race guard, `$/cancel_request`,
+//   v2 state-only `session/resume` (no wasteful `replayFrom: "start"`), and v1 `session/resume` -> `session/load`
+// - `acpx`-aligned structured error normalization (`isHardReconnectFailure`) & `selectRejectOption` (`codex-acp` fix)
 // - Windows-safe spawning (`detached: false`, Win32 Job Object via `@sokami/process-tree`, scrubbed env)
 
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { Readable } from "node:stream";
+import {
+  AGENT_METHODS,
+  type AnyMessage,
+  CLIENT_METHODS,
+  MessageTooLargeError,
+  ndJsonStream,
+  PROTOCOL_METHODS,
+  RequestError,
+  type Stream,
+} from "@agentclientprotocol/sdk";
 import {
   attachProcessTreeGuard,
   findExecutableOnPath,
@@ -32,7 +42,7 @@ import type {
 const RPC_REQUEST_ID_START = 2 ** 30;
 const MAX_TOOL_OUTPUT_CHARS = 8_000;
 const MAX_STDERR_TAIL_CHARS = 4_000;
-const MAX_STDOUT_BUFFER_CHARS = 16 * 1024 * 1024;
+const MAX_STDOUT_BUFFER_BYTES = 16 * 1024 * 1024;
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const ABORT_SETTLE_GRACE_MS = 1_000;
 const GRACEFUL_EXIT_TIMEOUT_MS = 1_500;
@@ -107,7 +117,7 @@ export type AcpNormalizedUpdate =
   | { readonly type: "usage"; readonly usage: AcpUsageSummary }
   | { readonly type: "mode_update"; readonly modeId: string }
   | { readonly type: "config_update"; readonly options: AcpConfigOption[] }
-  | { readonly type: "notice"; readonly text: string }
+  | { readonly type: "notice"; readonly text: string; readonly severity?: string; readonly title?: string }
   | {
       readonly type: "state_update";
       readonly state: string;
@@ -132,12 +142,29 @@ export interface AcpSpawnOptions {
   readonly clientName?: string;
   readonly clientVersion?: string;
   readonly logger?: AcpLogger;
-  /** Optional stdout NDJSON line framing buffer cap in UTF-16 code units (defaults to 16 MiB). */
+  /** Optional stdout NDJSON line framing buffer cap in bytes (defaults to 16 MiB). */
   readonly maxStdoutBufferChars?: number;
+}
+
+/** Structured ACP JSON-RPC error preserving numeric code & data for reconnect classification. */
+export class AcpRpcError extends Error {
+  readonly method: string;
+  readonly code: number | undefined;
+  readonly data: unknown;
+
+  constructor(method: string, message: string, code?: number, data?: unknown) {
+    const suffix = code !== undefined ? ` [${String(code)}]` : "";
+    super(`${method}${suffix}: ${message}`);
+    this.name = "AcpRpcError";
+    this.method = method;
+    this.code = code;
+    this.data = data;
+  }
 }
 
 interface PendingOutgoing {
   readonly method: string;
+  readonly onResponseSync?: (ok: boolean, result: unknown) => void;
   resolve(value: unknown): void;
   reject(error: Error): void;
   timer?: ReturnType<typeof setTimeout>;
@@ -163,6 +190,9 @@ interface TrackedToolCall {
 
 interface ActivePromptWaiter {
   readonly sessionId: string;
+  /** Guards against stale `state_update: idle` notifications arriving before `session/prompt` ack or working state. */
+  promptAcked: boolean;
+  sawNonIdle: boolean;
   onUpdate(update: AcpNormalizedUpdate): void;
   onPermission?: (req: AcpPermissionRequest, signal: AbortSignal) => Promise<AcpPermissionReply>;
   resolveIdle?: (res: AcpPromptResult) => void;
@@ -214,7 +244,6 @@ function extractDiffs(raw: unknown): AcpDiffItem[] {
       return;
     }
     if (!isRecord(node)) return;
-    // ACP v1 diff object: `{ type?: "diff", path, oldText?, newText }`
     const path = asNonEmptyString(node.path) ?? asNonEmptyString(node.filePath);
     if (
       path !== undefined &&
@@ -229,7 +258,6 @@ function extractDiffs(raw: unknown): AcpDiffItem[] {
       });
       return;
     }
-    // ACP v2 diff object: `{ changes?, patch: { format: "git_patch", text } }`
     if (isRecord(node.patch) && typeof node.patch.text === "string") {
       const firstChangePath =
         Array.isArray(node.changes) && isRecord(node.changes[0])
@@ -282,9 +310,8 @@ function extractPaths(raw: unknown, depth = 0): string[] | undefined {
     }
     if (Array.isArray(raw.locations)) {
       for (const loc of raw.locations) {
-        if (typeof loc === "string") {
-          add(loc);
-        } else if (isRecord(loc)) {
+        if (typeof loc === "string") add(loc);
+        else if (isRecord(loc)) {
           add(loc.path);
           add(loc.filePath);
           add(loc.uri);
@@ -344,7 +371,8 @@ function normalizeToolStatus(raw: unknown): "running" | "completed" | "error" | 
   }
 }
 
-function normalizeUsage(raw: unknown): AcpUsageSummary | undefined {
+/** Normalizes both token-based usage AND official ACP `UsageUpdate` (`{ used, size, cost?: { amount, currency } }`). */
+export function normalizeUsage(raw: unknown): AcpUsageSummary | undefined {
   if (!isRecord(raw)) return undefined;
   const inputTokens =
     asNonNegativeNumber(raw.inputTokens) ??
@@ -358,13 +386,29 @@ function normalizeUsage(raw: unknown): AcpUsageSummary | undefined {
     asNonNegativeNumber(raw.cachedTokens) ??
     asNonNegativeNumber(raw.cachedReadTokens) ??
     asNonNegativeNumber(raw.cache_read_input_tokens);
-  if (inputTokens === undefined && outputTokens === undefined && cachedTokens === undefined) {
+  const contextUsed = asNonNegativeNumber(raw.used) ?? asNonNegativeNumber(raw.contextUsed);
+  const contextSize = asNonNegativeNumber(raw.size) ?? asNonNegativeNumber(raw.contextSize);
+  const costObj = isRecord(raw.cost) ? raw.cost : undefined;
+  const costAmount = asNonNegativeNumber(costObj?.amount);
+  const costCurrency = asNonEmptyString(costObj?.currency);
+  if (
+    inputTokens === undefined &&
+    outputTokens === undefined &&
+    cachedTokens === undefined &&
+    contextUsed === undefined &&
+    contextSize === undefined &&
+    costAmount === undefined
+  ) {
     return undefined;
   }
   return {
     ...(inputTokens === undefined ? {} : { inputTokens }),
     ...(outputTokens === undefined ? {} : { outputTokens }),
     ...(cachedTokens === undefined ? {} : { cachedTokens }),
+    ...(contextUsed === undefined ? {} : { contextUsed }),
+    ...(contextSize === undefined ? {} : { contextSize }),
+    ...(costAmount === undefined ? {} : { costAmount }),
+    ...(costCurrency === undefined ? {} : { costCurrency }),
   };
 }
 
@@ -438,6 +482,24 @@ export function mapPermissionOptionKind(
   return "reject";
 }
 
+/**
+ * Picks an explicit reject option for `codex-acp` / strict ACP agents when a user declines a permission prompt
+ * (returning `{ outcome: "selected", optionId }` instead of `{ outcome: "cancelled" }`, which aborts the whole turn).
+ */
+export function selectRejectOption(options: readonly AcpNormalizedPermissionOption[]): AcpPermissionReply {
+  const rejectOnce = options.find(
+    (opt) => opt.rawKind === "reject_once" || (opt.kind === "reject" && opt.rawKind !== "reject_always"),
+  );
+  if (rejectOnce !== undefined) {
+    return { outcome: "selected", optionId: rejectOnce.id };
+  }
+  const anyReject = options.find((opt) => opt.kind === "reject");
+  if (anyReject !== undefined) {
+    return { outcome: "selected", optionId: anyReject.id };
+  }
+  return { outcome: "cancelled" };
+}
+
 function parsePermissionOptions(raw: unknown): AcpNormalizedPermissionOption[] {
   if (!Array.isArray(raw)) return [];
   const out: AcpNormalizedPermissionOption[] = [];
@@ -458,6 +520,54 @@ function parsePermissionOptions(raw: unknown): AcpNormalizedPermissionOption[] {
 }
 
 /**
+ * Extracts structured error details from an ACP RPC error or generic Error (`acpx`-aligned classification).
+ */
+export function extractAcpErrorDetails(error: unknown): {
+  readonly code?: number;
+  readonly message: string;
+  readonly isAuth: boolean;
+  readonly isRateLimit: boolean;
+  readonly isSessionNotFound: boolean;
+  readonly isMethodNotFound: boolean;
+  readonly isInvalidParams: boolean;
+} {
+  const code = error instanceof AcpRpcError || error instanceof RequestError ? error.code : undefined;
+  const message = error instanceof Error ? error.message : String(error);
+  const lower = message.toLowerCase();
+  const isAuth =
+    code === -32000 ||
+    /\b(?:401|403|unauthorized|unauthenticated|authentication|auth required|invalid api key|forbidden|billing|quota|insufficient_quota|payment required)\b/i.test(
+      lower,
+    );
+  const isRateLimit = /\b(?:429|rate[ _-]?limit|too many requests)\b/i.test(lower);
+  const isSessionNotFound =
+    code === -32002 ||
+    code === -32001 ||
+    /\b(?:session not found|unknown session|thread not found|no such session|invalid resume)\b/i.test(lower);
+  const isMethodNotFound = code === -32601 || /\b(?:method not found|not supported|unsupported method)\b/i.test(lower);
+  const isInvalidParams = code === -32602 && !isSessionNotFound;
+  return {
+    ...(code === undefined ? {} : { code }),
+    message,
+    isAuth,
+    isRateLimit,
+    isSessionNotFound,
+    isMethodNotFound,
+    isInvalidParams,
+  };
+}
+
+/**
+ * Returns `true` when a `session/resume` or `session/load` error is a hard operational failure (auth, billing,
+ * rate-limit, invalid params) that must surface directly rather than silently wiping & recreating the user's thread!
+ */
+export function isHardReconnectFailure(error: unknown): boolean {
+  const details = extractAcpErrorDetails(error);
+  if (details.isSessionNotFound || details.isMethodNotFound) return false;
+  return details.isAuth || details.isRateLimit || details.isInvalidParams;
+}
+
+/**
  * Pure dialect detector for ACP `initialize` responses.
  * Antigravity quirk: returns `protocolVersion: 2` alongside a v1 payload (`agentInfo`, no `info`).
  * Presence of an object `info` field is the authoritative v2 discriminator!
@@ -466,21 +576,22 @@ export function detectAcpDialect(initResponse: Record<string, unknown>): AcpProt
   return "info" in initResponse && isRecord(initResponse.info) ? "v2" : "v1";
 }
 
-/** Stateful dual-gen ACP v1/v2 stdio client bound to one child process. */
+/** Stateful dual-gen ACP v1/v2 stdio client backed by `@agentclientprotocol/sdk`'s `ndJsonStream`. */
 export class AcpClient {
   private readonly child: ChildProcessWithoutNullStreams;
   private readonly guard: ProcessTreeGuard;
+  private readonly stream: Stream;
+  private readonly writer: WritableStreamDefaultWriter<AnyMessage>;
+  private writeChain: Promise<void> = Promise.resolve();
   private readonly logger: AcpLogger | undefined;
   private readonly clientName: string;
   private readonly clientVersion: string;
-  private readonly maxStdoutBufferChars: number;
   private readonly pendingOutgoing = new Map<number, PendingOutgoing>();
   private readonly pendingPermissions = new Set<PendingPermission>();
   private readonly trackedTools = new Map<string, TrackedToolCall>();
   private readonly warnedOnce = new Set<string>();
   private readonly activePrompts = new Map<string, ActivePromptWaiter>();
   private nextRequestId = RPC_REQUEST_ID_START;
-  private stdoutBuffer = "";
   private stderrTail = "";
   private exited = false;
   private closed = false;
@@ -499,20 +610,21 @@ export class AcpClient {
     this.logger = options.logger;
     this.clientName = options.clientName ?? "sokami";
     this.clientVersion = options.clientVersion ?? "0.1.0";
-    this.maxStdoutBufferChars =
+    this.exitPromise = exitPromise;
+
+    const maxMessageBytes =
       options.maxStdoutBufferChars !== undefined &&
       Number.isFinite(options.maxStdoutBufferChars) &&
       options.maxStdoutBufferChars > 0
         ? Math.floor(options.maxStdoutBufferChars)
-        : MAX_STDOUT_BUFFER_CHARS;
-    this.exitPromise = exitPromise;
+        : MAX_STDOUT_BUFFER_BYTES;
 
-    child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
-    child.stdin.on("error", (err) => {
+    child.stdin.on("error", (err: NodeJS.ErrnoException) => {
+      // Ignore EPIPE / destroyed-stream errors when the child is already exiting so `close` surfaces the real exit code & stderr.
+      if (err.code === "EPIPE" || err.code === "ERR_STREAM_DESTROYED") return;
       this.handleProcessExit(new Error(`ACP process stdin error: ${err.message}`));
     });
-    child.stdout.on("data", (chunk: string) => this.handleStdoutChunk(chunk));
     child.stderr.on("data", (chunk: string) => {
       this.stderrTail = sliceSuffixSafe(this.stderrTail + chunk, MAX_STDERR_TAIL_CHARS);
     });
@@ -527,6 +639,54 @@ export class AcpClient {
       );
       this.handleProcessExit(err);
     });
+
+    const stdinWeb = new WritableStream<Uint8Array>({
+      write: (chunk) => {
+        if (this.exited || this.closed || this.child.stdin.destroyed || this.child.exitCode !== null) {
+          return;
+        }
+        return new Promise<void>((resolve, reject) => {
+          this.child.stdin.write(chunk, (err) => {
+            const code = (err as NodeJS.ErrnoException | null | undefined)?.code;
+            if (err && code !== "EPIPE" && code !== "ERR_STREAM_DESTROYED" && !this.exited && !this.closed) {
+              reject(err);
+            } else {
+              resolve();
+            }
+          });
+        });
+      },
+    });
+    const stdoutWeb = Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>;
+    this.stream = ndJsonStream(stdinWeb, stdoutWeb, { maxMessageBytes });
+    this.writer = this.stream.writable.getWriter();
+    void this.pumpReadable();
+  }
+
+  private async pumpReadable(): Promise<void> {
+    const reader = this.stream.readable.getReader();
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (isRecord(value)) {
+          this.handleMessage(value as Record<string, unknown>);
+        }
+      }
+    } catch (err: unknown) {
+      if (err instanceof MessageTooLargeError) {
+        this.guard.terminate();
+        this.handleProcessExit(new Error(`ACP stdout framing buffer exceeded limit: ${err.message}`));
+      } else if (!this.exited && !this.closed) {
+        this.handleProcessExit(err instanceof Error ? err : new Error(String(err)));
+      }
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignore already-released reader lock.
+      }
+    }
   }
 
   /** Spawns an ACP stdio agent using Windows-safe launch & Win32 Job Object containment (`detached: false`). */
@@ -602,24 +762,44 @@ export class AcpClient {
     this.logger?.warn(message, fields);
   }
 
-  private sendJson(payload: Record<string, unknown>): void {
+  private sendMessage(message: AnyMessage): void {
     if (this.exited || this.closed || this.child.stdin.destroyed) {
       throw this.exitError ?? new Error("ACP stdin is closed");
     }
-    this.child.stdin.write(`${JSON.stringify(payload)}\n`, "utf8");
+    // Serialize all writes through a single held writer so concurrent calls (e.g. `session/cancel`
+    // while permission/RPC responses are in flight) never throw `WritableStream is locked`.
+    this.writeChain = this.writeChain
+      .then(() => {
+        if (this.exited || this.closed || this.child.stdin.destroyed) return;
+        return this.writer.write(message);
+      })
+      .catch(() => {
+        // Ignore broken-pipe / shutdown write errors; process close handler reports real exit status.
+      });
   }
 
-  private request(method: string, params: unknown, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS): Promise<unknown> {
+  private request(
+    method: string,
+    params: unknown,
+    timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+    onResponseSync?: (ok: boolean, result: unknown) => void,
+  ): Promise<unknown> {
     if (this.exited || this.closed) {
       return Promise.reject(this.exitError ?? new Error(`ACP process is not running (${method})`));
     }
     const id = this.nextRequestId;
     this.nextRequestId += 1;
     return new Promise<unknown>((resolve, reject) => {
-      const entry: PendingOutgoing = { method, resolve, reject };
+      const entry: PendingOutgoing = {
+        method,
+        ...(onResponseSync === undefined ? {} : { onResponseSync }),
+        resolve,
+        reject,
+      };
       if (timeoutMs > 0) {
         entry.timer = setTimeout(() => {
           if (this.pendingOutgoing.delete(id)) {
+            this.notify(PROTOCOL_METHODS.cancel_request, { requestId: id });
             reject(new Error(`ACP request "${method}" timed out after ${timeoutMs}ms`));
           }
         }, timeoutMs);
@@ -627,7 +807,7 @@ export class AcpClient {
       }
       this.pendingOutgoing.set(id, entry);
       try {
-        this.sendJson({ jsonrpc: "2.0", id, method, params });
+        this.sendMessage({ jsonrpc: "2.0", id, method, params });
       } catch (err) {
         if (entry.timer !== undefined) clearTimeout(entry.timer);
         this.pendingOutgoing.delete(id);
@@ -639,7 +819,7 @@ export class AcpClient {
   private notify(method: string, params: unknown): void {
     if (this.exited || this.closed || this.child.stdin.destroyed) return;
     try {
-      this.sendJson({ jsonrpc: "2.0", method, params });
+      this.sendMessage({ jsonrpc: "2.0", method, params });
     } catch {
       // Best-effort notification when shutting down.
     }
@@ -649,7 +829,7 @@ export class AcpClient {
   async initialize(timeoutMs = 10_000): Promise<AcpInitializeInfo> {
     if (this.initInfo !== null) return this.initInfo;
     const raw = await this.request(
-      "initialize",
+      AGENT_METHODS.initialize,
       {
         protocolVersion: 2,
         // ACP v2 fields
@@ -705,7 +885,7 @@ export class AcpClient {
     models: AcpConfigOptionValue[];
     configOptions: AcpConfigOption[];
   }> {
-    const raw = await this.request("session/new", { cwd, mcpServers: [] });
+    const raw = await this.request(AGENT_METHODS.session_new, { cwd, mcpServers: [] });
     if (!isRecord(raw) || typeof raw.sessionId !== "string" || raw.sessionId === "") {
       throw new Error("ACP session/new returned an invalid sessionId");
     }
@@ -719,18 +899,27 @@ export class AcpClient {
     };
   }
 
-  /** Resumes an existing native ACP session (`session/resume` w/ replayFrom on v2, `session/load` on v1). */
+  /**
+   * Resumes an existing native ACP session:
+   * - On v2: calls `session/resume` WITHOUT `replayFrom` (synchronizes state without replaying Sokami's SQLite history).
+   * - On v1: prefers `session/resume` when advertised (falling back to `session/load` on `-32601`).
+   */
   async resumeSession(sessionId: string, cwd: string): Promise<void> {
     if (this.dialect === "v2") {
-      await this.request("session/resume", {
-        sessionId,
-        cwd,
-        mcpServers: [],
-        replayFrom: { type: "start" },
-      });
+      await this.request("session/resume", { sessionId, cwd, mcpServers: [] });
       return;
     }
-    await this.request("session/load", { sessionId, cwd, mcpServers: [] });
+    if (this.initInfo?.supportsResume) {
+      try {
+        await this.request("session/resume", { sessionId, cwd, mcpServers: [] });
+        return;
+      } catch (err: unknown) {
+        if (!extractAcpErrorDetails(err).isMethodNotFound) {
+          throw err;
+        }
+      }
+    }
+    await this.request(AGENT_METHODS.session_load, { sessionId, cwd, mcpServers: [] });
   }
 
   /** Applies an optional mode override (v1 `session/set_mode` or v2 `session/set_config_option`). */
@@ -739,7 +928,7 @@ export class AcpClient {
       await this.setConfigOption(sessionId, "mode", modeId);
       return;
     }
-    await this.request("session/set_mode", { sessionId, modeId });
+    await this.request(AGENT_METHODS.session_set_mode, { sessionId, modeId });
   }
 
   /** Applies an optional model override (v1 `session/set_model` or v2 `session/set_config_option`). */
@@ -751,10 +940,10 @@ export class AcpClient {
     await this.request("session/set_model", { sessionId, modelId });
   }
 
-  /** Sets a session config option using the negotiated v1/v2 wire shape. */
+  /** Sets a session config option using the official ACP v1 (`configId` + boolean `type`) / v2 (`configId` + `type`) wire shape. */
   async setConfigOption(sessionId: string, configId: string, value: string | boolean): Promise<void> {
     if (this.dialect === "v2") {
-      await this.request("session/set_config_option", {
+      await this.request(AGENT_METHODS.session_set_config_option, {
         sessionId,
         configId,
         type: typeof value === "boolean" ? "boolean" : "id",
@@ -762,9 +951,10 @@ export class AcpClient {
       });
       return;
     }
-    await this.request("session/set_config_option", {
+    await this.request(AGENT_METHODS.session_set_config_option, {
       sessionId,
-      id: configId,
+      configId,
+      ...(typeof value === "boolean" ? { type: "boolean" } : {}),
       value,
     });
   }
@@ -772,8 +962,8 @@ export class AcpClient {
   /**
    * Sends a user prompt turn on `sessionId`, streaming normalized updates and interactive permissions.
    * - v1 settles when `session/prompt` returns `{ stopReason, usage? }`.
-   * - v2 returns immediately from `session/prompt` and settles on `session/update` `state_update: "idle"`.
-   * - Aborting `signal` sends `session/cancel` and cancels ALL pending `session/request_permission` callbacks.
+   * - v2 returns immediately from `session/prompt` and settles on `session/update` `state_update: "idle"`
+   *   (ignoring stale `idle` snapshots arriving before `session/prompt` ack or working state!).
    */
   async prompt(input: {
     sessionId: string;
@@ -787,6 +977,8 @@ export class AcpClient {
     }
     const waiter: ActivePromptWaiter = {
       sessionId: input.sessionId,
+      promptAcked: false,
+      sawNonIdle: false,
       onUpdate: input.onUpdate,
       ...(input.onPermission === undefined ? {} : { onPermission: input.onPermission }),
     };
@@ -798,7 +990,6 @@ export class AcpClient {
         waiter.resolveIdle = resolve;
         waiter.rejectIdle = reject;
       });
-      // Prevent unhandled rejection when abort/exit wins a race before `v2IdlePromise` is awaited.
       v2IdlePromise.catch(() => {});
     }
 
@@ -809,7 +1000,7 @@ export class AcpClient {
 
     const onAbort = (): void => {
       this.cancelPendingPermissionsForSession(input.sessionId);
-      this.notify("session/cancel", { sessionId: input.sessionId });
+      this.notify(AGENT_METHODS.session_cancel, { sessionId: input.sessionId });
       resolveAborted();
     };
     input.signal.addEventListener("abort", onAbort, { once: true });
@@ -834,9 +1025,10 @@ export class AcpClient {
     };
 
     try {
-      // No short timeout on interactive LLM/agent turns — user can interrupt via `signal`.
       const promptParams = { sessionId: input.sessionId, prompt: [{ type: "text", text: input.text }] };
-      const rpcPromise = this.request("session/prompt", promptParams, 0);
+      const rpcPromise = this.request(AGENT_METHODS.session_prompt, promptParams, 0, (ok) => {
+        if (ok) waiter.promptAcked = true;
+      });
       rpcPromise.catch(() => {});
 
       if (this.dialect === "v2" && v2IdlePromise !== undefined) {
@@ -850,8 +1042,8 @@ export class AcpClient {
         if (ackRace.kind === "aborted") {
           return await waitGracefulAbort(v2IdlePromise);
         }
+        waiter.promptAcked = true;
         const ack = ackRace.value;
-        // If a hybrid v2 server returned a synchronous `stopReason`, honor it directly.
         if (isRecord(ack) && typeof ack.stopReason === "string") {
           const usage = normalizeUsage(ack.usage);
           return { stopReason: ack.stopReason, ...(usage === undefined ? {} : { usage }) };
@@ -901,7 +1093,6 @@ export class AcpClient {
       await this.exitPromise;
       return;
     }
-    // Cancel pending permissions BEFORE marking `closed = true` so JSON-RPC cancel replies flush on stdin.
     this.cancelAllPendingPermissions();
     this.closed = true;
     if (!this.exited) {
@@ -922,12 +1113,25 @@ export class AcpClient {
         clearTimeout(timer);
       }
     }
+    try {
+      this.writer.releaseLock();
+    } catch {
+      // Ignore already-released writer lock.
+    }
     this.guard.close();
   }
 
   private cancelPendingPermissionsForSession(sessionId: string): void {
     for (const pending of [...this.pendingPermissions]) {
       if (pending.sessionId !== sessionId) continue;
+      this.replyPermission(pending, { outcome: "cancelled" });
+      pending.abortController.abort();
+    }
+  }
+
+  private cancelPendingPermissionById(requestId: string | number): void {
+    for (const pending of [...this.pendingPermissions]) {
+      if (pending.rpcId !== requestId) continue;
       this.replyPermission(pending, { outcome: "cancelled" });
       pending.abortController.abort();
     }
@@ -948,7 +1152,7 @@ export class AcpClient {
     const outcome =
       reply.outcome === "selected" ? { outcome: "selected", optionId: reply.optionId } : { outcome: "cancelled" };
     try {
-      this.sendJson({ jsonrpc: "2.0", id: pending.rpcId, result: { outcome } });
+      this.sendMessage({ jsonrpc: "2.0", id: pending.rpcId, result: { outcome } });
     } catch {
       // Child already closing.
     }
@@ -967,54 +1171,28 @@ export class AcpClient {
     }
   }
 
-  private handleStdoutChunk(chunk: string): void {
-    this.stdoutBuffer += chunk;
-    if (this.stdoutBuffer.length > this.maxStdoutBufferChars) {
-      this.stdoutBuffer = "";
-      this.guard.terminate();
-      this.handleProcessExit(
-        new Error(`ACP stdout framing buffer exceeded ${this.maxStdoutBufferChars} characters without newline`),
-      );
+  private handleMessage(msg: Record<string, unknown>): void {
+    if (msg.jsonrpc !== "2.0") {
+      this.warnOnce("jsonrpc:version", "dropped non-JSON-RPC-2.0 message from ACP process");
       return;
     }
-    const lastNewline = this.stdoutBuffer.lastIndexOf("\n");
-    if (lastNewline === -1) return;
-    const completeBlock = this.stdoutBuffer.slice(0, lastNewline);
-    this.stdoutBuffer = this.stdoutBuffer.slice(lastNewline + 1);
-    const lines = completeBlock.split("\n");
-    for (const rawLine of lines) {
-      const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-      if (line.trim() === "") continue;
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
-        this.warnOnce("ndjson:parse", "ignored malformed NDJSON line from ACP agent", {
-          sample: line.slice(0, 160),
-        });
-        continue;
-      }
-      if (!isRecord(parsed)) continue;
-      this.handleMessage(parsed);
-    }
-  }
-
-  private handleMessage(msg: Record<string, unknown>): void {
     const hasId = typeof msg.id === "number" || typeof msg.id === "string";
     const method = asString(msg.method);
 
     // 1. Response to our outgoing JSON-RPC request.
     if (hasId && method === undefined) {
-      const numericId = typeof msg.id === "number" ? msg.id : Number(msg.id);
-      const pending = this.pendingOutgoing.get(numericId);
+      if (typeof msg.id !== "number") return;
+      const pending = this.pendingOutgoing.get(msg.id);
       if (pending === undefined) return;
-      this.pendingOutgoing.delete(numericId);
+      this.pendingOutgoing.delete(msg.id);
       if (pending.timer !== undefined) clearTimeout(pending.timer);
       if (isRecord(msg.error)) {
         const message = asString(msg.error.message) ?? "ACP RPC error";
-        const code = msg.error.code !== undefined ? ` [${String(msg.error.code)}]` : "";
-        pending.reject(new Error(`${pending.method}${code}: ${message}`));
+        const code = asFiniteNumber(msg.error.code);
+        pending.onResponseSync?.(false, undefined);
+        pending.reject(new AcpRpcError(pending.method, message, code, msg.error.data));
       } else {
+        pending.onResponseSync?.(true, msg.result);
         pending.resolve(msg.result);
       }
       return;
@@ -1023,16 +1201,16 @@ export class AcpClient {
     // 2. Incoming request from ACP agent (e.g. `session/request_permission`).
     if (hasId && method !== undefined) {
       const rpcId = msg.id as string | number;
-      if (method === "session/request_permission") {
+      if (method === CLIENT_METHODS.session_request_permission) {
         this.handlePermissionRequest(rpcId, msg.params);
         return;
       }
-      // Unsupported agent->client RPC (e.g. fs/terminal): return standard JSON-RPC Method not found.
+      const err = RequestError.methodNotFound(method);
       try {
-        this.sendJson({
+        this.sendMessage({
           jsonrpc: "2.0",
           id: rpcId,
-          error: { code: -32601, message: `Method "${method}" is not supported by Sokami ACP client` },
+          error: { code: err.code, message: `Method "${method}" is not supported by Sokami ACP client` },
         });
       } catch {
         // Ignore broken pipe.
@@ -1040,9 +1218,16 @@ export class AcpClient {
       return;
     }
 
-    // 3. Notification from ACP agent (`session/update`).
-    if (method === "session/update") {
+    // 3. Notifications from ACP agent (`session/update`, `$/cancel_request`).
+    if (method === CLIENT_METHODS.session_update) {
       this.handleSessionUpdate(msg.params);
+      return;
+    }
+    if (method === PROTOCOL_METHODS.cancel_request && isRecord(msg.params)) {
+      const targetId = msg.params.requestId ?? msg.params.id;
+      if (typeof targetId === "string" || typeof targetId === "number") {
+        this.cancelPendingPermissionById(targetId);
+      }
       return;
     }
 
@@ -1054,7 +1239,7 @@ export class AcpClient {
   private handlePermissionRequest(rpcId: string | number, params: unknown): void {
     const sendCancelled = (): void => {
       try {
-        this.sendJson({ jsonrpc: "2.0", id: rpcId, result: { outcome: { outcome: "cancelled" } } });
+        this.sendMessage({ jsonrpc: "2.0", id: rpcId, result: { outcome: { outcome: "cancelled" } } });
       } catch {
         // Ignore broken pipe while shutting down.
       }
@@ -1071,19 +1256,26 @@ export class AcpClient {
       return;
     }
 
-    // v1 sends `{ toolCall, options }`; v2 sends `{ title, description?, subject, options }`.
+    // v1 sends `{ toolCall, options }`; v2 sends `{ title, description?, subject: { toolCall?, ... }, options }`.
+    const subjectObj = isRecord(params.subject) ? params.subject : undefined;
     const toolCallRaw = isRecord(params.toolCall)
       ? params.toolCall
-      : isRecord(params.subject)
-        ? params.subject
-        : undefined;
+      : isRecord(subjectObj?.toolCall)
+        ? subjectObj.toolCall
+        : subjectObj;
     const toolCallId =
       asNonEmptyString(toolCallRaw?.toolCallId) ??
       asNonEmptyString(toolCallRaw?.id) ??
+      asNonEmptyString(subjectObj?.toolCallId) ??
       asNonEmptyString(params.toolCallId);
     const tracked = toolCallId !== undefined ? this.trackedTools.get(this.toolKey(sessionId, toolCallId)) : undefined;
 
-    const kind = asNonEmptyString(toolCallRaw?.kind) ?? tracked?.kind ?? "tool";
+    const subjectType = asNonEmptyString(subjectObj?.type);
+    const kind =
+      asNonEmptyString(toolCallRaw?.kind) ??
+      tracked?.kind ??
+      (subjectType !== undefined && subjectType !== "tool_call" ? subjectType : undefined) ??
+      "tool";
     const title =
       asNonEmptyString(params.title) ??
       asNonEmptyString(toolCallRaw?.title) ??
@@ -1091,9 +1283,22 @@ export class AcpClient {
       (toolCallId !== undefined ? `Tool ${toolCallId}` : "External tool action");
     const description =
       asNonEmptyString(params.description) ?? asNonEmptyString(toolCallRaw?.description) ?? tracked?.detail;
-    const command = extractCommand(toolCallRaw) ?? extractCommand(params) ?? tracked?.command;
-    const paths = extractPaths(toolCallRaw) ?? extractPaths(params) ?? tracked?.paths;
+    const command =
+      extractCommand(toolCallRaw) ?? extractCommand(subjectObj) ?? extractCommand(params) ?? tracked?.command;
+    const paths = extractPaths(toolCallRaw) ?? extractPaths(subjectObj) ?? extractPaths(params) ?? tracked?.paths;
     const toolName = asNonEmptyString(toolCallRaw?.name) ?? `acp.${kind}`;
+
+    if (toolCallId !== undefined && tracked === undefined) {
+      this.trackedTools.set(this.toolKey(sessionId, toolCallId), {
+        toolCallId,
+        kind,
+        title,
+        ...(description === undefined ? {} : { detail: description }),
+        ...(command === undefined ? {} : { command }),
+        ...(paths === undefined ? {} : { paths }),
+        output: "",
+      });
+    }
 
     const pending: PendingPermission = {
       rpcId,
@@ -1306,8 +1511,23 @@ export class AcpClient {
         return;
       }
       case "notice": {
-        const text = asNonEmptyString(update.message) ?? asNonEmptyString(update.text);
-        if (text !== undefined) waiter?.onUpdate({ type: "notice", text });
+        const severity = asNonEmptyString(update.severity);
+        const title = asNonEmptyString(update.title);
+        const body =
+          asNonEmptyString(update.description) ?? asNonEmptyString(update.message) ?? asNonEmptyString(update.text);
+        const parts: string[] = [];
+        if (severity !== undefined) parts.push(`[${severity}]`);
+        if (title !== undefined) parts.push(title);
+        if (body !== undefined) parts.push(body);
+        const text = parts.join(": ").replace(/^(\[[^\]]+\]): /, "$1 ");
+        if (text !== "") {
+          waiter?.onUpdate({
+            type: "notice",
+            text,
+            ...(severity === undefined ? {} : { severity }),
+            ...(title === undefined ? {} : { title }),
+          });
+        }
         return;
       }
       case "state_update": {
@@ -1317,6 +1537,9 @@ export class AcpClient {
         const errorText = isRecord(update.error)
           ? asNonEmptyString(update.error.message)
           : asNonEmptyString(update.error);
+        if (waiter !== undefined && state !== "" && state !== "idle") {
+          waiter.sawNonIdle = true;
+        }
         waiter?.onUpdate({
           type: "state_update",
           state,
@@ -1325,6 +1548,10 @@ export class AcpClient {
           ...(errorText === undefined ? {} : { error: errorText }),
         });
         if (state === "idle" || state === "error" || state === "failed") {
+          // Ignore stale `idle` snapshots arriving before `session/prompt` ack or working state (ACP v2 race fix).
+          if (state === "idle" && waiter !== undefined && !waiter.promptAcked && !waiter.sawNonIdle) {
+            return;
+          }
           waiter?.resolveIdle?.({
             stopReason: stopReason ?? (state === "idle" ? "end_turn" : "error"),
             ...(usage === undefined ? {} : { usage }),
@@ -1333,6 +1560,16 @@ export class AcpClient {
         }
         return;
       }
+      // Valid ACP v2 lifecycle/metadata updates that don't require warning spam:
+      case "replay_complete":
+      case "plan":
+      case "plan_update":
+      case "plan_removed":
+      case "available_commands_update":
+      case "session_info_update":
+      case "subagent_update":
+      case "user_message_chunk":
+        return;
       default:
         this.warnOnce(`update:${updateKind}`, "ignored unknown ACP session/update type", { sessionUpdate: updateKind });
     }
@@ -1352,8 +1589,6 @@ export class AcpClient {
     } catch {
       // Ignore handle close failures.
     }
-    // Discard any partial trailing NDJSON line on EOF so the real process exit code surfaces.
-    this.stdoutBuffer = "";
     for (const [id, pending] of this.pendingOutgoing) {
       if (pending.timer !== undefined) clearTimeout(pending.timer);
       this.pendingOutgoing.delete(id);

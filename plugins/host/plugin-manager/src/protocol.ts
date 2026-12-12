@@ -222,6 +222,7 @@ export const PluginErrorCode = {
 export type PluginErrorCode = (typeof PluginErrorCode)[keyof typeof PluginErrorCode];
 
 export type PluginScaffoldTarget = "host" | "desktop" | "both";
+export type PluginScaffoldTemplate = "basic" | "tool" | "panel";
 
 declare module "@sokami/contracts" {
   interface Methods {
@@ -347,6 +348,7 @@ declare module "@sokami/contracts" {
         readonly displayName: string;
         readonly description?: string;
         readonly target?: PluginScaffoldTarget;
+        readonly template?: PluginScaffoldTemplate;
         readonly directory?: string;
         readonly linkAndLoad?: boolean;
       };

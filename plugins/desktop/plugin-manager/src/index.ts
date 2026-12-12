@@ -7,7 +7,11 @@ import type {} from "@sokami/desktop-i18n";
 import type {} from "@sokami/desktop-native";
 import type {} from "@sokami/desktop-settings";
 import type {} from "@sokami/desktop-slots";
-import type { PluginInstallSource, PluginScaffoldTarget } from "@sokami/host-plugin-manager/protocol";
+import type {
+  PluginInstallSource,
+  PluginScaffoldTarget,
+  PluginScaffoldTemplate,
+} from "@sokami/host-plugin-manager/protocol";
 import { createStore } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
@@ -191,6 +195,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           readonly displayName: string;
           readonly description?: string;
           readonly target: PluginScaffoldTarget;
+          readonly template?: PluginScaffoldTemplate;
           readonly linkAndLoad: boolean;
         }) => {
           await host.request("plugin/scaffold", params);

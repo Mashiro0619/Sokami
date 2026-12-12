@@ -152,6 +152,10 @@ export const enUS: Record<PluginManagerMessageKey, string> & Dictionary<"plugin-
   "plugin-manager.scaffold.targetBoth": "Both (Host + UI)",
   "plugin-manager.scaffold.targetHost": "Host only",
   "plugin-manager.scaffold.targetDesktop": "UI only",
+  "plugin-manager.scaffold.templateLabel": "Starter template",
+  "plugin-manager.scaffold.templateBasic": "Basic (RPC + Settings)",
+  "plugin-manager.scaffold.templateTool": "Agent Tool",
+  "plugin-manager.scaffold.templatePanel": "Custom Panel",
   "plugin-manager.scaffold.linkAndLoad": "Link and hot-load immediately after creating",
   "plugin-manager.scaffold.submit": "Create Template",
 

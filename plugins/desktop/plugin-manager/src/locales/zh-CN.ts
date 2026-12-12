@@ -147,6 +147,10 @@ export const zhCN = {
   "plugin-manager.scaffold.targetBoth": "双端（Host + 界面）",
   "plugin-manager.scaffold.targetHost": "仅 Host",
   "plugin-manager.scaffold.targetDesktop": "仅界面",
+  "plugin-manager.scaffold.templateLabel": "起始模板",
+  "plugin-manager.scaffold.templateBasic": "基础（RPC + 设置页）",
+  "plugin-manager.scaffold.templateTool": "Agent 工具",
+  "plugin-manager.scaffold.templatePanel": "自定义面板",
   "plugin-manager.scaffold.linkAndLoad": "生成后立即以开发链接方式热加载",
   "plugin-manager.scaffold.submit": "创建模板",
 

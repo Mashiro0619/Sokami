@@ -85,6 +85,7 @@ export {
 } from "./registry.ts";
 export { scaffoldPlugin } from "./scaffold.ts";
 export { syncPluginTypes } from "./types-export.ts";
+export { LinkPluginWatcher, shouldIgnorePluginWatchPath } from "./watcher.ts";
 export type { DependencyInstallResult, ExternalInstallDriver, GitFetchResult, ProgressEmitter };
 export { PluginManagerService };
 
@@ -272,6 +273,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       displayName: z.string().trim().min(1).max(80),
       description: z.string().trim().max(400).exactOptional(),
       target: z.enum(["host", "desktop", "both"]).exactOptional(),
+      template: z.enum(["basic", "tool", "panel"]).exactOptional(),
       directory: absPathSchema.exactOptional(),
       linkAndLoad: z.boolean().exactOptional(),
     }),

@@ -104,6 +104,22 @@ export interface ExternalSkillCandidate {
   importStatus: ExternalSkillImportStatus;
 }
 
+/** One hit returned from the `skills.sh` online registry via `skills/searchRegistry`. */
+export interface RegistrySkillHit {
+  name: string;
+  /** Canonical install source string (e.g. `owner/repo@skill-name`). */
+  source: string;
+  match: "exact" | "partial";
+  installs?: number;
+  url?: string;
+}
+
+/** One skill discovered inside a remote source via `skills/resolveRemote`. */
+export interface ResolvedRemoteSkill {
+  name: string;
+  description: string;
+}
+
 /** Settings keys owned by `@sokami/host-skills`. */
 export const SkillSettingsKey = {
   extraDirs: "skills.extraDirs",
@@ -176,6 +192,22 @@ declare module "@sokami/contracts" {
     "skills/remove": {
       params: { name: string };
       result: { ok: true };
+    };
+    "skills/searchRegistry": {
+      params: { query: string; owner?: string; limit?: number };
+      result: { skills: RegistrySkillHit[] };
+    };
+    "skills/resolveRemote": {
+      params: { source: string; ref?: string };
+      result: { source: string; url: string; skills: ResolvedRemoteSkill[] };
+    };
+    "skills/installRemote": {
+      params: { source: string; skills?: string[]; ref?: string; overwrite?: boolean };
+      result: {
+        imported: string[];
+        skipped: string[];
+        failed: Array<{ name: string; reason: string }>;
+      };
     };
   }
 

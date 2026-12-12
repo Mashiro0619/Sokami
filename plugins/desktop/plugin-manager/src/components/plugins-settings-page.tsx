@@ -9,6 +9,7 @@ import type {
   PluginInstallSource,
   PluginPermission,
   PluginScaffoldTarget,
+  PluginScaffoldTemplate,
   PluginSummary,
 } from "@sokami/host-plugin-manager/protocol";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@sokami/ui-desktop/components/alert";
@@ -153,6 +154,7 @@ export interface PluginsSettingsPageProps {
     readonly displayName: string;
     readonly description?: string;
     readonly target: PluginScaffoldTarget;
+    readonly template?: PluginScaffoldTemplate;
     readonly linkAndLoad: boolean;
   }) => Promise<void>;
 }
@@ -193,6 +195,7 @@ export function PluginsSettingsPage({
   const [installOpen, setInstallOpen] = useState(false);
   const buildIdPrefix = useId();
   const scaffTargetLabelId = useId();
+  const scaffTemplateLabelId = useId();
 
   const [uninstallTarget, setUninstallTarget] = useState<PluginSummary | null>(null);
   const [deleteData, setDeleteData] = useState(false);
@@ -207,6 +210,7 @@ export function PluginsSettingsPage({
   const [scaffName, setScaffName] = useState("");
   const [scaffDesc, setScaffDesc] = useState("");
   const [scaffTarget, setScaffTarget] = useState<PluginScaffoldTarget>("both");
+  const [scaffTemplate, setScaffTemplate] = useState<PluginScaffoldTemplate>("basic");
   const [scaffLink, setScaffLink] = useState(true);
   const [scaffBusy, setScaffBusy] = useState(false);
   const [scaffError, setScaffError] = useState<string | null>(null);
@@ -258,6 +262,7 @@ export function PluginsSettingsPage({
         displayName: scaffName.trim(),
         ...(desc !== "" ? { description: desc } : {}),
         target: scaffTarget,
+        template: scaffTemplate,
         linkAndLoad: scaffLink,
       });
       toast.success(t("plugin-manager.toast.scaffolded", { id: scaffId.trim() }));
@@ -266,6 +271,7 @@ export function PluginsSettingsPage({
       setScaffName("");
       setScaffDesc("");
       setScaffTarget("both");
+      setScaffTemplate("basic");
       setScaffLink(true);
     } catch (error) {
       setScaffError(error instanceof Error ? error.message : String(error));
@@ -938,6 +944,36 @@ export function PluginsSettingsPage({
                   <RadioGroupItem id="pm-scaff-desktop" value="desktop" />
                   <Label htmlFor="pm-scaff-desktop" className="cursor-pointer font-normal text-xs">
                     {t("plugin-manager.scaffold.targetDesktop")}
+                  </Label>
+                </div>
+              </RadioGroup>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label id={scaffTemplateLabelId}>{t("plugin-manager.scaffold.templateLabel")}</Label>
+              <RadioGroup
+                aria-labelledby={scaffTemplateLabelId}
+                value={scaffTemplate}
+                onValueChange={(value) => {
+                  if (value === "basic" || value === "tool" || value === "panel") setScaffTemplate(value);
+                }}
+                className="flex flex-wrap gap-4"
+              >
+                <div className="flex items-center gap-1.5 text-xs">
+                  <RadioGroupItem id="pm-scaff-tpl-basic" value="basic" />
+                  <Label htmlFor="pm-scaff-tpl-basic" className="cursor-pointer font-normal text-xs">
+                    {t("plugin-manager.scaffold.templateBasic")}
+                  </Label>
+                </div>
+                <div className="flex items-center gap-1.5 text-xs">
+                  <RadioGroupItem id="pm-scaff-tpl-tool" value="tool" />
+                  <Label htmlFor="pm-scaff-tpl-tool" className="cursor-pointer font-normal text-xs">
+                    {t("plugin-manager.scaffold.templateTool")}
+                  </Label>
+                </div>
+                <div className="flex items-center gap-1.5 text-xs">
+                  <RadioGroupItem id="pm-scaff-tpl-panel" value="panel" />
+                  <Label htmlFor="pm-scaff-tpl-panel" className="cursor-pointer font-normal text-xs">
+                    {t("plugin-manager.scaffold.templatePanel")}
                   </Label>
                 </div>
               </RadioGroup>

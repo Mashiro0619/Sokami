@@ -12,6 +12,7 @@ export interface ParsedSkillDocument {
   readonly shortDescription?: string;
   readonly disableModelInvocation: boolean;
   readonly userInvocable: boolean;
+  readonly internal: boolean;
   readonly allowedTools?: string[];
   readonly body: string;
 }
@@ -207,6 +208,8 @@ export function parseSkillDocument(contents: string, fallbackName: string): Pars
 
   const disableModelInvocation = data["disable-model-invocation"] === true;
   const userInvocable = data["user-invocable"] !== false;
+  const rawInternal = meta?.internal;
+  const internal = rawInternal === true || rawInternal === "true" || rawInternal === "1";
   const allowedTools = parseAllowedTools(data["allowed-tools"]);
 
   return {
@@ -217,6 +220,7 @@ export function parseSkillDocument(contents: string, fallbackName: string): Pars
       ...(shortDescription !== undefined && shortDescription !== "" ? { shortDescription } : {}),
       disableModelInvocation,
       userInvocable,
+      internal,
       ...(allowedTools === undefined ? {} : { allowedTools }),
       body: split.body,
     },

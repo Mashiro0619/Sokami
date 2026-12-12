@@ -387,32 +387,44 @@ test("Agent self-authoring tools enforce forceAsk on every mutating action and r
   await pm.bootExternalPlugins();
 
   const tools = new Map(buildPluginAgentTools(pm).map((tool) => [tool.name, tool]));
-  assert.equal(tools.size, 8);
+  assert.equal(tools.size, 2);
 
-  // Read-only tools & precheckOnly must NOT forceAsk.
-  assert.equal(tools.get("plugin_list")?.describeTarget?.({}, base).forceAsk, undefined);
-  assert.equal(tools.get("plugin_inspect")?.describeTarget?.({ kind: "local", path: base }, base).forceAsk, undefined);
+  // Read-only `plugin_inspect` actions (`list`, `inspect` local, `precheck`) must NOT forceAsk; remote `git` inspect MUST forceAsk.
+  assert.equal(tools.get("plugin_inspect")?.describeTarget?.({ action: "list" }, base).forceAsk, undefined);
   assert.equal(
-    tools.get("plugin_reload")?.describeTarget?.({ id: "my-tool", precheckOnly: true }, base).forceAsk,
+    tools.get("plugin_inspect")?.describeTarget?.({ action: "inspect", kind: "local", path: base }, base).forceAsk,
     undefined,
   );
+  assert.equal(
+    tools.get("plugin_inspect")?.describeTarget?.({ action: "precheck", id: "my-tool" }, base).forceAsk,
+    undefined,
+  );
+  assert.equal(
+    tools
+      .get("plugin_inspect")
+      ?.describeTarget?.({ action: "inspect", kind: "git", url: "https://github.com/a/b" }, base).forceAsk,
+    true,
+  );
 
-  // Every mutating tool MUST declare `category: "write"` and `forceAsk: true`.
-  for (const [name, args] of [
-    ["plugin_scaffold", { id: "my-tool", displayName: "My Tool" }],
-    ["plugin_reload", { id: "my-tool", changeSummary: "fix greeting" }],
-    ["plugin_set_enabled", { id: "my-tool", enabled: false }],
-    ["plugin_install", { kind: "link", path: base }],
-    ["plugin_uninstall", { id: "my-tool", deleteData: true }],
-    ["plugin_approve_builds", { id: "my-tool", packages: ["esbuild"] }],
-  ] as const) {
-    const def = tools.get(name);
-    assert.ok(def !== undefined, name);
-    assert.equal(def.category, "write", name);
-    const target = def.describeTarget?.(args as unknown as Record<string, never>, base);
-    assert.equal(target?.kind, "meta", name);
-    assert.equal(target?.forceAsk, true, `${name} must set forceAsk: true`);
-    assert.ok((target?.forceAskReason?.length ?? 0) > 0, `${name} must explain risk in forceAskReason`);
+  // Every mutating `plugin_manage` action MUST declare `category: "write"` and `forceAsk: true`.
+  const manageDef = tools.get("plugin_manage");
+  assert.ok(manageDef !== undefined);
+  assert.equal(manageDef.category, "write");
+  const mutatingCases: Array<{ action: string; [key: string]: string | boolean | string[] }> = [
+    { action: "scaffold", id: "my-tool", displayName: "My Tool" },
+    { action: "reload", id: "my-tool", changeSummary: "fix greeting" },
+    { action: "set_enabled", id: "my-tool", enabled: false },
+    { action: "install", kind: "link", path: base },
+    { action: "uninstall", id: "my-tool", deleteData: true },
+    { action: "approve_builds", id: "my-tool", packages: ["esbuild"] },
+    { action: "sync_types" },
+  ];
+  for (const args of mutatingCases) {
+    const described: { kind: string; forceAsk?: boolean; forceAskReason?: string } | undefined =
+      manageDef.describeTarget?.(args, base);
+    assert.equal(described?.kind, "meta", args.action);
+    assert.equal(described?.forceAsk, true, `${args.action} must set forceAsk: true`);
+    assert.ok((described?.forceAskReason?.length ?? 0) > 0, `${args.action} must explain risk in forceAskReason`);
   }
 
   const fakeExecCtx = {
@@ -428,26 +440,29 @@ test("Agent self-authoring tools enforce forceAsk on every mutating action and r
     onDelta: () => {},
   };
 
-  // Scaffold host-only plugin without linking, then link via plugin_install -> precheck -> break syntax -> verify nextStep.
-  const scaffRes = await tools
-    .get("plugin_scaffold")
-    ?.execute({ id: "ai-helper", displayName: "AI Helper", target: "host" }, fakeExecCtx);
+  // Scaffold host-only plugin without linking, then link via plugin_manage -> precheck -> break syntax -> verify nextStep.
+  const scaffRes = await manageDef.execute(
+    { action: "scaffold", id: "ai-helper", displayName: "AI Helper", target: "host", template: "tool" },
+    fakeExecCtx,
+  );
   assert.equal(scaffRes?.isError, false);
   const scaffDir = join(pluginsDir, "workspace", "ai-helper");
+  const scaffHostSrc = readFileSync(join(scaffDir, "src", "host.ts"), "utf8");
+  assert.ok(scaffHostSrc.includes("@sokami/plugin-sdk/host"), "scaffold must use official @sokami/plugin-sdk/host");
   // Simplify scaffold host.ts so it doesn't require ctx.rpc in this minimal unit test context.
   writeFileSync(join(scaffDir, "src", "host.ts"), "export function apply() {}\n");
 
-  const instRes = await tools.get("plugin_install")?.execute({ kind: "link", path: scaffDir }, fakeExecCtx);
+  const instRes = await manageDef.execute({ action: "install", kind: "link", path: scaffDir }, fakeExecCtx);
   assert.equal(instRes?.isError, false);
 
-  const preOk = await tools.get("plugin_reload")?.execute({ id: "ai-helper", precheckOnly: true }, fakeExecCtx);
+  const preOk = await tools.get("plugin_inspect")?.execute({ action: "precheck", id: "ai-helper" }, fakeExecCtx);
   assert.equal(preOk?.isError, false);
 
   writeFileSync(join(scaffDir, "src", "host.ts"), "export const nope = (((");
-  const preFail = await tools.get("plugin_reload")?.execute({ id: "ai-helper", precheckOnly: false }, fakeExecCtx);
+  const preFail = await manageDef.execute({ action: "reload", id: "ai-helper" }, fakeExecCtx);
   assert.ok(preFail !== undefined);
   assert.equal(preFail.isError, true);
   const body = JSON.parse((preFail.content[0] as { text: string }).text) as { code: string; nextStep: string };
   assert.equal(body.code, PluginErrorCode.compileFailed);
-  assert.ok(body.nextStep.includes("precheckOnly: true"));
+  assert.ok(body.nextStep.includes("precheck"));
 });

@@ -8,7 +8,8 @@ import type { ProjectService } from "@sokami/host-projects";
 import type { RpcService } from "@sokami/host-rpc";
 import type { SessionService } from "@sokami/host-sessions";
 import type { SettingsService } from "@sokami/host-settings";
-import { canonicalPathKey as canonicalDirKey, pathKey } from "@sokami/text-io";
+import { canonicalPathKey as canonicalDirKey, isWithinPath, pathKey } from "@sokami/text-io";
+import { searchSkills as searchRegistryViaSkillsSdk } from "skills";
 import {
   buildExternalSkillRoots,
   buildSkillRoots,
@@ -27,11 +28,14 @@ import {
   type ExternalSkillCandidate,
   type ExternalSkillRootInfo,
   type ProjectSkillsTrustInfo,
+  type RegistrySkillHit,
+  type ResolvedRemoteSkill,
   type SkillDetail,
   SkillErrorCode,
   SkillSettingsKey,
   type SkillSummary,
 } from "./protocol.ts";
+import { cloneRemoteSkillsRepo, parseAndValidateRemoteSkillSource } from "./remote.ts";
 
 const CATALOG_MAX_CHARS = 12_000;
 const WATCH_DEBOUNCE_MS = 300;
@@ -395,6 +399,175 @@ export class SkillsService extends Service {
       }
     }
     return { imported, skipped };
+  }
+
+  /** Searches the online `skills.sh` registry via the MIT `skills` SDK (zero telemetry). */
+  async searchRegistry(params: {
+    query: string;
+    owner?: string;
+    limit?: number;
+    signal?: AbortSignal;
+  }): Promise<RegistrySkillHit[]> {
+    const query = params.query.trim();
+    if (query === "") {
+      throw new SokamiError(SkillErrorCode.invalidSource, "Search query must be non-empty");
+    }
+    try {
+      const res = await searchRegistryViaSkillsSdk(query, {
+        ...(params.owner !== undefined ? { owner: params.owner } : {}),
+        limit: params.limit ?? 20,
+        ...(params.signal !== undefined ? { signal: params.signal } : {}),
+      });
+      return res.skills.map((hit) => ({
+        name: hit.name,
+        source: hit.source,
+        match: hit.match,
+        ...(hit.installs !== undefined ? { installs: hit.installs } : {}),
+        ...(hit.url !== undefined ? { url: hit.url } : {}),
+      }));
+    } catch (error) {
+      throw new SokamiError(
+        SkillErrorCode.readFailed,
+        `Failed to search skills.sh registry: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
+    }
+  }
+
+  /** Inspects a validated public remote skill repository without installing it (hardened shallow clone under `<dataDir>/tmp/`). */
+  async resolveRemote(params: {
+    source: string;
+    ref?: string;
+    signal?: AbortSignal;
+  }): Promise<{ source: string; url: string; skills: ResolvedRemoteSkill[] }> {
+    const dataDir = this.deps.getDataDir();
+    if (dataDir === undefined || dataDir.trim() === "") {
+      throw new SokamiError(SkillErrorCode.readFailed, "Sokami data directory is unavailable");
+    }
+    const validated = parseAndValidateRemoteSkillSource(params.source);
+    const effectiveRef = params.ref?.trim() || validated.refFromUrl;
+    const cloned = await cloneRemoteSkillsRepo({
+      cloneUrl: validated.cloneUrl,
+      host: validated.host,
+      ...(effectiveRef !== undefined ? { ref: effectiveRef } : {}),
+      dataDir,
+      ...(params.signal !== undefined ? { signal: params.signal } : {}),
+    });
+    try {
+      const scanDir = validated.subdir !== undefined ? resolve(cloned.repoDir, validated.subdir) : cloned.repoDir;
+      if (!isWithinPath(scanDir, cloned.repoDir)) {
+        throw new SokamiError(SkillErrorCode.invalidSource, `Remote skill subdirectory escapes repository root.`);
+      }
+      const discovered = discoverSkills(
+        [{ dir: scanDir, source: "extra", label: validated.input, includeAllowedHiddenDirs: true }],
+        new Set(),
+      );
+      const filtered =
+        validated.skillFilter !== undefined
+          ? discovered.skills.filter((s) => s.name === validated.skillFilter)
+          : discovered.skills;
+      return {
+        source: validated.input,
+        url: validated.cloneUrl,
+        skills: filtered.map((s) => ({ name: s.name, description: s.description })),
+      };
+    } catch (error) {
+      if (error instanceof SokamiError) throw error;
+      throw new SokamiError(
+        SkillErrorCode.readFailed,
+        `Failed to resolve remote skill source "${validated.input}": ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
+    } finally {
+      cloned.cleanup();
+    }
+  }
+
+  /**
+   * Downloads skills from a validated public GitHub / HTTPS Git repository into `<dataDir>/tmp/` using
+   * hardened shallow `git clone` (scrubbed env, hooks/fsmonitor/symlinks/submodules disabled, SSRF-checked),
+   * then commits selected skills atomically into Sokami's managed `<dataDir>/skills/<name>` via `importLocalSkillPath`.
+   */
+  async installRemote(params: {
+    source: string;
+    skills?: readonly string[];
+    ref?: string;
+    overwrite?: boolean;
+    signal?: AbortSignal;
+  }): Promise<{
+    imported: string[];
+    skipped: string[];
+    failed: Array<{ name: string; reason: string }>;
+  }> {
+    const dataDir = this.deps.getDataDir();
+    const targetSkillsDir = this.getManagedSkillsDir();
+    if (dataDir === undefined || targetSkillsDir === undefined) {
+      throw new SokamiError(SkillErrorCode.readFailed, "Sokami data directory is unavailable");
+    }
+    const validated = parseAndValidateRemoteSkillSource(params.source);
+    const effectiveRef = params.ref?.trim() || validated.refFromUrl;
+    const cloned = await cloneRemoteSkillsRepo({
+      cloneUrl: validated.cloneUrl,
+      host: validated.host,
+      ...(effectiveRef !== undefined ? { ref: effectiveRef } : {}),
+      dataDir,
+      ...(params.signal !== undefined ? { signal: params.signal } : {}),
+    });
+
+    const imported: string[] = [];
+    const skipped: string[] = [];
+    const failed: Array<{ name: string; reason: string }> = [];
+    try {
+      const scanDir = validated.subdir !== undefined ? resolve(cloned.repoDir, validated.subdir) : cloned.repoDir;
+      if (!isWithinPath(scanDir, cloned.repoDir)) {
+        throw new SokamiError(SkillErrorCode.invalidSource, `Remote skill subdirectory escapes repository root.`);
+      }
+      const discovered = discoverSkills(
+        [{ dir: scanDir, source: "extra", label: validated.input, includeAllowedHiddenDirs: true }],
+        new Set(),
+      );
+      const requested = new Set<string>(params.skills ?? []);
+      if (validated.skillFilter !== undefined) requested.add(validated.skillFilter);
+
+      const candidates =
+        requested.size > 0 ? discovered.skills.filter((s) => requested.has(s.name)) : discovered.skills;
+
+      if (candidates.length === 0) {
+        throw new SokamiError(
+          SkillErrorCode.notFound,
+          requested.size > 0
+            ? `Requested skill(s) [${[...requested].join(", ")}] not found in "${validated.input}".`
+            : `No valid SKILL.md files found in "${validated.input}".`,
+        );
+      }
+
+      for (const skill of candidates) {
+        const res = importLocalSkillPath({
+          sourcePath: skill.baseDir,
+          targetSkillsDir,
+          ...(params.overwrite === undefined ? {} : { overwrite: params.overwrite }),
+        });
+        if (res.ok) {
+          imported.push(...res.imported);
+          skipped.push(...res.skipped);
+        } else {
+          failed.push({ name: skill.name, reason: res.message });
+        }
+      }
+      if (imported.length > 0) {
+        this.invalidate();
+      }
+      return { imported, skipped, failed };
+    } catch (error) {
+      if (error instanceof SokamiError) throw error;
+      throw new SokamiError(
+        SkillErrorCode.readFailed,
+        `Failed to install remote skill from "${validated.input}": ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
+    } finally {
+      cloned.cleanup();
+    }
   }
 
   /** Removes a Sokami-managed global skill from `<dataDir>/skills/<name>` without touching external directories. */

@@ -8,13 +8,20 @@
     "./protocol": "./src/protocol.ts"
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "2.13.0",
     "@deepseek-ai/cordis": "4.1.0",
     "@sokami/contracts": "workspace:*",
+    "@sokami/plugin-sdk": "workspace:*",
     "@sokami/process-tree": "workspace:*",
     "@sokami/text-io": "workspace:*",
+    "chokidar": "6.0.0",
+    "postcss": "8.5.34",
+    "postcss-selector-parser": "7.2.1",
     "rolldown": "1.2.19",
     "semver": "7.8.6",
+    "tar-stream": "3.3.0",
     "yaml": "2.9.1",
+    "yauzl": "3.4.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
@@ -24,6 +31,9 @@
     "@sokami/host-rpc": "workspace:*",
     "@sokami/host-settings": "workspace:*",
     "@sokami/host-storage": "workspace:*",
-    "@sokami/host-tools": "workspace:*"
+    "@sokami/host-tools": "workspace:*",
+    "@types/semver": "7.8.0",
+    "@types/tar-stream": "3.1.5",
+    "@types/yauzl": "3.4.0"
   }
 }

@@ -143,6 +143,17 @@ export function validateGitUrl(rawUrl: string): string {
   if (parsed.protocol === "ssh:" && parsed.hostname.startsWith("-")) {
     throw new SokamiError(PluginErrorCode.invalidSource, `invalid SSH hostname in Git URL: "${rawUrl}"`);
   }
+  if (parsed.protocol === "ssh:" && parsed.username !== "") {
+    let decodedUser: string;
+    try {
+      decodedUser = decodeURIComponent(parsed.username);
+    } catch {
+      throw new SokamiError(PluginErrorCode.invalidSource, `invalid SSH username in Git URL: "${rawUrl}"`);
+    }
+    if (parsed.username.includes("%") || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u.test(decodedUser)) {
+      throw new SokamiError(PluginErrorCode.invalidSource, `invalid SSH username in Git URL: "${rawUrl}"`);
+    }
+  }
   if (
     (parsed.protocol === "https:" || parsed.protocol === "http:") &&
     (parsed.username !== "" || parsed.password !== "")
@@ -216,8 +227,16 @@ export function buildGitEnv(
   stripGitEnvVars(env);
   env.GIT_TERMINAL_PROMPT = "0";
   env.GIT_ALLOW_PROTOCOL = "https:http:ssh:file";
-  const knownHostsArg =
-    options?.knownHostsFile !== undefined ? ` -o UserKnownHostsFile="${options.knownHostsFile}"` : "";
+  let knownHostsArg = "";
+  if (options?.knownHostsFile !== undefined) {
+    if (/[\0\r\n"]/u.test(options.knownHostsFile)) {
+      throw new SokamiError(PluginErrorCode.invalidSource, "invalid knownHostsFile path");
+    }
+    // Single-quote the entire `-o` arg for `/bin/sh -c` and wrap the path in inner double quotes so OpenSSH's
+    // `UserKnownHostsFile` parser does not split Windows profile paths containing spaces (e.g. `C:\Users\John Doe\...`).
+    const shSafe = `UserKnownHostsFile="${options.knownHostsFile}"`.replaceAll("'", "'\\''");
+    knownHostsArg = ` -o '${shSafe}'`;
+  }
   env.GIT_SSH_COMMAND = `ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new${knownHostsArg}`;
   env.LC_ALL = "C";
   applyProxyEnv(env, proxy);
@@ -387,9 +406,25 @@ function acquireInstallLock(lockDir: string, label: string): { release(): void; 
     let stale = false;
     try {
       const raw = readFileSync(lockFile, "utf8");
-      const prev = JSON.parse(raw) as { pid?: number };
+      const prev = JSON.parse(raw) as { pid?: number; token?: string };
       if (typeof prev.pid === "number" && isPidAlive(prev.pid)) {
         throw new SokamiError(PluginErrorCode.busy, `另一个插件安装任务正在进行中（PID ${prev.pid}）`);
+      }
+      // Also check `runFile`: if a child process recorded by the same lock token is still alive, do not reclaim yet.
+      if (existsSync(runFile)) {
+        try {
+          const runRaw = readFileSync(runFile, "utf8");
+          const runMeta = JSON.parse(runRaw) as { token?: string; childPid?: number };
+          if (
+            (prev.token === undefined || runMeta.token === prev.token) &&
+            typeof runMeta.childPid === "number" &&
+            isPidAlive(runMeta.childPid)
+          ) {
+            throw new SokamiError(PluginErrorCode.busy, `另一个插件安装子进程仍在运行中（PID ${runMeta.childPid}）`);
+          }
+        } catch (runErr) {
+          if (runErr instanceof SokamiError) throw runErr;
+        }
       }
       stale = true;
     } catch (error) {
@@ -492,9 +527,6 @@ async function runGuardedProcess(options: {
     } else if (!childEnv[existingKey]?.split(delim).includes(launch.env.NODE_PATH)) {
       childEnv[existingKey] = `${launch.env.NODE_PATH}${delim}${childEnv[existingKey]}`;
     }
-  }
-  if (launch.command === process.execPath && "electron" in process.versions) {
-    childEnv.ELECTRON_RUN_AS_NODE = "1";
   }
   return new Promise<SubprocessResult>((resolveRun, rejectRun) => {
     let stdout = "";
@@ -616,8 +648,11 @@ function resolvePackageManager(): {
     ];
     for (const candidate of directCandidates) {
       if (existsSync(candidate)) {
-        const nodeBin = findExecutableOnPath("node") ?? process.execPath;
-        return { kind: "pnpm", command: nodeBin, prefixArgs: [candidate] };
+        // Never fall back to Electron's `process.execPath` (`electronFuses.runAsNode` is disabled in packaged builds).
+        const nodeBin = findExecutableOnPath("node") ?? ("electron" in process.versions ? null : process.execPath);
+        if (nodeBin !== null) {
+          return { kind: "pnpm", command: nodeBin, prefixArgs: [candidate] };
+        }
       }
     }
     return { kind: "pnpm", command: pnpmBin, prefixArgs: [] };
