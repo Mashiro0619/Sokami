@@ -9,6 +9,7 @@ function resolveGitBinary(): string {
 
 export interface GitRunOptions {
   readonly cwd: string;
+  readonly signal?: AbortSignal | undefined;
   readonly readOnly?: boolean;
   readonly stdin?: string | Uint8Array;
   readonly timeoutMs?: number;
@@ -58,6 +59,7 @@ function hasConfiguredCoreSshCommand(gitBin: string, cwd: string, env: NodeJS.Pr
 
 export function runGit(args: readonly string[], options: GitRunOptions): Promise<GitRunResult> {
   return new Promise((resolve, reject) => {
+    options.signal?.throwIfAborted();
     const subcommand = firstGitSubcommand(args);
     const isRemoteSub = REMOTE_GIT_SUBCOMMANDS.has(subcommand);
     const safePath = buildSafePathEnv();
@@ -111,6 +113,8 @@ export function runGit(args: readonly string[], options: GitRunOptions): Promise
     const guard = attachProcessTreeGuard(child.pid, {
       isExited: () => child.exitCode !== null || child.signalCode !== null,
     });
+    const cancel = () => guard.terminate();
+    options.signal?.addEventListener("abort", cancel, { once: true });
 
     const timer = setTimeout(() => {
       timedOut = true;
@@ -149,14 +153,20 @@ export function runGit(args: readonly string[], options: GitRunOptions): Promise
     });
 
     child.once("error", (error) => {
+      options.signal?.removeEventListener("abort", cancel);
       clearTimeout(timer);
       guard.close();
       reject(error);
     });
 
     child.once("close", (code) => {
+      options.signal?.removeEventListener("abort", cancel);
       clearTimeout(timer);
       guard.close();
+      if (options.signal?.aborted) {
+        reject(options.signal.reason);
+        return;
+      }
       if (consumerError) {
         reject(consumerError);
         return;

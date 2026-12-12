@@ -187,7 +187,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
   ctx.rpc.method("git/diff", {
     params: diffSchema,
-    handler: ({ projectId, path, staged, cwd }) => service.diff(projectId, path, staged, cwd),
+    handler: ({ projectId, path, staged, cwd }, call) => service.diff(projectId, path, staged, cwd, call.signal),
   });
   ctx.rpc.method("git/stage", {
     params: stageSchema,

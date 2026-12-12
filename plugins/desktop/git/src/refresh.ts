@@ -83,23 +83,23 @@ export function createGitRefreshQueue() {
 
 /** A slow Git command gets one trailing refresh instead of an ever-growing request queue. */
 export function coalesceRefresh(run: () => Promise<void>) {
-  let current: Promise<void> | undefined;
-  let trailing = false;
-  return () => {
-    if (current) {
-      trailing = true;
-      return current;
+  let running = false;
+  let trailing: PromiseWithResolvers<void> | undefined;
+  const request = async (): Promise<void> => {
+    if (running) {
+      trailing ??= Promise.withResolvers<void>();
+      return trailing.promise;
     }
-    current = (async () => {
-      try {
-        do {
-          trailing = false;
-          await run();
-        } while (trailing);
-      } finally {
-        current = undefined;
-      }
-    })();
-    return current;
+    running = true;
+    try {
+      await run();
+    } finally {
+      // Resolve the current caller even when continuous filesystem events keep requesting more status reads.
+      running = false;
+      const queued = trailing;
+      trailing = undefined;
+      if (queued) void request().then(queued.resolve, queued.reject);
+    }
   };
+  return request;
 }

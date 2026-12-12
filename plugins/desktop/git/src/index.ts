@@ -1,7 +1,7 @@
 // Desktop plugin `git`: Git workbench tab with per-file/hunk staging, AI commit generation, branches, and worktrees.
 
 import type { Context } from "@deepseek-ai/cordis";
-import type { ProjectId } from "@sokami/contracts";
+import type { SessionId } from "@sokami/contracts";
 // Type-only imports bring in `ctx.panel`, `ctx.files`, `ctx.sessions`, and Host RPC/notification contracts.
 import type {} from "@sokami/desktop-connection";
 import type {} from "@sokami/desktop-files";
@@ -44,14 +44,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   i18n.register("zh-CN", zhCN);
   i18n.register("en-US", enUS);
 
-  const activeWorktreeCwd = (projectId: ProjectId): string | undefined => {
-    const cur = sessions.currentSource.getSnapshot().current;
-    if (cur?.kind !== "session") return undefined;
-    const summary = sessions.list().find((s) => s.id === cur.sessionId);
-    if (summary?.projectId !== projectId) return undefined;
-    return summary.worktree?.path;
-  };
-
   const refresh = createGitRefreshQueue();
   ctx.effect(() => refresh.dispose);
   host.onNotification("workspace/changed", ({ projectId, sessionId, paths }) => {
@@ -69,94 +61,91 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     return () => window.removeEventListener("focus", focus);
   });
 
-  const cwdOf = (projectId: ProjectId): { cwd?: string } => {
-    const cwd = activeWorktreeCwd(projectId);
-    return cwd === undefined ? {} : { cwd };
-  };
-
-  const actions: GitPanelActions = {
-    status: (projectId) => host.request("git/status", { projectId, ...cwdOf(projectId) }),
-    diff: (projectId, path, staged) => host.request("git/diff", { projectId, path, staged, ...cwdOf(projectId) }),
-    readFileLines: async (projectId, relPath) => {
-      const cur = sessions.currentSource.getSnapshot().current;
-      const activeSessionId = cur?.kind === "session" ? cur.sessionId : undefined;
-      const res = await host.request("workspace/readFile", {
-        projectId,
-        ...(activeSessionId !== undefined ? { sessionId: activeSessionId } : {}),
-        relPath,
-      });
-      return res.kind === "text" ? res.text.split(/\r?\n/) : null;
-    },
-    stage: async (projectId, options) => {
-      await host.request("git/stage", { projectId, ...options, ...cwdOf(projectId) });
-    },
-    unstage: async (projectId, options) => {
-      await host.request("git/unstage", { projectId, ...options, ...cwdOf(projectId) });
-    },
-    stageHunk: async (projectId, path, hunkIndex, hunkHash) => {
-      await host.request("git/stageHunk", { projectId, path, hunkIndex, hunkHash, ...cwdOf(projectId) });
-    },
-    unstageHunk: async (projectId, path, hunkIndex, hunkHash) => {
-      await host.request("git/unstageHunk", { projectId, path, hunkIndex, hunkHash, ...cwdOf(projectId) });
-    },
-    discardHunk: async (projectId, path, hunkIndex, hunkHash) => {
-      await host.request("git/discardHunk", { projectId, path, hunkIndex, hunkHash, ...cwdOf(projectId) });
-    },
-    discard: async (projectId, paths) => {
-      await host.request("git/discard", { projectId, paths, ...cwdOf(projectId) });
-    },
-    generateCommitMessage: async (projectId, cwd) => {
-      const current = sessions.currentSource.getSnapshot().current;
-      const activeModelId = current?.kind === "session" ? sessions.get(current.sessionId)?.modelId : undefined;
-      const res = await host.request("git/generateCommitMessage", {
-        projectId,
-        ...(activeModelId !== undefined && activeModelId !== null ? { modelId: activeModelId } : {}),
-        cwd,
-      });
-      return res;
-    },
-    commit: (projectId, cwd, message, expectedSnapshot) =>
-      host.request("git/commit", {
-        projectId,
-        message,
-        ...(expectedSnapshot !== undefined ? { expectedSnapshot } : {}),
-        cwd,
-      }),
-    branches: (projectId) => host.request("git/branches", { projectId, ...cwdOf(projectId) }),
-    checkout: async (projectId, branch) => {
-      await host.request("git/checkout", { projectId, branch, ...cwdOf(projectId) });
-    },
-    createBranch: async (projectId, branchName, checkout = true) => {
-      await host.request("git/createBranch", { projectId, name: branchName, checkout, ...cwdOf(projectId) });
-    },
-    fetch: async (projectId) => (await host.request("git/fetch", { projectId, ...cwdOf(projectId) })).output,
-    pull: async (projectId) => (await host.request("git/pull", { projectId, ...cwdOf(projectId) })).output,
-    push: async (projectId, setUpstream) =>
-      (
-        await host.request("git/push", {
+  // Bind every command to the panel. The focused session may already have changed by the time a callback runs.
+  const actionsFor = (worktree: string | null, sessionId: SessionId | null): GitPanelActions => {
+    const target = worktree === null ? {} : { cwd: worktree };
+    return {
+      status: (projectId) => host.request("git/status", { projectId, ...target }),
+      diff: (projectId, path, staged, signal) =>
+        host.request("git/diff", { projectId, path, staged, ...target }, { signal }),
+      readFileLines: async (projectId, relPath) => {
+        const res = await host.request("workspace/readFile", {
           projectId,
-          ...(setUpstream !== undefined ? { setUpstream } : {}),
-          ...cwdOf(projectId),
-        })
-      ).output,
-    worktrees: async (projectId) => (await host.request("git/worktrees", { projectId })).worktrees,
-    createWorktree: (projectId, input) => host.request("git/createWorktree", { projectId, ...input }),
-    removeWorktree: async (projectId, path, force) => {
-      const result = await host.request("git/removeWorktree", {
-        projectId,
-        path,
-        ...(force !== undefined ? { force } : {}),
-      });
-      if (result.backupPath)
-        toast.info(i18n.t("git.toast.worktreeBackup", { path: result.backupPath }), {
-          duration: 15000,
-          closeButton: true,
+          ...(sessionId !== null ? { sessionId } : {}),
+          relPath,
         });
-    },
-    openExternal: (path) => panel.openInPreferredIde(path),
-    openInEditor: (projectId, relPath) => {
-      files.openFile(projectId, relPath);
-    },
+        return res.kind === "text" ? res.text.split(/\r?\n/) : null;
+      },
+      stage: async (projectId, options) => {
+        await host.request("git/stage", { projectId, ...options, ...target });
+      },
+      unstage: async (projectId, options) => {
+        await host.request("git/unstage", { projectId, ...options, ...target });
+      },
+      stageHunk: async (projectId, path, hunkIndex, hunkHash) => {
+        await host.request("git/stageHunk", { projectId, path, hunkIndex, hunkHash, ...target });
+      },
+      unstageHunk: async (projectId, path, hunkIndex, hunkHash) => {
+        await host.request("git/unstageHunk", { projectId, path, hunkIndex, hunkHash, ...target });
+      },
+      discardHunk: async (projectId, path, hunkIndex, hunkHash) => {
+        await host.request("git/discardHunk", { projectId, path, hunkIndex, hunkHash, ...target });
+      },
+      discard: async (projectId, paths) => {
+        await host.request("git/discard", { projectId, paths, ...target });
+      },
+      generateCommitMessage: async (projectId, cwd) => {
+        const activeModelId = sessionId ? sessions.get(sessionId)?.modelId : undefined;
+        const res = await host.request("git/generateCommitMessage", {
+          projectId,
+          ...(activeModelId !== undefined && activeModelId !== null ? { modelId: activeModelId } : {}),
+          cwd,
+        });
+        return res;
+      },
+      commit: (projectId, cwd, message, expectedSnapshot) =>
+        host.request("git/commit", {
+          projectId,
+          message,
+          ...(expectedSnapshot !== undefined ? { expectedSnapshot } : {}),
+          cwd,
+        }),
+      branches: (projectId) => host.request("git/branches", { projectId, ...target }),
+      checkout: async (projectId, branch) => {
+        await host.request("git/checkout", { projectId, branch, ...target });
+      },
+      createBranch: async (projectId, branchName, checkout = true) => {
+        await host.request("git/createBranch", { projectId, name: branchName, checkout, ...target });
+      },
+      fetch: async (projectId) => (await host.request("git/fetch", { projectId, ...target })).output,
+      pull: async (projectId) => (await host.request("git/pull", { projectId, ...target })).output,
+      push: async (projectId, setUpstream) =>
+        (
+          await host.request("git/push", {
+            projectId,
+            ...(setUpstream !== undefined ? { setUpstream } : {}),
+            ...target,
+          })
+        ).output,
+      worktrees: async (projectId) => (await host.request("git/worktrees", { projectId })).worktrees,
+      createWorktree: (projectId, input) => host.request("git/createWorktree", { projectId, ...input }),
+      removeWorktree: async (projectId, path, force) => {
+        const result = await host.request("git/removeWorktree", {
+          projectId,
+          path,
+          ...(force !== undefined ? { force } : {}),
+        });
+        if (result.backupPath)
+          toast.info(i18n.t("git.toast.worktreeBackup", { path: result.backupPath }), {
+            duration: 15000,
+            closeButton: true,
+          });
+      },
+      openExternal: (path) => panel.openInPreferredIde(path),
+      openInEditor: (projectId, relPath) => {
+        files.openFile(projectId, relPath, sessionId ? { sessionId } : undefined);
+      },
+    };
   };
 
   const deps: GitPanelTabDeps = {
@@ -164,7 +153,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     refreshVersionsSource: refresh.store,
     draftFor: createCommitDrafts(),
     t: i18n.t,
-    actions,
+    actionsFor,
   };
 
   panel.registerKind({

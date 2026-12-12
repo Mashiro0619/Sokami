@@ -1,6 +1,6 @@
 // Git workbench tab: changes staging (per-file & per-hunk), AI commit message, branches, remotes, and worktrees.
 
-import type { ProjectId } from "@sokami/contracts";
+import type { ProjectId, SessionId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { PanelTabComponentProps } from "@sokami/desktop-panel";
@@ -50,6 +50,7 @@ import { ConfirmDialog } from "@sokami/ui-desktop/composed/confirm-dialog";
 import { DiffView, type DiffViewMode } from "@sokami/ui-desktop/composed/diff-view";
 import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
+import { useVirtualRows } from "@sokami/ui-desktop/hooks/use-virtual-rows";
 import { primaryEnter, shortcutLabel } from "@sokami/ui-desktop/lib/keyboard";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import {
@@ -70,7 +71,16 @@ import {
   Undo2,
   Upload,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { CommitDraft } from "../commit-drafts.ts";
 import {
   combineUnstagedEntries,
@@ -89,7 +99,7 @@ type GitSubView = "changes" | "branches" | "worktrees";
 
 export interface GitPanelActions {
   status(projectId: ProjectId): Promise<GitStatusResult>;
-  diff(projectId: ProjectId, path: string, staged: boolean): Promise<GitDiffResult>;
+  diff(projectId: ProjectId, path: string, staged: boolean, signal: AbortSignal): Promise<GitDiffResult>;
   readFileLines?(projectId: ProjectId, relPath: string): Promise<readonly string[] | null>;
   stage(projectId: ProjectId, options: { paths?: string[]; all?: boolean }): Promise<void>;
   unstage(projectId: ProjectId, options: { paths?: string[]; all?: boolean }): Promise<void>;
@@ -125,7 +135,7 @@ export interface GitPanelTabDeps {
   readonly refreshVersionsSource: Source<Readonly<Record<string, GitRefresh>>>;
   draftFor(projectPath: string | null, workspacePath: string | null): CommitDraft;
   readonly t: Translate;
-  readonly actions: GitPanelActions;
+  actionsFor(worktree: string | null, sessionId: SessionId | null): GitPanelActions;
 }
 
 export type GitPanelTabProps = PanelTabComponentProps & {
@@ -182,6 +192,7 @@ function GitFileRow({
           type="button"
           variant="plain"
           size="xs"
+          data-git-select=""
           aria-current={selected ? "true" : undefined}
           onClick={onSelect}
           className="h-6 w-full justify-start gap-1.5 rounded-lg px-0.5 text-left text-xs font-normal focus-visible:underline"
@@ -243,8 +254,108 @@ function GitFileRow({
   );
 }
 
+interface FileGroup {
+  keyPrefix: string;
+  label: string;
+  headerClass: string;
+  entries: readonly GitFileEntry[];
+  staged: boolean;
+  allowDiscard: boolean;
+  bulkAction?: { label: string; onClick: () => void };
+}
+
+// Each group contributes one heading. There are at most three groups, so indexing never walks the file list.
+function gitRow(groups: readonly FileGroup[], index: number) {
+  for (const group of groups) {
+    if (index === 0) return { group, entry: undefined, key: `header:${group.keyPrefix}` };
+    const entry = group.entries[index - 1];
+    if (entry) return { group, entry, key: `${group.keyPrefix}:${entry.path}` };
+    index -= group.entries.length + 1;
+  }
+  return null;
+}
+
+function GitChangedFiles({
+  groups,
+  children,
+}: {
+  groups: readonly FileGroup[];
+  children: (group: FileGroup, entry: GitFileEntry | undefined) => ReactNode;
+}) {
+  const content = useRef<HTMLDivElement>(null);
+  const [focused, setFocused] = useState(-1);
+  const count = groups.reduce((sum, g) => sum + 1 + g.entries.length, 0);
+  const rows = useVirtualRows({
+    count,
+    rowHeight: 28,
+    gap: 4,
+    paddingStart: 8,
+    paddingEnd: 8,
+    pinnedIndex: focused,
+    getKey: useCallback((i: number) => gitRow(groups, i)?.key ?? String(i), [groups]),
+    getScrollElement: () => content.current?.closest<HTMLElement>('[data-slot="scroll-area-viewport"]') ?? null,
+  });
+  const navigate = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (
+      e.altKey ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.shiftKey ||
+      !(e.target instanceof HTMLElement) ||
+      !e.target.closest("[data-git-select]")
+    )
+      return;
+    const current = Number(e.target.closest<HTMLElement>("[data-index]")?.dataset.index);
+    const direction = e.key === "Home" || e.key === "ArrowDown" ? 1 : -1;
+    let index: number;
+    if (e.key === "Home") index = 0;
+    else if (e.key === "End") index = count - 1;
+    else if (e.key === "ArrowDown" || e.key === "ArrowUp") index = current + direction;
+    else return;
+    e.preventDefault();
+    while (index >= 0 && index < count && !gitRow(groups, index)?.entry) index += direction;
+    if (index < 0 || index >= count) return;
+    rows.scrollToIndex(index, { align: "auto" });
+    requestAnimationFrame(() =>
+      content.current
+        ?.querySelector<HTMLElement>(`[data-index="${index}"] [data-git-select]`)
+        ?.focus({ preventScroll: true }),
+    );
+  };
+  return (
+    <ScrollArea className="size-full">
+      <div
+        ref={content}
+        className="relative [overflow-anchor:none]"
+        style={{ height: rows.getTotalSize() }}
+        onKeyDownCapture={navigate}
+        onBlurCapture={() => setFocused(-1)}
+      >
+        {rows.getVirtualItems().map((item) => {
+          const row = gitRow(groups, item.index);
+          if (!row) return null;
+          return (
+            <div
+              key={item.key}
+              data-index={item.index}
+              ref={rows.measureElement}
+              className="absolute inset-x-2.5"
+              style={{ top: item.start }}
+              onFocusCapture={() => setFocused(item.index)}
+            >
+              {children(row.group, row.entry)}
+            </div>
+          );
+        })}
+      </div>
+    </ScrollArea>
+  );
+}
+
 export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPanelTabProps) {
-  const { connectionSource, refreshVersionsSource, t, actions } = deps;
+  const { connectionSource, refreshVersionsSource, t, actionsFor } = deps;
+  const worktree = scope.workspacePath === scope.projectPath ? null : scope.workspacePath;
+  const actions = useMemo(() => actionsFor(worktree, scope.sessionId), [actionsFor, worktree, scope.sessionId]);
   const connection = useSource(connectionSource);
   const connected = connection.state === "connected";
   const refreshVersions = useSource(refreshVersionsSource);
@@ -302,9 +413,9 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
   const lastBadgeRef = useRef<number | undefined>(undefined);
   const loadedProjectRef = useRef<ProjectId | null>(null);
   const statusSeqRef = useRef(0);
-  const diffSeqRef = useRef(0);
+  const refreshDiff = useRef<(() => void) | null>(null);
   const genSeqRef = useRef(0);
-  const previousDiff = useRef<string | null>(null);
+  const previousDiff = useRef<number | null>(null);
 
   const requestStatus = useCallback(async () => {
     if (projectId === null || !connected || scopeKey !== scopeRef.current) return;
@@ -350,7 +461,6 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentional full state reset on project switch or relocation.
   useEffect(() => {
     statusSeqRef.current += 1;
-    diffSeqRef.current += 1;
     genSeqRef.current += 1;
     loadedProjectRef.current = null;
     previousDiff.current = null;
@@ -421,59 +531,61 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
     };
   }, [worktreeSignal, active, connected, projectId, repoRoot, actions, t]);
 
-  // Keep the selected diff if a watcher batch touched only other files.
-  useEffect(() => {
-    if (!active || subView !== "changes" || projectId === null || !connected || !selectedFile || !repoRoot) {
-      previousDiff.current = null;
-      diffSeqRef.current++;
-      setDiffResult(null);
-      setDiffError(null);
-      setLoadingDiff(false);
-      return;
-    }
-    const key = JSON.stringify([
-      scopeKey,
-      repoRoot,
-      selectedFile.path,
-      selectedFile.staged,
-      selectedFile.untracked,
-      manualDiffVersion,
-      focusVersion,
-    ]);
-    if (previousDiff.current === key && refresh && !affectsSelection(refresh.paths, selectedFile.path)) return;
-    previousDiff.current = key;
-    const seq = ++diffSeqRef.current;
-    setLoadingDiff(true);
+  // A switch invalidates pending reads, while updates to one target share a single trailing read.
+  const diffTarget = useMemo(
+    () =>
+      active && subView === "changes" && projectId && connected && selectedFile && repoRoot
+        ? { actions, projectId, selectedFile, repoRoot, t }
+        : null,
+    [active, subView, projectId, connected, selectedFile, repoRoot, actions, t],
+  );
+  useLayoutEffect(() => {
+    previousDiff.current = null;
+    setDiffResult(null);
     setDiffError(null);
-    void actions
-      .diff(projectId, selectedFile.path, selectedFile.staged)
-      .then((res) => {
-        if (seq === diffSeqRef.current) setDiffResult(res);
-      })
-      .catch((error: unknown) => {
-        if (seq === diffSeqRef.current) {
+    setLoadingDiff(false);
+    if (!diffTarget) return;
+    const { projectId, selectedFile, actions, t } = diffTarget;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let revision = 0;
+    const run = coalesceRefresh(async () => {
+      if (signal.aborted) return;
+      const started = revision;
+      try {
+        const result = await actions.diff(projectId, selectedFile.path, selectedFile.staged, signal);
+        if (!signal.aborted && started === revision) setDiffResult(result);
+      } catch (error) {
+        if (!signal.aborted && started === revision) {
           setDiffResult(null);
           setDiffError(formatGitError(t, error));
         }
-      })
-      .finally(() => {
-        if (seq === diffSeqRef.current) setLoadingDiff(false);
-      });
-  }, [
-    actions,
-    active,
-    subView,
-    connected,
-    projectId,
-    scopeKey,
-    selectedFile,
-    repoRoot,
-    manualDiffVersion,
-    focusVersion,
-    refresh,
-    t,
-  ]);
+      } finally {
+        if (!signal.aborted && started === revision) setLoadingDiff(false);
+      }
+    });
+    refreshDiff.current = () => {
+      revision++;
+      setLoadingDiff(true);
+      setDiffError(null);
+      void run();
+    };
+    return () => {
+      refreshDiff.current = null;
+      controller.abort();
+    };
+  }, [diffTarget]);
 
+  useEffect(() => {
+    if (!diffTarget || !refreshDiff.current) return;
+    const key = manualDiffVersion + focusVersion;
+    if (previousDiff.current === key && refresh && !affectsSelection(refresh.paths, diffTarget.selectedFile.path))
+      return;
+    previousDiff.current = key;
+    refreshDiff.current();
+  }, [diffTarget, manualDiffVersion, focusVersion, refresh]);
+
+  const totalChanges = useMemo(() => countGitChanges(status), [status]);
   const unstagedEntries = useMemo(() => (status !== null ? combineUnstagedEntries(status) : []), [status]);
   const sortedBranches = useMemo(
     () => (branchesData !== null ? sortBranches(branchesData.branches) : []),
@@ -594,7 +706,6 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
   }
 
   const hasStaged = (status?.staged.length ?? 0) > 0;
-  const totalChanges = countGitChanges(status);
   const currentBranchLabel =
     status === null
       ? "…"
@@ -866,108 +977,104 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
             <ResizablePanelGroup orientation="vertical" className="min-h-0 flex-1 overflow-hidden">
               {/* Scrollable file groups (upper half) */}
               <ResizablePanel id="git-files" defaultSize="38%" minSize={96} className="min-h-0 overflow-hidden">
-                <ScrollArea className="size-full">
-                  <div className="space-y-2.5 px-2.5 py-2">
-                    {(
-                      [
-                        ...(status !== null && status.conflicted.length > 0
-                          ? [
-                              {
-                                keyPrefix: "conflict",
-                                label: t("git.section.conflicted", { count: status.conflicted.length }),
-                                headerClass: "text-destructive",
-                                entries: status.conflicted,
-                                staged: false,
-                                allowDiscard: false,
-                              },
-                            ]
-                          : []),
-                        {
-                          keyPrefix: "staged",
-                          label: t("git.section.staged", { count: status?.staged.length ?? 0 }),
-                          headerClass: "text-muted-foreground",
-                          entries: status?.staged ?? [],
-                          staged: true,
-                          allowDiscard: false,
-                          ...(hasStaged
-                            ? {
-                                bulkAction: {
-                                  label: t("git.action.unstageAll"),
-                                  onClick: () =>
-                                    void runAction("unstageAll", () => actions.unstage(projectId, { all: true })),
-                                },
-                              }
-                            : {}),
-                        },
-                        {
-                          keyPrefix: "unstaged",
-                          label: t("git.section.unstaged", { count: unstagedEntries.length }),
-                          headerClass: "text-muted-foreground",
-                          entries: unstagedEntries,
-                          staged: false,
-                          allowDiscard: true,
-                          ...(unstagedEntries.length > 0
-                            ? {
-                                bulkAction: {
-                                  label: t("git.action.stageAll"),
-                                  onClick: () =>
-                                    void runAction("stageAll", () => actions.stage(projectId, { all: true })),
-                                },
-                              }
-                            : {}),
-                        },
-                      ] as const
-                    ).map((group) => (
-                      <div key={group.keyPrefix} className="space-y-1">
-                        <div className="flex items-center justify-between px-1">
-                          <span className={`text-xs font-medium ${group.headerClass}`}>{group.label}</span>
-                          {"bulkAction" in group && group.bulkAction !== undefined ? (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              disabled={!connected || busyAction !== null}
-                              onClick={group.bulkAction.onClick}
-                            >
-                              {group.bulkAction.label}
-                            </Button>
-                          ) : null}
-                        </div>
-                        {group.entries.map((entry) => (
-                          <GitFileRow
-                            key={`${group.keyPrefix}:${entry.path}`}
-                            entry={entry}
-                            staged={group.staged}
-                            selected={
-                              selectedFile !== null &&
-                              selectedFile.staged === group.staged &&
-                              selectedFile.path === entry.path
-                            }
-                            busy={busyAction !== null}
-                            connected={connected}
-                            t={t}
-                            onSelect={() =>
-                              setSelectedFile({
-                                path: entry.path,
-                                staged: group.staged,
-                                untracked: group.allowDiscard && entry.status === "untracked",
-                              })
-                            }
-                            onToggleStage={() =>
-                              void runAction(`${group.staged ? "unstage" : "stage"}:${entry.path}`, () =>
-                                group.staged
-                                  ? actions.unstage(projectId, { paths: [entry.path] })
-                                  : actions.stage(projectId, { paths: [entry.path] }),
-                              )
-                            }
-                            {...(group.allowDiscard ? { onDiscard: () => setDiscardTarget(entry.path) } : {})}
-                            onOpenEditor={() => actions.openInEditor(projectId, entry.path)}
-                          />
-                        ))}
+                <GitChangedFiles
+                  groups={[
+                    ...(status !== null && status.conflicted.length > 0
+                      ? [
+                          {
+                            keyPrefix: "conflict",
+                            label: t("git.section.conflicted", { count: status.conflicted.length }),
+                            headerClass: "text-destructive",
+                            entries: status.conflicted,
+                            staged: false,
+                            allowDiscard: false,
+                          },
+                        ]
+                      : []),
+                    {
+                      keyPrefix: "staged",
+                      label: t("git.section.staged", { count: status?.staged.length ?? 0 }),
+                      headerClass: "text-muted-foreground",
+                      entries: status?.staged ?? [],
+                      staged: true,
+                      allowDiscard: false,
+                      ...(hasStaged
+                        ? {
+                            bulkAction: {
+                              label: t("git.action.unstageAll"),
+                              onClick: () =>
+                                void runAction("unstageAll", () => actions.unstage(projectId, { all: true })),
+                            },
+                          }
+                        : {}),
+                    },
+                    {
+                      keyPrefix: "unstaged",
+                      label: t("git.section.unstaged", { count: unstagedEntries.length }),
+                      headerClass: "text-muted-foreground",
+                      entries: unstagedEntries,
+                      staged: false,
+                      allowDiscard: true,
+                      ...(unstagedEntries.length > 0
+                        ? {
+                            bulkAction: {
+                              label: t("git.action.stageAll"),
+                              onClick: () => void runAction("stageAll", () => actions.stage(projectId, { all: true })),
+                            },
+                          }
+                        : {}),
+                    },
+                  ]}
+                >
+                  {(group, entry) =>
+                    entry ? (
+                      <GitFileRow
+                        key={`${group.keyPrefix}:${entry.path}`}
+                        entry={entry}
+                        staged={group.staged}
+                        selected={
+                          selectedFile !== null &&
+                          selectedFile.staged === group.staged &&
+                          selectedFile.path === entry.path
+                        }
+                        busy={busyAction !== null}
+                        connected={connected}
+                        t={t}
+                        onSelect={() =>
+                          setSelectedFile({
+                            path: entry.path,
+                            staged: group.staged,
+                            untracked: group.allowDiscard && entry.status === "untracked",
+                          })
+                        }
+                        onToggleStage={() =>
+                          void runAction(`${group.staged ? "unstage" : "stage"}:${entry.path}`, () =>
+                            group.staged
+                              ? actions.unstage(projectId, { paths: [entry.path] })
+                              : actions.stage(projectId, { paths: [entry.path] }),
+                          )
+                        }
+                        {...(group.allowDiscard ? { onDiscard: () => setDiscardTarget(entry.path) } : {})}
+                        onOpenEditor={() => actions.openInEditor(projectId, entry.path)}
+                      />
+                    ) : (
+                      <div className="flex items-center justify-between px-1">
+                        <span className={`text-xs font-medium ${group.headerClass}`}>{group.label}</span>
+                        {"bulkAction" in group && group.bulkAction !== undefined ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            disabled={!connected || busyAction !== null}
+                            onClick={group.bulkAction.onClick}
+                          >
+                            {group.bulkAction.label}
+                          </Button>
+                        ) : null}
                       </div>
-                    ))}
-                  </div>
-                </ScrollArea>
+                    )
+                  }
+                </GitChangedFiles>
               </ResizablePanel>
 
               <ResizableHandle aria-label={t("git.layout.resizeDiff")} />
@@ -989,6 +1096,7 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
                             {selectedFile.staged ? t("git.diff.stagedTag") : t("git.diff.unstagedTag")}
                           </Badge>
                           <span className="truncate font-mono text-xs font-medium">{selectedFile.path}</span>
+                          {loadingDiffSlow && diffResult ? <Spinner className="size-3" /> : null}
                         </div>
                         <ToggleGroup
                           variant="outline"
@@ -1011,7 +1119,7 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
                         </ToggleGroup>
                       </div>
 
-                      {loadingDiff ? (
+                      {loadingDiff && !diffResult ? (
                         <div className="flex flex-1 items-center justify-center">
                           {loadingDiffSlow ? <Spinner className="size-4" /> : null}
                         </div>
@@ -1073,7 +1181,7 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
                                   variant="ghost"
                                   size="xs"
                                   className="text-muted-foreground hover:text-destructive"
-                                  disabled={!connected || busyAction !== null}
+                                  disabled={!connected || busyAction !== null || loadingDiff}
                                   onClick={() => {
                                     const hunkHash = diffResult.hunks[hunkIndex]?.hash ?? "";
                                     setDiscardHunkTarget({ path: selectedFile.path, hunkIndex, hunkHash });
@@ -1086,7 +1194,7 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
                                 type="button"
                                 variant="outline"
                                 size="xs"
-                                disabled={!connected || busyAction !== null}
+                                disabled={!connected || busyAction !== null || loadingDiff}
                                 onClick={() => {
                                   const hunkHash = diffResult.hunks[hunkIndex]?.hash ?? "";
                                   if (selectedFile.staged) {

@@ -418,24 +418,28 @@ export class GitService extends Service {
     return project.path;
   }
 
-  private async resolveMainRepoRoot(projectId: ProjectId): Promise<string | null> {
+  private async resolveMainRepoRoot(projectId: ProjectId, signal?: AbortSignal): Promise<string | null> {
     const dir = this.getProjectDir(projectId);
-    const res = await runGit(["rev-parse", "--show-toplevel"], { cwd: dir, readOnly: true });
+    const res = await runGit(["rev-parse", "--show-toplevel"], { cwd: dir, readOnly: true, signal });
     if (res.code !== 0) return null;
     const root = res.stdout.trim();
     return root === "" ? null : root;
   }
 
   /** Resolves the active Git working tree root for `projectId`, validating an optional `cwd` against registered worktrees. */
-  private async resolveRepoRoot(projectId: ProjectId, cwdOverride?: string): Promise<string | null> {
-    const mainRoot = await this.resolveMainRepoRoot(projectId);
+  private async resolveRepoRoot(
+    projectId: ProjectId,
+    cwdOverride?: string,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    const mainRoot = await this.resolveMainRepoRoot(projectId, signal);
     if (mainRoot === null) return null;
     if (cwdOverride === undefined || cwdOverride.trim() === "") return mainRoot;
 
     const targetKey = canonicalFsKey(cwdOverride);
     if (targetKey === canonicalFsKey(mainRoot)) return mainRoot;
 
-    const wtRes = await runGit(["worktree", "list", "--porcelain"], { cwd: mainRoot, readOnly: true });
+    const wtRes = await runGit(["worktree", "list", "--porcelain"], { cwd: mainRoot, readOnly: true, signal });
     if (wtRes.code === 0) {
       const known = parseWorktreeListPorcelain(wtRes.stdout);
       const matched = known.find((item) => canonicalFsKey(item.path) === targetKey);
@@ -487,8 +491,8 @@ export class GitService extends Service {
     return null;
   }
 
-  private async requireRepoRoot(projectId: ProjectId, cwdOverride?: string): Promise<string> {
-    const root = await this.resolveRepoRoot(projectId, cwdOverride);
+  private async requireRepoRoot(projectId: ProjectId, cwdOverride?: string, signal?: AbortSignal): Promise<string> {
+    const root = await this.resolveRepoRoot(projectId, cwdOverride, signal);
     if (root === null) {
       throw new SokamiError(GitErrorCode.notRepo, "Selected project is not a Git repository", {
         details: { projectId },
@@ -522,8 +526,15 @@ export class GitService extends Service {
     return parsePorcelainV2Status(res.stdout, root);
   }
 
-  async diff(projectId: ProjectId, filePath: string, staged: boolean, cwd?: string): Promise<GitDiffResult> {
-    const root = await this.requireRepoRoot(projectId, cwd);
+  async diff(
+    projectId: ProjectId,
+    filePath: string,
+    staged: boolean,
+    cwd?: string,
+    signal?: AbortSignal,
+  ): Promise<GitDiffResult> {
+    signal?.throwIfAborted();
+    const root = await this.requireRepoRoot(projectId, cwd, signal);
     const args = staged
       ? [
           "--literal-pathspecs",
@@ -546,7 +557,7 @@ export class GitService extends Service {
           "--",
           filePath,
         ];
-    const res = await runGit(args, { cwd: root, readOnly: true });
+    const res = await runGit(args, { cwd: root, readOnly: true, signal });
     if (res.code !== 0) {
       throw new SokamiError(GitErrorCode.commandFailed, cleanGitErr(res.stderr, "git diff failed"));
     }
@@ -555,7 +566,7 @@ export class GitService extends Service {
       // Only synthesize additions for the exact untracked path. A clean tracked file and an ignored file both produce no patch.
       const others = await runGit(
         ["--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--", filePath],
-        { cwd: root, readOnly: true },
+        { cwd: root, readOnly: true, signal },
       );
       if (others.code !== 0)
         throw new SokamiError(GitErrorCode.commandFailed, cleanGitErr(others.stderr, "git ls-files failed"));
@@ -568,7 +579,7 @@ export class GitService extends Service {
       const limit = MAX_UNTRACKED_DIFF_BYTES;
       if (info.size > limit)
         return { path: filePath, staged, kind: "too_large", size: info.size, limit, absolutePath, hunks: [] };
-      const bytes = await readFile(absolutePath);
+      const bytes = await readFile(absolutePath, { signal });
       if (bytes.byteLength > limit)
         return { path: filePath, staged, kind: "too_large", size: bytes.byteLength, limit, absolutePath, hunks: [] };
       if (bytes.subarray(0, 8192).includes(0)) return { path: filePath, staged, kind: "binary", hunks: [] };

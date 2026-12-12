@@ -74,6 +74,20 @@ it("slow status refresh coalesces overlapping requests into one trailing call", 
   assert.equal(calls, 2);
 });
 
+it("a pending watcher refresh does not hold the completed action open", async () => {
+  const first = Promise.withResolvers<void>(),
+    next = Promise.withResolvers<void>();
+  let calls = 0;
+  const request = coalesceRefresh(() => (++calls === 1 ? first.promise : next.promise));
+  const action = request();
+  const watcher = request();
+  first.resolve();
+  await action;
+  assert.equal(calls, 2);
+  next.resolve();
+  await watcher;
+});
+
 const sampleStatus: GitStatusResult = {
   isRepo: true,
   repoRoot: "D:/repo",

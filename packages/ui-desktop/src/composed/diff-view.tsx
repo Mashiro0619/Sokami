@@ -292,8 +292,12 @@ export function DiffView({
   useEffect(() => {
     gapEpochRef.current += 1;
     setExpandedGaps(EMPTY_GAPS);
-    if (scrollRoot === undefined) containerRef.current?.scrollTo(0, 0);
   }, [filePath, hunks]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refreshing the same file should preserve its reading position.
+  useLayoutEffect(() => {
+    if (scrollRoot === undefined) containerRef.current?.scrollTo(0, 0);
+  }, [filePath, scrollRoot]);
 
   const contextGaps = useMemo(() => computeDiffContextGaps(hunks), [hunks]);
   const canExpandGaps = fullFileLines !== undefined || onExpandGap !== undefined;

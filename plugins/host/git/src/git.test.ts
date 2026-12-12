@@ -10,6 +10,7 @@ import { Context } from "@deepseek-ai/cordis";
 import { newId, type ProjectId } from "@sokami/contracts";
 import type { AssistantOutcome } from "@sokami/host-models/protocol";
 import { GitErrorCode } from "./protocol.ts";
+import { runGit } from "./runner.ts";
 import { GitService } from "./service.ts";
 import { stagedMessageContext, stagedSnapshot } from "./staged-message.ts";
 
@@ -70,6 +71,22 @@ function makeRepoHarness(options?: { outcome?: AssistantOutcome | "eof"; onReque
     },
   };
 }
+
+test("cancelling Git reads stops the active process and leaves later diffs usable", async () => {
+  const h = makeRepoHarness();
+  try {
+    const controller = new AbortController();
+    const read = runGit(["status", "--porcelain=v2"], { cwd: h.repoDir, readOnly: true, signal: controller.signal });
+    controller.abort();
+    await assert.rejects(read, { name: "AbortError" });
+    await assert.rejects(h.service.diff(h.projectId, "sample.txt", false, undefined, controller.signal), {
+      name: "AbortError",
+    });
+    assert.equal((await h.service.diff(h.projectId, "sample.txt", false)).kind, "empty");
+  } finally {
+    h.cleanup();
+  }
+});
 
 test("generated messages are bound to a staged tree and cover each file even after a large first patch", async () => {
   const h = makeRepoHarness();
