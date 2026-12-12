@@ -144,11 +144,15 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     onQuoteErrors: (title: string, errors: readonly ArtifactRuntimeError[]) => {
       if (errors.length === 0) return;
       const lines = errors.map((err) => {
-        const loc =
-          err.line !== undefined ? ` (line ${err.line}${err.column !== undefined ? `:${err.column}` : ""})` : "";
-        return `- ${err.message}${loc}`;
+        const where =
+          err.line === undefined
+            ? ""
+            : i18n.t("artifacts.error.location", {
+                location: err.column === undefined ? String(err.line) : `${err.line}:${err.column}`,
+              });
+        return `- ${err.message}${where}`.replaceAll(/\r?\n/g, "\n>   ");
       });
-      const markdown = `> **Artifact Runtime Error** (${title})\n>\n${lines.map((l) => `> ${l}`).join("\n")}`;
+      const markdown = `> **${i18n.t("artifacts.error.quoteHeading")}** (${title.replace(/[\r\n]+/g, " ")})\n>\n${lines.map((l) => `> ${l}`).join("\n")}`;
       composer.addQuote({
         id: `artifact-err-${title}`,
         kind: "diagnostic",

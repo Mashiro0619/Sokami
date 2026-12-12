@@ -29,9 +29,9 @@ import {
   Download,
   Eye,
   GlobeLock,
+  MessageSquareQuote,
   Moon,
   RotateCcw,
-  Send,
   ShieldAlert,
   Sun,
   SunMoon,
@@ -302,8 +302,8 @@ export function ArtifactPanelTab({
                   className="gap-1"
                   onClick={() => deps.onQuoteErrors?.(artifact.title, runtimeErrors)}
                 >
-                  <Send className="size-3" aria-hidden="true" />
-                  <span>{t("artifacts.error.sendToAi")}</span>
+                  <MessageSquareQuote className="size-3" aria-hidden="true" />
+                  <span>{t("artifacts.error.quote")}</span>
                 </Button>
               ) : null}
               <IconActionButton

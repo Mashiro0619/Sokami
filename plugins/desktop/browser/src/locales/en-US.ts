@@ -1,9 +1,9 @@
 // English (`en-US`) dictionary for `@sokami/desktop-browser`.
 
-import type { Dictionary } from "@sokami/desktop-i18n";
+import type { Dictionary, Message } from "@sokami/desktop-i18n";
 import type { zhCN } from "./zh-CN.ts";
 
-export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"browser"> = {
+export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"browser"> = {
   "browser.tabTitle": "Browser",
   "browser.launcher": "Browser",
   "browser.command.open": "Open Built-In Browser",
@@ -52,9 +52,14 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"browser"> = {
   "browser.diag.refresh": "Refresh diagnostics",
   "browser.diag.clear": "Clear logs",
   "browser.diag.close": "Close diagnostics panel",
-  "browser.diag.sendToAi": "Send to AI to fix",
+  "browser.diag.quote": "Quote in composer",
   "browser.diag.empty": "No console or network entries for this tab yet.",
-  "browser.diag.quoteLabel": "Browser diagnostics ({count} issue(s))",
+  "browser.diag.quoteLabel": {
+    one: "Browser diagnostics ({count} issue)",
+    other: "Browser diagnostics ({count} issues)",
+  },
+  "browser.diag.quotePartial": "Browser diagnostics ({count}/{total})",
+  "browser.diag.quoteRange": "Included {count} of {total} issues using the latest entries in each category.",
   "browser.diag.quoteHeading": "Browser diagnostics: {url}",
   "browser.diag.quoteSummary":
     "Console errors: {consoleErrors}, warnings: {consoleWarnings}, network errors: {networkErrors}, page errors: {pageErrors}",
@@ -62,7 +67,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"browser"> = {
   "browser.diag.quoteSectionNetwork": "Failed network requests:",
   "browser.diag.quoteSectionConsole": "Console errors & warnings:",
   "browser.diag.quoteSent": "Added browser diagnostics quote to composer",
-  "browser.diag.quoteEmpty": "No errors or warnings to send",
+  "browser.diag.quoteEmpty": "No errors or warnings to quote",
   "browser.diag.composerUnavailable": "Composer service is currently unavailable",
   "browser.diag.kind.load": "Load failed",
   "browser.diag.kind.crash": "Process crashed",

@@ -80,7 +80,7 @@ export interface BrowserPanelTabDeps {
   readonly onToggleDiagnostics: () => Promise<void>;
   readonly onRefreshDiagnostics: () => Promise<void>;
   readonly onClearDiagnostics: () => Promise<void>;
-  readonly onSendDiagnosticsToAi: () => void;
+  readonly onQuoteDiagnostics: () => void;
   readonly onOpenDevTools: () => Promise<void>;
   readonly onOpenExternal: (url: string) => void;
   readonly onSaveScreenshot: () => Promise<void>;
@@ -109,7 +109,7 @@ export function BrowserPanelTab(props: PanelTabComponentProps & { readonly deps:
   const asideOpen = useSource(deps.asideOpenSource);
   const autoReveal = useSource(deps.autoRevealSource) !== false;
   const toolsEnabled = useSource(deps.toolsEnabledSource) !== false;
-  const canSendToAi = useSource(deps.composerAvailableSource);
+  const canQuote = useSource(deps.composerAvailableSource);
 
   const activeTab = view.tabs.find((item) => item.id === view.activeTabId) ?? null;
   const activeTabId = activeTab?.id ?? null;
@@ -658,11 +658,11 @@ export function BrowserPanelTab(props: PanelTabComponentProps & { readonly deps:
                 diagnostics={view.diagnostics}
                 loading={view.diagnosticsLoading || !!activeTab?.loading}
                 error={view.diagnosticsError}
-                canSendToAi={canSendToAi && !view.tabsError}
+                canQuote={canQuote && !view.tabsError}
                 t={t}
                 onRefresh={() => void deps.onRefreshDiagnostics()}
                 onClear={() => void deps.onClearDiagnostics()}
-                onSendToAi={deps.onSendDiagnosticsToAi}
+                onQuote={deps.onQuoteDiagnostics}
                 onClose={() => void deps.onToggleDiagnostics()}
               />
             </ResizablePanel>

@@ -30,7 +30,9 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"artifacts"> =
   "artifacts.empty.title": "Preview Expired",
   "artifacts.empty.description":
     "This large Artifact is cached in memory only. Re-open it from the conversation after reloading.",
-  "artifacts.error.sendToAi": "Send to AI",
+  "artifacts.error.quote": "Quote in composer",
+  "artifacts.error.quoteHeading": "Artifact runtime error",
+  "artifacts.error.location": " (line {location})",
   "artifacts.error.dismiss": "Dismiss error",
   "artifacts.error.moreCount": "(+{count} more)",
   "artifacts.error.quoteLabel": "Artifact runtime error ({count})",

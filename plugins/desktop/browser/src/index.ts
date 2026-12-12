@@ -114,7 +114,11 @@ function appendFencedBlock(lines: string[], heading: string, entries: readonly s
   lines.push("", `**${heading}**`, `${fence}text`, body, fence);
 }
 
-function buildDiagnosticQuoteMarkdown(diag: BrowserDiagnosticsResult, t: Translate): string {
+function buildDiagnosticQuote(diag: BrowserDiagnosticsResult, t: Translate, total: number) {
+  const pages = diag.pageErrors.slice(-15),
+    network = diag.networkErrors.slice(-20);
+  const notableConsole = diag.consoleLogs.filter((c) => c.level === "warning" || c.level === "error").slice(-25);
+  const count = pages.length + network.length + notableConsole.length;
   const safeUrl = sanitizeInlineUrl(diag.url);
   const lines: string[] = [
     `### ${t("browser.diag.quoteHeading", { url: safeUrl })}`,
@@ -125,35 +129,38 @@ function buildDiagnosticQuoteMarkdown(diag: BrowserDiagnosticsResult, t: Transla
       pageErrors: diag.summary.pageErrors,
     })}`,
   ];
-  if (diag.pageErrors.length > 0) {
+  if (count < total) lines.push(`- ${t("browser.diag.quoteRange", { count, total })}`);
+  if (pages.length > 0) {
     appendFencedBlock(
       lines,
       t("browser.diag.quoteSectionPage"),
-      diag.pageErrors.slice(-15).map((e) => `[${e.kind}] ${e.message} (${e.url})`),
+      pages.map((e) => `[${e.kind}] ${e.message} (${e.url})`),
     );
   }
-  if (diag.networkErrors.length > 0) {
+  if (network.length > 0) {
     appendFencedBlock(
       lines,
       t("browser.diag.quoteSectionNetwork"),
-      diag.networkErrors.slice(-20).map((e) => {
+      network.map((e) => {
         const status = e.statusCode !== null ? `HTTP ${e.statusCode}` : e.error;
         return `${e.method} ${e.url} -> ${status} [${e.resourceType}]`;
       }),
     );
   }
-  const notableConsole = diag.consoleLogs.filter((c) => c.level === "error" || c.level === "warning");
   if (notableConsole.length > 0) {
     appendFencedBlock(
       lines,
       t("browser.diag.quoteSectionConsole"),
-      notableConsole.slice(-25).map((c) => {
+      notableConsole.map((c) => {
         const loc = c.source !== "" ? ` (${c.source}:${c.line})` : "";
         return `[${c.level}] ${c.message}${loc}`;
       }),
     );
   }
-  return lines.join("\n");
+  return {
+    markdown: lines.join("\n"),
+    label: count < total ? t("browser.diag.quotePartial", { count, total }) : t("browser.diag.quoteLabel", { count }),
+  };
 }
 
 export const name = "browser";
@@ -450,7 +457,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         reportError(error);
       }
     },
-    onSendDiagnosticsToAi: () => {
+    onQuoteDiagnostics: () => {
       if (composer === undefined) {
         toast.error(i18n.t("browser.diag.composerUnavailable"));
         return;
@@ -479,9 +486,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       composer.addQuote({
         id: `browser-diag-${diag.tabId}-${diag.navigationRevision}`,
         kind: "diagnostic",
-        label: i18n.t("browser.diag.quoteLabel", { count: total }),
         detail: diag.url,
-        markdown: buildDiagnosticQuoteMarkdown(diag, i18n.t),
+        ...buildDiagnosticQuote(diag, i18n.t, total),
       });
       composer.focus();
       toast.success(i18n.t("browser.diag.quoteSent"));

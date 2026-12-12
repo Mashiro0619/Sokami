@@ -1,4 +1,4 @@
-// Collapsible bottom diagnostics panel (console logs, network errors, page load/security errors) with "Send to AI".
+// Collapsible bottom diagnostics panel (console logs, network errors, page load/security errors) with staged composer quotes.
 
 import type { Translate } from "@sokami/desktop-i18n";
 import type { BrowserDiagnosticsResult } from "@sokami/host-browser/protocol";
@@ -9,7 +9,7 @@ import { ScrollArea } from "@sokami/ui-desktop/components/scroll-area";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@sokami/ui-desktop/components/tabs";
 import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
-import { AlertCircle, AlertTriangle, Globe, Info, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
+import { AlertCircle, AlertTriangle, Globe, Info, MessageSquareQuote, RefreshCw, Trash2, X } from "lucide-react";
 import { useState } from "react";
 
 type FilterTab = "all" | "console" | "network" | "page";
@@ -18,11 +18,11 @@ export interface BrowserDiagnosticsPanelProps {
   readonly diagnostics: BrowserDiagnosticsResult | null;
   readonly loading: boolean;
   readonly error: string | null;
-  readonly canSendToAi: boolean;
+  readonly canQuote: boolean;
   readonly t: Translate;
   readonly onRefresh: () => void;
   readonly onClear: () => void;
-  readonly onSendToAi: () => void;
+  readonly onQuote: () => void;
   readonly onClose: () => void;
 }
 
@@ -35,7 +35,7 @@ function formatTime(ts: number): string {
 }
 
 export function BrowserDiagnosticsPanel(props: BrowserDiagnosticsPanelProps) {
-  const { diagnostics, loading, error, canSendToAi, t } = props;
+  const { diagnostics, loading, error, canQuote, t } = props;
   const [filter, setFilter] = useState<FilterTab>("all");
 
   const consoleLogs = diagnostics?.consoleLogs ?? [];
@@ -103,16 +103,16 @@ export function BrowserDiagnosticsPanel(props: BrowserDiagnosticsPanelProps) {
           {loading ? <Spinner className="size-3.5 text-muted-foreground" /> : null}
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          {canSendToAi ? (
+          {canQuote ? (
             <Button
               size="xs"
               variant={issueCount > 0 ? "secondary" : "ghost"}
               disabled={issueCount === 0 || error !== null}
-              onClick={props.onSendToAi}
+              onClick={props.onQuote}
               className="gap-1"
             >
-              <Sparkles className="size-3" />
-              <span>{t("browser.diag.sendToAi")}</span>
+              <MessageSquareQuote className="size-3" />
+              <span>{t("browser.diag.quote")}</span>
             </Button>
           ) : null}
           <IconActionButton tooltip={t("browser.diag.refresh")} size="icon-xs" onClick={props.onRefresh}>
