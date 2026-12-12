@@ -14,6 +14,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -445,10 +446,7 @@ fun ExpressiveApprovalCard(
         color = semantic.cardSurface,
         border = BorderStroke(1.5.dp, riskColor.copy(alpha = 0.55f)),
     ) {
-        Column(
-            modifier = Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
+        ApprovalCardLayout(details = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -562,7 +560,7 @@ fun ExpressiveApprovalCard(
                     }
                 }
             }
-
+        }, actions = {
             if (responseFailed) {
                 Text(stringResource(R.string.approval_retry), color = semantic.danger, style = MaterialTheme.typography.bodySmall)
             }
@@ -639,6 +637,31 @@ fun ExpressiveApprovalCard(
                         Text(stringResource(R.string.approval_deny), color = cs.error)
                     }
                 }
+            }
+        })
+    }
+}
+
+/** Keep decisions reachable when a long review or the keyboard compresses the card. */
+@Composable
+private fun ApprovalCardLayout(details: @Composable () -> Unit, actions: @Composable () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val actionLimit = maxHeight * 0.48f
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                details()
+            }
+            Column(
+                modifier = Modifier.fillMaxWidth().heightIn(max = actionLimit).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                actions()
             }
         }
     }
