@@ -1,0 +1,824 @@
+package com.mashiro.sokami.ui.chat
+
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imeNestedScroll
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import com.mashiro.sokami.ui.kit.sokamiPressScale
+import com.mashiro.sokami.ui.theme.LocalReducedMotion
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.mashiro.sokami.core.AssistantBlock
+import com.mashiro.sokami.core.CompactionCheckpoint
+import com.mashiro.sokami.core.ConversationItem
+import com.mashiro.sokami.core.FileOpBatch
+import com.mashiro.sokami.core.InterruptReason
+import com.mashiro.sokami.core.PermissionMode
+import com.mashiro.sokami.core.SensitiveMeta
+import com.mashiro.sokami.core.SessionMarker
+import com.mashiro.sokami.core.SessionTodoState
+import com.mashiro.sokami.core.TodoStatus
+import com.mashiro.sokami.core.ToolCallPhase
+import com.mashiro.sokami.core.ToolCallStatus
+import com.mashiro.sokami.core.TurnEntry
+import com.mashiro.sokami.core.TurnStatus
+import com.mashiro.sokami.core.UserMessageDelivery
+import com.mashiro.sokami.ui.R
+import com.mashiro.sokami.ui.kit.SokamiCircularWavyProgress
+import com.mashiro.sokami.ui.kit.SokamiExpressiveDialog
+import com.mashiro.sokami.ui.kit.SokamiFloatingToolbar
+import com.mashiro.sokami.ui.kit.SokamiIconButton
+import com.mashiro.sokami.ui.kit.SokamiIcons
+import com.mashiro.sokami.ui.kit.SokamiLinearWavyProgress
+import com.mashiro.sokami.ui.kit.SokamiModalBottomSheet
+import com.mashiro.sokami.ui.kit.SokamiOutlinedButton
+import com.mashiro.sokami.ui.kit.SokamiPrimaryButton
+import com.mashiro.sokami.ui.kit.SokamiSegmentedRow
+import com.mashiro.sokami.ui.kit.SokamiShapeBadge
+import com.mashiro.sokami.ui.kit.SokamiShapes
+import com.mashiro.sokami.ui.kit.SokamiStatusPill
+import com.mashiro.sokami.ui.kit.SokamiTonalButton
+import com.mashiro.sokami.ui.kit.SokamiTonalIconButton
+import com.mashiro.sokami.ui.kit.SokamiTonalTextField
+import com.mashiro.sokami.ui.kit.SokamiTracePill
+import com.mashiro.sokami.ui.markdown.JsonTreeView
+import com.mashiro.sokami.ui.markdown.SokamiMarkdown
+import com.mashiro.sokami.ui.markdown.UnifiedDiffView
+import com.mashiro.sokami.ui.markdown.copyToClipboard
+import com.mashiro.sokami.ui.theme.LocalSokamiColors
+import com.mashiro.sokami.ui.theme.LocalSokamiHaptics
+import com.mashiro.sokami.ui.theme.SokamiMonoFontFamily
+import com.mashiro.sokami.ui.theme.SyncDialogSystemBars
+import com.mashiro.sokami.ui.theme.tabularNums
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import java.text.NumberFormat
+import java.util.Locale
+
+/**
+ * Flagship Zero-Flicker MD3E 1.6 Message Timeline:
+ * - True bottom-anchor auto-follow scroll (never snaps top-of-message to viewport top!) + Hold-to-Read FAB
+ * - Native MD3E 1.6 trace UX: sleek extra-small morphing `SokamiTracePill` in the chat stream (zero vertical
+ *   tree lines and zero bulky cards), opening a frosted `ModalBottomSheet` with flat `SegmentedListItem`
+ *   steps + `MaterialShapes` badges and full-width step inspection
+ * - Whole-turn aggregated footer telemetry instead of mid-turn step clutter
+ * - Zero `.animateContentSize` spring jitter during streaming
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ExpressiveMessageTimeline(
+    turns: List<TurnEntry>,
+    todos: SessionTodoState?,
+    fileBatches: List<FileOpBatch>,
+    markdownScale: Float,
+    showSensitivePlaintext: Boolean,
+    scrollToTurnId: String?,
+    onScrolledToTurn: () -> Unit,
+    onDecryptSensitive: (String) -> String?,
+    onUndoFileBatch: (String) -> Unit,
+    onLoadRemoteImageDataUrl: suspend (String) -> Result<String>,
+    onRetryTurn: (turnId: String) -> Unit,
+    onEditTurn: (turnId: String, newText: String) -> Unit,
+    onForkSession: () -> Unit,
+    modifier: Modifier = Modifier,
+    sessionId: String? = null,
+    onRewindTurn: (suspend (turnId: String) -> Unit)? = null,
+    compactions: List<CompactionCheckpoint> = emptyList(),
+    markers: List<SessionMarker> = emptyList(),
+) {
+    val cs = MaterialTheme.colorScheme
+    val haptics = LocalSokamiHaptics.current
+    val reducedMotion = LocalReducedMotion.current
+    val scope = rememberCoroutineScope()
+    val sheetBodyMaxHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.56f).coerceIn(180.dp, 460.dp)
+    val listState = remember(sessionId) { LazyListState() }
+    val segmentCache = remember(sessionId) { HashMap<String, Pair<TurnEntry, List<TimelineSegment>>>() }
+    val segments = remember(turns, segmentCache) { groupTurnSegmentsIncremental(turns, segmentCache) }
+
+    var activeToolbarKey by remember(sessionId) { mutableStateOf<String?>(null) }
+    var selectCopyText by remember(sessionId) { mutableStateOf<String?>(null) }
+    var editingTurn by remember(sessionId) { mutableStateOf<Pair<String, String>?>(null) }
+    var lightboxImage by remember(sessionId) { mutableStateOf<ImageBitmap?>(null) }
+    var traceInspectorTarget by remember(sessionId) { mutableStateOf<TraceInspectorTarget?>(null) }
+    var inspectedCompaction by remember(sessionId) { mutableStateOf<CompactionCheckpoint?>(null) }
+    var rewindCandidate by remember(sessionId) { mutableStateOf<Pair<String, Int>?>(null) }
+    var isRewinding by remember(sessionId) { mutableStateOf(false) }
+
+    val isAnyTurnRunning = remember(turns) { turns.any { it.turn.status == TurnStatus.RUNNING } }
+    val turnIndexById = remember(turns) { turns.mapIndexed { idx, t -> t.turn.id to idx }.toMap() }
+
+    val compactionsAfterTurn = remember(compactions) {
+        compactions.groupBy { it.afterTurnId.orEmpty() }
+    }
+    val markersByTurn = remember(markers) {
+        markers.groupBy { it.turnId }
+    }
+    val leadingMarkers = remember(markersByTurn) { markersByTurn[""].orEmpty() }
+    val leadingCompactions = remember(compactionsAfterTurn) { compactionsAfterTurn[""].orEmpty() }
+    val orphanedMarkers = remember(markers, turnIndexById) {
+        markers.filter { it.turnId.isNotEmpty() && it.turnId !in turnIndexById }
+    }
+    val orphanedCompactions = remember(compactions, turnIndexById) {
+        compactions.filter { !it.afterTurnId.isNullOrEmpty() && it.afterTurnId !in turnIndexById }
+    }
+    val leadingMeta = remember(leadingMarkers, leadingCompactions) {
+        mergeTurnMetaChronologically(leadingMarkers, leadingCompactions)
+    }
+    val orphanedMeta = remember(orphanedMarkers, orphanedCompactions) {
+        mergeTurnMetaChronologically(orphanedMarkers, orphanedCompactions)
+    }
+    val leadingItemCount = if (leadingMeta.isNotEmpty()) 1 else 0
+    val lastSegmentKeyByTurn = remember(segments) {
+        segments.groupBy { it.turnId }.mapValues { (_, list) -> list.last().key }
+    }
+
+    val remoteBitmapCache = remember(sessionId) { mutableStateMapOf<String, ImageBitmap>() }
+    val batchById = remember(fileBatches) { fileBatches.associateBy { it.id } }
+
+    // Pixel-accurate bottom detection keyed on `listState` so session switches never read a stale closure!
+    val isAtBottom by remember(listState) {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            if (total <= 1) return@derivedStateOf true
+            val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf false
+            lastVisible.index >= total - 1 && (lastVisible.offset + lastVisible.size) <= info.viewportEndOffset + 72
+        }
+    }
+    var userPinnedAway by remember(sessionId) { mutableStateOf(false) }
+    var programmaticScrollInFlight by remember(sessionId) { mutableStateOf(false) }
+    var lastTurnCount by remember(sessionId) { mutableIntStateOf(turns.size) }
+
+    LaunchedEffect(sessionId, turns.size) {
+        if (turns.size > lastTurnCount) {
+            // User started a new turn -> resume auto-following the bottom smoothly
+            userPinnedAway = false
+        }
+        lastTurnCount = turns.size
+    }
+
+    // Read `listState.isScrollInProgress` strictly via `snapshotFlow` (never in composition),
+    // and ignore programmatic Jump-to-Latest flights so tapping the pill never re-pins mid-animation!
+    LaunchedEffect(listState, sessionId) {
+        snapshotFlow { listState.isScrollInProgress to isAtBottom }
+            .collect { (scrolling, atBottom) ->
+                if (scrolling && !atBottom && !programmaticScrollInFlight) {
+                    userPinnedAway = true
+                } else if (atBottom) {
+                    userPinnedAway = false
+                }
+            }
+    }
+
+    // Cold-open scroll-to-bottom once LazyColumn completes its first layout pass for this session
+    LaunchedEffect(sessionId) {
+        if (scrollToTurnId.isNullOrBlank()) {
+            val total = snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
+            if (!userPinnedAway) {
+                listState.scrollToItem(total - 1)
+            }
+        }
+    }
+
+    // Immediate first-frame upward-drag detection so streaming auto-scroll NEVER fights user scrolling back
+    val scrollPinConnection = remember(sessionId) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 4f) {
+                    userPinnedAway = true
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
+    // Auto-follow true bottom after each layout pass AND preserve bottom when IME shrinks viewport
+    val lastTurnStreaming = turns.lastOrNull()?.turn?.status == TurnStatus.RUNNING
+    val currentStreaming by rememberUpdatedState(lastTurnStreaming)
+
+    LaunchedEffect(sessionId, segments.size, compactions.size, markers.size) {
+        if (!userPinnedAway && segments.isNotEmpty()) {
+            val total = listState.layoutInfo.totalItemsCount
+            if (total > 0) {
+                listState.scrollToItem(total - 1)
+            }
+        }
+    }
+
+    LaunchedEffect(listState, sessionId) {
+        var prevViewportEnd = 0
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val lastVis = info.visibleItemsInfo.lastOrNull()
+            val overshoot = if (lastVis != null) (lastVis.offset + lastVis.size) - info.viewportEndOffset else 0
+            intArrayOf(info.totalItemsCount, lastVis?.index ?: -1, overshoot, info.viewportEndOffset)
+        }.collect { arr ->
+            val totalCount = arr[0]
+            val lastIdx = arr[1]
+            val overshoot = arr[2]
+            val viewportEnd = arr[3]
+            val viewportShrank = prevViewportEnd > 0 && viewportEnd in 1 until prevViewportEnd
+            prevViewportEnd = viewportEnd
+            if (!userPinnedAway && !listState.isScrollInProgress && totalCount > 1) {
+                val anchorIdx = totalCount - 1
+                val shouldFollow = (currentStreaming && (lastIdx < anchorIdx || overshoot > 4)) ||
+                    (viewportShrank && (lastIdx < anchorIdx || overshoot > 4))
+                if (shouldFollow) {
+                    listState.scrollToItem(anchorIdx)
+                }
+            }
+        }
+    }
+
+    // Deep-link search jump to specific turn
+    LaunchedEffect(scrollToTurnId, segments, leadingItemCount) {
+        if (!scrollToTurnId.isNullOrBlank()) {
+            val targetIdx = segments.indexOfFirst { it.turnId == scrollToTurnId }
+            if (targetIdx >= 0) {
+                userPinnedAway = true
+                listState.animateScrollToItem(leadingItemCount + targetIdx)
+            }
+            onScrolledToTurn()
+        }
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (todos != null && todos.todos.isNotEmpty()) {
+                SessionTodoBanner(todos = todos, sessionId = sessionId)
+            }
+
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .nestedScroll(scrollPinConnection)
+                    .imeNestedScroll(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (leadingMeta.isNotEmpty()) {
+                    item(key = "timeline_leading_meta") {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            leadingMeta.forEach { meta ->
+                                when (meta) {
+                                    is TurnMetaItem.Marker -> SessionMarkerDivider(marker = meta.marker)
+                                    is TurnMetaItem.Compaction -> CompactionCheckpointPill(
+                                        checkpoint = meta.checkpoint,
+                                        onInspect = { inspectedCompaction = meta.checkpoint },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                itemsIndexed(
+                    items = segments,
+                    key = { _, it -> it.key },
+                    contentType = { _, it -> it.contentTypeKey },
+                ) { idx, seg ->
+                    val prevSeg = segments.getOrNull(idx - 1)
+                    if (prevSeg != null) {
+                        val extraGap = when {
+                            seg.turnId != prevSeg.turnId -> 14.dp
+                            seg !is TimelineSegment.TurnFooter -> 4.dp
+                            else -> 0.dp
+                        }
+                        if (extraGap > 0.dp) {
+                            Spacer(Modifier.height(extraGap))
+                        }
+                    }
+                    when (seg) {
+                        is TimelineSegment.SingleItem -> {
+                            when (val item = seg.item) {
+                                is ConversationItem.UserMessage -> {
+                                    val tIdx = turnIndexById[seg.turnId] ?: -1
+                                    val laterTurns = if (tIdx >= 0) (turns.lastIndex - tIdx).coerceAtLeast(0) else 0
+                                    UserMessageCard(
+                                        turnId = seg.turnId,
+                                        item = item,
+                                        showToolbar = activeToolbarKey == item.id,
+                                        canRewind = onRewindTurn != null && !isAnyTurnRunning && laterTurns > 0,
+                                        remoteBitmapCache = remoteBitmapCache,
+                                        onLoadRemoteImage = onLoadRemoteImageDataUrl,
+                                        onToggleToolbar = {
+                                            activeToolbarKey = if (activeToolbarKey == item.id) null else item.id
+                                        },
+                                        onOpenLightbox = { lightboxImage = it },
+                                        onEdit = {
+                                            activeToolbarKey = null
+                                            editingTurn = seg.turnId to item.text
+                                        },
+                                        onRetry = {
+                                            activeToolbarKey = null
+                                            onRetryTurn(seg.turnId)
+                                        },
+                                        onRewind = {
+                                            activeToolbarKey = null
+                                            rewindCandidate = seg.turnId to laterTurns
+                                        },
+                                        onSelectText = {
+                                            activeToolbarKey = null
+                                            selectCopyText = item.text
+                                        },
+                                    )
+                                }
+                                is ConversationItem.AssistantMessage -> {
+                                    val tIdx = turnIndexById[seg.turnId] ?: -1
+                                    val laterTurns = if (tIdx >= 0) (turns.lastIndex - tIdx).coerceAtLeast(0) else 0
+                                    AssistantMessageCard(
+                                        turnId = seg.turnId,
+                                        item = item,
+                                        isStreaming = seg.turnRunning && item.completedAt == null,
+                                        renderMode = seg.renderMode,
+                                        markdownScale = markdownScale,
+                                        canRewind = onRewindTurn != null && !isAnyTurnRunning && laterTurns > 0,
+                                        onInspectThinking = { blockIndex ->
+                                            traceInspectorTarget = TraceInspectorTarget.SingleThinking(item.id, blockIndex)
+                                        },
+                                        onRetry = {
+                                            activeToolbarKey = null
+                                            onRetryTurn(seg.turnId)
+                                        },
+                                        onFork = {
+                                            activeToolbarKey = null
+                                            onForkSession()
+                                        },
+                                        onRewind = {
+                                            activeToolbarKey = null
+                                            rewindCandidate = seg.turnId to laterTurns
+                                        },
+                                        onSelectText = { fullText ->
+                                            activeToolbarKey = null
+                                            selectCopyText = fullText
+                                        },
+                                    )
+                                }
+                                is ConversationItem.ToolCall -> ToolTracePill(
+                                    tool = item,
+                                    fileBatch = item.fileBatchId?.let { batchById[it] },
+                                    showSensitivePlaintext = showSensitivePlaintext,
+                                    onDecryptSensitive = onDecryptSensitive,
+                                    onUndoFileBatch = onUndoFileBatch,
+                                    onInspect = {
+                                        traceInspectorTarget = TraceInspectorTarget.SingleTool(item.id)
+                                    },
+                                )
+                                is ConversationItem.PlanProposal -> PlanProposalTimelineCard(
+                                    item = item,
+                                    markdownScale = markdownScale,
+                                )
+                                is ConversationItem.ExecutorMessage -> ExecutorMessageCard(
+                                    item = item,
+                                    markdownScale = markdownScale,
+                                )
+                                is ConversationItem.ExecutorActivity -> ExecutorActivityPill(
+                                    item = item,
+                                    onInspect = {
+                                        traceInspectorTarget = TraceInspectorTarget.SingleExecutorActivity(item.id)
+                                    },
+                                )
+                                is ConversationItem.UnknownItem -> UnknownItemCard(item = item)
+                            }
+                        }
+                        is TimelineSegment.Trace -> TraceSegmentPill(
+                            segment = seg,
+                            batchById = batchById,
+                            showSensitivePlaintext = showSensitivePlaintext,
+                            onDecryptSensitive = onDecryptSensitive,
+                            onUndoFileBatch = onUndoFileBatch,
+                            onInspect = {
+                                traceInspectorTarget = TraceInspectorTarget.SegmentTrace(seg.key)
+                            },
+                        )
+                        is TimelineSegment.TurnFooter -> TurnFooterView(
+                            entry = seg.entry,
+                            showStatusNotice = seg.showStatusNotice,
+                            telemetry = seg.telemetry,
+                        )
+                    }
+                    if (lastSegmentKeyByTurn[seg.turnId] == seg.key) {
+                        val turnMeta = mergeTurnMetaChronologically(
+                            markers = markersByTurn[seg.turnId].orEmpty(),
+                            compactions = compactionsAfterTurn[seg.turnId].orEmpty(),
+                        )
+                        turnMeta.forEach { meta ->
+                            Spacer(Modifier.height(6.dp))
+                            when (meta) {
+                                is TurnMetaItem.Marker -> SessionMarkerDivider(marker = meta.marker)
+                                is TurnMetaItem.Compaction -> CompactionCheckpointPill(
+                                    checkpoint = meta.checkpoint,
+                                    onInspect = { inspectedCompaction = meta.checkpoint },
+                                )
+                            }
+                        }
+                    }
+                }
+                if (orphanedMeta.isNotEmpty()) {
+                    item(key = "timeline_orphaned_meta") {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            orphanedMeta.forEach { meta ->
+                                when (meta) {
+                                    is TurnMetaItem.Marker -> SessionMarkerDivider(marker = meta.marker)
+                                    is TurnMetaItem.Compaction -> CompactionCheckpointPill(
+                                        checkpoint = meta.checkpoint,
+                                        onInspect = { inspectedCompaction = meta.checkpoint },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                // Trailing 1dp bottom sentinel so bottom auto-follow aligns cleanly
+                item(key = "timeline_bottom_anchor") {
+                    Spacer(Modifier.height(1.dp))
+                }
+            }
+        }
+
+        // Jump-to-latest floating pill when scrolled up (with live streaming cue while generating)
+        AnimatedVisibility(
+            visible = userPinnedAway && !isAtBottom && segments.isNotEmpty(),
+            enter = fadeIn() + scaleIn(initialScale = 0.85f),
+            exit = fadeOut() + scaleOut(targetScale = 0.85f),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 12.dp),
+        ) {
+            val jumpInteraction = remember { MutableInteractionSource() }
+            Surface(
+                onClick = {
+                    haptics.click()
+                    userPinnedAway = false
+                    scope.launch {
+                        programmaticScrollInFlight = true
+                        try {
+                            val total = listState.layoutInfo.totalItemsCount
+                            if (total > 0) listState.animateScrollToItem(total - 1)
+                        } finally {
+                            programmaticScrollInFlight = false
+                        }
+                    }
+                },
+                interactionSource = jumpInteraction,
+                shape = CircleShape,
+                color = cs.primaryContainer,
+                contentColor = cs.onPrimaryContainer,
+                tonalElevation = 6.dp,
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .heightIn(min = 44.dp)
+                    .sokamiPressScale(jumpInteraction, reducedMotion = reducedMotion),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    if (isAnyTurnRunning) {
+                        SokamiCircularWavyProgress(size = 14.dp, color = cs.onPrimaryContainer)
+                    } else {
+                        Icon(SokamiIcons.ArrowDown, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
+                    Text(stringResource(R.string.chat_scroll_bottom), style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+    }
+
+    // Select-Text Modal Sheet
+    if (selectCopyText != null) {
+        SokamiModalBottomSheet(onDismissRequest = { selectCopyText = null }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(stringResource(R.string.chat_select_copy_title), style = MaterialTheme.typography.titleMedium)
+                SelectionContainer {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = sheetBodyMaxHeight)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        Text(selectCopyText!!, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+
+    // Edit & Resend User Turn Modal Sheet
+    editingTurn?.let { (turnId, originalText) ->
+        val editState = rememberTextFieldState(originalText)
+        val editFocusRequester = remember(turnId) { FocusRequester() }
+        LaunchedEffect(turnId) {
+            try {
+                editFocusRequester.requestFocus()
+            } catch (_: Throwable) {
+                // Sheet attaching
+            }
+        }
+        SokamiModalBottomSheet(onDismissRequest = { editingTurn = null }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(stringResource(R.string.chat_edit_turn_title), style = MaterialTheme.typography.titleMedium)
+                SokamiTonalTextField(
+                    state = editState,
+                    singleLine = false,
+                    minHeight = 120.dp,
+                    containerColor = LocalSokamiColors.current.cardSurface,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                    focusRequester = editFocusRequester,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                ) {
+                    SokamiOutlinedButton(onClick = { editingTurn = null }) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                    SokamiPrimaryButton(
+                        enabled = editState.text.isNotBlank(),
+                        onClick = {
+                            val updated = editState.text.toString().trim()
+                            editingTurn = null
+                            if (updated.isNotEmpty()) onEditTurn(turnId, updated)
+                        },
+                    ) {
+                        Text(stringResource(R.string.composer_send))
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+
+    // Pinch-to-Zoom Image Lightbox Dialog
+    lightboxImage?.let { bmp ->
+        ImageLightboxDialog(bitmap = bmp, onDismiss = { lightboxImage = null })
+    }
+
+    // Rewind Confirmation Dialog
+    rewindCandidate?.let { (turnId, laterCount) ->
+        SokamiExpressiveDialog(
+            onDismissRequest = { if (!isRewinding) rewindCandidate = null },
+            title = stringResource(R.string.chat_rewind_title),
+            body = stringResource(R.string.chat_rewind_body, laterCount),
+            icon = SokamiIcons.Undo,
+            destructive = true,
+            confirmLabel = stringResource(R.string.chat_rewind_confirm),
+            dismissLabel = stringResource(R.string.action_cancel),
+            onConfirm = {
+                if (!isRewinding) {
+                    isRewinding = true
+                    rewindCandidate = null
+                    scope.launch {
+                        try {
+                            onRewindTurn?.invoke(turnId)
+                        } finally {
+                            isRewinding = false
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    // Compaction Checkpoint Detail Modal Sheet
+    inspectedCompaction?.let { cmp ->
+        val intFmt = remember { NumberFormat.getIntegerInstance() }
+        SokamiModalBottomSheet(onDismissRequest = { inspectedCompaction = null }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SokamiShapeBadge(
+                        icon = if (cmp.status == "failed") SokamiIcons.Warning else SokamiIcons.Compact,
+                        shape = SokamiShapes.CookieBadge,
+                        containerColor = if (cmp.status == "failed") LocalSokamiColors.current.dangerBg else cs.secondaryContainer,
+                        contentColor = if (cmp.status == "failed") LocalSokamiColors.current.danger else cs.onSecondaryContainer,
+                        size = 38.dp,
+                        iconSize = 18.dp,
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = when {
+                                cmp.status == "failed" -> stringResource(R.string.timeline_compaction_failed)
+                                cmp.trigger == "manual" -> stringResource(R.string.timeline_compaction_title)
+                                else -> stringResource(R.string.timeline_compaction_auto)
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (cmp.tokensBefore != null && cmp.tokensAfter != null) {
+                            Text(
+                                text = stringResource(
+                                    R.string.timeline_compaction_tokens_fmt,
+                                    intFmt.format(cmp.tokensBefore),
+                                    intFmt.format(cmp.tokensAfter),
+                                ),
+                                style = MaterialTheme.typography.labelSmall.tabularNums(),
+                                color = cs.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                if (!cmp.error.isNullOrBlank()) {
+                    Text(
+                        text = cmp.error!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LocalSokamiColors.current.danger,
+                    )
+                }
+                if (cmp.summary.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = sheetBodyMaxHeight)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        SokamiMarkdown(
+                            text = cmp.summary,
+                            scale = markdownScale,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+        }
+    }
+
+    // Native MD3E 1.6 Trace Inspector ModalBottomSheet (live-bound to `segments` for real-time updates)
+    traceInspectorTarget?.let { target ->
+        val resolvedSteps = remember(target, segments, batchById) {
+            when (target) {
+                is TraceInspectorTarget.SegmentTrace -> {
+                    val seg = segments.firstOrNull { it is TimelineSegment.Trace && it.key == target.segmentKey } as? TimelineSegment.Trace
+                    if (seg != null) flattenTraceSteps(seg.entries, seg.turnRunning, batchById) else emptyList()
+                }
+                is TraceInspectorTarget.SingleThinking -> {
+                    val seg = segments.firstOrNull { it is TimelineSegment.SingleItem && it.item.id == target.itemId } as? TimelineSegment.SingleItem
+                    val msg = seg?.item as? ConversationItem.AssistantMessage
+                    val block = msg?.blocks?.getOrNull(target.blockIndex) as? AssistantBlock.Thinking
+                    if (msg != null && block != null) {
+                        listOf(
+                            TraceSheetStep.Thinking(
+                                id = "think_${msg.id}_${target.blockIndex}",
+                                block = block,
+                                startedAt = msg.startedAt,
+                                isRunning = seg.turnRunning && isThinkingInProgress(msg, block, target.blockIndex),
+                            ),
+                        )
+                    } else {
+                        emptyList()
+                    }
+                }
+                is TraceInspectorTarget.SingleTool -> {
+                    val seg = segments.firstOrNull { it is TimelineSegment.SingleItem && it.item.id == target.itemId } as? TimelineSegment.SingleItem
+                    val tool = seg?.item as? ConversationItem.ToolCall
+                    if (tool != null) {
+                        listOf(TraceSheetStep.Tool(tool = tool, fileBatch = tool.fileBatchId?.let { batchById[it] }))
+                    } else {
+                        emptyList()
+                    }
+                }
+                is TraceInspectorTarget.SingleExecutorActivity -> {
+                    val seg = segments.firstOrNull { it is TimelineSegment.SingleItem && it.item.id == target.itemId } as? TimelineSegment.SingleItem
+                    val exec = seg?.item as? ConversationItem.ExecutorActivity
+                    if (exec != null) listOf(TraceSheetStep.ExecutorActivity(exec)) else emptyList()
+                }
+            }
+        }
+        val totalDurationMs = remember(target, segments) {
+            when (target) {
+                is TraceInspectorTarget.SegmentTrace -> {
+                    (segments.firstOrNull { it is TimelineSegment.Trace && it.key == target.segmentKey } as? TimelineSegment.Trace)
+                        ?.summary?.totalDurationMs ?: 0L
+                }
+                else -> 0L
+            }
+        }
+        val errorCount = remember(resolvedSteps) { resolvedSteps.count { it.isError } }
+
+        if (resolvedSteps.isNotEmpty()) {
+            TraceInspectorBottomSheet(
+                sheetKey = target.sheetKey,
+                steps = resolvedSteps,
+                totalDurationMs = totalDurationMs,
+                errorCount = errorCount,
+                markdownScale = markdownScale,
+                showSensitivePlaintext = showSensitivePlaintext,
+                onDecryptSensitive = onDecryptSensitive,
+                onUndoFileBatch = onUndoFileBatch,
+                onDismiss = { traceInspectorTarget = null },
+            )
+        } else {
+            LaunchedEffect(target) { traceInspectorTarget = null }
+        }
+    }
+}
+

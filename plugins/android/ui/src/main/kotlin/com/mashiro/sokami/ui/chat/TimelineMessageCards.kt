@@ -1,0 +1,652 @@
+package com.mashiro.sokami.ui.chat
+
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import com.mashiro.sokami.ui.theme.LocalReducedMotion
+import com.mashiro.sokami.ui.theme.SokamiMotion
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.mashiro.sokami.core.AssistantBlock
+import com.mashiro.sokami.core.CompactionCheckpoint
+import com.mashiro.sokami.core.ConversationItem
+import com.mashiro.sokami.core.FileOpBatch
+import com.mashiro.sokami.core.InterruptReason
+import com.mashiro.sokami.core.PermissionMode
+import com.mashiro.sokami.core.SensitiveMeta
+import com.mashiro.sokami.core.SessionMarker
+import com.mashiro.sokami.core.SessionTodoState
+import com.mashiro.sokami.core.TodoStatus
+import com.mashiro.sokami.core.ToolCallPhase
+import com.mashiro.sokami.core.ToolCallStatus
+import com.mashiro.sokami.core.TurnEntry
+import com.mashiro.sokami.core.TurnStatus
+import com.mashiro.sokami.core.UserMessageDelivery
+import com.mashiro.sokami.ui.R
+import com.mashiro.sokami.ui.kit.SokamiCircularWavyProgress
+import com.mashiro.sokami.ui.kit.SokamiExpressiveDialog
+import com.mashiro.sokami.ui.kit.SokamiExpressiveMenu
+import com.mashiro.sokami.ui.kit.SokamiFloatingToolbar
+import com.mashiro.sokami.ui.kit.SokamiIconButton
+import com.mashiro.sokami.ui.kit.SokamiIcons
+import com.mashiro.sokami.ui.kit.SokamiLinearWavyProgress
+import com.mashiro.sokami.ui.kit.SokamiMenuAction
+import com.mashiro.sokami.ui.kit.SokamiMenuGroup
+import com.mashiro.sokami.ui.kit.SokamiModalBottomSheet
+import com.mashiro.sokami.ui.kit.SokamiOutlinedButton
+import com.mashiro.sokami.ui.kit.SokamiPrimaryButton
+import com.mashiro.sokami.ui.kit.SokamiSegmentedRow
+import com.mashiro.sokami.ui.kit.SokamiShapeBadge
+import com.mashiro.sokami.ui.kit.SokamiShapes
+import com.mashiro.sokami.ui.kit.SokamiStatusPill
+import com.mashiro.sokami.ui.kit.SokamiTonalButton
+import com.mashiro.sokami.ui.kit.SokamiTonalIconButton
+import com.mashiro.sokami.ui.kit.SokamiTonalTextField
+import com.mashiro.sokami.ui.kit.SokamiTracePill
+import com.mashiro.sokami.ui.markdown.JsonTreeView
+import com.mashiro.sokami.ui.markdown.SokamiMarkdown
+import com.mashiro.sokami.ui.markdown.UnifiedDiffView
+import com.mashiro.sokami.ui.markdown.copyToClipboard
+import com.mashiro.sokami.ui.theme.LocalSokamiColors
+import com.mashiro.sokami.ui.theme.LocalSokamiHaptics
+import com.mashiro.sokami.ui.theme.SokamiMonoFontFamily
+import com.mashiro.sokami.ui.theme.SyncDialogSystemBars
+import com.mashiro.sokami.ui.theme.tabularNums
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import java.text.NumberFormat
+import java.util.Locale
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun UserMessageCard(
+    turnId: String,
+    item: ConversationItem.UserMessage,
+    showToolbar: Boolean,
+    canRewind: Boolean,
+    remoteBitmapCache: MutableMap<String, ImageBitmap>,
+    onLoadRemoteImage: suspend (String) -> Result<String>,
+    onToggleToolbar: () -> Unit,
+    onOpenLightbox: (ImageBitmap) -> Unit,
+    onEdit: () -> Unit,
+    onRetry: () -> Unit,
+    onRewind: () -> Unit,
+    onSelectText: () -> Unit,
+) {
+    val context = LocalContext.current
+    val cs = MaterialTheme.colorScheme
+    val semantic = LocalSokamiColors.current
+    val haptics = LocalSokamiHaptics.current
+    val scope = rememberCoroutineScope()
+    val isLong = remember(item.text) { item.text.count { it == '\n' } >= 10 || item.text.length > 650 }
+    var expanded by remember(item.id) { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        // Inline local image attachments (with non-empty base64) + lazy local/remote attachment refs
+        val inlineImages = remember(item.attachments) {
+            item.attachments.filter { it.isImage && it.base64Data.isNotBlank() }
+        }
+        val inlineIds = remember(inlineImages) { inlineImages.mapTo(HashSet()) { it.id } }
+        val lazyImgRefs = remember(item.attachmentRefs, inlineIds) {
+            item.attachmentRefs.filter { it.isImage && !it.resourceId.isNullOrBlank() && it.id !in inlineIds }
+        }
+        if (inlineImages.isNotEmpty() || lazyImgRefs.isNotEmpty()) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                inlineImages.forEach { att ->
+                    val thumb by rememberBase64Thumbnail(att.id, att.base64Data, maxDimPx = 256)
+                    val bmp = thumb
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = att.filename,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(104.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .border(0.5.dp, semantic.border, RoundedCornerShape(18.dp))
+                                .clickable {
+                                    haptics.click()
+                                    scope.launch {
+                                        val full = AttachmentBitmapPool.getOrDecodeBase64(
+                                            "full:${att.id}",
+                                            att.base64Data,
+                                            maxDimPx = 2048,
+                                        ) ?: bmp
+                                        onOpenLightbox(full)
+                                    }
+                                },
+                        )
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = cs.surfaceContainerHigh,
+                            modifier = Modifier.size(104.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                SokamiCircularWavyProgress(size = 24.dp)
+                            }
+                        }
+                    }
+                }
+                lazyImgRefs.forEach { ref ->
+                    val resId = ref.resourceId!!
+                    var retryAttempt by remember(resId) { mutableIntStateOf(0) }
+                    val thumbState by rememberResourceThumbnailState(
+                        resourceId = resId,
+                        retryKey = retryAttempt,
+                        maxDimPx = 256,
+                        onLoadDataUrl = onLoadRemoteImage,
+                    )
+                    val cached = (thumbState as? ResourceImageLoadState.Ready)?.bitmap ?: remoteBitmapCache[resId]
+                    when {
+                        cached != null -> {
+                            Image(
+                                bitmap = cached,
+                                contentDescription = ref.filename,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(104.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .border(0.5.dp, semantic.border, RoundedCornerShape(18.dp))
+                                    .clickable {
+                                        haptics.click()
+                                        onOpenLightbox(cached)
+                                        scope.launch {
+                                            val full = AttachmentBitmapPool.getOrLoadDataUrl(
+                                                "full:$resId",
+                                                maxDimPx = 2048,
+                                            ) { onLoadRemoteImage(resId) }
+                                            if (full != null) onOpenLightbox(full)
+                                        }
+                                    },
+                            )
+                        }
+                        thumbState is ResourceImageLoadState.Failed -> {
+                            Surface(
+                                onClick = {
+                                    haptics.click()
+                                    retryAttempt++
+                                },
+                                shape = RoundedCornerShape(18.dp),
+                                color = cs.surfaceContainerHigh,
+                                border = BorderStroke(0.5.dp, semantic.danger.copy(alpha = 0.35f)),
+                                modifier = Modifier.size(104.dp),
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxSize().padding(8.dp),
+                                    verticalArrangement = Arrangement.Center,
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Icon(SokamiIcons.Refresh, contentDescription = null, tint = semantic.danger, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = stringResource(R.string.image_load_failed),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cs.onSurfaceVariant,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                        else -> {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = cs.surfaceContainerHigh,
+                                modifier = Modifier.size(104.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    SokamiCircularWavyProgress(size = 24.dp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (item.text.isNotBlank() || item.attachmentCount > 0) {
+            val bubbleShape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 6.dp)
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                val bubbleMaxWidth = (maxWidth * 0.82f).coerceAtMost(540.dp)
+                val reducedMotion = LocalReducedMotion.current
+                Surface(
+                    shape = bubbleShape,
+                    color = cs.primaryContainer,
+                    contentColor = cs.onPrimaryContainer,
+                    modifier = Modifier
+                        .widthIn(max = bubbleMaxWidth)
+                        .clip(bubbleShape)
+                        .combinedClickable(
+                            onClick = {
+                                haptics.click()
+                                onToggleToolbar()
+                            },
+                            onLongClick = {
+                                haptics.longPress()
+                                onToggleToolbar()
+                            },
+                        ),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .padding(horizontal = 15.dp, vertical = 11.dp)
+                            .animateContentSize(SokamiMotion.satinSpatial(reducedMotion)),
+                    ) {
+                        if (item.delivery != UserMessageDelivery.NORMAL) {
+                            Text(
+                                text = stringResource(
+                                    if (item.delivery == UserMessageDelivery.STEER) R.string.delivery_steer else R.string.delivery_queue,
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onPrimaryContainer.copy(alpha = 0.86f),
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(bottom = 3.dp),
+                            )
+                        }
+                        if (item.text.isNotBlank()) {
+                            Text(
+                                text = item.text,
+                                style = MaterialTheme.typography.bodyLarge,
+                                maxLines = if (isLong && !expanded) 8 else Int.MAX_VALUE,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (isLong) {
+                            Text(
+                                text = stringResource(if (expanded) R.string.chat_show_less else R.string.chat_show_more),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.onPrimaryContainer,
+                                modifier = Modifier
+                                    .padding(top = 5.dp)
+                                    .clickable {
+                                        haptics.click()
+                                        expanded = !expanded
+                                    },
+                            )
+                        }
+                        if (item.attachmentCount > 0 && inlineImages.isEmpty() && lazyImgRefs.isEmpty()) {
+                            Text(
+                                text = stringResource(R.string.user_attachments_count, item.attachmentCount),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onPrimaryContainer.copy(alpha = 0.78f),
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = showToolbar) {
+            SokamiFloatingToolbar(expanded = true) {
+                SokamiIconButton(
+                    onClick = {
+                        haptics.confirm()
+                        copyToClipboard(context, "sokami_msg", item.text)
+                        onToggleToolbar()
+                    },
+                    hapticClick = false,
+                ) {
+                    Icon(SokamiIcons.Copy, contentDescription = stringResource(R.string.action_copy), modifier = Modifier.size(18.dp))
+                }
+                SokamiIconButton(onClick = onEdit) {
+                    Icon(SokamiIcons.Edit, contentDescription = stringResource(R.string.chat_action_edit), modifier = Modifier.size(18.dp))
+                }
+                SokamiIconButton(onClick = onRetry) {
+                    Icon(SokamiIcons.Refresh, contentDescription = stringResource(R.string.action_retry), modifier = Modifier.size(18.dp))
+                }
+                if (canRewind) {
+                    SokamiIconButton(onClick = onRewind) {
+                        Icon(SokamiIcons.Undo, contentDescription = stringResource(R.string.chat_action_rewind), modifier = Modifier.size(18.dp))
+                    }
+                }
+                SokamiIconButton(onClick = onSelectText) {
+                    Icon(SokamiIcons.SelectText, contentDescription = stringResource(R.string.chat_action_select), modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun AssistantMessageCard(
+    turnId: String,
+    item: ConversationItem.AssistantMessage,
+    isStreaming: Boolean,
+    renderMode: TraceItemRenderMode,
+    markdownScale: Float,
+    canRewind: Boolean,
+    onInspectThinking: (blockIndex: Int) -> Unit,
+    onRetry: () -> Unit,
+    onFork: () -> Unit,
+    onRewind: () -> Unit,
+    onSelectText: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val cs = MaterialTheme.colorScheme
+    val semantic = LocalSokamiColors.current
+    val haptics = LocalSokamiHaptics.current
+
+    val firstTextIdx = remember(item.blocks) {
+        item.blocks.indices.firstOrNull { idx -> isVisibleTextBlock(item, item.blocks[idx], idx) } ?: -1
+    }
+    val startIndex = if (renderMode == TraceItemRenderMode.WITHOUT_LEADING_THINKING && firstTextIdx >= 0) firstTextIdx else 0
+    val fullText = remember(item.blocks, startIndex) {
+        item.blocks.drop(startIndex).filterIsInstance<AssistantBlock.Text>().joinToString("\n\n") { it.text }.trim()
+    }
+    var copied by remember(item.id) { mutableStateOf(false) }
+    var moreMenuOpen by remember(item.id) { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(2_000L)
+            copied = false
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        // Retry notice banner
+        item.retrying?.let { r ->
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = semantic.warningBg,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = stringResource(R.string.retrying_label, r.attempt, r.maxAttempts, r.errorCode),
+                        style = MaterialTheme.typography.labelMedium.tabularNums(),
+                        color = semantic.warning,
+                    )
+                    SokamiLinearWavyProgress(color = semantic.warning)
+                }
+            }
+        }
+
+        // Render Thinking (MD3E pill) + Text blocks in order
+        item.blocks.forEachIndexed { idx, block ->
+            if (idx < startIndex) return@forEachIndexed
+            when (block) {
+                is AssistantBlock.Thinking -> {
+                    if (isVisibleThinkingBlock(item, block, idx)) {
+                        val isThinkingLive = isStreaming && isThinkingInProgress(item, block, idx)
+                        ThinkingTracePill(
+                            block = block,
+                            startedAt = item.startedAt,
+                            isLive = isThinkingLive,
+                            onInspect = { onInspectThinking(idx) },
+                        )
+                    }
+                }
+                is AssistantBlock.Text -> {
+                    if (block.text.isNotBlank()) {
+                        SokamiMarkdown(
+                            text = block.text,
+                            streaming = isStreaming && idx == item.blocks.lastIndex,
+                            scale = markdownScale,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+                is AssistantBlock.ToolCallRef -> Unit
+            }
+        }
+
+        // Quiet waiting indicator before first token arrives (no boxy card)
+        AnimatedVisibility(
+            visible = isStreaming && item.blocks.isEmpty(),
+            enter = fadeIn(),
+            exit = fadeOut(),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(vertical = 2.dp),
+            ) {
+                SokamiCircularWavyProgress(size = 15.dp)
+                Text(
+                    text = stringResource(R.string.chat_thinking_in_progress),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                )
+            }
+        }
+
+        // Model error card
+        AnimatedVisibility(
+            visible = item.error != null,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            item.error?.let { err ->
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = semantic.dangerBg,
+                    border = BorderStroke(1.dp, semantic.danger.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(err.code, style = MaterialTheme.typography.labelMedium, color = semantic.danger, fontWeight = FontWeight.Bold)
+                        Text(err.message, style = MaterialTheme.typography.bodySmall, color = cs.onSurface)
+                    }
+                }
+            }
+        }
+
+        // Persistent low-noise bottom action row on completed assistant replies (optically flush with prose edge)
+        val reducedMotion = LocalReducedMotion.current
+        AnimatedVisibility(
+            visible = !isStreaming && fullText.isNotEmpty(),
+            enter = fadeIn(SokamiMotion.quickFloat(reducedMotion)),
+            exit = fadeOut(SokamiMotion.quickFloat(reducedMotion)),
+        ) {
+            val actionTint = cs.onSurfaceVariant.copy(alpha = 0.78f)
+            val forkLabel = stringResource(R.string.chat_action_fork)
+            val rewindLabel = stringResource(R.string.chat_action_rewind)
+            Row(
+                modifier = Modifier.offset(x = (-12).dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(0.dp),
+            ) {
+                SokamiIconButton(
+                    onClick = {
+                        haptics.confirm()
+                        if (copyToClipboard(context, "sokami_reply", fullText)) {
+                            copied = true
+                        }
+                    },
+                    hapticClick = false,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    AnimatedContent(
+                        targetState = copied,
+                        transitionSpec = {
+                            (fadeIn(SokamiMotion.quickFloat(reducedMotion)) + scaleIn(initialScale = 0.8f)) togetherWith
+                                fadeOut(SokamiMotion.quickFloat(reducedMotion))
+                        },
+                        label = "replyCopyIcon",
+                    ) { isCopied ->
+                        Icon(
+                            imageVector = if (isCopied) SokamiIcons.Check else SokamiIcons.Copy,
+                            contentDescription = stringResource(R.string.action_copy),
+                            tint = if (isCopied) semantic.success else actionTint,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
+                SokamiIconButton(
+                    onClick = onRetry,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        imageVector = SokamiIcons.Refresh,
+                        contentDescription = stringResource(R.string.action_retry),
+                        tint = actionTint,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+                SokamiIconButton(
+                    onClick = { onSelectText(fullText) },
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        imageVector = SokamiIcons.SelectText,
+                        contentDescription = stringResource(R.string.chat_action_select),
+                        tint = actionTint,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+                Box {
+                    SokamiIconButton(
+                        onClick = { moreMenuOpen = true },
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        Icon(
+                            imageVector = SokamiIcons.MoreVert,
+                            contentDescription = stringResource(R.string.chat_action_more),
+                            tint = actionTint,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                    SokamiExpressiveMenu(
+                        expanded = moreMenuOpen,
+                        onDismissRequest = { moreMenuOpen = false },
+                        groups = listOf(
+                            SokamiMenuGroup(
+                                actions = buildList {
+                                    add(
+                                        SokamiMenuAction(
+                                            label = forkLabel,
+                                            icon = SokamiIcons.Fork,
+                                            onClick = onFork,
+                                        ),
+                                    )
+                                    if (canRewind) {
+                                        add(
+                                            SokamiMenuAction(
+                                                label = rewindLabel,
+                                                icon = SokamiIcons.Undo,
+                                                destructive = true,
+                                                onClick = onRewind,
+                                            ),
+                                        )
+                                    }
+                                },
+                            ),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ---- Official MD3E 1.6 Mobile Trace Pills & Full-Width ModalBottomSheet Inspector ----
+

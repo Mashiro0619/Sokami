@@ -1,0 +1,96 @@
+package com.mashiro.sokami.ui.navigation
+
+import com.mashiro.sokami.core.BackendKind
+import com.mashiro.sokami.core.ChatAttachment
+import com.mashiro.sokami.core.ModelConfig
+import com.mashiro.sokami.core.PermissionMode
+import com.mashiro.sokami.core.QueueMode
+import com.mashiro.sokami.core.ReasoningLevel
+import com.mashiro.sokami.core.SearchHit
+import com.mashiro.sokami.core.SessionBackend
+import com.mashiro.sokami.core.WorkspaceFileItem
+import com.mashiro.sokami.ui.settings.SettingsSection
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+
+/** Pending per-backend options before a fresh draft session is materialized on first send. */
+data class PendingNewSessionDraft(
+    val modelId: String? = null,
+    val reasoning: ReasoningLevel = ReasoningLevel.OFF,
+    val projectId: String? = null,
+    val permissionMode: PermissionMode? = null,
+)
+
+/** One-shot UI effects emitted by the shell controller (surviving rotation without stale flags). */
+sealed interface ShellUiEffect {
+    data class ToastMessage(val message: String) : ShellUiEffect
+    data class OpenSettings(val section: SettingsSection) : ShellUiEffect
+    data class RestoreComposerText(
+        val backendKind: BackendKind,
+        val sessionId: String?,
+        val text: String,
+    ) : ShellUiEffect
+}
+
+/**
+ * UI-module boundary contract implemented by `:app`'s `MainShellViewModel`.
+ * Moves draft persistence serialization, uninterruptible send/create orchestration, debounced search,
+ * and workspace `@mention` indexing out of Compose composition scopes so configuration changes
+ * (screen rotation, folding) never cancel sends or corrupt drafts.
+ */
+interface SokamiShellController {
+    val searchHits: StateFlow<List<SearchHit>>
+    val workspaceFilesCache: StateFlow<List<WorkspaceFileItem>>
+    val pendingNewSessionByBackend: StateFlow<Map<BackendKind, PendingNewSessionDraft>>
+    val effects: SharedFlow<ShellUiEffect>
+
+    fun onSearchQueryChanged(backend: SessionBackend, query: String)
+
+    fun clearSearchHits()
+
+    fun refreshWorkspaceFilesForMentions(backend: SessionBackend, backendKind: BackendKind)
+
+    fun updatePendingNewSession(
+        backendKind: BackendKind,
+        transform: (PendingNewSessionDraft) -> PendingNewSessionDraft,
+    )
+
+    /**
+     * Serializes departing draft save (`NonCancellable`) and arriving draft load via a Mutex + generation counter,
+     * completely preventing fast `A -> B -> C` switches from wiping B's draft or pasting stale text into C.
+     */
+    fun transitionDraftTarget(
+        nextKind: BackendKind,
+        nextSessionId: String?,
+        nextBackend: SessionBackend,
+        departingText: String,
+        onClearComposerBeforeSuspend: () -> Unit,
+        onDraftLoaded: (BackendKind, String?, String) -> Unit,
+    )
+
+    fun saveCurrentDraft(
+        backendKind: BackendKind,
+        sessionId: String?,
+        backend: SessionBackend,
+        text: String,
+    )
+
+    fun enterNewSessionDraft(
+        originKind: BackendKind,
+        backend: SessionBackend,
+        departingText: String,
+        projectId: String?,
+        forceEnterDraft: Boolean,
+        onClearComposerAndAttachments: () -> Unit,
+    )
+
+    fun sendOrCreateAndSend(
+        originKind: BackendKind,
+        backend: SessionBackend,
+        text: String,
+        queueMode: QueueMode?,
+        effectiveModel: ModelConfig?,
+        baseAttachments: List<ChatAttachment>,
+        onConsumeAttachments: (BackendKind, String?, List<String>) -> Unit,
+    )
+}
