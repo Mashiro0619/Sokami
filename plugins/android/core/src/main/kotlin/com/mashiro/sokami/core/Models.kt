@@ -318,14 +318,23 @@ data class RetryNotice(
 )
 
 sealed interface AssistantBlock {
-    data class Text(val text: String) : AssistantBlock
+    data class Text(val content: MessageText) : AssistantBlock {
+        constructor(text: String) : this(MessageText.of(text))
+        val text: String get() = content.toString()
+    }
     data class Thinking(
-        val text: String,
+        val content: MessageText,
         val redacted: Boolean = false,
         val durationMs: Long? = null,
         val signature: String? = null,
         val redactedData: String? = null,
-    ) : AssistantBlock
+    ) : AssistantBlock {
+        constructor(
+            text: String, redacted: Boolean = false, durationMs: Long? = null,
+            signature: String? = null, redactedData: String? = null,
+        ) : this(MessageText.of(text), redacted, durationMs, signature, redactedData)
+        val text: String get() = content.toString()
+    }
     data class ToolCallRef(
         val id: String,
         val name: String,

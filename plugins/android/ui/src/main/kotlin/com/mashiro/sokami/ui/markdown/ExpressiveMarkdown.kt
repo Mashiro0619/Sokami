@@ -46,6 +46,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import com.mashiro.sokami.core.MessageText
+import kotlinx.collections.immutable.persistentListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -239,7 +241,9 @@ fun splitStableMarkdownPrefix(markdown: String): Pair<String, String> {
  * Because the split is identical during and after streaming, completed blocks stay 100% immutable
  * (hitting `remember(blockText)` cache with zero re-parse and zero teardown jump when streaming ends).
  */
-fun splitTopLevelMarkdownBlocks(markdown: String): List<String> {
+fun splitTopLevelMarkdownBlocks(markdown: String): List<String> = splitMarkdownBlocks(markdown, null)
+
+private fun splitMarkdownBlocks(markdown: String, starts: MutableList<Int>?): List<String> {
     if (markdown.isEmpty()) return emptyList()
     val blocks = ArrayList<String>()
     val cur = StringBuilder()
@@ -247,16 +251,23 @@ fun splitTopLevelMarkdownBlocks(markdown: String): List<String> {
     var fenceChar = '`'
     var fenceLen = 0
     var prevNonBlank = ""
+    var start = 0
+    var offset = 0
 
     fun flushCurrent() {
         val text = cur.toString().trim('\n', '\r')
-        if (text.isNotEmpty()) blocks.add(text)
+        if (text.isNotEmpty()) {
+            blocks.add(text)
+            starts?.add(start)
+        }
         cur.setLength(0)
     }
 
     val lines = markdown.split('\n')
     for (i in lines.indices) {
         val line = lines[i]
+        if (cur.isEmpty()) start = offset
+        offset += line.length + 1
         val trimmed = line.trimStart()
         if (!inFence) {
             val opened = parseOpeningFence(trimmed)
@@ -289,6 +300,30 @@ fun splitTopLevelMarkdownBlocks(markdown: String): List<String> {
     }
     flushCurrent()
     return blocks
+}
+
+/** Keep one prior block open: the next token can turn a partial list marker into a continuation. */
+internal class MarkdownProjection {
+    private var previous: MessageText? = null
+    private var completed = persistentListOf<String>()
+    private var offset = 0
+
+    fun blocks(content: MessageText): List<String> {
+        if (previous?.let(content::continues) != true) {
+            completed = persistentListOf()
+            offset = 0
+        }
+        val starts = mutableListOf<Int>()
+        val tail = splitMarkdownBlocks(content.from(offset), starts)
+        val result = completed.addingAll(tail)
+        if (starts.size > 2) {
+            val count = starts.size - 2
+            completed = completed.addingAll(tail.subList(0, count))
+            offset += starts[count]
+        }
+        previous = content
+        return result
+    }
 }
 
 /**
@@ -343,13 +378,16 @@ private fun parseGfmColumnAlignments(content: String, tableNode: ASTNode, cols: 
 internal fun SokamiMarkdownTable(content: String, node: ASTNode, style: TextStyle) {
     val semantic = LocalSokamiColors.current
     val cs = MaterialTheme.colorScheme
-    val rows = remember(node) {
+    val rowNodes = remember(node) {
         node.children
             .filter { it.type == GFMElementTypes.HEADER || it.type == GFMElementTypes.ROW }
-            .map { r -> r.children.filter { it.type == GFMTokenTypes.CELL } }
     }
-    val cols = rows.firstOrNull()?.size ?: 0
+    val cols = rowNodes.firstOrNull()?.children?.count { it.type == GFMTokenTypes.CELL } ?: 0
     if (cols == 0) return
+    val virtual = rowNodes.size > 48 || rowNodes.size.toLong() * cols > 320
+    val rows = remember(rowNodes, virtual) {
+        if (virtual) emptyList() else rowNodes.map { r -> r.children.filter { it.type == GFMTokenTypes.CELL } }
+    }
     val alignments = remember(content, node, cols) { parseGfmColumnAlignments(content, node, cols) }
     val baseCellStyle = style.tabularNums()
     val headerStyle = baseCellStyle.copy(fontWeight = FontWeight.SemiBold, color = cs.onSurface)
@@ -365,9 +403,44 @@ internal fun SokamiMarkdownTable(content: String, node: ASTNode, style: TextStyl
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val avail = if (constraints.hasBoundedWidth) constraints.maxWidth else 0
             val tableScrollState = rememberScrollState()
+            val columnWidth = if (avail == 0) 156.dp else (maxWidth / cols).coerceAtLeast(96.dp)
             Box(Modifier.fillMaxWidth()) {
                 Box(Modifier.horizontalScroll(tableScrollState)) {
-                    Layout(
+                    if (virtual) {
+                        LazyColumn(Modifier.heightIn(max = 460.dp)) {
+                            items(count = rowNodes.size, key = { it }) { r ->
+                                val cells = remember(rowNodes[r]) { rowNodes[r].children.filter { it.type == GFMTokenTypes.CELL } }
+                                val background = when {
+                                    r == 0 -> headerBg
+                                    r % 2 == 0 -> zebraBg
+                                    else -> Color.Transparent
+                                }
+                                Row(Modifier.background(background), verticalAlignment = Alignment.CenterVertically) {
+                                    repeat(cols) { col ->
+                                        val align = alignments[col]
+                                        Box(
+                                            modifier = Modifier.width(columnWidth).padding(horizontal = 12.dp, vertical = 9.dp),
+                                            contentAlignment = when (align) {
+                                                TextAlign.Center -> Alignment.Center
+                                                TextAlign.End -> Alignment.CenterEnd
+                                                else -> Alignment.CenterStart
+                                            },
+                                        ) {
+                                            cells.getOrNull(col)?.let { cell ->
+                                                MarkdownTableBasicText(
+                                                    content = content,
+                                                    cell = cell,
+                                                    style = (if (r == 0) headerStyle else baseCellStyle).copy(textAlign = align),
+                                                    maxLines = Int.MAX_VALUE,
+                                                    overflow = TextOverflow.Clip,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else Layout(
                         content = {
                             // Full-row background bands so multi-line cells never leave stepped gaps
                             rows.indices.forEach { r ->
@@ -543,6 +616,21 @@ fun SokamiMarkdown(
     softBreaks: Boolean = false,
 ) {
     val blocks = remember(text) { splitTopLevelMarkdownBlocks(text) }
+    MarkdownBlocks(blocks, modifier, streaming, compact, scale, color, softBreaks)
+}
+
+@Composable
+internal fun SokamiMarkdown(text: MessageText, modifier: Modifier, streaming: Boolean, scale: Float) {
+    val projection = remember { MarkdownProjection() }
+    val blocks = remember(text) { projection.blocks(text) }
+    MarkdownBlocks(blocks, modifier, streaming, false, scale, MaterialTheme.colorScheme.onSurface, false)
+}
+
+@Composable
+private fun MarkdownBlocks(
+    blocks: List<String>, modifier: Modifier, streaming: Boolean, compact: Boolean, scale: Float,
+    color: Color, softBreaks: Boolean,
+) {
     if (blocks.isEmpty()) return
     Column(modifier = modifier) {
         blocks.forEachIndexed { idx, block ->

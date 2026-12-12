@@ -186,8 +186,9 @@ fun ExpressiveMessageTimeline(
     val scope = rememberCoroutineScope()
     val sheetBodyMaxHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.56f).coerceIn(180.dp, 460.dp)
     val listState = remember(sessionId) { LazyListState() }
-    val segmentCache = remember(sessionId) { HashMap<String, Pair<TurnEntry, List<TimelineSegment>>>() }
-    val segments = remember(turns, segmentCache) { groupTurnSegmentsIncremental(turns, segmentCache) }
+    val projection = remember(sessionId) { TimelineProjection() }
+    val timeline = remember(turns, projection) { projection.project(turns) }
+    val segments = timeline.segments
 
     var activeToolbarKey by remember(sessionId) { mutableStateOf<String?>(null) }
     var selectCopyText by remember(sessionId) { mutableStateOf<String?>(null) }
@@ -198,8 +199,8 @@ fun ExpressiveMessageTimeline(
     var rewindCandidate by remember(sessionId) { mutableStateOf<Pair<String, Int>?>(null) }
     var isRewinding by remember(sessionId) { mutableStateOf(false) }
 
-    val isAnyTurnRunning = remember(turns) { turns.any { it.turn.status == TurnStatus.RUNNING } }
-    val turnIndexById = remember(turns) { turns.mapIndexed { idx, t -> t.turn.id to idx }.toMap() }
+    val isAnyTurnRunning = timeline.running
+    val turnIndexById = timeline.turnIndexById
 
     val compactionsAfterTurn = remember(compactions) {
         compactions.groupBy { it.afterTurnId.orEmpty() }
@@ -222,9 +223,7 @@ fun ExpressiveMessageTimeline(
         mergeTurnMetaChronologically(orphanedMarkers, orphanedCompactions)
     }
     val leadingItemCount = (if (leadingMeta.isNotEmpty()) 1 else 0) + (if (olderCursor != null) 1 else 0)
-    val lastSegmentKeyByTurn = remember(segments) {
-        segments.groupBy { it.turnId }.mapValues { (_, list) -> list.last().key }
-    }
+    val lastSegmentKeyByTurn = timeline.lastSegmentKeyByTurn
 
     val remoteBitmapCache = remember(sessionId) { mutableStateMapOf<String, ImageBitmap>() }
     val batchById = remember(fileBatches) { fileBatches.associateBy { it.id } }

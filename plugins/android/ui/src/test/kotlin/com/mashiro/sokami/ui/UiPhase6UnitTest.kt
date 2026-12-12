@@ -11,6 +11,10 @@ import com.mashiro.sokami.core.ModelProviderConfig
 import com.mashiro.sokami.core.ProviderPresets
 import com.mashiro.sokami.core.ReasoningLevel
 import com.mashiro.sokami.core.SessionContent
+import com.mashiro.sokami.core.MessageText
+import com.mashiro.sokami.core.ActiveTurns
+import com.mashiro.sokami.core.SessionReducer
+import com.mashiro.sokami.core.ItemDelta
 import com.mashiro.sokami.core.SearchHit
 import com.mashiro.sokami.core.SessionSummary
 import com.mashiro.sokami.core.ToolCallStatus
@@ -23,10 +27,11 @@ import com.mashiro.sokami.ui.chat.classifyToolKind
 import com.mashiro.sokami.ui.chat.extractHumanToolArgHint
 import com.mashiro.sokami.ui.chat.flattenTraceSteps
 import com.mashiro.sokami.ui.chat.groupTurnSegments
-import com.mashiro.sokami.ui.chat.groupTurnSegmentsIncremental
+import com.mashiro.sokami.ui.chat.TimelineProjection
 import com.mashiro.sokami.ui.chat.indexOfSearchHit
 import androidx.compose.ui.unit.dp
 import com.mashiro.sokami.ui.markdown.computeMarkdownBlockGap
+import com.mashiro.sokami.ui.markdown.MarkdownProjection
 import com.mashiro.sokami.ui.markdown.markdownHeadingLevel
 import com.mashiro.sokami.ui.markdown.splitStableMarkdownPrefix
 import com.mashiro.sokami.ui.markdown.splitTopLevelMarkdownBlocks
@@ -239,6 +244,45 @@ class UiPhase6UnitTest {
     }
 
     @Test
+    fun incrementalMarkdownMatchesWholeDocumentAcrossLooseListsFencesAndUnicode() {
+        val markdown = "One\n\nTwo\n\nThree\n\n- four\n\n- five\n\n> line\n\n> continued\n\n~~~kotlin\n  code\n\n~~~\n\n🌍\n\nlast"
+        val projection = MarkdownProjection()
+        var content = MessageText.of("")
+        for (char in markdown) {
+            content = content.append(char.toString())
+            assertEquals(splitTopLevelMarkdownBlocks(content.toString()), projection.blocks(content))
+        }
+        val stable = projection.blocks(content)
+        val next = projection.blocks(content.append(" changed"))
+        assertSame(stable.first(), next.first())
+        assertEquals(listOf("other"), projection.blocks(MessageText.of("other")))
+
+        val long = "a".repeat(2047) + "🌍" + "后缀".repeat(5000)
+        val buffer = long.chunked(37).fold(MessageText.of("")) { old, part -> old.append(part) }
+        assertEquals(long, buffer.toString())
+        assertEquals(MessageText.of(long), buffer)
+        assertEquals(long.substring(2047), buffer.from(2047))
+        assertFalse(content.append("2").continues(content.append("1")))
+    }
+
+    @Test
+    fun activeDeltaReusesHistoryAndInvalidatesIndexesOnPastEdits() {
+        val old = TurnEntry(Turn("past", TurnStatus.COMPLETED, startedAt = 1L), emptyList())
+        val active = TurnEntry(Turn("now", TurnStatus.RUNNING, startedAt = 2L), listOf(ConversationItem.AssistantMessage("a", "s", 2)))
+        val before = SessionContent(1, listOf(old, active))
+        val first = SessionReducer.applyItemDelta(before, "now", "a", ItemDelta.TextDelta(0, "a"))
+        val second = SessionReducer.applyItemDelta(first, "now", "a", ItemDelta.TextDelta(0, "b"))
+        assertSame((first.turns as ActiveTurns).history, (second.turns as ActiveTurns).history)
+        val expanded = SessionReducer.applyItemUpsert(second, 2, "past", ConversationItem.UserMessage("u", 1, 1, "prior"))
+        val projector = TimelineProjection()
+        projector.project(second.turns)
+        assertEquals(groupTurnSegments(expanded.turns), projector.project(expanded.turns).segments)
+        assertEquals(0, before.turns.last().items.filterIsInstance<ConversationItem.AssistantMessage>().single().blocks.size)
+        val block = (second.turns.last().items.single() as ConversationItem.AssistantMessage).blocks.single() as AssistantBlock.Text
+        assertEquals("ab", block.text)
+    }
+
+    @Test
     fun groupTurnSegmentsIncrementalReusesUnchangedTurnSegmentInstances() {
         val turn1 = TurnEntry(
             Turn("t1", TurnStatus.COMPLETED, startedAt = 100L, completedAt = 200L),
@@ -254,8 +298,9 @@ class UiPhase6UnitTest {
                 ConversationItem.AssistantMessage("a2", "s2", 310L, blocks = listOf(AssistantBlock.Text("fun "))),
             ),
         )
-        val cache = HashMap<String, Pair<TurnEntry, List<TimelineSegment>>>()
-        val first = groupTurnSegmentsIncremental(listOf(turn1, turn2a), cache)
+        val cache = TimelineProjection()
+        val firstSnapshot = cache.project(listOf(turn1, turn2a))
+        val first = firstSnapshot.segments
 
         // Streaming delta updates turn2 ONLY — turn1 segments MUST remain referentially identical!
         val turn2b = turn2a.copy(
@@ -264,7 +309,15 @@ class UiPhase6UnitTest {
                 ConversationItem.AssistantMessage("a2", "s2", 310L, blocks = listOf(AssistantBlock.Text("fun main() {}"))),
             ),
         )
-        val second = groupTurnSegmentsIncremental(listOf(turn1, turn2b), cache)
+        val secondSnapshot = cache.project(listOf(turn1, turn2b))
+        val second = secondSnapshot.segments
+        assertSame(firstSnapshot.turnIndexById, secondSnapshot.turnIndexById)
+        assertEquals(second.last().key, secondSnapshot.lastSegmentKeyByTurn["t2"])
+        assertTrue(secondSnapshot.running)
+        val fresh = cache.project(listOf(turn1))
+        assertFalse(fresh.running)
+        assertEquals(setOf("t1"), fresh.turnIndexById.keys)
+        assertFalse("t2" in fresh.lastSegmentKeyByTurn)
         assertSame("Unchanged turn1 user segment must reuse cached object", first[0], second[0])
         assertSame("Unchanged turn1 assistant segment must reuse cached object", first[1], second[1])
         assertTrue(second.all { it.contentTypeKey.isNotBlank() })

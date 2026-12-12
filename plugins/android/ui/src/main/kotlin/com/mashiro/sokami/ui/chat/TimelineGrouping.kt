@@ -1,5 +1,6 @@
 package com.mashiro.sokami.ui.chat
 
+import com.mashiro.sokami.core.ActiveTurns
 import com.mashiro.sokami.core.AssistantBlock
 import com.mashiro.sokami.core.CompactionCheckpoint
 import com.mashiro.sokami.core.ConversationItem
@@ -9,6 +10,9 @@ import com.mashiro.sokami.core.ToolCallStatus
 import com.mashiro.sokami.core.TurnEntry
 import com.mashiro.sokami.core.TurnStatus
 import com.mashiro.sokami.core.SearchHit
+import kotlinx.collections.immutable.persistentHashMapOf
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toPersistentList
 import kotlinx.serialization.json.Json
 import java.util.Locale
 
@@ -157,17 +161,11 @@ internal fun isThinkingInProgress(item: ConversationItem.AssistantMessage, block
 
 internal fun isVisibleThinkingBlock(item: ConversationItem.AssistantMessage, block: AssistantBlock, blockIndex: Int): Boolean =
     block is AssistantBlock.Thinking &&
-        (isThinkingInProgress(item, block, blockIndex) || block.redacted || block.text.isNotBlank())
+        (isThinkingInProgress(item, block, blockIndex) || block.redacted || block.content.hasText)
 
 internal fun isVisibleTextBlock(item: ConversationItem.AssistantMessage, block: AssistantBlock, blockIndex: Int): Boolean =
     block is AssistantBlock.Text &&
-        (block.text.isNotBlank() || (item.completedAt == null && blockIndex == item.blocks.lastIndex))
-
-private fun firstVisibleTextIndex(item: ConversationItem.AssistantMessage): Int =
-    item.blocks.indexOfFirst { block ->
-        val idx = item.blocks.indexOf(block)
-        isVisibleTextBlock(item, block, idx)
-    }
+        (block.content.hasText || (item.completedAt == null && blockIndex == item.blocks.lastIndex))
 
 private fun isInvisibleToolOnlyAssistant(item: ConversationItem): Boolean {
     if (item !is ConversationItem.AssistantMessage) return false
@@ -335,38 +333,51 @@ internal fun groupTurnSegments(turns: List<TurnEntry>): List<TimelineSegment> {
     return out
 }
 
-/**
- * Incrementally groups turns by reusing previously computed segments for unchanged [TurnEntry] instances
- * (`cached.first === entry`). During token streaming only the active last turn is recomputed.
- */
-internal fun groupTurnSegmentsIncremental(
-    turns: List<TurnEntry>,
-    cache: MutableMap<String, Pair<TurnEntry, List<TimelineSegment>>>,
-): List<TimelineSegment> {
-    if (turns.isEmpty()) {
-        cache.clear()
-        return emptyList()
-    }
-    val activeIds = HashSet<String>(turns.size * 2)
-    val out = ArrayList<TimelineSegment>(turns.size * 3)
-    for (entry in turns) {
-        val tid = entry.turn.id
-        activeIds.add(tid)
-        val cached = cache[tid]
-        val segs = if (cached != null && cached.first === entry) {
-            cached.second
-        } else {
-            groupSingleTurnSegments(entry).also { cache[tid] = entry to it }
+/** One window per selected session. A token update only changes the last turn's projection. */
+internal class TimelineProjection {
+    private var history: List<TurnEntry>? = null
+    private var prefixSegments = persistentListOf<TimelineSegment>()
+    private var prefixEndKeys = persistentHashMapOf<String, String>()
+    private var prefixRunning = false
+    private var tailId: String? = null
+    private var positions: Map<String, Int> = emptyMap()
+
+    data class Snapshot(
+        val segments: List<TimelineSegment>,
+        val turnIndexById: Map<String, Int>,
+        val lastSegmentKeyByTurn: Map<String, String>,
+        val running: Boolean,
+    )
+
+    fun project(turns: List<TurnEntry>): Snapshot {
+        val last = turns.lastOrNull()
+        val prefix = (turns as? ActiveTurns)?.history ?: turns.subList(0, turns.lastIndex.coerceAtLeast(0))
+        val previous = history
+        if (prefix !== previous) {
+            if (previous == null || previous.size != prefix.size || prefix.indices.any { previous[it] !== prefix[it] }) {
+                prefixSegments = groupTurnSegments(prefix).toPersistentList()
+                val endKeys = persistentHashMapOf<String, String>().builder()
+                for (segment in prefixSegments) endKeys[segment.turnId] = segment.key
+                prefixEndKeys = endKeys.build()
+                prefixRunning = prefix.any { it.turn.status == TurnStatus.RUNNING }
+                positions = emptyMap()
+            }
+            history = prefix
         }
-        out.addAll(segs)
-    }
-    if (cache.size > activeIds.size) {
-        val iter = cache.keys.iterator()
-        while (iter.hasNext()) {
-            if (iter.next() !in activeIds) iter.remove()
+        if (tailId != last?.turn?.id || positions.size != turns.size) {
+            tailId = last?.turn?.id
+            positions = buildMap(turns.size) {
+                turns.forEachIndexed { index, entry -> put(entry.turn.id, index) }
+            }
         }
+        val tail = if (last == null) emptyList() else groupSingleTurnSegments(last)
+        val end = tail.lastOrNull()
+        return Snapshot(
+            prefixSegments.addingAll(tail), positions,
+            if (end == null) prefixEndKeys else prefixEndKeys.putting(end.turnId, end.key),
+            prefixRunning || last?.turn?.status == TurnStatus.RUNNING,
+        )
     }
-    return out
 }
 
 private fun groupSingleTurnSegments(entry: TurnEntry): List<TimelineSegment> {

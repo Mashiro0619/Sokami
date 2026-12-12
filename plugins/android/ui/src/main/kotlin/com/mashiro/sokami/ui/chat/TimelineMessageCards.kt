@@ -433,8 +433,8 @@ internal fun AssistantMessageCard(
         item.blocks.indices.firstOrNull { idx -> isVisibleTextBlock(item, item.blocks[idx], idx) } ?: -1
     }
     val startIndex = if (renderMode == TraceItemRenderMode.WITHOUT_LEADING_THINKING && firstTextIdx >= 0) firstTextIdx else 0
-    val fullText = remember(item.blocks, startIndex) {
-        item.blocks.drop(startIndex).filterIsInstance<AssistantBlock.Text>().joinToString("\n\n") { it.text }.trim()
+    val fullText = remember(item.blocks, startIndex, isStreaming) {
+        if (isStreaming) "" else item.blocks.drop(startIndex).filterIsInstance<AssistantBlock.Text>().joinToString("\n\n") { it.text }.trim()
     }
     var copied by remember(item.id) { mutableStateOf(false) }
     var moreMenuOpen by remember(item.id) { mutableStateOf(false) }
@@ -484,9 +484,9 @@ internal fun AssistantMessageCard(
                     }
                 }
                 is AssistantBlock.Text -> {
-                    if (block.text.isNotBlank()) {
+                    if (block.content.hasText) {
                         SokamiMarkdown(
-                            text = block.text,
+                            text = block.content,
                             streaming = isStreaming && idx == item.blocks.lastIndex,
                             scale = markdownScale,
                             modifier = Modifier.fillMaxWidth(),

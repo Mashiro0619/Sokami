@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.collections.immutable.toPersistentList
 
 /** Streaming deltas applied live onto [SessionContent] items (mirrors `apps/web/src/session-reducer.ts`). */
 sealed interface ItemDelta {
@@ -99,11 +100,11 @@ object SessionReducer {
 
     fun applyTurnStarted(content: SessionContent, seq: Long, turn: Turn): SessionContent {
         if (seq <= content.seq) return content
-        val exists = content.turns.any { it.turn.id == turn.id }
-        val nextTurns = if (exists) {
-            content.turns.map { if (it.turn.id == turn.id) it.copy(turn = turn) else it }
+        val index = content.turns.indexOfLast { it.turn.id == turn.id }
+        val nextTurns = if (index >= 0) {
+            content.turns.replaceTurn(index, content.turns[index].copy(turn = turn))
         } else {
-            content.turns + TurnEntry(turn = turn, items = emptyList())
+            content.turns.appendTurn(TurnEntry(turn = turn, items = emptyList()))
         }
         val clearDone = turn.retryOf == null && content.todos != null && content.todos.todos.all { it.status == TodoStatus.COMPLETED }
         return content.copy(seq = seq, turns = nextTurns, todos = if (clearDone) null else content.todos)
@@ -111,16 +112,9 @@ object SessionReducer {
 
     fun applyTurnCompleted(content: SessionContent, seq: Long, turn: Turn): SessionContent {
         if (seq <= content.seq) return content
-        var changed = false
-        val nextTurns = content.turns.map { entry ->
-            if (entry.turn.id == turn.id) {
-                changed = true
-                entry.copy(turn = turn)
-            } else {
-                entry
-            }
-        }
-        return if (changed) content.copy(seq = seq, turns = nextTurns) else content.copy(seq = seq)
+        val index = content.turns.indexOfLast { it.turn.id == turn.id }
+        if (index < 0) return content.copy(seq = seq)
+        return content.copy(seq = seq, turns = content.turns.replaceTurn(index, content.turns[index].copy(turn = turn)))
     }
 
     fun applyItemUpsert(
@@ -130,19 +124,13 @@ object SessionReducer {
         item: ConversationItem,
     ): SessionContent {
         if (seq <= content.seq) return content
-        var changed = false
-        val nextTurns = content.turns.map { entry ->
-            if (entry.turn.id != turnId) return@map entry
-            changed = true
-            val idx = entry.items.indexOfLast { it.id == item.id }
-            val nextItems = if (idx == -1) {
-                entry.items + item
-            } else {
-                entry.items.toMutableList().apply { this[idx] = item }
-            }
-            entry.copy(items = nextItems)
-        }
-        if (!changed) return content.copy(seq = seq)
+        val turnIndex = content.turns.indexOfLast { it.turn.id == turnId }
+        if (turnIndex < 0) return content.copy(seq = seq)
+        val entry = content.turns[turnIndex]
+        val items = entry.items.toPersistentList()
+        val idx = items.indexOfLast { it.id == item.id }
+        val nextItems = if (idx == -1) items.adding(item) else items.replacingAt(idx, item)
+        val nextTurns = content.turns.replaceTurn(turnIndex, entry.copy(items = nextItems))
         val nextTodos = when (item) {
             is ConversationItem.PlanProposal -> if (item.status == PlanProposalStatus.APPROVED_CLEAR) null else content.todos
             is ConversationItem.ToolCall -> {
@@ -255,8 +243,8 @@ object SessionReducer {
         val turn = current.turns.getOrNull(index) ?: return current
         val itemIndex = turn.items.indexOfFirst { it == preview }
         if (itemIndex < 0) return current
-        val items = turn.items.toMutableList().apply { this[itemIndex] = loaded }
-        return current.copy(turns = current.turns.toMutableList().apply { this[index] = turn.copy(items = items) })
+        val items = turn.items.toPersistentList().replacingAt(itemIndex, loaded)
+        return current.copy(turns = current.turns.replaceTurn(index, turn.copy(items = items)))
     }
 
     fun applyItemDelta(
@@ -274,8 +262,8 @@ object SessionReducer {
         val updated = reduceSingleItem(existing, delta)
         if (updated === existing) return content
 
-        val nextItems = entry.items.toMutableList().apply { this[itemIdx] = updated }
-        val nextTurns = content.turns.toMutableList().apply { this[turnIdx] = entry.copy(items = nextItems) }
+        val nextItems = entry.items.toPersistentList().replacingAt(itemIdx, updated)
+        val nextTurns = content.turns.replaceTurn(turnIdx, entry.copy(items = nextItems))
         return content.copy(turns = nextTurns)
     }
 
@@ -305,8 +293,9 @@ object SessionReducer {
                     item
                 } else {
                     val base = stripRetrying(item)
-                    val prev = (base.blocks.getOrNull(delta.index) as? AssistantBlock.Text)?.text.orEmpty()
-                    base.copy(blocks = patchBlocks(base.blocks, delta.index, AssistantBlock.Text(prev + delta.text)))
+                    val prev = base.blocks.getOrNull(delta.index) as? AssistantBlock.Text
+                    val next = prev?.content?.append(delta.text) ?: MessageText.of(delta.text)
+                    base.copy(blocks = patchBlocks(base.blocks, delta.index, AssistantBlock.Text(next)))
                 }
             }
             is ItemDelta.ThinkingDelta -> {
@@ -314,8 +303,9 @@ object SessionReducer {
                     item
                 } else {
                     val base = stripRetrying(item)
-                    val prev = (base.blocks.getOrNull(delta.index) as? AssistantBlock.Thinking)?.text.orEmpty()
-                    base.copy(blocks = patchBlocks(base.blocks, delta.index, AssistantBlock.Thinking(prev + delta.text)))
+                    val prev = base.blocks.getOrNull(delta.index) as? AssistantBlock.Thinking
+                    val next = prev?.copy(content = prev.content.append(delta.text)) ?: AssistantBlock.Thinking(delta.text)
+                    base.copy(blocks = patchBlocks(base.blocks, delta.index, next))
                 }
             }
             is ItemDelta.ToolCallStart -> {
