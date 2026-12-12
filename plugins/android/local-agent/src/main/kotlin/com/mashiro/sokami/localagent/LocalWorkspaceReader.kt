@@ -6,6 +6,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.util.Locale
 
@@ -60,33 +61,14 @@ internal class LocalWorkspaceReader(
             val rootPath = workspaceEngine.rootDir.canonicalFile.toPath()
             require(f.canonicalFile.toPath().startsWith(rootPath)) { "Path escapes workspace" }
             require(f.isFile) { "Not a file: $relativePath" }
-            val maxBytes = 256 * 1024
-            val baos = ByteArrayOutputStream()
-            var truncated = false
-            f.inputStream().use { ins ->
-                val chunk = ByteArray(8192)
-                var total = 0
-                while (true) {
-                    val remaining = (maxBytes + 1) - total
-                    if (remaining <= 0) break
-                    val n = ins.read(chunk, 0, minOf(chunk.size, remaining))
-                    if (n <= 0) break
-                    val toWrite = minOf(n, maxBytes - total)
-                    if (toWrite > 0) baos.write(chunk, 0, toWrite)
-                    total += n
-                    if (total > maxBytes) {
-                        truncated = true
-                        break
-                    }
-                }
-            }
-            val raw = baos.toByteArray()
-            if (looksBinary(raw)) {
-                throw IllegalArgumentException("Binary file cannot be previewed as text")
-            }
-            val validLen = if (truncated) trimIncompleteUtf8Tail(raw) else raw.size
-            val text = String(raw, 0, validLen, Charsets.UTF_8)
-            if (truncated) "$text\n\n… (truncated at 256 KiB)" else text
+            val limit = 256 * 1024
+            val raw = f.inputStream().use { it.readNBytes(limit + 1) }
+            require(!looksBinary(raw)) { "Binary file cannot be previewed as text" }
+            val marker = if (raw.size > limit) "\n\n… (truncated at 256 KiB)" else ""
+            var end = minOf(raw.size, limit - marker.toByteArray().size)
+            if (raw.size > limit) while (end > 0 && (raw[end].toInt() and 0xc0) == 0x80) end--
+            // Reject malformed UTF-8 instead of silently expanding replacement characters past the limit.
+            Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(raw, 0, end)).toString() + marker
         }
     }
 
@@ -125,31 +107,6 @@ internal class LocalWorkspaceReader(
         }
         return control * 10 > sample * 3
     }
-
-    private fun trimIncompleteUtf8Tail(bytes: ByteArray): Int {
-        var end = bytes.size
-        if (end == 0) return 0
-        // Walk back up to 3 bytes to find the start of the last UTF-8 codepoint.
-        var i = end - 1
-        var cont = 0
-        while (i >= 0 && cont < 3 && (bytes[i].toInt() and 0xC0) == 0x80) {
-            i--
-            cont++
-        }
-        if (i < 0) return end
-        val lead = bytes[i].toInt() and 0xFF
-        val expectedLen = when {
-            lead < 0x80 -> 1
-            (lead and 0xE0) == 0xC0 -> 2
-            (lead and 0xF0) == 0xE0 -> 3
-            (lead and 0xF8) == 0xF0 -> 4
-            else -> 1
-        }
-        val actualLen = end - i
-        if (actualLen < expectedLen) end = i
-        return end
-    }
-
 
     companion object {
         private const val MAX_LIST_WORKSPACE_ENTRIES = 500

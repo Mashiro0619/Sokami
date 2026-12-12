@@ -656,7 +656,9 @@ class LocalAndroidBackend(
     ): Result<Unit> = suspendRunCatching {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return@suspendRunCatching
-        val effectiveText = trimmed.ifEmpty { if (attachments.all { it.isImage }) "[Image attachment]" else "[File attachment]" }
+        val effectiveText = trimmed.ifEmpty {
+            attachments.joinToString("\n") { "${it.filename} (${it.mimeType})" }
+        }
         val sid = _state.value.activeSessionId ?: error("No active session")
         if (expectedSessionId != null && sid != expectedSessionId) {
             error("Active session changed before send completed")

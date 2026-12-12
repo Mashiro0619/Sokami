@@ -5,6 +5,7 @@ import com.mashiro.sokami.core.ConversationItem
 import com.mashiro.sokami.core.SessionContent
 import com.mashiro.sokami.core.UserAttachmentRef
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromStream
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -139,6 +140,16 @@ internal class LocalAttachmentStorage(
         return "data:${match.mimeType};base64,${match.base64Data}"
     }
 
+    /** Only old count-only records need to scan the payload. Ignore Base64 fields and leave the byte cache cold. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    private fun legacyMetadata(sessionId: String, itemId: String, expectedCount: Int): List<ChatAttachment> {
+        val file = attachmentFile(sessionId, itemId)
+        if (!file.isFile) return emptyList()
+        val refs = file.inputStream().buffered().use { json.decodeFromStream<List<StoredAttachmentRef>>(it) }
+        check(refs.size == expectedCount) { "Incomplete attachments for message $itemId" }
+        return refs.map { ChatAttachment(it.id, it.filename, it.mimeType, "", it.sizeBytes, it.isImage) }
+    }
+
     /**
      * Hydrates lightweight attachment metadata + `"local:<sid>:<iid>:<attId>"` lazy resource refs
      * WITHOUT keeping multi-MB Base64 blobs pinned in `BackendUiState` RAM!
@@ -157,7 +168,7 @@ internal class LocalAttachmentStorage(
                             ChatAttachment(it.id, it.filename, it.mimeType, "", it.sizeBytes, it.isImage)
                         }
                         item.attachments.size == expected -> item.attachments
-                        else -> loadUserAttachments(sessionId, item)
+                        else -> legacyMetadata(sessionId, item.id, expected)
                     }
                     if (loaded.isNotEmpty()) {
                         changed = true

@@ -10,6 +10,8 @@ import com.mashiro.sokami.AppContainer
 import com.mashiro.sokami.AttachmentMediaLoader
 import com.mashiro.sokami.core.BackendKind
 import com.mashiro.sokami.core.ChatAttachment
+import com.mashiro.sokami.core.MODEL_ATTACHMENT_TEXT_BYTES
+import com.mashiro.sokami.core.modelText
 import com.mashiro.sokami.core.DraftConflict
 import com.mashiro.sokami.core.DraftQuote
 import com.mashiro.sokami.core.RemoteSessionDrafts
@@ -76,6 +78,7 @@ class MainShellViewModel(
         fun attachLimitReached(maxCount: Int): String
         fun atMentionAttachFailed(path: String, reason: String): String
         fun atMentionBinaryUnsupported(path: String): String
+        fun atMentionPrefix(path: String, bytes: Int): String
         fun genericFailed(): String
         fun sendUnconfirmed(): String
         fun draftSyncFailed(): String
@@ -85,6 +88,7 @@ class MainShellViewModel(
             override fun attachLimitReached(maxCount: Int): String = "Up to $maxCount attachments per message"
             override fun atMentionAttachFailed(path: String, reason: String): String = "Could not attach @$path: $reason"
             override fun atMentionBinaryUnsupported(path: String): String = "Binary file @$path is not supported"
+            override fun atMentionPrefix(path: String, bytes: Int): String = "@$path · First $bytes bytes"
             override fun genericFailed(): String = "Operation failed"
             override fun sendUnconfirmed(): String = "Delivery is unconfirmed. Check the session before resending."
             override fun draftSyncFailed(): String = "Could not sync the draft. Check your connection and storage."
@@ -725,7 +729,9 @@ class MainShellViewModel(
                 backend.readWorkspaceFile(relPath).fold(
                     onSuccess = { content ->
                         val bytes = content.toByteArray(Charsets.UTF_8)
-                        if (bytes.size <= 256 * 1024) {
+                        if (bytes.size > 256 * 1024) {
+                            _effects.tryEmit(ShellUiEffect.ToastMessage(stringProvider.atMentionAttachFailed(relPath, "256 KiB")))
+                        } else {
                             atts.add(
                                 ChatAttachment(
                                     id = "ref_${UUID.randomUUID().toString().take(8)}",
@@ -737,6 +743,10 @@ class MainShellViewModel(
                                 ),
                             )
                             existingNames.add(relPath)
+                            if (bytes.size > MODEL_ATTACHMENT_TEXT_BYTES) {
+                                val read = atts.last().modelText()?.bytes ?: 0
+                                _effects.tryEmit(ShellUiEffect.ToastMessage(stringProvider.atMentionPrefix(relPath, read)))
+                            }
                         }
                     },
                     onFailure = { err ->
@@ -782,6 +792,8 @@ class MainShellViewModel(
                             app.getString(UiR.string.attach_limit_reached_fmt, maxCount)
                         override fun atMentionAttachFailed(path: String, reason: String): String =
                             app.getString(UiR.string.at_mention_attach_failed_fmt, path, reason)
+                        override fun atMentionPrefix(path: String, bytes: Int): String =
+                            app.getString(UiR.string.at_mention_prefix, path, bytes)
                         override fun atMentionBinaryUnsupported(path: String): String =
                             app.getString(UiR.string.at_mention_binary_unsupported_fmt, path)
                         override fun genericFailed(): String = app.getString(UiR.string.err_generic_failed)

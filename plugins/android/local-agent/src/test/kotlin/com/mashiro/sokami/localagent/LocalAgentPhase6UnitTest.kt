@@ -10,6 +10,10 @@ import com.mashiro.sokami.core.ModelProtocol
 import com.mashiro.sokami.core.ModelProviderConfig
 import com.mashiro.sokami.core.PermissionMode
 import com.mashiro.sokami.core.SessionSummary
+import com.mashiro.sokami.core.SessionContent
+import com.mashiro.sokami.core.TurnEntry
+import com.mashiro.sokami.core.UserAttachmentRef
+import com.mashiro.sokami.core.modelText
 import com.mashiro.sokami.core.ReasoningLevel
 import com.mashiro.sokami.core.Turn
 import com.mashiro.sokami.core.TurnStatus
@@ -481,6 +485,44 @@ class LocalAgentPhase6UnitTest {
     }
 
     @Test
+    fun visibleAttachmentMetadataDoesNotReadBodiesAndModelPreviewMatchesTheRequest() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val (backend, ws, skills) = makeBackend(scope = scope)
+        try {
+            val image = UserAttachmentRef("img", "preview.png", "image/png", 12)
+            val recent = ConversationItem.UserMessage("recent", 1, 1, "image", attachmentCount = 1, attachmentRefs = listOf(image))
+            val legacy = ConversationItem.UserMessage("old", 1, 1, "old", attachmentCount = 1)
+            val turn = TurnEntry(Turn("t", TurnStatus.COMPLETED, startedAt = 1), listOf(recent, legacy))
+            val hydrated = backend.hydrateSessionContent("s", SessionContent(1, listOf(turn)))
+            val displayed = hydrated.turns.single().items.first() as ConversationItem.UserMessage
+            assertEquals("local:s:recent:img", displayed.attachmentRefs.single().resourceId)
+            assertTrue(displayed.attachments.single().base64Data.isEmpty())
+            assertNull(backend.attachmentStorage.getCachedAttachments("s", "recent"))
+            assertTrue(runCatching { backend.attachmentStorage.loadUserAttachments("s", recent) }.isFailure)
+            val long = "a".repeat(65_535) + "测" + "b".repeat(230_000)
+            File(ws, "source.txt").writeText(long)
+            val bounded = backend.readWorkspaceFile("source.txt").getOrThrow()
+            assertTrue(bounded.endsWith("(truncated at 256 KiB)"))
+            assertTrue(bounded.toByteArray().size <= 256 * 1024)
+            val encoded = Base64.getEncoder().encodeToString(bounded.toByteArray())
+            val text = ChatAttachment("a", "source.txt", "text/plain", encoded, bounded.toByteArray().size)
+            val preview = requireNotNull(text.modelText())
+            assertEquals(65_535, preview.bytes)
+            assertTrue(preview.truncated)
+            val payload = client.formatNonImageAttachment(text)
+            assertTrue(payload.contains(preview.text))
+            assertFalse(payload.contains('\uFFFD'))
+            val pdf = text.copy(filename = "report.pdf", mimeType = "application/pdf")
+            assertNull(pdf.modelText())
+            assertFalse(client.formatNonImageAttachment(pdf).contains(preview.text))
+        } finally {
+            scope.cancel()
+            ws.deleteRecursively()
+            skills.deleteRecursively()
+        }
+    }
+
+    @Test
     fun attachmentWriteFailureDoesNotPublishMetadataOrCacheAndBrokenForkDoesNotCreateSession() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val store = InMemoryLocalAgentStore()
@@ -556,6 +598,7 @@ class LocalAgentPhase6UnitTest {
             val hydrated = backend.state.value.content?.turns?.single()?.items?.single() as ConversationItem.UserMessage
             assertEquals(1, hydrated.attachments.size)
             assertEquals("", hydrated.attachments[0].base64Data)
+            assertNull(backend.attachmentStorage.getCachedAttachments(s.id, "u1"))
             val resId = hydrated.attachmentRefs.single().resourceId!!
             assertTrue(resId.startsWith("local:"))
 

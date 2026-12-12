@@ -1,5 +1,7 @@
 package com.mashiro.sokami.localagent
 
+import com.mashiro.sokami.core.isTextAttachmentMime
+import com.mashiro.sokami.core.MODEL_ATTACHMENT_TEXT_BYTES
 import com.mashiro.sokami.core.AssistantBlock
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -69,10 +71,10 @@ object ContextCompactor {
     }
 
     fun estimateNonImageAttachmentTokens(mimeType: String, filename: String, sizeBytes: Int): Int {
-        if (!MultiProtocolModelClient.isTextAttachmentMime(mimeType, filename)) {
+        if (!isTextAttachmentMime(mimeType, filename)) {
             return BINARY_PLACEHOLDER_TOKENS
         }
-        val boundedBytes = sizeBytes.coerceIn(0, 64 * 1024)
+        val boundedBytes = sizeBytes.coerceIn(0, MODEL_ATTACHMENT_TEXT_BYTES)
         return if (boundedBytes > 0) kotlin.math.ceil(boundedBytes / 3.5).toInt().coerceAtLeast(8) else 8
     }
 

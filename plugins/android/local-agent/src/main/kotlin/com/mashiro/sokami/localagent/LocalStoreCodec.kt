@@ -49,7 +49,7 @@ internal data class StoredAttachmentRef(
     val mimeType: String,
     val sizeBytes: Int = 0,
     val resourceId: String? = null,
-    val isImage: Boolean = true,
+    val isImage: Boolean = mimeType.startsWith("image/", ignoreCase = true),
 )
 
 @Serializable

@@ -3,6 +3,8 @@ package com.mashiro.sokami.localagent
 import com.mashiro.sokami.core.AssistantBlock
 import com.mashiro.sokami.core.AuthMode
 import com.mashiro.sokami.core.ChatAttachment
+import com.mashiro.sokami.core.MODEL_ATTACHMENT_TEXT_BYTES
+import com.mashiro.sokami.core.modelText
 import com.mashiro.sokami.core.ModelProtocol
 import com.mashiro.sokami.core.ReasoningLevel
 import kotlinx.serialization.json.Json
@@ -600,32 +602,12 @@ internal class ProtocolRequestBuilder(
 
     internal fun formatNonImageAttachment(att: ChatAttachment): String {
         val placeholder = "[Attachment: ${att.filename} (${att.mimeType}, ${att.sizeBytes} B)]"
-        if (att.base64Data.isBlank() || !isTextAttachmentMime(att.mimeType, att.filename)) {
-            return placeholder
-        }
-        val decoded = runCatching { java.util.Base64.getDecoder().decode(att.base64Data) }.getOrNull()
-            ?: return placeholder
-        if (decoded.isEmpty()) return placeholder
-        val sampleLen = minOf(decoded.size, 8_192)
-        for (i in 0 until sampleLen) {
-            if (decoded[i] == 0.toByte()) return placeholder
-        }
-        val truncated = decoded.size > MAX_INLINE_ATTACHMENT_BYTES
-        val sliceLen = if (truncated) {
-            var end = MAX_INLINE_ATTACHMENT_BYTES
-            // Avoid splitting a multi-byte UTF-8 sequence at the cut boundary.
-            while (end > 0 && (decoded[end].toInt() and 0xC0) == 0x80) {
-                end--
-            }
-            if (end == 0) MAX_INLINE_ATTACHMENT_BYTES else end
-        } else {
-            decoded.size
-        }
-        val body = String(decoded, 0, sliceLen, Charsets.UTF_8)
+        val prefix = att.modelText() ?: return placeholder
+        val body = prefix.text
             .replace(ATTACHED_FILE_CLOSE_TAG_REGEX) { "<\\/attached_file>" }
         val safeName = att.filename.replace(Regex("""[\r\n"<>]"""), "_").take(200)
         val safeMime = att.mimeType.replace(Regex("""[\r\n"<>]"""), "").take(80)
-        val suffix = if (truncated) "\n… (truncated at ${MAX_INLINE_ATTACHMENT_BYTES / 1024} KiB)" else ""
+        val suffix = if (prefix.truncated) "\n… (truncated at ${MODEL_ATTACHMENT_TEXT_BYTES / 1024} KiB)" else ""
         return "<attached_file name=\"$safeName\" mimeType=\"$safeMime\" sizeBytes=\"${att.sizeBytes}\">\n$body$suffix\n</attached_file>"
     }
 
@@ -664,11 +646,6 @@ internal class ProtocolRequestBuilder(
 
 
     companion object {
-        private const val MAX_INLINE_ATTACHMENT_BYTES = 64 * 1024
-
-        internal fun isTextAttachmentMime(mimeType: String, filename: String): Boolean =
-            MultiProtocolModelClient.isTextAttachmentMime(mimeType, filename)
-
         private val INVALID_TOOL_ID_REGEX = Regex("""[^A-Za-z0-9_-]""")
         private val ATTACHED_FILE_CLOSE_TAG_REGEX = Regex("""</\s*attached_file\s*>""", RegexOption.IGNORE_CASE)
         private val GEMINI_UNSUPPORTED_SCHEMA_KEYS = setOf(

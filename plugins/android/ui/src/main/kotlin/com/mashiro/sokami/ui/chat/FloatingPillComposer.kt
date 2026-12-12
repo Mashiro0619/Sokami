@@ -78,6 +78,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -99,6 +100,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import com.mashiro.sokami.core.ChatAttachment
+import com.mashiro.sokami.core.modelText
 import com.mashiro.sokami.core.DraftQuote
 import com.mashiro.sokami.core.PermissionMode
 import com.mashiro.sokami.core.QueueMode
@@ -793,6 +795,7 @@ fun FloatingPillComposer(
                             androidx.compose.runtime.key(att.id) {
                                 AttachmentChipItem(
                                     attachment = att,
+                                    showModelRange = isLocalBackend,
                                     onPreviewImage = { bmp -> previewAttachmentImage = bmp },
                                     onRemove = {
                                         haptics.click()
@@ -1362,6 +1365,7 @@ fun FloatingPillComposer(
 @Composable
 private fun AttachmentChipItem(
     attachment: ChatAttachment,
+    showModelRange: Boolean,
     onPreviewImage: (ImageBitmap) -> Unit,
     onRemove: () -> Unit,
 ) {
@@ -1444,13 +1448,30 @@ private fun AttachmentChipItem(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Icon(SokamiIcons.Folder, contentDescription = null, tint = cs.primary, modifier = Modifier.size(15.dp))
-                Text(
-                    text = attachment.filename,
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
+                Column(Modifier.weight(1f, fill = false)) {
+                    Text(
+                        text = attachment.filename,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (showModelRange) {
+                        val readBytes by produceState<Int?>(null, attachment) {
+                            value = withContext(Dispatchers.Default) { attachment.modelText()?.bytes ?: 0 }
+                        }
+                        val count = readBytes
+                        Text(
+                            text = when {
+                                count == null -> stringResource(R.string.attachment_range_loading)
+                                count == 0 -> stringResource(R.string.attachment_metadata_only)
+                                count == attachment.sizeBytes -> stringResource(R.string.attachment_text_full, count)
+                                else -> stringResource(R.string.attachment_text_prefix, count, attachment.sizeBytes)
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .size(38.dp)

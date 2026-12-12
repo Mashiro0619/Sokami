@@ -354,6 +354,7 @@ class AppPhase6UnitTest {
         val backend = FakeSessionBackend()
         backend.mutableState.value = backend.mutableState.value.copy(activeSessionId = "s1")
         backend.workspaceFiles["notes.md"] = "# Hello".toByteArray(Charsets.UTF_8)
+        backend.workspaceFiles["large.txt"] = ("a".repeat(65_535) + "测" + "b".repeat(100_000)).toByteArray()
         backend.workspaceFiles["img.bin"] = byteArrayOf(0x00, 0x01, 0x02, 0x03)
 
         val vm = MainShellViewModel(
@@ -367,7 +368,7 @@ class AppPhase6UnitTest {
         vm.sendOrCreateAndSend(
             originKind = BackendKind.LOCAL,
             backend = backend,
-            text = "Check @notes.md and @img.bin",
+            text = "Check @notes.md and @img.bin and @large.txt",
             queueMode = null,
             effectiveModel = ModelConfig(id = "m1", providerId = "p1", modelId = "gpt-5", name = "GPT-5"),
             baseAttachments = emptyList(),
@@ -376,7 +377,8 @@ class AppPhase6UnitTest {
         runCurrent() // Also drain immediate work launched in backgroundScope.
 
         assertEquals(1, backend.sentMessages.size)
-        assertEquals(listOf("notes.md"), backend.sentMessages.single().third.map { it.filename })
+        assertEquals(listOf("notes.md", "large.txt"), backend.sentMessages.single().third.map { it.filename })
+        assertTrue(effects.any { it is ShellUiEffect.ToastMessage && it.message.contains("65535") })
         assertTrue(
             "Binary @mention must emit user toast",
             effects.any { it is ShellUiEffect.ToastMessage && it.message.contains("img.bin") },

@@ -1,5 +1,7 @@
 package com.mashiro.sokami.localagent
 
+import com.mashiro.sokami.core.isTextAttachmentMime
+import com.mashiro.sokami.core.MODEL_ATTACHMENT_TEXT_BYTES
 import com.mashiro.sokami.core.AssistantBlock
 import com.mashiro.sokami.core.ContextBucketBreakdown
 import com.mashiro.sokami.core.ContextBuckets
@@ -256,8 +258,8 @@ internal fun LocalAndroidBackend.buildContextInspectionSync(
                     if (item.attachments.isNotEmpty()) {
                         for (att in item.attachments) {
                             if (att.isImage) continue
-                            if (MultiProtocolModelClient.isTextAttachmentMime(att.mimeType, att.filename)) {
-                                nonImgChars += att.sizeBytes.coerceIn(0, 64 * 1024)
+                            if (isTextAttachmentMime(att.mimeType, att.filename)) {
+                                nonImgChars += att.sizeBytes.coerceIn(0, MODEL_ATTACHMENT_TEXT_BYTES)
                             } else {
                                 nonImgChars += att.filename.length + att.mimeType.length + 32
                             }
@@ -266,8 +268,8 @@ internal fun LocalAndroidBackend.buildContextInspectionSync(
                     } else {
                         for (ref in item.attachmentRefs) {
                             if (ref.isImage) continue
-                            if (MultiProtocolModelClient.isTextAttachmentMime(ref.mimeType, ref.filename)) {
-                                nonImgChars += ref.sizeBytes.coerceIn(0, 64 * 1024)
+                            if (isTextAttachmentMime(ref.mimeType, ref.filename)) {
+                                nonImgChars += ref.sizeBytes.coerceIn(0, MODEL_ATTACHMENT_TEXT_BYTES)
                             } else {
                                 nonImgChars += ref.filename.length + ref.mimeType.length + 32
                             }

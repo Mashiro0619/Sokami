@@ -89,6 +89,11 @@
     <string name="delivery_steer">Steer</string>
     <string name="delivery_queue">Queued</string>
     <string name="user_attachments_count">%1$d attachment(s)</string>
+    <string name="attachment_range_loading">Checking input…</string>
+    <string name="attachment_metadata_only">File details only</string>
+    <string name="at_mention_prefix">@%1$s · Only the first %2$d bytes are included in the model input.</string>
+    <string name="attachment_text_full">Full text · %1$d B</string>
+    <string name="attachment_text_prefix">First %1$d of %2$d B</string>
     <string name="thinking_label">Thinking</string>
     <string name="retrying_label">Retrying (%1$d/%2$d) · %3$s</string>
     <string name="turn_interrupted_user">Interrupted by user</string>
