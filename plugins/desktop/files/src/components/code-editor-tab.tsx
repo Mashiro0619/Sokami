@@ -87,7 +87,7 @@ export interface CodeEditorTabDeps {
   openInIde(absPath: string, line: number, col: number): void;
   resolveDirtyClose(tabKey: string, allowClose: boolean): void;
   notifySaved(relPath: string): void;
-  notifySaveError(reason: string): void;
+  notifySaveError(error: unknown, saveAs?: boolean): void;
 }
 
 type LoadedFile =
@@ -324,7 +324,7 @@ function CodeEditorTabView({
         }
         return clean;
       } catch (error) {
-        deps.notifySaveError(error instanceof Error ? error.message : String(error));
+        deps.notifySaveError(error);
         return false;
       }
     },
@@ -333,10 +333,7 @@ function CodeEditorTabView({
   saveFnRef.current = handleSave;
 
   const saveAs = () => {
-    if (copy)
-      void deps
-        .saveAs(copy)
-        .catch((error) => deps.notifySaveError(error instanceof Error ? error.message : String(error)));
+    if (copy) void deps.saveAs(copy).catch((error) => deps.notifySaveError(error, true));
   };
   const isTextReady = copy !== null && active;
   useEffect(() => {

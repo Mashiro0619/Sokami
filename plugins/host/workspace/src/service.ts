@@ -29,9 +29,22 @@ import {
   type WorkspaceListResult,
   type WorkspaceReadFileResult,
   type WorkspaceWriteFileResult,
+  type WorkspaceWriteIssue,
 } from "./protocol.ts";
 import type { WatchManager } from "./watcher.ts";
 
+function fileWriteIssue(error: unknown): WorkspaceWriteIssue | undefined {
+  switch ((error as NodeJS.ErrnoException)?.code) {
+    case "ENOSPC":
+    case "EDQUOT":
+      return "diskFull";
+    case "EACCES":
+    case "EBUSY":
+    case "EPERM":
+    case "EROFS":
+      return "blocked";
+  }
+}
 const READ_CHUNK_BYTES = 64 * 1024;
 
 type BoundedReadResult =
@@ -423,6 +436,13 @@ export class WorkspaceService extends Service {
             throw new SokamiError(
               WorkspaceErrorCode.ioFailed,
               `File "${relPath}" (${diskRead.sizeBytes} bytes) exceeds maximum editable size (${this.maxReadBytes} bytes)`,
+              {
+                details: {
+                  reason: "diskTooLarge" satisfies WorkspaceWriteIssue,
+                  maxBytes: this.maxReadBytes,
+                  sizeBytes: diskRead.sizeBytes,
+                },
+              },
             );
           }
           if (isLikelyBinary(diskRead.bytes) || !isUtf8(diskRead.bytes))
@@ -464,11 +484,22 @@ export class WorkspaceService extends Service {
           throw new SokamiError(
             WorkspaceErrorCode.ioFailed,
             `Content for "${relPath}" (${encodedBytes.byteLength} bytes) exceeds maximum editable size (${this.maxReadBytes} bytes)`,
+            {
+              details: {
+                reason: "contentTooLarge" satisfies WorkspaceWriteIssue,
+                maxBytes: this.maxReadBytes,
+                sizeBytes: encodedBytes.byteLength,
+              },
+            },
           );
         }
         await atomicWriteBytes(target.realPath, encodedBytes, { createOnly: options.version.kind === "missing" }).catch(
           (error: unknown) => {
-            throw new SokamiError(WorkspaceErrorCode.ioFailed, `Failed to write "${relPath}"`, { cause: error });
+            const reason = fileWriteIssue(error);
+            throw new SokamiError(WorkspaceErrorCode.ioFailed, `Failed to write "${relPath}"`, {
+              cause: error,
+              ...(reason ? { details: { reason } } : {}),
+            });
           },
         );
         if (options.version.kind === "missing" || /(?:^|\/)(?:\.gitignore|\.ignore|\.rgignore)$/.test(target.relPath))

@@ -23,3 +23,5 @@ Host 首次检索启动独立 Worker。相同根目录的并发请求只启动�
 缓存按最近使用顺序保留至多 6 个根目录，路径、SQLite 记录和排名数据合计估算上限 320 MiB。删除文件或子目录直接移出索引。新增文件、忽略规则改变、Agent 报告工作区改动或项目重新定位时，废弃受影响的索引。没有监听的外部改动在下次刷新或 30 秒有效期结束后的查询中发现。
 
 传入 `preview: true` 可以先取正在构建的索引结果。返回 `partial: "indexing"` 时，同一个查询再请求一次并省略 `preview`，即可等待现有扫描完成。达到内存预算或 30 秒扫描时限分别返回 `partial: "budget"`、`partial: "timeout"`，可用 `refresh: true` 重新枚举。只有 `truncated: true` 而未返回 `partial` 时，表示索引完整且命中超过返回条数。进程启动失败或异常退出按错误返回。
+
+写入文本遇到容量限制时，`workspace.io_failed` 的 `details` 给出 `reason`（`diskTooLarge` 或 `contentTooLarge`）、`sizeBytes` 和 `maxBytes`。空间不足或系统拒绝替换文件时，`reason` 分别为 `diskFull`、`blocked`。其他磁盘错误保持通用失败。

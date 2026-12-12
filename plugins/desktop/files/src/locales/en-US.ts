@@ -67,7 +67,16 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"files"> = {
   "files.editor.binaryDesc": "The built-in editor does not support binary files. Open in an external editor instead.",
   "files.editor.tooLargeTitle": "File Too Large",
   "files.editor.tooLargeDesc": "This file exceeds the {maxMb} MB editor limit. Open in an external editor instead.",
-  "files.editor.saveFailed": "Save failed: {reason}",
+  "files.editor.saveFailed": "Could not save. Your edits are still in the editor. Retry or save a copy.",
+  "files.editor.saveRejected": "The workspace rejected this save. Save a copy before reopening the file.",
+  "files.editor.saveLimit": "The edited text exceeds the save limit. Save a copy and continue in an external editor.",
+  "files.editor.diskFull": "There is not enough disk space. Free space or save a copy on another drive.",
+  "files.editor.saveBlocked":
+    "The system blocked the write. Check permissions and close other apps holding the file, then retry.",
+  "files.editor.saveNotText": "The target is no longer an editable text file. Save a copy to keep your changes.",
+  "files.editor.saveOffline":
+    "The connection closed during save. Check the disk version after reconnecting, or save a copy.",
+  "files.editor.copyFailed": "Could not save the copy. Choose a new file name in a writable folder.",
   "files.editor.lineCol": "Ln {line}, Col {col}",
   "files.editor.diagnosticsCount": "{count} issue(s)",
 

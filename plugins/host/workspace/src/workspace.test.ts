@@ -360,7 +360,10 @@ test("workspace/writeFile rejects existing files over maxReadBytes and watcher e
     writeFileSync(bigPath, Buffer.alloc(3 * 1024 * 1024, 0x61));
     await assert.rejects(
       () => h.service.writeFile(h.projectId, "src/huge.txt", "small\n", { version: { kind: "missing" } }),
-      (err: unknown) => err instanceof Error && "code" in err && err.code === "workspace.io_failed",
+      {
+        code: "workspace.io_failed",
+        details: { reason: "diskTooLarge", maxBytes: 2 * 1024 * 1024, sizeBytes: 3 * 1024 * 1024 },
+      },
     );
     // Outgoing content > maxReadBytes is also rejected before writing so save #1 cannot self-lock save #2.
     await assert.rejects(
@@ -368,7 +371,10 @@ test("workspace/writeFile rejects existing files over maxReadBytes and watcher e
         h.service.writeFile(h.projectId, "src/new-huge.txt", "x".repeat(3 * 1024 * 1024), {
           version: { kind: "missing" },
         }),
-      (err: unknown) => err instanceof Error && "code" in err && err.code === "workspace.io_failed",
+      {
+        code: "workspace.io_failed",
+        details: { reason: "contentTooLarge", maxBytes: 2 * 1024 * 1024, sizeBytes: 3 * 1024 * 1024 },
+      },
     );
 
     const emitted: string[] = [];

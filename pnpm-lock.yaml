@@ -1127,6 +1127,9 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
+      '@sokami/rpc':
+        specifier: workspace:*
+        version: link:../../../packages/rpc
       '@sokami/store':
         specifier: workspace:*
         version: link:../../../packages/store

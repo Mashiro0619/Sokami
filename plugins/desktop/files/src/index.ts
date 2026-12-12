@@ -10,8 +10,11 @@ import type {} from "@sokami/desktop-projects";
 import type {} from "@sokami/desktop-sessions";
 import type {} from "@sokami/desktop-shell";
 import type {} from "@sokami/host-workspace/protocol";
+import { rpcErrorText } from "@sokami/rpc";
 import { watchRemoved } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
+import { Details } from "@sokami/ui-desktop/composed/details";
+import { createElement } from "react";
 import { z } from "zod";
 import { type BackupRecord, DocumentBackups } from "./backups.ts";
 import type {} from "./commands.ts";
@@ -21,6 +24,7 @@ import { RecoverEditor, type RecoveryAction } from "./components/recover-editor.
 import { createDirectoryWatches } from "./directory-watches.ts";
 import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
+import { saveErrorKey } from "./save-error.ts";
 import { FilesService } from "./service.ts";
 import { createFilesStore } from "./store.ts";
 import {
@@ -94,6 +98,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       backups.dispose();
     };
   });
+  const notifySaveError = (error: unknown, saveAs = false) => {
+    toast.error(i18n.t(saveAs ? "files.editor.copyFailed" : saveErrorKey(error)), {
+      description: createElement(Details, { text: rpcErrorText(error, { includeIssues: true }) }),
+      duration: 10000,
+    });
+  };
   const writeFile = (request: DocumentWrite) => host.request("workspace/writeFile", request);
   const reportDirty = (dirty: boolean) =>
     native.window.updateDirtyDocuments(dirty).catch((error) => {
@@ -149,9 +159,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       void copies
         .close(request, writeFile)
         .catch((error) => {
-          toast.error(
-            i18n.t("files.editor.saveFailed", { reason: error instanceof Error ? error.message : String(error) }),
-          );
+          notifySaveError(error);
           return { id: request.id, ok: false, paths: [] };
         })
         .then(async (reply) => {
@@ -491,7 +499,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     resolveDirtyClose,
     notifyReadError: (reason) => toast.error(i18n.t("files.editor.loadFailed"), { description: reason }),
     notifySaved: (relPath) => toast(i18n.t("files.editor.saved", { path: relPath })),
-    notifySaveError: (reason) => toast.error(i18n.t("files.editor.saveFailed", { reason })),
+    notifySaveError,
   };
 
   panel.registerKind({

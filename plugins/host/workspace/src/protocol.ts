@@ -61,6 +61,9 @@ export interface DocumentFormat {
   readonly bom: boolean;
 }
 
+/** Optional reason inside workspace.io_failed details when saving an editor buffer. */
+export type WorkspaceWriteIssue = "diskTooLarge" | "contentTooLarge" | "diskFull" | "blocked";
+
 export type WorkspaceWriteFileResult =
   | {
       readonly ok: true;
