@@ -323,7 +323,7 @@ class LocalAgentUnitTest {
                 LlmMessage.Assistant(listOf(AssistantBlock.Text("Answer $i " + "y".repeat(400)))),
             )
         }
-        val compacted = ContextCompactor.compactIfNeeded("sys", msgs, contextWindow = 4_096, maxOutputTokens = 512)
+        val compacted = ContextCompactor.planRequest("sys", msgs, emptyList(), contextWindow = 4_096, maxOutputTokens = 512).messages
         assertTrue(compacted.size < msgs.size)
         assertTrue((compacted.first() as LlmMessage.User).text.contains("Compacted earlier conversation"))
         assertTrue(compacted[1] is LlmMessage.User)
@@ -548,10 +548,25 @@ class LocalAgentUnitTest {
             LlmMessage.ToolResult("c2", "read_text_file", longResult, isError = false),
         )
         assertTrue(ContextCompactor.estimateMessageTokens(msgs[1]) > 50)
-        val compacted = ContextCompactor.compactIfNeeded("sys", msgs, contextWindow = 12_000, maxOutputTokens = 2_000)
+        val compacted = ContextCompactor.planRequest("sys", msgs, emptyList(), contextWindow = 12_000, maxOutputTokens = 2_000).messages
         assertTrue("First message must remain User (no orphan ToolResult)", compacted.first() is LlmMessage.User)
         val truncatedAny = compacted.filterIsInstance<LlmMessage.ToolResult>().any { it.text.contains("truncated") }
         assertTrue("Single-turn chain should truncate old ToolResult payloads", truncatedAny)
+    }
+
+    @Test
+    fun completeBudgetCountsToolsAndPreservesCurrentTurnAndSteer() {
+        val tools = listOf(ToolDeclaration("example", "x".repeat(500), kotlinx.serialization.json.JsonObject(emptyMap())))
+        val task = LlmMessage.User("current task")
+        val steer = LlmMessage.User("correction", startsTurn = false)
+        val history = listOf(LlmMessage.User("old".repeat(4000)), task, steer)
+        val planned = ContextCompactor.planRequest("sys", history, tools, contextWindow = 1024, maxOutputTokens = 8192)
+        assertTrue(planned.inputTokens >= ContextCompactor.toolCost(tools).tokens)
+        assertTrue(planned.inputTokens + planned.maxOutputTokens <= 1024)
+        assertEquals(listOf(task, steer), planned.messages.takeLast(2))
+        assertTrue(runCatching { ContextCompactor.planRequest("sys", history, tools, 64, 256) }.isFailure)
+        val oversized = listOf(LlmMessage.User("单".repeat(3000)), steer)
+        assertTrue(runCatching { ContextCompactor.planRequest("sys", oversized, tools, 1024, 512) }.isFailure)
     }
 
     @Test

@@ -20,6 +20,7 @@ sealed interface LlmMessage {
     data class User(
         val text: String,
         val attachments: List<ChatAttachment> = emptyList(),
+        val startsTurn: Boolean = true,
     ) : LlmMessage
     data class Assistant(val blocks: List<AssistantBlock>) : LlmMessage
     data class ToolResult(

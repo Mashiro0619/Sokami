@@ -1,6 +1,9 @@
 package com.mashiro.sokami.localagent
 
 import com.mashiro.sokami.core.AssistantBlock
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /**
  * Token-aware context window compactor preserving system prompt + newest turns (with paired
@@ -13,6 +16,44 @@ object ContextCompactor {
     const val IMAGE_ATTACHMENT_TOKENS = 1_600
     /** Token estimate for non-text binary attachments sent only as a `[Attachment: name (mime, N B)]` placeholder. */
     const val BINARY_PLACEHOLDER_TOKENS = 24
+
+    data class ToolCost(val tokens: Int, val chars: Int)
+    data class RequestPlan(val messages: List<LlmMessage>, val inputTokens: Int, val maxOutputTokens: Int)
+
+    fun toolCost(tools: List<ToolDeclaration>): ToolCost {
+        if (tools.isEmpty()) return ToolCost(0, 0)
+        val encoded = buildJsonArray {
+            for (tool in tools) add(
+                buildJsonObject {
+                    put("name", tool.name)
+                    put("description", tool.description)
+                    put("parameters", tool.parameters)
+                },
+            )
+        }.toString()
+        return ToolCost(estimateTokens(encoded) + tools.size * 8, encoded.length)
+    }
+
+    /** Budget the complete request. Never drop the user task to make an oversized request fit. */
+    fun planRequest(
+        systemPrompt: String,
+        messages: List<LlmMessage>,
+        tools: List<ToolDeclaration>,
+        contextWindow: Int,
+        maxOutputTokens: Int,
+    ): RequestPlan {
+        val fixed = estimateTokens(systemPrompt) + 4 + toolCost(tools).tokens
+        val available = contextWindow - fixed
+        check(available > 0) { "System instructions and tool definitions exceed the model context window" }
+        val reserve = minOf(maxOutputTokens, (available / 2).coerceAtLeast(1))
+        val selected = compact(messages, available - reserve)
+        val input = fixed + selected.sumOf(::estimateMessageTokens)
+        val output = minOf(maxOutputTokens, contextWindow - input)
+        check(output >= minOf(256, maxOutputTokens)) {
+            "The current task exceeds the model context window. Shorten the input or select a model with more context."
+        }
+        return RequestPlan(selected, input, output)
+    }
 
     /** Conservative mixed CJK/ASCII token estimate (~2.5 chars/token for mixed text). */
     fun estimateTokens(text: String): Int {
@@ -63,22 +104,8 @@ object ContextCompactor {
         is LlmMessage.ToolResult -> 6 + estimateTokens(msg.toolName) + estimateTokens(msg.text)
     }
 
-    /**
-     * If `messages` exceeds 78% of `(contextWindow - maxOutputTokens)`, folds the oldest messages
-     * into a compact transcript marker while strictly preserving tool-call/tool-result pairing.
-     * For single-turn long tool chains (where no later `User` boundary exists), truncates older
-     * `ToolResult` bodies in place instead of emitting orphan `ToolResult` messages (P1-28).
-     */
-    fun compactIfNeeded(
-        systemPrompt: String,
-        messages: List<LlmMessage>,
-        contextWindow: Int,
-        maxOutputTokens: Int,
-    ): List<LlmMessage> {
+    private fun compact(messages: List<LlmMessage>, budget: Int): List<LlmMessage> {
         if (messages.isEmpty()) return messages
-        val usable = ((contextWindow - maxOutputTokens).coerceAtLeast(4_096) * 0.78).toInt()
-        val sysTokens = estimateTokens(systemPrompt)
-        val budget = (usable - sysTokens).coerceAtLeast(2_048)
         val total = messages.sumOf(::estimateMessageTokens)
         if (total <= budget) return messages
 
@@ -92,17 +119,15 @@ object ContextCompactor {
             acc += t
             keepFrom = i
         }
-        // Advance forward to a User message if we landed inside an assistant/toolResult sequence.
-        while (keepFrom < messages.size && messages[keepFrom] !is LlmMessage.User) {
-            keepFrom++
-        }
-        // Guard against single-turn chains with no later User boundary (never emit orphan ToolResult!).
-        if (keepFrom >= messages.size || keepFrom <= 1 || messages[keepFrom] !is LlmMessage.User) {
-            return truncateOldToolResults(messages, budget)
-        }
+        // Steer messages belong to their current turn. Never detach them from the original task.
+        val latestStart = messages.indexOfLast { it is LlmMessage.User && it.startsTurn }
+        if (latestStart <= 0) return truncateOldToolResults(messages, budget)
+        keepFrom = minOf(keepFrom, latestStart)
+        while (keepFrom < latestStart && (messages[keepFrom] as? LlmMessage.User)?.startsTurn != true) keepFrom++
+        if (keepFrom == 0) return truncateOldToolResults(messages, budget)
 
         val dropped = messages.subList(0, keepFrom)
-        val summaryLines = dropped.mapNotNull { m ->
+        val summaryLines = dropped.takeLast(24).mapNotNull { m ->
             when (m) {
                 is LlmMessage.User -> "- User: ${m.text.replace('\n', ' ').take(140)}"
                 is LlmMessage.Assistant -> {
@@ -112,18 +137,18 @@ object ContextCompactor {
                 }
                 is LlmMessage.ToolResult -> "- Tool `${m.toolName}` (${if (m.isError) "error" else "ok"}): ${m.text.length} chars"
             }
-        }.takeLast(24)
-
-        val summaryMsg = LlmMessage.User(
-            "[Compacted earlier conversation (${dropped.size} messages omitted to fit context window)]\n" +
-                summaryLines.joinToString("\n"),
-        )
-        val combined = listOf(summaryMsg) + messages.subList(keepFrom, messages.size)
-        return if (combined.sumOf(::estimateMessageTokens) > budget) {
-            truncateOldToolResults(combined, budget)
-        } else {
-            combined
         }
+
+        val marker = "[Compacted earlier conversation (${dropped.size} messages omitted to fit context window)]"
+        val tail = truncateOldToolResults(messages.subList(keepFrom, messages.size), budget)
+        val remaining = budget - tail.sumOf(::estimateMessageTokens) - estimateTokens(marker) - 4
+        if (remaining < 0) return tail
+        var available = remaining
+        val selectedLines = summaryLines.asReversed().takeWhile {
+            available -= estimateTokens("\n$it")
+            available >= 0
+        }.asReversed()
+        return listOf(LlmMessage.User((listOf(marker) + selectedLines).joinToString("\n"))) + tail
     }
 
     /** Truncates oldest `ToolResult` payloads in place while preserving every `ToolCallRef <-> ToolResult` pair. */

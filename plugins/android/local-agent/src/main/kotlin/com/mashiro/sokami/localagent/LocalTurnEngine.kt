@@ -246,13 +246,14 @@ internal suspend fun LocalAndroidBackend.runTurnLoop(
                 )
                 return
             }
-            val compacted = ContextCompactor.compactIfNeeded(
+            val activeTools = buildActiveToolDeclarations(mode)
+            val requestPlan = ContextCompactor.planRequest(
                 systemPrompt = systemPrompt,
                 messages = history,
+                tools = activeTools,
                 contextWindow = model.contextWindow,
                 maxOutputTokens = model.maxOutputTokens,
             )
-            val activeTools = buildActiveToolDeclarations(mode)
             val stepId = LocalAndroidBackend.newId("stp")
             val asstId = LocalAndroidBackend.newId("itm")
             val stepStart = System.currentTimeMillis()
@@ -307,7 +308,8 @@ internal suspend fun LocalAndroidBackend.runTurnLoop(
                         model = model,
                         apiKey = apiKey,
                         systemPrompt = systemPrompt,
-                        messages = compacted,
+                        messages = requestPlan.messages,
+                        maxOutputTokens = requestPlan.maxOutputTokens,
                         tools = activeTools,
                         reasoning = reasoning,
                     ),

@@ -11,21 +11,8 @@ import com.mashiro.sokami.core.SessionContent
 import com.mashiro.sokami.core.SessionContextUsage
 import com.mashiro.sokami.core.SessionStats
 import com.mashiro.sokami.core.SessionUsageTotals
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
-import kotlin.math.ceil
+import com.mashiro.sokami.localagent.ContextCompactor.estimateTokens
 import kotlin.math.floor
-
-internal fun LocalAndroidBackend.estimateTextTokens(text: String): Int {
-    if (text.isEmpty()) return 0
-    var ascii = 0
-    var nonAscii = 0
-    for (i in text.indices) {
-        if (text[i].code < 128) ascii++ else nonAscii++
-    }
-    return ceil(ascii / 4.0 + nonAscii / 1.5).toInt()
-}
 
 internal fun LocalAndroidBackend.calibrateBucketTokens(rawTokens: IntArray, targetTotal: Int): IntArray {
     val clamped = IntArray(rawTokens.size) { i -> rawTokens[i].coerceAtLeast(0) }
@@ -161,24 +148,13 @@ internal fun LocalAndroidBackend.buildContextInspectionSync(
     val promptOutdated = lockedSnapshot != null && lockedSnapshot.rev != currentRev
 
     val activeTools = buildActiveToolDeclarations(mode)
-    val toolsJson = buildJsonArray {
-        for (t in activeTools) {
-            add(
-                buildJsonObject {
-                    put("name", t.name)
-                    put("description", t.description)
-                    put("parameters", t.parameters)
-                },
-            )
-        }
-    }.toString()
-
+    val toolCost = ContextCompactor.toolCost(activeTools)
     val sysChars = effectiveCorePrompt.length
-    val sysTok = estimateTextTokens(effectiveCorePrompt) + 4
+    val sysTok = estimateTokens(effectiveCorePrompt) + 4
     val rulesChars = effectiveRulesAndEnv.length
-    val rulesTok = if (rulesChars > 0) estimateTextTokens(effectiveRulesAndEnv) + 4 else 0
-    val toolDefChars = toolsJson.length
-    val toolDefTok = if (activeTools.isNotEmpty()) estimateTextTokens(toolsJson) + activeTools.size * 8 else 0
+    val rulesTok = estimateTokens(effectiveSystemBody) + 4 - sysTok
+    val toolDefChars = toolCost.chars
+    val toolDefTok = toolCost.tokens
 
     val resetSeq = boundary.afterSeq ?: 0L
 
@@ -199,7 +175,7 @@ internal fun LocalAndroidBackend.buildContextInspectionSync(
     if (resetSeq > 0L) {
         if (!compactionSummary.isNullOrBlank()) {
             val sumText = compactedSummaryMessage(compactionSummary)
-            val st = estimateTextTokens(sumText) + 4
+            val st = estimateTokens(sumText) + 4
             convChars += sumText.length
             convTok += st
             previews.add(ContextMessagePreview(role = "user", preview = sumText.take(320), estimatedTokens = st))
@@ -215,7 +191,7 @@ internal fun LocalAndroidBackend.buildContextInspectionSync(
         }
         if (anchorPlan != null) {
             val planBody = "Execute the approved plan below in this fresh context:\n\n# ${anchorPlan.title}\n\n${anchorPlan.markdown}"
-            val pt = estimateTextTokens(planBody) + 4
+            val pt = estimateTokens(planBody) + 4
             convChars += planBody.length
             convTok += pt
             previews.add(ContextMessagePreview(role = "user", preview = planBody.take(320), estimatedTokens = pt))
@@ -252,14 +228,14 @@ internal fun LocalAndroidBackend.buildContextInspectionSync(
             val isTail = anchorUsage != null && seq > anchorSeq
             when (item) {
                 is ConversationItem.UserMessage -> {
-                    val t = estimateTextTokens(item.text) + 4
+                    val t = estimateTokens(item.text) + 4
                     convChars += item.text.length
                     convTok += t
                     if (isTail) tailTok += t
                     val imgCount = item.attachments.count { it.isImage }.takeIf { it > 0 }
                         ?: item.attachmentRefs.count { it.isImage }
                     if (imgCount > 0) {
-                        val itok = imgCount * 1_600
+                        val itok = imgCount * ContextCompactor.IMAGE_ATTACHMENT_TOKENS
                         attImages += imgCount
                         attTok += itok
                         if (isTail) tailTok += itok
@@ -296,19 +272,18 @@ internal fun LocalAndroidBackend.buildContextInspectionSync(
                         ContextMessagePreview(
                             role = "user",
                             preview = item.text.ifBlank { "[${item.attachmentCount} attachment(s)]" }.take(320),
-                            estimatedTokens = t + imgCount * 1_600 + ntok,
+                            estimatedTokens = t + imgCount * ContextCompactor.IMAGE_ATTACHMENT_TOKENS + ntok,
                         ),
                     )
                 }
                 is ConversationItem.AssistantMessage -> {
                     var msgChars = 0
-                    var msgTok = 4
+                    val msgTok = ContextCompactor.estimateMessageTokens(LlmMessage.Assistant(item.blocks))
                     val previewParts = mutableListOf<String>()
                     for (b in item.blocks) {
                         when (b) {
                             is AssistantBlock.Text -> {
                                 msgChars += b.text.length
-                                msgTok += estimateTextTokens(b.text) + 4
                                 if (b.text.isNotBlank()) previewParts.add(b.text.take(280))
                             }
                             is AssistantBlock.Thinking -> {
@@ -316,12 +291,10 @@ internal fun LocalAndroidBackend.buildContextInspectionSync(
                                 if (!b.signature.isNullOrEmpty() || !b.redactedData.isNullOrEmpty()) {
                                     val thinkingLen = if (b.redacted) (b.redactedData?.length ?: 0) else b.text.length
                                     msgChars += thinkingLen
-                                    msgTok += estimateTextTokens(if (b.redacted) b.redactedData.orEmpty() else b.text) + 4
                                 }
                             }
                             is AssistantBlock.ToolCallRef -> {
                                 msgChars += b.name.length + b.argumentsJson.length
-                                msgTok += estimateTextTokens(b.name) + estimateTextTokens(b.argumentsJson) + 4
                                 previewParts.add("[call: ${b.name}]")
                             }
                         }
@@ -341,7 +314,7 @@ internal fun LocalAndroidBackend.buildContextInspectionSync(
                 }
                 is ConversationItem.ToolCall -> {
                     val txt = item.outputText ?: item.outputPreview.orEmpty()
-                    val t = estimateTextTokens(item.toolName) + estimateTextTokens(txt) + 8
+                    val t = ContextCompactor.estimateMessageTokens(LlmMessage.ToolResult(item.callId, item.toolName, txt, item.isError))
                     toolOutChars += txt.length
                     toolOutTok += t
                     if (isTail) tailTok += t

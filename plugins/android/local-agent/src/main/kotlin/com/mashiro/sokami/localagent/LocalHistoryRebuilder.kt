@@ -11,6 +11,7 @@ import com.mashiro.sokami.core.SessionContent
 import com.mashiro.sokami.core.SessionReducer
 import com.mashiro.sokami.core.Turn
 import com.mashiro.sokami.core.TurnStatus
+import com.mashiro.sokami.core.UserMessageDelivery
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -95,7 +96,7 @@ internal fun LocalAndroidBackend.rebuildMessagesFromStoreImpl(
                     }
                     val loaded = item.attachments.takeIf { list -> list.isNotEmpty() && list.all { it.base64Data.isNotEmpty() } }
                         ?: attachmentStorage.loadItemAttachments(sessionId, item.id, expectedCount)
-                    out.add(LlmMessage.User(item.text, loaded))
+                    out.add(LlmMessage.User(item.text, loaded, startsTurn = item.delivery != UserMessageDelivery.STEER))
                 }
                 is ConversationItem.AssistantMessage -> {
                     if (item.blocks.isNotEmpty() && item.completedAt != null) {
