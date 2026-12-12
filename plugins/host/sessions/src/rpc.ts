@@ -6,6 +6,7 @@ import {
   isId,
   type ModelId,
   type ParamsOf,
+  PermissionModes,
   type ProjectId,
   type QueuedMessageId,
   type SessionId,
@@ -24,6 +25,7 @@ import {
   type SessionActionPolicy,
   SessionLimits,
 } from "./protocol.ts";
+import { createSendReceipts } from "./send-receipts.ts";
 import type { SessionService } from "./service.ts";
 
 const sessionId = z.custom<SessionId>((value) => isId("ses", value));
@@ -135,17 +137,29 @@ export const sessionRewindSchema: z.ZodType<ParamsOf<"session/rewind">> = z.stri
   throughTurnId: turnId,
 });
 
+const operationId = z.uuid();
+const messageInput = z
+  .strictObject({
+    text: z.string().max(SessionLimits.inputTextMaxLength),
+    attachments: z.array(userAttachmentSchema).max(20).exactOptional(),
+  })
+  .refine(
+    (v) => v.text.trim() !== "" || (v.attachments !== undefined && v.attachments.length > 0),
+    "must not be blank when no attachments are provided",
+  );
+export const sessionStartSchema: z.ZodType<ParamsOf<"session/start">> = z.strictObject({
+  operationId,
+  projectId: projectId.nullable(),
+  modelId,
+  protocol: protocolSchema.nullable().exactOptional(),
+  reasoning: reasoningSchema,
+  mode: z.enum(PermissionModes).exactOptional(),
+  input: messageInput,
+});
 export const turnStartSchema: z.ZodType<ParamsOf<"turn/start">> = z.strictObject({
+  operationId: operationId.exactOptional(),
   sessionId,
-  input: z
-    .strictObject({
-      text: z.string().max(SessionLimits.inputTextMaxLength),
-      attachments: z.array(userAttachmentSchema).max(20).exactOptional(),
-    })
-    .refine(
-      (v) => v.text.trim() !== "" || (v.attachments !== undefined && v.attachments.length > 0),
-      "must not be blank when no attachments are provided",
-    ),
+  input: messageInput,
 });
 
 export const turnInterruptSchema: z.ZodType<ParamsOf<"turn/interrupt">> = z.strictObject({ sessionId, turnId });
@@ -169,6 +183,7 @@ export const turnEditSchema: z.ZodType<ParamsOf<"turn/edit">> = z.strictObject({
 export const turnEnqueueSchema: z.ZodType<ParamsOf<"turn/enqueue">> = z
   .strictObject({
     sessionId,
+    operationId: operationId.exactOptional(),
     text: z.string().max(SessionLimits.inputTextMaxLength),
     attachments: z.array(userAttachmentSchema).max(20).exactOptional(),
     mode: queueMode,
@@ -261,6 +276,24 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
     params: sessionListSchema,
     allowRemote: true,
     handler: (_params, call) => ({ sessions: sessions.list(), actions: actionPolicy(call.origin) }),
+  });
+  const receipts = createSendReceipts(ctx.storage);
+  rpc.method("session/getSendReceipt", {
+    params: z.strictObject({ operationId }),
+    allowRemote: true,
+    handler: (params, call) => ({ receipt: receipts.get(params.operationId, call.origin) }),
+  });
+  rpc.method("session/start", {
+    params: sessionStartSchema,
+    allowRemote: true,
+    handler: async (params, call) => {
+      const accepted = await receipts.run("session/start", params, call.origin, (tx) =>
+        sessions.startSession(params, call.origin, tx),
+      );
+      const session = sessions.getSummary(accepted.sessionId);
+      if (!session || !accepted.turnId) throw new SokamiError("session.not_found", "Session no longer exists");
+      return { session, turnId: accepted.turnId };
+    },
   });
   rpc.method("session/create", {
     params: sessionCreateSchema,
@@ -412,8 +445,21 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   rpc.method("turn/start", {
     params: turnStartSchema,
     allowRemote: true,
-    handler: ({ sessionId: id, input }, call) => {
+    handler: (params, call) => {
+      const { sessionId: id, input } = params;
       assertRemoteAction(call, sessions, id, "turn/start");
+      if (params.operationId)
+        return receipts
+          .run("turn/start", params, call.origin, async (tx) => {
+            tx.reserve(id);
+            const message = { ...input, onTurnPersist: tx.acceptTurn };
+            if (sessions.hasBeforeUserMessageHooks()) await sessions.startTurnAsync(id, message);
+            else sessions.startTurn(id, message);
+          })
+          .then(({ turnId }) => {
+            if (!turnId) throw new Error("No accepted turn");
+            return { turnId };
+          });
       return sessions.hasBeforeUserMessageHooks()
         ? sessions.startTurnAsync(id, input).then((turnId) => ({ turnId }))
         : { turnId: sessions.startTurn(id, input) };
@@ -453,8 +499,30 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   rpc.method("turn/enqueue", {
     params: turnEnqueueSchema,
     allowRemote: true,
-    handler: ({ sessionId: id, text, attachments, mode }, call) => {
+    handler: (params, call) => {
+      const { sessionId: id, text, attachments, mode } = params;
       assertRemoteAction(call, sessions, id, "turn/enqueue");
+      if (params.operationId)
+        return receipts
+          .run("turn/enqueue", params, call.origin, (tx) => {
+            tx.reserve(id);
+            sessions.enqueueTurn(id, { ...params, onPersist: tx.acceptMessage });
+          })
+          .then(({ messageId, createdAt, position }) => {
+            if (!messageId || position === undefined) throw new Error("No accepted queue entry");
+            return {
+              message: {
+                id: messageId,
+                sessionId: id,
+                text,
+                ...(attachments?.length ? { attachments } : {}),
+                mode,
+                position,
+                createdAt,
+                updatedAt: createdAt,
+              },
+            };
+          });
       return {
         message: sessions.enqueueTurn(id, {
           text,

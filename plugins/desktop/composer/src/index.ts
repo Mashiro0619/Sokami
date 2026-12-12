@@ -212,7 +212,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     defaultSelection: () => models.defaultSelection(),
     midTurnSendMode: () => settings.get(MID_TURN_SEND_MODE_SETTING) ?? "steer",
     hasExternalExecutor: (target) => target.kind === "session" && sessions.get(target.sessionId)?.executor != null,
-    beforeFirstTurn: (input) => composerService.runBeforeFirstTurn(input),
+    firstTurnMode: (target) => composerService.firstTurnMode(target),
+    operationStorage: window.localStorage,
   });
   const composerService = new ComposerService(ctx, {
     store,
@@ -584,6 +585,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.effect(() => sessions.panesSource.subscribe(followPanes));
   // Connected, at first and again: unsaved drafts are sent, and every visible pane's draft & queue are synced.
   host.onConnected(() => {
+    void flow.reconnect().catch((error: unknown) => logger.warn("Send receipt refresh failed", { error }));
     const panes = sessions.panesSource.getSnapshot();
     const visible = [panes.primary.target, panes.secondary?.target ?? null, panes.aside?.target ?? null].filter(
       (t): t is Target => t !== null,

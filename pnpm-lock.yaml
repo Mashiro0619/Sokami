@@ -324,6 +324,9 @@ importers:
       '@json-render/core':
         specifier: 0.23.2
         version: 0.23.2(zod@4.6.7)
+      '@noble/hashes':
+        specifier: 1.8.0
+        version: 1.8.0
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts

@@ -31,6 +31,7 @@ import { draftQuotes } from "./migrations/0010-draft-quotes.ts";
 import { recoveryIndex } from "./migrations/0011-recovery-index.ts";
 import { historyPages } from "./migrations/0012-history-pages.ts";
 import { queueBlocked } from "./migrations/0013-queue-blocked.ts";
+import { sendReceipts } from "./migrations/0014-send-receipts.ts";
 import { SessionSettingsKey, type SessionSummary, type TurnStatus } from "./protocol.ts";
 import { recoverTurns } from "./recover-turns.ts";
 import { registerRpc } from "./rpc.ts";
@@ -137,6 +138,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     recoveryIndex,
     historyPages,
     queueBlocked,
+    sendReceipts,
   ]);
   const store = createSessionStore(ctx.storage, {
     resolveModelName: (id) => ctx.models.getModel(id)?.name,

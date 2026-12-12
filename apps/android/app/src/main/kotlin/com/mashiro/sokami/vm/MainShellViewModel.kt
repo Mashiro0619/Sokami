@@ -15,6 +15,10 @@ import com.mashiro.sokami.core.modelText
 import com.mashiro.sokami.core.DraftConflict
 import com.mashiro.sokami.core.DraftQuote
 import com.mashiro.sokami.core.RemoteSessionDrafts
+import com.mashiro.sokami.core.RemoteMessageSender
+import com.mashiro.sokami.core.RemoteSendTarget
+import com.mashiro.sokami.core.FirstTurnSettings
+import com.mashiro.sokami.core.SendUnconfirmed
 import com.mashiro.sokami.core.SessionDraft
 import com.mashiro.sokami.core.ModelConfig
 import com.mashiro.sokami.core.QueueMode
@@ -372,6 +376,8 @@ class MainShellViewModel(
         projectId = if (sessionId == null) _pendingNewSessionByBackend.value[kind]?.projectId else null,
     )
 
+    private fun ComposerTarget.remoteTarget() = RemoteSendTarget(requireNotNull(origin), sessionId, projectId)
+
     private fun applyAttachments(target: ComposerTarget, attachments: List<ChatAttachment>) {
         _attachmentsBySession.update { current ->
             if (attachments.isEmpty()) current - target.slot else current + (target.slot to attachments)
@@ -509,7 +515,7 @@ class MainShellViewModel(
                     editDraft(prevTarget, prevBackend, departingText, prevFiles)
                 }
                 if (draftGeneration.get() != gen) return@withLock
-                val loaded = try {
+                var loaded = try {
                     drafts.open(currentTarget, nextBackend)
                 } catch (conflict: DraftConflict) {
                     val local = drafts.local(currentTarget)
@@ -528,10 +534,34 @@ class MainShellViewModel(
                     }
                 }
                 if (draftGeneration.get() != gen) return@withLock
+                var deliveredFiles = emptySet<String>()
+                if (nextBackend is RemoteMessageSender && nextBackend.state.value.connection?.isConnected == true &&
+                    currentTarget.origin != null && _conflictingDrafts.value == null &&
+                    (loaded.text.isNotEmpty() || loaded.attachments.isNotEmpty() || loaded.quotes.isNotEmpty())
+                ) {
+                    val target = currentTarget.remoteTarget()
+                    try {
+                        val accepted = nextBackend.recoverDraftSend(target, loaded)
+                        if (draftGeneration.get() != gen) return@withLock
+                        if (accepted) {
+                            val previous = loaded
+                            val cleared = editDraft(currentTarget, nextBackend, "", emptyList(), quotes = emptyList())
+                            if (cleared != null) {
+                                loaded = cleared
+                                deliveredFiles = previous.attachments.mapTo(hashSetOf()) { it.id }
+                                nextBackend.forgetDraftSend(target, previous)
+                            }
+                        }
+                    } catch (failure: Exception) {
+                        if (failure is CancellationException && failure !is TimeoutCancellationException) throw failure
+                        _effects.tryEmit(ShellUiEffect.ToastMessage(stringProvider.sendUnconfirmed()))
+                    }
+                }
+                if (draftGeneration.get() != gen) return@withLock
                 readyDraftTarget = currentTarget
                 showQuotes(currentTarget, loaded.quotes)
                 val additions = attachmentsFor(nextKind, nextSessionId)
-                    .filterNot { item -> !switching && prevFiles.any { it.id == item.id } }
+                    .filterNot { item -> item.id in deliveredFiles || (!switching && prevFiles.any { it.id == item.id }) }
                 val files = (loaded.attachments + additions).distinctBy { it.id }
                 applyAttachments(currentTarget, files)
                 if (files != loaded.attachments) editDraft(currentTarget, nextBackend, loaded.text, files)
@@ -599,6 +629,7 @@ class MainShellViewModel(
             updatePendingNewSession(originKind) { cur ->
                 cur.copy(
                     modelId = prevActiveModelId?.takeIf { it.isNotBlank() } ?: cur.modelId,
+                    protocol = live.activeSession?.protocol,
                     reasoning = nextReasoning,
                     projectId = projectId,
                     permissionMode = null,
@@ -664,6 +695,7 @@ class MainShellViewModel(
                     if (liveState.activeSessionId != initialSessionId ||
                         composerTarget(originKind, initialSessionId, backend) != originTarget
                     ) return@withLock
+                    val remote = if (originKind == BackendKind.REMOTE) backend as RemoteMessageSender else null
                     val sid = initialSessionId ?: run {
                         val liveModels = liveState.allModels()
                         val model = pendingSnapshot.modelId?.let { id ->
@@ -676,16 +708,29 @@ class MainShellViewModel(
                             ))
                             return@withLock
                         }
+                        if (remote != null) {
+                            val first = FirstTurnSettings(
+                                modelId = model.id.ifBlank { model.modelId },
+                                reasoning = pendingSnapshot.reasoning.takeIf { it in model.reasoningLevels } ?: ReasoningLevel.OFF,
+                                mode = checkNotNull(liveState.permissionMode),
+                                protocol = pendingSnapshot.protocol.takeIf { model.id == pendingSnapshot.modelId },
+                            )
+                            return@run remote.sendDraft(originTarget.remoteTarget(), snapshot, first, null).getOrThrow()
+                        }
                         val created = backend.createSession(
-                            projectId = if (originKind == BackendKind.REMOTE) pendingSnapshot.projectId else null,
+                            projectId = null,
                             modelId = model.id.ifBlank { model.modelId },
                             reasoning = pendingSnapshot.reasoning.takeIf { it in model.reasoningLevels } ?: ReasoningLevel.OFF,
-                            permissionMode = if (originKind == BackendKind.REMOTE) liveState.permissionMode else pendingSnapshot.permissionMode,
+                            permissionMode = pendingSnapshot.permissionMode,
                         ).getOrThrow()
                         if (backend.state.value.activeSessionId != created.id) return@withLock
                         created.id
                     }
-                    backend.sendMessage(snapshot.messageText(), queueMode, atts, expectedSessionId = sid).getOrThrow()
+                    if (remote == null) {
+                        backend.sendMessage(snapshot.messageText(), queueMode, atts, expectedSessionId = sid).getOrThrow()
+                    } else if (initialSessionId != null) {
+                        remote.sendDraft(originTarget.remoteTarget(), snapshot, null, queueMode).getOrThrow()
+                    }
                     sessionViewports.get(originKind, originTarget.origin, sid).onSendAccepted()
                     if (initialSessionId == null && _pendingNewSessionByBackend.value[originKind] == pendingSnapshot) {
                         updatePendingNewSession(originKind) { PendingNewSessionDraft() }
@@ -695,7 +740,10 @@ class MainShellViewModel(
                     draftMutex.withLock {
                         val current = drafts.local(originTarget)
                         if (current.revision == snapshot.revision && current.text == snapshot.text && current.quotes == snapshot.quotes) {
-                            editDraft(originTarget, backend, "", current.attachments.filterNot { it.id in sentIds }, quotes = emptyList())
+                            val cleared = editDraft(originTarget, backend, "", current.attachments.filterNot { it.id in sentIds }, quotes = emptyList())
+                            if (cleared != null) remote?.forgetDraftSend(originTarget.remoteTarget(), snapshot)
+                        } else {
+                            remote?.forgetDraftSend(originTarget.remoteTarget(), snapshot)
                         }
                     }
                 }
@@ -706,7 +754,8 @@ class MainShellViewModel(
                 throw cancelled
             } catch (error: Exception) {
                 _effects.tryEmit(ShellUiEffect.RestoreComposerText(originKind, initialSessionId, text))
-                _effects.tryEmit(ShellUiEffect.ToastMessage(uploadFailure(error) ?: error.message ?: stringProvider.genericFailed()))
+                val detail = if (error is SendUnconfirmed || error.cause is SendUnconfirmed) stringProvider.sendUnconfirmed() else uploadFailure(error) ?: error.message
+                _effects.tryEmit(ShellUiEffect.ToastMessage(detail ?: stringProvider.genericFailed()))
             } finally {
                 if (suppressNextDraftSaveFor == originTarget) suppressNextDraftSaveFor = null
             }

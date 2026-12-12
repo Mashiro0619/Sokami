@@ -13,7 +13,7 @@ import {
   SokamiError,
 } from "@sokami/contracts";
 import { z } from "zod";
-import { PERMISSION_MODES, type PermissionMode } from "./protocol.ts";
+import { PERMISSION_MODES } from "./protocol.ts";
 import { permissionRulePatternSchema } from "./rules.ts";
 import type { PermissionService } from "./service.ts";
 
@@ -22,7 +22,7 @@ const projectId = z.custom<ProjectId>((value) => isId("prj", value));
 const ruleId = z.custom<PermissionRuleId>((value) => isId("prl", value));
 const approvalId = z.custom<ApprovalId>((value) => isId("apr", value));
 const clarificationId = z.custom<ClarificationId>((value) => isId("clr", value));
-const permissionMode = z.enum(PERMISSION_MODES as [PermissionMode, ...PermissionMode[]]);
+const permissionMode = z.enum(PERMISSION_MODES);
 const execMode = z.enum(["ask", "workspace_auto", "auto_review", "full_access"]);
 
 const getModeSchema: z.ZodType<ParamsOf<"permission/getMode">> = z.strictObject({

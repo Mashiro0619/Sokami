@@ -68,7 +68,8 @@ export const zhCN = {
   "newSession.project": "项目（可选）",
   "newSession.projectTitle": "新会话 · {project}",
   "newSession.model": "模型",
-  "newSession.checkBeforeRetry": "会话已保留。请先核对消息是否送达，再决定是否重发。新会话草稿仍在。{message}",
+  "chat.sendUnconfirmed": "尚未确认发送结果，草稿已保留。重试时会先核对原提交。",
+  "chat.sendInterrupted": "上次发送失败或中断，草稿已保留。",
   "draft.conflict": "其他设备修改了草稿。下方是同步版本，输入框中是本机版本。",
   "draft.remote": "采用同步版本",
   "draft.local": "用本机版本覆盖",
@@ -352,8 +353,9 @@ export const enUS: Record<WebMessageKey, string> = {
   "newSession.project": "Project (optional)",
   "newSession.projectTitle": "New Session · {project}",
   "newSession.model": "Model",
-  "newSession.checkBeforeRetry":
-    "Session kept. Check the conversation before resending. Your new-session draft is still available. {message}",
+  "chat.sendUnconfirmed":
+    "Delivery is unconfirmed. Your draft is saved. Retrying checks the original submission first.",
+  "chat.sendInterrupted": "The last send failed or was interrupted. Your draft is saved.",
   "draft.conflict":
     "The draft changed elsewhere. The synced copy appears below and your version remains in the editor.",
   "draft.remote": "Use synced version",

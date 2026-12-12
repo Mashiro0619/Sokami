@@ -45,7 +45,7 @@
     <string name="err_undo_failed">撤回失败</string>
     <string name="err_copy_failed">复制失败（内容可能超出系统剪贴板大小限制）</string>
     <string name="err_generic_failed">操作失败</string>
-    <string name="err_send_unconfirmed">尚未确认消息是否送达，请先查看会话再决定是否重发。</string>
+    <string name="err_send_unconfirmed">尚未确认发送结果，草稿已保留。重试时会先核对原提交。</string>
     <string name="err_draft_sync_failed">草稿同步失败，请检查网络和存储空间。</string>
     <string name="err_upload_size">%1$s 的大小不符合要求，Host 每个文件最多接收 %2$d 字节。</string>
     <string name="err_upload_file">无法上传 %1$s，请检查文件类型和连接。</string>

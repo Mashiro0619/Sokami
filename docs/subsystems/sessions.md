@@ -12,7 +12,7 @@
 | 方法 | 作用 | 本页的位置 |
 |---|---|---|
 | `session/list` | 取全部会话的摘要 | [会话摘要](#会话摘要) |
-| `session/create`、`session/rename`、`session/setModel` | 新建、改名、切换模型或思考强度 | [新建与修改](#新建与修改) |
+| `session/start`、`session/getSendReceipt`、`session/create`、`session/rename`、`session/setModel` | 新建、改名、切换模型或思考强度 | [新建与修改](#新建与修改) |
 | `session/delete` | 删除会话 | [删除](#删除) |
 | `session/subscribe`、`session/readPage`、`session/readItem`、`session/unsubscribe` | 订阅会话和回读历史 | [订阅](#订阅) |
 | `turn/start` | 发送一条消息 | [发送](#发送) |
@@ -161,7 +161,7 @@ interface SessionEvent {
 
 | 类型 | 何时追加 | `turnId` | 引发的通知 |
 |---|---|---|---|
-| `session.created` | `session/create` | `null` | `session/updated` |
+| `session.created` | `session/create` 或 `session/start` | `null` | `session/updated` |
 | `session.renamed` | `session/rename`；自动标题被采用；分叉时带上来源现在的标题 | `null` | `session/updated` |
 | `session.model_changed` | `session/setModel` 改变了模型或思考强度；分叉时带上来源现在的选择 | `null` | `session/updated` |
 | `session.forked` | `session/fork`：写在新会话里，接在复制来的事件之后 | `null` | `session/updated` |
@@ -624,6 +624,14 @@ interface SessionContent {
 - 自动标题的开关、标题的长度上限、标题请求的输出上限都是 `sessions` 的[配置](plugins.md#配置与设置)：装配时给定，改了要重启，v0.1 没有修改它们的界面。`sessions` 没有设置键。
 
 ## 新建与修改
+
+### 首发与发送回执
+
+`session/start` 用一个 UUID 标识一次首发。Host 先在同一 SQLite 事务中创建会话、初始化有效权限、保存待发草稿及附件引用并登记 pending 回执。回滚时不会发布会话。异步 Hook 在事务外执行。轮次、用户消息和 succeeded 回执同事务提交，只清理未被其他端更新的待发草稿。Hook 阻断或落库失败保留会话中的待发稿，客户端也保留原位置的输入。启动时将未完成的 pending 标为 interrupted，禁止自动重放。succeeded 表示已受理，模型最终成败另见轮次记录。
+
+`turn/start` 和 `turn/enqueue` 可带同一形式的操作 ID。带 ID 时，队列项或轮次与成功回执同时提交。并发同 ID、同参数的提交共用执行结果。回执只存来源、请求摘要、会话及已受理的轮次或队列身份和必要排序信息。删除会话后保留去重记录，迟到的重试不能复活会话。不同来源或负载重用同一 ID 返回 `session.operation_conflict`，失败或中断的 ID 返回 `session.operation_incomplete`。客户端用 `session/getSendReceipt` 查询本地或远程对应来源，未知和 pending 均不能作为删除会话的依据。
+
+### 空会话
 
 `session/create` 的参数是 `projectId`（可为 `null`）、`modelId`、`reasoning`，返回 `{ session }`。
 

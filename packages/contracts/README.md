@@ -1,6 +1,6 @@
 # @sokami/contracts
 
-Host、GUI 和主进程共同依赖的最小约定：ID、业务错误、协议版本、RPC 方法与通知的类型登记、设置键的类型登记、JSON 值类型、脱敏函数、日志参数的解读。它不认识任何业务对象；各业务对象的类型在拥有它的 Host 插件的 `./protocol` 里。
+Host、GUI 和主进程共同依赖的最小约定：ID、业务错误、协议版本、首发与权限服务共用的模式枚举、RPC 方法与通知的类型登记、设置键的类型登记、JSON 值类型、脱敏函数、日志参数的解读。它不认识任何业务对象；各业务对象的类型在拥有它的 Host 插件的 `./protocol` 里。
 
 - 使用者：全部 Host 插件、[`@sokami/rpc`](../rpc/README.md)、`apps/host`、`apps/desktop`；桌面 GUI 插件主要用它的类型。
 - 依赖：无。不导入 Node 模块、DOM 类型、Cordis、Zod，所以两个 TypeScript 程序（Host 与桌面）都能直接包含它。

@@ -602,7 +602,7 @@ test("the plugin declares its name, its services and a strict configuration", ()
   assert.equal(sessions.Config.safeParse({ title: true }).success, false);
 });
 
-test("session, turn and draft methods are registered; only delete, compact, setExecutor and interrupt are asynchronous", async (t) => {
+test("session, turn, receipt and draft methods are registered", async (t) => {
   const h = await mount(t);
   assert.deepEqual([...h.rpc.methods.keys()].filter((name) => /^(session|turn|draft)\//.test(name)).sort(), [
     "draft/get",
@@ -612,6 +612,7 @@ test("session, turn and draft methods are registered; only delete, compact, setE
     "session/delete",
     "session/exportMarkdown",
     "session/fork",
+    "session/getSendReceipt",
     "session/inspectContext",
     "session/list",
     "session/readItem",
@@ -621,6 +622,7 @@ test("session, turn and draft methods are registered; only delete, compact, setE
     "session/rewind",
     "session/setExecutor",
     "session/setModel",
+    "session/start",
     "session/subscribe",
     "session/unsubscribe",
     "session/updateMeta",
@@ -641,6 +643,105 @@ test("session, turn and draft methods are registered; only delete, compact, setE
   assert.equal(h.rpc.methods.get("session/refreshPrompt")?.allowRemote, true);
   assert.equal(h.rpc.methods.get("session/rewind")?.allowRemote, true);
   assert.notEqual(h.rpc.methods.get("session/setExecutor")?.allowRemote, true);
+});
+
+test("concurrent first sends share the hook, committed receipt and queue identity", async (t) => {
+  const h = await mount(t);
+  const first = {
+    operationId: crypto.randomUUID(),
+    projectId: null,
+    modelId: h.addModel().id,
+    reasoning: "off",
+    input: { text: "first" },
+  };
+  const gate = Promise.withResolvers<void>();
+  let calls = 0;
+  const remove = h.ctx.sessions.addBeforeUserMessageHook(async () => {
+    calls++;
+    await gate.promise;
+    return {};
+  });
+  const a = h.callAsync("session/start", first);
+  const b = h.callAsync("session/start", first);
+  await Promise.resolve();
+  const query = { operationId: first.operationId };
+  const pending = h.call("session/getSendReceipt", query).receipt;
+  assert.equal(pending?.status, "pending");
+  assert.ok(pending);
+  const sessionId = pending.sessionId;
+  assert.equal(h.call("session/getSendReceipt", query, "con_2", "remote").receipt, null);
+  await assert.rejects(h.callAsync("session/start", { ...first, input: { text: "other" } }), {
+    code: "session.operation_conflict",
+  });
+  const target = { kind: "session", sessionId };
+  assert.equal(h.call("draft/get", { target }).text, "first");
+  h.call("draft/set", { target, text: "other device", expectedRevision: 1 });
+  gate.resolve();
+  const [{ turnId }, other] = await Promise.all([a, b]);
+  remove();
+  assert.equal(other.turnId, turnId);
+  assert.equal(calls, 1);
+  assert.equal(h.call("draft/get", { target }).text, "other device");
+  assert.equal((await h.callAsync("session/start", first)).turnId, turnId);
+  assert.equal(h.ctx.sessions.list().length, 1);
+  assert.equal(h.events(sessionId).filter((e) => e.type === "user.message").length, 1);
+  const queued = { operationId: crypto.randomUUID(), sessionId, mode: "queue", text: "once" };
+  const { message } = await h.callAsync("turn/enqueue", queued);
+  h.call("turn/queueRemove", { sessionId, messageId: message.id });
+  assert.deepEqual((await h.callAsync("turn/enqueue", queued)).message, message);
+  assert.equal(h.call("turn/queueList", { sessionId }).messages.length, 0);
+  assert.equal(h.call("session/getSendReceipt", query).receipt?.turnId, turnId);
+});
+
+test("a failed message commit preserves the first prompt and rolls back acceptance", async (t) => {
+  const h = await mount(t);
+  const first = {
+    operationId: crypto.randomUUID(),
+    projectId: null,
+    modelId: h.addModel().id,
+    reasoning: "off",
+    input: { text: "recover me" },
+  };
+  h.exec(
+    "CREATE TRIGGER reject_send BEFORE UPDATE OF status ON sessions_send_receipt WHEN NEW.status='succeeded' BEGIN SELECT RAISE(ABORT, 'receipt denied'); END",
+  );
+  await assert.rejects(h.callAsync("session/start", first), /receipt denied/);
+  const r = h.call("session/getSendReceipt", { operationId: first.operationId }).receipt;
+  assert.ok(r);
+  assert.equal(r.status, "failed");
+  assert.equal(
+    h.events(r.sessionId).some((e) => e.type === "user.message"),
+    false,
+  );
+  assert.equal(h.call("draft/get", { target: { kind: "session", sessionId: r.sessionId } }).text, "recover me");
+  h.exec("DROP TRIGGER reject_send");
+  const next = { operationId: crypto.randomUUID(), sessionId: r.sessionId, input: first.input };
+  const [a, b] = await Promise.all([h.callAsync("turn/start", next), h.callAsync("turn/start", next)]);
+  assert.equal(a.turnId, b.turnId);
+  assert.equal(h.events(r.sessionId).filter((e) => e.type === "user.message").length, 1);
+});
+
+test("startup marks unfinished sends interrupted without replaying or losing their draft", async (t) => {
+  const first = await mount(t);
+  const id = first.create(first.addModel()).id;
+  const target = { kind: "session", sessionId: id };
+  const operationId = crypto.randomUUID();
+  first.call("draft/set", { target, expectedRevision: 0, text: "unsent" });
+  first.exec(
+    `INSERT INTO sessions_send_receipt(operation_id, origin,digest,session_id,status,created_at) VALUES('${operationId}','local','test','${id}','pending',1)`,
+  );
+  await first.dispose();
+  const h = await mount(t, { root: first.root });
+  assert.deepEqual(h.call("session/getSendReceipt", { operationId }).receipt, {
+    operationId,
+    sessionId: id,
+    status: "interrupted",
+  });
+  assert.equal(h.call("draft/get", { target }).text, "unsent");
+  assert.equal(
+    h.events(id).some((e) => e.type === "user.message"),
+    false,
+  );
 });
 
 test("the params schemas hold the documented limits", async (t) => {

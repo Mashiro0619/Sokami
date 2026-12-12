@@ -77,6 +77,12 @@ interface Pending {
 }
 
 /** The flows over fakes of the Host, `ctx.sessions` and `ctx.models`. Requests wait until a test answers them. */
+function withoutId(params: unknown) {
+  const { operationId, ...rest } = params as Record<string, unknown>;
+  assert.match(String(operationId), /^[0-9a-f-]{36}$/);
+  return rest;
+}
+
 function setup() {
   const pending: Pending[] = [];
   const sent: { method: string; params: unknown }[] = [];
@@ -382,7 +388,7 @@ test("dual-pane flow resolves inactive pane view and targets send/enqueue/stop e
   store.actions.setText(placeKey(targetPrimary), "steer primary");
   const enq = flow.enqueue("steer", targetPrimary);
   assert.equal(pending[0]?.method, "turn/enqueue");
-  assert.deepEqual(pending[0]?.params, { sessionId: sesPrimary, text: "steer primary", mode: "steer" });
+  assert.deepEqual(withoutId(pending[0]?.params), { sessionId: sesPrimary, text: "steer primary", mode: "steer" });
   pending.shift()?.resolve({});
   await enq;
 });
@@ -470,31 +476,11 @@ test("the view store keeps each place apart and tells nobody when nothing change
   actions.setSaving(placeKey(a), false);
   assert.equal(notified, 5);
 
-  // A new session takes over the text and the send of the place it was created from.
   actions.setText(placeKey(b), "first message");
   actions.setSending(placeKey(b), true);
-  const created: Target = { kind: "session", sessionId: newId("ses") };
-  actions.adopt(placeKey(b), created, submittedInput(store.getSnapshot(), placeKey(b)));
-  assert.deepEqual(
-    { ...store.getSnapshot().places[placeKey(created)] },
-    {
-      target: created,
-      revision: 0,
-      conflict: null,
-      text: "first message",
-      saved: "",
-      loaded: true,
-      saving: false,
-      sending: true,
-      stopping: null,
-      error: null,
-    },
-  );
+  actions.sent(placeKey(b), submittedInput(store.getSnapshot(), placeKey(b)));
   assert.equal(store.getSnapshot().places[placeKey(b)]?.text, "");
   assert.equal(store.getSnapshot().places[placeKey(b)]?.sending, false);
-  actions.sent(placeKey(created), submittedInput(store.getSnapshot(), placeKey(created)));
-  assert.equal(store.getSnapshot().places[placeKey(created)]?.text, "");
-  assert.equal(store.getSnapshot().places[placeKey(created)]?.sending, false);
 
   const before = notified;
   actions.drop(placeKey(a));
@@ -521,7 +507,7 @@ test("sending in a session: accepted, the text and the draft are cleared and the
   assert.equal(h.flow.sendEnabled(), false, "nothing is sent twice");
   await h.flow.send();
   const start = h.take("turn/start");
-  assert.deepEqual(start.params, { sessionId, input: { text: "  the question" } });
+  assert.deepEqual(withoutId(start.params), { sessionId, input: { text: "  the question" } });
   assert.equal(h.pending.length, 0, "the scheduled draft save was cancelled");
   start.resolve({ turnId: newId("trn") });
   await sending;
@@ -532,7 +518,7 @@ test("sending in a session: accepted, the text and the draft are cleared and the
   assert.deepEqual(h.take("draft/set").params, { expectedRevision: 0, target, text: "" });
 });
 
-test("sending in a session: a failure keeps the text as the draft and shows the error; a lost connection shows none", async () => {
+test("sending in a session: a failure keeps the text as the draft and shows the error; a lost connection shows unconfirmed delivery", async () => {
   const h = setup();
   const sessionId: SessionId = newId("ses");
   const target: Target = { kind: "session", sessionId };
@@ -555,7 +541,7 @@ test("sending in a session: a failure keeps the text as the draft and shows the 
   assert.equal(h.placeOf(target)?.error, null);
   h.take("turn/start").reject(disconnected());
   await sending;
-  assert.equal(h.placeOf(target)?.error, null);
+  assert.equal(h.placeOf(target)?.error?.message, "composer.error.unconfirmed");
   assert.equal(h.placeOf(target)?.text, "hello");
   assert.equal(h.placeOf(target)?.sending, false);
   assert.equal(h.pending.length, 0, "the draft is saved already");
@@ -571,77 +557,79 @@ test("sending from a new-session place creates the session with the default sele
   const session: Target = { kind: "session", sessionId };
 
   const sending = h.flow.send();
-  const create = h.take("session/create");
-  assert.deepEqual(create.params, { projectId, modelId: MODEL_ID, reasoning: "off" });
+  const first = h.take("session/start");
+  assert.deepEqual(withoutId(first.params), {
+    projectId,
+    modelId: MODEL_ID,
+    reasoning: "off",
+    input: { text: "first message" },
+  });
+  assert.equal(h.placeOf(origin)?.text, "first message");
   assert.equal(h.placeOf(origin)?.sending, true);
-  create.resolve({ session: { id: sessionId } });
-  await h.settle();
-
+  first.resolve({ session: { id: sessionId }, turnId: newId("trn") });
+  await sending;
   assert.deepEqual(h.opened, [sessionId]);
   assert.deepEqual(h.env.current.current, session);
-  // The session's place holds the text and the send, and counts as loaded: no draft is read for it.
-  assert.equal(h.placeOf(session)?.text, "first message");
-  assert.equal(h.placeOf(session)?.sending, true);
   assert.equal(h.placeOf(origin)?.text, "");
   assert.equal(h.placeOf(origin)?.sending, false);
-  assert.equal(h.sent.filter((request) => request.method === "draft/get").length, 1);
-
-  const start = h.take("turn/start");
-  assert.deepEqual(start.params, { sessionId, input: { text: "first message" } });
-  start.resolve({ turnId: newId("trn") });
-  await sending;
-  assert.equal(h.placeOf(session)?.text, "");
-  assert.equal(h.placeOf(session)?.sending, false);
-  // Nothing was ever saved for either place: there is no draft to empty.
-  assert.equal(h.pending.length, 0);
+  assert.equal(h.sent.filter((r) => r.method === "turn/start").length, 0);
+  assert.deepEqual(h.take("draft/get").params, { target: session });
 });
 
-test("a failed session/create stays at the new-session place; a failed turn/start leaves a session that only needs turn/start", async () => {
+test("a failed first send stays in its new-session draft and never deletes a session", async () => {
   const h = setup();
-  const origin: Target = { kind: "new", projectId: null };
+  const target: Target = { kind: "new", projectId: null };
   await h.enter(newState());
-  h.type("first message");
+  h.type("recover");
   await saveTyped(h);
-
-  let sending = h.flow.send();
-  h.take("session/create").reject(failure("project.not_found"));
+  const sending = h.flow.send();
+  h.take("session/start").reject(failure("turn.model_unavailable"));
   await sending;
+  assert.equal(h.placeOf(target)?.text, "recover");
+  assert.equal(h.placeOf(target)?.error?.message, "composer.error.modelUnavailable");
+  assert.equal(h.pending.length, 0);
   assert.deepEqual(h.opened, []);
-  assert.equal(h.placeOf(origin)?.text, "first message");
-  assert.equal(h.placeOf(origin)?.sending, false);
-  assert.equal(h.placeOf(origin)?.error?.message, "composer.error.projectNotFound");
-  assert.equal(h.pending.length, 0, "the draft is the saved text already");
+});
 
-  const sessionId: SessionId = newId("ses");
-  const session: Target = { kind: "session", sessionId };
-  sending = h.flow.send();
-  h.take("session/create").resolve({ session: { id: sessionId } });
-  await h.settle();
-  // The place the send came from is emptied, on the Host too.
-  const emptied = h.take("draft/set");
-  assert.deepEqual(emptied.params, { expectedRevision: 1, target: origin, text: "" });
-  emptied.resolve({ revision: 2 });
-  h.take("turn/start").reject(failure("turn.model_unavailable"));
+test("a lost first reply is confirmed after reconnect without resending or clearing later input", async () => {
+  const h = setup();
+  const target: Target = { kind: "new", projectId: null };
+  await h.enter(newState());
+  h.type("lost reply");
+  await saveTyped(h);
+  const sending = h.flow.send();
+  const first = h.take("session/start");
+  first.reject(disconnected());
   await sending;
+  assert.equal(h.placeOf(target)?.text, "lost reply");
+  const reconnect = h.flow.reconnect();
+  const check = h.take("session/getSendReceipt");
+  const { operationId } = first.params as { operationId: string };
+  assert.deepEqual(check.params, { operationId });
+  h.type("new draft");
+  const sessionId = newId("ses");
+  check.resolve({ receipt: { operationId, sessionId, status: "succeeded", turnId: newId("trn") } });
+  await reconnect;
+  assert.equal(h.placeOf(target)?.text, "new draft");
+  assert.equal(h.sent.filter((r) => r.method === "session/start").length, 1);
+  assert.deepEqual(h.opened, [sessionId]);
+});
 
-  assert.deepEqual(h.env.current.current, session);
-  assert.equal(h.placeOf(session)?.text, "first message");
-  assert.equal(h.placeOf(session)?.error?.message, "composer.error.modelUnavailable");
-  assert.equal(h.placeOf(origin)?.text, "");
-  // The text is the new session's draft now.
-  const draft = h.take("draft/set");
-  assert.deepEqual(draft.params, { expectedRevision: 0, target: session, text: "first message" });
-  draft.resolve({ revision: 1 });
-  await h.settle();
-
-  // Sending again only starts the turn.
-  h.env.current = sessionState(sessionId);
-  sending = h.flow.send();
-  const start = h.take("turn/start");
-  assert.deepEqual(start.params, { sessionId, input: { text: "first message" } });
-  start.resolve({ turnId: newId("trn") });
+test("a lost reply with no receipt retries the same operation", async () => {
+  const h = setup();
+  await h.enter(newState());
+  h.type("first");
+  let sending = h.flow.send();
+  const first = h.take("session/start");
+  first.reject(disconnected());
   await sending;
-  assert.equal(h.sent.filter((request) => request.method === "session/create").length, 2);
+  sending = h.flow.send();
+  h.take("session/getSendReceipt").resolve({ receipt: null });
+  await h.settle();
+  const retry = h.take("session/start");
+  assert.deepEqual(retry.params, first.params);
+  retry.resolve({ session: { id: newId("ses") }, turnId: newId("trn") });
+  await sending;
 });
 
 /** Lets the debounced save of what was typed go out and be accepted. */
@@ -693,22 +681,11 @@ test("leaving while a send is under way: the outcome is recorded where the send 
   sending = h.flow.send();
   await h.enter(sessionState(elsewhere));
   const created: SessionId = newId("ses");
-  const session: Target = { kind: "session", sessionId: created };
-  h.take("session/create").resolve({ session: { id: created } });
-  await h.settle();
-  assert.deepEqual(h.opened, [], "the user is not pulled back");
+  h.take("session/start").resolve({ session: { id: created }, turnId: newId("trn") });
+  await sending;
+  assert.deepEqual(h.opened, []);
   assert.deepEqual(h.env.current.current, { kind: "session", sessionId: elsewhere });
   assert.equal(h.placeOf(origin)?.text, "");
-  assert.equal(h.placeOf(session)?.loaded, true);
-  h.take("turn/start").reject(failure("turn.model_unavailable"));
-  await sending;
-  // The text and the error are the new session's.
-  assert.equal(h.placeOf(session)?.text, "first message");
-  assert.equal(h.placeOf(session)?.error?.message, "composer.error.modelUnavailable");
-  assert.deepEqual(h.take("draft/set").params, { expectedRevision: 0, target: session, text: "first message" });
-  // Opening it later reads no draft.
-  h.go(sessionState(created));
-  assert.equal(h.sent.filter((request) => request.method === "draft/get").length, 2);
 
   // A new-session place: creating fails after the user went elsewhere.
   h = setup();
@@ -716,7 +693,7 @@ test("leaving while a send is under way: the outcome is recorded where the send 
   h.type("first message");
   sending = h.flow.send();
   await h.enter(sessionState(elsewhere));
-  h.take("session/create").reject(failure("model.not_found"));
+  h.take("session/start").reject(failure("model.not_found"));
   await sending;
   assert.equal(h.placeOf(origin)?.text, "first message");
   assert.equal(h.placeOf(origin)?.error?.message, "composer.error.modelUnavailable");
@@ -1129,7 +1106,7 @@ test("a send receipt consumes only the submitted text, attachments and exact quo
     quotes: [updated],
     attachments: [second],
   });
-  assert.deepEqual(start.params, { sessionId, input: { text: "old\n\nhello", attachments: [first] } });
+  assert.deepEqual(withoutId(start.params), { sessionId, input: { text: "old\n\nhello", attachments: [first] } });
 });
 test("thumbnail budget evicts older entries and late reads cannot revive removed items", () => {
   const store = createComposerViewStore();
@@ -1189,7 +1166,7 @@ test("mid-turn send enqueues with Steer by default or Queue when toggled, and qu
 
   const sending = h.flow.send();
   const enq = h.take("turn/enqueue");
-  assert.deepEqual(enq.params, { sessionId, text: "switch to plan B", mode: "steer" });
+  assert.deepEqual(withoutId(enq.params), { sessionId, text: "switch to plan B", mode: "steer" });
   const msgId = newId("que");
   enq.resolve({
     message: { id: msgId, sessionId, mode: "steer", text: "switch to plan B", position: 1, createdAt: 1, updatedAt: 1 },
@@ -1201,7 +1178,7 @@ test("mid-turn send enqueues with Steer by default or Queue when toggled, and qu
   h.type("next step after completion");
   const sending2 = h.flow.send();
   const enq2 = h.take("turn/enqueue");
-  assert.deepEqual(enq2.params, { sessionId, text: "next step after completion", mode: "queue" });
+  assert.deepEqual(withoutId(enq2.params), { sessionId, text: "next step after completion", mode: "queue" });
   enq2.resolve({
     message: {
       id: newId("que"),
@@ -1357,7 +1334,7 @@ test("quote-only drafts persist and merge by revision, preserving remote attachm
   h.drafts.resolve(target, "remote");
   const sending = h.flow.send();
   const start = h.take("turn/start");
-  assert.deepEqual(start.params, { sessionId: sid, input: { text: "remote", attachments: [source] } });
+  assert.deepEqual(withoutId(start.params), { sessionId: sid, input: { text: "remote", attachments: [source] } });
   h.store.actions.addQuote(key, { ...quote, id: "other" });
   start.resolve({ turnId: newId("trn") });
   await sending;
@@ -1401,7 +1378,7 @@ test("staged quotes enable send/enqueue, serialize verbatim into user.message, a
 
   const sending = h.flow.send();
   const start = h.take("turn/start");
-  assert.deepEqual(start.params, { sessionId, input: { text: quote.markdown } });
+  assert.deepEqual(withoutId(start.params), { sessionId, input: { text: quote.markdown } });
   start.resolve({ turnId: newId("trn") });
   await sending;
   assert.equal(h.store.getSnapshot().quotesByPlace[placeKey(target)], undefined);

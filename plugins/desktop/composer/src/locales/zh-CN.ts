@@ -110,6 +110,7 @@ export const zhCN = {
   "composer.error.executorUnavailable":
     "当前会话指定的外部 Agent 插件未加载或已停用。请重新启用插件，或切回 Sokami 原生继续。",
   "composer.error.invalid": "这条消息无法发送。原因见详情。",
+  "composer.error.unconfirmed": "发送结果尚未确认，已保留草稿。重试时将先核对原消息。",
   "composer.error.failed": "无法发送。原因见详情。",
   "composer.error.stopFailed": "无法停止这次回复。",
   "composer.error.dismiss": "关闭",

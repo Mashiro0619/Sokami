@@ -47,7 +47,16 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  type KeyboardEvent,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { AuthScreen } from "./components/auth-screen.tsx";
 import { ChatHistory, type HistoryAnchor } from "./components/chat-history.tsx";
 import { ArtifactSandboxContext } from "./components/markdown-view.tsx";
@@ -67,6 +76,7 @@ import {
   normalizeServerUrl,
   SokamiRemoteClient,
 } from "./rpc-client.ts";
+import { createWebSends, type SendCommand, SendInterrupted, SendUnconfirmed } from "./sends.ts";
 import { SessionTimeline } from "./session-timeline.ts";
 import { createWebUploads } from "./uploads.ts";
 
@@ -275,6 +285,7 @@ export function App() {
       ),
     [creds?.serverOrigin],
   );
+  const sends = useMemo(() => createWebSends(drafts.origin, () => window.localStorage), [drafts]);
   const currentPlaceKey: DraftKey = activeSessionId ?? `new:${newProjectId}`;
   const filePicker = useRef<HTMLInputElement>(null);
   const uploads = useMemo(() => createWebUploads(drafts), [drafts]);
@@ -824,6 +835,35 @@ export function App() {
     }
   };
 
+  const openRecovered = useEffectEvent((key: DraftKey, sessionId: SessionId) => {
+    if (currentPlaceKey !== key || activeSessionRef.current !== null || sendingRef.current) return;
+    const latest = drafts.read(key);
+    if (latest.text || latest.attachments.length || latest.quotes.length || latest.conflict) return;
+    void selectSession(sessionId);
+  });
+  const canCheckReceipt = activeSessionId === null || draft.revision !== null;
+  useEffect(() => {
+    const peer = clientRef.current;
+    if (!peer || connState.phase !== "connected" || !canCheckReceipt || sendingRef.current) return;
+    let cancelled = false;
+    const captured = drafts.read(currentPlaceKey);
+    void sends
+      .recover(peer, currentPlaceKey, captured, (accepted) => {
+        if (clientRef.current !== peer) return;
+        drafts.sent(currentPlaceKey, captured);
+        if (!cancelled && currentPlaceKey.startsWith("new:")) openRecovered(currentPlaceKey, accepted.sessionId);
+      })
+      .catch((error: unknown) => {
+        if (cancelled || clientRef.current !== peer) return;
+        setBannerError(
+          tRef.current(error instanceof SendInterrupted ? "chat.sendInterrupted" : "chat.sendUnconfirmed"),
+        );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentPlaceKey, connState.phase, canCheckReceipt, drafts, sends]);
+
   const enterNewSessionDraft = (): void => {
     setDrawerOpen(false);
     setShowArchive(false);
@@ -999,89 +1039,60 @@ export function App() {
     setSending(true);
     setBannerError(null);
 
-    let createdFreshSessionId: SessionId | null = null;
+    const command: SendCommand =
+      targetInitial === null
+        ? {
+            method: "session/start",
+            params: {
+              projectId: newProjectId === "" ? null : (newProjectId as ProjectId),
+              modelId: newModelId as ModelId,
+              protocol: newProtocol,
+              reasoning: newReasoning,
+              mode: desiredPermMode,
+              input,
+            },
+          }
+        : capturedRunningTurn !== null && (mode === "steer" || mode === "queue")
+          ? {
+              method: "turn/enqueue",
+              params: { sessionId: targetInitial, ...input, mode },
+            }
+          : { method: "turn/start", params: { sessionId: targetInitial, input } };
     try {
-      let targetSession = targetInitial;
-      if (targetSession === null) {
-        const res = await client.request("session/create", {
-          projectId: newProjectId === "" ? null : (newProjectId as ProjectId),
-          modelId: newModelId as ModelId,
-          protocol: newProtocol,
-          reasoning: newReasoning,
-        });
-        createdFreshSessionId = res.session.id;
-
-        // Another client can already be using this session. Only the explicit delete action may remove it.
-        if (
-          clientRef.current !== client ||
-          sendSeqRef.current !== sendSeq ||
-          !inNewDraftRef.current ||
-          activeSessionRef.current !== null
-        ) {
-          return;
+      const accepted = await sends.send(client, sourcePlaceKey, captured, command, () => {
+        if (clientRef.current === client) drafts.sent(sourcePlaceKey, captured);
+      });
+      if (clientRef.current !== client || sendSeqRef.current !== sendSeq || activeSessionRef.current !== targetInitial)
+        return;
+      if (targetInitial === null) {
+        const session = accepted.session;
+        if (session) {
+          setSessions((prev) => (prev.some((s) => s.id === session.id) ? prev : sortSessions([session, ...prev])));
+        } else if (!sessionsRef.current.some((s) => s.id === accepted.sessionId)) {
+          const { sessions: catalog } = await client.request("session/list", {});
+          if (clientRef.current !== client || sendSeqRef.current !== sendSeq || activeSessionRef.current !== null)
+            return;
+          const found = catalog.find((s) => s.id === accepted.sessionId);
+          if (!found) return;
+          setSessions((prev) => (prev.some((s) => s.id === found.id) ? prev : sortSessions([found, ...prev])));
         }
-
-        // ALWAYS enforce the displayed/selected remote permission mode BEFORE leaving draft or starting a turn!
-        const modeRes = await client.request("permission/setMode", {
-          sessionId: createdFreshSessionId,
-          mode: desiredPermMode,
-        });
-
-        if (
-          clientRef.current !== client ||
-          sendSeqRef.current !== sendSeq ||
-          !inNewDraftRef.current ||
-          activeSessionRef.current !== null
-        ) {
-          return;
-        }
-
-        // Prevent any in-flight reconnect auto-selection from overwriting our brand-new session.
-        navSeqRef.current += 1;
-        subSeqRef.current += 1;
-        targetSession = createdFreshSessionId;
-        locallyCreatedSessionIdRef.current = createdFreshSessionId;
-        inNewDraftRef.current = false;
-        activeSessionRef.current = targetSession;
-        setActiveSessionId(targetSession);
-        setPermissions(modeRes);
-        setQueued([]);
-        setSessions((prev) => {
-          const filtered = prev.filter((s) => s.id !== res.session.id);
-          return sortSessions([res.session, ...filtered]);
-        });
-        const ready = await loadSessionDetail(client, targetSession);
-        if (
-          !ready ||
-          clientRef.current !== client ||
-          sendSeqRef.current !== sendSeq ||
-          activeSessionRef.current !== targetSession
-        )
-          return;
+        locallyCreatedSessionIdRef.current = accepted.sessionId;
+        await selectSession(accepted.sessionId);
       }
-
-      if (capturedRunningTurn !== null && (mode === "steer" || mode === "queue")) {
-        await client.request("turn/enqueue", { sessionId: targetSession, ...input, mode });
-      } else {
-        await client.request("turn/start", { sessionId: targetSession, input });
-      }
-
-      if (createdFreshSessionId !== null) {
-        if (clientRef.current === client && activeSessionRef.current === createdFreshSessionId) {
-          setDraftPermMode(null);
-          void refreshSwarm(client, createdFreshSessionId);
-        }
-      }
-      if (clientRef.current === client) {
-        drafts.sent(sourcePlaceKey, captured);
-      }
-      if (clientRef.current === client && activeSessionRef.current === targetSession) {
+      if (clientRef.current === client && activeSessionRef.current === accepted.sessionId) {
         requestFollow((value) => value + 1);
       }
     } catch (error) {
       if (clientRef.current === client && sendTokenRef.current === sendToken) {
-        const detail = error instanceof Error ? error.message : String(error);
-        setBannerError(createdFreshSessionId ? t("newSession.checkBeforeRetry", { message: detail }) : detail);
+        setBannerError(
+          error instanceof SendUnconfirmed
+            ? t("chat.sendUnconfirmed")
+            : error instanceof SendInterrupted
+              ? t("chat.sendInterrupted")
+              : error instanceof Error
+                ? error.message
+                : String(error),
+        );
       }
     } finally {
       if (clientRef.current === client && sendTokenRef.current === sendToken) {

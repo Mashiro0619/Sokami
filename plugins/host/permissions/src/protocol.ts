@@ -5,6 +5,7 @@ import type {
   ApprovalId,
   ClarificationId,
   ModelId,
+  PermissionMode,
   PermissionRuleId,
   ProjectId,
   ResourceId,
@@ -13,16 +14,8 @@ import type {
 } from "@sokami/contracts";
 import type { ReasoningLevel } from "@sokami/host-models/protocol";
 
-/** The five unified permission modes across the entire Sokami desktop experience. */
-export type PermissionMode = "plan" | "ask" | "workspace_auto" | "auto_review" | "full_access";
-
-export const PERMISSION_MODES: readonly PermissionMode[] = [
-  "plan",
-  "ask",
-  "workspace_auto",
-  "auto_review",
-  "full_access",
-] as const;
+export { PermissionModes as PERMISSION_MODES } from "@sokami/contracts";
+export type { PermissionMode };
 
 /** Current effective mode and choices for this RPC origin. A missing session id denotes a new draft. */
 export interface PermissionCapabilities {

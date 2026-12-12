@@ -4,6 +4,7 @@ import com.mashiro.sokami.core.BackendKind
 import com.mashiro.sokami.core.ChatAttachment
 import com.mashiro.sokami.core.DraftQuote
 import com.mashiro.sokami.core.ModelConfig
+import com.mashiro.sokami.core.ModelProtocol
 import com.mashiro.sokami.core.PermissionMode
 import com.mashiro.sokami.core.QueueMode
 import com.mashiro.sokami.core.ReasoningLevel
@@ -22,6 +23,7 @@ data class PendingNewSessionDraft(
     val reasoning: ReasoningLevel = ReasoningLevel.OFF,
     val projectId: String? = null,
     val permissionMode: PermissionMode? = null,
+    val protocol: ModelProtocol? = null,
 )
 
 /** One-shot UI effects emitted by the shell controller (surviving rotation without stale flags). */

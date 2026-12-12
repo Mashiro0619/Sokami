@@ -8,6 +8,7 @@ import type {
   Methods,
   ModelId,
   ModelProviderId,
+  PermissionMode,
   ProjectId,
   QueuedMessageId,
   ResourceId,
@@ -27,6 +28,14 @@ import type {
   ModelUsage,
   ReasoningLevel,
 } from "@sokami/host-models/protocol";
+
+export interface SendReceipt {
+  operationId: string;
+  sessionId: SessionId;
+  status: "pending" | "succeeded" | "failed" | "interrupted";
+  turnId?: TurnId;
+  messageId?: QueuedMessageId;
+}
 
 /** How a turn ended, or that it has not. */
 export type TurnStatus = "running" | "completed" | "interrupted" | "failed";
@@ -678,6 +687,22 @@ declare module "@sokami/contracts" {
       params: Record<string, never>;
       result: { sessions: SessionSummary[]; actions: SessionActionPolicy };
     };
+    "session/start": {
+      params: {
+        operationId: string;
+        projectId: ProjectId | null;
+        modelId: ModelId;
+        protocol?: ModelProtocol | null;
+        reasoning: ReasoningLevel;
+        mode?: PermissionMode;
+        input: { text: string; attachments?: UserAttachment[] };
+      };
+      result: { session: SessionSummary; turnId: TurnId };
+    };
+    "session/getSendReceipt": {
+      params: { operationId: string };
+      result: { receipt: SendReceipt | null };
+    };
     "session/create": {
       params: {
         projectId: ProjectId | null;
@@ -744,7 +769,7 @@ declare module "@sokami/contracts" {
       result: { revision: string; updated: boolean };
     };
     "turn/start": {
-      params: { sessionId: SessionId; input: { text: string; attachments?: UserAttachment[] } };
+      params: { operationId?: string; sessionId: SessionId; input: { text: string; attachments?: UserAttachment[] } };
       result: { turnId: TurnId };
     };
     "turn/interrupt": { params: { sessionId: SessionId; turnId: TurnId }; result: Record<string, never> };
@@ -762,7 +787,13 @@ declare module "@sokami/contracts" {
       result: { sessionId: SessionId; turnId: TurnId };
     };
     "turn/enqueue": {
-      params: { sessionId: SessionId; text: string; attachments?: UserAttachment[]; mode: QueueMode };
+      params: {
+        operationId?: string;
+        sessionId: SessionId;
+        text: string;
+        attachments?: UserAttachment[];
+        mode: QueueMode;
+      };
       result: { message: QueuedMessage };
     };
     "turn/queueList": { params: { sessionId: SessionId }; result: { messages: QueuedMessage[] } };

@@ -326,6 +326,7 @@ class AppContainer(private val appContext: Context) {
             credentialStore = remoteCredStore,
             scope = appScope,
             offlineCache = remoteOfflineCache,
+            pendingSendsDir = java.io.File(appContext.noBackupFilesDir, "remote-sends"),
             onRunningCountChanged = { count, _ -> leaseCoordinator.updateRemoteCount(count) },
             onTurnCompleted = { sessionId, title, status ->
                 notifyTurnExit(BackendKind.REMOTE, sessionId, title, status)

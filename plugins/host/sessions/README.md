@@ -81,6 +81,7 @@ interface SessionService {
 | 方法 | RPC 方法 | 语义 | 失败（按检查的先后） | 副作用 |
 |---|---|---|---|---|
 | `list()` | `session/list` | 全部会话摘要与本连接的 `actions`。按最新摘要中的 `executor` 选择 `native` 或 `external` 动作列表，切换执行器时即时更新。远程外部执行器只支持重命名、置顶、归档和标签，不能更改工作树或驱动执行。授权不替代执行时的忙闲、历史轮次归属及执行器可用性校验 | 不失败 | 无 |
+| `startSession` | `session/start` | [首发与发送回执](../../../docs/subsystems/sessions.md#首发与发送回执) | 同创建与发送，ID 冲突禁止重用 | 首发意图与正式接收分别持久化 |
 | `create(input)` | `session/create` | 新建一个没有轮次的会话，返回它的摘要：标题为空串，`lastTurn` 为 `null` | `project.not_found`：`projectId` 不为 `null`，而 `ctx.projects.get()` 返回 `undefined` 或带 `removedAt` 的记录。`model.not_found`：`ctx.models.getModel()` 返回 `undefined`。`-32602`：`protocol` 不为 `null` 且不在该模型支持的协议列表里，或 `reasoning` 不是 `off` 且不在该模型的 `reasoningLevels` 里 | 一个事务：追加 `session.created`（`seq` 为 1），插入摘要行。通知 `session/updated` |
 | `rename(sessionId, title)` | `session/rename` | 改标题。`title` 是 schema 去掉首尾空白之后的值；与当前标题相同时不写库，原样返回摘要 | `session.not_found` | 标题变了时：追加 `session.renamed`（`source` 为 `user`），更新摘要的 `title`，通知 `session/updated`。此后这个会话不再自动生成标题 |
 | `setModel(sessionId, modelId, reasoning, protocol?)` | `session/setModel` | 改会话选定的模型、思考强度与显式线协议（`protocol` 省略时视为 `null`，即跟随模型默认）。三项都没变时不写库，原样返回摘要。轮次运行中可以调用，进行中的请求不受影响 | `session.not_found`；`model.not_found`；`-32602`（同 `create`） | 有变化时：追加 `session.model_changed`，更新摘要，通知 `session/updated` |
@@ -275,7 +276,9 @@ interface RunningTurn {
 | 方法 | 调用方 | 参数 | 返回 | `data.code` | 引发的通知 | 响应取消 |
 |---|---|---|---|---|---|---|
 | `session/list` | 桌面 `sessions` / 远程 | `{}` | `{ sessions: SessionSummary[] }` | — | 无 | 否 |
-| `session/create` | 桌面 `composer` / 远程 | `{ projectId: ProjectId \| null, modelId, protocol?, reasoning, executor? }` | `{ session: SessionSummary }` | `project.not_found`、`model.not_found`、`permission.forbidden`（远端附带 `executor`） | `session/updated` | 否 |
+| `session/start` | 桌面、Web、Android 远程 | `{ operationId, projectId, modelId, protocol?, reasoning, mode?, input }` | `{ session, turnId }` | 同创建与发送，另有权限、回执冲突 | 会话、轮次与草稿通知 | 否 |
+| `session/getSendReceipt` | 本地和远程 | `{ operationId }` | `{ receipt }`，无匹配记录为 null | 参数无效 | 无 | 否 |
+| `session/create` | 只建空会话或指定外部执行器 | `{ projectId: ProjectId \| null, modelId, protocol?, reasoning, executor? }` | `{ session: SessionSummary }` | `project.not_found`、`model.not_found`、`permission.forbidden`（远端附带 `executor`） | `session/updated` | 否 |
 | `session/rename` | 桌面 `sessions` / 远程 | `{ sessionId, title }` | `{ session: SessionSummary }` | `session.not_found` | 标题变了时 `session/updated` | 否 |
 | `session/updateMeta` | 桌面 `sessions` / 远程 | `{ sessionId, archived?, pinned?, tags?, worktree?, expectedWorktreeId? }` | `{ session: SessionSummary }` | `session.not_found`、`permission.forbidden`（远端改 `worktree`） | 有变化时 `session/updated` | 否 |
 | `session/exportMarkdown` | 桌面 `sessions`（仅本地） | `{ sessionId, includeThinking?, includeToolOutputs? }` | `{ markdown, filename }` | `session.not_found` | 无 | 否 |
@@ -291,12 +294,12 @@ interface RunningTurn {
 | `session/readPage` | 桌面及远程 | `{ sessionId, cursor }` | 更早一页，可能与当前页共享一轮 | `session.not_found`、`session.history_stale` | 无 | 否 |
 | `session/readItem` | 桌面及远程 | `{ sessionId, turnId, itemId, version, offset }` | `{ chunk, nextOffset }` | `session.not_found`、`session.history_stale` | 无 | 否 |
 | `session/unsubscribe` | 桌面 `sessions` / 远程 | `{ sessionId }` | `{}` | — | 无 | 否 |
-| `turn/start` | 桌面 `composer` / 远程 | `{ sessionId, input: { text, attachments? } }` | `{ turnId }` | `session.not_found`、`turn.already_running`、`turn.executor_unavailable`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported`、`permission.forbidden`（远端外部执行器） | [时序表](#一个轮次的时序)的全部通知（外部执行器轮次发射 `executor.*` 增量与条目），前五条先于响应 | 否 |
+| `turn/start` | 桌面 `composer` / 远程 | `{ operationId?, sessionId, input: { text, attachments? } }` | `{ turnId }` | `session.not_found`、`turn.already_running`、`turn.executor_unavailable`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported`、`permission.forbidden`（远端外部执行器） | [时序表](#一个轮次的时序)的全部通知（外部执行器轮次发射 `executor.*` 增量与条目），前五条先于响应 | 否 |
 | `turn/interrupt` | 桌面 `composer` / 远程 | `{ sessionId, turnId }` | `{}` | `session.not_found`、`turn.not_found`、`turn.not_running` | 时序表的后三条，先于响应 | 否 |
 | `turn/retry` | 桌面 `conversation` / 远程 | `{ sessionId, turnId, itemId? }` | `{ sessionId, turnId }`，历史重试返回新会话 | `session.not_found`、`turn.not_found`、`turn.already_running`、`turn.not_retryable`、`turn.retry_unsupported`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported`、`permission.forbidden` | 同 `turn/start` | 否 |
 | `turn/edit` | 桌面 `conversation` / 远程 | `{ sessionId, turnId, itemId, input: { text, attachments? } }` | `{ sessionId, turnId }`，新分叉和新轮次 | `session.not_found`、`turn.not_found`、`turn.already_running`、`session.compaction_running`、`turn.not_editable`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported`、`turn.images_unsupported`、`turn.blocked_by_hook`、`permission.forbidden` | 先分叉，再在新会话中按 `turn/start` 发送 | 否 |
 | `turn/queueRestoreDraft` | 桌面 | 会话、队列项、更新时间、草稿修订 | `{ revision }` | `draft.conflict`、`queue.not_found` | `draft/updated`、`session/queueUpdated` | 否 |
-| `turn/enqueue` / `queueList` / `queueUpdate` / `queueRemove` / `queuePromote` | 桌面 `composer` / 远程（`queueUpdate` 仅本地） | 队列增删查改与提权参数 | `{ message }` / `{ messages }` / `{}` | `session.not_found`、`permission.forbidden`（远端外部执行器） | `session/queueUpdated`、`session/queueBlocked` | 否 |
+| `turn/enqueue` / `queueList` / `queueUpdate` / `queueRemove` / `queuePromote` | 桌面 `composer` / 远程（`queueUpdate` 仅本地） | 入队可带 `operationId`，其余按队列项 ID 操作 | `{ message }` / `{ messages }` / `{}` | `session.not_found`、`permission.forbidden`（远端外部执行器） | `session/queueUpdated`、`session/queueBlocked` | 否 |
 | `draft/get` | 桌面 `composer` / 远程 | `{ target }` | `DraftRecord` | `session.not_found`、`project.not_found`、`permission.forbidden` | 无 | 否 |
 | `draft/set` | 桌面 `composer` / 远程 | `{ target, text, expectedRevision, attachments? }` | `{ revision }` | 同上及 `draft.conflict` | 已建会话发 `draft/updated` | 否 |
 

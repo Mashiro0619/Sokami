@@ -357,22 +357,6 @@ export function createComposerViewStore() {
         withPlace(state, key, (place) => (place.stopping === stopping ? place : { ...place, stopping })),
       setError: (state, key: PlaceKey, error: ShownError | null) =>
         withPlace(state, key, (place) => (sameError(place.error, error) ? place : { ...place, error })),
-      /** Move exactly the captured input to the new session; later additions remain in the original draft. */
-      adopt: (state, from: PlaceKey, session: Target, submitted: SubmittedInput) => {
-        if (!state.places[from]) return state;
-        const next = consume(state, from, submitted);
-        const key = placeKey(session);
-        return {
-          ...next,
-          places: { ...next.places, [key]: { ...fresh(session), text: submitted.text, loaded: true, sending: true } },
-          attachmentsByPlace: submitted.attachments.length
-            ? { ...next.attachmentsByPlace, [key]: submitted.attachments }
-            : next.attachmentsByPlace,
-          quotesByPlace: submitted.quotes.length
-            ? { ...next.quotesByPlace, [key]: submitted.quotes }
-            : next.quotesByPlace,
-        };
-      },
       sent: (state, key: PlaceKey, submitted: SubmittedInput) => consume(state, key, submitted),
       /** Forgets a place whose session or project no longer exists. */
       drop: (state, key: PlaceKey) => {

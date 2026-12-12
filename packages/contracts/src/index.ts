@@ -9,6 +9,10 @@ export type JsonObject = { [key: string]: JsonValue };
 /** Version of the GUI connection protocol; both ends compare it during the handshake. */
 export const PROTOCOL_VERSION = 1;
 
+/** Shared wire values. The permissions plugin determines which are available for each session. */
+export const PermissionModes = ["plan", "ask", "workspace_auto", "auto_review", "full_access"] as const;
+export type PermissionMode = (typeof PermissionModes)[number];
+
 /** String bounds in UTF-16 code units shared by RPC validation and native form controls. */
 export const PromptTextLimits = { denial: 1000, clarification: 4000, plan: 8000 } as const;
 

@@ -1,3 +1,4 @@
+import type { PermissionMode } from "@sokami/contracts";
 // Public service contract and quote types of `@sokami/desktop-composer`.
 
 import type { Target } from "@sokami/desktop-sessions";
@@ -31,11 +32,13 @@ export type SlashCommandProvider = (input: {
   query: string;
 }) => Promise<readonly SlashCommandItem[]> | readonly SlashCommandItem[];
 
-/** Hook run after `session/create` succeeds on a New Session draft and right before the first `turn/start`. */
-export type BeforeFirstTurnHook = (input: {
-  target: Extract<Target, { kind: "new" }>;
-  sessionId: import("@sokami/contracts").SessionId;
-}) => Promise<void> | void;
+/** Snapshot the override for this draft and consume it only after durable acceptance. */
+export type FirstTurnModeReader = (target: Extract<Target, { kind: "new" }>) =>
+  | {
+      mode: PermissionMode;
+      accepted(): void;
+    }
+  | undefined;
 
 /** `ctx.composer`: cross-plugin bridge for staging structured quotes, slash providers, and focusing the chat input. */
 export interface ComposerService {
@@ -51,8 +54,7 @@ export interface ComposerService {
   insertText(text: string, target?: Target): void;
   /** Registers a disposable provider contributing items to the Composer `/` slash menu. */
   registerSlashProvider(provider: SlashCommandProvider): () => void;
-  /** Registers a disposable hook awaited between `session/create` and the first `turn/start` for a new session. */
-  registerBeforeFirstTurn(hook: BeforeFirstTurnHook): () => void;
+  registerFirstTurnMode(reader: FirstTurnModeReader): () => void;
   /** Moves keyboard focus into the composer textarea. */
   focus(): void;
 }

@@ -9,6 +9,10 @@ import com.mashiro.sokami.core.DraftConflict
 import com.mashiro.sokami.core.DraftQuote
 import com.mashiro.sokami.core.RemoteConnectionSnapshot
 import com.mashiro.sokami.core.RemoteSessionDrafts
+import com.mashiro.sokami.core.RemoteMessageSender
+import com.mashiro.sokami.core.RemoteSendTarget
+import com.mashiro.sokami.core.FirstTurnSettings
+import com.mashiro.sokami.core.SendUnconfirmed
 import com.mashiro.sokami.core.SessionDraft
 import com.mashiro.sokami.vm.ComposerDraftStore
 import com.mashiro.sokami.vm.ComposerDrafts
@@ -78,7 +82,6 @@ class AppPhase6UnitTest {
         var searchHandler: suspend (String) -> List<SearchHit> = { emptyList() }
         var createdCounter = 0
         var failSendOnce: Throwable? = null
-        var timeoutAfterAccept = false
         val deletedSessions = mutableListOf<String>()
 
         override suspend fun selectSession(sessionId: String) {
@@ -130,7 +133,6 @@ class AppPhase6UnitTest {
                 return Result.failure(it)
             }
             sentMessages.add(Triple(text, queueMode, attachments))
-            if (timeoutAfterAccept) kotlinx.coroutines.withTimeout(30_000L) { delay(31_000L) }
             return Result.success(Unit)
         }
 
@@ -430,8 +432,27 @@ class AppPhase6UnitTest {
 
     @Test
     fun remoteFirstSendRetainsTheSessionAndDraftWhenTheAcknowledgmentTimesOut() = runTest {
-        val backend = FakeSessionBackend(BackendKind.REMOTE)
-        backend.timeoutAfterAccept = true
+        var submitted: SessionDraft? = null
+        var accepted = false
+        var cleared = false
+        val backend = object : FakeSessionBackend(BackendKind.REMOTE), RemoteMessageSender {
+            override suspend fun sendDraft(
+                target: RemoteSendTarget, draft: SessionDraft, first: FirstTurnSettings?, queueMode: QueueMode?,
+            ): Result<String> {
+                assertEquals(FirstTurnSettings("m", ReasoningLevel.OFF, PermissionMode.ASK), first)
+                assertEquals(RemoteSendTarget("https://draft.test", null, null), target)
+                submitted = draft
+                return Result.failure(SendUnconfirmed())
+            }
+            override suspend fun recoverDraftSend(target: RemoteSendTarget, draft: SessionDraft) = accepted && submitted == draft
+            override suspend fun forgetDraftSend(target: RemoteSendTarget, draft: SessionDraft) {
+                cleared = true
+            }
+        }
+        backend.mutableState.value = backend.state.value.copy(
+            permissionMode = PermissionMode.ASK,
+            connection = RemoteConnectionSnapshot(ConnectionPhase.CONNECTED, "https://draft.test"),
+        )
         val vm = MainShellViewModel(backgroundScope, { BackendKind.REMOTE }, testDispatcher)
         val attachment = makeAttachment("unsure")
         vm.addAttachments(BackendKind.REMOTE, null, listOf(attachment))
@@ -442,12 +463,21 @@ class AppPhase6UnitTest {
         ) { _, _, _ -> error("Unconfirmed attachment must not be consumed") }
         advanceTimeBy(30_001L)
         runCurrent()
-        assertEquals(1, backend.sentMessages.size)
-        assertEquals("ses_new_1", backend.state.value.activeSessionId)
+        assertEquals(0, backend.createdCounter)
+        assertTrue(backend.sentMessages.isEmpty())
+        assertEquals("keep this", submitted?.text)
+        assertEquals(null, backend.state.value.activeSessionId)
         assertTrue(backend.deletedSessions.isEmpty())
         assertEquals("keep this", backend.drafts[null])
         assertEquals(listOf(attachment), vm.attachmentsFor(BackendKind.REMOTE, null))
         assertTrue(effects.any { it is ShellUiEffect.ToastMessage })
+        assertFalse(cleared)
+        accepted = true
+        vm.transitionDraftTarget(BackendKind.REMOTE, null, backend, "keep this", {}) { _, _, _ -> }
+        runCurrent()
+        assertTrue(cleared)
+        assertEquals(null, backend.drafts[null])
+        assertTrue(vm.attachmentsFor(BackendKind.REMOTE, null).isEmpty())
         collector.cancel()
     }
 

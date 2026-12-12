@@ -212,37 +212,21 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
 
   // Track known sessions so deleted sessions drop cached state.
-  // Per-scope draft modes (`newSessionModes[scopeKey]`) are ONLY applied via the race-free `composer.registerBeforeFirstTurn`
-  // handshake when the user sends from a New Session draft — so subagents, forked sessions, and external sessions
-  // never accidentally steal a draft mode, and `permission/setMode` always settles BEFORE `turn/start`!
-  const pendingDraftApplies = new Map<SessionId, Promise<void>>();
-
-  const applyDraftModeForScope = (sessionId: SessionId, scopeKey: string): Promise<void> => {
-    const inflight = pendingDraftApplies.get(sessionId);
-    if (inflight !== undefined) return inflight;
-    const draftMode = store.getSnapshot().newSessionModes[scopeKey];
-    if (draftMode === undefined) {
-      return loadSessionMode(sessionId);
-    }
-    const task = setMode(draftMode, sessionId)
-      .then(() => {
-        if (store.getSnapshot().newSessionModes[scopeKey] === draftMode)
-          store.actions.setNewSessionMode(scopeKey, null);
-      })
-      .finally(() => {
-        pendingDraftApplies.delete(sessionId);
-      });
-    pendingDraftApplies.set(sessionId, task);
-    return task;
-  };
-
   ctx.plugin({
     name: "permissions-composer",
     inject: ["composer"],
     apply(inner: Context) {
-      const unregister = inner.composer.registerBeforeFirstTurn(({ target, sessionId }) =>
-        applyDraftModeForScope(sessionId, draftScopeKey(target.projectId)),
-      );
+      const unregister = inner.composer.registerFirstTurnMode((target) => {
+        const key = draftScopeKey(target.projectId);
+        const mode = store.getSnapshot().newSessionModes[key];
+        if (!mode) return undefined;
+        return {
+          mode,
+          accepted() {
+            if (store.getSnapshot().newSessionModes[key] === mode) store.actions.setNewSessionMode(key, null);
+          },
+        };
+      });
       inner.effect(() => unregister);
     },
   });
@@ -253,19 +237,18 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       () => sessions.list().map((s) => s.id),
       (id) => {
         store.actions.dropSession(id);
-        pendingDraftApplies.delete(id);
         modeReqSeq.delete(id);
       },
     ),
   );
 
-  // Fetch per-session mode whenever any Split View pane opens a session (skipping while `beforeFirstTurn` applies a draft mode).
+  // Fetch per-session mode whenever any Split View pane opens a session.
   let prevVisibleIds = new Set<SessionId>(visibleSessionIds());
   ctx.effect(() =>
     sessions.panesSource.subscribe(() => {
       const nextIds = visibleSessionIds();
       for (const sid of nextIds) {
-        if (!prevVisibleIds.has(sid) && !pendingDraftApplies.has(sid)) {
+        if (!prevVisibleIds.has(sid)) {
           void loadSessionMode(sid);
         }
       }

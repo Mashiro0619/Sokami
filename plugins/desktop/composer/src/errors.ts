@@ -55,9 +55,11 @@ export function isNotRunning(error: unknown): boolean {
   return businessCode(error) === TURN.notRunning;
 }
 
-/** The words for a failed `session/create` or `turn/start`. */
+/** The words for a failed `session/start` or `turn/start`. */
 export function sendError(error: unknown): ShownError {
   switch (businessCode(error)) {
+    case "session.operation_conflict":
+      return { message: "composer.error.unconfirmed", details: null };
     case TURN.alreadyRunning:
       return { message: "composer.error.alreadyRunning", details: null };
     case SESSION.compactionRunning:

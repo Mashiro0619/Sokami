@@ -7,7 +7,7 @@
 输入区：写消息、发送、停止、保存草稿。它把一个组件注册到 [conversation](../conversation/README.md) 的 `conversation.composer`，并声明 `composer.header`、`composer.controls` 与 `composer.notice` 三个插槽；模型选择器、思考强度、没有模型时的引导由 [models](../models/README.md) 注册进来，顶部附着托盘里的子 Agent / Worktree 状态由 [subagents](../subagents/README.md) 注册、全会话性能与用量条由 [conversation](../conversation/README.md) 注册。
 
 - 依赖的服务：`host`（[connection](../connection/README.md)）、`sessions`（[会话的客户端模型](../sessions/README.md)）、`models`（[模型配置的客户端模型](../models/README.md)，只读）、`shell`（[shell](../shell/README.md)：只读 `view`）、`slots`、`commands`、`i18n`。
-- 消费的 Host 协议：[`@sokami/host-sessions`](../../host/sessions/README.md) 的 `session/create`、`turn/start`、`turn/interrupt`、`draft/get`、`draft/set`。只 `import type` 它的 `./protocol`。轮次的状态不由本插件订阅，从 `ctx.sessions` 读取。
+- 消费的 Host 协议：[`@sokami/host-sessions`](../../host/sessions/README.md) 的 `session/start`、`session/getSendReceipt`、`turn/enqueue`、`turn/start`、`turn/interrupt`、`draft/get`、`draft/set`。只 `import type` 它的 `./protocol`。轮次的状态不由本插件订阅，从 `ctx.sessions` 读取。
 - 发送、停止的语义见[会话](../../../docs/subsystems/sessions.md)；输入法与反馈的通用规则见[交互](../../../docs/design/interaction.md)。
 - 颜色、字号、圆角、基础组件见 [`@sokami/ui-desktop`](../../../packages/ui-desktop/README.md)。文中的界面文案是初稿，实现时写进词典，写法按[文案](../../../docs/design/copy.md)。
 
@@ -115,25 +115,9 @@
 3. 发送前固定文本、附件和引用。`turn/start` 或 `turn/enqueue` 成功后，按发送时的文本、附件 ID 和引用版本清除已发送的部分，后加或替换的内容仍然留在原草稿里。
 4. 请求失败：文本区恢复可编辑，内容原样保留，并作为草稿保存；在输入区上方显示错误。
 
-“新会话”位置：
+新会话把项目、当前模型和协议、思考强度、权限覆盖与冻结输入一起提交给 `session/start`。权限插件通过 `registerFirstTurnMode` 提供原位置的覆盖值。仅在首发确认后消费该值，并在仍显示原位置的面板打开新会话。若用户已经切换，保持当前面板，侧栏仍能看到新会话。
 
-1. 文本区变成只读。
-2. 调用 `session/create`，参数是 `projectId`（不使用项目时为 `null`），以及 `ctx.models.defaultSelection()` 给出的 `modelId` 与 `reasoning`。
-3. 创建成功，返回 `{ session }`：当前位置仍是发出这次发送的那个“新会话”位置时，调用 `ctx.sessions.open()` 把新会话设为当前位置。主区切到会话视图；输入区不重新挂载，位置换成新会话，这次位置变化不触发草稿的装载。用户已经换到别的位置时不调用 `open()`，见下面的“在途时换了位置”。
-4. 对新会话执行会话位置的第 2 到第 4 步。`turn/start` 被接受后，把原“新会话”位置的草稿置空。
-5. `session/create` 失败：留在新会话视图，文本区恢复可编辑，内容保留，显示错误。
-6. `session/create` 成功而 `turn/start` 失败：会话已经存在，主区停在这个没有消息的会话上；文本保留在文本区并存为这个会话的草稿，原“新会话”位置的草稿置空，显示错误。再按发送只调用 `turn/start`。
-
-发送请求在途时用户换了位置，不把他拉回来，消息照样发出：
-
-| 在途的请求 | 结果 |
-|---|---|
-| 会话位置的 `turn/start` | 结果记在发出它的那个会话上。被接受：清掉那个位置的文本与草稿。失败：文本留作那个位置的草稿，错误记在那个位置上 |
-| “新会话”位置的 `session/create`，成功 | 不调用 `open()`，用户留在他现在的位置。仍然对新会话调用 `turn/start`：新会话出现在侧栏里，回复在后台完成时那一行显示“有新回复”（[会话行](../sessions/README.md#会话行)）。原“新会话”位置的文本与草稿置空。新会话的位置在视图 store 里算作已经装载过草稿，之后打开它不再 `draft/get` |
-| 同上，随后的 `turn/start` 失败 | 文本成为新会话的草稿（内存里的那份，并 `draft/set`），错误记在新会话的位置上；原“新会话”位置的文本与草稿置空。用户打开侧栏里的那个会话时看到文本和错误，再按发送只调用 `turn/start` |
-| “新会话”位置的 `session/create`，失败 | 文本留作原“新会话”位置的草稿，错误记在那个位置上 |
-
-`session/create` 已经成功、`open()` 已经调用之后，当前位置就是新会话，此后再换位置按第一行处理。
+首发、续发和排队都带唯一操作 ID。桌面在本机用目标和输入的 SHA-256 摘要索引待确认的 ID，不在回执里持久化正文。断线时保留原稿，重连或重新提交时查 `session/getSendReceipt`。已受理则只清理发送时的内容，未确认则沿用原 ID，确定失败或中断后允许重新提交。加载新会话草稿时照常读 Host 修订，保留其他端在 Hook 等待期间做的修改。
 
 发送错误显示成 `destructive` 变体的 Alert，在输入区上方、`composer.notice` 各项的下面，带“详情”（`@sokami/ui-desktop/composed/details` 的 `Details`，`text` 是原始错误文本）和关闭按钮。它记在产生它的位置上，只在那个位置显示，保留到那个位置的下一次发送、被关闭，或用户离开那个位置：离开一个位置时清掉它的错误。用户离开之后才产生的错误（上表）留到他回到那个位置时显示，再离开时清掉。文案按 `data.code` 取：
 
@@ -141,8 +125,8 @@
 |---|---|
 | `turn.already_running` | “上一条回复还在进行。等它结束，或先停止它。” |
 | `session.not_found` | “这个会话已不存在。” |
-| `project.not_found`（`session/create`） | “这个项目已不存在。换一个项目，或不使用项目。” |
-| `turn.model_unavailable`（`turn/start`）、`model.not_found`（`session/create`） | “选定的模型已不存在。重新选择一个模型。” |
+| `project.not_found`（`session/start`） | “这个项目已不存在。换一个项目，或不使用项目。” |
+| `turn.model_unavailable`（`turn/start`）、`model.not_found`（`session/start`） | “选定的模型已不存在。重新选择一个模型。” |
 | `turn.protocol_unsupported` | “这个模型不支持当前的协议。重新选择协议。” |
 | `turn.reasoning_unsupported` | “这个模型不支持当前的思考强度。重新选择思考强度。” |
 | 参数被拒绝（JSON-RPC `-32602`） | “这条消息无法发送。原因见详情。” |
@@ -287,8 +271,8 @@ interface ComposerNoticeProps { target: Target; focusInput(): void }
 |---|---|
 | 发送的文本 | 去掉开头和结尾的空行与末尾的空白；中间的换行与缩进不变；只有空白时不能发送 |
 | 会话位置的发送 | 被接受后清空文本、草稿置空、清掉上一次的错误；失败时文本保留并存为草稿、记下错误；`protocol.connection_closed` 不记错误 |
-| “新会话”位置的发送 | `session/create` 带上项目与默认的模型选择；成功后 `open()` 新会话再 `turn/start`；`session/create` 失败时留在原位置；`session/create` 成功而 `turn/start` 失败时文本成为新会话的草稿、原位置的草稿置空，再发送只调用 `turn/start` |
-| 在途时换了位置 | [那张表](#发送)的四行：会话位置的结果记在发出它的会话上；`session/create` 在途时换了位置，成功后不 `open()`、仍然 `turn/start`，新会话的位置算作已装载；随后 `turn/start` 失败时文本与错误记在新会话上；`session/create` 失败时记在原位置上 |
+| 新会话首发 | `session/start` 成功才消费原稿与权限覆盖，断线重查同一 ID，失败保留输入 |
+| 在途时切换位置 | 留在新位置，结果只作用于原位置提交的版本 |
 | 发送错误的保留 | 只在产生它的位置显示；这个位置的下一次发送、关闭、离开这个位置时清掉；离开之后才产生的留到回来，再离开时清掉 |
 | 停止 | 按下后是“正在停止”，不能再发第二次；轮次结束（来自 `ctx.sessions`）后回到空闲，不看 `turn/interrupt` 的响应；`turn.not_running` 不记错误；其他失败回到可停止并记下错误 |
 | 草稿的装载 | 第一次进入一个位置时 `draft/get`，再次进入不请求；返回时已有输入，取回的文本放在前面；失败后这个位置算作没有装载过 |

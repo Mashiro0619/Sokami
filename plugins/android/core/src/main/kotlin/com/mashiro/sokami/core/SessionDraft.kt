@@ -38,3 +38,27 @@ interface RemoteSessionDrafts {
     suspend fun readSessionDraft(origin: String, sessionId: String): SessionDraft
     suspend fun writeSessionDraft(origin: String, sessionId: String, draft: SessionDraft): SessionDraft
 }
+
+data class RemoteSendTarget(val origin: String, val sessionId: String?, val projectId: String?)
+
+data class FirstTurnSettings(
+    val modelId: String,
+    val reasoning: ReasoningLevel,
+    val mode: PermissionMode,
+    val protocol: ModelProtocol? = null,
+)
+
+/** The same target and draft must survive a timeout, reconnect or process restart. */
+interface RemoteMessageSender {
+    suspend fun sendDraft(
+        target: RemoteSendTarget,
+        draft: SessionDraft,
+        first: FirstTurnSettings?,
+        queueMode: QueueMode?,
+    ): Result<String>
+
+    suspend fun recoverDraftSend(target: RemoteSendTarget, draft: SessionDraft): Boolean
+    suspend fun forgetDraftSend(target: RemoteSendTarget, draft: SessionDraft)
+}
+
+class SendUnconfirmed : Exception("Message delivery is unconfirmed")

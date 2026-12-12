@@ -263,7 +263,7 @@ fun SokamiAppShell(
         val targetKind = prefs.activeBackend
         val targetSid = activeSessionId
         val before = composerTextState.text.toString()
-        val refreshingSession = targetSid != null && draftSignal.third?.sessionId == targetSid
+        val refreshingSession = draftSignal.second == true || (targetSid != null && draftSignal.third?.sessionId == targetSid)
         var cleared = false
         shellController.transitionDraftTarget(
             nextKind = targetKind,
@@ -495,7 +495,7 @@ fun SokamiAppShell(
                         scope.launch {
                             drawerState.close()
                             shellController.updatePendingNewSession(prefs.activeBackend) {
-                                it.copy(projectId = null, modelId = null, permissionMode = null)
+                                it.copy(projectId = null, modelId = null, permissionMode = null, protocol = null)
                             }
                             activeBackend.selectSession(sid)
                             scrollToHit = hit?.takeIf { activeBackend.state.value.activeSessionId == sid }
@@ -691,7 +691,7 @@ fun SokamiAppShell(
                                 onSelectMemberSession = { sid ->
                                     scope.launch {
                                         shellController.updatePendingNewSession(prefs.activeBackend) {
-                                            it.copy(projectId = null, modelId = null, permissionMode = null)
+                                            it.copy(projectId = null, modelId = null, permissionMode = null, protocol = null)
                                         }
                                         activeBackend.selectSession(sid)
                                         backStack.removeLastOrNull()
@@ -744,8 +744,8 @@ fun SokamiAppShell(
                         activeBackend.setSessionModel(model.id.ifBlank { model.modelId }, reasoning)
                     }
                 } else {
-                    shellController.updatePendingNewSession(prefs.activeBackend) {
-                        it.copy(modelId = model.id, reasoning = reasoning)
+                    shellController.updatePendingNewSession(prefs.activeBackend) { pending ->
+                        pending.copy(modelId = model.id, reasoning = reasoning, protocol = pending.protocol.takeIf { pending.modelId == model.id })
                     }
                 }
             },

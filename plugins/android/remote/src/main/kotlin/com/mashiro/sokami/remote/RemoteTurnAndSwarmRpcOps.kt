@@ -3,6 +3,9 @@ package com.mashiro.sokami.remote
 import com.mashiro.sokami.core.ApprovalDecision
 import com.mashiro.sokami.core.BackendKind
 import com.mashiro.sokami.core.ChatAttachment
+import com.mashiro.sokami.core.RemoteSendTarget
+import com.mashiro.sokami.core.SessionDraft
+import com.mashiro.sokami.core.FirstTurnSettings
 import com.mashiro.sokami.core.SecretRedactor
 import com.mashiro.sokami.core.StopOutcome
 import com.mashiro.sokami.core.StopResult
@@ -42,58 +45,62 @@ internal suspend fun RemoteDesktopBackend.sendMessageImpl(
     queueMode: QueueMode?,
     attachments: List<ChatAttachment>,
     expectedSessionId: String?,
-): Result<Unit> = runRpc {
-    val trimmed = text.trim()
-    if (trimmed.isEmpty() && attachments.isEmpty()) return@runRpc
-    val effectiveText = trimmed.ifEmpty { if (attachments.all { it.isImage }) "[Image attachment]" else "[File attachment]" }
+): Result<Unit> {
+    if (text.isBlank() && attachments.isEmpty()) return Result.success(Unit)
+    val sid = expectedSessionId ?: _state.value.activeSessionId ?: return Result.failure(IllegalStateException("No active session"))
+    val origin = client?.serverOrigin ?: return Result.failure(IllegalStateException("Not connected to Host"))
+    val target = RemoteSendTarget(origin, sid, null)
+    val draft = SessionDraft(text = text, attachments = attachments)
+    return sendDraftImpl(target, draft, null, queueMode).map { sends.forget(target, draft) }
+}
+
+internal suspend fun RemoteDesktopBackend.sendDraftImpl(
+    target: RemoteSendTarget,
+    draft: SessionDraft,
+    first: FirstTurnSettings?,
+    queueMode: QueueMode?,
+): Result<String> = runRpc {
     val sock = requireConnected()
-    val sid = _state.value.activeSessionId ?: error("No active session")
-    check(_state.value.permissionMode != null) { "Session permission is unconfirmed" }
-    check(SessionAction.SEND in _state.value.activeSession?.actions.orEmpty()) { "Sending is unavailable for this session" }
-    if (expectedSessionId != null && sid != expectedSessionId) {
-        error("Active session changed before send completed")
+    val selection = subSeq.get()
+    val sessionId = target.sessionId
+    fun delivery(): QueueMode? {
+        val state = _state.value
+        check(client === sock && target.origin == sock.serverOrigin && state.activeSessionId == sessionId && subSeq.get() == selection) {
+            "Active session changed before send completed"
+        }
+        check(state.permissionMode != null) { "Session permission is unconfirmed" }
+        if (first != null) {
+            check(first.mode in state.allowedModes && state.permissionMode == first.mode) { "Draft permission is unavailable" }
+            return null
+        }
+        val running = state.runningTurn != null || state.activeSession?.lastTurn?.status == TurnStatus.RUNNING
+        val action = if (running) SessionAction.ENQUEUE else SessionAction.SEND
+        check(action in state.activeSession?.actions.orEmpty()) { "Sending is unavailable for this session" }
+        return if (running) queueMode ?: QueueMode.STEER else null
     }
-    val stagedRefs = sock.stageAttachments(sid, attachments).map { requireNotNull(it.remote).reference }
-    // Re-check active session & running turn AFTER attachment uploads so stale pre-upload state never races.
-    val postUploadSnap = _state.value
-    if (postUploadSnap.activeSessionId != sid || postUploadSnap.permissionMode == null) {
-        error("Active session changed before send completed")
-    }
-    val runningNow = postUploadSnap.runningTurn != null ||
-        postUploadSnap.activeSession?.lastTurn?.status == TurnStatus.RUNNING
-    val action = if (runningNow) SessionAction.ENQUEUE else SessionAction.SEND
-    check(action in postUploadSnap.activeSession?.actions.orEmpty()) { "Sending is unavailable for this session" }
-    if (runningNow) {
-        val effectiveMode = queueMode ?: QueueMode.STEER
-        sock.request(
-            "turn/enqueue",
-            buildJsonObject {
-                put("sessionId", sid)
-                put("text", effectiveText)
-                if (stagedRefs.isNotEmpty()) {
-                    put("attachments", buildJsonArray { stagedRefs.forEach(::add) })
+    delivery()
+    val accepted = sends.submit(
+        target, draft, first,
+        queue = ::delivery,
+        stage = { sock.stageAttachments(sessionId ?: "new:${target.projectId.orEmpty()}", it) },
+        rpc = { method, params ->
+            if (method == "session/getSendReceipt") sock.request(method, params, timeoutMs = 3_000L)
+            else sock.request(method, params)
+        },
+    )
+    if (client === sock && subSeq.get() == selection && _state.value.activeSessionId == sessionId) {
+        _state.update { it.copy(bannerError = null) }
+        if (first != null) {
+            val summary = accepted.summary?.let(sessionActions::summary)
+            if (summary != null) {
+                _state.update { cur ->
+                    if (cur.sessions.any { it.id == summary.id }) cur else cur.copy(sessions = sortSessions(cur.sessions + summary))
                 }
-                put("mode", effectiveMode.wireValue)
-            },
-        )
-    } else {
-        sock.request(
-            "turn/start",
-            buildJsonObject {
-                put("sessionId", sid)
-                put(
-                    "input",
-                    buildJsonObject {
-                        put("text", effectiveText)
-                        if (stagedRefs.isNotEmpty()) {
-                            put("attachments", buildJsonArray { stagedRefs.forEach(::add) })
-                        }
-                    },
-                )
-            },
-        )
+            }
+            selectSession(accepted.sessionId)
+        }
     }
-    _state.update { it.copy(bannerError = null) }
+    accepted.sessionId
 }
 
 internal suspend fun RemoteDesktopBackend.setSessionModelImpl(modelId: String, reasoning: ReasoningLevel): Result<Unit> = runRpc {

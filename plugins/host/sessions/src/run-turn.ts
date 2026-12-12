@@ -252,6 +252,7 @@ export interface TurnRunner {
           attachments?: UserAttachment[];
           delivery?: UserMessageDelivery;
           extraContexts?: ReadonlyArray<{ source: string; text: string }>;
+          onTurnPersist?: (id: TurnId) => void;
           consumeQueued?: QueuedMessage;
         }
       | { systemContexts: readonly PendingContext[] }
@@ -1044,6 +1045,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
           attachments?: UserAttachment[];
           delivery?: UserMessageDelivery;
           extraContexts?: ReadonlyArray<{ source: string; text: string }>;
+          onTurnPersist?: (id: TurnId) => void;
           consumeQueued?: QueuedMessage;
         }
       | { systemContexts: readonly PendingContext[] }
@@ -1262,6 +1264,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
         append({ type: "tools.declared", turnId, body: { tools: declaredTools } });
       }
       const stepEvt = append({ type: "step.started", turnId, body: step });
+      if ("onTurnPersist" in input) input.onTurnPersist?.(turnId);
       return { started, user, step: stepEvt };
     };
     const written =

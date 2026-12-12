@@ -5,9 +5,9 @@ import type { CurrentState, Target } from "@sokami/desktop-sessions";
 import type { Source } from "@sokami/store";
 import type { Drafts } from "./draft.ts";
 import type {
-  BeforeFirstTurnHook,
   ComposerQuote,
   ComposerService as ComposerServiceContract,
+  FirstTurnModeReader,
   SlashCommandItem,
   SlashCommandProvider,
 } from "./types.ts";
@@ -27,7 +27,7 @@ export interface ComposerServiceDeps {
 export class ComposerService extends Service implements ComposerServiceContract {
   private readonly deps: ComposerServiceDeps;
   private readonly slashProviders: SlashCommandProvider[] = [];
-  private readonly beforeFirstTurnHooks: BeforeFirstTurnHook[] = [];
+  private modeReader?: FirstTurnModeReader;
 
   constructor(ctx: Context, deps: ComposerServiceDeps) {
     super(ctx, "composer");
@@ -44,20 +44,16 @@ export class ComposerService extends Service implements ComposerServiceContract 
     });
   }
 
-  registerBeforeFirstTurn(hook: BeforeFirstTurnHook): () => void {
+  registerFirstTurnMode(reader: FirstTurnModeReader): () => void {
     return this.ctx.effect(() => {
-      this.beforeFirstTurnHooks.push(hook);
+      this.modeReader = reader;
       return () => {
-        const idx = this.beforeFirstTurnHooks.indexOf(hook);
-        if (idx !== -1) this.beforeFirstTurnHooks.splice(idx, 1);
+        if (this.modeReader === reader) delete this.modeReader;
       };
     });
   }
-
-  async runBeforeFirstTurn(input: Parameters<BeforeFirstTurnHook>[0]): Promise<void> {
-    for (const hook of [...this.beforeFirstTurnHooks]) {
-      await hook(input);
-    }
+  firstTurnMode(target: Parameters<FirstTurnModeReader>[0]) {
+    return this.modeReader?.(target);
   }
 
   /** Queries all registered slash providers in parallel, deduplicates by id, and sorts cleanly by group. */

@@ -28,6 +28,7 @@ import { draftQuotes } from "./migrations/0010-draft-quotes.ts";
 import { recoveryIndex } from "./migrations/0011-recovery-index.ts";
 import { historyPages } from "./migrations/0012-history-pages.ts";
 import { queueBlocked } from "./migrations/0013-queue-blocked.ts";
+import { sendReceipts } from "./migrations/0014-send-receipts.ts";
 import { createSessionStore } from "./store.ts";
 
 function baseRequest(overrides: Partial<ModelRequest> = {}): ModelRequest {
@@ -253,6 +254,7 @@ test("warm compaction accounts for usage before adoption without changing the ac
     recoveryIndex,
     historyPages,
     queueBlocked,
+    sendReceipts,
   ]);
   const store = createSessionStore(ctx.storage);
   const providerId = newId("mpr", 1);
@@ -446,6 +448,7 @@ test("store.fork strips inherited session.forked/worktree/meta_updated, projects
     recoveryIndex,
     historyPages,
     queueBlocked,
+    sendReceipts,
   ]);
   const store = createSessionStore(ctx.storage);
   const parentId = newId("ses", 10);

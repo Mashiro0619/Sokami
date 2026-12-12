@@ -127,7 +127,13 @@ export interface SessionStore {
   getQueuedMessage(sessionId: SessionId, messageId: QueuedMessageId): QueuedMessage | undefined;
   enqueueMessage(
     sessionId: SessionId,
-    input: { mode: QueueMode; text: string; attachments?: UserAttachment[]; now: number },
+    input: {
+      mode: QueueMode;
+      text: string;
+      attachments?: UserAttachment[];
+      now: number;
+      onPersist?: (message: QueuedMessage) => void;
+    },
   ): QueuedMessage;
   updateQueuedMessage(
     sessionId: SessionId,
@@ -743,7 +749,7 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
           input.attachments !== undefined && input.attachments.length > 0 ? input.attachments : undefined;
         const attJson = attachments === undefined ? null : JSON.stringify(attachments);
         insertQueue.run(id, sessionId, input.mode, position, input.text, attJson, input.now, input.now);
-        return {
+        const message = {
           id,
           sessionId,
           mode: input.mode,
@@ -753,6 +759,8 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
           createdAt: input.now,
           updatedAt: input.now,
         };
+        input.onPersist?.(message);
+        return message;
       });
     },
     updateQueuedMessage(sessionId, messageId, patch) {

@@ -2,7 +2,7 @@
 // persistent rules, Guardian auto-review, and `ask_user` / `propose_plan` meta-tools.
 
 import type { Context } from "@deepseek-ai/cordis";
-import { isId, type ModelId, type ProjectId, type SessionId } from "@sokami/contracts";
+import { isId, type ModelId, type ProjectId, type SessionId, SokamiError } from "@sokami/contracts";
 import type { ModelService } from "@sokami/host-models";
 import type {} from "@sokami/host-projects";
 import type { ResourceService } from "@sokami/host-resources";
@@ -15,7 +15,7 @@ import { z } from "zod";
 import { createAskUserTool } from "./ask-user.ts";
 import { initial } from "./migrations/0001-initial.ts";
 import { createProposePlanTool } from "./plan.ts";
-import { PERMISSION_MODES, type PermissionMode, PermissionSettingsKey } from "./protocol.ts";
+import { PERMISSION_MODES, PermissionSettingsKey } from "./protocol.ts";
 import { registerPermissionsRpc } from "./rpc.ts";
 import { createPermissionStore } from "./rules.ts";
 import { PermissionService, type PermissionSessionsBridge } from "./service.ts";
@@ -47,7 +47,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const store = createPermissionStore(ctx.storage);
 
   ctx.settings.declare(PermissionSettingsKey.defaultMode, {
-    schema: z.enum(PERMISSION_MODES as [PermissionMode, ...PermissionMode[]]),
+    schema: z.enum(PERMISSION_MODES),
     default: "workspace_auto",
   });
   ctx.settings.declare(PermissionSettingsKey.guardianModel, {
@@ -88,6 +88,14 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     inject: ["sessions"],
     apply(inner: Context) {
       sessions = inner.sessions;
+      inner.effect(() =>
+        inner.sessions.registerInitialMode((id, mode, origin) => {
+          if (mode !== undefined && !service.capabilities(undefined, origin).allowedModes.includes(mode)) {
+            throw new SokamiError("permission.forbidden", "The requested mode is unavailable for this connection");
+          }
+          service.initSessionMode(id, mode, { remoteOrigin: origin === "remote" });
+        }),
+      );
       unregisterModeReader = inner.sessions.registerPermissionModeReader((sid) => service.getMode(sid));
       unregisterPlanContext = inner.sessions.registerContextSource({
         id: "permission-mode",

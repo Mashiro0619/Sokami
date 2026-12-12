@@ -45,7 +45,7 @@
     <string name="err_undo_failed">Undo failed</string>
     <string name="err_copy_failed">Failed to copy (content may be too large for clipboard)</string>
     <string name="err_generic_failed">Operation failed</string>
-    <string name="err_send_unconfirmed">Delivery is unconfirmed. Check the session before resending.</string>
+    <string name="err_send_unconfirmed">Delivery is unconfirmed. Your draft is saved. Retrying checks the original submission first.</string>
     <string name="err_draft_sync_failed">Could not sync the draft. Check your connection and storage.</string>
     <string name="err_upload_size">%1$s has an invalid size. The Host accepts up to %2$d bytes per file.</string>
     <string name="err_upload_file">Could not upload %1$s. Check the file type and connection.</string>

@@ -6,7 +6,7 @@
 - 消费的 Host 协议：[`@sokami/host-sessions`](../../host/sessions/README.md) 的 `session/list`、`session/rename`、`session/delete`、`session/fork`、`session/subscribe`、`session/readPage`、`session/readItem`、`session/unsubscribe`，以及全部通知：`session/updated`、`session/removed`、`session/compactionUpdated`、`session/markersUpdated`、`session/statsUpdated`、`turn/started`、`turn/completed`、`item/started`、`item/delta`、`item/completed`。只 `import type` 它的 `./protocol`。
 - 会话、轮次、条目的模型，轮次的状态，订阅与通知的时序见[会话](../../../docs/subsystems/sessions.md)；状态用词见[术语表](../../../docs/glossary.md)。
 
-`session/create`、`turn/start`、`turn/interrupt`、`draft/get`、`draft/set` 由 [composer](../composer/README.md) 调用，`turn/retry` 由 [conversation](../conversation/README.md) 调用，`session/setModel` 由 [models](../models/README.md) 调用。它们对会话的影响都以通知的形式回到 `ctx.sessions`，所以这些插件不需要互相知道对方。`session/rename`、`session/delete` 与 `session/fork` 只由本插件调用，别的插件经 `ctx.sessions.rename()`、命令 `sessions.delete` 和 `ctx.sessions.fork()` 使用。
+`session/start`、`turn/start`、`turn/interrupt`、`draft/get`、`draft/set` 由 [composer](../composer/README.md) 调用，`turn/retry` 由 [conversation](../conversation/README.md) 调用，`session/setModel` 由 [models](../models/README.md) 调用。它们对会话的影响都以通知的形式回到 `ctx.sessions`，所以这些插件不需要互相知道对方。`session/rename`、`session/delete` 与 `session/fork` 只由本插件调用，别的插件经 `ctx.sessions.rename()`、命令 `sessions.delete` 和 `ctx.sessions.fork()` 使用。
 
 ## 界面
 
@@ -268,7 +268,7 @@ interface TurnView {                  // 协议里的 Turn，加上界面算出�
 ### 列表
 
 - `apply` 里先用 `ctx.host.onNotification` 登记七个通知，再登记 `ctx.host.onConnected(listener)`；监听里调用 `session/list`（即 `reload()`）取回全部会话的摘要，初次读取和每次重连之后的重读是同一条路径（[onConnected](../connection/README.md#onconnected)）。之后靠通知同步：`session/updated` 按 `id` 新增或替换，`session/removed` 按 `id` 删除。
-- composer 用 `session/create` 创建会话后调用 `open()`：新会话的摘要已经随 `session/updated` 到达，通知先于那次请求的响应（[请求与通知](../../../docs/subsystems/protocol.md#请求与通知)）。
+- composer 用 `session/start` 创建会话后调用 `open()`：新会话的摘要已经随 `session/updated` 到达，通知先于那次请求的响应（[请求与通知](../../../docs/subsystems/protocol.md#请求与通知)）。
 - 未读标记：处理 `session/updated` 时，会话不是当前位置、旧摘要的 `lastTurn.status` 是 `running`、新摘要的是 `completed`，就标上；`open()` 时清除。
 - 快照不可变：每次变化产生新的数组，没变的摘要保持同一个引用。
 - `fork(id, turnId, cut)` 在项目存在工作树会话时打开工作区选择，默认选中来源的当前目录，列出主项目、各工作树的分支与路径和共用会话。分叉使用目标目录当前代码，不复制或重置未提交改动。取消或断线时返回 `null`。只有一个目录时直接分叉。新摘要进入列表后返回会话 ID，由调用方决定是否打开。

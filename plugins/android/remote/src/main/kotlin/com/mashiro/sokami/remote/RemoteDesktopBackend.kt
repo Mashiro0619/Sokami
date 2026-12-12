@@ -23,6 +23,9 @@ import com.mashiro.sokami.core.SensitiveMeta
 import com.mashiro.sokami.core.SessionBackend
 import com.mashiro.sokami.core.SessionDraft
 import com.mashiro.sokami.core.RemoteSessionDrafts
+import com.mashiro.sokami.core.RemoteMessageSender
+import com.mashiro.sokami.core.RemoteSendTarget
+import com.mashiro.sokami.core.FirstTurnSettings
 import com.mashiro.sokami.core.SessionChangeDiff
 import com.mashiro.sokami.core.SessionChangeFile
 import com.mashiro.sokami.core.SessionContent
@@ -80,6 +83,7 @@ class RemoteDesktopBackend(
     internal val scope: CoroutineScope,
     private val appVersion: String,
     internal val offlineCache: RemoteOfflineCache? = null,
+    pendingSendsDir: java.io.File? = null,
     private val onRunningCountChanged: (activeTurns: Int, statusText: String) -> Unit = { _, _ -> },
     internal val onTurnCompleted: (sessionId: String, title: String, status: TurnStatus) -> Unit = { _, _, _ -> },
     internal val onAttentionNeeded: (title: String, body: String, sessionId: String) -> Unit = { _, _, _ -> },
@@ -96,7 +100,8 @@ class RemoteDesktopBackend(
             else -> detail ?: "Sokami"
         }
     },
-) : SessionBackend, RemoteSessionDrafts, SessionHistoryReader {
+) : SessionBackend, RemoteSessionDrafts, SessionHistoryReader, RemoteMessageSender {
+    internal val sends = RemoteSends(pendingSendsDir)
     override val kind: BackendKind = BackendKind.REMOTE
 
     private val pairApi = RemotePairApi(httpClient)
@@ -460,6 +465,14 @@ class RemoteDesktopBackend(
     override suspend fun readFullItem(sessionId: String, turnId: String, item: ConversationItem.Deferred): Result<Unit> =
         readFullItemImpl(sessionId, turnId, item)
     override suspend fun clearActiveSession() = clearActiveSessionImpl()
+    override suspend fun sendDraft(target: RemoteSendTarget, draft: SessionDraft, first: FirstTurnSettings?, queueMode: QueueMode?) =
+        sendDraftImpl(target, draft, first, queueMode)
+    override suspend fun recoverDraftSend(target: RemoteSendTarget, draft: SessionDraft): Boolean {
+        val sock = requireConnected()
+        check(sock.serverOrigin == target.origin)
+        return sends.recover(target, draft) { method, params -> sock.request(method, params, timeoutMs = 3_000L) }
+    }
+    override suspend fun forgetDraftSend(target: RemoteSendTarget, draft: SessionDraft) = sends.forget(target, draft)
     override suspend fun createSession(projectId: String?, modelId: String, reasoning: ReasoningLevel, permissionMode: PermissionMode?): Result<SessionSummary> =
         createSessionImpl(projectId, modelId, reasoning, permissionMode)
     override suspend fun deleteSession(sessionId: String): Result<Unit> = deleteSessionImpl(sessionId)

@@ -1,0 +1,80 @@
+import type { SessionId, TurnId } from "@sokami/contracts";
+import { businessCode } from "@sokami/rpc";
+import { isDisconnected } from "./errors.ts";
+import type { ComposerFlowOptions } from "./send.ts";
+import type { PlaceKey, SubmittedInput } from "./view-store.ts";
+
+export class SendUnconfirmed extends Error {}
+
+interface Accepted {
+  sessionId: SessionId;
+  turnId?: TurnId;
+}
+type Submit = (operationId: string) => Promise<Accepted>;
+type Confirm = (result: Accepted) => void;
+
+/** Persist only the random key, indexed by a digest of the target and frozen input, never a second draft. */
+async function persistentKey(payload: string) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload));
+  return `sokami.send.${Array.from(new Uint8Array(digest), (n) => n.toString(16).padStart(2, "0")).join("")}`;
+}
+
+export function createDelivery({
+  request,
+  operationStorage,
+}: Pick<ComposerFlowOptions, "request" | "operationStorage">) {
+  const uncertain = new Map<string, { id: string; confirm: Confirm }>();
+
+  const forget = (key: string, id: string) => {
+    if (uncertain.get(key)?.id === id) uncertain.delete(key);
+    if (operationStorage?.getItem(key) === id) operationStorage.removeItem(key);
+  };
+
+  async function deliver(place: PlaceKey, input: SubmittedInput, send: Submit, confirm: Confirm) {
+    const payload = JSON.stringify([place, input.text, input.attachments, input.quotes]);
+    const key = operationStorage ? await persistentKey(payload) : payload;
+    let id = uncertain.get(key)?.id ?? operationStorage?.getItem(key);
+    if (id) {
+      const { receipt } = await request("session/getSendReceipt", { operationId: id });
+      if (
+        receipt &&
+        (receipt.operationId !== id ||
+          receipt.status === "pending" ||
+          (place.startsWith("session:") && place !== `session:${receipt.sessionId}`))
+      )
+        throw new SendUnconfirmed();
+      if (receipt?.status === "succeeded") {
+        forget(key, id);
+        confirm(receipt);
+        return;
+      }
+      if (receipt?.status === "failed" || receipt?.status === "interrupted") {
+        forget(key, id);
+        id = null;
+      }
+    }
+    id ??= crypto.randomUUID();
+    operationStorage?.setItem(key, id);
+    let accepted: Accepted;
+    try {
+      accepted = await send(id);
+    } catch (error) {
+      if (isDisconnected(error) || businessCode(error) === undefined) uncertain.set(key, { id, confirm });
+      else if (businessCode(error) !== "session.operation_conflict") forget(key, id);
+      throw error;
+    }
+    forget(key, id);
+    confirm(accepted);
+  }
+
+  async function reconnect() {
+    for (const [key, entry] of uncertain) {
+      const { receipt } = await request("session/getSendReceipt", { operationId: entry.id });
+      if (!receipt || receipt.operationId !== entry.id || receipt.status === "pending" || uncertain.get(key) !== entry)
+        continue;
+      forget(key, entry.id);
+      if (receipt.status === "succeeded") entry.confirm(receipt);
+    }
+  }
+  return { deliver, reconnect };
+}

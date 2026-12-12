@@ -1,5 +1,7 @@
 # @sokami/desktop-permissions
 
+新会话权限由 `registerFirstTurnMode` 提供给 [Composer](../composer/README.md)，`session/start` 接受后才消费对应的草稿覆盖。既有会话仍通过 `permission/setMode` 调整。
+
 桌面 GUI 插件：承接 `@sokami/host-permissions` 的五档权限切换、高风险模式二次确认弹窗、底部停靠审批与结构化澄清问答条（`@shadcn/react` `Questionnaire`）、对话内 Plan 审阅卡，以及权限与自动审查设置页。
 
 ## 注册的插槽

@@ -12,6 +12,7 @@ import {
   KeyedMutex,
   type ModelId,
   newId,
+  type PermissionMode,
   type ProjectId,
   type QueuedMessageId,
   type ResourceId,
@@ -250,6 +251,7 @@ export class SessionService extends Service {
   private readonly contextSources: SessionContextSource[] = [];
   private readonly beforeUserMessageHooks: BeforeUserMessageHook[] = [];
   private readonly stopGates: StopGateHook[] = [];
+  private initializeMode?: (id: SessionId, mode: PermissionMode | undefined, origin: "local" | "remote") => void;
   private permissionModeReader: ((sessionId: SessionId) => string | undefined) | undefined;
 
   constructor(ctx: Context, parts: SessionServiceParts) {
@@ -382,6 +384,13 @@ export class SessionService extends Service {
       return join(dataDir, "workspaces", sessionId);
     }
     return process.cwd();
+  }
+
+  registerInitialMode(initialize: NonNullable<SessionService["initializeMode"]>): () => void {
+    this.initializeMode = initialize;
+    return () => {
+      if (this.initializeMode === initialize) delete this.initializeMode;
+    };
   }
 
   /** Registers an optional permission-mode reader (supplied by `@sokami/host-permissions`) for `step.started` auditing. */
@@ -756,6 +765,42 @@ export class SessionService extends Service {
     return afterSeq === 0 ? items.slice(-24) : items.slice(-48);
   }
 
+  /** Protect the first prompt while asynchronous UserPromptSubmit hooks run. */
+  async startSession(
+    params: import("@sokami/contracts").ParamsOf<"session/start">,
+    origin: "local" | "remote",
+    tx: import("./send-receipts.ts").SendTransaction,
+  ): Promise<void> {
+    const { input, mode } = params;
+    if (mode !== undefined && !this.initializeMode)
+      throw new SokamiError("permission.unavailable", "Permission service unavailable");
+    const { store } = this.parts;
+    const session = this.create(params, {
+      origin,
+      prepare: (id) => {
+        tx.reserve(id);
+        store.setDraft("session", id, input.text, input.attachments ?? [], 0, () => {
+          if (input.attachments?.length)
+            this.parts.getResources?.()?.assertAvailable(input.attachments.map((a) => a.resourceId));
+        });
+        this.initializeMode?.(id, mode, origin);
+      },
+    });
+    let revision: number | undefined;
+    const message = {
+      ...input,
+      onTurnPersist: (id: TurnId) => {
+        tx.acceptTurn(id);
+        // A second window may already have edited the draft while a hook was waiting.
+        if (store.draft("session", session.id).revision === 1)
+          revision = store.setDraft("session", session.id, "", [], 1, () => {});
+      },
+    };
+    if (this.hasBeforeUserMessageHooks()) await this.startTurnAsync(session.id, message);
+    else this.startTurn(session.id, message);
+    if (revision !== undefined) this.parts.rpc.notify("draft/updated", { sessionId: session.id, revision });
+  }
+
   create(
     input: {
       projectId: ProjectId | null;
@@ -769,7 +814,7 @@ export class SessionService extends Service {
       worktree?: SessionWorktreeInfo;
       executor?: SessionExecutorRef | null;
     },
-    options?: { origin?: "local" | "remote" },
+    options?: { origin?: "local" | "remote"; prepare?: (id: SessionId) => void },
   ): SessionSummary {
     const { store, now } = this.parts;
     if (this.shuttingDown) {
@@ -793,7 +838,7 @@ export class SessionService extends Service {
     const model = this.requireSelection(modelId, reasoning, protocol);
     const time = now();
     const sessionId = newId("ses", time);
-    const { summary } = store.write(sessionId, time, (append) =>
+    const { summary } = store.write(sessionId, time, (append) => {
       append({
         type: "session.created",
         turnId: null,
@@ -810,9 +855,10 @@ export class SessionService extends Service {
           ...(input.worktree === undefined ? {} : { worktree: input.worktree }),
           ...(input.executor !== undefined && input.executor !== null ? { executor: input.executor } : {}),
         },
-      }),
-    );
-    this.parts.onSessionCreated?.(sessionId, options);
+      });
+      options?.prepare?.(sessionId);
+    });
+    this.parts.onSessionCreated?.(sessionId, options?.origin === undefined ? undefined : { origin: options.origin });
     return this.publish(summary);
   }
 
@@ -1779,6 +1825,7 @@ export class SessionService extends Service {
       attachments?: UserAttachment[];
       extraContexts?: ReadonlyArray<{ readonly source: string; readonly text: string }>;
       delivery?: UserMessageDelivery;
+      onTurnPersist?: (id: TurnId) => void;
       consumeQueued?: QueuedMessage;
     },
   ): TurnId {
@@ -1841,6 +1888,7 @@ export class SessionService extends Service {
           ...(input.delivery === undefined ? {} : { delivery: input.delivery }),
         },
       });
+      input.onTurnPersist?.(turnId);
       return { startedEvt, userEvt };
     };
 
@@ -2377,6 +2425,7 @@ export class SessionService extends Service {
   startTurn(
     sessionId: SessionId,
     input: {
+      onTurnPersist?: (id: TurnId) => void;
       text: string;
       attachments?: UserAttachment[];
       extraContexts?: ReadonlyArray<{ source: string; text: string }>;
@@ -2388,12 +2437,14 @@ export class SessionService extends Service {
     if (summary.executor !== null) {
       return this.startExternalTurn(sessionId, {
         text: input.text,
+        ...(input.onTurnPersist && { onTurnPersist: input.onTurnPersist }),
         ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
         ...(input.extraContexts === undefined ? {} : { extraContexts: input.extraContexts }),
       });
     }
     return this.parts.runner.start(sessionId, {
       text: input.text,
+      ...(input.onTurnPersist && { onTurnPersist: input.onTurnPersist }),
       ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
       ...(input.extraContexts === undefined ? {} : { extraContexts: input.extraContexts }),
     });
@@ -2462,6 +2513,7 @@ export class SessionService extends Service {
   private async runUserTurnAsync(
     sessionId: SessionId,
     input: {
+      onTurnPersist?: (id: TurnId) => void;
       text: string;
       attachments?: UserAttachment[];
       extraContexts?: ReadonlyArray<{ source: string; text: string }>;
@@ -2505,6 +2557,7 @@ export class SessionService extends Service {
         const collectedContexts = [...(input.extraContexts ?? []), ...evaluated.extraContexts];
         const evaluatedInput = {
           acceptedAt,
+          ...(input.onTurnPersist && { onTurnPersist: input.onTurnPersist }),
           text: input.text,
           ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
           ...(collectedContexts.length > 0 ? { extraContexts: collectedContexts } : {}),
@@ -2538,6 +2591,7 @@ export class SessionService extends Service {
   startTurnAsync(
     sessionId: SessionId,
     input: {
+      onTurnPersist?: (id: TurnId) => void;
       text: string;
       attachments?: UserAttachment[];
       extraContexts?: ReadonlyArray<{ source: string; text: string }>;
@@ -3079,7 +3133,12 @@ export class SessionService extends Service {
 
   enqueueTurn(
     sessionId: SessionId,
-    input: { text: string; attachments?: UserAttachment[]; mode: QueueMode },
+    input: {
+      text: string;
+      attachments?: UserAttachment[];
+      mode: QueueMode;
+      onPersist?: (message: QueuedMessage) => void;
+    },
   ): QueuedMessage {
     this.assertSessionWritable(sessionId);
     const { store, runner, models, now, rpc } = this.parts;
@@ -3104,6 +3163,7 @@ export class SessionService extends Service {
     }
     const message = store.enqueueMessage(sessionId, {
       mode: input.mode,
+      ...(input.onPersist && { onPersist: input.onPersist }),
       text: input.text,
       ...(attachments !== undefined && attachments.length > 0 ? { attachments } : {}),
       now: now(),

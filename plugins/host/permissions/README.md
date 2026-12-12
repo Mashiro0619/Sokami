@@ -1,5 +1,7 @@
 # @sokami/host-permissions
 
+`session/start` 在创建事务内调用权限服务的初始化函数。模式必须属于当前来源的允许集合，远程请求完全访问会使首发回滚。后续创建通知不会覆盖已确定的模式。
+
 Host 插件：提供五档统一权限体系（`plan` / `ask` / `workspace_auto` / `auto_review` / `full_access`）、基于 `web-tree-sitter`（PowerShell + Bash WASM）的 fail-closed 语法级命令解析与危险识别、持久化前/后缀与路径规则引擎、Guardian 自动审查器，以及内置元工具 `ask_user` / `propose_plan`。
 
 ## 服务与依赖

@@ -1,0 +1,190 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
+import type { ParamsOf, SessionId } from "@sokami/contracts";
+import type { SendReceipt, SessionSummary } from "@sokami/host-sessions/protocol";
+import { businessCode, CONNECTION_CLOSED, isRpcError, REQUEST_CANCELLED } from "@sokami/rpc";
+import type { DraftKey, WebDraft } from "./drafts.ts";
+import type { SokamiRemoteClient } from "./rpc-client.ts";
+
+type Peer = Pick<SokamiRemoteClient, "request">;
+type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+export type SendCommand = {
+  [M in "session/start" | "turn/start" | "turn/enqueue"]: { method: M; params: Omit<ParamsOf<M>, "operationId"> };
+}["session/start" | "turn/start" | "turn/enqueue"];
+interface PendingSend {
+  operationId: string;
+  source: string;
+  revision: number | null;
+}
+export class SendUnconfirmed extends Error {}
+export class SendInterrupted extends Error {}
+export interface AcceptedSend {
+  sessionId: SessionId;
+  session?: SessionSummary;
+}
+
+/** Insecure LAN origins do not expose crypto.randomUUID(). getRandomValues is available there. */
+function operationId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = ((bytes[6] ?? 0) & 15) | 64;
+  bytes[8] = ((bytes[8] ?? 0) & 63) | 128;
+  const hex = Array.from(bytes, (v) => v.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+}
+
+function digest(value: unknown) {
+  return bytesToHex(sha256(JSON.stringify(value)));
+}
+function sourceOf(draft: WebDraft) {
+  return digest([draft.text, draft.attachments.map((a) => a.resourceId), draft.quotes.map((q) => [q.id, q.markdown])]);
+}
+/** RPC cancellation is advisory. A silent socket must not hold the composer indefinitely. */
+async function bounded<T>(ms: number, request: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const abort = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new SendUnconfirmed());
+      abort.abort();
+    }, ms);
+  });
+  try {
+    return await Promise.race([request(abort.signal), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function checkReceipt(peer: Peer, id: string, wait: (ms: number) => Promise<void>): Promise<SendReceipt | null> {
+  for (const ms of [0, 120, 350, 850]) {
+    if (ms) await wait(ms);
+    const { receipt } = await bounded(3000, (signal) =>
+      peer.request("session/getSendReceipt", { operationId: id }, signal),
+    );
+    if (receipt === null) return null;
+    if (receipt.operationId !== id) throw new SendUnconfirmed();
+    if (receipt.status !== "pending") return receipt;
+  }
+  throw new SendUnconfirmed();
+}
+
+async function dispatch(
+  peer: Peer,
+  command: SendCommand,
+  operationId: string,
+  signal: AbortSignal,
+): Promise<AcceptedSend> {
+  switch (command.method) {
+    case "session/start": {
+      const { session } = await peer.request(command.method, { ...command.params, operationId }, signal);
+      return { sessionId: session.id, session };
+    }
+    case "turn/start":
+      await peer.request(command.method, { ...command.params, operationId }, signal);
+      return { sessionId: command.params.sessionId };
+    case "turn/enqueue":
+      await peer.request(command.method, { ...command.params, operationId }, signal);
+      return { sessionId: command.params.sessionId };
+  }
+}
+
+/** Only uncertain sends remain on this device. No token, model credential or attachment body is recorded. */
+export function createWebSends(
+  origin: string,
+  storage: () => StorageLike,
+  wait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  deliveryTimeoutMs = 30_000,
+) {
+  const keyFor = (key: DraftKey) => `sokami.web.sends:${origin}:${key}`;
+  const read = (key: DraftKey): PendingSend[] => {
+    const raw = storage().getItem(keyFor(key));
+    if (!raw) return [];
+    const records: PendingSend[] = JSON.parse(raw);
+    if (
+      !Array.isArray(records) ||
+      records.some((r) => !r || typeof r.operationId !== "string" || typeof r.source !== "string")
+    )
+      throw new SendUnconfirmed();
+    return records;
+  };
+  const forget = (key: DraftKey, id: string) => {
+    const remaining = read(key).filter((r) => r.operationId !== id);
+    if (remaining.length) storage().setItem(keyFor(key), JSON.stringify(remaining));
+    else storage().removeItem(keyFor(key));
+  };
+  const finish = (
+    key: DraftKey,
+    row: PendingSend,
+    accepted: AcceptedSend,
+    confirm: (accepted: AcceptedSend) => void,
+  ) => {
+    if (!key.startsWith("new:") && key !== accepted.sessionId) throw new SendUnconfirmed();
+    confirm(accepted);
+    forget(key, row.operationId);
+    return accepted;
+  };
+  return {
+    async recover(peer: Peer, key: DraftKey, draft: WebDraft, confirm: (accepted: AcceptedSend) => void) {
+      const records = read(key);
+      if (!records.length) return;
+      const source = sourceOf(draft);
+      for (const row of records) {
+        const receipt = await checkReceipt(peer, row.operationId, wait);
+        if (receipt === null) continue;
+        if (receipt.status === "succeeded" && row.source === source && row.revision === draft.revision) {
+          finish(key, row, receipt, confirm);
+        } else {
+          forget(key, row.operationId);
+          if (row.source === source && receipt.status !== "succeeded") throw new SendInterrupted();
+        }
+      }
+    },
+    async send(
+      peer: Peer,
+      key: DraftKey,
+      draft: WebDraft,
+      command: SendCommand,
+      confirm: (accepted: AcceptedSend) => void,
+    ): Promise<AcceptedSend> {
+      const source = sourceOf(draft);
+      let row = read(key).find((r) => r.source === source);
+      if (row) {
+        const receipt = await checkReceipt(peer, row.operationId, wait);
+        if (receipt?.status === "succeeded") {
+          if (row.revision === draft.revision) return finish(key, row, receipt, confirm);
+          forget(key, row.operationId);
+          throw new SendUnconfirmed();
+        }
+        // A null receipt can race an earlier request. Keep its id even if queue state or settings changed.
+        if (receipt !== null) {
+          forget(key, row.operationId);
+          row = undefined;
+        }
+      }
+      if (!row) {
+        row = { operationId: operationId(), source, revision: draft.revision };
+        storage().setItem(keyFor(key), JSON.stringify([...read(key), row]));
+      }
+      let result: AcceptedSend;
+      const submittedId = row.operationId;
+      try {
+        result = await bounded(deliveryTimeoutMs, (signal) => dispatch(peer, command, submittedId, signal));
+      } catch (error) {
+        const code = businessCode(error);
+        let receipt: SendReceipt | null;
+        try {
+          receipt = await checkReceipt(peer, row.operationId, wait);
+        } catch {
+          throw new SendUnconfirmed();
+        }
+        if (receipt?.status === "succeeded") return finish(key, row, receipt, confirm);
+        if (receipt === null && code === "session.operation_conflict") throw new SendUnconfirmed();
+        if (receipt !== null || (isRpcError(error) && code !== CONNECTION_CLOSED && code !== REQUEST_CANCELLED)) {
+          forget(key, row.operationId);
+          throw error;
+        }
+        throw new SendUnconfirmed();
+      }
+      return finish(key, row, result, confirm);
+    },
+  };
+}

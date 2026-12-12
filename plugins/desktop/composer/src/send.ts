@@ -8,12 +8,13 @@ import type {
   ReasoningLevel as HostReasoningLevel,
 } from "@sokami/host-models/protocol";
 import type { QueueMode as HostQueueMode } from "@sokami/host-sessions/protocol";
+import { createDelivery, SendUnconfirmed } from "./delivery.ts";
 import type { Drafts } from "./draft.ts";
 import { INPUT_MAX_LENGTH } from "./entries.ts";
 import { isDisconnected, isNotRunning, isQueueNotFound, sendError, stopError } from "./errors.ts";
 import { canEnqueue, contentReady, runningTurn, type SendState, sendState, textToSend } from "./send-state.ts";
-import { composedLength, composeMessageWithQuotes } from "./types.ts";
-import { type ComposerViewStore, placeKey, type SubmittedInput, samePlace, submittedInput } from "./view-store.ts";
+import { composedLength, composeMessageWithQuotes, type FirstTurnModeReader } from "./types.ts";
+import { type ComposerViewStore, placeKey, samePlace, submittedInput } from "./view-store.ts";
 
 export interface ComposerFlowOptions {
   /** `ctx.host.request`. */
@@ -44,11 +45,12 @@ export interface ComposerFlowOptions {
   midTurnSendMode?(): HostQueueMode;
   /** Returns true when `target` is a session currently assigned to an external `TurnExecutor`. */
   hasExternalExecutor?(target: Target): boolean;
-  /** Awaited after `session/create` for a New Session draft and right before the first `turn/start`. */
-  beforeFirstTurn?(input: { target: Extract<Target, { kind: "new" }>; sessionId: SessionId }): Promise<void>;
+  firstTurnMode?: FirstTurnModeReader;
+  operationStorage?: Pick<Storage, "getItem" | "setItem" | "removeItem">;
 }
 
 export interface ComposerFlow {
+  reconnect(): Promise<void>;
   stateOf(target: Target): SendState;
   send(target?: Target): Promise<void>;
   sendEnabled(): boolean;
@@ -105,25 +107,69 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
 
   const stateOf = (target: Target): SendState => sendState(stateInputOf(target));
 
-  const startTurn = async (sessionId: SessionId, text: string, submitted: SubmittedInput): Promise<void> => {
-    const { attachments } = submitted;
-    const target: Target = { kind: "session", sessionId };
+  const { deliver, reconnect } = createDelivery(options);
+
+  async function submit(
+    target: Target,
+    queueMode?: HostQueueMode,
+    submitted = submittedInput(store.getSnapshot(), placeKey(target)),
+  ) {
     const key = placeKey(target);
+    const text = composeMessageWithQuotes(submitted.quotes, submitted.text);
+    const message = { text, ...(submitted.attachments.length ? { attachments: [...submitted.attachments] } : {}) };
+    const selection = target.kind === "new" ? options.defaultSelection() : null;
+    if (target.kind === "new" && selection === null) return;
+    const override = target.kind === "new" ? options.firstTurnMode?.(target) : undefined;
+    actions.setSending(key, true);
+    actions.setError(key, null);
+    drafts.cancel(target);
     try {
-      const started = await request("turn/start", {
-        sessionId,
-        input: attachments.length > 0 ? { text, attachments: [...attachments] } : { text },
-      });
-      options.followOwnTurn?.(sessionId, started.turnId);
+      await deliver(
+        key,
+        submitted,
+        async (operationId) => {
+          if (target.kind === "new") {
+            if (!selection) throw new Error("Missing model selection");
+            const { session, turnId } = await request("session/start", {
+              operationId,
+              projectId: target.projectId,
+              ...selection,
+              ...(override && { mode: override.mode }),
+              input: message,
+            });
+            return { sessionId: session.id, turnId };
+          }
+          const { sessionId } = target;
+          if (queueMode) {
+            await request("turn/enqueue", { operationId, sessionId, ...message, mode: queueMode });
+            return { sessionId };
+          }
+          const { turnId } = await request("turn/start", { operationId, sessionId, input: message });
+          return { sessionId, turnId };
+        },
+        ({ sessionId, turnId }) => {
+          actions.sent(key, submitted);
+          drafts.save(target);
+          override?.accepted();
+          if (target.kind === "new") {
+            if (options.openFromTarget) options.openFromTarget(target, sessionId);
+            else if (samePlace(options.current().current, target)) options.open(sessionId);
+          }
+          if (turnId) options.followOwnTurn?.(sessionId, turnId);
+        },
+      );
     } catch (error) {
+      if (queueMode && isNotRunning(error)) {
+        await submit(target, undefined, submitted);
+        return;
+      }
       actions.setSending(key, false);
-      if (!isDisconnected(error)) actions.setError(key, sendError(error));
+      if (error instanceof SendUnconfirmed || isDisconnected(error))
+        actions.setError(key, { message: "composer.error.unconfirmed", details: null });
+      else actions.setError(key, sendError(error));
       drafts.save(target);
-      return;
     }
-    actions.sent(key, submitted);
-    drafts.save(target);
-  };
+  }
 
   const refreshQueue = async (sessionId: SessionId): Promise<void> => {
     if (!options.connected()) return;
@@ -136,6 +182,7 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
   };
 
   return {
+    reconnect,
     stateOf,
 
     async send(explicitTarget) {
@@ -147,55 +194,7 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
         return;
       }
       if (sendState(input).kind !== "send") return;
-      const key = placeKey(target);
-      const snapshot = store.getSnapshot();
-      const submitted = submittedInput(snapshot, key);
-      const text = composeMessageWithQuotes(submitted.quotes, submitted.text);
-      actions.setSending(key, true);
-      actions.setError(key, null);
-      drafts.cancel(target);
-      if (target.kind === "session") {
-        await startTurn(target.sessionId, text, submitted);
-        return;
-      }
-
-      const selection = options.defaultSelection();
-      if (selection === null) {
-        actions.setSending(key, false);
-        return;
-      }
-      let sessionId: SessionId;
-      try {
-        const created = await request("session/create", { projectId: target.projectId, ...selection });
-        sessionId = created.session.id;
-      } catch (error) {
-        actions.setSending(key, false);
-        if (!isDisconnected(error)) actions.setError(key, sendError(error));
-        drafts.save(target);
-        return;
-      }
-      actions.adopt(key, { kind: "session", sessionId }, submitted);
-      drafts.save(target);
-      const adoptedKey = placeKey({ kind: "session", sessionId });
-      try {
-        await options.beforeFirstTurn?.({ target, sessionId });
-      } catch (error) {
-        actions.setSending(adoptedKey, false);
-        drafts.save({ kind: "session", sessionId });
-        if (!isDisconnected(error)) actions.setError(adoptedKey, sendError(error));
-        if (options.openFromTarget !== undefined) {
-          options.openFromTarget(target, sessionId);
-        } else if (samePlace(options.current().current, target)) {
-          options.open(sessionId);
-        }
-        return;
-      }
-      if (options.openFromTarget !== undefined) {
-        options.openFromTarget(target, sessionId);
-      } else if (samePlace(options.current().current, target)) {
-        options.open(sessionId);
-      }
-      await startTurn(sessionId, text, submitted);
+      await submit(target);
     },
 
     sendEnabled() {
@@ -210,35 +209,7 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
       if (target === null || target.kind !== "session") return;
       const input = stateInputOf(target);
       if (!canEnqueue(input)) return;
-      const key = placeKey(target);
-      const snapshot = store.getSnapshot();
-      const submitted = submittedInput(snapshot, key);
-      const text = composeMessageWithQuotes(submitted.quotes, submitted.text);
-      const { attachments } = submitted;
-      const mode = explicitMode ?? options.midTurnSendMode?.() ?? "steer";
-      actions.setSending(key, true);
-      actions.setError(key, null);
-      drafts.cancel(target);
-      try {
-        await request("turn/enqueue", {
-          sessionId: target.sessionId,
-          text,
-          ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
-          mode,
-        });
-      } catch (error) {
-        // Race: if the active turn finished right as the user clicked send, start a fresh turn cleanly!
-        if (isNotRunning(error)) {
-          await startTurn(target.sessionId, text, submitted);
-          return;
-        }
-        actions.setSending(key, false);
-        if (!isDisconnected(error)) actions.setError(key, sendError(error));
-        drafts.save(target);
-        return;
-      }
-      actions.sent(key, submitted);
-      drafts.save(target);
+      await submit(target, explicitMode ?? options.midTurnSendMode?.() ?? "steer");
     },
 
     refreshQueue,

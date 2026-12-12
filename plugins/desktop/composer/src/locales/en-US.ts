@@ -114,6 +114,8 @@ export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"composer"> =
   "composer.error.executorUnavailable":
     "The external agent plugin assigned to this session is disabled or unloaded. Re-enable it or switch back to native Sokami.",
   "composer.error.invalid": "Message could not be sent. See details.",
+  "composer.error.unconfirmed":
+    "Delivery is unconfirmed. Your draft is preserved. Retrying will check the original message first.",
   "composer.error.failed": "Failed to send. See details.",
   "composer.error.stopFailed": "Could not stop this reply.",
   "composer.error.dismiss": "Dismiss",
