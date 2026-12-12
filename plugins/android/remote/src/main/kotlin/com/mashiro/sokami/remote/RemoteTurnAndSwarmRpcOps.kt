@@ -40,6 +40,7 @@ internal suspend fun RemoteDesktopBackend.sendMessageImpl(
     val effectiveText = trimmed.ifEmpty { if (attachments.all { it.isImage }) "[Image attachment]" else "[File attachment]" }
     val sock = requireConnected()
     val sid = _state.value.activeSessionId ?: error("No active session")
+    check(_state.value.permissionMode != null) { "Session permission is unconfirmed" }
     if (expectedSessionId != null && sid != expectedSessionId) {
         error("Active session changed before send completed")
     }
@@ -291,13 +292,53 @@ internal suspend fun RemoteDesktopBackend.interruptAllRunningAndAwaitImpl(timeou
     }
 }
 
+internal fun JsonObject.confirmedPermissionMode(): PermissionMode? {
+    val wire = (this["mode"] as? JsonPrimitive)?.contentOrNull
+    return PermissionMode.entries.firstOrNull { it.wireValue == wire }
+}
+
+internal suspend fun RemoteDesktopBackend.readSessionPermission(sock: SokamiRemoteSocketClient, sid: String, selection: Long) {
+    val request = synchronized(syncLock) {
+        if (client !== sock || subSeq.get() != selection || _state.value.activeSessionId != sid) return
+        permissionSeq.incrementAndGet()
+    }
+    val mode = try {
+        sock.request("permission/getMode", buildJsonObject { put("sessionId", sid) }).confirmedPermissionMode()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        // Keep the conversation readable. An unconfirmed mode disables submission and exposes retry.
+        null
+    }
+    publishPermission(sock, sid, mode, selection, request)
+}
+
+/** A notification after getMode/setMode began is newer than either response. */
+internal fun RemoteDesktopBackend.publishPermission(
+    sock: SokamiRemoteSocketClient,
+    sid: String,
+    mode: PermissionMode?,
+    selection: Long? = null,
+    request: Long? = null,
+) {
+    synchronized(syncLock) {
+        if (client !== sock || !sock.snapshot.value.isConnected || _state.value.activeSessionId != sid) return
+        if (selection != null && selection != subSeq.get()) return
+        if (request != null && request != permissionSeq.get()) return
+        permissionSeq.incrementAndGet()
+        _state.update { cur -> if (cur.activeSessionId == sid) cur.copy(permissionMode = mode) else cur }
+    }
+}
+
 internal suspend fun RemoteDesktopBackend.setPermissionModeImpl(mode: PermissionMode): Result<Unit> = runRpc {
     val sid = _state.value.activeSessionId
     if (sid == null) {
-        _state.update { it.copy(permissionMode = mode) }
+        _state.update { if (it.activeSessionId == null) it.copy(permissionMode = mode) else it }
         return@runRpc
     }
     val sock = requireConnected()
+    val selection = subSeq.get()
+    val request = permissionSeq.incrementAndGet()
     val res = sock.request(
         "permission/setMode",
         buildJsonObject {
@@ -305,8 +346,10 @@ internal suspend fun RemoteDesktopBackend.setPermissionModeImpl(mode: Permission
             put("mode", mode.wireValue)
         },
     )
-    val effective = (res["mode"] as? JsonPrimitive)?.contentOrNull?.let(PermissionMode::fromWire) ?: mode
-    _state.update { cur -> if (cur.activeSessionId == sid) cur.copy(permissionMode = effective) else cur }
+    val effective = res.confirmedPermissionMode()
+    publishPermission(sock, sid, effective, selection, request)
+    checkNotNull(effective) { "Host did not confirm the permission mode" }
+    Unit
 }
 
 internal suspend fun RemoteDesktopBackend.respondApprovalImpl(

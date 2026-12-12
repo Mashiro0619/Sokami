@@ -420,6 +420,7 @@
     <string name="chat_action_select">Select</string>
     <string name="chat_action_fork">Fork</string>
     <string name="chat_permission_mode">Permission mode</string>
+    <string name="chat_permission_retry">Unknown · Retry</string>
     <string name="chat_slash_skills_header">Skills &amp; commands</string>
 
     <string name="drawer_pinned_section">Pinned</string>

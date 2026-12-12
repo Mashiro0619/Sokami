@@ -17,7 +17,8 @@ data class BackendUiState(
     val activeSessionId: String? = null,
     val content: SessionContent? = null,
     val sessionLoadError: String? = null,
-    val permissionMode: PermissionMode = PermissionMode.WORKSPACE_AUTO,
+    /** A selected remote session has no effective mode until its Host confirms it. */
+    val permissionMode: PermissionMode? = PermissionMode.WORKSPACE_AUTO,
     val approvals: List<PendingApproval> = emptyList(),
     val clarifications: List<PendingClarification> = emptyList(),
     val plans: List<PendingPlan> = emptyList(),

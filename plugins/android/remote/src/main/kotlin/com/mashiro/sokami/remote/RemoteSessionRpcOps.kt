@@ -40,6 +40,9 @@ internal suspend fun RemoteDesktopBackend.selectSessionImpl(sessionId: String) {
         curSnap.sessionLoadError == null &&
         !(curSnap.isOfflineCache && isConnected)
     ) {
+        if (isConnected && curSnap.permissionMode == null) {
+            readSessionPermission(sock, sessionId, subSeq.get())
+        }
         return
     }
     pendingSelectTarget = sessionId
@@ -75,6 +78,7 @@ internal suspend fun RemoteDesktopBackend.selectSessionImpl(sessionId: String) {
         _state.update { cur ->
             cur.copy(
                 activeSessionId = sessionId,
+                permissionMode = null,
                 content = cachedOffline,
                 isOfflineCache = !isConnected,
                 swarm = null,

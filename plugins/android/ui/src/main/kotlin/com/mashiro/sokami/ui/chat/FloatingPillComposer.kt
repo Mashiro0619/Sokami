@@ -224,7 +224,8 @@ fun FloatingPillComposer(
     isRunning: Boolean,
     readOnly: Boolean,
     readOnlyMessage: String?,
-    permissionMode: PermissionMode,
+    permissionMode: PermissionMode?,
+    onRetryPermission: () -> Unit,
     contextUsage: SessionContextUsage?,
     queuedMessages: List<QueuedMessageItem>,
     skills: List<SkillEntry>,
@@ -257,7 +258,7 @@ fun FloatingPillComposer(
     val currentOnAddPastedAttachment by rememberUpdatedState(onAddPastedAttachment)
 
     var showAttachMenu by remember { mutableStateOf(false) }
-    var showModeMenu by remember { mutableStateOf(false) }
+    var showModeMenu by remember(draftSessionKey, permissionMode) { mutableStateOf(false) }
     var confirmFullAccess by remember { mutableStateOf(false) }
     var previewQuoteId by remember(draftSessionKey) { mutableStateOf<String?>(null) }
     var showFullscreenEditor by remember { mutableStateOf(false) }
@@ -288,7 +289,7 @@ fun FloatingPillComposer(
     val currentText = textState.text.toString()
     val cursorPos = textState.selection.start.coerceIn(0, currentText.length)
     val hasSendable = currentText.isNotBlank() || attachments.isNotEmpty() || quotes.isNotEmpty()
-    val canSend = !readOnly && hasSendable
+    val canSend = !readOnly && hasSendable && permissionMode != null
     val slashQuery = if (!readOnly && currentText.startsWith("/") && !currentText.contains('\n') && !currentText.contains(' ') && currentText.length <= 32) {
         currentText.removePrefix("/").trim()
     } else {
@@ -947,9 +948,11 @@ fun FloatingPillComposer(
 
                         // Permission mode pill (flex-weighted so narrow screens ellipsize cleanly instead of overflowing)
                         Box(modifier = Modifier.weight(1f, fill = false)) {
-                            val modeLabel = permissionModeLabel(permissionMode)
+                            val modeLabel = if (permissionMode == null) stringResource(R.string.chat_permission_retry)
+                                else permissionModeLabel(permissionMode)
                             val isFull = permissionMode == PermissionMode.FULL_ACCESS
                             val modeIcon = when (permissionMode) {
+                                null -> SokamiIcons.Warning
                                 PermissionMode.PLAN -> SokamiIcons.Compass
                                 PermissionMode.ASK -> SokamiIcons.Hand
                                 PermissionMode.WORKSPACE_AUTO -> SokamiIcons.FolderCheck
@@ -961,7 +964,7 @@ fun FloatingPillComposer(
                             Surface(
                                 onClick = {
                                     haptics.click()
-                                    showModeMenu = true
+                                    if (permissionMode == null) onRetryPermission() else showModeMenu = true
                                 },
                                 enabled = !readOnly,
                                 interactionSource = modeInteraction,
@@ -1223,7 +1226,7 @@ fun FloatingPillComposer(
                             }
                             else -> {
                                 val sendInteraction = remember { MutableInteractionSource() }
-                                val sendEnabled = !readOnly && hasSendable
+                                val sendEnabled = canSend
                                 val sendBg by animateColorAsState(
                                     targetValue = if (sendEnabled) cs.primary else semantic.inputSurface,
                                     animationSpec = SokamiMotion.quickEffects(reducedMotion),
@@ -1288,7 +1291,7 @@ fun FloatingPillComposer(
                         modifier = Modifier.weight(1f),
                     )
                     SokamiPrimaryButton(
-                        enabled = !readOnly && hasSendable,
+                        enabled = canSend,
                         onClick = {
                             showFullscreenEditor = false
                             lastSendClickAt = System.currentTimeMillis()

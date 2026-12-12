@@ -418,6 +418,7 @@
     <string name="chat_action_select">划选</string>
     <string name="chat_action_fork">分支</string>
     <string name="chat_permission_mode">权限模式</string>
+    <string name="chat_permission_retry">权限未知 · 重试</string>
     <string name="chat_slash_skills_header">技能与指令</string>
 
     <string name="drawer_pinned_section">已置顶</string>

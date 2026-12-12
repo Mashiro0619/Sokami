@@ -418,9 +418,14 @@ fun SokamiAppShell(
             BuiltinSlashCommand.NEW -> startNewSession()
             BuiltinSlashCommand.MODEL -> showModelSheet = true
             BuiltinSlashCommand.MODE -> {
+                val confirmedMode = live.permissionMode
+                if (confirmedMode == null) {
+                    showNotice(context.getString(R.string.chat_permission_retry))
+                    return
+                }
                 val cycle = listOf(PermissionMode.PLAN, PermissionMode.ASK, PermissionMode.WORKSPACE_AUTO, PermissionMode.AUTO_REVIEW)
                 val target = if (arg.isBlank()) {
-                    cycle[(cycle.indexOf(live.permissionMode) + 1) % cycle.size]
+                    cycle[(cycle.indexOf(confirmedMode) + 1) % cycle.size]
                 } else {
                     when (arg.lowercase()) {
                         "plan" -> PermissionMode.PLAN

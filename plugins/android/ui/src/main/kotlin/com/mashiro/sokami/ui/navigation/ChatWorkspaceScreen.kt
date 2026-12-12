@@ -806,6 +806,13 @@ private fun ChatComposerSliceSlot(
             readOnly = readOnly,
             readOnlyMessage = readOnlyMsg,
             permissionMode = comp.permissionMode,
+            onRetryPermission = {
+                comp.activeSessionId?.let { sid ->
+                    scope.launch {
+                        if (activeBackend.state.value.activeSessionId == sid) activeBackend.selectSession(sid)
+                    }
+                }
+            },
             contextUsage = comp.contextUsage,
             queuedMessages = comp.queuedMessages,
             skills = skills,

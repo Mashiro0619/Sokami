@@ -113,6 +113,7 @@ class RemoteDesktopBackend(
 
     internal val hydrateSeq = AtomicLong(0L)
     internal val subSeq = AtomicLong(0L)
+    internal val permissionSeq = AtomicLong(0L)
     internal val swarmSeq = AtomicLong(0L)
     internal val contextUsageSeq = AtomicLong(0L)
     internal val sessionChangesSeq = AtomicLong(0L)
@@ -377,6 +378,7 @@ class RemoteDesktopBackend(
         _state.update { cur ->
             cur.copy(
                 ready = false,
+                permissionMode = cur.permissionMode.takeIf { cur.activeSessionId == null },
                 connection = RemoteConnectionSnapshot(
                     phase = ConnectionPhase.CONNECTING,
                     serverOrigin = creds.serverOrigin,
@@ -410,6 +412,7 @@ class RemoteDesktopBackend(
                     _state.update { cur ->
                         cur.copy(
                             ready = snap.isConnected,
+                            permissionMode = cur.permissionMode.takeIf { snap.isConnected || cur.activeSessionId == null },
                             connection = snap,
                             supportsSwarm = "swarm" in snap.plugins,
                         )

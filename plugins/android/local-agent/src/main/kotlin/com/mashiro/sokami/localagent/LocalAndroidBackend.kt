@@ -533,7 +533,7 @@ class LocalAndroidBackend(
                 createdAt = now,
                 lastActivityAt = now,
             )
-            store.createSession(summary, permissionMode ?: _state.value.permissionMode)
+            store.createSession(summary, permissionMode ?: checkNotNull(_state.value.permissionMode))
             reloadMetadataSync()
             loadSessionSync(summary.id, expectedSeq = seq)
             summary

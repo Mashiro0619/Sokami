@@ -241,7 +241,7 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
                 val markersArr = params["markers"] as? JsonArray
                 val lastMarker = markersArr?.lastOrNull() as? JsonObject
                 if ((lastMarker?.get("kind") as? JsonPrimitive)?.contentOrNull == "permissionMode") {
-                    (lastMarker["mode"] as? JsonPrimitive)?.contentOrNull?.let(PermissionMode::fromWire)
+                    lastMarker.confirmedPermissionMode()
                 } else null
             } else null
             val rewoundRemovedIds = if (method == "session/rewound") {
@@ -256,6 +256,7 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
                 if (turn != null && summary != null) notifyTurnExit(sid, turn.id, summary.title, turn.status)
             }
             synchronized(syncLock) {
+                if (nextModeFromMarker != null) publishPermission(sock, sid, nextModeFromMarker)
                 if (bufferingSessionId == sid) {
                     if (bufferOverflow) return
                     if (bufferedContentEvents.size >= RemoteDesktopBackend.MAX_BUFFERED_CONTENT_EVENTS) {
@@ -326,7 +327,6 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
                         } else cur.sessionChanges
                         cur.copy(
                             content = nextContent.copy(subscriptionCursor = progress.cursor),
-                            permissionMode = nextModeFromMarker ?: cur.permissionMode,
                             sessionChanges = nextChanges,
                         )
                     }
@@ -351,10 +351,7 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
         }
         "permission/modeChanged" -> {
             val sid = (params["sessionId"] as? JsonPrimitive)?.contentOrNull ?: return
-            val mode = PermissionMode.fromWire((params["mode"] as? JsonPrimitive)?.contentOrNull)
-            _state.update { cur ->
-                if (sid == cur.activeSessionId) cur.copy(permissionMode = mode) else cur
-            }
+            publishPermission(sock, sid, params.confirmedPermissionMode())
         }
         "approval/requested" -> {
             val approval = (params["approval"] as? JsonObject)?.let(RemoteProtocolCodec::parseApproval) ?: return

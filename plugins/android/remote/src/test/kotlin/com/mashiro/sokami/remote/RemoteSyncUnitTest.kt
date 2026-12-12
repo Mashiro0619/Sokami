@@ -1,5 +1,7 @@
 package com.mashiro.sokami.remote
 
+import com.mashiro.sokami.core.PermissionMode
+
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -21,6 +23,69 @@ import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 
 class RemoteSyncUnitTest {
+    @Test
+    fun switchingSessionsClearsThePermissionUntilConfirmedAndRetryCannotOverwriteANewerNotification() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val reads = AtomicInteger()
+        val subscriptions = AtomicInteger()
+        val server = MockWebServer()
+        server.start()
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+            }
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val req = Json.parseToJsonElement(text).jsonObject
+                val id = req["id"] ?: return
+                val sid = req["params"]?.jsonObject?.get("sessionId")?.jsonPrimitive?.content
+                val result = when (req["method"]?.jsonPrimitive?.content) {
+                    "initialize" -> """{"protocolVersion":1,"hostVersion":"0.1.0","capabilities":{"swarm":false}}"""
+                    "session/list" -> """{"sessions":[{"id":"a","title":"A","modelId":"m","createdAt":1,"lastActivityAt":3},{"id":"b","title":"B","modelId":"m","createdAt":1,"lastActivityAt":2}]}"""
+                    "session/subscribe" -> {
+                        subscriptions.incrementAndGet()
+                        """{"sessionId":"$sid","seq":1,"subscriptionCursor":0,"turns":[{"turn":{"id":"turn_$sid","status":"completed","startedAt":1},"items":[]}]}"""
+                    }
+                    "permission/getMode" -> when {
+                        sid == "a" -> """{"mode":"plan"}"""
+                        reads.incrementAndGet() == 1 -> """{"mode":"unrecognized"}"""
+                        else -> {
+                            webSocket.send("""{"jsonrpc":"2.0","method":"permission/modeChanged","params":{"sessionId":"b","mode":"ask"}}""")
+                            """{"mode":"workspace_auto"}"""
+                        }
+                    }
+                    else -> "{}"
+                }
+                webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":$result}""")
+            }
+        }))
+        val origin = server.url("/").toString().trimEnd('/')
+        val credentials = object : RemoteCredentialStore {
+            override fun load() = SavedRemoteCredentials(origin, "skm_" + "A".repeat(43), "test")
+            override fun lastServerOrigin() = origin
+            override fun save(creds: SavedRemoteCredentials) = Unit
+            override fun clearTokenOnly() = Unit
+        }
+        val backend = RemoteDesktopBackend(OkHttpClient(), credentials, scope, "test-build", InMemoryRemoteOfflineCache())
+        try {
+            backend.startIfPaired()
+            withTimeout(8_000L) {
+                while (backend.state.value.permissionMode != PermissionMode.PLAN || backend.state.value.content == null) delay(20)
+            }
+            backend.selectSession("b")
+            assertEquals(null, backend.state.value.permissionMode)
+            assertEquals("turn_b", backend.state.value.content?.turns?.single()?.turn?.id)
+            assertEquals(true, backend.sendMessage("wait", expectedSessionId = "b").isFailure)
+            backend.selectSession("b")
+            assertEquals(PermissionMode.ASK, backend.state.value.permissionMode)
+            assertEquals(2, subscriptions.get())
+        } finally {
+            backend.disconnect(clearToken = false)
+            delay(40)
+            scope.cancel()
+            server.shutdown()
+        }
+    }
+
     @Test
     fun subscribeBufferOverflowForcesFreshSnapshotWithoutPublishingPartialHistory() = runBlocking {
         val attempts = AtomicInteger()
@@ -77,6 +142,7 @@ class RemoteSyncUnitTest {
                 """{"sessionId":"ses_active","seq":1,"turns":[{"turn":{"id":"t1","status":"completed","startedAt":1},"items":[{"id":"u1","type":"user_message","startedAt":2,"completedAt":2,"text":"cached word"}]}]}""",
             )
             backend.hydrateFromOfflineCache()
+            assertEquals(null, backend.state.value.permissionMode)
             val offline = backend.searchMessages("word")
             assertEquals(1, offline.offlineBodyCount)
             assertEquals("u1", offline.hits.single().itemId)

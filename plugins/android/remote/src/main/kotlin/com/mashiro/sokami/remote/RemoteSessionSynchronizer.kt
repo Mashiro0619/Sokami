@@ -122,6 +122,7 @@ internal fun RemoteDesktopBackend.hydrateFromOfflineCacheImpl(expectedEpoch: Lon
         cur.copy(
             sessions = cachedSessions,
             activeSessionId = targetId,
+            permissionMode = if (targetId == null) cur.permissionMode else null,
             content = matchedContent ?: cur.content,
             isOfflineCache = true,
         )
@@ -215,6 +216,11 @@ internal suspend fun RemoteDesktopBackend.hydrateAfterConnect(sock: SokamiRemote
                         cur.plans, plans, pendSnapStart, { it.id }, addedPlanSeq, resolvedPlanSeq,
                     ),
                     activeSessionId = targetId,
+                    permissionMode = when {
+                        targetId != null -> null
+                        prevId != null -> PermissionMode.WORKSPACE_AUTO
+                        else -> cur.permissionMode
+                    },
                     bannerError = null,
                     isOfflineCache = false,
                     sessionLoadError = if (keepExisting) cur.sessionLoadError else null,
@@ -328,7 +334,7 @@ internal suspend fun RemoteDesktopBackend.loadSessionDetail(
                     }
                 }
             }
-            val modeDef = async { sock.request("permission/getMode", buildJsonObject { put("sessionId", sessionId) }) }
+            val modeDef = async { readSessionPermission(sock, sessionId, seq) }
             val pendDef = async { sock.request("approval/listPending") }
             val queueDef = async {
                 try {
@@ -425,8 +431,7 @@ internal suspend fun RemoteDesktopBackend.loadSessionDetail(
                 return@coroutineScope
             }
 
-            val modeRes = modeDef.await()
-            val mode = PermissionMode.fromWire(modeRes["mode"]?.jsonPrimitive?.contentOrNull)
+            modeDef.await()
             val queueRes = queueDef.await()
             val queueArr = (queueRes?.get("messages") as? JsonArray)
                 ?: (queueRes?.get("items") as? JsonArray)
@@ -438,7 +443,6 @@ internal suspend fun RemoteDesktopBackend.loadSessionDetail(
                 _state.update { cur ->
                     if (cur.activeSessionId == sessionId) {
                         cur.copy(
-                            permissionMode = mode,
                             queuedCount = initialQueuedCount?.coerceAtLeast(0) ?: cur.queuedCount,
                             queuedMessages = if (queueArr != null) parsedQueue else cur.queuedMessages,
                         )

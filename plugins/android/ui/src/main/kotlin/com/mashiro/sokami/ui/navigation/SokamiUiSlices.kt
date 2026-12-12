@@ -70,7 +70,7 @@ data class ComposerUiState(
     val readOnlyUnreadable: Boolean = false,
     val isOfflineCache: Boolean = false,
     val ready: Boolean = true,
-    val permissionMode: PermissionMode = PermissionMode.WORKSPACE_AUTO,
+    val permissionMode: PermissionMode? = PermissionMode.WORKSPACE_AUTO,
     val contextUsage: SessionContextUsage? = null,
     val queuedMessages: List<QueuedMessageItem> = emptyList(),
 )
