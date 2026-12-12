@@ -1,10 +1,9 @@
 // The workbench view: official shadcn `Resizable` docked panels (left sidebar, bottom drawer, right aside)
 // and official shadcn `Sheet` overlays on narrow viewports.
 //
-// Docked collapsible panels keep constant `defaultSize` / `minSize` / `maxSize` props and mounted handles so
-// `react-resizable-panels` v4 never tears down and rebuilds the Group axis on toggle (which previously collapsed
-// reopened panels back to their minimum width/height and let stale targets leak across pane resizes).
+// Keep docked handles mounted on toggle. Resize preferences only change after user gestures.
 
+import { Button } from "@sokami/ui-desktop/components/button";
 import {
   type GroupImperativeHandle,
   type LayoutChangedMeta,
@@ -17,6 +16,7 @@ import { ScrollArea } from "@sokami/ui-desktop/components/scroll-area";
 import { Separator } from "@sokami/ui-desktop/components/separator";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@sokami/ui-desktop/components/sheet";
 import { cn } from "@sokami/ui-desktop/lib/utils";
+import { ArrowLeft } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ASIDE_ID,
@@ -37,8 +37,7 @@ import {
   MAIN_MIN_WIDTH,
   SIDEBAR_WIDTH,
 } from "../view-store.ts";
-
-const MAIN_MIN_HEIGHT = 200;
+import { workbenchLayout } from "../workbench-layout.ts";
 
 /** Keeps docked sidebar, main, bottom drawer, and right aside mounted so components never lose local state on toggle. */
 export function Workbench({
@@ -51,6 +50,7 @@ export function Workbench({
   onAsideResize,
   onBottomResize,
   onAsideOverlayChange,
+  onBottomOverlayChange,
   dismissSidebar,
   closeAside,
   closeBottom,
@@ -64,6 +64,8 @@ export function Workbench({
   const asideOverlayOpen = useStore((state) => state.asideOverlayOpen);
   const savedBottomHeight = useStore((state) => state.bottomHeight);
   const bottomOpen = useStore((state) => state.bottomOpen);
+  const bottomOverlayOpen = useStore((state) => state.bottomOverlayOpen);
+  const [mainMinHeight, setMainMinHeight] = useState(360);
   const terminalDock = useStore((state) => state.terminalDock);
 
   const hasAside = useHasAside();
@@ -91,21 +93,19 @@ export function Workbench({
     return () => observer.disconnect();
   }, []);
 
-  const targetWorkspaceWidth = frameSize.width > 0 ? frameSize.width - (sidebarDocked ? savedWidth : 0) : 0;
-  const asideOverlay = narrow || (targetWorkspaceWidth > 0 && targetWorkspaceWidth < MAIN_MIN_WIDTH + ASIDE_WIDTH.min);
-
+  const {
+    availableWidth: targetWorkspaceWidth,
+    asideOverlay,
+    bottomOverlay,
+    maxAsideWidth,
+    maxBottomHeight,
+  } = workbenchLayout(frameSize, narrow, sidebarDocked ? savedWidth : 0, mainMinHeight);
   useLayoutEffect(() => {
     onAsideOverlayChange(asideOverlay);
   }, [asideOverlay, onAsideOverlayChange]);
-
-  const maxAsideWidth =
-    targetWorkspaceWidth > 0
-      ? Math.min(ASIDE_WIDTH.max, Math.max(ASIDE_WIDTH.min, targetWorkspaceWidth - MAIN_MIN_WIDTH))
-      : ASIDE_WIDTH.max;
-  const maxBottomHeight =
-    frameSize.height > 0
-      ? Math.min(BOTTOM_HEIGHT.max, Math.max(BOTTOM_HEIGHT.min, frameSize.height - MAIN_MIN_HEIGHT))
-      : BOTTOM_HEIGHT.max;
+  useLayoutEffect(() => {
+    onBottomOverlayChange(bottomOverlay);
+  }, [bottomOverlay, onBottomOverlayChange]);
 
   const asideWidth = clampAsideWidth(savedAsideWidth, maxAsideWidth);
   const bottomHeight = clampBottomHeight(savedBottomHeight, maxBottomHeight);
@@ -113,7 +113,8 @@ export function Workbench({
   const currentAsideMode = hasAside ? asideMode(asideOverlay, asideOpen, asideOverlayOpen) : "hidden";
   const asideDockedVisible = currentAsideMode === "docked";
   const asideSheetVisible = currentAsideMode === "overlay";
-  const bottomDockedAvailable = hasBottom && terminalDock === "bottom";
+  const bottomAvailable = hasBottom && terminalDock === "bottom";
+  const bottomDockedAvailable = bottomAvailable && !bottomOverlay;
   const bottomVisible = bottomDockedAvailable && bottomOpen;
 
   const asideDockedAvailable = hasAside && !asideOverlay;
@@ -403,8 +404,14 @@ export function Workbench({
       orientation="vertical"
       onLayoutChanged={handleCenterLayoutChanged}
     >
-      <ResizablePanel id="main" minSize={MAIN_MIN_HEIGHT} className="min-h-0 min-w-0">
-        <main className="isolate size-full overflow-hidden bg-background">{renderSlot("workbench.main")}</main>
+      <ResizablePanel id="main" minSize={bottomDockedAvailable ? mainMinHeight : 0} className="min-h-0 min-w-0">
+        <main className="isolate size-full overflow-hidden bg-background">
+          {renderSlot("workbench.main", {
+            minPaneWidth: MAIN_MIN_WIDTH,
+            availableHeight: Math.max(0, frameSize.height - 1),
+            onMinHeightChange: setMainMinHeight,
+          })}
+        </main>
       </ResizablePanel>
       {bottomDockedAvailable ? (
         <>
@@ -565,6 +572,34 @@ export function Workbench({
             <SheetTitle className="sr-only">{t("shell.sidebar.label")}</SheetTitle>
             <SheetDescription className="sr-only">{t("shell.sidebar.label")}</SheetDescription>
             {renderSidebarNav(!overlayOpen, true)}
+          </SheetContent>
+        </Sheet>
+      ) : null}
+
+      {bottomAvailable && bottomOverlay ? (
+        <Sheet
+          open={bottomOverlayOpen}
+          onOpenChange={(open) => {
+            if (!open) closeBottom();
+          }}
+        >
+          <SheetContent
+            side="bottom"
+            keepMounted
+            finalFocus={() => document.getElementById(BOTTOM_TOGGLE_ID)}
+            className="h-[min(72dvh,28rem)] gap-0 bg-background p-0"
+          >
+            <div className="flex h-9 shrink-0 items-center gap-2 border-b px-2">
+              <Button variant="ghost" size="sm" onClick={closeBottom}>
+                <ArrowLeft aria-hidden="true" />
+                {t("shell.bottom.backToChat")}
+              </Button>
+              <SheetTitle className="text-sm font-medium">{t("shell.bottom.title")}</SheetTitle>
+            </div>
+            <SheetDescription className="sr-only">{t("shell.bottom.backToChat")}</SheetDescription>
+            <div id={BOTTOM_ID} inert={!bottomOverlayOpen} className="min-h-0 flex-1 overflow-hidden">
+              {renderSlot("workbench.bottom", { closeBottom })}
+            </div>
           </SheetContent>
         </Sheet>
       ) : null}

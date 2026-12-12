@@ -64,7 +64,7 @@ declare module "@deepseek-ai/cordis" {
 ├─────────────────┤                                                │
 │ sidebar.bottom  │                                                │
 └─────────────────┴────────────────────────────────────────────────┘
-  侧栏 260px（200–420px）                主区
+  侧栏 260px（220–360px）                主区
 ```
 
 尺寸都是 CSS 像素，显示缩放之后的结果。颜色只用 `@sokami/ui-desktop` 的语义令牌，本页提到三个：`--sidebar`（标题栏与侧栏的底色）、`--background`（主区的底色）、`--border`（分隔线），取值在[桌面视觉系统](../../../packages/ui-desktop/README.md)。
@@ -73,14 +73,15 @@ declare module "@deepseek-ai/cordis" {
 |---|---|---|
 | 窗口最小尺寸 | 720 × 480 | 由 `apps/desktop` 建窗口时设置；本页的布局在这个尺寸下不破裂 |
 | 标题栏高度 | 32px | 与 `titleBarOverlay` 的高度相同，两处一起改 |
-| 主区最小宽度 | 380px | `MAIN_MIN_WIDTH`；右侧工作台在可用宽度不足时自动转入窄窗抽屉（`asideOverlay` / `asideOverlayOpen`） |
+| 主区最小宽度 | 480px | `MAIN_MIN_WIDTH`；右侧工作台在可用宽度不足时自动转入窄窗抽屉（`asideOverlay` / `asideOverlayOpen`） |
 | 系统按钮区 | 位置与宽度取 CSS 环境变量 `titlebar-area-*`；取不到时按右侧 138px | 见[标题栏](#标题栏) |
-| 侧栏宽度 | 默认 260px，可调范围 200–420px，整数 | 存成设置键 `view.shell.sidebarWidth` |
+| 侧栏宽度 | 默认 260px，可调范围 220–360px，整数 | 存成设置键 `view.shell.sidebarWidth` |
 | 调整手柄 | 可操作的宽度 8px，中线压在侧栏的右边线上 | 键盘每次 16px |
 | 窄窗阈值 | 视口宽度小于 900px | `matchMedia("(min-width: 900px)")` 不成立 |
 | 侧栏三个区的内边距 | 8px | 分组区域的上内边距是 0 |
 | 断开提示条 | 最小高度 40px，占满窗口宽度 | 内容换行时变高，把视图区往下推 |
-| 主区最小宽度 | 480px | 窗口 900px、侧栏 420px 时；窗口更窄时侧栏不再占位，主区等于窗口宽度，最小 720px |
+| 右侧工作台 | 默认 480px，最小 360px | 扣除侧栏、边框和分隔线后无法同时满足对话与工作台的宽度时改用右侧浮层 |
+| 底部终端 | 默认 260px，最小 140px | 主区按内容上报最低高度。空间不足时，点击终端打开独立浮层，点击“返回对话”收起 |
 
 各区域归谁：
 
@@ -135,14 +136,14 @@ v0.1 的标题栏里只有一个控件：`shell` 自己注册到 `shell.titlebar
 
 | 操作 | 结果 |
 |---|---|
-| 按住手柄拖动 | 侧栏宽度跟随指针，限制在 200–420px，取整。拖动期间宽度只是组件自己的局部状态，不写设置；全窗口的光标是 `col-resize`，不能选中文字，过渡关闭 |
+| 按住手柄拖动 | 侧栏宽度跟随指针，限制在 220–360px，取整。拖动期间宽度只是组件自己的局部状态，不写设置；全窗口的光标是 `col-resize`，不能选中文字，过渡关闭 |
 | 松开 | 宽度与拖动前不同时，调用注入的回调一次：更新视图 store，写一次 `view.shell.sidebarWidth` |
 | 拖动中按 `Esc`，或指针被系统取消（`pointercancel`） | 回到拖动前的宽度，不写设置 |
 | 双击手柄 | 回到 260px，写一次设置 |
 | 焦点在手柄上按 `←`、`→` | 每次减少、增加 16px，限制在范围内；每次按键写一次设置 |
-| 焦点在手柄上按 `Home`、`End` | 变为 200px、420px，写一次设置 |
+| 焦点在手柄上按 `Home`、`End` | 变为 220px、360px，写一次设置 |
 
-- 手柄是 `role="separator"` 的可聚焦元素，带 `aria-orientation="vertical"`、`aria-valuemin="200"`、`aria-valuemax="420"`、`aria-valuenow`，名称是“调整侧栏宽度”。它处理了的按键调用 `preventDefault()`，不会再分发成命令（[按键先归控件](../../../docs/subsystems/desktop-gui.md#命令与快捷键)）。
+- 手柄是 `role="separator"` 的可聚焦元素，带 `aria-orientation="vertical"`、`aria-valuemin`、`aria-valuemax`、`aria-valuenow`，名称是“调整侧栏宽度”。它处理了的按键调用 `preventDefault()`，不会再分发成命令（[按键先归控件](../../../docs/subsystems/desktop-gui.md#命令与快捷键)）。
 - 平时手柄只显示侧栏与主区之间那条 1px 的线；悬停、拖动、有键盘焦点时显示 2px 的强调线。
 - 手柄只在侧栏停靠时存在。侧栏隐藏或以浮层显示时不能调整宽度。
 
@@ -151,7 +152,7 @@ v0.1 的标题栏里只有一个控件：`shell` 自己注册到 `shell.titlebar
 主区是工作台视图里侧栏右边的全部空间，背景 `--background`，由统一工作区容器承接上边 1px `--border`；侧栏停靠时补左边 1px `--border` 与左上角 `rounded-tl-xl` 圆角（透出外框 `--sidebar` 底色，调整手柄从圆角下方起算），侧栏收起或窄窗浮层时不加左边线与圆角。容器里主区是 `main`。
 
 - 里面只有 `workbench.main` 一个单个基数的插槽，注册者的组件占满主区。主区容器自己不滚动、没有内边距：滚动、内容列的宽度和留白都归注册者（v0.1 是 [`conversation`](../conversation/README.md)）。
-- 侧栏停靠时主区最窄 480px（窗口 900px、侧栏 420px）。注册者按这个宽度设计自己最窄的布局。
+- 工作台向主区提供 `minPaneWidth`。主区用 `onMinHeightChange` 上报标题、输入区、审批条与正文需要的高度。终端先缩至可用高度，再切换到浮层。窗口缩小或输入区变高时不会自动弹出终端。恢复空间后沿用原停靠偏好。
 - 侧栏以浮层显示并且打开着时，主区带 `inert`，上面盖着遮罩。
 
 ### 顶层视图
@@ -286,7 +287,7 @@ v0.1 的标题栏里只有一个控件：`shell` 自己注册到 `shell.titlebar
 
 ### 声明
 
-`shell` 声明十一个插槽。`shell.view`、`shell.overlay`、`shell.titlebar.start`、`shell.titlebar.end` 写在根组件注册项的 `children` 里；七个 `workbench.*` 写在工作台视图注册项的 `children` 里。
+`shell` 声明的插槽中，`shell.view`、`shell.overlay`、`shell.titlebar.start`、`shell.titlebar.end` 写在根组件注册项的 `children` 里；各 `workbench.*` 写在工作台视图注册项的 `children` 里。
 
 | 插槽 | 基数 | 给注册者的 props | 后备内容 |
 |---|---|---|---|
@@ -297,7 +298,7 @@ v0.1 的标题栏里只有一个控件：`shell` 自己注册到 `shell.titlebar
 | `workbench.sidebar.top` | 有序列表 | `{ dismissSidebar: () => void }` | 无，不占高度 |
 | `workbench.sidebar.section` | 有序列表 | `{ dismissSidebar: () => void }` | 无，分组区域为空 |
 | `workbench.sidebar.bottom` | 有序列表 | `{ dismissSidebar: () => void }` | 无，不占高度 |
-| `workbench.main` | 单个 | `{}` | 无，主区只有背景 |
+| `workbench.main` | 单个 | `{ minPaneWidth: number; availableHeight: number; onMinHeightChange(height: number): void }` | 无，主区只有背景 |
 | `workbench.main.actions` | 有序列表 | `{ group?: "session" \| "window" }` | 无，不占宽度（由主区顶部右侧渲染；分屏下 `window` 固定锚定右上窗格，`session` 跟随当前激活窗格） |
 | `workbench.aside` | 单个 | `{ narrow: boolean; closeAside: () => void }` | 无，右侧可调宽工作台抽屉 |
 | `workbench.bottom` | 单个 | `{ closeBottom: () => void }` | 无，主区底部可调高终端抽屉 |
@@ -321,7 +322,7 @@ declare module "@sokami/desktop-slots" {
     "workbench.sidebar.top": { kind: "list"; props: { dismissSidebar: () => void } };
     "workbench.sidebar.section": { kind: "list"; props: { dismissSidebar: () => void } };
     "workbench.sidebar.bottom": { kind: "list"; props: { dismissSidebar: () => void } };
-    "workbench.main": { kind: "single"; props: {} };
+    "workbench.main": { kind: "single"; props: { minPaneWidth: number; availableHeight: number; onMinHeightChange(height: number): void } };
     "workbench.main.actions": { kind: "list"; props: { group?: "session" | "window" } };
   }
 }
@@ -380,7 +381,7 @@ declare module "@sokami/desktop-commands" {
 
 | 字段 | 类型 | 初值 | 写它的操作 | 谁调用 |
 |---|---|---|---|---|
-| `sidebarWidth` | 200–420 的整数 | `260` | `setSidebarWidth(width)` | 调整宽度结束时的回调；取到保存的初值时 |
+| `sidebarWidth` | 220–360 的整数 | `260` | `setSidebarWidth(width)` | 调整宽度结束时的回调；取到保存的初值时 |
 | `sidebarCollapsed` | 布尔 | `false` | `setSidebarCollapsed(collapsed)` | `shell.toggleSidebar`（宽窗时）；取到保存的初值时 |
 | `overlayOpen` | 布尔 | `false` | `setOverlayOpen(open)` | `shell.toggleSidebar`（窄窗时）、`dismissSidebar`、`showView`、窄窗源变化、`document` 上的 `Esc` |
 | `restart` | `"idle"`、`"pending"` 或 `"failed"` | `"idle"` | `setRestart(restart, error)` | “重新启动”的回调；连接的快照变化时 |
@@ -405,7 +406,7 @@ declare module "@sokami/contracts" {
 
 | 键 | schema | 默认 | 何时写 |
 |---|---|---|---|
-| `view.shell.sidebarWidth` | `z.number().int().min(200).max(420)` | `260` | 调整宽度结束时写一次：松开指针、双击手柄、手柄上的一次按键。拖动过程中不写 |
+| `view.shell.sidebarWidth` | `z.number().int().min(220).max(360)` | `260` | 调整宽度结束时写一次：松开指针、双击手柄、手柄上的一次按键。拖动过程中不写 |
 | `view.shell.sidebarCollapsed` | `z.boolean()` | `false` | 宽窗时每次执行 `shell.toggleSidebar` |
 
 保存侧栏状态的部分是 `apply` 里用 `ctx.plugin()` 挂载的一个子插件，`name` 同样是 `"shell"`，`inject` 是 `["settings"]`。桌面 `settings` 依赖 `shell`，在 `shell` 之后启动；子插件在 `settings` 出现之后才运行。`settings` 不在组合里时框架照常工作，只是不保存。子插件的失败不计入装配的结果（[生命周期](../../../docs/subsystems/plugins.md#生命周期)），所以它的 `apply` 把下面三步包在一起接住错误：出错时记一条 `error`（`sidebar state persistence disabled`，带错误），侧栏照常工作，只是这次运行不保存。子插件做三件事：
@@ -434,7 +435,7 @@ declare module "@sokami/contracts" {
 |---|---|
 | 侧栏的显示方式 | [窄窗](#窄窗)那张表的四行；宽变窄、窄变宽时 `overlayOpen` 复位，`sidebarCollapsed` 不变 |
 | `shell.toggleSidebar` | 宽窗时改 `sidebarCollapsed` 并写一次设置；窄窗时只改 `overlayOpen`、不写设置；离开工作台时不可用 |
-| 宽度 | 限制在 200–420 并取整；结束时只写一次；与原值相同时不写 |
+| 宽度 | 限制在 220–360 并取整；结束时只写一次；与原值相同时不写 |
 | 初值 | 保存的值到达时应用一次；到达之前用户已经改过的那一项不被覆盖，并被写回；之后键的变化不再应用 |
 | 写设置失败 | store 的值保留；`protocol.connection_closed` 不记日志，其余记一条 `warn` |
 | `showView` | 同一个视图不通知；离开工作台时 `overlayOpen` 变为 `false` |

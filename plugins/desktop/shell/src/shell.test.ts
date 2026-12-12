@@ -11,6 +11,8 @@ import { createRestartControl } from "./restart.ts";
 import { createSidebarPersistence } from "./settings.ts";
 import { clampAsideWidth, clampBottomHeight, clampSidebarWidth, createShellViewStore } from "./view-store.ts";
 
+import { workbenchLayout } from "./workbench-layout.ts";
+
 function setup(narrowAtStart = false) {
   const narrow = createStore(narrowAtStart);
   const store = createShellViewStore();
@@ -75,8 +77,8 @@ test("toggleSidebar changes the saved choice in a wide window and only the overl
 });
 
 test("the width is limited to the range and rounded; the same width changes nothing", () => {
-  assert.equal(clampSidebarWidth(100), 200);
-  assert.equal(clampSidebarWidth(999), 420);
+  assert.equal(clampSidebarWidth(100), 220);
+  assert.equal(clampSidebarWidth(999), 360);
   assert.equal(clampSidebarWidth(300.6), 301);
   const { store } = setup();
   const changes = count(store);
@@ -84,7 +86,7 @@ test("the width is limited to the range and rounded; the same width changes noth
   store.actions.setSidebarWidth(260.2);
   assert.equal(changes.calls, 0);
   store.actions.setSidebarWidth(1000);
-  assert.equal(store.getSnapshot().sidebarWidth, 420);
+  assert.equal(store.getSnapshot().sidebarWidth, 360);
   assert.equal(changes.calls, 1);
 });
 
@@ -442,7 +444,7 @@ test("a failed write keeps the store; connection_closed is silent, anything else
 });
 
 test("workbench aside, bottom drawer, and terminalDock clamp, toggle, and persist cleanly", () => {
-  assert.equal(clampAsideWidth(100), 320);
+  assert.equal(clampAsideWidth(100), 360);
   assert.equal(clampAsideWidth(800, 600), 600);
   assert.equal(clampAsideWidth(1200), 960);
   assert.equal(clampBottomHeight(50), 140);
@@ -564,5 +566,30 @@ test("asideMode and shell model: narrow asideOverlay hides docked aside without 
   assert.equal(store.getSnapshot().asideOverlayOpen, false);
   assert.equal(model.asideOpen.getSnapshot(), true);
 
+  model.dispose();
+});
+test("workspace reserves content, dividers and the minimum reading area before docking", () => {
+  const small = workbenchLayout({ width: 720, height: 448 }, true, 0, 365);
+  assert.equal(small.asideOverlay, true);
+  assert.equal(small.bottomOverlay, true);
+  const medium = workbenchLayout({ width: 960, height: 568 }, false, 260, 365);
+  assert.equal(medium.asideOverlay, true);
+  assert.equal(medium.maxBottomHeight, 201);
+  assert.equal(workbenchLayout({ width: 960, height: 568 }, false, 0, 365).maxAsideWidth, 479);
+  assert.equal(workbenchLayout({ width: 1200, height: 688 }, false, 360, 365).asideOverlay, true);
+  assert.equal(workbenchLayout({ width: 1440, height: 868 }, false, 360, 365).asideOverlay, false);
+  assert.equal(workbenchLayout({ width: 1440, height: 868 }, false, 360, 730).bottomOverlay, true);
+});
+test("too little vertical space never opens an overlay automatically or destroys the dock preference", () => {
+  const { store, model } = setup();
+  model.setBottomOpen(true);
+  store.actions.setBottomOverlay(true);
+  assert.equal(model.bottomOpen.getSnapshot(), false);
+  model.toggleBottom();
+  assert.equal(model.bottomOpen.getSnapshot(), true);
+  model.closeBottom();
+  assert.equal(store.getSnapshot().bottomOpen, true);
+  store.actions.setBottomOverlay(false);
+  assert.equal(model.bottomOpen.getSnapshot(), true);
   model.dispose();
 });

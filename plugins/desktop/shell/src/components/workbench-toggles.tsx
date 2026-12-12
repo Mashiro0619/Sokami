@@ -14,6 +14,7 @@ export function WorkbenchToggles({
   useAsideCommand,
   useBottomCommand,
   useAsideOpen,
+  useBottomOpen,
   useHasAside,
   useHasBottom,
   useAsideTerminalActive,
@@ -27,7 +28,7 @@ export function WorkbenchToggles({
   const hasAside = useHasAside();
   const hasBottom = useHasBottom();
   const asideTerminalActive = useAsideTerminalActive();
-  const bottomOpen = useStore((state) => state.bottomOpen);
+  const bottomOpen = useBottomOpen();
   const terminalDock = useStore((state) => state.terminalDock);
 
   if (group === "session") return null;

@@ -4,13 +4,13 @@ import type { NativePaths } from "@sokami/desktop-native";
 import { defineStore } from "@sokami/store";
 
 /** The sidebar's width in CSS pixels: the range, the default and the step of one key press. */
-export const SIDEBAR_WIDTH = { min: 200, max: 420, initial: 260, step: 16 } as const;
+export const SIDEBAR_WIDTH = { min: 220, max: 360, initial: 260, step: 16 } as const;
 
 /** The right workbench aside's width in CSS pixels. */
-export const ASIDE_WIDTH = { min: 320, max: 960, initial: 480, step: 24 } as const;
+export const ASIDE_WIDTH = { min: 360, max: 960, initial: 480, step: 24 } as const;
 
 /** Minimum CSS pixel width reserved for the main conversation column when the aside is docked side-by-side. */
-export const MAIN_MIN_WIDTH = 380;
+export const MAIN_MIN_WIDTH = 480;
 
 /** The bottom drawer's height in CSS pixels. */
 export const BOTTOM_HEIGHT = { min: 140, max: 520, initial: 260, step: 20 } as const;
@@ -40,6 +40,9 @@ export interface ShellViewState {
   readonly bottomHeight: number;
   /** Whether the bottom workbench drawer is open. */
   readonly bottomOpen: boolean;
+  /** The compact terminal is only shown after a deliberate request, never from saved docked state. */
+  readonly bottomOverlay: boolean;
+  readonly bottomOverlayOpen: boolean;
   /** Where the terminal prefers to dock. */
   readonly terminalDock: TerminalDock;
   readonly restart: RestartState;
@@ -77,6 +80,8 @@ export function createShellViewStore() {
       asideOverlayOpen: false,
       bottomHeight: BOTTOM_HEIGHT.initial,
       bottomOpen: false,
+      bottomOverlay: false,
+      bottomOverlayOpen: false,
       terminalDock: "bottom",
       restart: "idle",
       restartError: null,
@@ -102,6 +107,10 @@ export function createShellViewStore() {
         const bottomHeight = clampBottomHeight(height);
         return state.bottomHeight === bottomHeight ? state : { ...state, bottomHeight };
       },
+      setBottomOverlay: (state, bottomOverlay: boolean) =>
+        state.bottomOverlay === bottomOverlay ? state : { ...state, bottomOverlay, bottomOverlayOpen: false },
+      setBottomOverlayOpen: (state, bottomOverlayOpen: boolean) =>
+        state.bottomOverlayOpen === bottomOverlayOpen ? state : { ...state, bottomOverlayOpen },
       setBottomOpen: (state, bottomOpen: boolean) =>
         state.bottomOpen === bottomOpen ? state : { ...state, bottomOpen },
       setTerminalDock: (state, terminalDock: TerminalDock) =>

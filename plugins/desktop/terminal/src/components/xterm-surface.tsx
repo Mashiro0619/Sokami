@@ -328,7 +328,19 @@ export default function XtermSurface({
           // Ignore transient layout error.
         }
       }
-      term.focus();
+      // A restored dock or a late PTY attachment can coincide with a draft edit.
+      const current = document.activeElement;
+      if (
+        container.clientWidth > 0 &&
+        container.clientHeight > 0 &&
+        !(
+          current instanceof HTMLInputElement ||
+          current instanceof HTMLTextAreaElement ||
+          (current instanceof HTMLElement && current.isContentEditable)
+        )
+      ) {
+        term.focus();
+      }
     });
     return () => cancelAnimationFrame(id);
   }, [active, terminalId]);

@@ -8,15 +8,17 @@ import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from "@sokami/ui-desktop
 import { MessageScroller, MessageScrollerProvider } from "@sokami/ui-desktop/components/message-scroller";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@sokami/ui-desktop/components/resizable";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@sokami/ui-desktop/components/tabs";
 import { Details } from "@sokami/ui-desktop/composed/details";
 import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { CircleAlert, X } from "lucide-react";
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { MainProps } from "../entries.ts";
 import { loadFailure } from "../errors.ts";
 import { composerLayout, type MainView, mainView } from "../main-view.ts";
+import { paneLayout, paneMinimumHeight } from "../pane-layout.ts";
 import { projectLocation } from "../project-location.ts";
 import { EMPTY_SESSION } from "../view-store.ts";
 import { NewSessionContextBar, NewSessionView } from "./new-session-view.tsx";
@@ -26,9 +28,6 @@ import { SCROLL_EDGE_THRESHOLD, Transcript } from "./transcript.tsx";
 
 /** The content column: at most 760px wide with 24px on either side. */
 const COLUMN = "mx-auto w-full max-w-[808px] px-6";
-
-/** Width below which Dual-Pane Split View stacks vertically instead of side-by-side. */
-const VERTICAL_SPLIT_THRESHOLD_PX = 760;
 
 interface SessionViewProps {
   main: MainProps;
@@ -301,7 +300,9 @@ function ConversationPane({
   splitMode,
   verticalSplit,
   active,
+  onMinimum,
 }: {
+  onMinimum(height: number): void;
   props: MainProps;
   paneId: PaneId;
   pane: PaneState;
@@ -311,6 +312,26 @@ function ConversationPane({
 }) {
   const view = mainView({ current: pane.target, view: pane.view });
   const layout = composerLayout(view);
+  const paneKey = view.kind === "session" ? view.sessionId : view.kind;
+  const root = useRef<HTMLDivElement>(null);
+  const composer = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const current = root.current;
+    if (!current || paneKey === "none") return;
+    const toolbar = current.querySelector("header");
+    const input = layout === null ? null : composer.current;
+    const sync = () => {
+      if (current.clientWidth === 0) return;
+      onMinimum(
+        paneMinimumHeight(toolbar?.getBoundingClientRect().height ?? 44, input?.getBoundingClientRect().height ?? 0),
+      );
+    };
+    sync();
+    const observer = new ResizeObserver(sync);
+    if (toolbar) observer.observe(toolbar);
+    if (input) observer.observe(input);
+    return () => observer.disconnect();
+  }, [paneKey, layout, onMinimum]);
   if (view.kind === "none" || pane.target === null) return null;
 
   const header = view.kind === "new" ? <NewSessionHeader main={props} view={view} /> : undefined;
@@ -319,7 +340,9 @@ function ConversationPane({
   // (`open-in-ide`, `overview-card`) stay on the active pane whose scope they actually target.
   const isTopRight = verticalSplit ? paneId === "primary" : paneId === "secondary";
   const actionsGroup: "all" | "session" | "window" | "none" = !splitMode
-    ? "all"
+    ? active
+      ? "all"
+      : "none"
     : isTopRight && active
       ? "all"
       : isTopRight
@@ -330,6 +353,7 @@ function ConversationPane({
 
   return (
     <div
+      ref={root}
       data-pane={paneId}
       data-pane-active={active ? "true" : "false"}
       onMouseDownCapture={(event) => {
@@ -396,11 +420,10 @@ function ConversationPane({
         </>
       )}
       {layout === null ? null : (
-        <div
-          key="composer"
-          className={cn(COLUMN, "shrink-0", splitMode && "px-4", layout === "hero" ? "pb-5" : "pb-4")}
-        >
-          {props.renderSlot("conversation.composer", { target: pane.target, layout, header, active })}
+        <div key="composer" className="max-h-[max(0px,calc(100%-7rem))] shrink-0 overflow-y-auto">
+          <div ref={composer} className={cn(COLUMN, splitMode && "px-4", layout === "hero" ? "pb-5" : "pb-4")}>
+            {props.renderSlot("conversation.composer", { target: pane.target, layout, header, active })}
+          </div>
         </div>
       )}
     </div>
@@ -415,69 +438,122 @@ export function MainArea(props: MainProps) {
   const viewMode = props.useViewMode();
   const panes = props.usePanes();
   const [containerEl, setContainerEl] = useState<HTMLDivElement | null>(null);
-  const [verticalSplit, setVerticalSplit] = useState(false);
-  // Stack split panes vertically whenever the main column itself is too narrow for two side-by-side conversations.
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const [primaryMin, setPrimaryMin] = useState(360);
+  const [secondaryMin, setSecondaryMin] = useState(360);
   useLayoutEffect(() => {
-    if (containerEl === null || typeof ResizeObserver === "undefined") return;
-    const sync = (): void => {
-      const width = containerEl.getBoundingClientRect().width;
-      if (width <= 0) return;
-      setVerticalSplit(width < VERTICAL_SPLIT_THRESHOLD_PX);
+    if (containerEl === null) return;
+    const sync = () => {
+      const width = containerEl.clientWidth;
+      const height = containerEl.clientHeight;
+      if (width === 0 || height === 0) return;
+      setSize((previous) => (previous.width === width && previous.height === height ? previous : { width, height }));
     };
     sync();
     const observer = new ResizeObserver(sync);
     observer.observe(containerEl);
     return () => observer.disconnect();
   }, [containerEl]);
+  const split = panes.secondary !== null;
+  const { mode, minHeight } = paneLayout(
+    size,
+    split,
+    props.minPaneWidth,
+    primaryMin,
+    secondaryMin,
+    props.availableHeight,
+  );
+  const report = props.onMinHeightChange;
+  useLayoutEffect(() => {
+    report(viewMode === "overview" ? 360 : minHeight);
+  }, [report, viewMode, minHeight]);
 
-  if (viewMode === "overview") {
-    return <SessionOverview main={props} />;
-  }
+  if (viewMode === "overview") return <SessionOverview main={props} />;
 
-  const splitMode = panes.secondary !== null;
+  const vertical = mode === "vertical";
+  const pane = (id: PaneId, state: PaneState) => (
+    <ConversationPane
+      key={id}
+      props={props}
+      paneId={id}
+      pane={state}
+      splitMode={split && mode !== "tabs"}
+      verticalSplit={vertical}
+      active={!split || panes.activePane === id}
+      onMinimum={id === "primary" ? setPrimaryMin : setSecondaryMin}
+    />
+  );
 
   return (
-    <div ref={setContainerEl} className="size-full min-h-0 min-w-0 overflow-hidden">
-      <ResizablePanelGroup orientation={verticalSplit ? "vertical" : "horizontal"} className="min-h-0 min-w-0">
-        <ResizablePanel
-          id="primary"
-          minSize={splitMode ? (verticalSplit ? 180 : 320) : 0}
-          className="min-h-0 min-w-0 overflow-hidden"
+    <div ref={setContainerEl} data-pane-layout={mode} className="size-full min-h-0 min-w-0 overflow-hidden">
+      {mode === "tabs" && panes.secondary !== null ? (
+        <Tabs
+          className="size-full min-h-0 gap-0"
+          value={panes.activePane}
+          onValueChange={(id) => {
+            if (id === "primary" || id === "secondary") props.onFocusPane(id);
+          }}
         >
-          <ConversationPane
-            key="primary"
-            props={props}
-            paneId="primary"
-            pane={panes.primary}
-            splitMode={splitMode}
-            verticalSplit={verticalSplit}
-            active={!splitMode || panes.activePane === "primary"}
-          />
-        </ResizablePanel>
-        {panes.secondary !== null ? (
-          <>
-            <ResizableHandle
-              aria-label={props.t(verticalSplit ? "conversation.split.resizeVertical" : "conversation.split.resize")}
-            />
-            <ResizablePanel
-              id="secondary"
-              defaultSize="50%"
-              minSize={verticalSplit ? 180 : 320}
-              className="min-h-0 min-w-0 overflow-hidden"
-            >
-              <ConversationPane
-                key="secondary"
-                props={props}
-                paneId="secondary"
-                pane={panes.secondary}
-                splitMode
-                verticalSplit={verticalSplit}
-                active={panes.activePane === "secondary"}
+          <div className="flex h-9 shrink-0 items-center gap-1 border-b px-2">
+            <PaneTabs main={props} primary={panes.primary} secondary={panes.secondary} />
+            <IconActionButton tooltip={props.t("conversation.split.close")} onClick={props.onCloseSplit}>
+              <X className="size-4" />
+            </IconActionButton>
+          </div>
+          <TabsContent value="primary" keepMounted className="min-h-0 overflow-hidden">
+            {pane("primary", panes.primary)}
+          </TabsContent>
+          <TabsContent value="secondary" keepMounted className="min-h-0 overflow-hidden">
+            {pane("secondary", panes.secondary)}
+          </TabsContent>
+        </Tabs>
+      ) : (
+        <ResizablePanelGroup orientation={vertical ? "vertical" : "horizontal"} className="min-h-0 min-w-0">
+          <ResizablePanel
+            id="primary"
+            minSize={split ? (vertical ? primaryMin : props.minPaneWidth) : 0}
+            className="min-h-0 min-w-0 overflow-hidden"
+          >
+            {pane("primary", panes.primary)}
+          </ResizablePanel>
+          {panes.secondary !== null ? (
+            <>
+              <ResizableHandle
+                aria-label={props.t(vertical ? "conversation.split.resizeVertical" : "conversation.split.resize")}
               />
-            </ResizablePanel>
-          </>
-        ) : null}
-      </ResizablePanelGroup>
+              <ResizablePanel
+                id="secondary"
+                defaultSize="50%"
+                minSize={vertical ? secondaryMin : props.minPaneWidth}
+                className="min-h-0 min-w-0 overflow-hidden"
+              >
+                {pane("secondary", panes.secondary)}
+              </ResizablePanel>
+            </>
+          ) : null}
+        </ResizablePanelGroup>
+      )}
     </div>
+  );
+}
+
+function PaneTabs({ main, primary, secondary }: { main: MainProps; primary: PaneState; secondary: PaneState }) {
+  const sessions = main.useSessions();
+  const title = (pane: PaneState) => {
+    const target = pane.target;
+    return (
+      (target?.kind === "session" ? sessions.find((item) => item.id === target.sessionId)?.title : null) ||
+      main.t("conversation.header.untitled")
+    );
+  };
+  return (
+    <TabsList variant="line" className="min-w-0 flex-1" aria-label={main.t("conversation.split.tabs")}>
+      <TabsTrigger value="primary" className="min-w-0 flex-1">
+        <span className="truncate">1 · {title(primary)}</span>
+      </TabsTrigger>
+      <TabsTrigger value="secondary" className="min-w-0 flex-1">
+        <span className="truncate">2 · {title(secondary)}</span>
+      </TabsTrigger>
+    </TabsList>
   );
 }

@@ -295,6 +295,7 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"conversation"
   "conversation.switch.protocol": "Switched protocol to {protocol}",
   "conversation.switch.protocolAndReasoning": "Switched to {protocol} · {reasoning}",
   "conversation.switch.modelDetail": "Changed from “{from}” to “{to}”",
+  "conversation.split.tabs": "Switch conversation panes",
   "conversation.split.close": "Close split view",
   "conversation.overview.title": "Sessions Overview",
   "conversation.overview.summaryTotal": "{count} sessions",

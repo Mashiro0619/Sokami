@@ -76,6 +76,7 @@ export interface WorkbenchInjected {
   onBottomResize(height: number): void;
   /** Syncs whether the right aside lacks horizontal room to dock side-by-side. */
   onAsideOverlayChange(overlay: boolean): void;
+  onBottomOverlayChange(overlay: boolean): void;
   dismissSidebar(): void;
   closeAside(): void;
   closeBottom(): void;
@@ -91,6 +92,7 @@ export interface WorkbenchTogglesInjected {
     asideCommand: Source<CommandState>;
     bottomCommand: Source<CommandState>;
     asideOpen: Source<boolean>;
+    bottomOpen: Source<boolean>;
     hasAside: Source<boolean>;
     hasBottom: Source<boolean>;
     asideTerminalActive: Source<boolean>;

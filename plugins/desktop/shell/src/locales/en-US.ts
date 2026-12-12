@@ -22,6 +22,8 @@ export const enUS: Record<ShellMessageKey, string> & Dictionary<"shell"> = {
   "shell.sidebar.resize": "Resize sidebar width",
   "shell.aside.label": "Workbench panel",
   "shell.aside.resize": "Resize workbench panel width",
+  "shell.bottom.backToChat": "Back to chat",
+  "shell.bottom.title": "Terminal",
   "shell.bottom.resize": "Resize bottom drawer height",
   "shell.connection.hostExitedTitle": "Host Process Exited",
   "shell.connection.hostExitedBody":

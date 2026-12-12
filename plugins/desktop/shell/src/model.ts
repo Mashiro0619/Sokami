@@ -69,14 +69,34 @@ export function createShellModel({ views, narrow, asideOverlay = narrow, store }
   };
   const sidebarVisible = createStore(visibleNow());
   const asideOpen = createStore(asideVisibleNow());
-  const bottomOpen = createStore(store.getSnapshot().bottomOpen);
+  const bottomVisibleNow = (): boolean => {
+    const { bottomOverlay, bottomOpen, bottomOverlayOpen } = store.getSnapshot();
+    return bottomOverlay ? bottomOverlayOpen : bottomOpen;
+  };
+  const closeOverlays = () => {
+    store.actions.setOverlayOpen(false);
+    store.actions.setAsideOverlayOpen(false);
+    store.actions.setBottomOverlayOpen(false);
+  };
+  const setAsideOpen = (open: boolean): void => {
+    if (asideOverlay.getSnapshot()) {
+      if (open && !store.getSnapshot().asideOverlayOpen) closeOverlays();
+      store.actions.setAsideOverlayOpen(open);
+    } else store.actions.setAsideOpen(open);
+  };
+  const setBottomOpen = (open: boolean): void => {
+    if (open && store.getSnapshot().bottomOverlay && !store.getSnapshot().bottomOverlayOpen) closeOverlays();
+    if (store.getSnapshot().bottomOverlay) store.actions.setBottomOverlayOpen(open);
+    else store.actions.setBottomOpen(open);
+  };
+  const bottomOpen = createStore(bottomVisibleNow());
   const terminalDock = createStore<TerminalDock>(store.getSnapshot().terminalDock);
 
   const refresh = (): void => {
     const snapshot = store.getSnapshot();
     sidebarVisible.set(visibleNow());
     asideOpen.set(asideVisibleNow());
-    bottomOpen.set(snapshot.bottomOpen);
+    bottomOpen.set(bottomVisibleNow());
     terminalDock.set(snapshot.terminalDock);
   };
 
@@ -99,39 +119,25 @@ export function createShellModel({ views, narrow, asideOverlay = narrow, store }
     terminalDock,
     showView(next) {
       if (view.getSnapshot() === next || !registered(next)) return;
-      if (next !== "workbench") {
-        store.actions.setOverlayOpen(false);
-        store.actions.setAsideOverlayOpen(false);
-      }
+      if (next !== "workbench") closeOverlays();
       view.set(next);
     },
     toggleSidebar() {
       const { sidebarCollapsed, overlayOpen } = store.getSnapshot();
-      if (narrow.getSnapshot()) store.actions.setOverlayOpen(!overlayOpen);
-      else store.actions.setSidebarCollapsed(!sidebarCollapsed);
+      if (narrow.getSnapshot()) {
+        if (!overlayOpen) closeOverlays();
+        store.actions.setOverlayOpen(!overlayOpen);
+      } else store.actions.setSidebarCollapsed(!sidebarCollapsed);
     },
     dismissSidebar: () => store.actions.setOverlayOpen(false),
-    setAsideOpen(open) {
-      if (asideOverlay.getSnapshot()) store.actions.setAsideOverlayOpen(open);
-      else store.actions.setAsideOpen(open);
-    },
-    toggleAside() {
-      const snapshot = store.getSnapshot();
-      if (asideOverlay.getSnapshot()) store.actions.setAsideOverlayOpen(!snapshot.asideOverlayOpen);
-      else store.actions.setAsideOpen(!snapshot.asideOpen);
-    },
-    closeAside: () => {
-      if (asideOverlay.getSnapshot()) store.actions.setAsideOverlayOpen(false);
-      else store.actions.setAsideOpen(false);
-    },
-    setBottomOpen(open) {
-      store.actions.setBottomOpen(open);
-    },
-    toggleBottom() {
-      store.actions.setBottomOpen(!store.getSnapshot().bottomOpen);
-    },
-    closeBottom: () => store.actions.setBottomOpen(false),
+    setAsideOpen,
+    toggleAside: () => setAsideOpen(!asideVisibleNow()),
+    closeAside: () => setAsideOpen(false),
+    setBottomOpen,
+    toggleBottom: () => setBottomOpen(!bottomVisibleNow()),
+    closeBottom: () => setBottomOpen(false),
     setTerminalDock(dock) {
+      store.actions.setBottomOverlayOpen(false);
       store.actions.setTerminalDock(dock);
     },
     dispose() {

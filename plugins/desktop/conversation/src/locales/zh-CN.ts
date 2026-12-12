@@ -287,6 +287,7 @@ export const zhCN = {
   "conversation.switch.protocol": "协议已切换为 {protocol}",
   "conversation.switch.protocolAndReasoning": "已切换为 {protocol} · {reasoning}",
   "conversation.switch.modelDetail": "从“{from}”切换为“{to}”",
+  "conversation.split.tabs": "切换分屏会话",
   "conversation.split.close": "关闭分屏",
   "conversation.overview.title": "多会话总览",
   "conversation.overview.summaryTotal": "共 {count} 个会话",

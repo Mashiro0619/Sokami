@@ -21,6 +21,8 @@ export const zhCN = {
   "shell.sidebar.resize": "调整侧栏宽度",
   "shell.aside.label": "工作台面板",
   "shell.aside.resize": "调整工作台面板宽度",
+  "shell.bottom.backToChat": "返回对话",
+  "shell.bottom.title": "终端",
   "shell.bottom.resize": "调整底部抽屉高度",
   "shell.connection.hostExitedTitle": "后台进程已退出",
   "shell.connection.hostExitedBody": "会话、项目和设置暂时不能读取和修改。重新启动后台进程后可以继续使用。",

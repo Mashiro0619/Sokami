@@ -14,6 +14,7 @@ import { WorkbenchToggles } from "./components/workbench-toggles.tsx";
 import {
   ABOUT_CHILDREN,
   type AboutInjected,
+  BOTTOM_TOGGLE_ID,
   ROOT_CHILDREN,
   type RootInjected,
   SIDEBAR_TOGGLE_ID,
@@ -250,6 +251,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     },
     watch: [model.view, model.terminalDock, bottomPresence.source, asidePresence.source],
     run: () => {
+      // Explicit command activation hands keyboard focus to the terminal.
+      // Automatic redocking after a resize or a draft edit must not do this.
+      if (model.terminalDock.getSnapshot() === "aside" || !model.bottomOpen.getSnapshot()) {
+        document.getElementById(BOTTOM_TOGGLE_ID)?.focus({ preventScroll: true });
+      }
       if (model.terminalDock.getSnapshot() === "aside") {
         if (asideTerminalToggle !== null) asideTerminalToggle();
         else model.toggleAside();
@@ -306,6 +312,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onAsideResize: (width) => store.actions.setAsideWidth(width),
         onBottomResize: (height) => store.actions.setBottomHeight(height),
         onAsideOverlayChange: (overlay) => asideOverlay.set(overlay),
+        onBottomOverlayChange: store.actions.setBottomOverlay,
         dismissSidebar: model.dismissSidebar,
         closeAside: model.closeAside,
         closeBottom: model.closeBottom,
@@ -341,6 +348,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           asideCommand,
           bottomCommand,
           asideOpen: model.asideOpen,
+          bottomOpen: model.bottomOpen,
           hasAside: asidePresence.source,
           hasBottom: bottomPresence.source,
           asideTerminalActive,
