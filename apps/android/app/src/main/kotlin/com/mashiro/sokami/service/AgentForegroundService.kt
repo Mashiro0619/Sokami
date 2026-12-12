@@ -127,7 +127,7 @@ class AgentForegroundService : Service() {
                     serviceStarted = true
                     latestStatus to (currentActiveCount <= 0)
                 }
-                val status = latest.ifBlank {
+                val status = if (alreadyIdle) getString(UiR.string.notif_run_idle) else latest.ifBlank {
                     intent?.getStringExtra(EXTRA_STATUS) ?: getString(UiR.string.notif_run_title)
                 }
                 promoteForeground(status, showStop = !alreadyIdle)
@@ -146,8 +146,12 @@ class AgentForegroundService : Service() {
         promotedForeground = true
     }
 
-    internal fun updateRunningStatus(body: String) {
+    internal fun updateRunningStatus() {
         handler.post {
+            val body = synchronized(leaseLock) {
+                if (liveInstance !== this || currentActiveCount <= 0) return@post
+                latestStatus
+            }
             handler.removeCallbacks(stopIdleRunnable)
             if (promotedForeground) {
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -195,7 +199,7 @@ class AgentForegroundService : Service() {
         val safeBody = SecretRedactor.redact(body)
         val builder = NotificationCompat.Builder(this, CHANNEL_RUN)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(getString(UiR.string.notif_run_title))
+            .setContentTitle(getString(if (showStop) UiR.string.notif_run_title else UiR.string.app_name))
             .setContentText(safeBody)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setOngoing(showStop)
@@ -334,7 +338,7 @@ class AgentForegroundService : Service() {
                     }
                 }
             } else {
-                instToUpdate?.updateRunningStatus(status)
+                instToUpdate?.updateRunningStatus()
                 instToIdle?.scheduleIdleRelease()
             }
         }

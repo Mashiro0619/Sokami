@@ -569,6 +569,7 @@ private fun ChatBodySliceSlot(
             key(viewport) {
                 ExpressiveMessageTimeline(
                     viewport = viewport,
+                    backend = activeBackend.kind,
                     turns = body.turns,
                     sessionActions = body.activeSession?.actions.orEmpty(),
                     olderCursor = body.olderCursor,

@@ -105,6 +105,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.mashiro.sokami.core.AssistantBlock
+import com.mashiro.sokami.core.BackendKind
 import com.mashiro.sokami.core.CompactionCheckpoint
 import com.mashiro.sokami.core.ConversationItem
 import com.mashiro.sokami.core.FileOpBatch
@@ -330,6 +331,7 @@ internal fun UnknownItemCard(item: ConversationItem.UnknownItem) {
 @Composable
 internal fun TurnFooterView(
     entry: TurnEntry,
+    backend: BackendKind,
     showStatusNotice: Boolean,
     telemetry: TurnTelemetrySummary?,
 ) {
@@ -343,7 +345,9 @@ internal fun TurnFooterView(
             val text = when {
                 entry.turn.status == TurnStatus.UNKNOWN -> stringResource(R.string.turn_status_unconfirmed)
                 entry.turn.status == TurnStatus.FAILED -> entry.turn.error ?: stringResource(R.string.err_generic_failed)
-                entry.turn.interruptReason == InterruptReason.HOST_RESTARTED -> stringResource(R.string.turn_interrupted_remote_restarted)
+                entry.turn.interruptReason == InterruptReason.HOST_RESTARTED -> stringResource(
+                    if (backend == BackendKind.LOCAL) R.string.turn_interrupted_app_restarted else R.string.turn_interrupted_remote_restarted,
+                )
                 entry.turn.interruptReason == InterruptReason.HOST_SHUTDOWN -> stringResource(R.string.turn_interrupted_host)
                 else -> stringResource(R.string.turn_interrupted_user)
             }

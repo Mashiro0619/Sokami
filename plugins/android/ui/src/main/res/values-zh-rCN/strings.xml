@@ -111,6 +111,7 @@
     <string name="turn_interrupted_user">已由用户中止</string>
     <string name="turn_interrupted_bg">应用在后台被系统结束（未自动重放设备操作）。</string>
     <string name="turn_interrupted_remote_restarted">Host 重启导致中断</string>
+    <string name="turn_interrupted_app_restarted">应用重启导致中断</string>
     <string name="turn_interrupted_host">Host 关闭导致中断</string>
     <string name="tool_phase_approval">等待审批</string>
     <string name="tool_phase_guardian">自动审查中</string>

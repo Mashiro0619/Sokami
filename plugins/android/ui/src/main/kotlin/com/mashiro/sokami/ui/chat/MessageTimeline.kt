@@ -97,6 +97,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.mashiro.sokami.core.AssistantBlock
+import com.mashiro.sokami.core.BackendKind
 import com.mashiro.sokami.core.CompactionCheckpoint
 import com.mashiro.sokami.core.HistoryEntryTooLarge
 import com.mashiro.sokami.core.ConversationItem
@@ -163,6 +164,7 @@ import java.util.Locale
 @Composable
 fun ExpressiveMessageTimeline(
     viewport: SessionViewport,
+    backend: BackendKind,
     turns: List<TurnEntry>,
     sessionActions: Set<SessionAction>,
     todos: SessionTodoState?,
@@ -593,6 +595,7 @@ fun ExpressiveMessageTimeline(
                         )
                         is TimelineSegment.TurnFooter -> TurnFooterView(
                             entry = seg.entry,
+                            backend = backend,
                             showStatusNotice = seg.showStatusNotice,
                             telemetry = seg.telemetry,
                         )

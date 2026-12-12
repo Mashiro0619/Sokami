@@ -111,6 +111,7 @@
     <string name="turn_interrupted_user">Interrupted by user</string>
     <string name="turn_interrupted_bg">The app was terminated by the system in the background (actions were not replayed).</string>
     <string name="turn_interrupted_remote_restarted">Interrupted by Host restart</string>
+    <string name="turn_interrupted_app_restarted">Interrupted by app restart</string>
     <string name="turn_interrupted_host">Interrupted by Host shutdown</string>
     <string name="tool_phase_approval">Awaiting approval</string>
     <string name="tool_phase_guardian">Guardian reviewing</string>
