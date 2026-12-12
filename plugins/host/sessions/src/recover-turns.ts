@@ -13,18 +13,11 @@ import type { SessionStore } from "./store.ts";
  */
 export function recoverTurns(store: SessionStore, now: () => number): number {
   let count = 0;
-  for (const summary of store.summaries()) {
-    const allEvents = store.events(summary.sessionId);
-
-    // Recover any dangling `compaction.requested` without matching `compaction.completed`.
-    const requestedCompactions = new Map<ItemId, EventOf<"compaction.requested">>();
-    const completedCompactions = new Set<ItemId>();
-    for (const evt of allEvents) {
-      if (evt.type === "compaction.requested") requestedCompactions.set(evt.body.itemId, evt);
-      else if (evt.type === "compaction.completed") completedCompactions.add(evt.body.itemId);
-    }
-    const danglingCompactions = [...requestedCompactions.values()].filter(
-      (evt) => !completedCompactions.has(evt.body.itemId),
+  for (const summary of store.recoveryCandidates()) {
+    const turn = summary.lastTurn;
+    const allEvents = store.recoveryEvents(summary.sessionId, turn?.status === "running" ? turn.id : null);
+    const danglingCompactions = allEvents.filter(
+      (event): event is EventOf<"compaction.requested"> => event.type === "compaction.requested",
     );
     if (danglingCompactions.length > 0) {
       const time = now();
@@ -48,7 +41,6 @@ export function recoverTurns(store: SessionStore, now: () => number): number {
       });
     }
 
-    const turn = summary.lastTurn;
     if (turn?.status !== "running") {
       // Any unpaused queued message left on disk across a Host restart (e.g. crash during pre-turn hook) must wait for explicit resume.
       store.pauseQueue(summary.sessionId);

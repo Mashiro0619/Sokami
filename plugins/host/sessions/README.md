@@ -226,7 +226,7 @@ interface RunningTurn {
 插件激活时依次做下面几件事。它们都是同步的，所以第一个请求到达之前已经全部完成。
 
 1. `ctx.storage.migrate("sessions", …)`，然后用 `ctx.storage.prepare()` 编译要用的语句。
-2. 补记被中断的轮次（[启动时补记](../../../docs/subsystems/sessions.md#启动时补记)）。查出 `last_turn_status` 为 `running` 的摘要行；对每一行开一个事务：这个轮次的 `step.started` 没有对应的 `assistant.message` 时追加一条，`itemId`、`stepId` 取自 `step.started`，`output` 为 `{ blocks: [], outcome: "interrupted" }`；追加 `turn.completed`（`interrupted`、`host_restarted`）；更新摘要行的 `last_turn_status`、`last_turn_interrupt_reason`，不动 `last_activity_at`。不发通知。补记了至少一个轮次时记一条 `info` 日志，带数量。
+2. 补记被中断的轮次（[启动时补记](../../../docs/subsystems/sessions.md#启动时补记)）。通过运行状态、未暂停队列与未完成压缩索引定位待处理会话，只读取活动轮次与未完成压缩请求；对每一行开一个事务：这个轮次的 `step.started` 没有对应的 `assistant.message` 时追加一条，`itemId`、`stepId` 取自 `step.started`，`output` 为 `{ blocks: [], outcome: "interrupted" }`；追加 `turn.completed`（`interrupted`、`host_restarted`）；更新摘要行的 `last_turn_status`、`last_turn_interrupt_reason`，不动 `last_activity_at`。不发通知。补记了至少一个轮次时记一条 `info` 日志，带数量。
 3. 清理草稿：删除 `kind` 为 `new`、`target_id` 不是空串、而 `ctx.projects.get(target_id)` 返回 `undefined` 或带 `removedAt` 的记录的行。
 4. 构造服务，登记 `projects/removed` 的监听者、十三个 RPC 方法和清理函数。`apply` 返回后 `ctx.sessions` 出现。
 
@@ -443,7 +443,7 @@ CREATE TABLE sessions_draft (
 ```
 
 - 三张表之间不声明外键，引用项目和模型的列也不建外键（[表的归属与命名](../../../docs/subsystems/storage.md#表的归属与命名)）。会话的三类行只在 `delete()` 的一个事务里一起删除。
-- 没有额外的索引。按会话读事件走 `sessions_event` 的主键。`list()`、启动时查 `running` 的行、`projects/removed` 时按 `project_id` 查，都是对 `sessions_summary` 的全表扫描：一行一个会话，行很小。判断一个轮次是否属于某个会话，是在这个会话的主键范围内按 `turn_id` 过滤。
+- 迁移 11 增加会话、轮次、序号联合索引与运行中会话、未暂停队列的部分索引。`sessions_pending_compaction` 由事件插入触发器在同一事务维护。启动恢复只处理有未完成工作的会话。按轮次内条目 ID 建立位置映射，更新工具结果及实时条目时避免反复线性查找。
 - `sessions_summary` 是投影，与事件在同一个事务里更新，随时可以按下一节从事件重算。`projectId`、`removedProject` 不在表里（[摘要的读出](#摘要的读出)）。
 - `reasoning` 不加 `CHECK`：取值的集合属于 `models`，经 RPC 的 schema 校验后写入。`last_turn_status`、`last_turn_interrupt_reason` 的取值属于本插件，加 `CHECK`。
 - `sessions_draft` 不用 `WITHOUT ROWID`：一行的 `text` 可以有几 MB。草稿没有时间列，协议里没有用到它的地方。

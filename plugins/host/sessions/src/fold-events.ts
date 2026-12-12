@@ -613,6 +613,7 @@ export function foldContent(
   interface Entry {
     turn: Turn;
     items: Item[];
+    positions: Map<string, number>;
     lastSeq: number;
   }
   const entries: Entry[] = [];
@@ -630,24 +631,29 @@ export function foldContent(
     entry.lastSeq = event.seq;
     return entry;
   };
+  const appendItem = (entry: Entry, item: Item) => {
+    entry.positions.set(item.id, entry.items.length);
+    entry.items.push(item);
+  };
   for (const event of activeEvents) {
     switch (event.type) {
       case "turn.started": {
-        const entry: Entry = { turn: startedTurn(event), items: [], lastSeq: event.seq };
+        const entry: Entry = { turn: startedTurn(event), items: [], positions: new Map(), lastSeq: event.seq };
         entries.push(entry);
         byTurn.set(event.turnId, entry);
         hasTurnAfterFork = true;
         break;
       }
       case "user.message":
-        entryOf(event).items.push(userMessageItem(event));
+        appendItem(entryOf(event), userMessageItem(event));
         break;
       case "step.started":
-        entryOf(event).items.push(startedAssistantItem(event));
+        appendItem(entryOf(event), startedAssistantItem(event));
         break;
       case "assistant.message": {
-        const { items } = entryOf(event);
-        const index = items.findIndex((item) => item.id === event.body.itemId);
+        const entry = entryOf(event);
+        const { items } = entry;
+        const index = entry.positions.get(event.body.itemId) ?? -1;
         const item = items[index];
         if (item === undefined || item.type !== "assistantMessage") {
           throw new Error(`Session ${sessionId}: assistant message at seq ${event.seq} has no step`);
@@ -656,11 +662,12 @@ export function foldContent(
         break;
       }
       case "tool.call":
-        entryOf(event).items.push(startedToolCallItem(event));
+        appendItem(entryOf(event), startedToolCallItem(event));
         break;
       case "tool.result": {
-        const { items } = entryOf(event);
-        const index = items.findIndex((item) => item.id === event.body.itemId);
+        const entry = entryOf(event);
+        const { items } = entry;
+        const index = entry.positions.get(event.body.itemId) ?? -1;
         const item = items[index];
         if (item === undefined || item.type !== "toolCall") {
           throw new Error(`Session ${sessionId}: tool result at seq ${event.seq} has no tool.call`);
@@ -679,12 +686,13 @@ export function foldContent(
           status: "pending",
           startedAt: event.createdAt,
         };
-        entryOf(event).items.push(proposal);
+        appendItem(entryOf(event), proposal);
         break;
       }
       case "plan.resolved": {
-        const { items } = entryOf(event);
-        const index = items.findIndex((item) => item.id === event.body.itemId);
+        const entry = entryOf(event);
+        const { items } = entry;
+        const index = entry.positions.get(event.body.itemId) ?? -1;
         const item = items[index];
         if (item === undefined || item.type !== "planProposal") {
           throw new Error(`Session ${sessionId}: plan.resolved at seq ${event.seq} has no plan.proposed`);
@@ -774,12 +782,13 @@ export function foldContent(
           text: "",
           ...(event.body.handoffSummary === undefined ? {} : { handoffSummary: event.body.handoffSummary }),
         };
-        entryOf(event).items.push(msg);
+        appendItem(entryOf(event), msg);
         break;
       }
       case "executor.message": {
-        const { items } = entryOf(event);
-        const index = items.findIndex((item) => item.id === event.body.itemId);
+        const entry = entryOf(event);
+        const { items } = entry;
+        const index = entry.positions.get(event.body.itemId) ?? -1;
         const existing = items[index];
         const completed: ExecutorMessageItem = {
           type: "executorMessage",
@@ -799,7 +808,7 @@ export function foldContent(
           ...(event.body.usage === undefined ? {} : { usage: event.body.usage }),
         };
         if (index !== -1) items[index] = completed;
-        else items.push(completed);
+        else appendItem(entry, completed);
         break;
       }
       case "executor.activity_started": {
@@ -814,12 +823,13 @@ export function foldContent(
           ...(event.body.detail === undefined ? {} : { detail: event.body.detail }),
           startedAt: event.createdAt,
         };
-        entryOf(event).items.push(act);
+        appendItem(entryOf(event), act);
         break;
       }
       case "executor.activity_ended": {
-        const { items } = entryOf(event);
-        const index = items.findIndex((item) => item.id === event.body.itemId);
+        const entry = entryOf(event);
+        const { items } = entry;
+        const index = entry.positions.get(event.body.itemId) ?? -1;
         const existing = items[index];
         if (existing === undefined || existing.type !== "executorActivity") {
           throw new Error(`No executor.activity_started for executor.activity_ended at seq ${event.seq}`);

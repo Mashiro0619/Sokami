@@ -95,6 +95,8 @@ export interface SessionStore {
   summary(sessionId: SessionId): SummaryState | undefined;
   requireSummary(sessionId: SessionId): SummaryState;
   summaries(): SummaryState[];
+  recoveryCandidates(): SummaryState[];
+  recoveryEvents(sessionId: SessionId, turnId: TurnId | null): SessionEvent[];
   remove(sessionId: SessionId): void;
   draft(kind: DraftKind, targetId: string): DraftRecord;
   setDraft(
@@ -299,6 +301,16 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
   const deleteEvents = storage.prepare("DELETE FROM sessions_event WHERE session_id = ?");
   const selectSummary = storage.prepare(`SELECT ${SUMMARY_COLUMNS} FROM sessions_summary WHERE session_id = ?`);
   const selectSummaries = storage.prepare(`SELECT ${SUMMARY_COLUMNS} FROM sessions_summary`);
+  const recoveryCandidates = storage.prepare(`SELECT ${SUMMARY_COLUMNS} FROM sessions_summary WHERE session_id IN (
+    SELECT session_id FROM sessions_summary WHERE last_turn_status = 'running'
+    UNION SELECT session_id FROM sessions_queued_message WHERE paused = 0
+    UNION SELECT session_id FROM sessions_pending_compaction
+  )`);
+  const recoveryEvents = storage.prepare(`SELECT ${EVENT_COLUMNS} FROM sessions_event
+    WHERE session_id = ? AND seq IN (
+      SELECT seq FROM sessions_event WHERE session_id = ? AND turn_id = ?
+      UNION SELECT seq FROM sessions_pending_compaction WHERE session_id = ?
+    ) ORDER BY seq`);
   const upsertSummary = storage.prepare(
     `INSERT INTO sessions_summary (${SUMMARY_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ` +
       "ON CONFLICT (session_id) DO UPDATE SET title = excluded.title, model_id = excluded.model_id, " +
@@ -584,6 +596,9 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
       return state;
     },
     summaries: () => selectSummaries.all().map(toSummary),
+    recoveryCandidates: () => recoveryCandidates.all().map(toSummary),
+    recoveryEvents: (sessionId, turnId) =>
+      recoveryEvents.all(sessionId, sessionId, turnId, sessionId).map((row) => decode(sessionId, row)),
     remove(sessionId) {
       storage.transaction(() => {
         deleteEvents.run(sessionId);

@@ -1275,20 +1275,16 @@ export class SessionService extends Service {
     if (running !== undefined) {
       for (const { turn, items } of content.turns) {
         if (turn.id !== running.turnId) continue;
-        for (const liveItem of running.items) {
-          const index = items.findIndex((item) => item.id === liveItem.id);
-          if (index !== -1) items[index] = liveItem;
-        }
+        const live = new Map(running.items.map((item) => [item.id, item]));
+        for (const [index, item] of items.entries()) items[index] = live.get(item.id) ?? item;
       }
     }
     const activeExternal = this.activeExternalTurns.get(sessionId);
     if (activeExternal !== undefined) {
       for (const { turn, items } of content.turns) {
         if (turn.id !== activeExternal.turnId) continue;
-        for (const liveItem of activeExternal.liveItems.values()) {
-          const index = items.findIndex((item) => item.id === liveItem.id);
-          if (index !== -1) items[index] = liveItem;
-        }
+        const live = new Map(Array.from(activeExternal.liveItems.values(), (item) => [item.id, item]));
+        for (const [index, item] of items.entries()) items[index] = live.get(item.id) ?? item;
       }
     }
     rpc.subscribe(connection, sessionTopic(sessionId));
