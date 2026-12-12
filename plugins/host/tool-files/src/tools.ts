@@ -9,7 +9,7 @@ import type { ToolDefinition, ToolExecutionContext, ToolResult, ToolService } fr
 import { atomicWriteUtf8, isLikelyBinary, runWithFileLocks, sha256Hex } from "@sokami/text-io";
 import { z } from "zod";
 import { applyEditsToText } from "./edit-engine.ts";
-import { parseRipgrepJson, runRipgrep } from "./ripgrep.ts";
+import { grepCollector, runRipgrep } from "./ripgrep.ts";
 
 const DEFAULT_READ_LIMIT = 800;
 const MAX_READ_LIMIT = 2000;
@@ -529,6 +529,7 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
       // Put exclusion globs AFTER user pattern (ripgrep evaluates globs in order, last matching rule wins).
       const rgArgs = [
         "--files",
+        "--null",
         "--hidden",
         "--color",
         "never",
@@ -539,27 +540,33 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
         "--glob",
         "!.sokami/**",
       ];
-      const result = await runRipgrep(rgArgs, validated.realPath, ctx.signal);
+      const files: string[] = [];
+      const result = await runRipgrep(rgArgs, validated.realPath, ctx.signal, {
+        delimiter: "\0",
+        accept: (record) => {
+          if (isProtectedEntry(join(validated.realPath, record), ctx)) return "skip";
+          if (files.length >= limit) return "stop";
+          const name = process.platform === "win32" ? record.replaceAll("\\", "/") : record;
+          files.push(/[\r\n]/.test(name) ? JSON.stringify(name) : name);
+          return "keep";
+        },
+      });
       if (result.aborted)
         return { content: [{ type: "text", text: "Search cancelled." }], isError: true, outcome: "interrupted" };
       if (!result.capped && result.exitCode !== 0 && result.exitCode !== 1) {
         return errResult(`glob failed: ${result.stderr.trim() || `exit code ${String(result.exitCode)}`}`);
       }
-      const files = result.stdout
-        .split(/\r?\n/)
-        .map((line) => line.trim().replaceAll("\\", "/"))
-        .filter((line) => line !== "")
-        .filter((relPath) => !isProtectedEntry(join(validated.realPath, relPath), ctx));
-      const truncated = result.capped || files.length > limit;
-      const shown = files.slice(0, limit);
-      const footer = truncated
-        ? result.capped
-          ? "\n[Output capped; narrow your glob pattern or path]"
-          : `\n[${files.length - limit} more files omitted]`
-        : "";
+      const truncated = result.capped;
+      const footer = truncated ? "[Output incomplete; narrow your glob pattern or path]" : "";
       return {
         content: [
-          { type: "text", text: shown.length === 0 ? "No matching files found." : `${shown.join("\n")}${footer}` },
+          {
+            type: "text",
+            text:
+              files.length === 0
+                ? footer || "No matching files found."
+                : [...files, ...(footer ? [footer] : [])].join("\n"),
+          },
         ],
         isError: false,
         details: { pattern: parsed.data.pattern, fileCount: files.length, truncated },
@@ -626,26 +633,19 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
         rgArgs.push("--", validated.realPath);
       }
 
-      const result = await runRipgrep(rgArgs, searchCwd, ctx.signal);
+      const collector = grepCollector(
+        searchCwd,
+        limit,
+        (file) => !targetInfo.isDirectory() || !isProtectedEntry(join(searchCwd, file), ctx),
+      );
+      const result = await runRipgrep(rgArgs, searchCwd, ctx.signal, { delimiter: "\n", accept: collector.accept });
       if (result.aborted)
         return { content: [{ type: "text", text: "Search cancelled." }], isError: true, outcome: "interrupted" };
       if (!result.capped && result.exitCode !== 0 && result.exitCode !== 1) {
         return errResult(`grep failed: ${result.stderr.trim() || `exit code ${String(result.exitCode)}`}`);
       }
-      const { matches: rawMatches, truncated: limitTruncated } = parseRipgrepJson(result.stdout, searchCwd, limit);
-      // Post-filter every returned path against `classifyProtectedPath` (blocks `.env`, `*.pem`, `*.key`, `.agents`, etc.)!
-      // When the user explicitly targeted a single file, permission guard already authorized that exact path.
-      const matches = targetInfo.isDirectory()
-        ? rawMatches.filter((m) => !isProtectedEntry(join(searchCwd, m.file), ctx))
-        : rawMatches;
-      const truncated = limitTruncated || result.capped;
-      if (matches.length === 0) {
-        return {
-          content: [{ type: "text", text: "No matches found." }],
-          isError: false,
-          details: { pattern: parsed.data.pattern, matchCount: 0, fileCount: 0, truncated: false },
-        };
-      }
+      const { matches } = collector;
+      const truncated = collector.incomplete || result.capped;
       const fileSet = new Set<string>();
       const outLines: string[] = [];
       let matchCount = 0;
@@ -654,7 +654,8 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
         if (!m.isContext) matchCount += 1;
         outLines.push(`${m.file}:${m.line}${m.isContext ? "-" : ":"} ${m.text}`);
       }
-      if (truncated) outLines.push(`[Truncated at ${limit} matches; narrow your pattern or path]`);
+      if (truncated) outLines.push(`[Incomplete search; returned ${matchCount} matches. Narrow your pattern or path.]`);
+      else if (!matches.length) outLines.push("No matches found.");
       return {
         content: [{ type: "text", text: outLines.join("\n") }],
         isError: false,

@@ -11,6 +11,40 @@ import { newId } from "@sokami/contracts";
 import * as toolsPlugin from "@sokami/host-tools";
 import { applyEditsToText } from "./edit-engine.ts";
 import * as fileToolsPlugin from "./index.ts";
+import { grepCollector, runRipgrep } from "./ripgrep.ts";
+
+test("excluded matches do not consume grep's count or stream budget", async () => {
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "sokami-rg-")));
+  try {
+    writeFileSync(join(dir, "a.pem"), "do-not-display needle\n".repeat(5000));
+    writeFileSync(join(dir, "b.ts"), "周围的字\nneedle visible\ntrailing\nneedle omitted\n");
+    const collector = grepCollector(dir, 1, (file) => !file.endsWith(".pem"));
+    const result = await runRipgrep(
+      ["--sort", "path", "--json", "-C", "1", "-e", "needle"],
+      dir,
+      new AbortController().signal,
+      { delimiter: "\n", accept: collector.accept },
+      2048,
+    );
+    assert.equal(result.capped, true);
+    assert.deepEqual(
+      collector.matches.map((m) => m.text),
+      ["周围的字", "needle visible", "trailing"],
+    );
+    const hidden = grepCollector(dir, 1, () => false);
+    const none = await runRipgrep(
+      ["--json", "-e", "needle"],
+      dir,
+      new AbortController().signal,
+      { delimiter: "\n", accept: hidden.accept },
+      2048,
+    );
+    assert.equal(none.capped, false);
+    assert.equal(hidden.matches.length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("edit-engine preserves UTF-8 BOM and CRLF, supports multi-hunk & fuzzy fallback, and rejects ambiguous matches", () => {
   const original = "\uFEFFline one\r\nconst greeting = 'hello';  \r\nline three\r\n";
@@ -186,6 +220,9 @@ test("read, list, glob, grep, write and edit work end-to-end through ctx.tools",
     assert.equal(grepText.includes("key_value"), false);
     assert.equal(grepText.includes("placeholder"), true);
 
+    writeFileSync(join(dir, " 中文名字.txt"), "allowed");
+    const leadingSpace = await ctx.tools.execute("glob", { pattern: "*名字.txt" }, execCtx);
+    assert.equal(leadingSpace.content[0]?.type === "text" && leadingSpace.content[0].text, " 中文名字.txt");
     const grepGitInternal = await ctx.tools.execute("grep", { pattern: "GIT_INTERNAL_SECRET" }, execCtx);
     const grepGitText = grepGitInternal.content[0]?.type === "text" ? grepGitInternal.content[0].text : "";
     assert.equal(grepGitText.includes("GIT_INTERNAL_SECRET"), false);

@@ -6,7 +6,6 @@ import { normalize, relative } from "node:path";
 import { rgPath } from "@vscode/ripgrep";
 
 export interface RipgrepRunResult {
-  stdout: string;
   stderr: string;
   exitCode: number | null;
   aborted: boolean;
@@ -32,11 +31,12 @@ export function runRipgrep(
   args: readonly string[],
   cwd: string,
   signal: AbortSignal,
+  records: { delimiter: "\n" | "\0"; accept: (record: string) => "skip" | "keep" | "stop" },
   maxStdoutBytes = 4 * 1024 * 1024,
 ): Promise<RipgrepRunResult> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
-      resolve({ stdout: "", stderr: "", exitCode: null, aborted: true, capped: false });
+      resolve({ stderr: "", exitCode: null, aborted: true, capped: false });
       return;
     }
     const child = spawn(resolveRipgrepBinary(), args, {
@@ -44,7 +44,9 @@ export function runRipgrep(
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
-    const stdoutChunks: Buffer[] = [];
+    const parts: Buffer[] = [];
+    let pendingBytes = 0;
+    const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
     const stderrChunks: Buffer[] = [];
     let stdoutBytes = 0;
     let capped = false;
@@ -56,14 +58,39 @@ export function runRipgrep(
 
     child.stdout.on("data", (chunk: Buffer) => {
       if (capped) return;
-      stdoutBytes += chunk.byteLength;
-      if (stdoutBytes > maxStdoutBytes) {
+      // Preserve delimiters and UTF-8 sequences across arbitrary stdout chunks. Excluded paths consume no result budget.
+      let start = 0;
+      try {
+        while (start < chunk.length) {
+          const end = chunk.indexOf(records.delimiter, start);
+          const part = chunk.subarray(start, end < 0 ? chunk.length : end);
+          pendingBytes += part.length;
+          if (pendingBytes > maxStdoutBytes) {
+            capped = true;
+            child.kill();
+            return;
+          }
+          parts.push(part);
+          if (end < 0) return;
+          const raw = parts.length === 1 ? part : Buffer.concat(parts, pendingBytes);
+          parts.length = 0;
+          pendingBytes = 0;
+          start = end + 1;
+          if (!raw.length) continue;
+          const decision = records.accept(decoder.decode(raw));
+          if (decision === "skip") continue;
+          stdoutBytes += raw.length + 1;
+          if (decision === "stop" || stdoutBytes >= maxStdoutBytes) {
+            capped = true;
+            child.kill();
+            return;
+          }
+        }
+      } catch (error) {
         capped = true;
-        stdoutChunks.push(chunk.subarray(0, Math.max(0, chunk.byteLength - (stdoutBytes - maxStdoutBytes))));
         child.kill();
-        return;
+        reject(error);
       }
-      stdoutChunks.push(chunk);
     });
     child.stderr.on("data", (chunk: Buffer) => {
       if (stderrChunks.length < 32) stderrChunks.push(chunk);
@@ -75,11 +102,10 @@ export function runRipgrep(
     child.once("close", (code) => {
       signal.removeEventListener("abort", onAbort);
       resolve({
-        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
         stderr: Buffer.concat(stderrChunks).toString("utf8"),
         exitCode: code,
         aborted: signal.aborted,
-        capped,
+        capped: capped || (code === 0 && pendingBytes !== 0),
       });
     });
   });
@@ -104,52 +130,44 @@ function toDisplayRelativePath(rawFile: string, baseDir: string): string {
   return rawFile.replaceAll("\\", "/");
 }
 
-/** Parses `rg --json` NDJSON lines into structured match & context records. */
-export function parseRipgrepJson(
-  stdout: string,
-  baseDir: string,
-  limit: number,
-): { matches: GrepMatch[]; truncated: boolean } {
+/** Consume one complete `rg --json` record. Only visible matches count towards the limit. */
+export function grepCollector(baseDir: string, limit: number, visible: (file: string) => boolean) {
   const matches: GrepMatch[] = [];
   let matchCount = 0;
-  let truncated = false;
-  for (const rawLine of stdout.split(/\r?\n/)) {
-    if (rawLine.trim() === "") continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(rawLine);
-    } catch {
-      continue;
-    }
-    if (typeof parsed !== "object" || parsed === null) continue;
-    const msg = parsed as {
-      type?: string;
-      data?: {
-        path?: { text?: string };
-        line_number?: number;
-        lines?: { text?: string };
-      };
+  let previousFile: string | undefined;
+  let include = false;
+  let incomplete = false;
+  function accept(record: string): "skip" | "keep" | "stop" {
+    const msg = JSON.parse(record) as {
+      type: string;
+      data?: { path?: { text?: string }; lines?: { text?: string }; line_number?: number };
     };
-    if (msg.type !== "match" && msg.type !== "context") continue;
+    if (msg.type !== "match" && msg.type !== "context") return "skip";
     const rawFile = msg.data?.path?.text;
-    const lineNum = msg.data?.line_number;
-    const lineText = msg.data?.lines?.text;
-    if (typeof rawFile !== "string" || typeof lineNum !== "number" || typeof lineText !== "string") continue;
-
-    if (msg.type === "match") {
-      if (matchCount >= limit) {
-        truncated = true;
-        break;
-      }
-      matchCount += 1;
+    const line = msg.data?.line_number;
+    const text = msg.data?.lines?.text;
+    if (typeof rawFile !== "string" || typeof line !== "number" || typeof text !== "string") {
+      incomplete = true;
+      return "skip";
     }
-    const displayFile = toDisplayRelativePath(rawFile, baseDir);
-    matches.push({
-      file: displayFile || rawFile.replaceAll("\\", "/"),
-      line: lineNum,
-      text: lineText.replace(/\r?\n$/, ""),
-      isContext: msg.type === "context",
-    });
+    const file = toDisplayRelativePath(rawFile, baseDir);
+    if (file !== previousFile) {
+      previousFile = file;
+      include = visible(file);
+    }
+    if (!include) return "skip";
+    if (msg.type === "match") {
+      if (matchCount >= limit) return "stop";
+      matchCount++;
+    } else if (matchCount >= limit && file !== matches.at(-1)?.file) return "skip";
+    matches.push({ file, line, text: text.replace(/\r?\n$/, ""), isContext: msg.type === "context" });
+    return "keep";
   }
-  return { matches, truncated };
+  return {
+    matches,
+    accept,
+    get incomplete() {
+      return incomplete;
+    },
+  };
 }

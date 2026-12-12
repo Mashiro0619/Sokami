@@ -12,7 +12,7 @@ export {
   applyEditsToText,
   type EditHunk,
 } from "./edit-engine.ts";
-export { type GrepMatch, parseRipgrepJson, resolveRipgrepBinary } from "./ripgrep.ts";
+export { type GrepMatch, resolveRipgrepBinary } from "./ripgrep.ts";
 export { createFileTools, type FileToolsDeps } from "./tools.ts";
 
 export const name = "tool-files";
