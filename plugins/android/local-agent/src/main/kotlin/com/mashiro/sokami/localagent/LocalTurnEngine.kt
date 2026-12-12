@@ -503,9 +503,10 @@ internal suspend fun LocalAndroidBackend.runTurnLoop(
                 }
             }
 
-            if (out.outcome == "failed") {
+            if (out.outcome != "completed" && out.outcome != "interrupted") {
                 turnFinalized = true
-                finishTurn(sessionId, turn.copy(status = TurnStatus.FAILED, error = out.error?.message, completedAt = System.currentTimeMillis()))
+                val reason = if (out.outcome == "truncated") "Model response was truncated" else out.error?.message
+                finishTurn(sessionId, turn.copy(status = TurnStatus.FAILED, error = reason, completedAt = System.currentTimeMillis()))
                 return
             }
             if (out.outcome == "interrupted") {

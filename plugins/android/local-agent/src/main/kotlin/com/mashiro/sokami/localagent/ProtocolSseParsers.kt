@@ -19,6 +19,15 @@ import java.util.UUID
 internal class ProtocolSseParsers(
     private val json: Json,
 ) {
+    private fun incompleteStream(blocks: List<AssistantBlock>, usage: ModelUsage?): LlmOutput {
+        val error = if (blocks.isEmpty()) {
+            ModelError("model.empty_response", "Provider returned an empty stream")
+        } else {
+            ModelError("model.incomplete_stream", "Provider stream ended without a completion signal")
+        }
+        return LlmOutput(blocks, "failed", usage, error)
+    }
+
     /** Parses `openai-completions` SSE stream (`chat.completion.chunk`). */
     fun parseOpenAiCompletions(
         reader: BufferedReader,
@@ -33,13 +42,21 @@ internal class ProtocolSseParsers(
         val textBuf = StringBuilder()
         data class CallAcc(val blockIndex: Int, var id: String, val name: StringBuilder, val args: StringBuilder = StringBuilder())
         val callsBySlot = linkedMapOf<Int, CallAcc>()
+        var sawDone = false
         var finishReason: String? = null
         var usage: ModelUsage? = null
         var streamError: ModelError? = null
 
         SseParser.readEvents(reader) { ev ->
-            if (ev.data.trim() == "[DONE]") return@readEvents false
-            val obj = runCatching { json.parseToJsonElement(ev.data) as? JsonObject }.getOrNull() ?: return@readEvents true
+            if (ev.data.trim() == "[DONE]") {
+                sawDone = true
+                return@readEvents false
+            }
+            val obj = runCatching { json.parseToJsonElement(ev.data) as? JsonObject }.getOrNull()
+            if (obj == null) {
+                streamError = ModelError("model.invalid_response", "Invalid JSON event in provider stream")
+                return@readEvents false
+            }
             (obj["error"] as? JsonObject)?.let { errObj ->
                 val raw = (errObj["message"] as? JsonPrimitive)?.contentOrNull ?: errObj.toString()
                 streamError = ModelError("model.server_error", "Provider stream error", SecretRedactor.redact(raw, secrets).take(300))
@@ -104,7 +121,7 @@ internal class ProtocolSseParsers(
         thinkingIdx?.let { ordered[it] = AssistantBlock.Thinking(thinkingBuf.toString()) }
         textIdx?.let { ordered[it] = AssistantBlock.Text(textBuf.toString()) }
         for (c in callsBySlot.values) {
-            val rawArgs = c.args.toString().ifBlank { "{}" }
+            val rawArgs = c.args.toString()
             val err = validateJsonObjectError(rawArgs)
             val block = AssistantBlock.ToolCallRef(
                 id = c.id,
@@ -117,13 +134,12 @@ internal class ProtocolSseParsers(
         }
         val blocks = ordered.values.toList()
         streamError?.let { return LlmOutput(blocks = blocks, outcome = "failed", usage = usage, error = it) }
-        if (blocks.isEmpty() && finishReason == null) {
-            return LlmOutput(blocks, "failed", usage, ModelError("model.empty_response", "Provider returned an empty stream"))
-        }
+        if (finishReason == null && (!sawDone || blocks.isEmpty())) return incompleteStream(blocks, usage)
         val outcome = when (finishReason) {
             "length" -> "truncated"
             "content_filter" -> return LlmOutput(blocks, "failed", usage, ModelError("model.refused", "Provider refused to generate content"))
-            else -> "completed"
+            "stop", "tool_calls", "function_call", null -> "completed"
+            else -> return incompleteStream(blocks, usage)
         }
         return LlmOutput(blocks = blocks, outcome = outcome, usage = usage)
     }
@@ -148,7 +164,11 @@ internal class ProtocolSseParsers(
 
         SseParser.readEvents(reader) { ev ->
             if (ev.data.trim() == "[DONE]") return@readEvents false
-            val obj = runCatching { json.parseToJsonElement(ev.data) as? JsonObject }.getOrNull() ?: return@readEvents true
+            val obj = runCatching { json.parseToJsonElement(ev.data) as? JsonObject }.getOrNull()
+            if (obj == null) {
+                streamError = ModelError("model.invalid_response", "Invalid JSON event in provider stream")
+                return@readEvents false
+            }
             val type = (obj["type"] as? JsonPrimitive)?.contentOrNull ?: ev.event.orEmpty()
             when (type) {
                 "error", "response.failed" -> {
@@ -213,7 +233,10 @@ internal class ProtocolSseParsers(
                         val itemId = (item["id"] as? JsonPrimitive)?.contentOrNull ?: return@readEvents true
                         val acc = callsByItemId[itemId] ?: return@readEvents true
                         val finalArgs = (item["arguments"] as? JsonPrimitive)?.contentOrNull
-                        if (!finalArgs.isNullOrEmpty() && acc.args.isEmpty()) acc.args.append(finalArgs)
+                        if (finalArgs != null) {
+                            acc.args.setLength(0)
+                            acc.args.append(finalArgs)
+                        }
                     }
                 }
                 "response.completed", "response.incomplete" -> {
@@ -239,7 +262,7 @@ internal class ProtocolSseParsers(
         thinkingIdx?.let { ordered[it] = AssistantBlock.Thinking(thinkingBuf.toString()) }
         textIdx?.let { ordered[it] = AssistantBlock.Text(textBuf.toString()) }
         for (c in callsByItemId.values) {
-            val rawArgs = c.args.toString().ifBlank { "{}" }
+            val rawArgs = c.args.toString()
             val err = validateJsonObjectError(rawArgs)
             val block = AssistantBlock.ToolCallRef(
                 id = c.callId,
@@ -252,9 +275,7 @@ internal class ProtocolSseParsers(
         }
         val outBlocks = ordered.values.toList()
         streamError?.let { return LlmOutput(outBlocks, "failed", usage, it) }
-        if (outBlocks.isEmpty() && !sawTerminal) {
-            return LlmOutput(outBlocks, "failed", usage, ModelError("model.empty_response", "Provider returned an empty stream"))
-        }
+        if (!sawTerminal) return incompleteStream(outBlocks, usage)
         return LlmOutput(blocks = outBlocks, outcome = outcome, usage = usage)
     }
 
@@ -266,6 +287,7 @@ internal class ProtocolSseParsers(
     ): LlmOutput {
         data class BlockAcc(
             val kind: String,
+            val input: JsonObject? = null,
             val buf: StringBuilder = StringBuilder(),
             val sigBuf: StringBuilder = StringBuilder(),
             var redactedData: String? = null,
@@ -285,7 +307,7 @@ internal class ProtocolSseParsers(
                 redactedData = acc.redactedData,
             )
             "tool_use" -> {
-                val raw = acc.buf.toString().ifBlank { "{}" }
+                val raw = acc.buf.toString().ifBlank { acc.input?.toString().orEmpty() }
                 val err = validateJsonObjectError(raw)
                 AssistantBlock.ToolCallRef(acc.id, acc.name, if (err == null) raw else "{}", err)
             }
@@ -299,7 +321,11 @@ internal class ProtocolSseParsers(
         var streamError: ModelError? = null
 
         SseParser.readEvents(reader) { ev ->
-            val obj = runCatching { json.parseToJsonElement(ev.data) as? JsonObject }.getOrNull() ?: return@readEvents true
+            val obj = runCatching { json.parseToJsonElement(ev.data) as? JsonObject }.getOrNull()
+            if (obj == null) {
+                streamError = ModelError("model.invalid_response", "Invalid JSON event in provider stream")
+                return@readEvents false
+            }
             val type = (obj["type"] as? JsonPrimitive)?.contentOrNull ?: ev.event.orEmpty()
             when (type) {
                 "error" -> {
@@ -324,6 +350,7 @@ internal class ProtocolSseParsers(
                     val kind = (cb["type"] as? JsonPrimitive)?.contentOrNull ?: "text"
                     val acc = BlockAcc(
                         kind = kind,
+                        input = cb["input"] as? JsonObject,
                         redactedData = (cb["data"] as? JsonPrimitive)?.contentOrNull,
                         id = (cb["id"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
                         name = (cb["name"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
@@ -397,12 +424,14 @@ internal class ProtocolSseParsers(
         if (stopReason == "refusal") {
             return LlmOutput(finalBlocks, "failed", usage, ModelError("model.refused", "Provider refused to generate content"))
         }
-        if (finalBlocks.isEmpty() && stopReason == null) {
-            return LlmOutput(finalBlocks, "failed", usage, ModelError("model.empty_response", "Provider returned an empty stream"))
+        val outcome = when (stopReason) {
+            "max_tokens", "model_context_window_exceeded", "pause_turn" -> "truncated"
+            "end_turn", "tool_use", "stop_sequence" -> "completed"
+            else -> return incompleteStream(finalBlocks, usage)
         }
         return LlmOutput(
             blocks = finalBlocks,
-            outcome = if (stopReason == "max_tokens") "truncated" else "completed",
+            outcome = outcome,
             usage = usage,
         )
     }
@@ -424,7 +453,11 @@ internal class ProtocolSseParsers(
         var streamError: ModelError? = null
 
         SseParser.readEvents(reader) { ev ->
-            val obj = runCatching { json.parseToJsonElement(ev.data) as? JsonObject }.getOrNull() ?: return@readEvents true
+            val obj = runCatching { json.parseToJsonElement(ev.data) as? JsonObject }.getOrNull()
+            if (obj == null) {
+                streamError = ModelError("model.invalid_response", "Invalid JSON event in provider stream")
+                return@readEvents false
+            }
             (obj["error"] as? JsonObject)?.let { errObj ->
                 val raw = (errObj["message"] as? JsonPrimitive)?.contentOrNull ?: errObj.toString()
                 streamError = ModelError("model.server_error", "Provider stream error", SecretRedactor.redact(raw, secrets).take(300))
@@ -463,12 +496,16 @@ internal class ProtocolSseParsers(
                 val fc = p["functionCall"] as? JsonObject
                 if (fc != null) {
                     val name = (fc["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                    val args = (fc["args"] as? JsonObject)?.toString() ?: "{}"
+                    val args = fc["args"] as? JsonObject
                     val thoughtSig = (p["thoughtSignature"] as? JsonPrimitive)?.contentOrNull
                     val id = (fc["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
                         ?: "gcall_${UUID.randomUUID().toString().replace("-", "").take(10)}"
                     val idx = nextIdx++
-                    val block = AssistantBlock.ToolCallRef(id, name, args, thoughtSignature = thoughtSig)
+                    val block = AssistantBlock.ToolCallRef(
+                        id, name, args?.toString() ?: "{}",
+                        argumentsError = if (args == null) "Missing or invalid function arguments" else null,
+                        thoughtSignature = thoughtSig,
+                    )
                     toolCalls.add(idx to block)
                     emit(LlmStreamEvent.ToolCallStart(idx, id, name))
                     emit(LlmStreamEvent.BlockEnd(idx, block))
@@ -483,16 +520,14 @@ internal class ProtocolSseParsers(
         for ((idx, block) in toolCalls) ordered[idx] = block
         val finalBlocks = ordered.values.toList()
         streamError?.let { return LlmOutput(finalBlocks, "failed", usage, it) }
-        if (finalBlocks.isEmpty() && finishReason == null) {
-            return LlmOutput(finalBlocks, "failed", usage, ModelError("model.empty_response", "Provider returned an empty stream"))
-        }
         val outcome = when (finishReason) {
             "MAX_TOKENS" -> "truncated"
             "SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST" ->
                 return LlmOutput(finalBlocks, "failed", usage, ModelError("model.refused", "Provider blocked response ($finishReason)"))
             "MALFORMED_FUNCTION_CALL" ->
                 return LlmOutput(finalBlocks, "failed", usage, ModelError("model.unknown", "Model emitted malformed function call"))
-            else -> "completed"
+            "STOP" -> "completed"
+            else -> return incompleteStream(finalBlocks, usage)
         }
         return LlmOutput(blocks = finalBlocks, outcome = outcome, usage = usage)
     }

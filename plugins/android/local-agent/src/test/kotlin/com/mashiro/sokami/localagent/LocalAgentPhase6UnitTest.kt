@@ -64,6 +64,30 @@ class LocalAgentPhase6UnitTest {
     }
 
     @Test
+    fun partialSsePreservesTextButDoesNotAuthorizeToolExecution() {
+        fun reader(line: String) = StringReader("data: $line\n\n").buffered()
+        val streams = listOf(
+            client.parseOpenAiCompletions(reader("""{"choices":[{"delta":{"content":"partial"}}]}""")) {},
+            client.parseOpenAiResponses(reader("""{"type":"response.output_text.delta","delta":"partial"}""")) {},
+            client.parseAnthropicMessages(reader("""{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}""")) {},
+            client.parseGeminiSse(reader("""{"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}""")) {},
+        )
+        for (stream in streams) {
+            assertEquals("failed", stream.outcome)
+            assertEquals("partial", (stream.blocks.single() as AssistantBlock.Text).text)
+        }
+        val malformed = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\ndata: {bad\n\ndata: [DONE]\n\n"
+        val output = client.parseOpenAiCompletions(StringReader(malformed).buffered()) {}
+        assertEquals("failed", output.outcome)
+        assertEquals("model.invalid_response", output.error?.code)
+        val incomplete = client.parseOpenAiCompletions(
+            reader("""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"organize_files"}}]},"finish_reason":"tool_calls"}]}"""),
+        ) {}
+        assertNotNull((incomplete.blocks.single() as AssistantBlock.ToolCallRef).argumentsError)
+        assertEquals("interrupted", client.parseOpenAiResponses(reader("""{"type":"response.cancelled"}""")) {}.outcome)
+    }
+
+    @Test
     fun sseParserHandlesSingleLineLargerThan8KbBufferWithoutTruncation() {
         val bigChunk = "A".repeat(12_000)
         val sse = "data: {\"choices\":[{\"delta\":{\"content\":\"$bigChunk\"}}]}\n\ndata: [DONE]\n\n"
