@@ -232,6 +232,6 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   });
   ctx.rpc.method("workspace/exportSession", {
     params: exportSessionParamsSchema,
-    handler: ({ sessionId, targetPath }) => service.exportSession(sessionId, targetPath),
+    handler: ({ sessionId, targetPath }, call) => service.exportSession(sessionId, targetPath, call.signal),
   });
 }

@@ -1,7 +1,17 @@
 // Tests for `@sokami/host-workspace`: path confinement, BOM/CRLF preservation, document version conflict lock, ripgrep find, shallow watch.
 
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -10,6 +20,7 @@ import { newId, type ProjectId, type SessionId } from "@sokami/contracts";
 import type { ConnectionId } from "@sokami/host-rpc";
 import { isPathWithinRoot, validateAndResolvePath } from "../../tools/src/path-guard.ts";
 import { DocumentClaims } from "./document-claims.ts";
+import { publishWorkspace } from "./export-workspace.ts";
 import { scoreFileMatch } from "./file-index-engine.ts";
 import { type WorkspaceChangedNotification, WorkspaceErrorCode } from "./protocol.ts";
 import { WorkspaceService } from "./service.ts";
@@ -434,6 +445,10 @@ test("workspace isolates worktree sessions and lazily creates standalone scratch
     // Export copies scratch workspace into an empty external folder and rejects nested/non-empty targets.
     const exportDir = join(root, "exported-project");
     mkdirSync(exportDir, { recursive: true });
+    await assert.rejects(service.exportSession(wtSession, exportDir), { code: WorkspaceErrorCode.invalidPath });
+    await assert.rejects(service.exportSession(standaloneSession, exportDir, AbortSignal.abort()), {
+      name: "AbortError",
+    });
     const exported = await service.exportSession(standaloneSession, exportDir);
     assert.equal(exported.copiedEntries, 1);
     assert.equal(readFileSync(join(exportDir, "note.md"), "utf8"), "hello\n");
@@ -469,4 +484,76 @@ test("scoreFileMatch rejects noisy matches while preserving boundary abbreviatio
   assert.ok(
     scoreFileMatch(".agents/notes/implemented/architecture/2026-12-05-frontend-ui-ux-shadcn-alignment.md", "26a") >= 1,
   );
+});
+
+test("workspace export leaves the selected folder untouched on partial copy and restores it after a failed swap", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sokami-export-"));
+  const target = join(root, "selected");
+  mkdirSync(target);
+  const warn = (message: string) => assert.fail(message);
+  try {
+    await assert.rejects(
+      publishWorkspace(
+        target,
+        async (stage) => {
+          writeFileSync(join(stage, "copied"), "partial");
+          assert.deepEqual(readdirSync(target), []);
+          throw new Error("ENOSPC");
+        },
+        warn,
+      ),
+      /ENOSPC/,
+    );
+    assert.deepEqual(readdirSync(target), []);
+    assert.deepEqual(readdirSync(root), ["selected"]);
+    await assert.rejects(
+      publishWorkspace(target, async (stage) => rmdirSync(stage), warn),
+      { code: "ENOENT" },
+    );
+    assert.deepEqual(readdirSync(target), []);
+    assert.deepEqual(readdirSync(root), ["selected"]);
+    await publishWorkspace(target, async (stage) => writeFileSync(join(stage, "copied"), "complete"), warn);
+    assert.equal(readFileSync(join(target, "copied"), "utf8"), "complete");
+    assert.deepEqual(readdirSync(root), ["selected"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("workspace export detects replacement and concurrent writes to the original directory", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sokami-export-race-"));
+  const target = join(root, "selected");
+  mkdirSync(target);
+  const warn = (message: string) => assert.fail(message);
+  try {
+    await assert.rejects(
+      publishWorkspace(
+        target,
+        async (stage) => {
+          writeFileSync(join(stage, "sokami"), "copy");
+          renameSync(target, join(root, "prior"));
+          mkdirSync(target);
+        },
+        warn,
+      ),
+      { code: WorkspaceErrorCode.targetChanged },
+    );
+    assert.deepEqual(readdirSync(target), []);
+    await assert.rejects(
+      publishWorkspace(
+        target,
+        async (stage) => {
+          writeFileSync(join(stage, "sokami"), "copy");
+          writeFileSync(join(target, "user"), "keep");
+        },
+        warn,
+      ),
+      { code: WorkspaceErrorCode.targetNotEmpty },
+    );
+    assert.deepEqual(readdirSync(target), ["user"]);
+    assert.equal(readFileSync(join(target, "user"), "utf8"), "keep");
+    assert.deepEqual(readdirSync(root).sort(), ["prior", "selected"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -16,6 +16,7 @@ import {
   runWithFileLocks,
   sha256Hex,
 } from "@sokami/text-io";
+import { publishWorkspace } from "./export-workspace.ts";
 import { type FileIndexQuery, WorkspaceFileIndex } from "./find-files.ts";
 import {
   type DirectoryCursor,
@@ -608,64 +609,63 @@ export class WorkspaceService extends Service {
   }
 
   /** Copies an isolated standalone session workspace into an existing empty external folder without mutating the source. */
-  async exportSession(sessionId: SessionId, targetPath: string): Promise<{ path: string; copiedEntries: number }> {
-    const trimmed = targetPath.trim();
-    if (trimmed === "" || !isAbsolute(trimmed)) {
+  async exportSession(
+    sessionId: SessionId,
+    targetPath: string,
+    signal?: AbortSignal,
+  ): Promise<{ path: string; copiedEntries: number }> {
+    signal?.throwIfAborted();
+    if (!isAbsolute(targetPath))
       throw new SokamiError(WorkspaceErrorCode.invalidPath, "Target project path must be an absolute directory path");
-    }
-    const { realRoot } = this.resolveWorkspaceRoot(null, sessionId, { allowCreate: true });
-    let targetStat: Awaited<ReturnType<typeof stat>>;
+    const { realRoot, effectiveProjectId } = this.resolveWorkspaceRoot(null, sessionId, { allowCreate: true });
+    if (effectiveProjectId !== null)
+      throw new SokamiError(WorkspaceErrorCode.invalidPath, "Only standalone workspaces can be exported");
+    let destination: string;
     try {
-      targetStat = await stat(trimmed);
+      destination = await realpath(targetPath);
     } catch (error) {
-      throw new SokamiError(WorkspaceErrorCode.notFound, `Target folder "${trimmed}" does not exist`, {
-        cause: error,
-      });
+      throw new SokamiError(
+        (error as NodeJS.ErrnoException).code === "ENOENT" ? WorkspaceErrorCode.notFound : WorkspaceErrorCode.ioFailed,
+        `Failed to resolve target folder "${targetPath}"`,
+        { cause: error },
+      );
     }
-    if (!targetStat.isDirectory()) {
-      throw new SokamiError(WorkspaceErrorCode.notDirectory, `Target path "${trimmed}" is not a directory`);
-    }
-    let realTarget: string;
-    try {
-      realTarget = await realpath(trimmed);
-    } catch (error) {
-      throw new SokamiError(WorkspaceErrorCode.ioFailed, `Failed to resolve target folder "${trimmed}"`, {
-        cause: error,
-      });
-    }
-    const sameKey = (p: string): string => (process.platform === "win32" ? p.toLowerCase() : p);
-    if (
-      sameKey(realTarget) === sameKey(realRoot) ||
-      this.deps.tools.isWithinRoot(realTarget, realRoot) ||
-      this.deps.tools.isWithinRoot(realRoot, realTarget)
-    ) {
+    if (this.deps.tools.isWithinRoot(destination, realRoot) || this.deps.tools.isWithinRoot(realRoot, destination)) {
       throw new SokamiError(
         WorkspaceErrorCode.invalidPath,
         "Choose a folder outside the temporary session workspace directory",
       );
     }
-    const existingTarget = await readdir(realTarget);
-    if (existingTarget.length > 0) {
-      throw new SokamiError(
-        WorkspaceErrorCode.targetNotEmpty,
-        "Target folder must be empty before exporting a session workspace",
-      );
-    }
-    const entries = await readdir(realRoot);
     try {
-      for (const entry of entries) {
-        await cp(join(realRoot, entry), join(realTarget, entry), {
-          recursive: true,
-          force: false,
-          errorOnExist: true,
-          verbatimSymlinks: true,
-        });
-      }
+      if (!(await stat(destination)).isDirectory())
+        throw new SokamiError(WorkspaceErrorCode.notDirectory, `Target path "${targetPath}" is not a directory`);
+      const entries = await readdir(realRoot);
+      await publishWorkspace(
+        destination,
+        async (stage) => {
+          for (const entry of entries) {
+            await cp(join(realRoot, entry), join(stage, entry), {
+              recursive: true,
+              force: false,
+              errorOnExist: true,
+              verbatimSymlinks: true,
+              filter: () => {
+                signal?.throwIfAborted();
+                return true;
+              },
+            });
+          }
+          signal?.throwIfAborted();
+        },
+        (message, fields) => this.ctx.logger.warn(message, fields),
+        signal,
+      );
+      return { path: destination, copiedEntries: entries.length };
     } catch (error) {
+      if (error instanceof SokamiError || (error instanceof Error && error.name === "AbortError")) throw error;
       throw new SokamiError(WorkspaceErrorCode.ioFailed, "Failed to copy session workspace files to target folder", {
         cause: error,
       });
     }
-    return { path: realTarget, copiedEntries: entries.length };
   }
 }

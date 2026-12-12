@@ -10,7 +10,7 @@
 - 读写编码：复用 `@sokami/text-io` 保持原文件 UTF-8 BOM 与 CRLF/LF 行尾，`readFile` 与 `writeFile` 均经 `lstat` + `O_NOFOLLOW` + `fstat` 分块有界读取（上限 `maxReadBytes`，默认 2 MiB），`writeFile` 同时校验保存前文件与待写入字节数不超过 `maxReadBytes` 防止自锁；编辑器必须提供读入时的规范绝对路径 `expectedPath`、原格式 `format` 与 `version`（文件字节 SHA-256 或已确认不存在）。路径变化拒写，内容或存在性不符返回含 `diskVersion` 和磁盘正文的冲突。同一规范路径的编辑器、文件工具和检查点写入共享进程内锁。确认覆盖时仍复核用户看到的版本，文件被删除后需明确选择重新创建。
 - `workspace/watch` 用按优先级排列的完整目录集替换当前连接在该工作区的请求，每个连接每个工作区最多 64 项。返回 `watched` 只含已收到 Chokidar 就绪信号的目录。`workspace/unwatch` 按连接释放指定路径，连接关闭时自动释放。其他窗口仍在使用时保留底层监听。`workspace/watchFailed` 使已确认的目录失效。
 - 监听策略：仅对前端已展开目录与当前打开编辑器的父目录建立 `chokidar` 浅层监听（`depth: 0`），按完整路径段过滤越界路径（兼容 `..*` 文件名），绝不递归全量监听 `node_modules` 等大目录；按 120ms 防抖批量推送 `workspace/changed` 通知（携带 `projectId` 与可选 `sessionId`）。
-- 导出独立工作区：`workspace/exportSession` 将 `<dataDir>/workspaces/<sessionId>` 以 `verbatimSymlinks: true` 安全复制到用户选定的外部空目录，拒绝自我/父子嵌套及非空目标目录，避免删除原会话时误删已注册项目。
+- 独立会话使用 `workspace/exportSession` 导出到已有空目录。先在目标旁创建临时目录并逐项复制，保留符号链接，拒绝源与目标重叠。复制错误或取消不写入选定目录。发布前重新核对目标目录身份及空状态。POSIX 通过重命名整体替换，Windows 先移开原空目录再切换，失败时尝试恢复原目录。回移受阻时错误中列出原目录的保留位置。
 
 `workspace/readFile` 在合法工作区内区分 `text`、`binary`、`too_large` 和 `missing`。文件消失时返回原相对路径和规范绝对目标，工作区不可访问与实际读取失败仍返回错误。
 
