@@ -41,4 +41,23 @@
     <string name="approval_danger_shell_execute_url">通过系统 Shell 直接启动外部 URL</string>
     <string name="approval_danger_broad_permission_change">大范围修改文件权限或所有权</string>
     <string name="approval_danger_encoded_or_nested_shell">编码命令或嵌套 Shell 执行</string>
+    <string name="guardian_interrupted">审查已取消</string>
+    <string name="guardian_manual_allow">已由你允许</string>
+    <string name="guardian_manual_deny">已由你拒绝</string>
+    <string name="guardian_unknown">未确认</string>
+    <string name="guardian_model_duration">%1$s · %2$d 毫秒</string>
+    <string name="guardian_levels">风险 %1$s · 授权 %2$s</string>
+    <string name="guardian_usage">Token 输入 %1$d · 输出 %2$d · 缓存读 %3$d · 写 %4$d</string>
+    <string name="guardian_usage_unavailable">服务未返回用量。</string>
+    <string name="guardian_timeout">审查超时。</string>
+    <string name="guardian_over_budget">请求超过审查容量。</string>
+    <string name="guardian_no_instruction">未找到可以用于审查的直接用户指令。</string>
+    <string name="guardian_weak_authorization">这项操作需要你更明确地授权。</string>
+    <string name="guardian_critical">禁止自动批准极高风险操作。</string>
+    <string name="guardian_sensitive">请求含敏感信息，未发送给审查模型。</string>
+    <string name="guardian_mode_changed">审查期间权限已变更，操作已停止。</string>
+    <string name="guardian_unavailable">审查服务暂时不可用。</string>
+    <string name="guardian_invalid">审查模型未返回完整且有效的判断。</string>
+    <string name="guardian_hide_request">收起审查请求</string>
+    <string name="guardian_show_request">查看审查请求</string>
 </resources>

@@ -529,6 +529,10 @@ fun ExpressiveApprovalCard(
                 }
 
                 approval.guardian?.let { g ->
+                    if (g.audit != null) {
+                        GuardianReviewCard(requireNotNull(g.audit))
+                        return@let
+                    }
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = cs.surfaceContainerHighest,

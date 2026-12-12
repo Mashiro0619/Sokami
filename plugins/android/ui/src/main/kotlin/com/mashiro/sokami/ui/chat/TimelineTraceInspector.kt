@@ -624,6 +624,7 @@ private fun TraceStepDetailPage(
                 }
                 is TraceSheetStep.Tool -> {
                     val tool = step.tool
+                    tool.guardianAudit?.let { GuardianReviewCard(it) }
                     val sens = tool.sensitive
                     if (sens != null) {
                         SensitiveRevealCard(

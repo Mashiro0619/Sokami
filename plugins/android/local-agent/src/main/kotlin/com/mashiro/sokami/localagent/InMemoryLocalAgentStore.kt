@@ -107,7 +107,10 @@ class InMemoryLocalAgentStore : LocalAgentStore {
                         val p = runCatching { storeJson.decodeFromString<StoredItemPayload>(row.payloadJson) }.getOrNull()
                             ?: continue
                         val patched = when (p.type) {
-                            "toolCall" -> p.copy(status = ToolCallStatus.INTERRUPTED.wireValue, isError = true, text = p.text.ifEmpty { message })
+                            "toolCall" -> p.copy(
+                                status = ToolCallStatus.INTERRUPTED.wireValue, isError = true, text = p.text.ifEmpty { message },
+                                guardianAudit = p.guardianAudit?.onTurnInterrupted(),
+                            )
                             "planProposal" -> p.copy(status = PlanProposalStatus.CANCELLED.wireValue)
                             "assistantMessage" -> p.copy(outcome = "interrupted")
                             else -> p

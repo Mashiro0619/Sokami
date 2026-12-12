@@ -41,4 +41,23 @@
     <string name="approval_danger_shell_execute_url">ShellExecute URL launch</string>
     <string name="approval_danger_broad_permission_change">Broad permission/ownership modification</string>
     <string name="approval_danger_encoded_or_nested_shell">Encoded or nested shell execution</string>
+    <string name="guardian_interrupted">Review cancelled</string>
+    <string name="guardian_manual_allow">Allowed by you</string>
+    <string name="guardian_manual_deny">Denied by you</string>
+    <string name="guardian_unknown">Unconfirmed</string>
+    <string name="guardian_model_duration">%1$s · %2$d ms</string>
+    <string name="guardian_levels">Risk %1$s · Authorization %2$s</string>
+    <string name="guardian_usage">Tokens in %1$d · out %2$d · cache read %3$d · write %4$d</string>
+    <string name="guardian_usage_unavailable">The provider did not report usage.</string>
+    <string name="guardian_timeout">Review timed out.</string>
+    <string name="guardian_over_budget">The request exceeds the review budget.</string>
+    <string name="guardian_no_instruction">No direct user instruction was available for review.</string>
+    <string name="guardian_weak_authorization">This action needs clearer authorization from you.</string>
+    <string name="guardian_critical">Critical actions cannot be approved automatically.</string>
+    <string name="guardian_sensitive">The request contains sensitive data and was not sent for review.</string>
+    <string name="guardian_mode_changed">Permissions changed during review. The action was stopped.</string>
+    <string name="guardian_unavailable">The review service is unavailable.</string>
+    <string name="guardian_invalid">The reviewer did not return a complete, valid decision.</string>
+    <string name="guardian_hide_request">Hide review request</string>
+    <string name="guardian_show_request">Review request</string>
 </resources>

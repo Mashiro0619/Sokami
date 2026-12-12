@@ -359,6 +359,7 @@ object RemoteProtocolCodec {
                     argumentsJson = obj["arguments"]?.toString() ?: "{}",
                     status = ToolCallStatus.fromWire(obj.str("status")),
                     phase = ToolCallPhase.fromWire(obj.str("phase")),
+                    guardianAudit = parseGuardianAudit(obj.obj("details")),
                     startedAt = startedAt,
                     completedAt = obj.lng("completedAt"),
                     outputPreview = obj.str("outputPreview"),

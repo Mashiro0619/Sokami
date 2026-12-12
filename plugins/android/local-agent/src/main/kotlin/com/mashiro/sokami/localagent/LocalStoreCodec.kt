@@ -2,6 +2,9 @@ package com.mashiro.sokami.localagent
 
 import com.mashiro.sokami.core.AssistantBlock
 import com.mashiro.sokami.core.ConversationItem
+import com.mashiro.sokami.core.GuardianAudit
+import com.mashiro.sokami.core.GuardianAction
+import com.mashiro.sokami.core.ToolCallPhase
 import com.mashiro.sokami.core.KeyLostException
 import com.mashiro.sokami.core.ModelError
 import com.mashiro.sokami.core.ModelUsage
@@ -88,6 +91,7 @@ internal data class StoredItemPayload(
     val planTitle: String = "",
     val feedback: String? = null,
     val fileBatchId: String? = null,
+    val guardianAudit: GuardianAudit? = null,
 )
 
 internal val storeJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -210,6 +214,7 @@ internal fun encodeItemPayload(item: ConversationItem): Pair<String, String> = w
                 truncated = item.truncated || clampedOut,
                 durationMs = item.durationMs,
                 fileBatchId = item.fileBatchId,
+                guardianAudit = item.guardianAudit,
             ),
         ) to (if (item.sensitive != null) item.toolName else "${item.toolName}\n${plainOut.take(2048)}")
     }
@@ -334,6 +339,13 @@ internal fun decodeItem(
                 durationMs = p.durationMs,
                 sensitive = meta,
                 fileBatchId = p.fileBatchId,
+                guardianAudit = p.guardianAudit,
+                phase = when {
+                    completedAt != null -> null
+                    p.guardianAudit?.action == GuardianAction.REVIEWING -> ToolCallPhase.GUARDIAN_REVIEWING
+                    p.guardianAudit?.action == GuardianAction.MANUAL && p.guardianAudit.manualDecision == null -> ToolCallPhase.AWAITING_APPROVAL
+                    else -> null
+                },
             ) to unreadable
         }
         "planProposal" -> ConversationItem.PlanProposal(

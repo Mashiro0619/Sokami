@@ -1,6 +1,7 @@
 package com.mashiro.sokami.remote
 
 import com.mashiro.sokami.core.AssistantBlock
+import com.mashiro.sokami.core.GuardianAction
 import com.mashiro.sokami.core.ApprovalDecision
 import com.mashiro.sokami.core.ConversationItem
 import com.mashiro.sokami.core.ItemDelta
@@ -213,6 +214,20 @@ class RemotePhase6UnitTest {
         assertEquals(50000, usage!!.usedTokens)
         assertEquals(100000, usage.contextWindow)
         assertTrue(usage.promptOutdated)
+    }
+
+    @Test
+    fun remoteGuardianReadsTheHostVerdictWithoutInventingDurationOrUsage() {
+        val audit = parseGuardianAudit(Json.parseToJsonElement(
+            """{"guardian":{"verdict":"fallback","riskLevel":"high","userAuthorization":"low","modelName":"review","manualDecision":"deny","usage":{"inputTokens":22,"outputTokens":8}}}""",
+        ).jsonObject)!!
+        assertEquals(GuardianAction.MANUAL, audit.action)
+        assertEquals("deny", audit.manualDecision)
+        assertEquals(22, audit.inputTokens)
+        assertEquals(8, audit.outputTokens)
+        assertNull(audit.elapsedMs)
+        assertNull(audit.cacheReadTokens)
+        assertTrue(audit.request.isEmpty())
     }
 
     @Test

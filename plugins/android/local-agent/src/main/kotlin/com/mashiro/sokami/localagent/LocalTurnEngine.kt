@@ -242,6 +242,7 @@ internal suspend fun LocalAndroidBackend.runTurnLoop(
         return
     }
     val (provider, model, apiKey) = resolved
+    val guardian = LocalGuardian(resolved, modelClient::stream).apply { userInstruction(userText) }
     var turnFinalized = false
 
     try {
@@ -462,7 +463,7 @@ internal suspend fun LocalAndroidBackend.runTurnLoop(
             val toolCalls = out.blocks.filterIsInstance<AssistantBlock.ToolCallRef>()
             if (toolCalls.isEmpty()) {
                 // Check if user sent a mid-turn Steer message right before completion.
-                val steered = drainSteerMessages(sessionId, turnId)
+                val steered = drainSteerMessages(sessionId, turnId, guardian)
                 if (steered) continue
                 turnSucceeded.set(true)
                 turnFinalized = true
@@ -493,9 +494,9 @@ internal suspend fun LocalAndroidBackend.runTurnLoop(
             for (call in toolCalls) {
                 // Re-read permission mode before every tool call in case the user changed it mid-turn.
                 val currentMode = store.getPermissionMode(sessionId)
-                executeSingleToolCall(sessionId, turnId, stepId, call, currentMode)
+                executeSingleToolCall(sessionId, turnId, stepId, call, currentMode, guardian)
             }
-            drainSteerMessages(sessionId, turnId)
+            drainSteerMessages(sessionId, turnId, guardian)
         }
         // Surface LocalAndroidBackend.MAX_STEPS_PER_TURN clearly instead of silently marking the turn COMPLETED (P3).
         turnFinalized = true
@@ -542,7 +543,7 @@ internal suspend fun LocalAndroidBackend.runTurnLoop(
 }
 
 
-internal fun LocalAndroidBackend.drainSteerMessages(sessionId: String, turnId: String): Boolean {
+private fun LocalAndroidBackend.drainSteerMessages(sessionId: String, turnId: String, guardian: LocalGuardian): Boolean {
     var drained = false
     while (true) {
         val queued = synchronized(turnLock) { steerQueues[sessionId]?.poll() } ?: break
@@ -569,6 +570,7 @@ internal fun LocalAndroidBackend.drainSteerMessages(sessionId: String, turnId: S
         )
         val seq = store.upsertItemWithSeq(sessionId, turnId, item)
         updateActiveContent(sessionId) { SessionReducer.applyItemUpsert(it, seq, turnId, item) }
+        guardian.userInstruction(item.text)
         drained = true
     }
     if (drained) syncQueuedCount(sessionId)

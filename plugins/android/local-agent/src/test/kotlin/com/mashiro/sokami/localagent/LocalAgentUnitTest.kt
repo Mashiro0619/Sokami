@@ -3,6 +3,7 @@ package com.mashiro.sokami.localagent
 import com.mashiro.sokami.core.ApprovalDecision
 import com.mashiro.sokami.core.AssistantBlock
 import com.mashiro.sokami.core.ConversationItem
+import com.mashiro.sokami.core.GuardianAction
 import com.mashiro.sokami.core.InMemorySecretStore
 import com.mashiro.sokami.core.InterruptReason
 import com.mashiro.sokami.core.ModelConfig
@@ -24,6 +25,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -620,6 +625,111 @@ class LocalAgentUnitTest {
             "failed",
             client.parseAnthropicMessages(StringReader("data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\"}}\n\n").buffered()) {}.outcome,
         )
+    }
+
+    @Test
+    fun autoReviewUsesAnIndependentRequestAndPersistsDecisionsBeforeExecution() = runBlocking {
+        val wsDir = Files.createTempDirectory("sokami-guardian-ws").toFile()
+        val skDir = Files.createTempDirectory("sokami-guardian-sk").toFile()
+        val server = MockWebServer()
+        server.start()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val store = InMemoryLocalAgentStore()
+        val secrets = InMemorySecretStore()
+        var executions = 0
+        try {
+            lateinit var sessionId: String
+            fun latestTool() = store.loadSessionContent(sessionId, secrets).turns.last().items
+                .filterIsInstance<ConversationItem.ToolCall>().single()
+            val action = object : LocalTool {
+                override val name = "reviewed_action"
+                override val description = "An ordinary external action"
+                override val parametersSchema = buildJsonObject { put("type", "object") }
+                override fun describeApproval(arguments: JsonObject) =
+                    ToolApprovalHint("Review", RiskLevel.MEDIUM, "external")
+                override suspend fun execute(arguments: JsonObject, ctx: ToolExecutionContext): ToolExecutionResult {
+                    assertEquals(GuardianAction.ALLOW, latestTool().guardianAudit?.action)
+                    executions++
+                    return ToolExecutionResult("ok")
+                }
+            }
+            val backend = LocalAndroidBackend(
+                store, secrets, client, LocalToolRegistry(listOf(action)) { true }, WorkspaceFileEngine(wsDir),
+                safHelper = null, skillsDir = skDir, mcpClient = null, scope = scope,
+            )
+            val provider = backend.saveProvider(null, "P", ModelProtocol.OPENAI_COMPLETIONS, server.url("/v1").toString().trimEnd('/')).getOrThrow()
+            val model = backend.saveModel(null, provider.id, "m", "Review model").getOrThrow()
+            sessionId = backend.createSession(modelId = model.id, permissionMode = PermissionMode.AUTO_REVIEW).getOrThrow().id
+            backend.renameSession(sessionId, "Review test").getOrThrow()
+            fun response(delta: String, finish: String) = MockResponse()
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody("data: {\"choices\":[{\"delta\":$delta,\"finish_reason\":\"$finish\"}],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":7}}\n\ndata: [DONE]\n\n")
+            fun enqueue(review: String, id: String) {
+                server.enqueue(response("""{"tool_calls":[{"index":0,"id":"$id","function":{"name":"reviewed_action","arguments":"{}"}}]}""", "tool_calls"))
+                server.enqueue(response("""{"content":${JsonPrimitive(review)}}""", "stop"))
+                server.enqueue(response("""{"content":"done"}""", "stop"))
+            }
+            suspend fun finished(count: Int) = withTimeout(8_000L) {
+                while (backend.state.value.content?.turns?.size != count || backend.state.value.content?.turns?.last()?.turn?.status != TurnStatus.COMPLETED) {
+                    delay(20)
+                }
+            }
+            enqueue("""{"risk_level":"medium","outcome":"allow","user_authorization":"high","rationale":"Requested."}""", "r1")
+            backend.sendMessage("Perform the reviewed action").getOrThrow()
+            finished(1)
+            assertEquals(1, executions)
+            val audit = requireNotNull(latestTool().guardianAudit)
+            assertEquals(GuardianAction.ALLOW, audit.action)
+            assertEquals(11, audit.inputTokens)
+            assertEquals(7, audit.outputTokens)
+            assertEquals(18L, backend.state.value.content?.stats?.auxiliaryUsage?.totalBilledTokens)
+            server.takeRequest()
+            val request = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            assertFalse("tools" in request)
+            assertTrue(request.toString().contains("Sokami Guardian"))
+            assertFalse(server.takeRequest().body.readUtf8().contains("Sokami Guardian"))
+
+            enqueue("unexpected", "r2")
+            backend.sendMessage("Second request").getOrThrow()
+            withTimeout(8_000L) { while (backend.state.value.activeApprovals.isEmpty()) delay(20) }
+            val fallback = backend.state.value.activeApprovals.single()
+            assertTrue(fallback.guardian?.fallbackToManual == true)
+            assertFalse(fallback.canAllowSession)
+            assertFalse(fallback.canAlwaysAllow)
+            backend.respondApproval(fallback.id, ApprovalDecision.DENY).getOrThrow()
+            finished(2)
+            assertEquals("deny", latestTool().guardianAudit?.manualDecision)
+            assertEquals("invalid", latestTool().guardianAudit?.fallbackReason)
+            assertEquals(1, executions)
+
+            enqueue("""{"risk_level":"critical","outcome":"allow","user_authorization":"high","rationale":"Unsafe."}""", "r3")
+            backend.sendMessage("Third request").getOrThrow()
+            finished(3)
+            assertEquals(GuardianAction.DENY, latestTool().guardianAudit?.action)
+            assertEquals(1, executions)
+            assertTrue(backend.state.value.activeApprovals.isEmpty())
+
+            server.enqueue(response("""{"tool_calls":[{"index":0,"id":"r4","function":{"name":"reviewed_action","arguments":"{}"}}]}""", "tool_calls"))
+            server.enqueue(response("""{"content":"pending"}""", "stop").setBodyDelay(2, TimeUnit.SECONDS))
+            backend.sendMessage("Interrupt review").getOrThrow()
+            withTimeout(8_000L) {
+                while (backend.state.value.content?.turns?.lastOrNull()?.items?.filterIsInstance<ConversationItem.ToolCall>()
+                        ?.lastOrNull()?.guardianAudit?.action != GuardianAction.REVIEWING
+                ) delay(10)
+            }
+            backend.interruptTurn().getOrThrow()
+            withTimeout(5_000L) {
+                while (backend.state.value.content?.turns?.lastOrNull()?.turn?.status != TurnStatus.INTERRUPTED) delay(10)
+            }
+            assertEquals(GuardianAction.CANCELLED, latestTool().guardianAudit?.action)
+            assertTrue(backend.state.value.activeApprovals.isEmpty())
+            assertEquals(1, executions)
+        } finally {
+            scope.cancel()
+            server.shutdown()
+            wsDir.deleteRecursively()
+            skDir.deleteRecursively()
+        }
     }
 
     @Test

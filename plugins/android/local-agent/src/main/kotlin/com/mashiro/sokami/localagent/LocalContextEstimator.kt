@@ -59,6 +59,7 @@ internal fun LocalAndroidBackend.computeSessionStats(content: SessionContent?): 
     var cacheRead = 0L
     var cacheWrite = 0L
     var reasonTok = 0L
+    var auxiliary = SessionUsageTotals()
 
     for (entry in content.turns) {
         var turnHasSettled = false
@@ -93,6 +94,15 @@ internal fun LocalAndroidBackend.computeSessionStats(content: SessionContent?): 
                 }
                 is ConversationItem.ToolCall -> {
                     toolMs += (item.durationMs ?: 0L).coerceAtLeast(0L)
+                    item.guardianAudit?.let { audit ->
+                        auxiliary = SessionUsageTotals(
+                            inputTokens = auxiliary.inputTokens + (audit.inputTokens ?: 0),
+                            outputTokens = auxiliary.outputTokens + (audit.outputTokens ?: 0),
+                            cacheReadTokens = auxiliary.cacheReadTokens + (audit.cacheReadTokens ?: 0),
+                            cacheWriteTokens = auxiliary.cacheWriteTokens + (audit.cacheWriteTokens ?: 0),
+                            reasoningTokens = auxiliary.reasoningTokens + (audit.reasoningTokens ?: 0),
+                        )
+                    }
                 }
                 else -> Unit
             }
@@ -109,6 +119,7 @@ internal fun LocalAndroidBackend.computeSessionStats(content: SessionContent?): 
         ttftSteps = ttftSteps,
         decodeMs = decodeMs,
         decodeTokens = decodeTokens,
+        auxiliaryUsage = auxiliary,
         usage = SessionUsageTotals(
             inputTokens = inTok,
             outputTokens = outTok,

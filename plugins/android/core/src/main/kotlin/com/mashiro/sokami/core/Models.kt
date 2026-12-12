@@ -625,6 +625,7 @@ sealed interface ConversationItem {
         val durationMs: Long? = null,
         val sensitive: SensitiveMeta? = null,
         val fileBatchId: String? = null,
+        val guardianAudit: GuardianAudit? = null,
     ) : ConversationItem
 
     data class PlanProposal(
@@ -690,6 +691,7 @@ data class GuardianReviewSummary(
     val rationale: String,
     val userAuthorization: String? = null,
     val fallbackToManual: Boolean = false,
+    val audit: GuardianAudit? = null,
 )
 
 data class ExternalApprovalChoice(

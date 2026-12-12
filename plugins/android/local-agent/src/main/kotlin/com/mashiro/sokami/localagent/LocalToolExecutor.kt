@@ -6,6 +6,9 @@ import com.mashiro.sokami.core.ClarificationAnswer
 import com.mashiro.sokami.core.ClarificationOption
 import com.mashiro.sokami.core.ClarificationQuestion
 import com.mashiro.sokami.core.ConversationItem
+import com.mashiro.sokami.core.GuardianAction
+import com.mashiro.sokami.core.GuardianAudit
+import com.mashiro.sokami.core.GuardianReviewSummary
 import com.mashiro.sokami.core.ItemDelta
 import com.mashiro.sokami.core.PendingApproval
 import com.mashiro.sokami.core.PendingClarification
@@ -22,12 +25,13 @@ import com.mashiro.sokami.core.ToolCallStatus
 import com.mashiro.sokami.localtools.ToolExecutionContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.concurrent.ConcurrentHashMap
@@ -38,10 +42,11 @@ internal suspend fun LocalAndroidBackend.executeSingleToolCall(
     stepId: String,
     call: AssistantBlock.ToolCallRef,
     mode: PermissionMode,
+    guardian: LocalGuardian,
 ) {
     val started = System.currentTimeMillis()
     val itemId = LocalAndroidBackend.newId("itm")
-    val initial = ConversationItem.ToolCall(
+    var initial = ConversationItem.ToolCall(
         id = itemId,
         stepId = stepId,
         callId = call.id,
@@ -53,13 +58,58 @@ internal suspend fun LocalAndroidBackend.executeSingleToolCall(
     val seqStart = store.upsertItemWithSeq(sessionId, turnId, initial)
     updateActiveContent(sessionId) { SessionReducer.applyItemUpsert(it, seqStart, turnId, initial) }
 
+    fun recordReview(review: GuardianAudit) {
+        val phase = if (review.action == GuardianAction.REVIEWING) ToolCallPhase.GUARDIAN_REVIEWING else null
+        val item = initial.copy(guardianAudit = review, phase = phase)
+        val seq = store.upsertItemWithSeq(sessionId, turnId, item)
+        check(seq > 0) { "Cannot persist the review for a removed session" }
+        initial = item
+        updateActiveContent(sessionId) { SessionReducer.applyItemUpsert(it, seq, turnId, item) }
+    }
+
+    suspend fun authorize(approval: PendingApproval, requiresExplicitApproval: Boolean): Boolean {
+        if (mode != PermissionMode.AUTO_REVIEW || requiresExplicitApproval) {
+            return requestApproval(sessionId, turnId, itemId, approval, requiresExplicitApproval)
+        }
+        val audit = guardian.review(approval, call.argumentsJson, ::recordReview)
+        currentCoroutineContext().ensureActive()
+        // Changed permissions or a concurrently deleted session invalidate the review.
+        if (!store.sessionExists(sessionId)) return false
+        if (store.getPermissionMode(sessionId) != mode) {
+            recordReview(audit.copy(action = GuardianAction.CANCELLED, fallbackReason = "mode_changed"))
+            return false
+        }
+        recordReview(audit)
+        if (audit.action != GuardianAction.MANUAL) return audit.action == GuardianAction.ALLOW
+        val fallback = approval.copy(
+            riskLevel = RiskLevel.fromWire(audit.riskLevel),
+            guardian = GuardianReviewSummary(
+                riskLevel = RiskLevel.fromWire(audit.riskLevel),
+                outcome = audit.outcome ?: "deny",
+                rationale = audit.rationale,
+                userAuthorization = audit.userAuthorization,
+                fallbackToManual = true,
+                audit = audit,
+            ),
+        )
+        val allowed = requestApproval(sessionId, turnId, itemId, fallback, requiresExplicitApproval = true)
+        val decision = audit.copy(manualDecision = if (allowed) "allow_once" else "deny")
+        if (store.getPermissionMode(sessionId) != mode) {
+            recordReview(decision.copy(action = GuardianAction.CANCELLED, fallbackReason = "mode_changed"))
+            return false
+        }
+        recordReview(decision)
+        currentCoroutineContext().ensureActive()
+        return allowed
+    }
+
     try {
         if (call.argumentsError != null) {
             completeToolItem(sessionId, turnId, initial, "Invalid JSON arguments: ${call.argumentsError}", isError = true, status = ToolCallStatus.ERROR)
             return
         }
-        val argsObj = runCatching { json.parseToJsonElement(call.argumentsJson) as? JsonObject }.getOrNull()
-            ?: buildJsonObject {}
+        val argsObj = json.parseToJsonElement(call.argumentsJson) as? JsonObject
+            ?: error("Tool arguments must be a JSON object")
 
         // Interactive meta-tool: ask_user
         if (call.name == "ask_user") {
@@ -121,10 +171,7 @@ internal suspend fun LocalAndroidBackend.executeSingleToolCall(
                     } else {
                         "Save transparent memory '${rawName.ifEmpty { candidateSlug }}'${if (isPinnedTarget) " (pinned)" else ""}"
                     }
-                    val allowed = requestApproval(
-                        sessionId = sessionId,
-                        turnId = turnId,
-                        itemId = itemId,
+                    val allowed = authorize(
                         approval = PendingApproval(
                             id = LocalAndroidBackend.newId("apr"),
                             sessionId = sessionId,
@@ -139,7 +186,7 @@ internal suspend fun LocalAndroidBackend.executeSingleToolCall(
                         requiresExplicitApproval = requiresExplicit,
                     )
                     if (!allowed) {
-                        completeToolItem(sessionId, turnId, initial, "Denied by user.", isError = true, status = ToolCallStatus.DENIED)
+                        completeToolItem(sessionId, turnId, initial, "Memory change not approved.", isError = true, status = ToolCallStatus.DENIED)
                         return
                     }
                 }
@@ -181,10 +228,7 @@ internal suspend fun LocalAndroidBackend.executeSingleToolCall(
                 needsApproval(sessionId, call.name, readOnly = false, requiresExplicitApproval = false, isWorkspaceLocal = false, riskLevel = RiskLevel.MEDIUM, mode = mode)
             }
             if (mcpNeedsApproval) {
-                val allowed = requestApproval(
-                    sessionId,
-                    turnId,
-                    itemId,
+                val allowed = authorize(
                     PendingApproval(
                         id = LocalAndroidBackend.newId("apr"),
                         sessionId = sessionId,
@@ -201,7 +245,7 @@ internal suspend fun LocalAndroidBackend.executeSingleToolCall(
                     requiresExplicitApproval = false,
                 )
                 if (!allowed) {
-                    completeToolItem(sessionId, turnId, initial, "Denied by user.", isError = true, status = ToolCallStatus.DENIED)
+                    completeToolItem(sessionId, turnId, initial, "MCP request not approved.", isError = true, status = ToolCallStatus.DENIED)
                     return
                 }
             }
@@ -265,10 +309,7 @@ internal suspend fun LocalAndroidBackend.executeSingleToolCall(
         }
         val isWorkspaceLocal = call.name in LocalAndroidBackend.WORKSPACE_AUTO_TOOLS
         if (needsApproval(sessionId, call.name, hint.readOnly, hint.requiresExplicitApproval, isWorkspaceLocal, hint.riskLevel, mode)) {
-            val allowed = requestApproval(
-                sessionId,
-                turnId,
-                itemId,
+            val allowed = authorize(
                 PendingApproval(
                     id = LocalAndroidBackend.newId("apr"),
                     sessionId = sessionId,
@@ -290,7 +331,7 @@ internal suspend fun LocalAndroidBackend.executeSingleToolCall(
                 requiresExplicitApproval = hint.requiresExplicitApproval,
             )
             if (!allowed) {
-                completeToolItem(sessionId, turnId, initial, "User denied tool execution.", isError = true, status = ToolCallStatus.DENIED)
+                completeToolItem(sessionId, turnId, initial, "Tool execution not approved.", isError = true, status = ToolCallStatus.DENIED)
                 return
             }
         }
@@ -323,6 +364,7 @@ internal suspend fun LocalAndroidBackend.executeSingleToolCall(
         )
     } catch (ce: CancellationException) {
         if (store.sessionExists(sessionId)) {
+            initial.guardianAudit?.let { review -> initial = initial.copy(guardianAudit = review.onTurnInterrupted()) }
             completeToolItem(
                 sessionId,
                 turnId,
@@ -381,12 +423,12 @@ internal suspend fun LocalAndroidBackend.requestApproval(
     updateActiveContent(sessionId) {
         SessionReducer.applyItemDelta(it, turnId, itemId, ItemDelta.ToolPhaseDelta(ToolCallPhase.AWAITING_APPROVAL))
     }
-    val deferred = CompletableDeferred<ApprovalDecision>()
-    approvalWaiters[approval.id] = sessionId to deferred
     val mode = store.getPermissionMode(sessionId)
     val reusable = !requiresExplicitApproval && approval.canQuickApprove &&
         (mode == PermissionMode.WORKSPACE_AUTO || mode == PermissionMode.AUTO_REVIEW)
     val offered = approval.copy(canAllowSession = reusable, canAlwaysAllow = reusable && approval.canAlwaysAllow)
+    val deferred = CompletableDeferred<ApprovalDecision>()
+    approvalWaiters[approval.id] = sessionId to deferred
     _state.update { cur -> cur.copy(approvals = cur.approvals + offered) }
     val approvalCb = onApprovalAttention
     if (approvalCb != null) {
