@@ -3,7 +3,7 @@
 import { open, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { type Context, Service } from "@deepseek-ai/cordis";
-import { type JsonObject, type ProjectId, SokamiError } from "@sokami/contracts";
+import { type JsonObject, KeyedMutex, type ProjectId, SokamiError } from "@sokami/contracts";
 import type { ProjectService } from "@sokami/host-projects";
 import type { ToolResult } from "@sokami/host-tools/protocol";
 import { canonicalPathKey as canonicalExistingPathKey, isWithinPath, sha256Hex } from "@sokami/text-io";
@@ -83,6 +83,9 @@ interface WorkspaceChecks {
   projectId: ProjectId;
   snapshot: ProjectDiagnosticsSnapshot;
   files: Map<string, symbol>;
+  processes: Map<string, AbortController>;
+  controller: AbortController;
+  scans: Map<string, Promise<ProjectDiagnosticsSnapshot>>;
   projectRun: Set<string> | undefined;
 }
 
@@ -120,8 +123,11 @@ async function revision(path: string): Promise<string | null> {
 export class DiagnosticsService extends Service {
   private readonly deps: DiagnosticsServiceDeps;
   private readonly workspaces = new Map<string, WorkspaceChecks>();
-  private readonly waiting: Array<() => void> = [];
-  private runningFiles = 0;
+  private readonly scans = new KeyedMutex();
+  private readonly waitingFiles: Array<() => void> = [];
+  private readonly waitingScans: Array<() => void> = [];
+  private running = 0;
+  private consecutiveFiles = 0;
   private nextRevision = 0;
   private memoryTrusted: Record<string, string> = {};
 
@@ -130,15 +136,23 @@ export class DiagnosticsService extends Service {
     this.deps = deps;
   }
 
-  private async schedule<T>(task: () => Promise<T>): Promise<T> {
-    if (this.runningFiles >= 3) await new Promise<void>((resume) => this.waiting.push(resume));
-    else this.runningFiles++;
+  private async schedule<T>(task: () => Promise<T>, scan = false): Promise<T> {
+    if (this.running >= 3)
+      await new Promise<void>((resume) => (scan ? this.waitingScans : this.waitingFiles).push(resume));
+    else this.running++;
     try {
       return await task();
     } finally {
-      const next = this.waiting.shift();
-      if (next) next();
-      else this.runningFiles--;
+      // Prefer file feedback over background scans without starving a queued project check.
+      const serveScan = this.waitingScans.length > 0 && (!this.waitingFiles.length || this.consecutiveFiles >= 3);
+      const next = serveScan ? this.waitingScans.shift() : this.waitingFiles.shift();
+      if (next) {
+        this.consecutiveFiles = serveScan ? 0 : this.consecutiveFiles + 1;
+        next();
+      } else {
+        this.running--;
+        this.consecutiveFiles = 0;
+      }
     }
   }
 
@@ -178,11 +192,15 @@ export class DiagnosticsService extends Service {
     const existing = this.workspaces.get(key);
     const projectTrusted = this.isProjectTrusted(projectId, root);
     if (existing && existing.snapshot.projectTrusted === projectTrusted) return existing;
+    existing?.controller.abort();
     const state: WorkspaceChecks = {
       key,
       root,
       projectId,
       files: new Map(),
+      processes: new Map(),
+      controller: new AbortController(),
+      scans: new Map(),
       projectRun: undefined,
       snapshot: {
         projectId,
@@ -216,7 +234,7 @@ export class DiagnosticsService extends Service {
       ...patch,
       ...(patch.items ? { ...countBySeverity(patch.items), stale: patch.items.some((item) => item.stale) } : {}),
       revision: ++this.nextRevision,
-      running: !!state.projectRun || state.files.size > 0,
+      running: state.scans.size > 0 || state.files.size > 0,
     };
     state.snapshot = snapshot;
     this.deps.notifyUpdated(snapshot);
@@ -237,6 +255,7 @@ export class DiagnosticsService extends Service {
       next[state.key] = canonical;
     } else delete next[state.key];
     this.writeTrustedProjects(next);
+    state.controller.abort();
     this.workspaces.delete(state.key);
     return this.publish(this.scope(projectId, rootOverride), {});
   }
@@ -295,37 +314,66 @@ export class DiagnosticsService extends Service {
       await this.checkFiles(state, [file]);
       return this.list(projectId, root);
     }
+    const command = this.deps.getCustomCommand();
+    const ids = options?.runnerIds;
+    const key = JSON.stringify([command, [...new Set(ids)].sort()]);
+    const pending = state.scans.get(key);
+    if (pending) return pending;
+    const request: Promise<ProjectDiagnosticsSnapshot> = this.scans.run(state.key, async () => {
+      try {
+        if (!this.current(state)) return this.list(projectId, root);
+        return await this.checkProject(state, key, command, ids);
+      } finally {
+        if (state.scans.get(key) === request) state.scans.delete(key);
+      }
+    });
+    state.scans.set(key, request);
+    return request;
+  }
+
+  private async checkProject(state: WorkspaceChecks, key: string, command: string, ids: readonly string[] | undefined) {
+    const { projectId, root } = state;
     // A later per-file check owns its paths even if this project scan finishes last.
     const excluded = new Set(state.files.keys());
+    const unaffectedError = (error: DiagnosticRunnerError) =>
+      Boolean(
+        (error.filePath && excluded.has(normalizePathKey(error.filePath))) ||
+          (ids?.length && !ids.includes(error.runnerId) && error.runnerId !== "project"),
+      );
     state.projectRun = excluded;
     this.publish(state, {});
     try {
-      const result = await runProjectDiagnostics(root, this.deps.getCustomCommand(), auth, options?.runnerIds);
+      const result = await runProjectDiagnostics(
+        root,
+        command,
+        this.auth(state),
+        {
+          signal: state.controller.signal,
+          schedule: (task) => this.schedule(task, true),
+        },
+        ids,
+      );
       if (!this.current(state) || state.projectRun !== excluded) return this.list(projectId, root);
       const previous = state.snapshot;
       const failures = result.runnerErrors;
       const completed = new Set(result.runnersUsed.filter((id) => !failures.some((error) => error.runnerId === id)));
       const keep: DiagnosticItem[] = [];
       for (const item of previous.items) {
-        if (
-          excluded.has(normalizePathKey(item.filePath)) ||
-          (options?.runnerIds?.length && !options.runnerIds.includes(item.source))
-        )
+        if (excluded.has(normalizePathKey(item.filePath)) || (ids?.length && !ids.includes(item.source)))
           keep.push(item);
         else if (!completed.has(item.source)) keep.push({ ...item, stale: true });
       }
       const fresh = finalizeDiagnostics(root, result.items).filter(
         (item) => !excluded.has(normalizePathKey(item.filePath)) && isPathInsideRoot(root, item.filePath),
       );
-      const errors = [
-        ...(previous.runnerErrors ?? []).filter((e) => e.filePath && excluded.has(normalizePathKey(e.filePath))),
-        ...failures,
-      ];
+      const errors = [...(previous.runnerErrors ?? []).filter(unaffectedError), ...failures];
       state.projectRun = undefined;
+      state.scans.delete(key);
+      const unaffected = (names: readonly string[]) => (ids?.length ? names.filter((id) => !ids.includes(id)) : []);
       return this.publish(state, {
         updatedAt: Date.now(),
-        runnersUsed: result.runnersUsed,
-        blockedProjectRunners: result.blockedRunners,
+        runnersUsed: [...unaffected(previous.runnersUsed), ...result.runnersUsed],
+        blockedProjectRunners: [...unaffected(previous.blockedProjectRunners), ...result.blockedRunners],
         items: finalizeDiagnostics(root, [...fresh, ...keep]),
         runnerErrors: errors,
         ...(state.files.size ? {} : { coverage: undefined }),
@@ -333,11 +381,15 @@ export class DiagnosticsService extends Service {
     } catch (error) {
       if (this.current(state) && state.projectRun === excluded) {
         state.projectRun = undefined;
+        state.scans.delete(key);
         this.publish(state, {
           items: state.snapshot.items.map((item) =>
-            excluded.has(normalizePathKey(item.filePath)) ? item : { ...item, stale: true },
+            excluded.has(normalizePathKey(item.filePath)) || (ids?.length && !ids.includes(item.source))
+              ? item
+              : { ...item, stale: true },
           ),
           runnerErrors: [
+            ...(state.snapshot.runnerErrors ?? []).filter(unaffectedError),
             { runnerId: "project", kind: "io", message: error instanceof Error ? error.message : String(error) },
           ],
         });
@@ -346,16 +398,21 @@ export class DiagnosticsService extends Service {
     }
   }
 
-  async diagnoseSingleFile(root: string, file: string, authorization: RunnerExecutionAuthorization) {
+  async diagnoseSingleFile(
+    root: string,
+    file: string,
+    authorization: RunnerExecutionAuthorization,
+    signal?: AbortSignal,
+  ) {
     const runFast = this.deps.runFastFile ?? runFastFileDiagnostics;
-    return runFast(root, file, this.deps.getCustomCommand(), authorization);
+    return runFast(root, file, this.deps.getCustomCommand(), authorization, signal);
   }
 
   private async inspect(
     root: string,
     filePath: string,
     auth: RunnerExecutionAuthorization,
-    active?: () => boolean,
+    signal?: AbortSignal,
   ): Promise<InspectedFile> {
     const key = normalizePathKey(filePath);
     const blank: InspectedFile = { key, filePath, items: [], errors: [], runners: [], blocked: [] };
@@ -363,8 +420,9 @@ export class DiagnosticsService extends Service {
       if (!isPathInsideRoot(root, filePath)) throw new Error("File is outside the diagnostic workspace");
       const before = await revision(filePath);
       if (before === null) return { ...blank, removed: true };
-      if (active && !active()) return blank;
-      const result = await this.diagnoseSingleFile(root, filePath, auth);
+      if (signal?.aborted) return blank;
+      const result = await this.diagnoseSingleFile(root, filePath, auth, signal);
+      if (signal?.aborted) return blank;
       if (!isPathInsideRoot(root, filePath) || before !== (await revision(filePath))) {
         return {
           ...blank,
@@ -399,6 +457,7 @@ export class DiagnosticsService extends Service {
     const token = Symbol();
     const coverage = state.files.size ? state.snapshot.coverage : undefined;
     for (const key of files.keys()) {
+      state.processes.get(key)?.abort();
       state.files.set(key, token);
       state.projectRun?.add(key);
     }
@@ -418,9 +477,19 @@ export class DiagnosticsService extends Service {
       const finished = await Promise.all(
         targets.slice(offset, offset + 6).map(([key, file]) =>
           this.schedule(async () => {
-            const active = () => this.current(state) && state.files.get(key) === token;
-            if (!active()) return null;
-            return this.inspect(state.root, file, auth, active);
+            if (!this.current(state) || state.files.get(key) !== token) return null;
+            const process = new AbortController();
+            state.processes.set(key, process);
+            try {
+              return await this.inspect(
+                state.root,
+                file,
+                auth,
+                AbortSignal.any([state.controller.signal, process.signal]),
+              );
+            } finally {
+              if (state.processes.get(key) === process) state.processes.delete(key);
+            }
           }),
         ),
       );
@@ -506,7 +575,11 @@ export class DiagnosticsService extends Service {
   }
 
   dropProject(projectId: ProjectId): void {
-    for (const [key, state] of this.workspaces) if (state.projectId === projectId) this.workspaces.delete(key);
+    for (const [key, state] of this.workspaces)
+      if (state.projectId === projectId) {
+        state.controller.abort();
+        this.workspaces.delete(key);
+      }
     const next = { ...this.readTrustedProjects() };
     let changed = false;
     for (const key of Object.keys(next)) {
@@ -518,6 +591,7 @@ export class DiagnosticsService extends Service {
   }
 
   reset(): void {
+    for (const state of this.workspaces.values()) state.controller.abort();
     this.workspaces.clear();
   }
 

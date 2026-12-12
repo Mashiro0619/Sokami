@@ -139,8 +139,15 @@ function runnerOutcome(runnerId: string, result: ExecResult, parse: (result: Exe
 async function runTool(
   command: string,
   args: readonly string[],
-  options: { cwd: string; timeoutMs: number; shell?: boolean; extraPathDirs?: readonly string[] },
+  options: {
+    cwd: string;
+    timeoutMs: number;
+    shell?: boolean;
+    extraPathDirs?: readonly string[];
+    signal?: AbortSignal | undefined;
+  },
 ): Promise<ExecResult> {
+  if (options.signal?.aborted) return { code: null, stdout: "", stderr: "", timedOut: false };
   const useExplicitShell = options.shell === true;
   let spawnCmd = command;
   let spawnArgs: readonly string[] = args;
@@ -176,6 +183,8 @@ async function runTool(
       isExited: () => child.exitCode !== null || child.signalCode !== null,
     });
 
+    const cancel = () => guard.terminate();
+    options.signal?.addEventListener("abort", cancel, { once: true });
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
     let totalBytes = 0;
@@ -201,11 +210,13 @@ async function runTool(
     child.stderr.on("data", append(stderrChunks));
     child.on("error", (err) => {
       clearTimeout(timer);
+      options.signal?.removeEventListener("abort", cancel);
       guard.close();
       resolvePromise({ code: 1, stdout: "", stderr: err.message, timedOut });
     });
     child.on("close", (code) => {
       clearTimeout(timer);
+      options.signal?.removeEventListener("abort", cancel);
       guard.close();
       resolvePromise({
         code,
@@ -367,6 +378,7 @@ export async function runFastFileDiagnostics(
   absFilePath: string,
   customCommand: string,
   authorization: RunnerExecutionAuthorization,
+  signal?: AbortSignal,
 ): Promise<{
   runnersUsed: string[];
   blockedRunners: string[];
@@ -396,7 +408,7 @@ export async function runFastFileDiagnostics(
     const cmd = authorized.commands[id];
     if (cmd === undefined) return;
     runnersUsed.push(id);
-    const outcome = runnerOutcome(id, await runTool(cmd, args, { cwd: projectRoot, timeoutMs }), parse);
+    const outcome = runnerOutcome(id, await runTool(cmd, args, { cwd: projectRoot, timeoutMs, signal }), parse);
     if (outcome.error) runnerErrors.push({ ...outcome.error, filePath: absFilePath });
     else items.push(...outcome.items);
   };
@@ -422,6 +434,7 @@ export async function runProjectDiagnostics(
   projectRoot: string,
   customCommand: string,
   authorization: RunnerExecutionAuthorization,
+  control: { signal: AbortSignal; schedule: (task: () => Promise<ExecResult>) => Promise<ExecResult> },
   runnerIds?: readonly string[],
 ): Promise<{
   runnersUsed: string[];
@@ -457,9 +470,11 @@ export async function runProjectDiagnostics(
     const cmd = authorized.commands[id];
     if (cmd !== undefined) {
       tasks.push(
-        runTool(cmd, args, { cwd: projectRoot, ...opts }).then((res) => {
-          return { id, ...runnerOutcome(id, res, parse) };
-        }),
+        control
+          .schedule(() => runTool(cmd, args, { cwd: projectRoot, ...opts, signal: control.signal }))
+          .then((res) => {
+            return { id, ...runnerOutcome(id, res, parse) };
+          }),
       );
     }
     return true;

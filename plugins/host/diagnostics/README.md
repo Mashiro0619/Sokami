@@ -4,6 +4,10 @@
 
 ## 工作机制
 
+同一工作区和同一组检查器的并发项目检查复用一次运行。不同检查组合在该工作区内按顺序运行，保留未选检查器的诊断和故障。所有工作区的项目检查与单文件检查共享 3 个执行名额。优先处理编辑反馈，连续调度 3 个文件后给等待中的项目检查一个机会。
+
+同一路径产生更新版本时停止旧单文件检查。禁用诊断、移除或迁移项目、撤销工作区信任时，取消对应的检查器进程并丢弃过期结果。
+
 - **命令解析与执行授权分离**：`detectProjectRunners` 只做只读探测（含项目本地 `node_modules/.bin` 与 Python `.venv/Scripts`、`venv/Scripts`）并标记每个检查器来源（`origin: "project" | "path" | "custom"`）及 `requiresTrust`；`authorizeDiagnosticRunners` 在执行前独立校验授权。未通过 `diagnostics/setProjectTrust` 显式信任项目（绑定项目 ID 与规范化真实路径，兼容盘符根目录与 UNC 路径）前，**不执行**项目本地可执行文件与加载项目代码或 JS 插件的检查器（`oxlint`、`eslint`、`tsc`、`cargo`、`go`、`custom`），并将被拦截的检查器记录在快照的 `blockedProjectRunners` 中；撤销信任（`trusted = false`）时对在途诊断施加代际围栏，丢弃过期结果。
 - **子进程与参数加固**：子进程环境仅保留绝对 `PATH` 路径段（去外层引号）并在 Windows 注入 `NoDefaultCurrentDirectoryInExePath=1`（`diagnostics.customCommand` 会将已存在的项目 `node_modules/.bin` 与 `.venv/Scripts` 前置到 `PATH`）；Windows 按 `PATH` 目录顺序与 `.exe > .com > .cmd > .bat` 优先级直接扫描可执行文件，优先解包标准 npm（含尾部 `& "%_prog%"` 形式）/pnpm（透传 `@SET "NODE_PATH=..."`）`cmd-shim` 直启 `node.exe` 或目标 `.exe`（回退 `cmd.exe /d /v:off /s /c` 时双写末尾反斜杠，允许引号内安全的 `()` 路径并拒绝 `[&|<>^!"%\r\n\0]`）；单文件诊断在文件参数前统一追加 `--` 并为 `-` 开头文件名加 `./` 前缀；`ruff check` 始终传递 `--no-fix --no-fix-only`，未信任项目额外传递 `--no-cache --isolated`。
 - **编辑/保存/撤销后自动诊断**：当 AI `edit` / `write` 成功执行、内置编辑器保存（`workspace/fileWritten`）或手动 Undo/Redo（`changes/applied`）且 `diagnostics.enabled` 与 `diagnostics.autoAfterEdit` 开启时，仅在满足执行授权的前提下运行快速单文件检查器，更新项目快照并广播 `diagnostics/updated`。

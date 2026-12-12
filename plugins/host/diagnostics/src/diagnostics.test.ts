@@ -155,6 +155,54 @@ describe("@sokami/host-diagnostics parsers", () => {
 });
 
 describe("@sokami/host-diagnostics service post-edit enrichment", () => {
+  it("shares a project scan between windows and cancels obsolete file checks", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "sokami-diag-shared-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const file = join(dir, "main.ts");
+    await writeFile(file, "const value = 1;");
+    await writeFile(
+      join(dir, "check.cjs"),
+      `require("node:fs").appendFileSync("runs","1");console.log("main.ts(1,1): error TS2345: diagnostic")`,
+    );
+    const project = {
+      id: newId("prj"),
+      path: dir,
+      name: "test",
+      folderStatus: "available" as const,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const started = Promise.withResolvers<void>();
+    let attempts = 0;
+    const service = new DiagnosticsService(new Context(), {
+      projects: { get: () => project, list: () => [project] },
+      isEnabled: () => true,
+      isAutoAfterEdit: () => true,
+      getCustomCommand: () => "node check.cjs",
+      notifyUpdated: () => {},
+      runFastFile: async (_root, _path, _cmd, _authorization, signal) => {
+        if (++attempts === 1) {
+          assert.ok(signal);
+          started.resolve();
+          await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+        }
+        return { runnersUsed: ["biome"], blockedRunners: [], items: [] };
+      },
+    });
+    t.after(() => service.reset());
+    const id = project.id;
+    await service.setProjectTrust(id, true);
+    const results = await Promise.all(Array.from({ length: 4 }, () => service.run(id, { runnerIds: ["custom"] })));
+    assert.equal(await readFile(join(dir, "runs"), "utf8"), "1");
+    assert.ok(results.every((snapshot) => snapshot === results[0] && !snapshot.running && snapshot.errorCount === 1));
+    const older = service.refreshFile(id, file);
+    await started.promise;
+    await service.refreshFile(id, file);
+    await older;
+    assert.equal(attempts, 2);
+    assert.equal(service.list(id).running, false);
+  });
+
   it("keeps per-file ownership, rejects late and externally changed results, and isolates worktree trust", async (t) => {
     const root = await mkdtemp(join(tmpdir(), "sokami-checks-"));
     t.after(() => rm(root, { recursive: true, force: true }));
