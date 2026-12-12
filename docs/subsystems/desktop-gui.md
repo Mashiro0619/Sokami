@@ -1,6 +1,6 @@
 # 桌面 GUI
 
-桌面界面是渲染进程里的一个 Cordis 上下文加一棵 React 树。本页说明它的组成：三层、插槽、组件拿数据的通道、store 与客户端模型、命令与快捷键、词典，以及 v0.1 的插槽表。模型取自 DSH 的 [Web Client](../../.references/dsh/docs/subsystems/web-client.zh.md) 与 [Slots](../../.references/dsh/docs/subsystems/slots.zh.md)，只实现其中 v0.1 用得上的部分。
+桌面界面是渲染进程里的一个 Cordis 上下文加一棵 React 树。本页说明它的组成：三层、插槽、组件拿数据的通道、store 与客户端模型、命令与快捷键、词典，以及 v0.1 的插槽表。模型取自 DSH 的 Web Client（`.references/dsh/docs/subsystems/web-client.zh.md`）与 Slots（`.references/dsh/docs/subsystems/slots.zh.md`，见[参考项目](../references.md)），只实现其中 v0.1 用得上的部分。
 
 - 插件怎么划分、生命周期与服务见[插件体系](plugins.md)；与 Host 的连接见[通信协议](protocol.md)。
 - 各服务的精确接口在所属插件的 README：[slots](../../plugins/desktop/slots/README.md)、[commands](../../plugins/desktop/commands/README.md)、[i18n](../../plugins/desktop/i18n/README.md)、[connection](../../plugins/desktop/connection/README.md)。

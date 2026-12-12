@@ -4,18 +4,20 @@
 
 ## TypeScript
 
-Host 与桌面是两个 TypeScript 程序，各有一份配置。Host 程序里没有 DOM 的类型，桌面程序里没有 Node 的类型，所以 Host 插件里用 `document`、桌面插件里导入 `node:fs` 都在类型检查时报错；桌面程序也看不到 Host 插件对 Cordis `Context` 的声明合并，两边可以各有一个同名的服务键。另有两份小配置，检查这两个程序都放不进去的文件。
+Host 与桌面是两个 TypeScript 程序，各有一份配置。Host 程序里没有 DOM 的类型，桌面程序里没有 Node 的类型，所以 Host 插件里用 `document`、桌面插件里导入 `node:fs` 都在类型检查时报错；桌面程序也看不到 Host 插件对 Cordis `Context` 的声明合并，两边可以各有一个同名的服务键。另有四份配置，分别检查捆绑外部扩展、桌面测试、Web 远程端与 preload。
 
 | 配置 | 检查的文件 | `lib` | `types` |
 |---|---|---|---|
-| `tsconfig.host.json` | `apps/host`、`apps/desktop` 的主进程与打包钩子、`plugins/host/*`、`profiles/desktop/host.ts`，连同它们的测试文件；两边共用的库里不依赖 DOM 的测试文件 | `ES2024` | `node` |
+| `tsconfig.host.json` | `apps/host`、`apps/desktop` 的主进程与打包钩子、`plugins/host/*`、`profiles/desktop/host.ts`、`scripts`，连同它们的测试文件；两边共用的库里不依赖 DOM 的测试文件 | `ES2024` | `node` |
+| `tsconfig.extensions.json` | `extensions/*/src` 下的全部 `.ts` 与 `.tsx`（三款捆绑扩展的 Host 入口、桌面设置页与单元测试） | `ES2024`、`DOM`、`DOM.Iterable` | `node` |
 | `tsconfig.desktop.json` | `apps/desktop` 的渲染入口、`plugins/desktop/*`、`profiles/desktop/desktop.ts`、`packages/ui-desktop`、`packages/store`；不含 `*.test.ts` | `ES2024`、`DOM`、`DOM.Iterable` | `vite/client` |
 | `tsconfig.desktop-test.json` | 桌面一侧的 `*.test.ts`、共用库里测浏览器一侧代码的测试文件，以及 `plugins/desktop/*` 的全部源码 | 同桌面程序 | `node`、`vite/client` |
+| `tsconfig.web.json` | `apps/web/src` 与 `apps/web/vite.config.ts`；不含 `*.test.ts` | `ES2024`、`DOM`、`DOM.Iterable` | `vite/client` |
 | `tsconfig.preload.json` | `apps/desktop` 的 preload | `ES2024`、`DOM` | `node` |
 
 `apps/desktop/src/shared/` 下的两个文件各属两个程序：`ipc.ts`（IPC 通道表）由主进程与 preload 共用，进 `tsconfig.host.json` 与 `tsconfig.preload.json`；`bridge.ts`（`SokamiBridge` 的类型）由 preload 与渲染入口共用，进 `tsconfig.preload.json` 与 `tsconfig.desktop.json`。两个文件都只有类型和常量，不依赖 Node 或 DOM 的类型。
 
-`pnpm typecheck` 依次检查这四份配置；其中一份有错时其余的照常检查，一次运行报出四份的全部错误。桌面的两份另设 `"jsx": "react-jsx"`。四份配置共用根 `tsconfig.json` 里的编译选项：
+`pnpm typecheck` 依次检查这六份配置；其中一份有错时其余的照常检查，一次运行报出六份的全部错误。桌面两份、Web 端与捆绑扩展另设 `"jsx": "react-jsx"`。六份配置共用根 `tsconfig.json` 里的编译选项：
 
 ```jsonc
 {
@@ -35,7 +37,7 @@ Host 与桌面是两个 TypeScript 程序，各有一份配置。Host 程序里�
 }
 ```
 
-两个程序的边界靠下面几条维持。每条里的现象都在工具链探针的源码和依赖上用 TypeScript 7.0.2 复现过；四份配置合在一起的工程由 [v0.1.0](versions/v0.1.0.md) 的 W01 建立并确认。
+两个程序的边界靠下面几条维持。每条里的现象都在工具链探针的源码和依赖上用 TypeScript 7.0.2 复现过；最初四份配置由 [v0.1.0](versions/v0.1.0.md) 的 W01 建立并确认，后续新增的 `tsconfig.web.json` 与 `tsconfig.extensions.json` 沿用同一套严格编译选项。
 
 - 进入桌面程序的文件不导入 `electron`，`import type` 也不行。`electron` 的类型声明引用了 Node 的类型，只要有一个文件导入它，整个桌面程序里的 `node:fs`、`process` 就不再报错。preload 暴露给页面的接口，类型写在不导入 `electron` 的文件里。
 - 测试文件导入 `node:test`，需要 Node 的类型，所以不进桌面程序（放进去报 `TS2591`）。桌面一侧的测试由 `tsconfig.desktop-test.json` 检查，它在桌面程序的基础上加上 Node 的类型。桌面插件的全部源码也在这个程序里，不只是测试导入到的那些：桌面插件靠声明合并登记插槽、命令、设置键和 `ctx` 上的服务，只带进一部分文件时，别的插件登记的条目不存在，被测文件对它们的引用报错（一个测试经 `import type` 带进了 `shell` 的入口，`shell` 往 `settings.page` 的注册就因此报过 `TS2322`）。测试文件跟着它测的文件走：测的是只进 Host 程序的文件，就在 Host 程序里检查。

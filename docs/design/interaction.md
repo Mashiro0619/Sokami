@@ -138,4 +138,4 @@
 | 一块新的界面 | 上面全部，再加首次使用时的样子 |
 | 一条流程（新增，或改了其中一步） | 从入口走到结果；中途离开再回来；每种失败之后按提示恢复；能撤销的撤销一次（[流程](#流程)） |
 
-对齐、分组、状态叠加拿不准时，读 DSH 的 [UI 设计原则与审查案例](../../.references/dsh/docs/ui-design-review-cases.zh.md)。设计与评审的完整步骤在 [sokami-ui-design](../../.agents/skills/sokami-ui-design/SKILL.md)。
+对齐、分组、状态叠加拿不准时，读 DSH 的 UI 设计原则与审查案例（`.references/dsh/docs/ui-design-review-cases.zh.md`，见[参考项目](../references.md)）。设计与评审的完整步骤在 [sokami-ui-design](../../.agents/skills/sokami-ui-design/SKILL.md)。

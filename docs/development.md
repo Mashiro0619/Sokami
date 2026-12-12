@@ -2,7 +2,9 @@
 
 环境、命令、一次改动的流程、检查和提交。代码怎么写见[代码规范](conventions.md)，测什么见[测试](testing.md)，什么时候请示项目所有者见根 [AGENTS.md](../AGENTS.md#判断与请示)。
 
-## 位置约定
+> **外部贡献者提示**：任意具备 Node.js `24.23.0`（与 `.node-version` 一致）和 `pnpm@12.21.0` 的干净克隆环境均可直接开发——运行 `pnpm dev` / `pnpm start` 前只需设置环境变量 `SOKAMI_DEV_DATA_ROOT`（或 `SOKAMI_HOME`）指向任意本地绝对路径即可，无需复刻下文维护者本机的 `D:` / `F:` 盘符目录布局。下方「位置约定」与「环境脚本」是维护者为避免占用 C 盘空间而建立的可选本机约定，也可通过 `SOKAMI_ENV_ROOT`、`SOKAMI_WORK_ROOT`、`SOKAMI_PNPM_STORE_DIR` 覆盖默认路径。
+
+## 位置约定（维护者本机多盘符约定，外部环境可选）
 
 | 放什么 | 放哪里 |
 |---|---|
@@ -30,7 +32,7 @@
 | Python | 3.10 以上 | 只用于运行[链接检查](#链接检查) |
 
 - 开发用的 Node 与 Electron 内嵌的 Node 保持同一个版本（Electron 45.6.1 内嵌的是 24.23.0）。Host 运行在内嵌的那一个上，测试和构建跑在开发的这一个上；两者不同时，测试通过不说明应用里也对。实际遇到过两处差别：自带的 SQLite 版本不同；Windows 上删除里面有文件开着的目录，一个成功一个失败（[临时目录的收尾](testing.md#临时目录的收尾)）。
-- 项目不依赖系统 PATH 上的 Node：那里装的版本随本机的其他用途变化。所有项目命令都在[环境脚本](#环境脚本)之后运行，由它选中 `.node-version` 指定的版本。
+- 维护者本机不依赖系统 PATH 上的 Node（那里装的版本随其他用途变化），通过[环境脚本](#环境脚本)固定选中 `.node-version` 指定的版本；外部贡献者可直接用 nvm / fnm / Volta / mise 或系统安装的 Node `24.23.0`。
 - 不需要 Visual Studio 的 C++ 工具链：SQLite 用 Node 内置的 `node:sqlite`；阶段 1 引入的 `koffi`、`@silvia-odwyer/photon-node`、`@vscode/ripgrep`、`web-tree-sitter` 及后续阶段 2 的 `node-pty` 均使用自带预编译产物或 WASM，不在本机编译。
 - 其余依赖（TypeScript、Electron、Vite、Biome 等）的版本以 `package.json` 和锁文件为准；选型的理由与探针结果在[工具链版本以联合探针为准](../.agents/notes/implemented/process/2026-11-16-toolchain.md)。
 
@@ -46,7 +48,7 @@
 
 ## 环境脚本
 
-项目命令运行之前先加载环境脚本。两个脚本等价，分别给两种 Shell：
+维护者本机在运行命令前加载环境脚本（外部干净环境可跳过，直接确保 `node -v` 为 `24.23.0` 并在启动 `pnpm dev`/`pnpm start` 前设置 `SOKAMI_DEV_DATA_ROOT`）。两个脚本等价，分别给两种 Shell，且均支持通过 `SOKAMI_ENV_ROOT` / `SOKAMI_WORK_ROOT` / `SOKAMI_PNPM_STORE_DIR` 覆盖默认盘符路径：
 
 | Shell | 加载方式 |
 |---|---|
@@ -92,7 +94,7 @@
 |---|---|
 | `pnpm install` | 安装依赖。依赖没变时它不修改任何文件；它改了锁文件，说明有人改了依赖却没提交锁文件 |
 | `pnpm dev` | 开发模式启动应用：界面热更新；主进程、Host 入口或任何 Host 插件的代码变化后整个应用重新启动（它们同属 electron-vite 的 `main` 构建）。启动时打印实际使用的数据目录和日志目录。换一套数据用 `pnpm dev --data <配置名>`（见[开发数据](#开发数据)） |
-| `pnpm typecheck` | 依次检查四份 tsconfig：Host 与桌面两个 TypeScript 程序，加上桌面测试与 preload 两份小配置（[代码规范](conventions.md#typescript)）。它是 `node scripts/typecheck.ts`：一份有错时其余的照常检查，最后一行列出有错的配置，退出码非零。同一个文件属于两个程序时，它的错误报两遍。不产出文件 |
+| `pnpm typecheck` | 依次检查六份 tsconfig：Host、捆绑扩展、桌面、桌面测试、Web 远程端与 preload（[代码规范](conventions.md#typescript)）。它是 `node scripts/typecheck.ts`：一份有错时其余的照常检查，最后一行列出有错的配置，退出码非零。同一个文件属于两个程序时，它的错误报两遍。不产出文件 |
 | `pnpm lint` | Biome 检查与格式检查，加上 `node scripts/check-boundaries.ts` 插件跨包导入与依赖归类门禁；`pnpm lint:fix` 自动修复格式 |
 | `pnpm test` | 用 `node --test` 运行 `apps/`、`packages/`、`plugins/`、`profiles/`、`scripts/` 下的 `*.test.ts`：脚本把这五个目录各写成一个 glob（`"plugins/**/*.test.ts"`），不写 `**/*.test.ts`，所以 `.references/` 里参考项目的测试不会被跑到。单个文件用 `node --test <文件>`（见[测试](testing.md#怎么跑)） |
 | `pnpm test:electron <文件或 glob…>` | 用 Electron 内嵌的 Node 运行给出的测试文件，开发的 Node 与它是同一个版本，但不是同一份构建；用在依赖构建方式的地方（`node:sqlite`）和升级 Electron 的时候。它是 `node scripts/test-electron.ts`：从 `apps/desktop` 解析出 Electron 的可执行文件，只给这个子进程设 `ELECTRON_RUN_AS_NODE=1`，以 `--test` 加上给出的参数启动它，退出码原样传回。不给参数时报错退出（[测试](testing.md#怎么跑)） |
@@ -119,7 +121,7 @@ python -I -X utf8 scripts/check-docs.py . "F:/work/sokami/<任务名>/check-docs
 
 ### 在仓库里搜索
 
-从仓库根搜索时排除 `.references/`：里面是十个参考项目的完整源码，混进结果会把仓库自己的内容淹没。ripgrep 默认不进去，原因有两个：它被 `.gitignore` 忽略，并且是点开头的隐藏目录。两道都被关掉，或者被别的方式绕开时才会进去（下表每一行都在本机试过，ripgrep 15.1.0）：
+从仓库根搜索时排除 `.references/`：里面是多个参考项目的完整源码（见[参考项目](references.md)），混进结果会把仓库自己的内容淹没。ripgrep 默认不进去，原因有两个：它被 `.gitignore` 忽略，并且是点开头的隐藏目录。两道都被关掉，或者被别的方式绕开时才会进去（下表每一行都在本机试过，ripgrep 15.1.0）：
 
 | 搜索方式 | 进不进 `.references/` |
 |---|---|
@@ -202,7 +204,7 @@ python -I -X utf8 scripts/check-docs.py . "F:/work/sokami/<任务名>/check-docs
 
 ### 分支
 
-直接在 `main` 上工作，不建分支和 worktree。仓库没有远端；配置远端、首次推送、公开仓库由项目所有者决定。
+直接向 `main` 推进原子提交，不建额外功能分支或手动 worktree；向公开仓库远端（`origin`，`https://github.com/Mashiro0619/Sokami`）推送、打标发版均须经项目所有者确认。
 
 ### 提交信息
 
@@ -390,8 +392,8 @@ v0.1 没有原生依赖，这一条在 v0.3 引入 node-pty 时才会遇到。
 ### Biome 的其他配置要点
 
 - 规则集写 `"preset": "recommended"`。旧写法 `"recommended": true` 在 Biome 2.6.8 里报弃用提示，`biome migrate --write` 能自动改。
-- 检查的范围写在 `files.includes` 里：`"**"` 加上一组排除项，`"!.references"`、`"!**/*.md"`、`"!**/out"`、`"!**/release"`、`"!**/node_modules"`、`"!pnpm-lock.yaml"`、`"!pnpm-workspace.yaml"`。`.references/` 必须排除：里面是六个参考项目的完整源码。Markdown 必须排除：Biome 2.6.8 会格式化 `.md`，把文档里的表格全部按列对齐重排（W01 实测，不排除时 100 多个文档文件报格式错误）；文档的写法由[文档规范](AGENTS.md)管，不由 Biome 管。这种“全部加排除”的写法在工具链探针里用过；`vcs` 保持关闭，不依赖 `.gitignore`。
-- 四份 tsconfig 的 `include` 写的是具体目录（[代码规范](conventions.md#typescript)的表），不写 `**`，所以同样到不了 `.references/`。
+- 检查的范围写在 `files.includes` 里：`"**"` 加上一组排除项，`"!.references"`、`"!**/*.md"`、`"!**/out"`、`"!**/release"`、`"!**/node_modules"`、`"!pnpm-lock.yaml"`、`"!pnpm-workspace.yaml"`。`.references/` 必须排除：里面是参考项目的完整源码（见[参考项目](references.md)）。Markdown 必须排除：Biome 2.6.8 会格式化 `.md`，把文档里的表格全部按列对齐重排（W01 实测，不排除时 100 多个文档文件报格式错误）；文档的写法由[文档规范](AGENTS.md)管，不由 Biome 管。这种“全部加排除”的写法在工具链探针里用过；`vcs` 保持关闭，不依赖 `.gitignore`。
+- 六份 tsconfig 的 `include` 写的是具体目录（[代码规范](conventions.md#typescript)的表），不写 `**`，所以同样到不了 `.references/`。
 - 把 `pnpm-workspace.yaml` 排除在检查之外：Biome 会按自己的引号风格改写它。`pnpm-lock.yaml` 默认就被 Biome 跳过，一并写进排除清单只是为了写明意图。
 - 开启 `correctness/noUndeclaredDependencies`，选项 `devDependencies` 设为 `["**/*.test.ts", "**/apps/**"]`。它检查“包只能导入自己 `package.json` 里声明的依赖”，`import type` 也算；插件和库里对 `devDependencies` 的值导入只允许出现在测试文件里，类型导入不受限。Host 插件导入 `electron`、桌面插件值导入 Host 插件的包，都会在这里报错。`apps/` 下放开，是因为应用把打进产物的依赖都声明在 `devDependencies` 里。
 

@@ -279,7 +279,7 @@ interface ModelTiming {
 - 思考块丢弃而不是当正文带过去：签名只对产生它的模型有效，把可读的思考当正文发给另一个模型，会让它以为那是回复的一部分。
 - 接口地址也算在内：同一个模型服务改指另一个后端之后，旧后端签发的原生状态在新后端上多半无效，带回去会让这个会话此后的每次请求都被拒绝。
 - 读不了的 `replay` 不让请求失败：这一条消息退回到只用正文，适配器记一条 `warn` 日志。
-- 适配器可以加上协议特有的、更严的条件，写在它自己的 README 里。`model-pi-ai` 对 `anthropic-messages` 多一条：带签名的思考块只在它之前的请求内容（系统提示词和更早的消息）与产生它时相同的时候带回，否则丢弃这条消息的思考块、保留正文。Sokami 的系统提示词带日期和项目信息，会在会话中途变化。做法取自 DSH 的 [`prefix-binding.ts`](../../.references/dsh/packages/llm/llm-pi-ai/src/prefix-binding.ts)。
+- 适配器可以加上协议特有的、更严的条件，写在它自己的 README 里。`model-pi-ai` 对 `anthropic-messages` 多一条：带签名的思考块只在它之前的请求内容（系统提示词和更早的消息）与产生它时相同的时候带回，否则丢弃这条消息的思考块、保留正文。Sokami 的系统提示词带日期和项目信息，会在会话中途变化。做法取自 DSH 的 `prefix-binding.ts`（`.references/dsh/packages/llm/llm-pi-ai/src/prefix-binding.ts`，见[参考项目](../references.md)）。
 - 换模型后重试与普通的换模型没有区别：被重试的轮次已被取代，不在 `messages` 里；更早的助手消息来自别的模型，只带正文。
 - 服务拒绝带回的原生状态时，请求以 `model.invalid_request` 失败。换一个模型后重试可以绕开：对新模型来说旧消息都只带正文。
 
@@ -365,7 +365,7 @@ interface ModelUsage {
 
 ## 用 pi-ai 实现
 
-`model-pi-ai` 经 pi-ai 的四个协议入口发请求：`@earendil-works/pi-ai/api/<协议>.lazy` 导出的 `openAICompletionsApi()`、`openAIResponsesApi()`、`anthropicMessagesApi()`、`googleGenerativeAIApi()`，各自的 `streamSimple()`；包根没有 `streamSimple`。下面是它与本页契约之间的对应，以及适配器必须处理的 pi-ai 行为。每一条都对照过 pi-ai 1.5.2 的源码（路径相对 [`.references/pi/packages/ai/src/`](../../.references/pi/packages/ai/src/types.ts)）；DSH 的 [`llm-pi-ai`](../../.references/dsh/packages/llm/llm-pi-ai/README.zh.md) 是同一个库的现成适配器。三种协议对真实服务的行为在 v0.1 开发中确认，见[版本记录](../versions/v0.1.0.md)。
+`model-pi-ai` 经 pi-ai 的四个协议入口发请求：`@earendil-works/pi-ai/api/<协议>.lazy` 导出的 `openAICompletionsApi()`、`openAIResponsesApi()`、`anthropicMessagesApi()`、`googleGenerativeAIApi()`，各自的 `streamSimple()`；包根没有 `streamSimple`。下面是它与本页契约之间的对应，以及适配器必须处理的 pi-ai 行为。每一条都对照过 pi-ai 1.5.2 的源码（路径相对 `.references/pi/packages/ai/src/`）；DSH 的 `llm-pi-ai`（`.references/dsh/packages/llm/llm-pi-ai/README.zh.md`）是同一个库的现成适配器。三种协议对真实服务的行为在 v0.1 开发中确认，见[版本记录](../versions/v0.1.0.md)。
 
 事件的对应（pi-ai 的事件见 `types.ts` 的 `AssistantMessageEvent`）：
 
@@ -395,7 +395,7 @@ interface ModelUsage {
 
 上下文超限用 pi-ai 导出的 `isContextOverflow()` 判断（`utils/overflow.ts`），只传消息、不传容量。传入容量时它还会把“成功返回但输入用量超过容量”判成超限；Sokami 的 `contextWindow` 是用户可改的估计值，对目录里没有的模型只是保守默认，不能用它把一次成功的回复改判成失败。
 
-按错误文本分类：pi-ai 把底层错误压成一个字符串 `errorMessage`（通常是“状态码加响应体”），不保留原始错误对象，所以只能解析文本。先读开头的 HTTP 状态码，再匹配关键词，顺序是：401、403 → `model.unauthorized`；404 → `model.not_found`；402 或额度用完的措辞 → `model.quota_exceeded`；429 或限流的措辞 → `model.rate_limited`；400、413、422 → `model.invalid_request`；5xx → `model.server_error`；超时的措辞 → `model.timeout`；连接、套接字、流提前结束的措辞 → `model.network`；其余 → `model.unknown`。额度排在 429 之前，因为额度用完常常也以 429 返回。规则以 DSH [`stream.ts`](../../.references/dsh/packages/llm/llm-pi-ai/src/stream.ts) 的 `classifyPiAiError` 为起点；这是纯逻辑，有针对性测试，样例用实际收到的错误文本。
+按错误文本分类：pi-ai 把底层错误压成一个字符串 `errorMessage`（通常是“状态码加响应体”），不保留原始错误对象，所以只能解析文本。先读开头的 HTTP 状态码，再匹配关键词，顺序是：401、403 → `model.unauthorized`；404 → `model.not_found`；402 或额度用完的措辞 → `model.quota_exceeded`；429 或限流的措辞 → `model.rate_limited`；400、413、422 → `model.invalid_request`；5xx → `model.server_error`；超时的措辞 → `model.timeout`；连接、套接字、流提前结束的措辞 → `model.network`；其余 → `model.unknown`。额度排在 429 之前，因为额度用完常常也以 429 返回。规则以 DSH `stream.ts`（`.references/dsh/packages/llm/llm-pi-ai/src/stream.ts`）的 `classifyPiAiError` 为起点；这是纯逻辑，有针对性测试，样例用实际收到的错误文本。
 
 适配器必须处理的 pi-ai 行为：
 
@@ -416,7 +416,7 @@ interface ModelUsage {
 - `anthropic-messages` 的 Key 含 `sk-ant-oat`（Claude 订阅的 OAuth 令牌）时，pi-ai 改用 Bearer 认证，并在系统提示词之前插入一段自称 Claude Code 的文本（`api/anthropic-messages.ts`）。这段文本不在会话事件里，违反“模型能看到的一定有记录”，所以适配器遇到这种 Key 不发请求，以 `failed`、`model.unauthorized` 结束。
 - `anthropic-messages` 的请求经 SDK 的 `beta.messages` 发出，最终地址是 `{baseUrl}/v1/messages?beta=true`。若网关不接受此路径，可开启模型或服务的「完整 URL」指定精确端点。
 
-`replay` 里保存的 pi-ai 状态：每个正文块的 `textSignature`、每个思考块的 `thinkingSignature` 与 `redacted`、响应的 `responseId`，以及适配器判断还能不能带回所需要的信息。做法与 DSH 的 [`replay.ts`](../../.references/dsh/packages/llm/llm-pi-ai/src/replay.ts) 相同：内容块是权威的记录，`replay` 只补上原生的细节。
+`replay` 里保存的 pi-ai 状态：每个正文块的 `textSignature`、每个思考块的 `thinkingSignature` 与 `redacted`、响应的 `responseId`，以及适配器判断还能不能带回所需要的信息。做法与 DSH 的 `replay.ts`（`.references/dsh/packages/llm/llm-pi-ai/src/replay.ts`）相同：内容块是权威的记录，`replay` 只补上原生的细节。
 
 ## 不做的事
 

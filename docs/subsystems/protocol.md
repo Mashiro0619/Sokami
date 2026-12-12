@@ -2,7 +2,7 @@
 
 GUI 与 Host 之间、Host 与平台（桌面上是 Electron 主进程）之间都用 JSON-RPC 2.0。本页定义两条连接共同遵守的规则：握手、命名、请求与通知的语义、订阅、错误、并发修改、取消、传输。每个方法的参数、返回和错误码在所属 Host 插件 README 的“协议”一节，本页不重复。
 
-设计取自 Codex 的 [app-server](../../.references/codex/codex-rs/app-server/README.md)，两者的异同见[与 Codex 的对照](#与-codex-的对照)。
+设计取自 Codex 的 `app-server`（`.references/codex/codex-rs/app-server/README.md`，见[参考项目](../references.md)），两者的异同见[与 Codex 的对照](#与-codex-的对照)。
 
 ## 连接
 

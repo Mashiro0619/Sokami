@@ -1,6 +1,6 @@
 # 事故记录
 
-事故记录（postmortem）写的是已经发生的缺陷或操作失误：经过是什么、造成了什么、为什么没被拦住、之后靠什么避免。它是文档里唯一按时间叙事的地方。做法取自 DSH 的[事故复盘](../../.references/dsh/docs/postmortem/README.zh.md)。
+事故记录（postmortem）写的是已经发生的缺陷或操作失误：经过是什么、造成了什么、为什么没被拦住、之后靠什么避免。它是文档里唯一按时间叙事的地方。做法取自 DSH 的事故复盘规范（`.references/dsh/docs/postmortem/README.zh.md`，见[参考项目](../references.md)）。
 
 | 日期 | 标题 |
 |---|---|

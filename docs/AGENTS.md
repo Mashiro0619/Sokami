@@ -1,6 +1,6 @@
 # AGENTS.md — 文档规范
 
-文档放在哪、怎么写、什么时候更新。分层取自 DSH 的[文档标准](../.references/dsh/docs/AGENTS.md)。写文档的流程和模板在 [sokami-doc-writing](../.agents/skills/sokami-doc-writing/SKILL.md)。
+文档放在哪、怎么写、什么时候更新。分层取自 DSH 的文档标准（`.references/dsh/docs/AGENTS.md`，见[参考项目](references.md)）。写文档的流程和模板在 [sokami-doc-writing](../.agents/skills/sokami-doc-writing/SKILL.md)。
 
 ## 一条事实，一个归属
 

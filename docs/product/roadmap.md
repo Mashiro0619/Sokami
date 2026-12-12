@@ -18,7 +18,8 @@ Sokami 作为个人借助 AI 全力打造的开源 Agent Harness，自 2026-11-2
 | **模块 3**（已完成） | 完整多 Agent Swarm 协作 | 在轻量 `spawn_agent` 之外启用团队 Swarm：共享消息板（`@worker`/`@all` 广播唤醒与同级协作）、共享任务看板与切片、Worktree/目录隔离、停滞看门狗与可视化 Swarm 协作面板 | 全量验收通过（42 项审查加固 + `18/18` CDP E2E） |
 | **模块 4**（已完成） | 桌面分发与壳完善（Windows x64） | 后台活跃度与系统托盘（有任务留托盘/无任务退出可调）、版本变更前数据库 `VACUUM INTO` 自动备份、开源许可证清单、自定义 NSIS 卸载页（默认保留数据可选清空）、`electronFuses` 加固、三件套多形态更新（NSIS 应用内更新 / 便携版与 `zip` 只读检查跳转）、**多窗口**、**中英文切换（`zh-CN`/`en-US`）** | 全量验收通过（44 项审查加固 + `19/19` CDP E2E + Windows 三件套） |
 | **模块 5**（已完成） | 远程 Host 服务 + 浏览器轻量 Web 端 | 默认关闭的 Host 远程 WebSocket/WSS 服务（LAN / Tailscale，支持托盘与无界面常驻、配对码 + 设备令牌 + 撤销 + 断线重连同步），以及复用同一套协议的浏览器轻量 Web 端 | 全量验收通过（38 文件审查加固 + `19/19` 打包态 CDP E2E + 无界面守护进程实测） |
-| **模块 6**（已完成） | Android 纯原生双向端 | 纯原生 Kotlin + Jetpack Compose，双后端融合「远程连接电脑端桌面 Host 操控」与「手机本机独立运行 Agent（文件整理与免 Root 系统能力 + 前台保活）」 | 全量验收通过（5 模块 22/22 单测、43 文件审查加固、`app-debug.apk` 与 Android 15 实机 `15/15` 配对 E2E） |
+| **模块 6**（已完成） | Android 纯原生双向端（MD3E 1.6 旗舰版） | 纯原生 Kotlin + Jetpack Compose（Gradle `9.8.2` + AGP `9.5.3` + Kotlin `2.5.0`，`minSdk 34` / `targetSdk 36`，Material 3 Expressive `1.6` + Navigation 3 + Adaptive 双栏），双后端融合「远程连接桌面 Host（扫码配对、上下文检查器、Diff 推送、回退、Swarm）」与「手机本机独立 Agent（透明记忆、提示词自动化、四页签工作台、免 Root Shizuku/无线 ADB 虚拟屏与草稿态延迟新建）」 | 全量验收通过（6 模块 `163/163` 单测、Compose 0 非 skippable、三轮全仓对抗审查与六阶段优化精修、已签名 `app-release.apk` 经 `apksigner` Scheme v3 验签，及 MuMu Android 15 实机冷启、`gfxinfo` 0% jank 与完整 MD3E 动效验收） |
+| **Wave A–E 终态升级**（已完成） | 开源标杆对标与全仓能力补齐 | 引入 Windows 零 UAC ACL 沙箱、桌面 Computer Use 操控（`plugins/host/computer-use` + `plugins/desktop/computer-use`）、捆绑扩展 `extensions/channels`（6 平台 IM 机器人）与 `extensions/schedules`（定时/循环任务）、ACP v2 协议完整透传、三平台统一打包与 Ed25519/Authenticode 更新验签 | 全量验收通过（三轮对抗复审共 171 项缺陷闭环，决策见[升级计划](../../.agents/notes/implemented/architecture/2026-12-08-full-repo-oss-audit-and-upgrade-plan.md)） |
 
 ## 历史版本记录
 
@@ -57,11 +58,9 @@ v0.1.0 排在最前面的理由见[第一个版本先做对话闭环](../../.age
 
 | 能力 | 现状与原因 |
 |---|---|
-| 定时 / 循环自动化任务（Schedules / Cron） | 暂不进核心主线，未来可基于外部插件独立扩展 |
 | 多媒体原生端点（生图/修图/TTS/ASR） | 不塞进主对话 `ModelProtocol`，未来作为独立外部插件提供工具与 `/` 命令 |
-| 桌面上的设备控制（Computer Use） | 操作外部原生桌面应用，留作远期通用 Agent 插件扩展 |
-| macOS / Linux 桌面安装包 | 当前专注 Windows x64 极致打磨（保持 POSIX 抽象整洁），待接入 GitHub CI 后补打包与真机验收 |
-| 可选 Docker / WSL 容器沙箱 | 维持软件层 5 档权限 + 路径守卫 + Guardian 为默认，保留沙箱插槽供未来插件接入 |
+| macOS / Linux 桌面安装包实机验收 | 统一打包脚本（`apps/desktop/packaging/package.ts`）与 CI 矩阵已就绪，待推送后由 GitHub Actions 实跑构建并补充真机验收 |
+| 可选 Docker / WSL 容器沙箱 | 当前以软件层 5 档权限 + Windows 零 UAC ACL 沙箱 + 路径守卫 + Guardian 为默认，保留沙箱插槽供未来容器插件接入 |
 | 原生协议级 PDF 内容块 | `pi-ai` 四种协议均只传输文本与图片块；任意 PDF 及非文本文件通过落盘附件 + 路径交由模型按需用工具读取已通吃全部格式 |
 
 ## 推进原则

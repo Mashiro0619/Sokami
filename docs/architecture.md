@@ -51,6 +51,7 @@ apps/            应用入口，只做启动与装配
   android/       Android 应用入口（纯原生 Kotlin + Jetpack Compose，Gradle 根工程，无 `package.json`）
 packages/        不是插件的库
   contracts/     跨进程基础类型：ID、错误、Methods 与 Notifications、协议版本
+  plugin-sdk/    外部零构建插件稳定公开 SDK（`@sokami/plugin-sdk`，重导出契约、类型与 Zod）
   process-tree/  Win32 Job Object 子进程树强杀（koffi）与子进程环境变量清洗，供 tool-shell / mcp / hooks 共用
   rpc/           JSON-RPC 连接与传输（MessagePort、stdio、WebSocket）
   store/         不依赖 React 的可观察状态原语，桌面界面的数据层用它
@@ -60,7 +61,7 @@ plugins/         插件，按运行位置分组
   host/<name>/     Host 插件：桌面与远程连接复用的业务能力 @sokami/host-<name>
   desktop/<name>/  桌面 GUI 插件：React                  @sokami/desktop-<name>
   android/         Android 原生库模块（Kotlin + Compose：`:core`、`:ui`、`:remote`、`:local-tools`、`:local-agent`，无 `package.json`）
-extensions/      随应用捆绑的官方零构建外部插件（打包至 resources/extensions/），如 acp
+extensions/      随应用捆绑的官方零构建外部插件（打包至 resources/extensions/）：acp、channels、schedules
 profiles/        组合：一个应用装配哪些插件
   desktop/       桌面应用的默认组合（host.ts、desktop.ts）
 docs/            文档，分层见 docs/AGENTS.md
@@ -74,7 +75,7 @@ docs/            文档，分层见 docs/AGENTS.md
 
 ## 插件清单
 
-当前默认桌面组合包含 34 个 Host 插件和 36 个桌面 GUI 插件。其中四个是进程与外界的接口，由入口固定挂载：Host 的 `platform`、`rpc`，桌面的 `native`、`connection`；其余 32 + 34 个在[桌面应用的默认组合](../profiles/desktop/README.md)里（[组合](subsystems/plugins.md#组合)）。装配顺序只由各插件的 `inject` 决定，与表中的顺序无关；每个插件依赖哪些服务，见 [Host 插件](../plugins/host/README.md)与[桌面 GUI 插件](../plugins/desktop/README.md)两组的说明和各自的 README。外部插件另在第二阶段由 `plugin-manager` 动态装配，首个官方捆绑扩展见 [`extensions/acp`](../extensions/acp/README.md)。
+当前默认桌面组合包含 36 个 Host 插件和 37 个桌面 GUI 插件。其中四个是进程与外界的接口，由入口固定挂载：Host 的 `platform`、`rpc`，桌面的 `native`、`connection`；其余 34 + 35 个在[桌面应用的默认组合](../profiles/desktop/README.md)里（[组合](subsystems/plugins.md#组合)）。装配顺序只由各插件的 `inject` 决定，与表中的顺序无关；每个插件依赖哪些服务，见 [Host 插件](../plugins/host/README.md)与[桌面 GUI 插件](../plugins/desktop/README.md)两组的说明和各自的 README。外部插件另在第二阶段由 `plugin-manager` 动态装配，随应用捆绑的 3 款官方扩展见 [`extensions/acp`](../extensions/acp/README.md)、[`extensions/channels`](../extensions/channels/README.md)、[`extensions/schedules`](../extensions/schedules/README.md)。
 
 ### Host 插件
 
@@ -91,11 +92,13 @@ docs/            文档，分层见 docs/AGENTS.md
 | [`models`](../plugins/host/models/README.md) | `ctx.models` | 模型服务与模型的配置、模型请求的入口、适配器注册表 |
 | [`model-pi-ai`](../plugins/host/model-pi-ai/README.md) | —（向 `ctx.models` 注册适配器） | 用 pi-ai 实现四种模型协议（含工具调用、图片输入与跨模型回放守卫） |
 | [`tools`](../plugins/host/tools/README.md) | `ctx.tools` | Agent 工具注册表、统一执行管线、输出截断落盘、Windows 路径守卫与预执行守卫链 |
+| [`sandbox`](../plugins/host/sandbox/README.md) | `ctx.sandbox` | 零 UAC OS 写隔离沙箱（独立原生 `sokami-win-sandbox.exe` / Seatbelt / `bwrap`）、受保护敏感子路径拒绝写、每会话出口网络代理与凭证哨兵 |
 | [`tool-files`](../plugins/host/tool-files/README.md) | —（向 `ctx.tools` 注册文件工具） | `read`、`list`、`glob`、`grep`、`write`、`edit` 六个文件与代码检索工具 |
 | [`tool-shell`](../plugins/host/tool-shell/README.md) | —（向 `ctx.tools` 注册命令工具） | Windows 优先 Shell 执行、Win32 Job Object 进程树强杀、超时自动后台化与任务管理 |
 | [`tool-web`](../plugins/host/tool-web/README.md) | —（向 `ctx.tools` 注册动态 `web_fetch`） | 可开关的内置网页抓取工具，含完整 IPv4/IPv6/Metadata/CGNAT 防 SSRF 与逐跳重定向 DNS 校验 |
 | [`tool-todo`](../plugins/host/tool-todo/README.md) | —（向 `ctx.tools` 注册 `todo_write`） | 无状态、纯事件溯源的会话内任务清单元工具（全量替换快照，零额外 DB 表） |
-| [`browser`](../plugins/host/browser/README.md) | `ctx.browser` | 隔离 `WebContentsView` 浏览器会话管理与 7 个 Agent 自动化工具（导航/点击/填表/读无障碍树/抓报错/截图） |
+| [`browser`](../plugins/host/browser/README.md) | —（向 `ctx.rpc` 与 `ctx.tools` 注册浏览器能力） | 隔离 `WebContentsView` 浏览器会话管理与 7 个 Agent 自动化工具（导航/点击/填表/读无障碍树/抓报错/截图） |
+| [`computer-use`](../plugins/host/computer-use/README.md) | `ctx.computerUse` | 基于 `agent-desktop` 的原生无障碍桌面操控（纯内存会话授权、硬防自点击与密码管理器黑名单、默认无头） |
 | [`permissions`](../plugins/host/permissions/README.md) | `ctx.permissions` | 5 档权限模式、fail-closed 命令语法解析、持久化规则、Guardian 自动审查、`ask_user` / `propose_plan` 与外部执行者审批通道（`askExternal`） |
 | [`prompts`](../plugins/host/prompts/README.md) | `ctx.prompts` | 三层可自定义提示词体系与 `AGENTS.md` / `CLAUDE.md` 规则自动发现 |
 | [`sessions`](../plugins/host/sessions/README.md) | `ctx.sessions` | 会话事件与投影、多步 Agent 循环、外部 `TurnExecutor` 扩展点、Steer/Queue、上下文检查与压缩、附件与草稿 |
@@ -133,6 +136,7 @@ docs/            文档，分层见 docs/AGENTS.md
 | [`panel`](../plugins/desktop/panel/README.md) | `ctx.panel` | 右侧工作台按项目分组多标签容器、顶栏「打开」外部 IDE 拆分按钮与设置「工作台」页框架 | — |
 | [`artifacts`](../plugins/desktop/artifacts/README.md) | `ctx.artifacts` | 严格无同源沙箱 HTML/SVG Artifacts 预览卡片与工作台大屏标签页 | — |
 | [`browser`](../plugins/desktop/browser/README.md) | `ctx.browser` | 工作台内嵌隔离 `WebContentsView` 多标签浏览器、浮层遮挡守卫与人机接管登录 | `browser` |
+| [`computer-use`](../plugins/desktop/computer-use/README.md) | — | 输入区会话级桌面操控开关与设置「桌面操控」诊断安装页 | `computer-use` |
 | [`conversation`](../plugins/desktop/conversation/README.md) | — | 主区：单栏与双栏分屏对话、多会话总览卡片网格、新会话视图、对话记录、附件灯箱、只读工具分组、压缩分割线、轮次页脚插槽、滚动跟随 | `sessions`、`resources` |
 | [`tools`](../plugins/desktop/tools/README.md) | — | 工具调用卡片渲染（语义单行摘要、彩色 Diff、内联诊断错误、流式输出、后台任务终止与完整输出加载） | `sessions`、`tool-shell`、`resources` |
 | [`permissions`](../plugins/desktop/permissions/README.md) | — | 5 档模式选择器、底部停靠审批与澄清问答条、对话内 Plan 审阅卡、权限与 Guardian 设置页 | `permissions`、`models` |
@@ -156,7 +160,7 @@ docs/            文档，分层见 docs/AGENTS.md
 | [`plugin-manager`](../plugins/desktop/plugin-manager/README.md) | — | 「插件」设置页（4 源安装、捆绑扩展、HMR 热重载、`allowBuilds` 审批、脚手架与安全模式恢复） | `plugin-manager` |
 | [`remote`](../plugins/desktop/remote/README.md) | — | 「远程访问」设置页（监听配置、生成一次性配对码、已配对设备列表与即时令牌撤销） | `remote` |
 
-`credentials`、`storage`、`platform`、`model-pi-ai`、`tools`、`tool-files`、`tool-todo` 没有对应的独立 GUI 协议消费页（`tools`、`tool-files`、`tool-web`、`tool-todo` 的调用结果经 `sessions` 的 `toolCall` 条目与 `SessionContent.todos` 呈现，`tool-web` 的开关由桌面 `mcp` 设置页管理）。设置弹窗包含外观、对话、模型、工作台、归档会话、权限、提示词与规则、技能、MCP 与网页工具、生命周期钩子、透明记忆、插件、远程访问、快捷键、通知与提示音、关于等设置页，均通过 `settings.page` 插槽注册。启动视图与启动失败视图属于 `apps/desktop` 的渲染入口，不是插件，插件体系起不来时它们也能显示。各插槽由谁声明、谁注册见[桌面 GUI](subsystems/desktop-gui.md)。
+`credentials`、`storage`、`platform`、`model-pi-ai`、`tools`、`sandbox`、`tool-files`、`tool-todo` 没有对应的独立 GUI 协议消费页（`tools`、`tool-files`、`tool-web`、`tool-todo` 的调用结果经 `sessions` 的 `toolCall` 条目与 `SessionContent.todos` 呈现，`tool-web` 的开关由桌面 `mcp` 设置页管理）。设置弹窗包含外观、对话、模型、工作台、归档会话、权限、提示词与规则、技能、MCP 与网页工具、生命周期钩子、透明记忆、桌面操控、插件、远程访问、快捷键、通知与提示音、关于等设置页，均通过 `settings.page` 插槽注册。启动视图与启动失败视图属于 `apps/desktop` 的渲染入口，不是插件，插件体系起不来时它们也能显示。各插槽由谁声明、谁注册见[桌面 GUI](subsystems/desktop-gui.md)。
 
 ## 启动顺序
 
@@ -240,7 +244,7 @@ desktop conversation   按条目渲染对话记录和轮次状态，跟随滚动
 | 让几个插件共用运行时代码 | 放进 `packages/`；插件之间不互相 import 运行时代码。例如桌面各插件的客户端模型共用的可观察原语在 [`@sokami/store`](../packages/store/README.md) |
 | 换一个实现或停用一块功能 | 改组合里的条目，不改使用者 |
 
-找不到合适位置时，先看 DSH 的[同名表格](../.references/dsh/docs/architecture.zh.md)和对应实现，再决定是加扩展点还是加插件。
+找不到合适位置时，先看 DSH 的同名表格（本地参考 `.references/dsh/docs/architecture.zh.md`，见[参考项目](references.md)）和对应实现，再决定是加扩展点还是加插件。
 
 ### 工具与权限扩展
 
@@ -258,7 +262,7 @@ desktop conversation   按条目渲染对话记录和轮次状态，跟随滚动
 |---|---|---|
 | 应用壳与界面 | Electron + `plugins/desktop/*`（React，Cordis 上下文） | 纯原生 Kotlin + [`plugins/android/*`](../plugins/android/README.md)（Jetpack Compose + Material 3，Gradle 编译期装配） |
 | 本地核心引擎 | `apps/host` + `plugins/host/*`（Node `utilityProcess` + Cordis） | 进程内纯 Kotlin 协程引擎（`ForegroundService` + OkHttp + 原生 SQLite/FTS5 + Keystore），无 Node |
-| 视觉系统 | [`packages/ui-desktop`](../packages/ui-desktop/README.md) | Android 原生 Material 3 `:ui` 模块（单色 Zinc 深浅主题 + 233 条双语资源） |
+| 视觉系统 | [`packages/ui-desktop`](../packages/ui-desktop/README.md) | Android 原生 Material 3 Expressive 1.6 `:ui` 模块（动态取色 / 5 套色板 / AMOLED 纯黑 + 646 条双语资源） |
 | 本地设备与系统能力 | 主进程 preload 接口（`native`）与 Host 工具插件 | Kotlin 进程内直调（可撤销文件整理/SAF、SSRF 防护 `web_fetch`、无障碍、通知、剪贴板、Shizuku / 无线 ADB 探测） |
 | 远程协同 | `@sokami/host-remote`（默认关闭，WS/WSS JSON-RPC + 配对码/令牌）与 `apps/web` | 同一界面内置 `RemoteDesktopBackend`，经 `/api/pair` + `/ws` JSON-RPC 消费桌面 Host 协议 |
 

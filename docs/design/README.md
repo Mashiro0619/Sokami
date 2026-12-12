@@ -40,7 +40,7 @@ Sokami 界面设计的入口。这里放各平台一致的部分：设计原则�
 8. **密度服务于任务。** 列表行紧凑，分区之间宽松。空间不够时先保住语义上的分组，再收纳次要内容。排除：靠缩小字号把东西塞进去；把并列的操作拆到两行。
 9. **深浅两个主题同等对待。** 每块界面在两个主题下都检查，对比度都达标。排除：只在一个主题下调过的颜色；写死的颜色值。
 
-原则 4、5、8 的判断方法取自 DSH 的 [UI 设计原则与审查案例](../../.references/dsh/docs/ui-design-review-cases.zh.md)，对齐、分组、状态叠加拿不准时去读它。Sokami 自己的评审清单在 [sokami-ui-design](../../.agents/skills/sokami-ui-design/SKILL.md)。
+原则 4、5、8 的判断方法取自 DSH 的 UI 设计原则与审查案例（`.references/dsh/docs/ui-design-review-cases.zh.md`，见[参考项目](../references.md)），对齐、分组、状态叠加拿不准时去读它。Sokami 自己的评审清单在 [sokami-ui-design](../../.agents/skills/sokami-ui-design/SKILL.md)。
 
 ## 概念在各平台的对应
 

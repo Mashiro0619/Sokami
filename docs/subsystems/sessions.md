@@ -708,29 +708,29 @@ type DraftTarget =
 
 ## 与参考实现的对照
 
-对象与通知取自 Codex，事件日志取自 DSH。下面各条都对照过所列的源文件。
+对象与通知取自 Codex，事件日志取自 DSH。下面各条都对照过所列的源文件（本地路径归属见[参考项目](../references.md)）。
 
 取自 Codex：
 
-- 轮次与条目是协议对象；轮次有 `status`（`completed`、`interrupted`、`failed`、`inProgress`）和起止时间；条目的生命周期是 `item/started`、增量、`item/completed`。见 [`thread_data.rs`](../../.references/codex/codex-rs/app-server-protocol/src/protocol/v2/thread_data.rs) 的 `Turn`、[`turn.rs`](../../.references/codex/codex-rs/app-server-protocol/src/protocol/v2/turn.rs) 的 `TurnStatus`、[`item.rs`](../../.references/codex/codex-rs/app-server-protocol/src/protocol/v2/item.rs) 的 `ItemStartedNotification` 与 `ItemCompletedNotification`。
-- `turn/interrupt` 的响应等到轮次真正中止才发出。见 [`turn_processor.rs`](../../.references/codex/codex-rs/app-server/src/request_processors/turn_processor.rs) 的 `turn_interrupt_inner`。
+- 轮次与条目是协议对象；轮次有 `status`（`completed`、`interrupted`、`failed`、`inProgress`）和起止时间；条目的生命周期是 `item/started`、增量、`item/completed`。见 `thread_data.rs`（`.references/codex/codex-rs/app-server-protocol/src/protocol/v2/thread_data.rs`）的 `Turn`、`turn.rs`（`.../v2/turn.rs`）的 `TurnStatus`、`item.rs`（`.../v2/item.rs`）的 `ItemStartedNotification` 与 `ItemCompletedNotification`。
+- `turn/interrupt` 的响应等到轮次真正中止才发出。见 `turn_processor.rs`（`.references/codex/codex-rs/app-server/src/request_processors/turn_processor.rs`）的 `turn_interrupt_inner`。
 
 取自 DSH：
 
-- 会话是仅追加的事件日志，模型的消息历史从日志派生，不单独存储；崩溃后没有结束的轮次由读取一方追加一条合成的结束事件，已有的事件不动。见 [session.zh.md](../../.references/dsh/docs/subsystems/session.zh.md) 与 [persistence.zh.md](../../.references/dsh/docs/subsystems/persistence.zh.md)。
-- 请求的输入写进日志，使每次请求都是日志的纯函数。DSH 用 `request/header` 与 `system/message` 两种事件，Sokami 把它们并进 `step.started`。见 session.zh.md 的“请求头事件”。
-- 被取消的回复把已经送达的部分保存成助手消息，并留在模型可见的历史里。见 session.zh.md 的 `assistant/message`。
-- 标题请求在调用模型之前先记录。见 [session-title.zh.md](../../.references/dsh/docs/subsystems/session-title.zh.md) 的“辅助请求记录”。
-- 分叉复制一段事件前缀，原样带着序号，新会话与来源此后互不相干；切点只能落在轮次之间，落在未结束的轮次里时拒绝，不悄悄截断。见 session.zh.md 的“活跃会话 fork API”。DSH 在复制来的事件之后追加一条 `session/end-seed` 作分界，不记来源；Sokami 的 `session.forked` 同时是分界和出处。
+- 会话是仅追加的事件日志，模型的消息历史从日志派生，不单独存储；崩溃后没有结束的轮次由读取一方追加一条合成的结束事件，已有的事件不动。见 `session.zh.md`（`.references/dsh/docs/subsystems/session.zh.md`）与 `persistence.zh.md`（`.references/dsh/docs/subsystems/persistence.zh.md`）。
+- 请求的输入写进日志，使每次请求都是日志的纯函数。DSH 用 `request/header` 与 `system/message` 两种事件，Sokami 把它们并进 `step.started`。见 `session.zh.md` 的“请求头事件”。
+- 被取消的回复把已经送达的部分保存成助手消息，并留在模型可见的历史里。见 `session.zh.md` 的 `assistant/message`。
+- 标题请求在调用模型之前先记录。见 `session-title.zh.md`（`.references/dsh/docs/subsystems/session-title.zh.md`）的“辅助请求记录”。
+- 分叉复制一段事件前缀，原样带着序号，新会话与来源此后互不相干；切点只能落在轮次之间，落在未结束的轮次里时拒绝，不悄悄截断。见 `session.zh.md` 的“活跃会话 fork API”。DSH 在复制来的事件之后追加一条 `session/end-seed` 作分界，不记来源；Sokami 的 `session.forked` 同时是分界和出处。
 
 分叉的两种切法取自 Codex 与 Pi：
 
-- Codex 的 `thread/fork` 建一个新线程并记下 `forkedFromId`（[`thread.rs`](../../.references/codex/codex-rs/app-server-protocol/src/protocol/v2/thread.rs) 的 `ThreadForkParams`、[`thread_data.rs`](../../.references/codex/codex-rs/app-server-protocol/src/protocol/v2/thread_data.rs)）；历史可以截在第 n 条用户消息之前（[`thread_manager.rs`](../../.references/codex/codex-rs/core/src/thread_manager.rs) 的 `ForkSnapshot::TruncateBeforeNthUserMessage`），这就是 `before`。
-- Pi 的 `/fork` 从更早的一条用户消息建新会话，`/clone` 复制当前的整条线，新会话的头部记着 `parentSession`（[sessions.md](../../.references/pi/packages/coding-agent/docs/sessions.md)、[session-format.md](../../.references/pi/packages/coding-agent/docs/session-format.md)）。Pi 另有会话文件之内的分支（`/tree`），Sokami 不做。
+- Codex 的 `thread/fork` 建一个新线程并记下 `forkedFromId`（`thread.rs` 的 `ThreadForkParams`、`thread_data.rs`）；历史可以截在第 n 条用户消息之前（`thread_manager.rs` 的 `ForkSnapshot::TruncateBeforeNthUserMessage`），这就是 `before`。
+- Pi 的 `/fork` 从更早的一条用户消息建新会话，`/clone` 复制当前的整条线，新会话的头部记着 `parentSession`（`.references/pi/packages/coding-agent/docs/sessions.md`、`session-format.md`）。Pi 另有会话文件之内的分支（`/tree`），Sokami 不做。
 
 与两者不同：
 
 - Codex 的增量按类型各有一个通知（`item/agentMessage/delta`、`item/reasoning/textDelta` 等）；Sokami 只有 `item/delta`，按块序号区分，因为一条助手消息里的正文块和思考块属于同一个条目。
-- Codex 在用户中断之后向历史写一条模型可见的 `<turn_aborted>` 标记（[`turn_aborted.rs`](../../.references/codex/codex-rs/core/src/context/turn_aborted.rs)）；Sokami v0.1 不写标记，模型只看到没说完的回复。
+- Codex 在用户中断之后向历史写一条模型可见的 `<turn_aborted>` 标记（`.references/codex/codex-rs/core/src/context/turn_aborted.rs`）；Sokami v0.1 不写标记，模型只看到没说完的回复。
 - DSH 的 `assistant/message` 事件内嵌这次请求带时间的原始分片流；Sokami 只保存折叠后的内容块，不按分片回放。
 - DSH 的日志是 JSONL 文件；Sokami 的事件在 SQLite 里，事件与摘要在一个事务里更新，理由见[会话事件存 SQLite](../../.agents/notes/implemented/architecture/2026-11-16-session-events-in-sqlite.md)。
