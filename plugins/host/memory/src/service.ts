@@ -17,7 +17,7 @@ import type { ModelService } from "@sokami/host-models";
 import type { AssistantOutput } from "@sokami/host-models/protocol";
 import type { RpcService } from "@sokami/host-rpc";
 import type { SearchService } from "@sokami/host-search";
-import type { SessionService } from "@sokami/host-sessions";
+import type { SessionEvent, SessionService } from "@sokami/host-sessions";
 import type { SettingsService } from "@sokami/host-settings";
 import type { StorageService } from "@sokami/host-storage";
 import type { ToolDefinition, ToolScopeContext } from "@sokami/host-tools";
@@ -29,13 +29,13 @@ import {
   ensureSafeRoot,
   formatMemoryIndexLines,
   listMemoryFiles,
+  type MemorySummaryCache,
   memoryTokenSimilarity,
   normalizeMemoryForMatch,
   normalizeMemorySlug,
   readMemoryDocument,
   resolveMemoryRootDir,
   slicePrefixSafe,
-  sliceSuffixSafe,
   syncMemoryIndexFile,
   writeMemoryDocument,
 } from "./files.ts";
@@ -147,12 +147,45 @@ const distilledResponseSchema = z.object({
   memories: z.array(distilledEntrySchema).max(10),
 });
 
+/** Only acknowledge complete events. A multi-part message is replayed from its start after a failed part. */
+function* distillationBatches(events: readonly SessionEvent[]) {
+  const limit = 16_000;
+  let text = "";
+  let through = 0;
+  for (const ev of events) {
+    let content = "";
+    if (ev.type === "user.message") {
+      content = ev.body.text;
+    } else if (ev.type === "assistant.message" && ev.body.output.outcome === "completed") {
+      content = ev.body.output.blocks
+        .flatMap((b) => (b.type === "text" ? [b.text] : []))
+        .join("\n")
+        .trim();
+    }
+    if (content === "") continue;
+    const prefix = ev.type === "user.message" ? "USER: " : "ASSISTANT: ";
+    if (text && text.length + 2 + prefix.length + content.length > limit) {
+      yield { text, through };
+      text = "";
+    }
+    while (prefix.length + content.length > limit) {
+      const part = slicePrefixSafe(content, limit - prefix.length);
+      yield { text: prefix + part, through: null };
+      content = content.slice(part.length);
+    }
+    text += (text ? "\n\n" : "") + prefix + content;
+    through = ev.seq;
+  }
+  if (text) yield { text, through };
+}
+
 export class MemoryService extends Service {
   private readonly deps: MemoryServiceDeps;
+  private readonly summaries: MemorySummaryCache = new Map();
   private readonly idleTimers = new Map<SessionId, ReturnType<typeof setTimeout>>();
   private readonly inFlightDistill = new Map<
     SessionId,
-    Promise<{ savedCount: number; skippedTombstoneCount: number }>
+    { controller: AbortController; result: Promise<{ savedCount: number; skippedTombstoneCount: number }> }
   >();
 
   private readonly stmtInsertTombstone;
@@ -262,15 +295,22 @@ export class MemoryService extends Service {
     if (options?.ensureDir === true) {
       ensureSafeRoot(rootDir, dataDir);
     }
-    const { items, indexMarkdown: rawIndex } = listMemoryFiles(rootDir, scope, effectiveProject, dataDir);
+    const { items, indexMarkdown: rawIndex } = listMemoryFiles(
+      rootDir,
+      scope,
+      effectiveProject,
+      dataDir,
+      this.summaries,
+    );
     let indexMarkdown = rawIndex;
     if (existsSync(rootDir) && (items.length > 0 || rawIndex !== "")) {
       const expected = formatMemoryIndexLines(items, scope);
       if (rawIndex.trim() !== expected.trim()) {
         try {
-          indexMarkdown = syncMemoryIndexFile(rootDir, scope, effectiveProject, dataDir);
+          indexMarkdown = syncMemoryIndexFile(rootDir, scope, effectiveProject, dataDir, items);
         } catch {
-          // Keep read-only listing working even if MEMORY.md cannot be rewritten.
+          // A stale disk index must not reintroduce deleted memories into the context.
+          indexMarkdown = expected;
         }
       }
     }
@@ -478,25 +518,6 @@ export class MemoryService extends Service {
   ): string | null {
     const dataDir = this.deps.getDataDir();
     if (dataDir === undefined || dataDir === "") return null;
-    const sections: string[] = [];
-
-    const appendScope = (scope: MemoryScope, pid: ProjectId | null): void => {
-      const listed = this.list(scope, pid);
-      const rawIndex =
-        listed.indexMarkdown.trim() !== ""
-          ? listed.indexMarkdown
-          : listed.items.length > 0
-            ? formatMemoryIndexLines(listed.items, scope)
-            : "";
-      if (rawIndex.trim() !== "") {
-        sections.push(clampMemoryIndexForContext(rawIndex));
-      }
-    };
-
-    appendScope("global", null);
-    if (projectId !== null) {
-      appendScope("project", projectId);
-    }
     let activeEvents: Array<{ seq: number; type: string; turnId?: unknown; body: unknown }> | undefined;
     let windowFloorSeq = 0;
     let lastMemoryIndexText: string | null = null;
@@ -532,7 +553,7 @@ export class MemoryService extends Service {
         const endedTurns = new Set<string>();
         let openTurnId: string | null = null;
         for (const ev of activeEvents) {
-          if (ev.type === "turn.ended" && typeof ev.turnId === "string") endedTurns.add(ev.turnId);
+          if (ev.type === "turn.completed" && typeof ev.turnId === "string") endedTurns.add(ev.turnId);
         }
         for (let i = activeEvents.length - 1; i >= 0; i -= 1) {
           const ev = activeEvents[i];
@@ -554,6 +575,25 @@ export class MemoryService extends Service {
       }
     }
 
+    const sections: string[] = [];
+
+    const appendScope = (scope: MemoryScope, pid: ProjectId | null): void => {
+      const listed = this.list(scope, pid);
+      const rawIndex =
+        listed.indexMarkdown.trim() !== ""
+          ? listed.indexMarkdown
+          : listed.items.length > 0
+            ? formatMemoryIndexLines(listed.items, scope)
+            : "";
+      if (rawIndex.trim() !== "") {
+        sections.push(clampMemoryIndexForContext(rawIndex));
+      }
+    };
+
+    appendScope("global", null);
+    if (projectId !== null) {
+      appendScope("project", projectId);
+    }
     if (sections.length === 0) {
       if (lastMemoryIndexText !== null) {
         return EMPTY_MEMORY_INDEX_NOTICE;
@@ -582,9 +622,15 @@ export class MemoryService extends Service {
     this.idleTimers.clear();
   }
 
-  /** Cleans up pending idle timers and SQLite watermark row when a session is deleted. */
-  onSessionDeleted(sessionId: SessionId): void {
+  invalidateDistillation(sessionId: SessionId): void {
     this.cancelIdleDistillation(sessionId);
+    const pending = this.inFlightDistill.get(sessionId);
+    this.inFlightDistill.delete(sessionId);
+    pending?.controller.abort();
+  }
+
+  onSessionDeleted(sessionId: SessionId): void {
+    this.invalidateDistillation(sessionId);
     this.stmtDeleteWatermark.run(sessionId);
   }
 
@@ -617,14 +663,15 @@ export class MemoryService extends Service {
   ): Promise<{ savedCount: number; skippedTombstoneCount: number }> {
     const existing = this.inFlightDistill.get(sessionId);
     if (existing !== undefined) {
-      return existing;
+      return existing.result;
     }
-    const run = this.runDistillSession(sessionId, options);
-    this.inFlightDistill.set(sessionId, run);
+    const controller = new AbortController();
+    const run = this.runDistillSession(sessionId, controller.signal, options);
+    this.inFlightDistill.set(sessionId, { controller, result: run });
     try {
       return await run;
     } finally {
-      if (this.inFlightDistill.get(sessionId) === run) {
+      if (this.inFlightDistill.get(sessionId)?.result === run) {
         this.inFlightDistill.delete(sessionId);
       }
     }
@@ -632,6 +679,7 @@ export class MemoryService extends Service {
 
   private async runDistillSession(
     sessionId: SessionId,
+    signal: AbortSignal,
     options?: { requireMinTurns?: boolean },
   ): Promise<{ savedCount: number; skippedTombstoneCount: number }> {
     const sessions = this.deps.getSessions();
@@ -675,27 +723,30 @@ export class MemoryService extends Service {
       throw new SokamiError(MemoryErrorCode.noModel, "No valid model configured for memory distillation");
     }
 
-    const transcriptLines: string[] = [];
-    for (const ev of eligibleEvents) {
-      if (ev.type === "user.message") {
-        transcriptLines.push(`USER: ${slicePrefixSafe(ev.body.text, 1200)}`);
-      } else if (ev.type === "assistant.message" && ev.body.output.outcome === "completed") {
-        const text = ev.body.output.blocks
-          .filter((b): b is { type: "text"; text: string } => b.type === "text")
-          .map((b) => b.text)
-          .join("\n")
-          .trim();
-        if (text !== "") transcriptLines.push(`ASSISTANT: ${slicePrefixSafe(text, 1200)}`);
-      }
+    let savedCount = 0;
+    let skippedTombstoneCount = 0;
+    for (const batch of distillationBatches(eligibleEvents)) {
+      signal.throwIfAborted();
+      const result = await this.distillBatch(sessionId, summary.projectId, modelId, models, batch.text, signal);
+      signal.throwIfAborted();
+      savedCount += result.savedCount;
+      skippedTombstoneCount += result.skippedTombstoneCount;
+      if (batch.through !== null) this.stmtUpsertWatermark.run(sessionId, batch.through, Date.now());
     }
-    const transcript = sliceSuffixSafe(transcriptLines.join("\n\n"), 16_000);
-    if (transcript.trim() === "") return { savedCount: 0, skippedTombstoneCount: 0 };
+    return { savedCount, skippedTombstoneCount };
+  }
 
+  private async distillBatch(
+    sessionId: SessionId,
+    projectId: ProjectId | null,
+    modelId: ModelId,
+    models: Pick<ModelService, "stream">,
+    transcript: string,
+    signal: AbortSignal,
+  ): Promise<{ savedCount: number; skippedTombstoneCount: number }> {
     const activeTombstones = [
       ...this.listInternalTombstones({ scope: "global", projectId: null }),
-      ...(summary.projectId !== null
-        ? this.listInternalTombstones({ scope: "project", projectId: summary.projectId })
-        : []),
+      ...(projectId !== null ? this.listInternalTombstones({ scope: "project", projectId: projectId }) : []),
     ];
     const tombstoneLines =
       activeTombstones.length === 0
@@ -708,11 +759,11 @@ export class MemoryService extends Service {
             .join("\n");
 
     const allowedScopesInstruction =
-      summary.projectId === null
+      projectId === null
         ? 'This session has no project; ONLY "scope": "global" is allowed.'
         : 'Use "scope": "project" for project-specific facts and "scope": "global" for cross-project user preferences.';
 
-    const existingIndex = this.renderIndexForContext(summary.projectId);
+    const existingIndex = this.renderIndexForContext(projectId);
     const existingIndexBlock = existingIndex === null ? "(none)" : existingIndex;
 
     const systemPrompt = [
@@ -728,6 +779,7 @@ export class MemoryService extends Service {
     const userPrompt = `EXISTING MEMORIES (DO NOT DUPLICATE; REUSE SLUG TO UPDATE):\n${existingIndexBlock}\n\nDELETED TOMBSTONES (DO NOT RECREATE):\n${tombstoneLines}\n\nSESSION EXCERPT:\n${transcript}`;
 
     const ac = new AbortController();
+    const requestSignal = AbortSignal.any([signal, ac.signal]);
     const timer = setTimeout(() => ac.abort(), 45_000);
     timer.unref?.();
     let rawOutput = "";
@@ -741,9 +793,11 @@ export class MemoryService extends Service {
           messages: [{ role: "user", text: userPrompt }],
           maxOutputTokens: 4096,
         },
-        ac.signal,
+        requestSignal,
       )) {
+        requestSignal.throwIfAborted();
         if (ev.type === "retrying") {
+          endOutput = undefined;
           rawOutput = "";
         } else if (ev.type === "text.delta") {
           rawOutput += ev.text;
@@ -755,7 +809,11 @@ export class MemoryService extends Service {
       clearTimeout(timer);
     }
 
-    if (endOutput !== undefined && endOutput.outcome !== "completed") {
+    requestSignal.throwIfAborted();
+    if (endOutput === undefined || endOutput.blocks.some((block) => block.type === "toolCall")) {
+      throw new SokamiError(MemoryErrorCode.distillFailed, "Incomplete memory distillation response");
+    }
+    if (endOutput.outcome !== "completed") {
       throw new SokamiError(
         MemoryErrorCode.distillFailed,
         endOutput.error?.message ?? `Memory distillation ended with outcome "${endOutput.outcome}"`,
@@ -783,19 +841,20 @@ export class MemoryService extends Service {
     let savedCount = 0;
     let skippedTombstoneCount = 0;
 
+    const failed: string[] = [];
     for (const item of parsed.data.memories) {
       // Never silently redirect a project-scoped item into global scope when session has no project!
-      if (item.scope === "project" && summary.projectId === null) {
+      if (item.scope === "project" && projectId === null) {
         continue;
       }
       const scope: MemoryScope = item.scope;
-      const targetProjectId = scope === "project" ? summary.projectId : null;
+      const targetProjectId = scope === "project" ? projectId : null;
       try {
         // Check tombstones across BOTH global and current session's project so cross-scope resurrection is blocked!
         if (
           this.matchesTombstone({
             scope,
-            projectId: summary.projectId,
+            projectId: projectId,
             slug: item.slug,
             name: item.name,
             body: item.body,
@@ -815,8 +874,8 @@ export class MemoryService extends Service {
         });
         savedCount += 1;
       } catch (error) {
-        // Isolate per-item malformed slug/write errors so valid memories in the same batch still persist!
-        this.deps.warn("skipped malformed distilled memory entry", {
+        failed.push(item.slug);
+        this.deps.warn("failed to save distilled memory entry", {
           sessionId,
           slug: item.slug,
           error: error instanceof Error ? error.message : String(error),
@@ -824,9 +883,9 @@ export class MemoryService extends Service {
       }
     }
 
-    // Advance watermark ONLY after stream completion AND validated JSON parsing succeed!
-    const maxSeq = newEvents[newEvents.length - 1]?.seq ?? lastSeq;
-    this.stmtUpsertWatermark.run(sessionId, maxSeq, Date.now());
+    if (failed.length > 0) {
+      throw new SokamiError(MemoryErrorCode.distillFailed, `Failed to save distilled memories: ${failed.join(", ")}`);
+    }
     return { savedCount, skippedTombstoneCount };
   }
 
@@ -1136,6 +1195,8 @@ export class MemoryService extends Service {
   }
 
   dispose(): void {
+    this.summaries.clear();
     this.clearAllIdleTimers();
+    for (const id of this.inFlightDistill.keys()) this.invalidateDistillation(id);
   }
 }

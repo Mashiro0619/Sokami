@@ -95,6 +95,7 @@ describe("host-memory", () => {
               ],
             }),
           } as never;
+          yield { type: "end", output: { blocks: [], outcome: "completed" } } as never;
         },
       }),
       getSettings: () => ({ get: () => null as never }),
@@ -160,7 +161,7 @@ describe("host-memory", () => {
     const modelId = newId("mdl", Date.now());
     const projectId = newId("prj", Date.now());
     const sessionId: SessionId = newId("ses", Date.now());
-    let streamMode: "fail" | "retry_then_ok" = "fail";
+    let streamMode: "fail" | "invalid" | "retry_then_ok" = "fail";
 
     const ctx = new Context();
     const service = new MemoryService(ctx, {
@@ -227,14 +228,18 @@ describe("host-memory", () => {
                   type: "user",
                   body: "User prefers tabs over spaces",
                 },
-                {
-                  scope: "project",
-                  slug: "con",
-                  name: "Bad DOS Slug",
-                  description: "Should be skipped without aborting batch",
-                  type: "project",
-                  body: "ignored",
-                },
+                ...(streamMode === "invalid"
+                  ? [
+                      {
+                        scope: "project",
+                        slug: "con",
+                        name: "Bad DOS Slug",
+                        description: "Should be skipped without aborting batch",
+                        type: "project",
+                        body: "ignored",
+                      },
+                    ]
+                  : []),
                 {
                   scope: "project",
                   slug: "strict-ts",
@@ -297,6 +302,13 @@ describe("host-memory", () => {
 
       // 4. Distillation failure MUST NOT advance watermark; subsequent retry succeeds, skips reworded tombstone & bad slug, saves valid item!
       await assert.rejects(() => service.distillSession(sessionId), /offline/);
+      streamMode = "invalid";
+      await assert.rejects(() => service.distillSession(sessionId), /Failed to save distilled memories: con/);
+      assert.equal(
+        storage.prepare("SELECT last_seq FROM memory_watermark WHERE session_id = ?").get(sessionId),
+        undefined,
+      );
+      assert.equal(service.read("project", "strict-ts", projectId).name, "Strict TypeScript");
       streamMode = "retry_then_ok";
       const res = await service.distillSession(sessionId);
       assert.equal(res.skippedTombstoneCount, 1);
@@ -378,6 +390,23 @@ describe("host-memory", () => {
       rmSync(join(manualDir, "MEMORY.md"), { force: true });
       const ctxStr = service.renderIndexForContext(null);
       assert.ok(ctxStr?.includes("BOM Note"));
+      const turn = [
+        { seq: 1, type: "context.message", turnId: null, body: { source: "memory-index", text: "before" } },
+        { seq: 2, type: "turn.started", turnId: "t", body: {} },
+        { seq: 3, type: "tool.result", turnId: "t", body: { toolName: "memory_save" } },
+      ];
+      assert.equal(service.renderIndexForContext(null, turn), "before");
+      turn.push({ seq: 4, type: "turn.completed", turnId: "t", body: {} });
+      assert.equal(service.renderIndexForContext(null, turn), ctxStr);
+
+      const first = service.list("global", null).items.find((item) => item.slug === "bom-note");
+      assert.ok(first);
+      assert.equal(
+        service.list("global", null).items.find((item) => item.slug === "bom-note"),
+        first,
+      );
+      writeFileSync(first.filePath, "---\nname: Edited Note\ntype: reference\n---\nUpdated.", "utf8");
+      assert.match(service.renderIndexForContext(null) ?? "", /Edited Note/);
 
       // 8. `onSessionDeleted` removes watermark row cleanly.
       service.onSessionDeleted(sessionId);
@@ -396,6 +425,64 @@ describe("host-memory", () => {
       ]);
       assert.match(clearedNotice ?? "", /removed/i);
       assert.equal(service.renderIndexForContext(null, []), null);
+    } finally {
+      service.dispose();
+      close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("commits complete excerpts, retries interrupted tails and rejects stale results even when the model ignores cancellation", async () => {
+    const root = mkdtempSync(join(tmpdir(), "sokami-mem-batch-"));
+    const { storage, close } = createInMemoryStorage();
+    const sessionId = newId("ses");
+    const modelId = newId("mdl");
+    let calls = 0;
+    const prompts: string[] = [];
+    const service = new MemoryService(new Context(), {
+      storage,
+      getDataDir: () => root,
+      getSessions: () => ({
+        getSummary: () => ({ id: sessionId, projectId: null, modelId }) as never,
+        getEvents: () =>
+          [
+            { seq: 1, type: "user.message", turnId: "a", body: { text: "Keep the first event" } },
+            { seq: 2, type: "user.message", turnId: "b", body: { text: `${"🍏".repeat(9000)}tail` } },
+          ] as never,
+      }),
+      getModels: () => ({
+        getModel: () => ({ id: modelId }) as never,
+        stream: async function* (req) {
+          calls++;
+          const msg = req.messages[0];
+          prompts.push(msg?.role === "user" ? msg.text : "");
+          yield { type: "text.delta", text: '{"memories":[]}' } as never;
+          if (calls !== 2) yield { type: "end", output: { blocks: [], outcome: "completed" } } as never;
+        },
+      }),
+      getSettings: () => undefined,
+      getRpc: () => undefined,
+      warn: () => {},
+    });
+    const progress = () =>
+      storage.prepare("SELECT last_seq FROM memory_watermark WHERE session_id = ?").get(sessionId)?.last_seq;
+    try {
+      await assert.rejects(service.distillSession(sessionId), /Incomplete/);
+      assert.equal(progress(), 1);
+      const stale = service.distillSession(sessionId);
+      service.invalidateDistillation(sessionId);
+      await assert.rejects(stale, { name: "AbortError" });
+      assert.equal(progress(), 1);
+      await service.distillSession(sessionId);
+      assert.equal(progress(), 2);
+      assert.ok(prompts[0]?.includes("Keep the first event"));
+      assert.equal(prompts.slice(-2).join("").match(/🍏/gu)?.length, 9000);
+      assert.ok(prompts.at(-1)?.endsWith("tail"));
+      service.onSessionDeleted(sessionId);
+      const deleted = service.distillSession(sessionId);
+      service.onSessionDeleted(sessionId);
+      await assert.rejects(deleted, { name: "AbortError" });
+      assert.equal(progress(), undefined);
     } finally {
       service.dispose();
       close();

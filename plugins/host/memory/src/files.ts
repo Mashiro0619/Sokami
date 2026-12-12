@@ -304,12 +304,16 @@ export function formatMemoryIndexLines(items: readonly MemorySummary[], scope: M
   return `${lines.join("\n")}\n`;
 }
 
+/** Per-service cache. Metadata detects ordinary edits, a digest avoids reparsing unchanged content on touch. */
+export type MemorySummaryCache = Map<string, { stamp: string; digest: string; summary: MemorySummary }>;
+
 /** Lists all transparent Markdown topic memories under `rootDir` (skipping symlinks, invalid slugs, and `MEMORY.md`). */
 export function listMemoryFiles(
   rootDir: string,
   scope: MemoryScope,
   projectId: ProjectId | null,
   dataDir?: string,
+  cache?: MemorySummaryCache,
 ): { items: MemorySummary[]; indexMarkdown: string } {
   let rootReal: string | null;
   try {
@@ -335,24 +339,45 @@ export function listMemoryFiles(
 
     const filePath = join(rootReal, entry.name);
     try {
-      const lst = lstatSync(filePath);
+      const lst = lstatSync(filePath, { bigint: true });
       if (lst.isSymbolicLink() || !lst.isFile()) continue;
+      const stamp = `${lst.dev}:${lst.ino}:${lst.size}:${lst.mtimeNs}:${lst.ctimeNs}`;
+      const cached = cache?.get(filePath);
+      if (cached?.stamp === stamp) {
+        items.push(cached.summary);
+        continue;
+      }
       const real = realpathSync.native(filePath);
       if (!isWithinDir(real, rootReal)) continue;
       const raw = readFileSync(real, "utf8");
+      const digest = cache ? createHash("sha256").update(raw).digest("hex") : "";
+      const updatedAt = Math.round(Number(lst.mtimeNs) / 1_000_000);
+      if (cached?.digest === digest) {
+        const summary = { ...cached.summary, updatedAt };
+        cache?.set(filePath, { stamp, digest, summary });
+        items.push(summary);
+        continue;
+      }
       const parsed = parseTopicMarkdown(raw, slug);
-      const st = statSync(real);
       const fallbackDesc = slicePrefixSafe(parsed.body.split("\n", 1)[0] ?? "", 120);
-      items.push({
+      const summary = {
         scope,
         projectId,
         slug,
         name: parsed.name,
         description: parsed.description || fallbackDesc || parsed.name,
         type: parsed.type,
-        updatedAt: Math.round(st.mtimeMs),
+        updatedAt,
         filePath: real,
-      });
+      };
+      items.push(summary);
+      if (cache) {
+        if (cache.size >= 4096) {
+          const oldest = cache.keys().next().value;
+          if (oldest !== undefined) cache.delete(oldest);
+        }
+        cache.set(filePath, { stamp, digest, summary });
+      }
     } catch {
       // Skip unreadable entries cleanly.
     }
@@ -415,9 +440,10 @@ export function syncMemoryIndexFile(
   scope: MemoryScope,
   projectId: ProjectId | null,
   dataDir?: string,
+  summaries?: readonly MemorySummary[],
 ): string {
   const rootReal = ensureSafeRoot(rootDir, dataDir);
-  const { items } = listMemoryFiles(rootReal, scope, projectId, dataDir);
+  const items = summaries ?? listMemoryFiles(rootReal, scope, projectId, dataDir).items;
   const content = formatMemoryIndexLines(items, scope);
   const indexPath = join(rootReal, MEMORY_INDEX_FILENAME);
   assertSafeMemoryFile(rootReal, indexPath);

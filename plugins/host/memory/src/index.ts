@@ -182,6 +182,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           service.scheduleDistillationIfEligible(sessionId);
         }
       });
+      inner.on("sessions/eventAppended", ({ sessionId, event }) => {
+        if (event.type === "session.rewound" || (event.type === "turn.started" && event.body.retryOf !== undefined)) {
+          service.invalidateDistillation(sessionId);
+        }
+      });
       inner.on("sessions/deleted", (sessionId) => {
         service.onSessionDeleted(sessionId);
       });
