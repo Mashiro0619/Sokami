@@ -1168,7 +1168,10 @@ test("drainSteerIntoTurn binds hook verdicts to message versions: newly added, e
 
     const completed = await turnDone;
     assert.equal(completed.status, "completed");
-    assert.equal(h.ctx.sessions.listQueue(session.id).length, 0);
+    assert.deepEqual(
+      h.ctx.sessions.listQueue(session.id).map((m) => [m.text, m.paused, m.blockedReason]),
+      [["STEER_B_BLOCKED", true, "blocked by policy"]],
+    );
 
     // Hook MUST have evaluated STEER_A_V1, then STEER_A_V2 and STEER_B_BLOCKED (never skipped B!).
     assert.ok(hookCalls.includes("STEER_A_V1"));
@@ -1456,7 +1459,10 @@ test("startQueuedTurn blocks edited v2 even when v1 hook ignores AbortSignal and
     await new Promise((r) => setTimeout(r, 50));
 
     assert.deepEqual(seen, ["ALLOW_V1", "BLOCK_V2"]);
-    assert.equal(h.ctx.sessions.listQueue(session.id).length, 0, "blocked v2 queued item must be removed");
+    assert.deepEqual(
+      h.ctx.sessions.listQueue(session.id).map((m) => [m.id, m.text, m.paused, m.blockedReason]),
+      [[q.id, "BLOCK_V2", true, "v2 blocked"]],
+    );
     assert.equal(h.models.seenRequests.length, 2, "neither ALLOW_V1 nor BLOCK_V2 may start a model request");
   } finally {
     await h.cleanup();
@@ -1590,7 +1596,10 @@ test("cancelling or blocking the head queued message while awaiting hooks automa
 
     const turn4 = await nextTwoTurnsDone;
     assert.equal(turn4.status, "completed");
-    assert.equal(h.ctx.sessions.listQueue(session.id).length, 0);
+    assert.deepEqual(
+      h.ctx.sessions.listQueue(session.id).map((m) => [m.text, m.paused, m.blockedReason]),
+      [["THIRD_BLOCKED_BY_HOOK", true, "policy blocked third"]],
+    );
     assert.ok(seenHooks.includes("THIRD_BLOCKED_BY_HOOK"));
     assert.ok(seenHooks.includes("FOURTH_AFTER_BLOCK"));
 

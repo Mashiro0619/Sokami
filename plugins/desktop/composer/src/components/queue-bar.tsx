@@ -11,7 +11,7 @@ import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Textarea } from "@sokami/ui-desktop/components/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
-import { Check, CornerDownLeft, Paperclip, Pencil, Trash2, X } from "lucide-react";
+import { Check, CornerDownLeft, Paperclip, Pencil, Trash2, Undo2, X } from "lucide-react";
 import { useRef, useState } from "react";
 import { INPUT_MAX_LENGTH } from "../entries.ts";
 
@@ -23,10 +23,21 @@ export interface QueueBarProps {
   t: Translate;
   onUpdate(sessionId: SessionId, messageId: QueuedMessageId, text: string): Promise<boolean>;
   onRemove(sessionId: SessionId, messageId: QueuedMessageId): void;
+  onRestore(message: QueuedMessage): Promise<void>;
   onPromote(sessionId: SessionId, messageId: QueuedMessageId, mode?: QueueMode): void;
 }
 
-export function QueueBar({ sessionId, messages, connected, running, t, onUpdate, onRemove, onPromote }: QueueBarProps) {
+export function QueueBar({
+  sessionId,
+  messages,
+  connected,
+  running,
+  t,
+  onUpdate,
+  onRemove,
+  onPromote,
+  onRestore,
+}: QueueBarProps) {
   const [editingId, setEditingId] = useState<QueuedMessageId | null>(null);
   const [draft, setDraft] = useState("");
   const editButtonRefs = useRef<Map<QueuedMessageId, HTMLButtonElement>>(new Map());
@@ -95,11 +106,15 @@ export function QueueBar({ sessionId, messages, connected, running, t, onUpdate,
                       <TooltipTrigger
                         render={
                           <Badge variant="warning" className="shrink-0 font-normal">
-                            {t("composer.queue.badgePaused")}
+                            {t(
+                              msg.blockedReason !== undefined ? "composer.queue.blocked" : "composer.queue.badgePaused",
+                            )}
                           </Badge>
                         }
                       />
-                      <TooltipContent className="max-w-xs">{t("composer.queue.badgePausedHint")}</TooltipContent>
+                      <TooltipContent className="max-w-xs whitespace-pre-wrap">
+                        {msg.blockedReason ?? t("composer.queue.badgePausedHint")}
+                      </TooltipContent>
                     </Tooltip>
                   ) : alreadyImmediateTop ? (
                     <Tooltip>
@@ -188,6 +203,16 @@ export function QueueBar({ sessionId, messages, connected, running, t, onUpdate,
                         ) : null}
                       </ItemContent>
                       <ItemActions className="shrink-0 gap-0.5">
+                        {msg.paused && (
+                          <IconActionButton
+                            size="icon-xs"
+                            tooltip={t("composer.queue.restore")}
+                            disabled={!connected || saving}
+                            onClick={() => void onRestore(msg)}
+                          >
+                            <Undo2 className="size-3.5" />
+                          </IconActionButton>
+                        )}
                         {!alreadyImmediateTop ? (
                           <IconActionButton
                             tooltip={t("composer.queue.sendNowHint")}

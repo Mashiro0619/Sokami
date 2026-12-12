@@ -4,6 +4,8 @@ import com.mashiro.sokami.core.AuthFailureReason
 import com.mashiro.sokami.core.ConnectionPhase
 import com.mashiro.sokami.core.ConversationItem
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -310,7 +312,7 @@ class RemoteUnitTest {
                                         """{"jsonrpc":"2.0","method":"turn/started","params":{"sessionId":"s_live","seq":2,"turn":{"id":"t1","status":"running","startedAt":100}}}""",
                                     )
                                     webSocket.send(
-                                        """{"jsonrpc":"2.0","method":"session/queueUpdated","params":{"sessionId":"s_live","items":[{"id":"q1"},{"id":"q2"}]}}""",
+                                        """{"jsonrpc":"2.0","method":"session/queueUpdated","params":{"sessionId":"s_live","messages":[{"id":"q1","text":"one","mode":"queue"},{"id":"q2","text":"two","mode":"queue"}]}}""",
                                     )
                                     webSocket.send(
                                         """{"jsonrpc":"2.0","id":$id,"result":{"seq":1,"turns":[]}}""",
@@ -441,7 +443,10 @@ class RemoteUnitTest {
     }
 
     @Test
-    fun queueUpdatedMessagesTurnQueueListAndQueueBlockedRestoreDraft() = runBlocking {
+    fun blockedQueuePreservesInputAndAttachmentsWithoutWritingTheDraftOrReplayingStaleResponses() = runBlocking {
+        val resumeResponse = java.util.concurrent.CountDownLatch(1)
+        val draftWrites = java.util.concurrent.atomic.AtomicInteger()
+        val promotions = java.util.concurrent.atomic.AtomicInteger()
         val server = MockWebServer()
         server.start()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -467,6 +472,13 @@ class RemoteUnitTest {
                                 "permission/getMode" -> """{"mode":"workspace_auto","allowedModes":["plan","ask","workspace_auto","auto_review"],"planMode":"workspace_auto"}"""
                                 "session/subscribe" -> """{"sessionId":"ses_q","seq":1,"turns":[]}"""
                                 "turn/queueList" -> """{"messages":[{"id":"q1","text":"first"},{"id":"q2","text":"second"}]}"""
+                                "draft/set" -> { draftWrites.incrementAndGet(); """{"revision":2}""" }
+                                "turn/queuePromote" -> {
+                                    promotions.incrementAndGet()
+                                    webSocket.send("""{"jsonrpc":"2.0","method":"session/queueUpdated","params":{"sessionId":"ses_q","messages":[{"id":"q1","text":"one","mode":"steer","attachments":[{"resourceId":"res_1"}],"paused":true,"blockedReason":"Still paused"}]}}""")
+                                    check(resumeResponse.await(6, java.util.concurrent.TimeUnit.SECONDS))
+                                    """{"messages":[]}"""
+                                }
                                 else -> """{}"""
                             }
                             webSocket.send("""{"jsonrpc":"2.0","id":$id,"result":$resultJson}""")
@@ -489,18 +501,33 @@ class RemoteUnitTest {
             while ((backend.state.value.content == null || backend.state.value.queuedCount != 2) && tries++ < 80) delay(50)
             assertEquals("Initial turn/queueList must hydrate queuedCount from messages[]", 2, backend.state.value.queuedCount)
 
-            wsRef?.send("""{"jsonrpc":"2.0","method":"session/queueUpdated","params":{"sessionId":"ses_q","messages":[{"id":"q1","text":"one"}]}}""")
+            wsRef?.send("""{"jsonrpc":"2.0","method":"session/queueUpdated","params":{"sessionId":"ses_q","messages":[{"id":"q1","text":"one","mode":"queue","paused":true,"blockedReason":"Blocked by test hook","attachments":[{"resourceId":"res_1"}]}]}}""")
             tries = 0
             while (backend.state.value.queuedCount != 1 && tries++ < 40) delay(30)
             assertEquals("session/queueUpdated must read Host messages[] field", 1, backend.state.value.queuedCount)
 
-            wsRef?.send("""{"jsonrpc":"2.0","method":"session/queueBlocked","params":{"sessionId":"ses_q","reason":"Blocked by test hook","text":"my draft text"}}""")
+            wsRef?.send("""{"jsonrpc":"2.0","method":"session/queueBlocked","params":{"sessionId":"ses_q","messageId":"q1","reason":"Blocked by test hook"}}""")
             tries = 0
-            while (backend.state.value.restoredDraftText == null && tries++ < 40) delay(30)
-            assertEquals("my draft text", backend.state.value.restoredDraftText)
+            while (backend.state.value.bannerError == null && tries++ < 40) delay(30)
             assertTrue(backend.state.value.bannerError?.contains("Blocked by test hook") == true)
-            backend.consumeRestoredDraft()
-            assertEquals(null, backend.state.value.restoredDraftText)
+            val item = backend.state.value.queuedMessages.single()
+            assertEquals("one", item.text)
+            assertTrue(item.paused)
+            assertEquals(1, item.attachmentCount)
+            assertEquals("Blocked by test hook", item.blockedReason)
+            assertEquals(0, promotions.get())
+            val resending = scope.async { backend.promoteQueuedMessage(item.id).getOrThrow() }
+            try {
+                withTimeout(4_000L) {
+                    while (backend.state.value.queuedMessages.singleOrNull()?.blockedReason != "Still paused") delay(10)
+                }
+            } finally {
+                resumeResponse.countDown()
+            }
+            resending.await()
+            assertEquals(1, promotions.get())
+            assertEquals("Still paused", backend.state.value.queuedMessages.single().blockedReason)
+            assertEquals(0, draftWrites.get())
 
             backend.disconnect(clearToken = false)
             wsRef?.close(1000, "done")

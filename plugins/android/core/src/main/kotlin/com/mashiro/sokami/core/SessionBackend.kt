@@ -31,7 +31,6 @@ data class BackendUiState(
     val queuedMessages: List<QueuedMessageItem> = emptyList(),
     val contextUsage: SessionContextUsage? = null,
     val sessionChanges: List<SessionChangeFile> = emptyList(),
-    val restoredDraftText: String? = null,
     val draftUpdate: DraftUpdate? = null,
     val isOfflineCache: Boolean = false,
     val bannerError: String? = null,
@@ -184,7 +183,6 @@ interface SessionBackend {
     suspend fun updateSwarmTask(taskId: String, status: SwarmTaskStatus, note: String? = null): Result<Unit>
 
     fun clearBannerError()
-    fun consumeRestoredDraft() {}
 }
 
 /** Remote-only explicit paging and deferred reads. In-memory items stay scoped to one selected session. */

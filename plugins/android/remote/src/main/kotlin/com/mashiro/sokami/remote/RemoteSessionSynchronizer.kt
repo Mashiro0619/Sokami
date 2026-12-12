@@ -18,7 +18,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
@@ -342,6 +341,7 @@ internal suspend fun RemoteDesktopBackend.loadSessionDetail(
             }
             val modeDef = async { readSessionPermission(sock, sessionId, seq) }
             val pendDef = async { sock.request("approval/listPending") }
+            val queueStart = queueSeq.get()
             val queueDef = async {
                 try {
                     sock.request("turn/queueList", buildJsonObject { put("sessionId", sessionId) })
@@ -439,22 +439,8 @@ internal suspend fun RemoteDesktopBackend.loadSessionDetail(
 
             modeDef.await()
             val queueRes = queueDef.await()
-            val queueArr = (queueRes?.get("messages") as? JsonArray)
-                ?: (queueRes?.get("items") as? JsonArray)
-                ?: (queueRes?.get("queue") as? JsonArray)
-            val parsedQueue = RemoteProtocolCodec.parseQueuedMessages(queueArr)
-            val initialQueuedCount = queueArr?.size
-                ?: (queueRes?.get("count") as? JsonPrimitive)?.intOrNull
-            if (client === sock && subSeq.get() == seq && _state.value.activeSessionId == sessionId) {
-                _state.update { cur ->
-                    if (cur.activeSessionId == sessionId) {
-                        cur.copy(
-                            queuedCount = initialQueuedCount?.coerceAtLeast(0) ?: cur.queuedCount,
-                            queuedMessages = if (queueArr != null) parsedQueue else cur.queuedMessages,
-                        )
-                    } else cur
-                }
-            }
+            val queueArr = queueRes?.get("messages") as? JsonArray
+            if (queueArr != null) publishQueue(sock, sessionId, queueArr, seq, queueStart)
 
             val pendRes = pendDef.await()
             val approvals = (pendRes["approvals"] as? JsonArray)

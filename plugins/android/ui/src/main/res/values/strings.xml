@@ -409,6 +409,8 @@
     <string name="chat_cache_hit_fmt">Cache %1$d%%</string>
     <string name="chat_queue_promote">Steer now</string>
     <string name="chat_queue_resume">Send now</string>
+    <string name="chat_queue_paused">Paused</string>
+    <string name="chat_queue_attachments">Files (%1$d) %2$s</string>
     <string name="chat_queue_remove">Remove</string>
     <string name="chat_diff_title">Session file changes</string>
     <string name="chat_diff_empty">No modified files in this session yet.</string>

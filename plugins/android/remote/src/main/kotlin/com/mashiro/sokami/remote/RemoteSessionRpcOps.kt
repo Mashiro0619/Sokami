@@ -377,6 +377,26 @@ internal suspend fun RemoteDesktopBackend.replayMessage(turnId: String, itemId: 
     }
 }
 
+/** A newer queue notification always wins over an in-flight hydration or resend response. */
+internal fun RemoteDesktopBackend.publishQueue(
+    sock: SokamiRemoteSocketClient,
+    sid: String,
+    messages: JsonArray,
+    selection: Long? = null,
+    request: Long? = null,
+) {
+    val parsed = RemoteProtocolCodec.parseQueuedMessages(messages)
+    synchronized(syncLock) {
+        if (client !== sock || _state.value.activeSessionId != sid) return
+        if (selection != null && selection != subSeq.get()) return
+        if (request != null && request != queueSeq.get()) return
+        queueSeq.incrementAndGet()
+        _state.update { cur ->
+            if (cur.activeSessionId == sid) cur.copy(queuedCount = parsed.size, queuedMessages = parsed) else cur
+        }
+    }
+}
+
 internal suspend fun RemoteDesktopBackend.removeQueuedMessageImpl(messageId: String): Result<Unit> = runRpc {
     val sock = requireConnected()
     val sid = _state.value.activeSessionId ?: error("No active session")
@@ -393,6 +413,8 @@ internal suspend fun RemoteDesktopBackend.removeQueuedMessageImpl(messageId: Str
 internal suspend fun RemoteDesktopBackend.promoteQueuedMessageImpl(messageId: String, mode: QueueMode): Result<Unit> = runRpc {
     val sock = requireConnected()
     val sid = _state.value.activeSessionId ?: error("No active session")
+    val selection = subSeq.get()
+    val queueStart = queueSeq.get()
     val res = sock.request(
         "turn/queuePromote",
         buildJsonObject {
@@ -401,13 +423,7 @@ internal suspend fun RemoteDesktopBackend.promoteQueuedMessageImpl(messageId: St
             put("mode", mode.wireValue)
         },
     )
-    val arr = res["messages"] as? JsonArray
-    if (arr != null) {
-        val parsed = RemoteProtocolCodec.parseQueuedMessages(arr)
-        _state.update { cur ->
-            if (cur.activeSessionId == sid) cur.copy(queuedCount = parsed.size, queuedMessages = parsed) else cur
-        }
-    }
+    publishQueue(sock, sid, requireNotNull(res["messages"] as? JsonArray), selection, queueStart)
 }
 
 internal suspend fun RemoteDesktopBackend.loadRemoteImageDataUrlImpl(resourceId: String, maxDimension: Int): Result<String> = runRpc {

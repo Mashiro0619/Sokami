@@ -16,6 +16,8 @@
 
 ## 执行协调
 
+Hook 拦截的 Steer 或排队消息保留原 ID、正文、附件及 `blockedReason`，标为 `paused`。只有显式重发才解除暂停。客户端收到 `session/queueBlocked` 时只提示，不自动改写草稿。桌面可用 `turn/queueRestoreDraft` 把暂停项移到空草稿，队列版本与草稿修订必须都匹配，写入草稿和删除队列项在同一事务。
+
 草稿和队列的附件引用来自已提交的 `attachments_json`。资源回收时统一读取当前集合，包含暂停项和分叉带入的草稿。草稿写入和入队前检查附件存在，只有实际发送的用户消息才在对应事务内取得资源所有权。旧版已关联为会话资源且无法证明只属于草稿的条目随原会话保留。
 
 首步收集上下文时，`incomingUser` 提供即将提交的消息 ID 和正文，`events` 始终只含已提交事件。后续步骤按相同条目 ID 识别这次输入。运行轮次按序号补读新增事件，解码快照允许被垃圾回收。回退与重试的活动边界仍按日志计算。
@@ -292,6 +294,7 @@ interface RunningTurn {
 | `turn/interrupt` | 桌面 `composer` / 远程 | `{ sessionId, turnId }` | `{}` | `session.not_found`、`turn.not_found`、`turn.not_running` | 时序表的后三条，先于响应 | 否 |
 | `turn/retry` | 桌面 `conversation` / 远程 | `{ sessionId, turnId, itemId? }` | `{ sessionId, turnId }`，历史重试返回新会话 | `session.not_found`、`turn.not_found`、`turn.already_running`、`turn.not_retryable`、`turn.retry_unsupported`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported`、`permission.forbidden` | 同 `turn/start` | 否 |
 | `turn/edit` | 桌面 `conversation` / 远程 | `{ sessionId, turnId, itemId, input: { text, attachments? } }` | `{ sessionId, turnId }`，新分叉和新轮次 | `session.not_found`、`turn.not_found`、`turn.already_running`、`session.compaction_running`、`turn.not_editable`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported`、`turn.images_unsupported`、`turn.blocked_by_hook`、`permission.forbidden` | 先分叉，再在新会话中按 `turn/start` 发送 | 否 |
+| `turn/queueRestoreDraft` | 桌面 | 会话、队列项、更新时间、草稿修订 | `{ revision }` | `draft.conflict`、`queue.not_found` | `draft/updated`、`session/queueUpdated` | 否 |
 | `turn/enqueue` / `queueList` / `queueUpdate` / `queueRemove` / `queuePromote` | 桌面 `composer` / 远程（`queueUpdate` 仅本地） | 队列增删查改与提权参数 | `{ message }` / `{ messages }` / `{}` | `session.not_found`、`permission.forbidden`（远端外部执行器） | `session/queueUpdated`、`session/queueBlocked` | 否 |
 | `draft/get` | 桌面 `composer` / 远程 | `{ target }` | `DraftRecord` | `session.not_found`、`project.not_found`、`permission.forbidden` | 无 | 否 |
 | `draft/set` | 桌面 `composer` / 远程 | `{ target, text, expectedRevision, attachments? }` | `{ revision }` | 同上及 `draft.conflict` | 已建会话发 `draft/updated` | 否 |

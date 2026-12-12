@@ -10,7 +10,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -137,19 +136,8 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
         }
         "session/queueUpdated" -> {
             val sid = (params["sessionId"] as? JsonPrimitive)?.contentOrNull ?: return
-            val arr = (params["messages"] as? JsonArray)
-                ?: (params["items"] as? JsonArray)
-                ?: (params["queue"] as? JsonArray)
-            val parsed = RemoteProtocolCodec.parseQueuedMessages(arr)
-            val count = arr?.size ?: (params["count"] as? JsonPrimitive)?.intOrNull ?: 0
-            _state.update { cur ->
-                if (sid == cur.activeSessionId) {
-                    cur.copy(
-                        queuedCount = count.coerceAtLeast(0),
-                        queuedMessages = if (arr != null) parsed else cur.queuedMessages,
-                    )
-                } else cur
-            }
+            val arr = params["messages"] as? JsonArray ?: return
+            publishQueue(sock, sid, arr)
         }
         "session/contextUsage" -> {
             val sid = (params["sessionId"] as? JsonPrimitive)?.contentOrNull ?: return
@@ -169,16 +157,10 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
             }
         }
         "session/queueBlocked" -> {
-            val sid = (params["sessionId"] as? JsonPrimitive)?.contentOrNull
-            val reason = (params["reason"] as? JsonPrimitive)?.contentOrNull ?: "Message blocked by hook"
-            val blockedText = (params["text"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            val sid = (params["sessionId"] as? JsonPrimitive)?.contentOrNull ?: return
+            val reason = (params["reason"] as? JsonPrimitive)?.contentOrNull ?: return
             _state.update { cur ->
-                if (sid == null || sid == cur.activeSessionId) {
-                    cur.copy(
-                        bannerError = SecretRedactor.redact(reason),
-                        restoredDraftText = blockedText ?: cur.restoredDraftText,
-                    )
-                } else cur
+                if (sid == cur.activeSessionId) cur.copy(bannerError = SecretRedactor.redact(reason)) else cur
             }
         }
         "project/updated" -> {

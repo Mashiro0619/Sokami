@@ -114,6 +114,7 @@ class RemoteDesktopBackend(
     internal val hydrateSeq = AtomicLong(0L)
     internal val subSeq = AtomicLong(0L)
     internal val permissionSeq = AtomicLong(0L)
+    internal val queueSeq = AtomicLong(0L)
     @Volatile internal var sessionActions = RemoteSessionActions()
     @Volatile internal var draftPermission: PermissionMode? = null
     internal val swarmSeq = AtomicLong(0L)
@@ -518,10 +519,6 @@ class RemoteDesktopBackend(
 
     override fun clearBannerError() {
         _state.update { it.copy(bannerError = null) }
-    }
-
-    override fun consumeRestoredDraft() {
-        _state.update { it.copy(restoredDraftText = null) }
     }
 
     companion object {

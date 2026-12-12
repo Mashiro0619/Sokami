@@ -389,6 +389,7 @@ data class QueuedMessageItem(
     val mode: QueueMode = QueueMode.STEER,
     val attachmentCount: Int = 0,
     val paused: Boolean = false,
+    val blockedReason: String? = null,
 )
 
 /** Single bucket breakdown inside Sokami's 6-category Context Inspector (`@sokami/host-sessions`). */

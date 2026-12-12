@@ -139,13 +139,13 @@ fun SokamiAppShell(
     // Subscribe ONLY to tiny structural signals at shell root (ZERO streaming text deltas!)
     val shellMetaFlow = remember(activeBackend) {
         activeBackend.state.map {
-            Triple(it.activeSessionId, it.ready, it.restoredDraftText)
+            it.activeSessionId to it.ready
         }.distinctUntilChanged()
     }
     val shellMeta by shellMetaFlow.collectAsStateWithLifecycle(
-        initialValue = activeBackend.state.value.let { Triple(it.activeSessionId, it.ready, it.restoredDraftText) },
+        initialValue = activeBackend.state.value.let { it.activeSessionId to it.ready },
     )
-    val (activeSessionId, backendReady, restoredDraftText) = shellMeta
+    val (activeSessionId, backendReady) = shellMeta
 
     val pendingNewSessionMap by shellController.pendingNewSessionByBackend.collectAsStateWithLifecycle()
     val pendingNewSession = pendingNewSessionMap[prefs.activeBackend] ?: PendingNewSessionDraft()
@@ -309,15 +309,6 @@ fun SokamiAppShell(
         val sid = activeSessionId
         if (sid != null && backendReady) {
             activeBackend.loadSessionChanges(sid)
-        }
-    }
-
-    LaunchedEffect(restoredDraftText) {
-        val restored = restoredDraftText
-        if (!restored.isNullOrEmpty()) {
-            val cur = composerTextState.text.toString()
-            composerTextState.setTextAndPlaceCursorAtEnd(if (cur.isBlank()) restored else "$cur\n$restored")
-            activeBackend.consumeRestoredDraft()
         }
     }
 

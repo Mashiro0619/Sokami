@@ -29,6 +29,7 @@ import com.mashiro.sokami.core.PlanProposalStatus
 import com.mashiro.sokami.core.ProjectSummary
 import com.mashiro.sokami.core.QueueMode
 import com.mashiro.sokami.core.QueuedMessageItem
+import com.mashiro.sokami.core.SecretRedactor
 import com.mashiro.sokami.core.ReasoningLevel
 import com.mashiro.sokami.core.RetryNotice
 import com.mashiro.sokami.core.RiskLevel
@@ -625,6 +626,8 @@ object RemoteProtocolCodec {
                 text = obj.str("text").orEmpty(),
                 mode = mode,
                 attachmentCount = obj.arr("attachments")?.size ?: 0,
+                paused = obj.bool("paused") == true,
+                blockedReason = obj.str("blockedReason")?.let { SecretRedactor.redact(it) },
             )
         }.orEmpty()
 

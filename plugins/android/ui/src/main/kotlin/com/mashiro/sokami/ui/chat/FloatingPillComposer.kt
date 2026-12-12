@@ -245,8 +245,8 @@ fun FloatingPillComposer(
     onRemoveAttachment: (String) -> Unit,
     onChangePermissionMode: (PermissionMode) -> Unit,
     onOpenContextInspector: () -> Unit,
-    onPromoteQueued: (String) -> Unit,
-    onRemoveQueued: (String) -> Unit,
+    onPromoteQueued: suspend (String) -> Result<Unit>,
+    onRemoveQueued: suspend (String) -> Result<Unit>,
     onToggleVoiceInput: () -> Unit,
     onDraftChanged: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -498,6 +498,20 @@ fun FloatingPillComposer(
                     )
                     queuedMessages.forEach { q ->
                         androidx.compose.runtime.key(q.id) {
+                            var busy by remember { mutableStateOf(false) }
+                            var failed by remember { mutableStateOf(false) }
+                            fun submit(action: suspend (String) -> Result<Unit>) {
+                                if (busy || readOnly) return
+                                busy = true
+                                failed = false
+                                scope.launch {
+                                    try {
+                                        failed = action(q.id).isFailure
+                                    } finally {
+                                        busy = false
+                                    }
+                                }
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -510,14 +524,20 @@ fun FloatingPillComposer(
                                     color = if (q.mode == QueueMode.STEER) cs.primaryContainer else cs.surfaceContainerHighest,
                                 ) {
                                     Text(
-                                        text = stringResource(if (q.mode == QueueMode.STEER) R.string.delivery_steer else R.string.delivery_queue),
+                                        text = stringResource(when {
+                                            q.paused -> R.string.chat_queue_paused
+                                            q.mode == QueueMode.STEER -> R.string.delivery_steer
+                                            else -> R.string.delivery_queue
+                                        }),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (q.mode == QueueMode.STEER) cs.onPrimaryContainer else cs.onSurfaceVariant,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                     )
                                 }
                                 Text(
-                                    text = q.text,
+                                    text = if (q.attachmentCount > 0) {
+                                        stringResource(R.string.chat_queue_attachments, q.attachmentCount, q.text)
+                                    } else q.text,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = cs.onSurface,
                                     maxLines = 1,
@@ -526,9 +546,10 @@ fun FloatingPillComposer(
                                 )
                                 if (q.mode == QueueMode.QUEUE || q.paused) {
                                     TextButton(
+                                        enabled = !busy && !readOnly,
                                         onClick = {
                                             haptics.click()
-                                            onPromoteQueued(q.id)
+                                            submit(onPromoteQueued)
                                         },
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                         modifier = Modifier.heightIn(min = 38.dp),
@@ -540,7 +561,8 @@ fun FloatingPillComposer(
                                     }
                                 }
                                 SokamiIconButton(
-                                    onClick = { onRemoveQueued(q.id) },
+                                    enabled = !busy && !readOnly,
+                                    onClick = { submit(onRemoveQueued) },
                                     modifier = Modifier.size(40.dp),
                                 ) {
                                     Icon(
@@ -550,6 +572,12 @@ fun FloatingPillComposer(
                                         modifier = Modifier.size(15.dp),
                                     )
                                 }
+                            }
+                            if (failed) {
+                                Text(stringResource(R.string.err_generic_failed), color = cs.error, style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (q.paused && !q.blockedReason.isNullOrBlank()) {
+                                Text(q.blockedReason.orEmpty(), color = cs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }

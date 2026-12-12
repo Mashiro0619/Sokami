@@ -19,7 +19,7 @@ import type {
   PlanDecision,
 } from "@sokami/host-permissions/protocol";
 import type { Project } from "@sokami/host-projects/protocol";
-import type { SessionAction, SessionActionPolicy, SessionSummary } from "@sokami/host-sessions/protocol";
+import type { QueuedMessage, SessionAction, SessionActionPolicy, SessionSummary } from "@sokami/host-sessions/protocol";
 import type { SwarmSnapshot, SwarmTaskStatus } from "@sokami/host-swarm/protocol";
 import { BOARD_PAGE_SIZE, createBoardDrafts, mergeBoard } from "@sokami/ui-desktop/lib/message-board";
 import {
@@ -231,7 +231,8 @@ export function App() {
   const [plans, setPlans] = useState<PendingPlan[]>([]);
   const [swarm, setSwarm] = useState<SwarmSnapshot | null>(null);
   const [swarmState, setSwarmState] = useState<"idle" | "loading" | "ready" | "error">("idle");
-  const [queuedCount, setQueuedCount] = useState(0);
+  const [queued, setQueued] = useState<QueuedMessage[]>([]);
+  const [queueBusy, setQueueBusy] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<"chat" | "swarm">("chat");
 
   const [search, setSearch] = useState("");
@@ -324,7 +325,7 @@ export function App() {
     setDefaults(undefined);
     setSwarm(null);
     setSwarmState("idle");
-    setQueuedCount(0);
+    setQueued([]);
     setApprovals([]);
     setClarifications([]);
     setPlans([]);
@@ -486,7 +487,7 @@ export function App() {
       refreshPending(client);
       readPermissions(client, sessionId);
       void client.request("turn/queueList", { sessionId }).then((result) => {
-        if (current() && auxiliary.current.queue === queue) setQueuedCount(result.messages.length);
+        if (current() && auxiliary.current.queue === queue) setQueued(result.messages);
       }, failed);
       return subscribed;
     },
@@ -595,7 +596,7 @@ export function App() {
             setPermissions(undefined);
             setSwarm(null);
             setSwarmState("idle");
-            setQueuedCount(0);
+            setQueued([]);
             stoppingRef.current = false;
             setStopping(false);
           }
@@ -653,7 +654,7 @@ export function App() {
           setPermissions(undefined);
           setSwarm(null);
           setSwarmState("idle");
-          setQueuedCount(0);
+          setQueued([]);
           setSending(false);
           setStopping(false);
           setDraftPermMode(null);
@@ -702,12 +703,9 @@ export function App() {
       client.onNotification("session/queueUpdated", ({ sessionId, messages }) => {
         if (sessionId !== activeSessionRef.current) return;
         auxiliary.current.queue++;
-        setQueuedCount(messages.length);
+        setQueued(messages);
       }),
-      client.onNotification("session/queueBlocked", ({ sessionId, text, reason }) => {
-        if (text.trim().length > 0) {
-          setComposerForPlace(sessionId, (prev) => (prev.trim().length === 0 ? text : `${prev}\n${text}`));
-        }
+      client.onNotification("session/queueBlocked", ({ sessionId, reason }) => {
         if (sessionId !== activeSessionRef.current) return;
         setBannerError(tRef.current("chat.queueBlocked", { reason }));
       }),
@@ -804,7 +802,6 @@ export function App() {
     readPermissions,
     refreshSwarm,
     resetClientState,
-    setComposerForPlace,
     timeline,
     historyAnchors,
     refreshPending,
@@ -834,7 +831,7 @@ export function App() {
     setPermissions(undefined);
     setSwarm(null);
     setSwarmState("idle");
-    setQueuedCount(0);
+    setQueued([]);
 
     setSending(false);
     setStopping(false);
@@ -878,7 +875,7 @@ export function App() {
     setPermissions(undefined);
     setSwarm(null);
     setSwarmState("idle");
-    setQueuedCount(0);
+    setQueued([]);
 
     setSending(false);
     setStopping(false);
@@ -960,6 +957,27 @@ export function App() {
     clarifications.filter((c) => c.sessionId === sid).length +
     plans.filter((p) => p.sessionId === sid).length;
 
+  const actOnQueue = async (item: QueuedMessage, method: "turn/queueRemove" | "turn/queuePromote") => {
+    const client = clientRef.current;
+    if (!client || item.sessionId !== activeSessionRef.current || queueBusy || !activeCan(method)) return;
+    setQueueBusy(item.id);
+    try {
+      await client.request(method, { sessionId: item.sessionId, messageId: item.id });
+      const rev = auxiliary.current.queue;
+      const result = await client.request("turn/queueList", { sessionId: item.sessionId });
+      if (
+        clientRef.current === client &&
+        item.sessionId === activeSessionRef.current &&
+        rev === auxiliary.current.queue
+      )
+        setQueued(result.messages);
+    } catch (e) {
+      if (item.sessionId === activeSessionRef.current) setBannerError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setQueueBusy(null);
+    }
+  };
+
   const handleSend = async (mode: "normal" | "steer" | "queue" = "normal"): Promise<void> => {
     const client = clientRef.current;
     const targetInitial = activeSessionRef.current;
@@ -1036,7 +1054,7 @@ export function App() {
         activeSessionRef.current = targetSession;
         setActiveSessionId(targetSession);
         setPermissions(modeRes);
-        setQueuedCount(0);
+        setQueued([]);
         setSessions((prev) => {
           const filtered = prev.filter((s) => s.id !== res.session.id);
           return sortSessions([res.session, ...filtered]);
@@ -1888,6 +1906,50 @@ export function App() {
                         ))}
                       </div>
                     )}
+                    {queued.length > 0 && queued[0]?.sessionId === activeSessionId && (
+                      <details className="max-h-32 overflow-auto px-1 text-xs">
+                        <summary className="cursor-pointer py-1.5">
+                          {t("chat.queuedCount", { count: queued.length })}
+                        </summary>
+                        {queued.map((item) => (
+                          <div key={item.id} className="flex items-center gap-1 py-1">
+                            <div className="min-w-0 flex-1 whitespace-pre-wrap break-words">
+                              <div>{item.text}</div>
+                              {item.attachments?.map((a) => (
+                                <span key={a.resourceId}>{a.filename ?? a.mimeType} </span>
+                              ))}
+                              {item.paused && (
+                                <span className="text-warn">
+                                  {item.blockedReason
+                                    ? t("chat.queueBlocked", { reason: item.blockedReason })
+                                    : t("chat.queuePaused")}
+                                </span>
+                              )}
+                            </div>
+                            {item.paused && activeCan("turn/queuePromote") && (
+                              <button
+                                type="button"
+                                disabled={!connected || !!queueBusy}
+                                className="shrink-0 p-2"
+                                onClick={() => void actOnQueue(item, "turn/queuePromote")}
+                              >
+                                {t("chat.retry")}
+                              </button>
+                            )}
+                            {activeCan("turn/queueRemove") && (
+                              <button
+                                type="button"
+                                disabled={!connected || !!queueBusy}
+                                className="shrink-0 p-2"
+                                onClick={() => void actOnQueue(item, "turn/queueRemove")}
+                              >
+                                {t("chat.queueRemove")}
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </details>
+                    )}
                     {activeSessionId && draft.revision === null && connected && (
                       <button type="button" onClick={() => void drafts.refresh(activeSessionId)}>
                         {t("draft.retry")}
@@ -1931,11 +1993,6 @@ export function App() {
                       >
                         <Paperclip className="size-4" aria-hidden="true" />
                       </button>
-                      {queuedCount > 0 ? (
-                        <span className="mr-auto rounded-full bg-surface-2 px-2.5 py-0.5 text-xs text-muted tabular-nums">
-                          {t("chat.queuedCount", { count: queuedCount })}
-                        </span>
-                      ) : null}
                       {runningTurn !== null ? (
                         <>
                           <button

@@ -82,6 +82,7 @@ export interface SessionStore {
     now: number,
     expectedSteers: readonly QueuedMessage[],
     fn: (steers: QueuedMessage[], append: Append) => T,
+    blockedReason?: (msg: QueuedMessage) => string | undefined,
   ): { steers: QueuedMessage[]; result: T; summary: SummaryState } | undefined;
   fork<T>(
     input: {
@@ -134,7 +135,13 @@ export interface SessionStore {
     patch: { text?: string; mode?: QueueMode; now: number },
   ): QueuedMessage;
   removeQueuedMessage(sessionId: SessionId, messageId: QueuedMessageId): void;
-  removeQueuedMessageIfMatches(sessionId: SessionId, expected: QueuedMessage): boolean;
+  blockQueuedMessageIfMatches(sessionId: SessionId, expected: QueuedMessage, reason: string, now: number): boolean;
+  restoreQueuedDraft(
+    sessionId: SessionId,
+    messageId: QueuedMessageId,
+    updatedAt: number,
+    expectedRevision: number,
+  ): number;
   promoteQueuedMessage(
     sessionId: SessionId,
     messageId: QueuedMessageId,
@@ -151,7 +158,8 @@ const SUMMARY_COLUMNS =
   "parent_session_id, kind, agent_role, delegation_depth, " +
   "worktree_id, worktree_path, worktree_branch, worktree_base_branch, worktree_inherited, " +
   "archived_at, pinned, tags_json, executor_json";
-const QUEUE_COLUMNS = "id, session_id, mode, position, text, attachments_json, paused, created_at, updated_at";
+const QUEUE_COLUMNS =
+  "id, session_id, mode, position, text, attachments_json, paused, blocked_reason, created_at, updated_at";
 
 const summaryRow = z.object({
   session_id: z.custom<SessionId>((value) => isId("ses", value)),
@@ -188,6 +196,7 @@ const queueRow = z.object({
   text: z.string(),
   attachments_json: z.string().nullable().optional(),
   paused: z.number().int().optional(),
+  blocked_reason: z.string().nullable(),
   created_at: z.number(),
   updated_at: z.number(),
 });
@@ -284,6 +293,7 @@ function toQueuedMessage(raw: Record<string, unknown>): QueuedMessage {
     text: row.text,
     ...(attachments === undefined ? {} : { attachments }),
     ...(row.paused === 1 ? { paused: true } : {}),
+    ...(row.blocked_reason !== null ? { blockedReason: row.blocked_reason } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -394,7 +404,10 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
     "UPDATE sessions_queued_message SET text = ?, mode = ?, position = ?, updated_at = ? WHERE session_id = ? AND id = ?",
   );
   const promoteQueueStmt = storage.prepare(
-    "UPDATE sessions_queued_message SET text = ?, mode = ?, position = ?, paused = 0, updated_at = ? WHERE session_id = ? AND id = ?",
+    "UPDATE sessions_queued_message SET text = ?, mode = ?, position = ?, paused = 0, blocked_reason = NULL, updated_at = ? WHERE session_id = ? AND id = ?",
+  );
+  const blockQueueItem = storage.prepare(
+    "UPDATE sessions_queued_message SET paused=1,blocked_reason=?,updated_at=MAX(updated_at+1,?) WHERE session_id=? AND id=?",
   );
   const pauseQueueStmt = storage.prepare(
     "UPDATE sessions_queued_message SET paused = 1 WHERE session_id = ? AND paused = 0",
@@ -541,7 +554,7 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
       }
       return { result: written.result, summary: written.summary };
     },
-    writeAndDrainSteer(sessionId, now, expectedSteers, fn) {
+    writeAndDrainSteer(sessionId, now, expectedSteers, fn, blockedReason) {
       if (expectedSteers.length === 0) return undefined;
       const expectedById = new Map<QueuedMessageId, QueuedMessage>();
       for (const item of expectedSteers) {
@@ -558,7 +571,9 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
         }
         if (matched.length === 0) return undefined;
         for (const item of matched) {
-          deleteQueueItem.run(sessionId, item.id);
+          const reason = blockedReason?.(item);
+          if (reason !== undefined) blockQueueItem.run(reason, now, sessionId, item.id);
+          else deleteQueueItem.run(sessionId, item.id);
         }
         const appended = appendAfter(sessionId, now, lastSeq(sessionId), summary(sessionId), (append) =>
           fn(matched, append),
@@ -769,13 +784,32 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
         });
       }
     },
-    removeQueuedMessageIfMatches(sessionId, expected) {
+    restoreQueuedDraft(sessionId, messageId, updatedAt, expectedRevision) {
+      return storage.transaction(() => {
+        const row = selectQueueById.get(sessionId, messageId);
+        if (!row || row.updated_at !== updatedAt || row.paused !== 1)
+          throw new SokamiError(QueueErrorCode.notFound, "The paused message has changed");
+        const current = readDraft("session", sessionId);
+        if (
+          current.revision !== expectedRevision ||
+          current.text ||
+          current.attachments?.length ||
+          current.quotes?.length
+        )
+          throw new SokamiError("draft.conflict", "Save or clear the current draft first");
+        const msg = toQueuedMessage(row);
+        upsertDraft.run("session", sessionId, msg.text, JSON.stringify(msg.attachments ?? []), "[]");
+        deleteQueueItem.run(sessionId, messageId);
+        return current.revision + 1;
+      });
+    },
+    blockQueuedMessageIfMatches(sessionId, expected, reason, now) {
       return storage.transaction(() => {
         const raw = selectQueueById.get(sessionId, expected.id);
         if (raw === undefined) return false;
         const live = toQueuedMessage(raw);
         if (!queuedMessageMatchesVersion(live, expected)) return false;
-        const result = deleteQueueItem.run(sessionId, expected.id);
+        const result = blockQueueItem.run(reason, now, sessionId, expected.id);
         return Number(result.changes) > 0;
       });
     },

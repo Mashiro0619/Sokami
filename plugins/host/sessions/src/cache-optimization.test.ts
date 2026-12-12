@@ -27,6 +27,7 @@ import { draftRevision } from "./migrations/0009-draft-revision.ts";
 import { draftQuotes } from "./migrations/0010-draft-quotes.ts";
 import { recoveryIndex } from "./migrations/0011-recovery-index.ts";
 import { historyPages } from "./migrations/0012-history-pages.ts";
+import { queueBlocked } from "./migrations/0013-queue-blocked.ts";
 import { createSessionStore } from "./store.ts";
 
 function baseRequest(overrides: Partial<ModelRequest> = {}): ModelRequest {
@@ -251,6 +252,7 @@ test("precomputeWarmCompaction runs without writing events and runSessionCompact
     draftQuotes,
     recoveryIndex,
     historyPages,
+    queueBlocked,
   ]);
   const store = createSessionStore(ctx.storage);
   const providerId = newId("mpr", 1);
@@ -431,6 +433,7 @@ test("store.fork strips inherited session.forked/worktree/meta_updated, projects
     draftQuotes,
     recoveryIndex,
     historyPages,
+    queueBlocked,
   ]);
   const store = createSessionStore(ctx.storage);
   const parentId = newId("ses", 10);

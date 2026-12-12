@@ -630,6 +630,7 @@ test("session, turn and draft methods are registered; only delete, compact, setE
     "turn/queueList",
     "turn/queuePromote",
     "turn/queueRemove",
+    "turn/queueRestoreDraft",
     "turn/queueUpdate",
     "turn/retry",
     "turn/start",

@@ -1911,49 +1911,55 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       if (checked.length === 0) continue;
 
       const time = now();
-      const drained = store.writeAndDrainSteer(entry.sessionId, time, checked, (steers, append) => {
-        const userEvents: EventOf<"user.message">[] = [];
-        for (const msg of steers) {
-          const verdict = verdictCache.get(queuedMessageVersionKey(msg));
-          if (verdict === undefined || verdict.blockReason !== undefined) continue;
-          if (msg.attachments?.length) {
-            options.getResources?.()?.attachToSession(
-              msg.attachments.map((a) => a.resourceId),
-              entry.sessionId,
+      const drained = store.writeAndDrainSteer(
+        entry.sessionId,
+        time,
+        checked,
+        (steers, append) => {
+          const userEvents: EventOf<"user.message">[] = [];
+          for (const msg of steers) {
+            const verdict = verdictCache.get(queuedMessageVersionKey(msg));
+            if (verdict === undefined || verdict.blockReason !== undefined) continue;
+            if (msg.attachments?.length) {
+              options.getResources?.()?.attachToSession(
+                msg.attachments.map((a) => a.resourceId),
+                entry.sessionId,
+              );
+            }
+            const snapshots = extractSessionMentions(msg.text, entry.sessionId);
+            for (const snap of snapshots) {
+              append({
+                type: "context.message",
+                turnId,
+                body: { itemId: newId("itm", time), source: "session-reference", text: snap },
+              });
+            }
+            for (const hc of verdict.extraContexts) {
+              append({
+                type: "context.message",
+                turnId,
+                body: { itemId: newId("itm", time), source: hc.source, text: hc.text },
+              });
+            }
+            userEvents.push(
+              append({
+                type: "user.message",
+                turnId,
+                body: {
+                  itemId: newId("itm", time),
+                  text: msg.text,
+                  ...(msg.attachments !== undefined && msg.attachments.length > 0
+                    ? { attachments: msg.attachments }
+                    : {}),
+                  delivery: "steer",
+                },
+              }),
             );
           }
-          const snapshots = extractSessionMentions(msg.text, entry.sessionId);
-          for (const snap of snapshots) {
-            append({
-              type: "context.message",
-              turnId,
-              body: { itemId: newId("itm", time), source: "session-reference", text: snap },
-            });
-          }
-          for (const hc of verdict.extraContexts) {
-            append({
-              type: "context.message",
-              turnId,
-              body: { itemId: newId("itm", time), source: hc.source, text: hc.text },
-            });
-          }
-          userEvents.push(
-            append({
-              type: "user.message",
-              turnId,
-              body: {
-                itemId: newId("itm", time),
-                text: msg.text,
-                ...(msg.attachments !== undefined && msg.attachments.length > 0
-                  ? { attachments: msg.attachments }
-                  : {}),
-                delivery: "steer",
-              },
-            }),
-          );
-        }
-        return userEvents;
-      });
+          return userEvents;
+        },
+        (msg) => verdictCache.get(queuedMessageVersionKey(msg))?.blockReason,
+      );
       if (drained === undefined) {
         if (store.listQueue(entry.sessionId, "steer", { excludePaused: true }).length === 0) break;
         continue;

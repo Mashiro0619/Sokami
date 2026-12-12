@@ -8,7 +8,13 @@ import type {} from "@sokami/desktop-conversation";
 import type { ModelsState, ResolvedSelection } from "@sokami/desktop-models";
 import type { CurrentState, PanesState, Target } from "@sokami/desktop-sessions";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
-import type { QueueMode, SessionLimits, SessionSummary, UserAttachment } from "@sokami/host-sessions/protocol";
+import type {
+  QueuedMessage,
+  QueueMode,
+  SessionLimits,
+  SessionSummary,
+  UserAttachment,
+} from "@sokami/host-sessions/protocol";
 import type { Source } from "@sokami/store";
 import type { ReadTextPage } from "@sokami/ui-desktop/lib/text-pages";
 import type { MentionResults } from "./components/mention-popover.tsx";
@@ -43,6 +49,7 @@ export interface ComposerInjected {
   onEnqueue(target: Target, mode?: QueueMode): void;
   onUpdateQueued(sessionId: SessionId, messageId: QueuedMessageId, text: string): Promise<boolean>;
   onRemoveQueued(sessionId: SessionId, messageId: QueuedMessageId): void;
+  onRestoreQueued(message: QueuedMessage): Promise<void>;
   onPromoteQueued(sessionId: SessionId, messageId: QueuedMessageId, mode?: QueueMode): void;
   onStop(target: Target): void;
   onDismissError(target: Target): void;

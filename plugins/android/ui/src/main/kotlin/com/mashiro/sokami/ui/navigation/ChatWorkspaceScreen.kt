@@ -851,8 +851,8 @@ private fun ChatComposerSliceSlot(
             onRemoveAttachment = onRemoveAttachment,
             onChangePermissionMode = onChangePermissionMode,
             onOpenContextInspector = onOpenContextInspector,
-            onPromoteQueued = { id -> scope.launch { activeBackend.promoteQueuedMessage(id, QueueMode.STEER) } },
-            onRemoveQueued = { id -> scope.launch { activeBackend.removeQueuedMessage(id) } },
+            onPromoteQueued = { id -> activeBackend.promoteQueuedMessage(id, QueueMode.STEER) },
+            onRemoveQueued = { id -> activeBackend.removeQueuedMessage(id) },
             onToggleVoiceInput = onToggleVoiceInput,
             onDraftChanged = onDraftChanged,
         )

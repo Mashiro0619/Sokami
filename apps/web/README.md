@@ -1,5 +1,7 @@
 # `@sokami/app-web`
 
+待发消息可展开查看原文、附件与暂停原因。Hook 拦截时保留队列条目，不改写输入框。确认后可以重试或移除，实际可选操作以当前会话权限为准。
+
 轻量、响应式的 Sokami 浏览器 Web 端，复用 `@sokami/rpc/browser` 与桌面端完全一致的 JSON-RPC 2.0 协议连接桌面 Host 或无界面守护进程（`apps/host/src/headless.ts`）。
 
 ## 能力

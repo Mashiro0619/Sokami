@@ -515,6 +515,7 @@ export function Composer(props: ComposerProps) {
             t={t}
             onUpdate={props.onUpdateQueued}
             onRemove={props.onRemoveQueued}
+            onRestore={props.onRestoreQueued}
             onPromote={props.onPromoteQueued}
           />
         ) : null}

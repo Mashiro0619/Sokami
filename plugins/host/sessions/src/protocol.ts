@@ -280,6 +280,8 @@ export interface QueuedMessage {
   attachments?: UserAttachment[];
   /** True when retained after an interrupted/failed/restarted turn; excluded from automatic dequeue until manually promoted. */
   paused?: boolean;
+  /** Last hook rejection. Editing retains the pause until an explicit retry. */
+  blockedReason?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -633,6 +635,7 @@ export const SESSION_ACTIONS = {
   "turn/queueRemove": "drive",
   "turn/queuePromote": "drive",
   "turn/queueUpdate": "local",
+  "turn/queueRestoreDraft": "local",
 } as const satisfies Partial<Record<keyof Methods, "metadata" | "drive" | "native" | "local">>;
 
 export type SessionAction = keyof typeof SESSION_ACTIONS;
@@ -752,6 +755,10 @@ declare module "@sokami/contracts" {
       params: { sessionId: SessionId; messageId: QueuedMessageId; text?: string; mode?: QueueMode };
       result: { message: QueuedMessage };
     };
+    "turn/queueRestoreDraft": {
+      params: { sessionId: SessionId; messageId: QueuedMessageId; updatedAt: number; expectedRevision: number };
+      result: { revision: number };
+    };
     "turn/queueRemove": {
       params: { sessionId: SessionId; messageId: QueuedMessageId };
       result: Record<string, never>;
@@ -779,7 +786,7 @@ declare module "@sokami/contracts" {
     "session/removed": { sessionId: SessionId };
     /** Pending steer/queue items changed for a session. */
     "session/queueUpdated": { sessionId: SessionId; messages: QueuedMessage[] };
-    /** A pending steer/queue item was blocked by a `UserPromptSubmit` hook and removed so the UI can warn / restore it. */
+    /** The hook rejected a message. It remains paused in the queue, separate from any draft. */
     "session/queueBlocked": {
       sessionId: SessionId;
       messageId: QueuedMessageId;

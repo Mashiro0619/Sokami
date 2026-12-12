@@ -602,85 +602,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   host.onNotification("session/queueUpdated", ({ sessionId, messages }) => {
     store.actions.setSessionQueue(sessionId, messages);
   });
-  host.onNotification("session/queueBlocked", ({ sessionId, text: blockedText, attachments: blockedAtts, reason }) => {
-    const target: Target = { kind: "session", sessionId };
-    const key = placeKey(target);
-    const hasBlocked = blockedText !== "" || (blockedAtts?.length ?? 0) > 0;
-    if (!hasBlocked) {
-      toast.warning(i18n.t("composer.queue.blockedByHook", { reason }));
-      return;
-    }
-    const hydrateBlocked = (): void => {
-      if (blockedAtts === undefined) return;
-      for (const att of blockedAtts) {
-        if (att.kind === "image") hydrateThumbnail(att.resourceId);
-      }
-    };
-    const restoreIntoLoaded = (): boolean => {
-      const latest = store.getSnapshot();
-      const currentText = latest.places[key]?.text ?? "";
-      const currentAtts = latest.attachmentsByPlace[key] ?? [];
-      if (currentText.trim() !== "" || currentAtts.length > 0) return false;
-      store.actions.ensure(target);
-      if (blockedText !== "") drafts.change(target, blockedText, false);
-      if (blockedAtts !== undefined && blockedAtts.length > 0) {
-        store.actions.setAttachments(key, blockedAtts);
-        hydrateBlocked();
-      }
-      drafts.save(target);
-      return true;
-    };
-    if (store.getSnapshot().places[key]?.loaded === true) {
-      toast.warning(
-        i18n.t(restoreIntoLoaded() ? "composer.queue.blockedRestored" : "composer.queue.blockedByHook", { reason }),
-      );
-      return;
-    }
-    void host
-      .request("draft/get", { target })
-      .then(async (disk) => {
-        const latest = store.getSnapshot();
-        if (latest.places[key]?.loaded === true) {
-          toast.warning(
-            i18n.t(restoreIntoLoaded() ? "composer.queue.blockedRestored" : "composer.queue.blockedByHook", { reason }),
-          );
-          return;
-        }
-        const localText = latest.places[key]?.text ?? "";
-        const localAtts = latest.attachmentsByPlace[key] ?? [];
-        const diskEmpty = disk.text.trim() === "" && (disk.attachments?.length ?? 0) === 0;
-        const localEmpty = localText.trim() === "" && localAtts.length === 0;
-        if (!diskEmpty || !localEmpty) {
-          toast.warning(i18n.t("composer.queue.blockedByHook", { reason }));
-          return;
-        }
-        const saved = await host.request("draft/set", {
-          target,
-          expectedRevision: disk.revision,
-          text: blockedText,
-          ...(blockedAtts !== undefined && blockedAtts.length > 0 ? { attachments: [...blockedAtts] } : {}),
-        });
-        const after = store.getSnapshot();
-        if (
-          after.places[key]?.loaded === true &&
-          (after.places[key]?.text ?? "").trim() === "" &&
-          (after.attachmentsByPlace[key]?.length ?? 0) === 0
-        ) {
-          store.actions.saved(key, blockedText, saved.revision);
-          if (blockedText !== "") {
-            store.actions.setText(key, blockedText);
-          }
-          if (blockedAtts !== undefined && blockedAtts.length > 0) {
-            store.actions.setAttachments(key, blockedAtts);
-            store.actions.attachmentsSaved(key, blockedAtts);
-            hydrateBlocked();
-          }
-        }
-        toast.warning(i18n.t("composer.queue.blockedRestored", { reason }));
-      })
-      .catch(() => {
-        toast.warning(i18n.t("composer.queue.blockedByHook", { reason }));
-      });
+  host.onNotification("session/queueBlocked", ({ reason }) => {
+    toast.warning(i18n.t("composer.queue.blockedByHook", { reason }));
   });
   // A deleted session takes its draft and queue mirror with it.
   ctx.effect(() =>
@@ -762,6 +685,38 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onSend: (target) => void flow.send(target),
         onEnqueue: (target, mode) => void flow.enqueue(mode, target),
         onUpdateQueued: flow.updateQueued,
+        onRestoreQueued: async (message) => {
+          const sessionId = message.sessionId;
+          const key = placeKey({ kind: "session", sessionId });
+          const snap = store.getSnapshot(),
+            place = snap.places[key];
+          if (
+            !place?.loaded ||
+            place.conflict ||
+            place.sending ||
+            place.saving ||
+            place.text ||
+            place.staging?.length ||
+            snap.attachmentsByPlace[key]?.length ||
+            snap.quotesByPlace[key]?.length
+          ) {
+            toast.warning(i18n.t("composer.queue.needsEmptyDraft"));
+            return;
+          }
+          try {
+            const { revision } = await host.request("turn/queueRestoreDraft", {
+              sessionId,
+              messageId: message.id,
+              updatedAt: message.updatedAt,
+              expectedRevision: place.revision,
+            });
+            drafts.updated(sessionId, revision);
+          } catch (error) {
+            logger.warn("could not restore paused message", { sessionId, error });
+            toast.warning(i18n.t("composer.queue.restoreFailed"));
+            await flow.refreshQueue(sessionId);
+          }
+        },
         onRemoveQueued: (sessionId, messageId) => void flow.removeQueued(sessionId, messageId),
         onPromoteQueued: (sessionId, messageId, mode) => void flow.promoteQueued(sessionId, messageId, mode),
         onStop: (target) => void flow.stop(target),

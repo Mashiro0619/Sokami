@@ -478,6 +478,16 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
       }),
     }),
   });
+  rpc.method("turn/queueRestoreDraft", {
+    params: z.strictObject({
+      sessionId,
+      messageId: queuedMessageId,
+      updatedAt: z.number().int().nonnegative(),
+      expectedRevision: z.number().int().nonnegative(),
+    }),
+    handler: ({ sessionId, messageId, updatedAt, expectedRevision }) =>
+      sessions.restoreQueuedDraft(sessionId, messageId, updatedAt, expectedRevision),
+  });
   rpc.method("turn/queueRemove", {
     params: turnQueueRemoveSchema,
     allowRemote: true,

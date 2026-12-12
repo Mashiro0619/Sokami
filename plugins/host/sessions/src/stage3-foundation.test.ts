@@ -26,6 +26,7 @@ import { draftRevision } from "./migrations/0009-draft-revision.ts";
 import { draftQuotes } from "./migrations/0010-draft-quotes.ts";
 import { recoveryIndex } from "./migrations/0011-recovery-index.ts";
 import { historyPages } from "./migrations/0012-history-pages.ts";
+import { queueBlocked } from "./migrations/0013-queue-blocked.ts";
 import { sessionCreateSchema } from "./rpc.ts";
 import { createTurnRunner } from "./run-turn.ts";
 import { SessionService } from "./service.ts";
@@ -68,6 +69,7 @@ test("worktree ownership migration recovers known borrowers and refuses uncertai
     db.exec(draftQuotes.sql);
     db.exec(recoveryIndex.sql);
     db.exec(historyPages.sql);
+    db.exec(queueBlocked.sql);
     const draft = db.prepare("SELECT * FROM sessions_draft WHERE target_id='owner'").get();
     assert.equal(draft?.revision, 5);
     assert.equal(draft?.text, "pending");
@@ -339,6 +341,7 @@ test("TurnRunner + SessionService enforce post-step subagent delivery, StopGate 
     draftQuotes,
     recoveryIndex,
     historyPages,
+    queueBlocked,
   ]);
   const store = createSessionStore(ctx.storage);
 
@@ -545,6 +548,7 @@ test("SessionService drains steer enqueued during onTurnFinishing, allows enqueu
     draftQuotes,
     recoveryIndex,
     historyPages,
+    queueBlocked,
   ]);
   const store = createSessionStore(ctx.storage);
 
@@ -760,6 +764,7 @@ test("auto-started steer keeps Step 1 tools enabled, blocked steer does not drop
     draftQuotes,
     recoveryIndex,
     historyPages,
+    queueBlocked,
   ]);
   const store = createSessionStore(ctx.storage);
 
@@ -967,6 +972,25 @@ test("auto-started steer keeps Step 1 tools enabled, blocked steer does not drop
     assert.equal(s2Assistant.length, 1);
     assert.equal(s2Assistant[0]?.body.output.outcome, "completed");
     assert.deepEqual(s2Assistant[0]?.body.output.blocks, [{ type: "text", text: "reply:T1" }]);
+    const blocked = sessions.listQueue(s2.id)[0];
+    assert.ok(blocked?.paused);
+    assert.equal(blocked.blockedReason, "policy");
+    assert.equal(blocked.text, "blocked-steer");
+    const target = { kind: "session" as const, sessionId: s2.id };
+    sessions.setDraft(target, "own text", 0);
+    assert.throws(() => sessions.restoreQueuedDraft(s2.id, blocked.id, blocked.updatedAt, 1), /clear/);
+    assert.equal(sessions.getDraftRecord(target).text, "own text");
+    sessions.setDraft(target, "", 1);
+    const reopened = createSessionStore(ctx.storage);
+    assert.deepEqual(reopened.listQueue(s2.id), [blocked]);
+    assert.equal(reopened.peekNextQueued(s2.id), undefined);
+    sessions.updateQueue(s2.id, blocked.id, { text: "edited" });
+    assert.throws(() => sessions.restoreQueuedDraft(s2.id, blocked.id, blocked.updatedAt, 2), /changed/);
+    const edited = sessions.listQueue(s2.id)[0];
+    assert.ok(edited?.paused);
+    sessions.restoreQueuedDraft(s2.id, blocked.id, edited.updatedAt, 2);
+    assert.equal(sessions.listQueue(s2.id).length, 0);
+    assert.equal(sessions.getDraftRecord(target).text, "edited");
 
     // 3. Mid-turn steer preemption whose steer gets blocked resumes via `beginNextStep` instead of empty completed turn.
     mode = "mid-turn-blocked-steer";
@@ -979,6 +1003,7 @@ test("auto-started steer keeps Step 1 tools enabled, blocked steer does not drop
     sessions.enqueueTurn(s3.id, { text: "blocked-steer", mode: "steer" });
     await new Promise((r) => setTimeout(r, 200));
     const s3Assistant = store.events(s3.id).filter((e) => e.type === "assistant.message");
+    assert.equal(sessions.listQueue(s3.id)[0]?.blockedReason, "policy");
     assert.equal(
       s3Assistant.some((e) => e.body.output.outcome === "completed" && e.body.output.blocks[0]?.type === "text"),
       true,

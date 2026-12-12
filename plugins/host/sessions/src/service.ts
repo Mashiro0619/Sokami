@@ -2657,7 +2657,7 @@ export class SessionService extends Service {
           if (attemptController.signal.aborted) continue;
 
           if (evaluated.blockReason !== undefined) {
-            if (store.removeQueuedMessageIfMatches(sessionId, target)) {
+            if (store.blockQueuedMessageIfMatches(sessionId, target, evaluated.blockReason, this.parts.now())) {
               rpc.notify("session/queueUpdated", { sessionId, messages: store.listQueue(sessionId) });
               rpc.notify("session/queueBlocked", {
                 sessionId,
@@ -3138,6 +3138,16 @@ export class SessionService extends Service {
     rpc.notify("session/queueUpdated", { sessionId, messages: store.listQueue(sessionId) });
     if (updated.mode === "steer" && updated.paused !== true) runner.notifySteer(sessionId);
     return updated;
+  }
+
+  restoreQueuedDraft(sessionId: SessionId, messageId: QueuedMessageId, updatedAt: number, expectedRevision: number) {
+    this.assertSessionWritable(sessionId, true);
+    const { store, rpc } = this.parts;
+    store.requireSummary(sessionId);
+    const revision = store.restoreQueuedDraft(sessionId, messageId, updatedAt, expectedRevision);
+    rpc.notify("draft/updated", { sessionId, revision });
+    rpc.notify("session/queueUpdated", { sessionId, messages: store.listQueue(sessionId) });
+    return { revision };
   }
 
   removeQueue(sessionId: SessionId, messageId: QueuedMessageId): void {
