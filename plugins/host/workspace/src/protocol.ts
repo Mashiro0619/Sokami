@@ -118,6 +118,11 @@ export type WorkspaceErrorCode = (typeof WorkspaceErrorCode)[keyof typeof Worksp
 
 declare module "@sokami/contracts" {
   interface Methods {
+    /** Local renderer snapshots only. Claims keep worktree cleanup from deleting unsaved or recoverable files. */
+    "workspace/setDocumentClaims": {
+      params: { owner: string; paths: string[]; recovery: boolean };
+      result: Record<string, never>;
+    };
     "workspace/list": {
       params: { projectId?: ProjectId | null; sessionId?: SessionId; relPath?: string; showHidden?: boolean };
       result: WorkspaceListResult;

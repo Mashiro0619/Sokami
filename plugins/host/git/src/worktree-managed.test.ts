@@ -72,6 +72,19 @@ describe("host-git managed worktrees", () => {
       assert.deepEqual(released, [false, false]);
       assert.ok(existsSync(created.path));
       off();
+      let checks = 0;
+      const release = ctx.on("git/prepareWorktreeRemoval", ({ onCheck, block }) => {
+        onCheck(() => {
+          if (++checks === 2) block("late edit");
+        });
+      });
+      await assert.rejects(
+        () => service.cleanupManagedWorktree(projectId, { path: created.path, force: true }),
+        /late edit/,
+      );
+      assert.equal(checks, 2);
+      assert.ok(existsSync(created.path));
+      release();
 
       // 2. Rejects arbitrary outside `cwd` override!
       await assert.rejects(() => service.status(projectId, outside), /neither the project root nor a registered/);

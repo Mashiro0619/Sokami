@@ -52,6 +52,7 @@ export interface HubOptions {
   readonly started: Promise<readonly string[]>;
   readonly closing: AbortSignal;
   readonly logger: HubLogger;
+  readonly onDisconnected?: (connection: ConnectionId, origin: ConnectionOrigin) => void;
 }
 
 interface Client {
@@ -169,6 +170,7 @@ export class RpcHub {
       created.controllers.clear();
       created.topics.clear();
       this.clients.delete(id);
+      this.options.onDisconnected?.(id, origin);
       this.options.logger.info("client disconnected", { connection: id, origin });
     });
     return id;

@@ -7,11 +7,29 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { Context } from "@deepseek-ai/cordis";
 import { newId, type ProjectId, type SessionId } from "@sokami/contracts";
+import type { ConnectionId } from "@sokami/host-rpc";
 import { isPathWithinRoot, validateAndResolvePath } from "../../tools/src/path-guard.ts";
+import { DocumentClaims } from "./document-claims.ts";
 import { scoreFileMatch } from "./find-files.ts";
 import { type WorkspaceChangedNotification, WorkspaceErrorCode } from "./protocol.ts";
 import { WorkspaceService } from "./service.ts";
 import { createWatchManager } from "./watcher.ts";
+
+test("working copy claims survive transport loss, reconnect and deferred local recovery", () => {
+  const claims = new DocumentClaims();
+  const original = "client1" as ConnectionId,
+    restored = "client2" as ConnectionId;
+  const contains = (path: string) => path.startsWith("F:/tree/");
+  claims.update(original, { owner: "owner", paths: ["F:/tree/a", "F:/other/b"], recovery: false });
+  assert.deepEqual(claims.blockers(contains), ["unsaved editor (F:/tree/a)"]);
+  claims.disconnect(original);
+  assert.deepEqual(claims.blockers(contains), ["offline editor (F:/tree/a)"]);
+  claims.update(restored, { owner: "owner", paths: ["F:/tree/a"], recovery: true });
+  claims.disconnect(original);
+  assert.deepEqual(claims.blockers(contains), ["pending recovery (F:/tree/a)"]);
+  claims.update(restored, { owner: "owner", paths: [], recovery: true });
+  assert.deepEqual(claims.blockers(contains), []);
+});
 
 function makeHarness(maxReadBytes?: number) {
   const root = mkdtempSync(join(tmpdir(), "sokami-workspace-test-"));

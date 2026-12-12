@@ -3,7 +3,7 @@
 import type { Context } from "@deepseek-ai/cordis";
 import type { Transport } from "@sokami/rpc";
 import { createConnection } from "@sokami/rpc/node";
-import { RpcHub } from "./hub.ts";
+import { type ConnectionId, type ConnectionOrigin, RpcHub } from "./hub.ts";
 import { RpcService } from "./service.ts";
 
 export type { ConnectionId, ConnectionOrigin, RpcCall } from "./hub.ts";
@@ -12,6 +12,9 @@ export type { MethodDefinition, RpcService } from "./service.ts";
 declare module "@deepseek-ai/cordis" {
   interface Context {
     rpc: RpcService;
+  }
+  interface Events {
+    "rpc/disconnected"(connection: ConnectionId, origin: ConnectionOrigin): void;
   }
 }
 
@@ -36,6 +39,7 @@ export function apply(ctx: Context, link: RpcLink): void {
     started: link.started,
     closing: link.closing,
     logger: ctx.logger,
+    onDisconnected: (connection, origin) => ctx.emit("rpc/disconnected", connection, origin),
   });
   ctx.effect(() => {
     const off = link.onClient((transport) => {

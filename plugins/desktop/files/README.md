@@ -1,5 +1,7 @@
 # @sokami/desktop-files
 
+工作副本脏状态变化和重连时，通过 `workspace/setDocumentClaims` 更新 Host 的工作树占用。IndexedDB 的路径索引允许只读出待恢复文件身份，不必解码全部正文。延后处理的副本继续占用相应工作树，恢复、导出或明确丢弃后释放原记录。
+
 项目文件树（按需展开 + 快速筛选）与 CodeMirror 6 轻量代码编辑器，提供 `ctx.files`。
 
 - 依赖服务：`host`、`slots`、`panel`、`composer`、`projects`、`native`、`commands`、`i18n`。

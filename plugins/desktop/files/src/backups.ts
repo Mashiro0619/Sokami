@@ -21,8 +21,14 @@ export type BackupRecord = z.output<typeof recordSchema>;
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open("sokami-work-copies", 1);
-    request.onupgradeneeded = () => request.result.createObjectStore("documents");
+    const request = indexedDB.open("sokami-work-copies", 2);
+    request.onupgradeneeded = (event) => {
+      const store =
+        event.oldVersion === 0
+          ? request.result.createObjectStore("documents")
+          : request.transaction?.objectStore("documents");
+      store?.createIndex("path", "path");
+    };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
@@ -41,9 +47,29 @@ function transaction<T>(
   });
 }
 
+/** Read the index keys without deserializing any potentially large editor buffers. */
+function backupPaths(db: IDBDatabase) {
+  return new Promise<Map<string, string>>((resolve, reject) => {
+    const paths = new Map<string, string>();
+    const tx = db.transaction("documents", "readonly");
+    const request = tx.objectStore("documents").index("path").openKeyCursor();
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return;
+      if (typeof cursor.primaryKey === "string" && typeof cursor.key === "string")
+        paths.set(cursor.primaryKey, cursor.key);
+      cursor.continue();
+    };
+    tx.oncomplete = () => resolve(paths);
+    tx.onabort = () => reject(tx.error ?? new Error("Could not read recovery paths"));
+  });
+}
+
 export class DocumentBackups {
   readonly recovery = createStore<BackupRecord | null>(null);
-  private readonly owner = crypto.randomUUID();
+  readonly owner = crypto.randomUUID();
+  private readonly claimed = new Map<string, Map<string, string>>();
+  private readonly onClaims: (owner: string, paths: string[]) => void;
   private readonly released = Promise.withResolvers<void>();
   private readonly queued = new Map<WorkingCopy, ReturnType<typeof setTimeout>>();
   private readonly tasks = new Set<Promise<void>>();
@@ -52,7 +78,8 @@ export class DocumentBackups {
   private readonly keys: string[] = [];
   private disposed = false;
 
-  constructor(report: (error: unknown) => void) {
+  constructor(report: (error: unknown) => void, onClaims: (owner: string, paths: string[]) => void) {
+    this.onClaims = onClaims;
     this.report = report;
     this.db = openDatabase();
     void this.recover().catch(report);
@@ -71,18 +98,30 @@ export class DocumentBackups {
   private async recover() {
     const db = await this.db;
     if (!(await this.lock(this.owner))) throw new Error("Cannot acquire the editor backup lock");
-    const owners = new Map<string, string[]>();
-    const keys = await transaction(db, "readonly", (store) => store.getAllKeys());
-    for (const key of keys) {
-      if (typeof key !== "string") continue;
+    const owners = new Map<string, Map<string, string>>();
+    const paths = await backupPaths(db);
+    for (const [key, path] of paths) {
       const owner = key.slice(0, 36);
       if (owner === this.owner) continue;
-      const list = owners.get(owner) ?? [];
-      list.push(key);
-      owners.set(owner, list);
+      const files = owners.get(owner) ?? new Map<string, string>();
+      files.set(key, path);
+      owners.set(owner, files);
     }
-    for (const [owner, list] of owners) if (await this.lock(owner)) this.keys.push(...list);
+    for (const [owner, files] of owners) {
+      if (!(await this.lock(owner))) continue;
+      this.claimed.set(owner, files);
+      this.keys.push(...files.keys());
+      this.onClaims(owner, [...files.values()]);
+    }
     await this.showNext();
+  }
+  reportClaims() {
+    for (const [owner, files] of this.claimed) this.onClaims(owner, [...files.values()]);
+  }
+  private releaseClaim(key: string) {
+    const owner = key.slice(0, 36);
+    const files = this.claimed.get(owner);
+    if (files?.delete(key)) this.onClaims(owner, [...files.values()]);
   }
   private async showNext() {
     while (this.keys.length && !this.disposed) {
@@ -96,7 +135,7 @@ export class DocumentBackups {
           return;
         }
         this.report(row.error);
-      }
+      } else this.releaseClaim(key);
       this.keys.shift();
     }
     this.recovery.set(null);
@@ -104,7 +143,10 @@ export class DocumentBackups {
   async complete(remove: boolean) {
     const key = this.keys[0];
     if (key === undefined) return;
-    if (remove) await transaction(await this.db, "readwrite", (store) => store.delete(key));
+    if (remove) {
+      await transaction(await this.db, "readwrite", (store) => store.delete(key));
+      this.releaseClaim(key);
+    }
     this.keys.shift();
     await this.showNext();
   }

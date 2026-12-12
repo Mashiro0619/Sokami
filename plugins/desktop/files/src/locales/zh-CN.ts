@@ -24,6 +24,7 @@ export const zhCN = {
   "files.tree.menuReveal": "在资源管理器中显示",
   "files.tree.copiedPath": "已复制路径：{path}",
 
+  "files.editor.claimsFailed": "无法登记未保存文件。连接恢复前请勿清理工作树。",
   "files.editor.closeUnavailable": "无法通知主窗口保护未保存内容，请先手动保存。",
   "files.recovery.title": "发现未保存的代码",
   "files.recovery.message": "「{path}」上次关闭时仍有未保存内容。恢复只会打开本地工作副本。",

@@ -7,6 +7,7 @@ import type {} from "@sokami/host-rpc";
 import type { SessionService } from "@sokami/host-sessions";
 import type {} from "@sokami/host-tools";
 import { z } from "zod";
+import { DocumentClaims } from "./document-claims.ts";
 import { WorkspaceLimits } from "./protocol.ts";
 import { WorkspaceService } from "./service.ts";
 import { createWatchManager } from "./watcher.ts";
@@ -150,6 +151,24 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   ctx.on("projects/removed", (projectId) => service.dropProject(projectId));
   ctx.on("projects/relocated", (projectId) => service.dropProject(projectId));
 
+  const claims = new DocumentClaims();
+  ctx.on("rpc/disconnected", (connection) => claims.disconnect(connection));
+  ctx.on("git/prepareWorktreeRemoval", ({ contains, block, onCheck }) => {
+    onCheck(() => {
+      for (const reason of claims.blockers(contains)) block(reason);
+    });
+  });
+  ctx.rpc.method("workspace/setDocumentClaims", {
+    params: z.strictObject({
+      owner: z.uuid(),
+      paths: z.array(z.string().min(1).max(32767)).max(4096),
+      recovery: z.boolean(),
+    }),
+    handler: (params, call) => {
+      claims.update(call.connection, params);
+      return {};
+    },
+  });
   ctx.rpc.method("workspace/list", {
     params: listParamsSchema,
     handler: ({ projectId, sessionId, relPath, showHidden }) => service.list(projectId, relPath, showHidden, sessionId),

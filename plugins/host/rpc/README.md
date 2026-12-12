@@ -1,5 +1,7 @@
 # @sokami/host-rpc
 
+连接关闭后，Hub 取消尚在执行的 RPC、清除订阅并触发进程内事件 `rpc/disconnected(connection, origin)`。连接标识仅在本次 Host 运行期间有效，断线不能证明用户放弃了未保存内容。
+
 GUI 连接在 Host 一侧的全部管理：握手、方法的登记与分发、参数校验、错误的转换、通知与订阅。它提供 `ctx.rpc`，每个有 RPC 方法的 Host 插件都经它登记方法、发通知。
 
 - 依赖的服务：无。

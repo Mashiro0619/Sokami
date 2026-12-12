@@ -1,5 +1,7 @@
 # @sokami/host-workspace
 
+`workspace/setDocumentClaims` 接收本地窗口的未保存文件或待恢复文件路径，按工作副本所有者分别替换。连接中断时保留占用，重连后由窗口重报，明确清空才释放。Git 清理工作树时检查这些路径，发现未保存编辑、离线窗口或待恢复副本即停止清理。Host 只接收路径，文档正文留在本机窗口。
+
 工作区文件树列举、带乐观锁的安全文本读写、ripgrep 文件名快速搜索与浅层目录监听。
 
 - 依赖服务：`projects`、`tools`、`rpc`（可选接入 `sessions`，用于按 `sessionId` 解析 Git Worktree 与无项目独立会话 `<dataDir>/workspaces/<sessionId>` 根目录，后者在首次列举/写入/监听时自动创建）。

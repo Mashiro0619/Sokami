@@ -24,6 +24,7 @@ declare module "@deepseek-ai/cordis" {
       readonly ownerSessionId?: SessionId;
       contains(path: string): boolean;
       block(reason: string): void;
+      onCheck(fn: () => void): void;
       onRelease(fn: (removed: boolean) => void): void;
     }): void;
   }

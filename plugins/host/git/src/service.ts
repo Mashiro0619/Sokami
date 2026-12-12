@@ -1046,10 +1046,11 @@ export class GitService extends Service {
     projectId: ProjectId,
     path: string,
     ownerSessionId: SessionId | undefined,
-    task: (markRemoved: () => void) => Promise<T>,
+    task: (markRemoved: () => void, check: () => void) => Promise<T>,
   ): Promise<T> {
     const root = canonicalFsKey(path);
     const blockers: string[] = [];
+    const checks: Array<() => void> = [];
     const release: Array<(removed: boolean) => void> = [];
     let removed = false;
     let result: T;
@@ -1066,18 +1067,25 @@ export class GitService extends Service {
         block(reason) {
           blockers.push(reason);
         },
+        onCheck(fn) {
+          checks.push(fn);
+        },
         onRelease(fn) {
           release.push(fn);
         },
       });
-      if (blockers.length) {
-        throw new SokamiError(GitErrorCode.worktreeBusy, `Worktree is still in use by ${blockers.join(", ")}`, {
-          details: { path, blockers },
-        });
-      }
+      const check = () => {
+        for (const fn of checks) fn();
+        if (blockers.length) {
+          throw new SokamiError(GitErrorCode.worktreeBusy, `Worktree is still in use by ${blockers.join(", ")}`, {
+            details: { path, blockers },
+          });
+        }
+      };
+      check();
       result = await task(() => {
         removed = true;
-      });
+      }, check);
     } finally {
       for (const fn of release) {
         try {
@@ -1109,8 +1117,9 @@ export class GitService extends Service {
         throw new SokamiError(GitErrorCode.invalidArgs, "Cannot remove the main or active project repository worktree");
       }
 
-      await this.withRemovalLease(projectId, matched.path, undefined, async (markRemoved) => {
+      await this.withRemovalLease(projectId, matched.path, undefined, async (markRemoved, check) => {
         await stopFsmonitorDaemon(matched.path);
+        check();
         const args = force
           ? ["--git-dir", commonDir, "worktree", "remove", "--force", "--", matched.path]
           : ["--git-dir", commonDir, "worktree", "remove", "--", matched.path];
@@ -2369,7 +2378,7 @@ export class GitService extends Service {
         );
       }
 
-      return this.withRemovalLease(projectId, matched.path, input.ownerSessionId, async (markRemoved) => {
+      return this.withRemovalLease(projectId, matched.path, input.ownerSessionId, async (markRemoved, check) => {
         // Ancestor + leaf NTFS junction / symbolic link guard: never recursively delete through a symlink!
         await assertNoSymlinkBetween(poolRoot, matched.path);
         const lst = await lstat(matched.path).catch(() => null);
@@ -2413,6 +2422,7 @@ export class GitService extends Service {
 
         // Fast same-volume atomic rename into `<commonDir>/sokami-trash/` + async drain; fall back to `git worktree remove`.
         // Never trash a still-locked worktree directly, or `git worktree prune` will leave orphaned locked metadata.
+        check();
         const staged =
           unlockOk && lst !== null
             ? await stageWorktreeToTrash(commonDir, matched.path, basename(matched.path))
@@ -2422,6 +2432,7 @@ export class GitService extends Service {
             input.force === true
               ? ["--git-dir", commonDir, "worktree", "remove", "--force", "--force", "--", matched.path]
               : ["--git-dir", commonDir, "worktree", "remove", "--", matched.path];
+          check();
           const remRes = await runGit(removeArgs, { cwd: commonDir, timeoutMs: 60_000 });
           if (remRes.code !== 0) {
             throw new SokamiError(GitErrorCode.commandFailed, cleanGitErr(remRes.stderr, "git worktree remove failed"));

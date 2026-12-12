@@ -75,7 +75,14 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     logger.warn("local editor backup failed", { error });
     toast.error(i18n.t("files.recovery.failed"), { id: "files.backup.failed" });
   };
-  const backups = new DocumentBackups(backupFailure);
+  const reportClaims = (owner: string, paths: string[], recovery: boolean) => {
+    if (host.connection.getSnapshot().state !== "connected") return;
+    void host.request("workspace/setDocumentClaims", { owner, paths, recovery }).catch((error) => {
+      logger.warn("failed to register document claims", { error });
+      toast.error(i18n.t("files.editor.claimsFailed"), { id: "files.claims.failed" });
+    });
+  };
+  const backups = new DocumentBackups(backupFailure, (owner, paths) => reportClaims(owner, paths, true));
   ctx.effect(() => {
     const flush = () => {
       if (document.visibilityState === "hidden") void backups.flush().catch(backupFailure);
@@ -108,8 +115,21 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           });
     }
     if (dirty === copy.key in store.getSnapshot().dirtyKeys) return;
+    reportClaims(
+      backups.owner,
+      copies.pending().map((item) => item.path),
+      false,
+    );
     store.actions.setDirty(copy.key, dirty);
     panel.updateTab(EDITOR_TAB_KIND, copy.key, { dirty }, copy.target.projectId ?? "global");
+  });
+  host.onConnected(() => {
+    reportClaims(
+      backups.owner,
+      copies.pending().map((item) => item.path),
+      false,
+    );
+    backups.reportClaims();
   });
   ctx.effect(() => {
     const beforeUnload = (event: BeforeUnloadEvent) => {
