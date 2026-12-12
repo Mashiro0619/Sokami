@@ -6,6 +6,8 @@
 
 ## 核心机制
 
+关闭团队时暂停新成员与唤醒，逐个核对 Worker 的运行记录和持久化终态。任一成员未确认退出时，返回 `swarm.member_busy` 和成员名，保留团队供重试。单个成员停止失败时同样保留成员、工作树及真实运行状态。
+
 - **共享消息板与 `@mention` 同级唤醒**：支持 `@worker`、`@coordinator`、`@all` 公开广播（自动忽略代码块、行内代码与邮箱），支持 `channel`/`threadId`/`requestId`（幂等去重）与 Worker 之间直接同级协作和用户随时插话；350ms 防抖合批投递为 `source: "swarm-board"` 上下文，并在 SQLite `swarm_delivery_outbox` 持久化待投递区间，Host 重启后自动重放未达通知不丢失。
 - **共享任务看板与切片分发**：`pending` / `in_progress` / `blocked` / `done` / `failed`、依赖 ID、认领与负责人、`n` 副本或 `tasks: [...]` 分片派工（自动生成 `<name>-1..k`）。
 - **工作区隔离与历史分叉**：`workspace: "inherit"` 共享目录，`"share"` / `"branch"` 自动创建托管 Git Worktree（`sokami/swarm-<name>-*` 分支），支持 `fork` 继承协调者或任意成员的平衡对话前缀。

@@ -45,6 +45,7 @@ function makeHarness(
     startTime?: number;
     rootWorktreePath?: string;
     failWorktreeAtCall?: number;
+    stop?: (id: SessionId) => "fail" | "pending" | "exit";
     settings?: Record<string, unknown>;
   } = {},
 ) {
@@ -181,6 +182,9 @@ function makeHarness(
         return next;
       },
       stopTurn: (id: SessionId) => {
+        const status = options.stop?.(id);
+        if (status === "fail") throw new Error("stop rejected");
+        if (status === "pending") return Promise.resolve();
         running.delete(id);
         return Promise.resolve();
       },
@@ -502,6 +506,42 @@ describe("@sokami/host-swarm service", () => {
           }),
         /depth cap/u,
       );
+    } finally {
+      h.close();
+    }
+  });
+
+  it("keeps the team retryable when a worker rejects stopping or still runs after its reply", async () => {
+    const pending = new Set<SessionId>();
+    const failed = new Set<SessionId>();
+    const h = makeHarness({ stop: (id) => (pending.has(id) ? "pending" : failed.has(id) ? "fail" : "exit") });
+    try {
+      const swarmId = h.service.ensureTeam(h.rootId, "Stop").team.id;
+      const members = await h.service.addMembers({
+        swarmId,
+        addedBy: "coordinator",
+        callerSessionId: h.rootId,
+        name: "test",
+        brief: "Test",
+        n: 3,
+      });
+      const [a, b, c] = members;
+      assert.ok(a && b && c);
+      for (const m of members) h.running.add(m.sessionId);
+      pending.add(a.sessionId);
+      failed.add(b.sessionId);
+      await assert.rejects(h.service.stopMember({ swarmId, name: a.name, callerName: "user" }), {
+        code: "swarm.member_busy",
+      });
+      await assert.rejects(h.service.killMember({ swarmId, name: b.name, callerName: "user" }), /stop rejected/);
+      await assert.rejects(h.service.closeSwarm(swarmId, { callerName: "user" }), { code: "swarm.member_busy" });
+      const partial = h.service.buildSnapshot(swarmId);
+      assert.equal(partial.team.status, "active");
+      assert.equal(partial.members.find((m) => m.name === c.name)?.state, "stopped");
+      for (const member of [a, b]) assert.equal(partial.members.find((m) => m.name === member.name)?.state, "working");
+      failed.clear();
+      pending.clear();
+      assert.equal((await h.service.closeSwarm(swarmId, { callerName: "user" })).status, "closed");
     } finally {
       h.close();
     }

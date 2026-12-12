@@ -295,6 +295,7 @@ export class SwarmService extends Service {
   private readonly pendingDeliveries = new Map<SessionId, PendingDelivery>();
   private readonly deliveryTimers = new Map<SessionId, ReturnType<typeof setTimeout>>();
   private readonly pendingNames = new Map<SwarmId, Set<string>>();
+  private readonly closingTeams = new Set<SwarmId>();
   private readonly killingSessions = new Map<SessionId, number>();
   private readonly lastActivityTouch = new Map<SessionId, number>();
   private readonly startedAt: number;
@@ -807,7 +808,7 @@ export class SwarmService extends Service {
 
   private requireActiveTeam(swarmId: SwarmId): TeamRow {
     const row = this.requireTeam(swarmId);
-    if (row.status === "closed") {
+    if (row.status === "closed" || this.closingTeams.has(swarmId)) {
       throw new SokamiError(SwarmErrorCode.teamClosed, `Swarm team "${row.title}" is closed.`);
     }
     return row;
@@ -1457,6 +1458,15 @@ export class SwarmService extends Service {
     return this.toMember(this.stmtGetMember.get(input.swarmId, targetName) as unknown as MemberRow);
   }
 
+  private async stopAndConfirm(sessionId: SessionId) {
+    const running = () =>
+      this.isSessionRunning(sessionId) || this.deps.sessions.getSummary(sessionId)?.lastTurn?.status === "running";
+    if (!running()) return;
+    await this.deps.sessions.stopTurn(sessionId);
+    if (running())
+      throw new SokamiError(SwarmErrorCode.memberBusy, "Worker exit not confirmed", { details: { sessionId } });
+  }
+
   /** Stops a member's currently running turn without killing it (it stays revivable by `@mention`). */
   async stopMember(input: {
     readonly swarmId: SwarmId;
@@ -1480,10 +1490,12 @@ export class SwarmService extends Service {
     }
     if (row.state === "killed") return this.toMember(row);
     const sessionId = row.session_id as SessionId;
-    this.clearPendingDelivery(sessionId);
-    const summary = this.deps.sessions.getSummary(sessionId);
-    if (this.isSessionRunning(sessionId) || summary?.lastTurn?.status === "running") {
-      await Promise.resolve(this.deps.sessions.stopTurn(sessionId)).catch(() => {});
+    this.enterKill(sessionId);
+    try {
+      this.clearPendingDelivery(sessionId);
+      await this.stopAndConfirm(sessionId);
+    } finally {
+      this.leaveKill(sessionId);
     }
     if (this.disposed) return this.toMember(row);
     const liveRow = this.stmtGetMember.get(input.swarmId, targetName) as unknown as MemberRow | undefined;
@@ -1534,10 +1546,7 @@ export class SwarmService extends Service {
     this.enterKill(sessionId);
     try {
       this.clearPendingDelivery(sessionId);
-      const summary = this.deps.sessions.getSummary(sessionId);
-      if (this.isSessionRunning(sessionId) || summary?.lastTurn?.status === "running") {
-        await Promise.resolve(this.deps.sessions.stopTurn(sessionId)).catch(() => {});
-      }
+      await this.stopAndConfirm(sessionId);
       if (this.disposed) {
         return { member: this.toMember(row), worktreeRemoved: false };
       }
@@ -1597,9 +1606,7 @@ export class SwarmService extends Service {
 
       // Stop again defensively in case anything started right before `killingSessions` took effect.
       this.clearPendingDelivery(sessionId);
-      if (this.isSessionRunning(sessionId)) {
-        await Promise.resolve(this.deps.sessions.stopTurn(sessionId)).catch(() => {});
-      }
+      await this.stopAndConfirm(sessionId);
 
       const time = this.now();
       const killInfo = this.stmtKillMember.run(time, time, input.swarmId, targetName);
@@ -1641,44 +1648,43 @@ export class SwarmService extends Service {
       return this.toTeam(teamRow);
     }
 
-    // Commit closed state synchronously BEFORE awaiting `stopTurn` so concurrent spawns/wakeups are blocked immediately.
-    const time = this.now();
-    this.stmtUpdateTeamStatus.run("closed", time, swarmId);
+    if (this.closingTeams.has(swarmId))
+      throw new SokamiError(SwarmErrorCode.memberBusy, "Swarm shutdown is already in progress");
     const members = this.stmtListMembers.all(swarmId) as unknown as MemberRow[];
-    const toStop: { readonly name: string; readonly sessionId: SessionId }[] = [];
-    for (const m of members) {
-      const sid = m.session_id as SessionId;
-      this.clearPendingDelivery(sid);
-      if (options.stopRunning !== false && m.role === "worker" && m.state !== "killed") {
-        toStop.push({ name: m.name, sessionId: sid });
-      }
-    }
-
-    if (toStop.length > 0) {
-      await Promise.allSettled(
-        toStop.map((item) => {
-          const s = this.deps.sessions.getSummary(item.sessionId);
-          if (this.isSessionRunning(item.sessionId) || s?.lastTurn?.status === "running") {
-            return Promise.resolve(this.deps.sessions.stopTurn(item.sessionId));
+    const targets = members.filter((m) => options.stopRunning !== false && m.role === "worker" && m.state !== "killed");
+    this.closingTeams.add(swarmId);
+    for (const m of members) this.enterKill(m.session_id as SessionId);
+    try {
+      for (const m of members) this.clearPendingDelivery(m.session_id as SessionId);
+      const results = await Promise.allSettled(targets.map((m) => this.stopAndConfirm(m.session_id as SessionId)));
+      if (this.disposed) throw new SokamiError(SwarmErrorCode.memberBusy, "Swarm service stopped before confirmation");
+      const failed: string[] = [];
+      const time = this.now();
+      this.deps.storage.transaction(() => {
+        for (const [index, m] of targets.entries()) {
+          const sid = m.session_id as SessionId;
+          if (
+            results[index]?.status !== "fulfilled" ||
+            this.isSessionRunning(sid) ||
+            this.deps.sessions.getSummary(sid)?.lastTurn?.status === "running"
+          ) {
+            failed.push(m.name);
+            continue;
           }
-          return Promise.resolve();
-        }),
-      );
-      if (!this.disposed) {
-        const stoppedAt = this.now();
-        for (const item of toStop) {
-          this.clearPendingDelivery(item.sessionId);
-          this.stmtUpdateMemberState.run("stopped", stoppedAt, swarmId, item.name);
+          this.stmtUpdateMemberState.run("stopped", time, swarmId, m.name);
         }
-      }
-    }
-
-    if (!this.disposed) {
+        if (!failed.length) this.stmtUpdateTeamStatus.run("closed", time, swarmId);
+      });
       this.emitUpdated(swarmId, teamRow.root_session_id as SessionId);
-      const latest = this.stmtGetTeamById.get(swarmId) as unknown as TeamRow | undefined;
-      if (latest !== undefined) return this.toTeam(latest);
+      if (failed.length)
+        throw new SokamiError(SwarmErrorCode.memberBusy, `Worker exit not confirmed: ${failed.join(", ")}`, {
+          details: { swarmId, failed },
+        });
+      return this.toTeam(this.requireTeam(swarmId));
+    } finally {
+      this.closingTeams.delete(swarmId);
+      for (const m of members) this.leaveKill(m.session_id as SessionId);
     }
-    return this.toTeam({ ...teamRow, status: "closed", updated_at: time });
   }
 
   /** Integrates a worker's isolated Git worktree branch back into the target branch before killing the worker. */
