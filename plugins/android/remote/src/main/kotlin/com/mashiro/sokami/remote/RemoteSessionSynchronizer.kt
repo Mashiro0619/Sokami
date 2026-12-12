@@ -1,0 +1,518 @@
+package com.mashiro.sokami.remote
+
+import com.mashiro.sokami.core.PermissionMode
+import com.mashiro.sokami.core.SecretRedactor
+import com.mashiro.sokami.core.SessionReducer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+
+internal fun RemoteDesktopBackend.invalidateAndClearCache() {
+    cacheEpoch.incrementAndGet()
+    scope.launch(cacheDispatcher) {
+        cacheFlushJobs.values.forEach { it.cancel() }
+        cacheFlushJobs.clear()
+        pendingCacheRows.clear()
+        offlineCache?.clear()
+    }
+}
+
+/** Flushes any buffered cache row for [sessionId]; MUST run on [cacheDispatcher]. */
+internal fun RemoteDesktopBackend.flushPendingCacheOnDispatcher(sessionId: String, expectedEpoch: Long) {
+    cacheFlushJobs.remove(sessionId)?.cancel()
+    val row = pendingCacheRows.remove(sessionId) ?: return
+    if (cacheEpoch.get() == expectedEpoch) {
+        offlineCache?.saveSessionContentRaw(sessionId, row.first, row.second, alreadyRedacted = true)
+    }
+}
+
+/** Flushes all buffered cache rows; MUST run on [cacheDispatcher]. */
+internal fun RemoteDesktopBackend.flushAllPendingCacheOnDispatcher(expectedEpoch: Long) {
+    cacheFlushJobs.values.forEach { it.cancel() }
+    cacheFlushJobs.clear()
+    val rows = pendingCacheRows.toMap()
+    pendingCacheRows.clear()
+    if (cacheEpoch.get() != expectedEpoch) return
+    for ((sid, row) in rows) {
+        offlineCache?.saveSessionContentRaw(sid, row.first, row.second, alreadyRedacted = true)
+    }
+}
+
+/** Schedules a debounced cache write (or flushes immediately for terminal events); MUST run on [cacheDispatcher]. */
+internal fun RemoteDesktopBackend.writeOrDebounceCacheOnDispatcher(
+    sessionId: String,
+    seq: Long,
+    redactedJson: String,
+    expectedEpoch: Long,
+    immediate: Boolean,
+) {
+    if (cacheEpoch.get() != expectedEpoch) return
+    pendingCacheRows[sessionId] = seq to redactedJson
+    if (immediate) {
+        flushPendingCacheOnDispatcher(sessionId, expectedEpoch)
+        return
+    }
+    if (cacheFlushJobs[sessionId]?.isActive == true) return
+    cacheFlushJobs[sessionId] = scope.launch(cacheDispatcher) {
+        delay(RemoteDesktopBackend.CACHE_WRITE_DEBOUNCE_MS)
+        flushPendingCacheOnDispatcher(sessionId, expectedEpoch)
+    }
+}
+
+/** Hydrates cached remote sessions and transcript so disconnected users keep read-only offline access. */
+internal fun RemoteDesktopBackend.hydrateFromOfflineCacheImpl(expectedEpoch: Long = cacheEpoch.get()) {
+    if (cacheEpoch.get() != expectedEpoch || manuallyDisconnected || credentialStore.load() == null) return
+    val cache = offlineCache ?: return
+    val cachedSessions = cache.loadSessions()
+    if (cachedSessions.isEmpty()) return
+    val preSnap = _state.value
+    if (cacheEpoch.get() != expectedEpoch ||
+        manuallyDisconnected ||
+        preSnap.connection?.authFailure != null ||
+        preSnap.ready ||
+        preSnap.sessions.isNotEmpty()
+    ) {
+        return
+    }
+    val candidateTargetId = if (inNewSessionDraft) null else (preSnap.activeSessionId ?: cachedSessions.firstOrNull()?.id)
+    val preloadedContent = candidateTargetId?.let(cache::loadSessionContent)
+    _state.update { cur ->
+        if (cacheEpoch.get() != expectedEpoch ||
+            manuallyDisconnected ||
+            cur.connection?.authFailure != null ||
+            cur.ready ||
+            cur.sessions.isNotEmpty()
+        ) {
+            return@update cur
+        }
+        val targetId = if (inNewSessionDraft) null else (cur.activeSessionId ?: cachedSessions.firstOrNull()?.id)
+        val matchedContent = if (targetId != null && targetId == candidateTargetId) preloadedContent else null
+        cur.copy(
+            sessions = cachedSessions,
+            activeSessionId = targetId,
+            content = matchedContent ?: cur.content,
+            isOfflineCache = true,
+        )
+    }
+}
+
+internal suspend fun RemoteDesktopBackend.hydrateAfterConnect(sock: SokamiRemoteSocketClient) {
+    val hSeq = hydrateSeq.incrementAndGet()
+    if (client !== sock) return
+    val pendSnapStart = pendingEventSeq.get()
+    try {
+        val (sesRes, prjRes, provRes, pendRes) = supervisorScope {
+            val s = async { sock.request("session/list") }
+            val p = async {
+                try {
+                    sock.request("project/list")
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    buildJsonObject {}
+                }
+            }
+            val m = async { sock.request("modelProvider/list") }
+            val a = async {
+                try {
+                    sock.request("approval/listPending")
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    buildJsonObject {}
+                }
+            }
+            listOf(s.await(), p.await(), m.await(), a.await())
+        }
+        if (client !== sock || hydrateSeq.get() != hSeq) return
+
+        val sessionsArray = sesRes["sessions"] as? JsonArray
+        if (sessionsArray != null) {
+            val epoch = cacheEpoch.get()
+            withContext(cacheDispatcher) {
+                if (cacheEpoch.get() == epoch) {
+                    offlineCache?.saveSessionsRaw(sessionsArray.toString())
+                }
+            }
+        }
+        val sessions = sessionsArray
+            ?.mapNotNull { (it as? JsonObject)?.let(RemoteProtocolCodec::parseSessionSummary) }
+            ?.filter { it.archivedAt == null }
+            ?.let(::sortSessions)
+            .orEmpty()
+        val projects = (prjRes["projects"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonObject)?.let(RemoteProtocolCodec::parseProject) }
+            .orEmpty()
+        val providers = (provRes["providers"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonObject)?.let(RemoteProtocolCodec::parseProvider) }
+            .orEmpty()
+        val approvals = (pendRes["approvals"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonObject)?.let(RemoteProtocolCodec::parseApproval) }
+            .orEmpty()
+        val clarifications = (pendRes["clarifications"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonObject)?.let(RemoteProtocolCodec::parseClarification) }
+            .orEmpty()
+        val plans = (pendRes["plans"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonObject)?.let(RemoteProtocolCodec::parsePlan) }
+            .orEmpty()
+
+        var resolvedTargetId: String? = null
+        synchronized(syncLock) {
+            _state.update { cur ->
+                val prevId = cur.activeSessionId
+                val targetId = when {
+                    prevId != null && sessions.any { it.id == prevId } -> prevId
+                    inNewSessionDraft -> null
+                    else -> sessions.firstOrNull()?.id
+                }
+                resolvedTargetId = targetId
+                val keepExisting = targetId != null && targetId == prevId
+                cur.copy(
+                    sessions = sessions,
+                    projects = projects,
+                    providers = providers,
+                    approvals = mergePendingLocked(
+                        cur.approvals, approvals, pendSnapStart, { it.id }, addedApprovalSeq, resolvedApprovalSeq,
+                    ),
+                    clarifications = mergePendingLocked(
+                        cur.clarifications, clarifications, pendSnapStart, { it.id }, addedClarificationSeq, resolvedClarificationSeq,
+                    ),
+                    plans = mergePendingLocked(
+                        cur.plans, plans, pendSnapStart, { it.id }, addedPlanSeq, resolvedPlanSeq,
+                    ),
+                    activeSessionId = targetId,
+                    bannerError = null,
+                    isOfflineCache = false,
+                    sessionLoadError = if (keepExisting) cur.sessionLoadError else null,
+                    content = if (keepExisting) cur.content else null,
+                    swarm = if (keepExisting) cur.swarm else null,
+                    queuedCount = if (keepExisting) cur.queuedCount else 0,
+                    queuedMessages = if (keepExisting) cur.queuedMessages else emptyList(),
+                    contextUsage = if (keepExisting) cur.contextUsage else null,
+                    sessionChanges = if (keepExisting) cur.sessionChanges else emptyList(),
+                )
+            }
+        }
+        notifyRemoteRunningCount(sessions, _state.value.content)
+        val targetId = resolvedTargetId
+        if (targetId != null) {
+            loadSessionDetail(sock, targetId)
+        }
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (e: Exception) {
+        if (client !== sock || hydrateSeq.get() != hSeq) return
+        _state.update { it.copy(bannerError = SecretRedactor.redact(e.message ?: "Sync failed")) }
+    }
+}
+
+internal suspend fun RemoteDesktopBackend.loadSessionDetail(
+    sock: SokamiRemoteSocketClient,
+    sessionId: String,
+    forceFullSync: Boolean = false,
+) {
+    val seq = subSeq.incrementAndGet()
+    val pendSnapStart = pendingEventSeq.get()
+    synchronized(syncLock) {
+        activeSubSeq = seq
+        bufferingSessionId = sessionId
+        bufferedContentEvents.clear()
+    }
+    _state.update { it.copy(sessionLoadError = null) }
+    val (baseContent, baseRaw, cachedDiskSeq) = withContext(cacheDispatcher) {
+        val epoch = cacheEpoch.get()
+        flushPendingCacheOnDispatcher(sessionId, epoch)
+        val inMemory = _state.value.takeIf { it.activeSessionId == sessionId }?.content
+        val raw = offlineCache?.loadSessionContentRaw(sessionId)
+        val diskSeq = offlineCache?.getCachedSeq(sessionId)
+        val fromCache = inMemory ?: offlineCache?.loadSessionContent(sessionId)
+        Triple(fromCache, raw, diskSeq)
+    }
+    // Use the minimum of in-memory seq and persisted cache seq so `mergeSubscribePayload` never creates an
+    // unrecoverable event gap (e.g. when memory is ahead of disk or disk was truncated to seq = 0).
+    val cachedSeq: Long? = when {
+        forceFullSync -> null
+        baseContent == null || baseContent.seq <= 0L -> null
+        offlineCache == null -> baseContent.seq
+        baseRaw == null || cachedDiskSeq == null || cachedDiskSeq <= 0L -> null
+        else -> minOf(baseContent.seq, cachedDiskSeq)
+    }
+    try {
+        coroutineScope {
+            val subDef = async {
+                subRpcMutex.withLock {
+                    if (cachedSeq != null) {
+                        try {
+                            val delta = sock.request(
+                                "session/subscribe",
+                                buildJsonObject {
+                                    put("sessionId", sessionId)
+                                    put("afterSeq", cachedSeq)
+                                },
+                            )
+                            true to delta
+                        } catch (_: RemoteRpcException) {
+                            // Host DB may have been reset or rewound past `cachedSeq`; fall back to full sync!
+                            val full = sock.request(
+                                "session/subscribe",
+                                buildJsonObject { put("sessionId", sessionId) },
+                            )
+                            false to full
+                        }
+                    } else {
+                        val full = sock.request(
+                            "session/subscribe",
+                            buildJsonObject { put("sessionId", sessionId) },
+                        )
+                        false to full
+                    }
+                }
+            }
+            val modeDef = async { sock.request("permission/getMode", buildJsonObject { put("sessionId", sessionId) }) }
+            val pendDef = async { sock.request("approval/listPending") }
+            val queueDef = async {
+                try {
+                    sock.request("turn/queueList", buildJsonObject { put("sessionId", sessionId) })
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    null
+                }
+            }
+
+            val (usedAfterSeq, sub) = subDef.await()
+            val fetchedContent = RemoteProtocolCodec.parseSessionContent(sub, isDelta = usedAfterSeq)
+            val effectiveBase = if (usedAfterSeq) baseContent else null
+            val mergedBase = if (effectiveBase != null) {
+                SessionReducer.mergeDeltaContent(effectiveBase, fetchedContent)
+            } else {
+                fetchedContent
+            }
+            var staleSubscribe = false
+            synchronized(syncLock) {
+                if (client !== sock || subSeq.get() != seq || _state.value.activeSessionId != sessionId) {
+                    if (activeSubSeq == seq) {
+                        bufferingSessionId = null
+                        bufferedContentEvents.clear()
+                    }
+                    staleSubscribe = true
+                } else {
+                    val buffered = bufferedContentEvents.toList()
+                    bufferedContentEvents.clear()
+                    if (activeSubSeq == seq) bufferingSessionId = null
+                    _state.update { cur ->
+                        if (cur.activeSessionId != sessionId) return@update cur
+                        val existing = cur.content
+                        var merged = if (usedAfterSeq && existing != null && mergedBase.seq < existing.seq) {
+                            existing
+                        } else {
+                            mergedBase
+                        }
+                        for ((evMethod, evParams) in buffered) {
+                            merged = RemoteContentNotificationApplier.applyContentNotification(merged, evMethod, evParams)
+                        }
+                        cur.copy(content = merged, isOfflineCache = false, sessionLoadError = null)
+                    }
+                    // Enqueue cache persistence while still holding syncLock so single-threaded cacheDispatcher
+                    // writes this subscribe+buffered snapshot strictly before any subsequent live notification.
+                    if (offlineCache != null && (mergedBase.turns.isNotEmpty() || mergedBase.seq > 0L || buffered.isNotEmpty())) {
+                        val subscribeBaseRaw = if (usedAfterSeq) baseRaw else null
+                        val epoch = cacheEpoch.get()
+                        scope.launch(cacheDispatcher) {
+                            if (cacheEpoch.get() != epoch) return@launch
+                            var (curSeq, curJson) = RemoteOfflineCacheCodec.mergeSubscribePayload(
+                                baseRaw = subscribeBaseRaw,
+                                delta = sub,
+                            )
+                            // Preserve `0L` when payload was truncated so online sync requests a full snapshot!
+                            if (curSeq > 0L) curSeq = maxOf(curSeq, mergedBase.seq)
+                            for ((evMethod, evParams) in buffered) {
+                                if (evMethod == "item/delta") continue
+                                val applied = RemoteOfflineCacheCodec.applyLiveNotification(curJson, evMethod, evParams)
+                                if (applied != null) {
+                                    curSeq = applied.first
+                                    curJson = applied.second
+                                }
+                            }
+                            if (cacheEpoch.get() == epoch) {
+                                writeOrDebounceCacheOnDispatcher(
+                                    sessionId = sessionId,
+                                    seq = curSeq,
+                                    redactedJson = curJson,
+                                    expectedEpoch = epoch,
+                                    immediate = true,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (staleSubscribe) {
+                // Cancel sibling detail RPCs so `coroutineScope` exits immediately instead of blocking (P2-15).
+                modeDef.cancel()
+                pendDef.cancel()
+                queueDef.cancel()
+                // Release the stale Host subscription under `subRpcMutex` when another session became active while in-flight.
+                if (client === sock && _state.value.activeSessionId != sessionId && sock.snapshot.value.isConnected) {
+                    scope.launch {
+                        withContext(NonCancellable) {
+                            try {
+                                subRpcMutex.withLock {
+                                    if (client === sock && _state.value.activeSessionId != sessionId && sock.snapshot.value.isConnected) {
+                                        sock.request("session/unsubscribe", buildJsonObject { put("sessionId", sessionId) })
+                                    }
+                                }
+                            } catch (_: Exception) {
+                                // Best-effort unsubscribe
+                            }
+                        }
+                    }
+                }
+                return@coroutineScope
+            }
+
+            val modeRes = modeDef.await()
+            val mode = PermissionMode.fromWire(modeRes["mode"]?.jsonPrimitive?.contentOrNull)
+            val queueRes = queueDef.await()
+            val queueArr = (queueRes?.get("messages") as? JsonArray)
+                ?: (queueRes?.get("items") as? JsonArray)
+                ?: (queueRes?.get("queue") as? JsonArray)
+            val parsedQueue = RemoteProtocolCodec.parseQueuedMessages(queueArr)
+            val initialQueuedCount = queueArr?.size
+                ?: (queueRes?.get("count") as? JsonPrimitive)?.intOrNull
+            if (client === sock && subSeq.get() == seq && _state.value.activeSessionId == sessionId) {
+                _state.update { cur ->
+                    if (cur.activeSessionId == sessionId) {
+                        cur.copy(
+                            permissionMode = mode,
+                            queuedCount = initialQueuedCount?.coerceAtLeast(0) ?: cur.queuedCount,
+                            queuedMessages = if (queueArr != null) parsedQueue else cur.queuedMessages,
+                        )
+                    } else cur
+                }
+            }
+
+            val pendRes = pendDef.await()
+            val approvals = (pendRes["approvals"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonObject)?.let(RemoteProtocolCodec::parseApproval) }
+                .orEmpty()
+            val clarifications = (pendRes["clarifications"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonObject)?.let(RemoteProtocolCodec::parseClarification) }
+                .orEmpty()
+            val plans = (pendRes["plans"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonObject)?.let(RemoteProtocolCodec::parsePlan) }
+                .orEmpty()
+            synchronized(syncLock) {
+                if (client === sock && subSeq.get() == seq && _state.value.activeSessionId == sessionId) {
+                    _state.update { cur ->
+                        cur.copy(
+                            approvals = mergePendingLocked(
+                                cur.approvals, approvals, pendSnapStart, { it.id }, addedApprovalSeq, resolvedApprovalSeq,
+                            ),
+                            clarifications = mergePendingLocked(
+                                cur.clarifications, clarifications, pendSnapStart, { it.id }, addedClarificationSeq, resolvedClarificationSeq,
+                            ),
+                            plans = mergePendingLocked(
+                                cur.plans, plans, pendSnapStart, { it.id }, addedPlanSeq, resolvedPlanSeq,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        if (client === sock && subSeq.get() == seq && _state.value.activeSessionId == sessionId) {
+            refreshSwarmInternal(sock, sessionId)
+            launchContextUsageRefresh(sock, sessionId)
+        }
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (e: Exception) {
+        if (client !== sock || subSeq.get() != seq || _state.value.activeSessionId != sessionId) return
+        _state.update { it.copy(sessionLoadError = SecretRedactor.redact(e.message ?: "Failed to load session")) }
+    } finally {
+        synchronized(syncLock) {
+            if (activeSubSeq == seq) {
+                bufferingSessionId = null
+                bufferedContentEvents.clear()
+            }
+        }
+    }
+}
+
+internal fun RemoteDesktopBackend.launchContextUsageRefresh(sock: SokamiRemoteSocketClient, sessionId: String) {
+    val reqSeq = contextUsageSeq.incrementAndGet()
+    scope.launch {
+        if (client !== sock || _state.value.activeSessionId != sessionId) return@launch
+        val summary = _state.value.sessions.firstOrNull { it.id == sessionId }
+        if (summary?.hasExternalExecutor == true) return@launch
+        try {
+            val res = sock.request("session/inspectContext", buildJsonObject { put("sessionId", sessionId) })
+            val parsed = RemoteProtocolCodec.parseContextInspection(res) ?: return@launch
+            if (client !== sock || contextUsageSeq.get() != reqSeq) return@launch
+            _state.update { cur ->
+                if (cur.activeSessionId == sessionId) cur.copy(contextUsage = parsed.usage) else cur
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            Unit
+        }
+    }
+}
+
+internal fun RemoteDesktopBackend.refreshSessionChangesQuiet(sock: SokamiRemoteSocketClient, sessionId: String) {
+    val reqSeq = sessionChangesSeq.incrementAndGet()
+    scope.launch {
+        if (client !== sock || _state.value.activeSessionId != sessionId) return@launch
+        try {
+            val res = sock.request("changes/listSession", buildJsonObject { put("sessionId", sessionId) })
+            val files = RemoteProtocolCodec.parseSessionChanges(res)
+            if (client !== sock || sessionChangesSeq.get() != reqSeq) return@launch
+            _state.update { cur ->
+                if (cur.activeSessionId == sessionId) cur.copy(sessionChanges = files) else cur
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            Unit
+        }
+    }
+}
+
+
+internal suspend fun RemoteDesktopBackend.refreshSwarmInternal(sock: SokamiRemoteSocketClient, sessionId: String) {
+    if ("swarm" !in sock.snapshot.value.plugins) {
+        _state.update { it.copy(swarm = null) }
+        return
+    }
+    val seq = swarmSeq.incrementAndGet()
+    try {
+        val res = sock.request("swarm/get", buildJsonObject { put("rootSessionId", sessionId) })
+        if (client !== sock || swarmSeq.get() != seq || _state.value.activeSessionId != sessionId) return
+        _state.update { it.copy(swarm = RemoteProtocolCodec.parseSwarmSnapshot(res["snapshot"])) }
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (e: Exception) {
+        if (client !== sock || swarmSeq.get() != seq || _state.value.activeSessionId != sessionId) return
+        if (sock.snapshot.value.isConnected) {
+            val msg = SecretRedactor.redact(e.message ?: "Failed to refresh Swarm")
+            _state.update { cur -> cur.copy(bannerError = cur.bannerError ?: msg) }
+        }
+    }
+}
+

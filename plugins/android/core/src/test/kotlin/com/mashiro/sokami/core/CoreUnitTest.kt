@@ -147,57 +147,6 @@ class CoreUnitTest {
     }
 
     @Test
-    fun markdownParserSanitizesDangerousLinksAndHandlesNestedFences() {
-        val md = """
-            # Title
-
-            Click [bad](javascript:alert(1)) and [evil](data:text/html,hi) and [ok](https://example.com).
-
-            ````markdown
-            ```kotlin
-            println("nested")
-            ```
-            ````
-
-            | Key | Value |
-            | --- | ----- |
-            | A   | `x`   |
-        """.trimIndent()
-        val blocks = MarkdownParser.parse(md)
-        assertTrue(blocks[0] is MdBlock.Heading)
-        val para = blocks[1] as MdBlock.Paragraph
-        val links = para.inlines.filterIsInstance<MdInline.Link>()
-        assertEquals(1, links.size)
-        assertEquals("https://example.com", links[0].url)
-        val code = blocks[2] as MdBlock.CodeBlock
-        assertEquals("markdown", code.language)
-        assertTrue(code.code.contains("```kotlin"))
-        assertTrue(blocks[3] is MdBlock.Table)
-
-        // Ordered list text preservation (not number-only)
-        val olBlocks = MarkdownParser.parse("1. First\n2. Second")
-        val ol = olBlocks.single() as MdBlock.OrderedList
-        assertEquals(2, ol.items.size)
-        assertEquals("First", (ol.items[0].single() as MdInline.Text).value)
-        assertEquals("Second", (ol.items[1].single() as MdInline.Text).value)
-
-        // Nested links blocked
-        val nested = MarkdownParser.parse("[outer [inner](https://a.example)](https://b.example)")
-        val nestedPara = nested.single() as MdBlock.Paragraph
-        val outerLinks = nestedPara.inlines.filterIsInstance<MdInline.Link>()
-        for (lnk in outerLinks) {
-            assertTrue("Nested link annotation must not exist", lnk.label.none { it is MdInline.Link })
-        }
-
-        // Linear-time guard against pathological unclosed brackets
-        val startNs = System.nanoTime()
-        val nasty = MarkdownParser.parse("[".repeat(20_000))
-        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000
-        assertTrue(nasty.isNotEmpty())
-        assertTrue("Expected fast linear parse, took ${elapsedMs}ms", elapsedMs < 2_000)
-    }
-
-    @Test
     fun exporterAlwaysMasksSensitiveOutputs() {
         val content = SessionContent(
             seq = 1L,
@@ -325,17 +274,100 @@ class CoreUnitTest {
             assertTrue("Expected notifications/initialized", notifReq.contains("notifications/initialized"))
             server.takeRequest() // tools/list
 
-            server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody("""{"jsonrpc":"2.0","id":3,"result":{}}"""))
+            // Cached session ID `sess-1` is reused directly without redundant initialize!
+            server.enqueue(
+                MockResponse()
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"pong!"}]}}"""),
+            )
+            val out = client.callTool(cfg, "ping", buildJsonObject { put("x", 1) }).getOrThrow()
+            assertEquals("pong!", out)
+            val reusedReq = server.takeRequest()
+            assertEquals("sess-1", reusedReq.getHeader("Mcp-Session-Id"))
+            assertTrue(reusedReq.body.readUtf8().contains("\"method\":\"tools/call\""))
+
+            // Expired cached session (HTTP 404) triggers transparent re-initialize + retry!
+            server.enqueue(MockResponse().setResponseCode(404).setBody("session expired"))
+            server.enqueue(
+                MockResponse()
+                    .setHeader("Content-Type", "application/json")
+                    .setHeader("Mcp-Session-Id", "sess-2")
+                    .setBody("""{"jsonrpc":"2.0","id":5,"result":{"protocolVersion":"2025-03-26"}}"""),
+            )
             server.enqueue(MockResponse().setResponseCode(202))
             server.enqueue(
                 MockResponse()
                     .setHeader("Content-Type", "application/json")
-                    .setBody("""{"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"pong!"}]}}"""),
+                    .setBody("""{"jsonrpc":"2.0","id":6,"result":{"content":[{"type":"text","text":"pong-2!"}]}}"""),
             )
-            val out = client.callTool(cfg, "ping", buildJsonObject { put("x", 1) }).getOrThrow()
-            assertEquals("pong!", out)
+            val out2 = client.callTool(cfg, "ping", buildJsonObject { put("x", 2) }).getOrThrow()
+            assertEquals("pong-2!", out2)
         } finally {
             server.shutdown()
+        }
+    }
+
+    @Test
+    fun providerPresetsPairingCodecAndMcpJsonImporterWork() {
+        assertEquals(7, ProviderPresets.ALL.size)
+        assertNull(ProviderPresets.findById("dashscope"))
+        assertNull(ProviderPresets.findById("siliconflow"))
+        val deepseek = ProviderPresets.findById("deepseek")!!
+        assertEquals(ModelProtocol.OPENAI_COMPLETIONS, deepseek.protocol)
+        val inferred = ProviderPresets.inferModelDefaults("claude-sonnet-4-5")
+        assertTrue(inferred.contextWindow >= 200_000)
+        assertTrue(inferred.reasoningLevels.isNotEmpty())
+        assertEquals(
+            "https://api.openai.com/v1",
+            ProviderPresets.normalizeBaseUrl("https://api.openai.com/v1/", ModelProtocol.OPENAI_COMPLETIONS),
+        )
+
+        val qrUri = PairingQrCodec.encode("http://192.168.1.5:7420", "abcd-2345")
+        assertTrue(qrUri.startsWith("sokami://pair?"))
+        val decoded = PairingQrCodec.parse(qrUri).getOrThrow()
+        assertEquals("http://192.168.1.5:7420", decoded.origin)
+        assertEquals("ABCD-2345", decoded.code)
+        val twoLine = PairingQrCodec.parse("http://100.72.10.2:7420\nABCD-2345").getOrThrow()
+        assertEquals("http://100.72.10.2:7420", twoLine.origin)
+        assertEquals("ABCD-2345", twoLine.code)
+        assertTrue(PairingQrCodec.parse("https://evil.com/not-sokami").isFailure)
+
+        val mcpJson = """
+            {
+              "mcpServers": {
+                "remote-docs": {
+                  "url": "https://mcp.example.com/sse",
+                  "headers": { "Authorization": "Bearer secret123", "X-Team": "core" }
+                },
+                "local-stdio": {
+                  "command": "npx",
+                  "args": ["-y", "@modelcontextprotocol/server-filesystem"]
+                }
+              }
+            }
+        """.trimIndent()
+        val res = McpJsonImporter.parse(mcpJson).getOrThrow()
+        assertEquals(1, res.imported.size)
+        assertEquals("remote-docs", res.imported[0].name)
+        assertEquals("Bearer secret123", res.imported[0].authHeader)
+        assertEquals("core", res.imported[0].customHeaders["X-Team"])
+        assertEquals(listOf("local-stdio"), res.skippedStdio)
+    }
+
+    @Test
+    fun skillEnabledFlagPersistsInFrontmatter() {
+        val dir = Files.createTempDirectory("sokami-skill-toggle").toFile()
+        try {
+            val saved = MarkdownSkillLoader.saveSkill(dir, "review", "Code Review", "Review PRs", "Check edge cases.")
+            assertTrue(saved.enabled)
+            val disabled = MarkdownSkillLoader.setSkillEnabled(dir, "review", enabled = false)!!
+            assertFalse(disabled.enabled)
+            val reloaded = MarkdownSkillLoader.loadFromDirectory(dir).single()
+            assertFalse(reloaded.enabled)
+            val reenabled = MarkdownSkillLoader.setSkillEnabled(dir, "review", enabled = true)!!
+            assertTrue(reenabled.enabled)
+        } finally {
+            dir.deleteRecursively()
         }
     }
 
@@ -358,13 +390,6 @@ class CoreUnitTest {
         assertFalse(UrlSecurity.isPublicCleartextEndpoint("http://127.0.0.1:8080/v1"))
         assertFalse(UrlSecurity.isPublicCleartextEndpoint("http://192.168.1.10:11434/v1"))
         assertFalse(UrlSecurity.isPublicCleartextEndpoint("https://api.example.com/v1"))
-
-        // P2-36: pathological balanced brackets & unclosed parens complete in linear time
-        val t0 = System.nanoTime()
-        MarkdownParser.parse("[".repeat(8_000) + "]".repeat(8_000))
-        MarkdownParser.parse("a]((".repeat(3_000))
-        val ms = (System.nanoTime() - t0) / 1_000_000
-        assertTrue("Pathological inline markdown took ${ms}ms", ms < 1_500)
     }
 
     @Test

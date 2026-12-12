@@ -30,6 +30,7 @@ import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.Proxy
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -66,6 +67,7 @@ object MarkdownSkillLoader {
         val normalized = raw.replace("\r\n", "\n")
         var name = id
         var description = ""
+        var enabled = true
         var body = normalized.trim()
         if (normalized.startsWith("---\n")) {
             val end = normalized.indexOf("\n---", startIndex = 4)
@@ -80,6 +82,7 @@ object MarkdownSkillLoader {
                     when (key) {
                         "name" -> if (value.isNotEmpty()) name = value
                         "description" -> description = value
+                        "enabled" -> enabled = !value.equals("false", ignoreCase = true)
                     }
                 }
             }
@@ -90,6 +93,7 @@ object MarkdownSkillLoader {
             description = description,
             body = body,
             sourcePath = sourcePath,
+            enabled = enabled,
         )
     }
 
@@ -99,7 +103,14 @@ object MarkdownSkillLoader {
             .joinToString("") { "%02x".format(it) }
             .take(len)
 
-    fun saveSkill(rootDir: File, id: String, name: String, description: String, body: String): SkillEntry {
+    fun saveSkill(
+        rootDir: File,
+        id: String,
+        name: String,
+        description: String,
+        body: String,
+        enabled: Boolean = true,
+    ): SkillEntry {
         val rawCleanName = name.replace("\r", "").replace("\n", " ").trim()
         val rawSlug = id.lowercase()
             .replace(Regex("""[^a-z0-9_-]"""), "-")
@@ -143,6 +154,7 @@ object MarkdownSkillLoader {
             append("---\n")
             append("name: ").append(cleanName).append('\n')
             append("description: ").append(cleanDesc).append('\n')
+            if (!enabled) append("enabled: false\n")
             append("---\n\n")
             append(cleanBody).append('\n')
         }
@@ -153,7 +165,13 @@ object MarkdownSkillLoader {
             description = cleanDesc,
             body = cleanBody,
             sourcePath = file.absolutePath,
+            enabled = enabled,
         )
+    }
+
+    fun setSkillEnabled(rootDir: File, id: String, enabled: Boolean): SkillEntry? {
+        val current = loadFromDirectory(rootDir).firstOrNull { it.id == id } ?: return null
+        return saveSkill(rootDir, current.id, current.name, current.description, current.body, enabled = enabled)
     }
 
     fun deleteSkill(rootDir: File, id: String): Boolean {
@@ -164,9 +182,114 @@ object MarkdownSkillLoader {
     }
 }
 
+/** Parsed entry from pasted MCP JSON configuration (`mcpServers` / `servers` / single object). */
+data class ImportedMcpEntry(
+    val name: String,
+    val url: String,
+    val authHeader: String? = null,
+    val customHeaders: Map<String, String> = emptyMap(),
+    val enabled: Boolean = true,
+)
+
+data class McpImportResult(
+    val imported: List<ImportedMcpEntry>,
+    val skippedStdio: List<String> = emptyList(),
+    val skippedInvalid: List<String> = emptyList(),
+)
+
+/**
+ * Parses standard Desktop / Claude / Cursor / Sokami `mcpServers` JSON snippets for one-paste import on Android.
+ * Only remote Streamable HTTP/HTTPS servers (`url` or `serverUrl`) are imported; local stdio (`command`) entries
+ * are reported in [McpImportResult.skippedStdio] so the UI can explain why they require Remote Desktop Host.
+ */
+object McpJsonImporter {
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    fun parse(rawJson: String): Result<McpImportResult> = runCatching {
+        val el = json.parseToJsonElement(rawJson.trim())
+        val imported = mutableListOf<ImportedMcpEntry>()
+        val skippedStdio = mutableListOf<String>()
+        val skippedInvalid = mutableListOf<String>()
+
+        fun parseSingle(defaultName: String, obj: JsonObject) {
+            val name = (obj["name"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                ?: defaultName.trim().ifEmpty { "MCP Server" }
+            val url = (obj["url"] as? JsonPrimitive)?.contentOrNull?.trim()
+                ?: (obj["serverUrl"] as? JsonPrimitive)?.contentOrNull?.trim()
+                ?: (obj["httpUrl"] as? JsonPrimitive)?.contentOrNull?.trim()
+            if (url.isNullOrBlank()) {
+                val hasCommand = (obj["command"] as? JsonPrimitive)?.contentOrNull?.isNotBlank() == true
+                if (hasCommand) skippedStdio.add(name) else skippedInvalid.add(name)
+                return
+            }
+            if (!UrlSecurity.isValidEndpointUrl(url, fullUrl = true)) {
+                skippedInvalid.add(name)
+                return
+            }
+            var authHeader: String? = null
+            val customHeaders = linkedMapOf<String, String>()
+            (obj["headers"] as? JsonObject)?.forEach { (k, v) ->
+                val hv = (v as? JsonPrimitive)?.contentOrNull?.trim() ?: return@forEach
+                if (hv.isEmpty()) return@forEach
+                if (k.equals("Authorization", ignoreCase = true)) {
+                    authHeader = hv
+                } else {
+                    customHeaders[k.trim()] = hv
+                }
+            }
+            if (authHeader == null) {
+                val token = (obj["token"] as? JsonPrimitive)?.contentOrNull?.trim()
+                    ?: (obj["apiKey"] as? JsonPrimitive)?.contentOrNull?.trim()
+                if (!token.isNullOrEmpty()) {
+                    authHeader = if (token.startsWith("Bearer ", ignoreCase = true)) token else "Bearer $token"
+                }
+            }
+            val disabled = (obj["disabled"] as? JsonPrimitive)?.contentOrNull?.equals("true", ignoreCase = true) == true
+            val enabledFlag = (obj["enabled"] as? JsonPrimitive)?.contentOrNull?.equals("false", ignoreCase = true) != true
+            imported.add(
+                ImportedMcpEntry(
+                    name = name.take(64),
+                    url = url,
+                    authHeader = authHeader,
+                    customHeaders = customHeaders,
+                    enabled = !disabled && enabledFlag,
+                ),
+            )
+        }
+
+        when (el) {
+            is JsonObject -> {
+                val mapNode = (el["mcpServers"] as? JsonObject) ?: (el["servers"] as? JsonObject)
+                if (mapNode != null) {
+                    for ((key, value) in mapNode) {
+                        val obj = value as? JsonObject ?: continue
+                        parseSingle(key, obj)
+                    }
+                } else if (el.containsKey("url") || el.containsKey("serverUrl") || el.containsKey("httpUrl") || el.containsKey("command")) {
+                    parseSingle("MCP Server", el)
+                } else {
+                    for ((key, value) in el) {
+                        val obj = value as? JsonObject ?: continue
+                        parseSingle(key, obj)
+                    }
+                }
+            }
+            is kotlinx.serialization.json.JsonArray -> {
+                el.forEachIndexed { idx, item ->
+                    val obj = item as? JsonObject ?: return@forEachIndexed
+                    parseSingle("MCP ${idx + 1}", obj)
+                }
+            }
+            else -> error("Expected JSON object or array")
+        }
+        McpImportResult(imported, skippedStdio, skippedInvalid)
+    }
+}
+
 /**
  * Remote MCP (Streamable HTTP) JSON-RPC 2.0 client enabling Android `LocalAndroidBackend`
  * to share remote MCP tool servers with Sokami desktop without running local stdio binaries.
+ * Caches `Mcp-Session-Id` per server endpoint and automatically re-initializes on expired sessions.
  */
 class StreamableHttpMcpClient(
     baseClient: OkHttpClient,
@@ -175,6 +298,7 @@ class StreamableHttpMcpClient(
     private val allowCleartextPublic: Boolean = false,
 ) {
     private val nextId = AtomicInteger(1)
+    private val sessionCache = ConcurrentHashMap<String, String>()
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val isBlockedAddr: (InetAddress) -> Boolean = { addr ->
         if (allowPrivateAddresses) UrlSecurity.isLinkLocalOrMetadata(addr)
@@ -232,34 +356,65 @@ class StreamableHttpMcpClient(
             guardedClient
         }
 
+    private fun sessionCacheKey(server: McpServerConfig): String = "${server.id}|${server.url.trim()}"
+
+    fun invalidateSession(serverId: String) {
+        val prefix = "$serverId|"
+        sessionCache.keys.removeIf { it.startsWith(prefix) }
+    }
+
+    private suspend fun ensureInitializedSession(
+        server: McpServerConfig,
+        authHeader: String?,
+        forceFresh: Boolean = false,
+    ): String? {
+        val key = sessionCacheKey(server)
+        if (!forceFresh) {
+            sessionCache[key]?.let { return it }
+        } else {
+            sessionCache.remove(key)
+        }
+        val initResult = rpcCall(
+            url = server.url,
+            method = "initialize",
+            params = buildJsonObject {
+                put("protocolVersion", "2025-03-26")
+                put("capabilities", buildJsonObject {})
+                put(
+                    "clientInfo",
+                    buildJsonObject {
+                        put("name", "sokami-android")
+                        put("version", "0.2.0")
+                    },
+                )
+            },
+            authHeader = authHeader,
+            customHeaders = server.customHeaders,
+            sessionHeader = null,
+        )
+        sendInitializedNotification(server.url, authHeader, server.customHeaders, initResult.sessionId)
+        val sid = initResult.sessionId
+        if (!sid.isNullOrBlank()) {
+            sessionCache[key] = sid
+        }
+        return sid
+    }
+
+    private class McpHttpStatusException(val statusCode: Int, message: String) : RuntimeException(message)
+
     suspend fun listTools(server: McpServerConfig, authHeader: String? = null): Result<List<McpToolSpec>> =
         withContext(Dispatchers.IO) {
             try {
-                val initResult = rpcCall(
-                    url = server.url,
-                    method = "initialize",
-                    params = buildJsonObject {
-                        put("protocolVersion", "2025-03-26")
-                        put("capabilities", buildJsonObject {})
-                        put(
-                            "clientInfo",
-                            buildJsonObject {
-                                put("name", "sokami-android")
-                                put("version", "0.1.0")
-                            },
-                        )
-                    },
-                    authHeader = authHeader,
-                    sessionHeader = null,
-                )
-                sendInitializedNotification(server.url, authHeader, initResult.sessionId)
+                val sid = ensureInitializedSession(server, authHeader, forceFresh = true)
                 val listResult = rpcCall(
                     url = server.url,
                     method = "tools/list",
                     params = buildJsonObject {},
                     authHeader = authHeader,
-                    sessionHeader = initResult.sessionId,
+                    customHeaders = server.customHeaders,
+                    sessionHeader = sid,
                 )
+                listResult.sessionId?.takeIf { it.isNotBlank() }?.let { sessionCache[sessionCacheKey(server)] = it }
                 val toolsArr = listResult.result["tools"]?.jsonArray ?: return@withContext Result.success(emptyList())
                 val tools = toolsArr.mapNotNull { el ->
                     val obj = el as? JsonObject ?: return@mapNotNull null
@@ -278,7 +433,7 @@ class StreamableHttpMcpClient(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                val secrets = expandAuthSecrets(authHeader)
+                val secrets = expandAuthSecrets(authHeader, server.customHeaders)
                 Result.failure(RuntimeException(SecretRedactor.redact(e.message ?: "MCP error", secrets)))
             }
         }
@@ -290,35 +445,41 @@ class StreamableHttpMcpClient(
         authHeader: String? = null,
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
-            val initResult = rpcCall(
-                url = server.url,
-                method = "initialize",
-                params = buildJsonObject {
-                    put("protocolVersion", "2025-03-26")
-                    put("capabilities", buildJsonObject {})
-                    put(
-                        "clientInfo",
-                        buildJsonObject {
-                            put("name", "sokami-android")
-                            put("version", "0.1.0")
+            val cachedSid = sessionCache[sessionCacheKey(server)]
+            val sid = cachedSid ?: ensureInitializedSession(server, authHeader, forceFresh = false)
+            val callRes = try {
+                rpcCall(
+                    url = server.url,
+                    method = "tools/call",
+                    params = buildJsonObject {
+                        put("name", toolName)
+                        put("arguments", arguments)
+                    },
+                    authHeader = authHeader,
+                    customHeaders = server.customHeaders,
+                    sessionHeader = sid,
+                )
+            } catch (e: McpHttpStatusException) {
+                // Re-initialize once if a cached session expired on the server (HTTP 400/404 per MCP Streamable HTTP).
+                if (cachedSid != null && (e.statusCode == 400 || e.statusCode == 404)) {
+                    val freshSid = ensureInitializedSession(server, authHeader, forceFresh = true)
+                    rpcCall(
+                        url = server.url,
+                        method = "tools/call",
+                        params = buildJsonObject {
+                            put("name", toolName)
+                            put("arguments", arguments)
                         },
+                        authHeader = authHeader,
+                        customHeaders = server.customHeaders,
+                        sessionHeader = freshSid,
                     )
-                },
-                authHeader = authHeader,
-                sessionHeader = null,
-            )
-            sendInitializedNotification(server.url, authHeader, initResult.sessionId)
-            val callRes = rpcCall(
-                url = server.url,
-                method = "tools/call",
-                params = buildJsonObject {
-                    put("name", toolName)
-                    put("arguments", arguments)
-                },
-                authHeader = authHeader,
-                sessionHeader = initResult.sessionId,
-            )
-            val secrets = expandAuthSecrets(authHeader)
+                } else {
+                    throw e
+                }
+            }
+            callRes.sessionId?.takeIf { it.isNotBlank() }?.let { sessionCache[sessionCacheKey(server)] = it }
+            val secrets = expandAuthSecrets(authHeader, server.customHeaders)
             val contentArr = callRes.result["content"]?.jsonArray
             val text = contentArr?.mapNotNull { part ->
                 val p = part as? JsonObject ?: return@mapNotNull part.toString()
@@ -336,18 +497,34 @@ class StreamableHttpMcpClient(
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
-            Result.failure(RuntimeException(SecretRedactor.redact(e.message ?: "MCP call failed", expandAuthSecrets(authHeader))))
+            Result.failure(RuntimeException(SecretRedactor.redact(e.message ?: "MCP call failed", expandAuthSecrets(authHeader, server.customHeaders))))
         }
     }
 
     private data class RpcResponse(val result: JsonObject, val sessionId: String?)
 
-    private fun expandAuthSecrets(authHeader: String?): List<String> {
-        val raw = authHeader?.trim()?.takeIf { it.isNotEmpty() } ?: return emptyList()
-        val bare = if (raw.startsWith("Bearer ", ignoreCase = true)) {
-            raw.substring(7).trim().takeIf { it.length >= 6 }
-        } else null
-        return listOfNotNull(raw, bare)
+    private fun expandAuthSecrets(authHeader: String?, customHeaders: Map<String, String> = emptyMap()): List<String> = buildList {
+        fun addSecret(raw: String?) {
+            val v = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return
+            add(v)
+            if (v.startsWith("Bearer ", ignoreCase = true)) {
+                v.substring(7).trim().takeIf { it.length >= 6 }?.let(::add)
+            }
+        }
+        addSecret(authHeader)
+        for (hv in customHeaders.values) addSecret(hv)
+    }
+
+    private fun applyCustomHeaders(rb: Request.Builder, customHeaders: Map<String, String>) {
+        for ((k, v) in customHeaders) {
+            val ck = k.trim()
+            val cv = v.trim()
+            val nameSafe = ck.isNotEmpty() && ck.none { ch -> ch.code <= 0x20 || ch.code >= 0x7F || ch == ':' }
+            val valSafe = cv.none { ch -> ch == '\r' || ch == '\n' || ch.code < 0x20 || ch.code >= 0x7F }
+            if (nameSafe && valSafe && !ck.equals("Authorization", ignoreCase = true)) {
+                rb.header(ck, cv)
+            }
+        }
     }
 
     private fun validateMcpUrl(url: String): okhttp3.HttpUrl {
@@ -373,7 +550,12 @@ class StreamableHttpMcpClient(
     }
 
     /** Sends MCP `notifications/initialized` per Streamable HTTP 2025-03-26 spec (best-effort; ignores 202/204/405). */
-    private suspend fun sendInitializedNotification(url: String, authHeader: String?, sessionHeader: String?) {
+    private suspend fun sendInitializedNotification(
+        url: String,
+        authHeader: String?,
+        customHeaders: Map<String, String>,
+        sessionHeader: String?,
+    ) {
         val parsed = runCatching { validateMcpUrl(url) }.getOrNull() ?: return
         val payload = buildJsonObject {
             put("jsonrpc", "2.0")
@@ -385,6 +567,7 @@ class StreamableHttpMcpClient(
             .header("Content-Type", "application/json")
             .post(payload.toRequestBody(jsonMedia))
         if (!authHeader.isNullOrBlank()) rb.header("Authorization", authHeader)
+        applyCustomHeaders(rb, customHeaders)
         if (!sessionHeader.isNullOrBlank()) rb.header("Mcp-Session-Id", sessionHeader)
         val call = clientFor(parsed).newCall(rb.build())
         val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { if (it != null) call.cancel() }
@@ -400,10 +583,11 @@ class StreamableHttpMcpClient(
         method: String,
         params: JsonObject,
         authHeader: String?,
+        customHeaders: Map<String, String>,
         sessionHeader: String?,
     ): RpcResponse {
         val parsed = validateMcpUrl(url)
-        val secrets = expandAuthSecrets(authHeader)
+        val secrets = expandAuthSecrets(authHeader, customHeaders)
         val id = nextId.getAndIncrement()
         val payload = buildJsonObject {
             put("jsonrpc", "2.0")
@@ -420,6 +604,7 @@ class StreamableHttpMcpClient(
         if (!authHeader.isNullOrBlank()) {
             reqBuilder.header("Authorization", authHeader)
         }
+        applyCustomHeaders(reqBuilder, customHeaders)
         if (!sessionHeader.isNullOrBlank()) {
             reqBuilder.header("Mcp-Session-Id", sessionHeader)
         }
@@ -432,7 +617,10 @@ class StreamableHttpMcpClient(
                 }
                 if (!resp.isSuccessful) {
                     val rawErr = readBoundedUtf8(resp.body?.byteStream(), 4096)
-                    error("MCP HTTP ${resp.code}: ${SecretRedactor.redact(rawErr, secrets).take(240)}")
+                    throw McpHttpStatusException(
+                        resp.code,
+                        "MCP HTTP ${resp.code}: ${SecretRedactor.redact(rawErr, secrets).take(240)}",
+                    )
                 }
                 val newSessionId = resp.header("Mcp-Session-Id") ?: sessionHeader
                 val ctype = resp.header("Content-Type").orEmpty()

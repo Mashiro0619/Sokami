@@ -47,34 +47,56 @@ interface SecretStore {
 class KeystoreSecretStore(
     private val keyAlias: String = DEFAULT_ALIAS,
 ) : SecretStore {
-    private val lock = Any()
+    private val keyLock = Any()
+    @Volatile
+    private var cachedKey: SecretKey? = null
 
     private fun getOrCreateKey(): SecretKey {
-        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        val existing = ks.getEntry(keyAlias, null) as? KeyStore.SecretKeyEntry
-        if (existing != null) return existing.secretKey
-
-        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-        val spec = KeyGenParameterSpec.Builder(
-            keyAlias,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-        )
-            .setKeySize(256)
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setRandomizedEncryptionRequired(true)
-            .build()
-        gen.init(spec)
-        return gen.generateKey()
+        cachedKey?.let { return it }
+        return synchronized(keyLock) {
+            cachedKey?.let { return it }
+            val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            val existing = ks.getEntry(keyAlias, null) as? KeyStore.SecretKeyEntry
+            val resolved = if (existing != null) {
+                existing.secretKey
+            } else {
+                val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+                val spec = KeyGenParameterSpec.Builder(
+                    keyAlias,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+                )
+                    .setKeySize(256)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setRandomizedEncryptionRequired(true)
+                    .build()
+                gen.init(spec)
+                gen.generateKey()
+            }
+            cachedKey = resolved
+            resolved
+        }
     }
 
     private fun getExistingKey(): SecretKey? {
-        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        return (ks.getEntry(keyAlias, null) as? KeyStore.SecretKeyEntry)?.secretKey
+        cachedKey?.let { return it }
+        return synchronized(keyLock) {
+            cachedKey?.let { return it }
+            val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            val resolved = (ks.getEntry(keyAlias, null) as? KeyStore.SecretKeyEntry)?.secretKey
+            if (resolved != null) cachedKey = resolved
+            resolved
+        }
     }
 
-    override fun encrypt(plaintext: String): String = synchronized(lock) {
-        try {
+    private fun invalidateCachedKey() {
+        synchronized(keyLock) {
+            cachedKey = null
+        }
+    }
+
+    override fun encrypt(plaintext: String): String {
+        return try {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
             val iv = cipher.iv
@@ -86,8 +108,10 @@ class KeystoreSecretStore(
         } catch (e: KeyLostException) {
             throw e
         } catch (e: GeneralSecurityException) {
+            invalidateCachedKey()
             throw KeyLostException("Keystore encryption failed", e)
         } catch (e: ProviderException) {
+            invalidateCachedKey()
             throw KeyLostException("Keystore hardware provider error", e)
         } catch (e: IllegalArgumentException) {
             throw KeyLostException("Keystore encryption rejected input", e)
@@ -96,7 +120,7 @@ class KeystoreSecretStore(
         }
     }
 
-    override fun decrypt(blob: String): String = synchronized(lock) {
+    override fun decrypt(blob: String): String {
         if (!blob.startsWith(SecretStore.PREFIX)) {
             throw KeyLostException("Unrecognized ciphertext envelope")
         }
@@ -105,7 +129,7 @@ class KeystoreSecretStore(
         if (sep <= 0 || sep >= body.lastIndex) {
             throw KeyLostException("Malformed ciphertext envelope")
         }
-        try {
+        return try {
             val key = getExistingKey() ?: throw KeyLostException("Keystore key '$keyAlias' is missing")
             val dec = Base64.getUrlDecoder()
             val iv = dec.decode(body.substring(0, sep))
@@ -119,8 +143,10 @@ class KeystoreSecretStore(
         } catch (e: KeyLostException) {
             throw e
         } catch (e: GeneralSecurityException) {
+            if (e !is javax.crypto.AEADBadTagException) invalidateCachedKey()
             throw KeyLostException("Keystore decryption failed", e)
         } catch (e: ProviderException) {
+            invalidateCachedKey()
             throw KeyLostException("Keystore hardware provider error", e)
         } catch (e: IllegalArgumentException) {
             throw KeyLostException("Invalid Base64 ciphertext", e)

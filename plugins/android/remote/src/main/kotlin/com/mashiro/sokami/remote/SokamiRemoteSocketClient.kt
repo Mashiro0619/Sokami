@@ -5,6 +5,7 @@ import com.mashiro.sokami.core.ConnectionPhase
 import com.mashiro.sokami.core.RemoteConnectionSnapshot
 import com.mashiro.sokami.core.SecretRedactor
 import com.mashiro.sokami.core.UrlSecurity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -280,6 +281,17 @@ class SokamiRemoteSocketClient(
                         if (connected) {
                             onConnected()
                         }
+                    } catch (e: TimeoutCancellationException) {
+                        if (disposed.get() || socketGen.get() != gen) return@launch
+                        val msg = SecretRedactor.redact(e.message ?: "Handshake timed out", listOf(token))
+                        synchronized(lifecycleLock) {
+                            if (!disposed.get() && socketGen.get() == gen) {
+                                _snapshot.update { it.copy(lastError = msg) }
+                            }
+                        }
+                        runCatching { webSocket.cancel() }
+                    } catch (ce: CancellationException) {
+                        throw ce
                     } catch (e: Exception) {
                         if (disposed.get() || socketGen.get() != gen) return@launch
                         val msg = SecretRedactor.redact(e.message ?: "Handshake failed", listOf(token))
@@ -302,13 +314,6 @@ class SokamiRemoteSocketClient(
                                 }
                             }
                             runCatching { webSocket.close(1008, "Version mismatch") }
-                        } else if (e is TimeoutCancellationException) {
-                            synchronized(lifecycleLock) {
-                                if (!disposed.get() && socketGen.get() == gen) {
-                                    _snapshot.update { it.copy(lastError = msg) }
-                                }
-                            }
-                            runCatching { webSocket.cancel() }
                         } else {
                             synchronized(lifecycleLock) {
                                 if (!disposed.get() && socketGen.get() == gen) {

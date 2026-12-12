@@ -231,6 +231,10 @@ data class SessionSummary(
     val agentRole: String? = null,
     val readOnlyReason: String? = null,
     val archivedAt: Long? = null,
+    val pinned: Boolean = false,
+    val tags: List<String> = emptyList(),
+    val worktree: String? = null,
+    val hasExternalExecutor: Boolean = false,
 )
 
 data class Turn(
@@ -279,6 +283,9 @@ data class SessionContent(
     val turns: List<TurnEntry>,
     val readOnlyUnreadable: Boolean = false,
     val todos: SessionTodoState? = null,
+    val compactions: List<CompactionCheckpoint> = emptyList(),
+    val markers: List<SessionMarker> = emptyList(),
+    val stats: SessionStats? = null,
 )
 
 data class ModelUsage(
@@ -336,6 +343,193 @@ data class SensitiveMeta(
     val unreadable: Boolean = false,
 )
 
+/** Lightweight metadata reference for attachments attached to a historical user message. */
+data class UserAttachmentRef(
+    val id: String,
+    val filename: String,
+    val mimeType: String,
+    val sizeBytes: Int = 0,
+    val resourceId: String? = null,
+    val isImage: Boolean = mimeType.startsWith("image/", ignoreCase = true),
+)
+
+/** A queued follow-up / steer message waiting while a turn is running. */
+data class QueuedMessageItem(
+    val id: String,
+    val text: String,
+    val mode: QueueMode = QueueMode.STEER,
+    val attachmentCount: Int = 0,
+)
+
+/** Single bucket breakdown inside Sokami's 6-category Context Inspector (`@sokami/host-sessions`). */
+data class ContextBucketBreakdown(
+    val tokens: Int = 0,
+    val chars: Int = 0,
+    val imageCount: Int = 0,
+    val ratio: Float = 0f,
+)
+
+/** Full 6-category real-time token breakdown matching Desktop `ContextUsageSummary.buckets`. */
+data class ContextBuckets(
+    val systemPrompt: ContextBucketBreakdown = ContextBucketBreakdown(),
+    val rulesAndEnv: ContextBucketBreakdown = ContextBucketBreakdown(),
+    val toolDefinitions: ContextBucketBreakdown = ContextBucketBreakdown(),
+    val conversation: ContextBucketBreakdown = ContextBucketBreakdown(),
+    val toolOutputs: ContextBucketBreakdown = ContextBucketBreakdown(),
+    val attachments: ContextBucketBreakdown = ContextBucketBreakdown(),
+)
+
+/** Live context-window occupancy telemetry for the active session (powers Composer ContextRing & Inspector). */
+data class SessionContextUsage(
+    val usedTokens: Int,
+    val contextWindow: Int,
+    val inputTokens: Int = 0,
+    val outputTokens: Int = 0,
+    val cacheReadTokens: Int = 0,
+    val anchored: Boolean = false,
+    val promptOutdated: Boolean = false,
+    val buckets: ContextBuckets? = null,
+) {
+    val ratio: Float
+        get() = if (contextWindow <= 0) 0f else (usedTokens.toFloat() / contextWindow.toFloat()).coerceIn(0f, 1f)
+}
+
+/** Attribution diagnostic when a prompt cache prefix drops below 50% hit rate. */
+data class CacheBreakDiagnostic(
+    val reason: String,
+    val prevPromptTokens: Int = 0,
+    val cacheReadTokens: Int = 0,
+    val cacheWriteTokens: Int = 0,
+    val inputTokens: Int = 0,
+    val elapsedMs: Long = 0L,
+    val addedTools: List<String> = emptyList(),
+    val removedTools: List<String> = emptyList(),
+    val modifiedTools: List<String> = emptyList(),
+    val firstDiffIndex: Int? = null,
+    val changedParams: List<String> = emptyList(),
+)
+
+/** Single model-visible message preview row in Context Inspector. */
+data class ContextMessagePreview(
+    val role: String,
+    val preview: String,
+    val estimatedTokens: Int,
+)
+
+/** Full dual-metric Context Inspection snapshot (Desktop `session/inspectContext` parity). */
+data class ContextInspection(
+    val usage: SessionContextUsage,
+    val lockedPromptRevision: String? = null,
+    val currentPromptRevision: String? = null,
+    val loadedRuleFiles: List<String> = emptyList(),
+    val systemPromptPreview: String = "",
+    val toolCount: Int = 0,
+    val messageCount: Int = 0,
+    val messagesPreview: List<ContextMessagePreview> = emptyList(),
+    val lastCacheBreak: CacheBreakDiagnostic? = null,
+)
+
+/** Compaction checkpoint rendered as a collapsible Marker card in the chat timeline. */
+data class CompactionCheckpoint(
+    val id: String,
+    val afterTurnId: String? = null,
+    val afterSeq: Long? = null,
+    val resetAfterSeq: Long? = null,
+    val status: String = "completed",
+    val trigger: String = "manual",
+    val summary: String = "",
+    val tokensBefore: Int? = null,
+    val tokensAfter: Int? = null,
+    val error: String? = null,
+    val createdAt: Long = 0L,
+    val completedAt: Long? = null,
+)
+
+/** Model or permission-mode switch marker divider in the chat timeline. */
+data class SessionMarker(
+    val kind: String,
+    val seq: Long = 0L,
+    val turnId: String = "",
+    val createdAt: Long = 0L,
+    val label: String = "",
+    val previousLabel: String = "",
+)
+
+/** Aggregated provider token usage totals across one session category. */
+data class SessionUsageTotals(
+    val inputTokens: Long = 0L,
+    val outputTokens: Long = 0L,
+    val cacheReadTokens: Long = 0L,
+    val cacheWriteTokens: Long = 0L,
+    val reasoningTokens: Long = 0L,
+) {
+    val totalPromptTokens: Long get() = inputTokens + cacheReadTokens + cacheWriteTokens
+    val totalBilledTokens: Long get() = totalPromptTokens + outputTokens
+    val cacheHitPercent: Int?
+        get() = if (totalPromptTokens > 0L) {
+            ((cacheReadTokens * 100L) / totalPromptTokens).toInt().coerceIn(0, 100)
+        } else {
+            null
+        }
+}
+
+/** Whole-session conversation telemetry (Desktop `SessionStats` parity). */
+data class SessionStats(
+    val turns: Int = 0,
+    val steps: Int = 0,
+    val llmMs: Long = 0L,
+    val toolMs: Long = 0L,
+    val ttftMs: Long = 0L,
+    val ttftSteps: Int = 0,
+    val decodeMs: Long = 0L,
+    val decodeTokens: Long = 0L,
+    val legacyOutputMs: Long = 0L,
+    val legacyOutputTokens: Long = 0L,
+    val usage: SessionUsageTotals = SessionUsageTotals(),
+    val auxiliaryUsage: SessionUsageTotals = SessionUsageTotals(),
+) {
+    val avgTtftMs: Long? get() = if (ttftSteps > 0) ttftMs / ttftSteps else null
+    val avgTokensPerSec: Double?
+        get() {
+            val (tokens, ms) = when {
+                decodeMs > 0L && decodeTokens > 0L -> decodeTokens to decodeMs
+                legacyOutputMs > 0L && legacyOutputTokens > 0L -> legacyOutputTokens to legacyOutputMs
+                else -> return null
+            }
+            val rate = tokens.toDouble() / (ms.toDouble() / 1000.0)
+            return if (rate.isFinite() && rate > 0.0) kotlin.math.round(rate * 10.0) / 10.0 else null
+        }
+}
+
+/** Full-text search hit pointing to a specific session & turn/item with highlighted snippet text. */
+data class SearchHit(
+    val sessionId: String,
+    val sessionTitle: String,
+    val turnId: String? = null,
+    val itemId: String? = null,
+    val snippet: String,
+    val lastActivityAt: Long = 0L,
+)
+
+/** Summary of a file modified during a session turn (from Host `changes/listSession`). */
+data class SessionChangeFile(
+    val path: String,
+    val display: String = path,
+    val kind: String = "modified",
+    val added: Int = 0,
+    val removed: Int = 0,
+    val turnId: String,
+)
+
+/** Detailed diff payload for one modified file (from Host `changes/diff`). */
+data class SessionChangeDiff(
+    val path: String,
+    val turnId: String,
+    val oldText: String? = null,
+    val newText: String? = null,
+    val patch: String? = null,
+)
+
 sealed interface ConversationItem {
     val id: String
     val startedAt: Long
@@ -347,6 +541,8 @@ sealed interface ConversationItem {
         val text: String,
         val delivery: UserMessageDelivery = UserMessageDelivery.NORMAL,
         val attachmentCount: Int = 0,
+        val attachments: List<ChatAttachment> = emptyList(),
+        val attachmentRefs: List<UserAttachmentRef> = emptyList(),
     ) : ConversationItem
 
     data class AssistantMessage(
@@ -360,6 +556,8 @@ sealed interface ConversationItem {
         val outcome: String? = null,
         val error: ModelError? = null,
         val usage: ModelUsage? = null,
+        val ttftMs: Long? = null,
+        val tokensPerSecond: Double? = null,
     ) : ConversationItem
 
     data class ToolCall(
@@ -574,6 +772,37 @@ data class FileOpBatch(
     val safTreeUri: String? = null,
 )
 
+/** Image or file attachment submitted with a user turn (local 4-protocol vision or remote upload). */
+data class ChatAttachment(
+    val id: String,
+    val filename: String,
+    val mimeType: String,
+    val base64Data: String,
+    val sizeBytes: Int,
+    val isImage: Boolean = mimeType.startsWith("image/", ignoreCase = true),
+)
+
+/** Routing policy for L2 rootless background virtual display automation (inspired by Droidance). */
+enum class VirtualDisplayRoutingMode(val wireValue: String) {
+    AUTO("auto"),
+    FOREGROUND_ONLY("foreground_only"),
+    VIRTUAL_ONLY("virtual_only"),
+}
+
+/** Live state snapshot of the optional L2 background VirtualDisplay sidecar. */
+data class VirtualDisplayStatus(
+    val supported: Boolean = false,
+    val driverConnected: Boolean = false,
+    val active: Boolean = false,
+    val displayId: Int? = null,
+    val width: Int = 0,
+    val height: Int = 0,
+    val densityDpi: Int = 0,
+    val routingMode: VirtualDisplayRoutingMode = VirtualDisplayRoutingMode.AUTO,
+    val activePackage: String? = null,
+    val detail: String? = null,
+)
+
 enum class CapabilityLevel {
     L0_BUILTIN,
     L1_SYSTEM_PERMISSION,
@@ -590,6 +819,7 @@ enum class CapabilityId {
     CLIPBOARD,
     POST_NOTIFICATIONS,
     SHIZUKU_ADB,
+    VIRTUAL_DISPLAY,
 }
 
 data class CapabilityInfo(
@@ -641,6 +871,9 @@ data class McpServerConfig(
     val url: String,
     val enabled: Boolean = true,
     val authHeaderHint: String? = null,
+    val askBeforeCall: Boolean = true,
+    val customHeaders: Map<String, String> = emptyMap(),
+    val discoveredTools: List<McpToolSpec> = emptyList(),
 )
 
 data class McpToolSpec(
@@ -652,8 +885,17 @@ data class McpToolSpec(
 )
 
 enum class ThemeMode {
+    SYSTEM,
     DARK,
     LIGHT,
+}
+
+enum class ColorPalettePreset {
+    DYNAMIC,
+    NEUTRAL,
+    SAGE,
+    INDIGO,
+    AMBER,
 }
 
 enum class AppLocaleMode(val tag: String) {
@@ -669,8 +911,98 @@ enum class AppLocaleMode(val tag: String) {
 }
 
 data class AppPreferences(
-    val theme: ThemeMode = ThemeMode.DARK,
+    val theme: ThemeMode = ThemeMode.SYSTEM,
+    val palette: ColorPalettePreset = ColorPalettePreset.DYNAMIC,
+    val amoledDark: Boolean = false,
+    val markdownScale: Float = 1.0f,
     val locale: AppLocaleMode = AppLocaleMode.SYSTEM,
     val showSensitivePlaintext: Boolean = false,
     val activeBackend: BackendKind = BackendKind.LOCAL,
+)
+
+/** Transparent persistent Memory taxonomy aligned with `@sokami/host-memory`. */
+enum class MemoryType(val wireValue: String) {
+    USER("user"),
+    FEEDBACK("feedback"),
+    PROJECT("project"),
+    REFERENCE("reference"),
+    ;
+
+    companion object {
+        fun fromWire(value: String?): MemoryType =
+            entries.firstOrNull { it.wireValue == value } ?: USER
+    }
+}
+
+/** One user-inspectable transparent memory item stored on-device. */
+data class MemoryDocument(
+    val slug: String,
+    val name: String,
+    val description: String = "",
+    val type: MemoryType = MemoryType.USER,
+    val body: String,
+    val pinned: Boolean = false,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+)
+
+/** Customizable prompt template slots aligned with `@sokami/host-prompts`. */
+enum class PromptSlot(val wireValue: String) {
+    SYSTEM("system"),
+    COMPACTION("compaction"),
+    TITLE("title"),
+    ;
+
+    companion object {
+        fun fromWire(value: String?): PromptSlot =
+            entries.firstOrNull { it.wireValue == value } ?: SYSTEM
+    }
+}
+
+enum class PromptOverlayMode(val wireValue: String) {
+    APPEND("append"),
+    REPLACE("replace"),
+    ;
+
+    companion object {
+        fun fromWire(value: String?): PromptOverlayMode =
+            entries.firstOrNull { it.wireValue == value } ?: APPEND
+    }
+}
+
+data class PromptTemplateConfig(
+    val slot: PromptSlot,
+    val mode: PromptOverlayMode = PromptOverlayMode.APPEND,
+    val content: String = "",
+    val updatedAt: Long = 0L,
+)
+
+data class PromptPreset(
+    val name: String,
+    val content: String,
+    val mode: PromptOverlayMode = PromptOverlayMode.APPEND,
+    val updatedAt: Long = 0L,
+)
+
+data class ChatAutomationConfig(
+    val autoTitleEnabled: Boolean = true,
+    val autoCompactionEnabled: Boolean = true,
+    val autoCompactionThreshold: Float = 0.85f,
+)
+
+data class PromptSettingsSnapshot(
+    val defaults: Map<PromptSlot, String> = emptyMap(),
+    val templates: Map<PromptSlot, PromptTemplateConfig> = emptyMap(),
+    val presets: List<PromptPreset> = emptyList(),
+    val activePreset: String? = null,
+    val automation: ChatAutomationConfig = ChatAutomationConfig(),
+)
+
+/** One file or directory entry surfaced in the Mobile Session Workbench & `@` file picker. */
+data class WorkspaceFileItem(
+    val relativePath: String,
+    val name: String,
+    val isDirectory: Boolean,
+    val sizeBytes: Long = 0L,
+    val lastModifiedAt: Long = 0L,
 )

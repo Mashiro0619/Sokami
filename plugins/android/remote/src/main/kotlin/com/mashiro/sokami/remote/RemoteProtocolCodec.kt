@@ -2,8 +2,14 @@ package com.mashiro.sokami.remote
 
 import com.mashiro.sokami.core.AssistantBlock
 import com.mashiro.sokami.core.AuthMode
+import com.mashiro.sokami.core.CacheBreakDiagnostic
 import com.mashiro.sokami.core.ClarificationOption
 import com.mashiro.sokami.core.ClarificationQuestion
+import com.mashiro.sokami.core.CompactionCheckpoint
+import com.mashiro.sokami.core.ContextBucketBreakdown
+import com.mashiro.sokami.core.ContextBuckets
+import com.mashiro.sokami.core.ContextInspection
+import com.mashiro.sokami.core.ContextMessagePreview
 import com.mashiro.sokami.core.ConversationItem
 import com.mashiro.sokami.core.ExecutorDiff
 import com.mashiro.sokami.core.ExternalApprovalChoice
@@ -21,13 +27,21 @@ import com.mashiro.sokami.core.PendingClarification
 import com.mashiro.sokami.core.PendingPlan
 import com.mashiro.sokami.core.PlanProposalStatus
 import com.mashiro.sokami.core.ProjectSummary
+import com.mashiro.sokami.core.QueueMode
+import com.mashiro.sokami.core.QueuedMessageItem
 import com.mashiro.sokami.core.ReasoningLevel
 import com.mashiro.sokami.core.RetryNotice
 import com.mashiro.sokami.core.RiskLevel
+import com.mashiro.sokami.core.SessionChangeDiff
+import com.mashiro.sokami.core.SessionChangeFile
 import com.mashiro.sokami.core.SessionContent
+import com.mashiro.sokami.core.SessionContextUsage
+import com.mashiro.sokami.core.SessionMarker
 import com.mashiro.sokami.core.SessionReducer
+import com.mashiro.sokami.core.SessionStats
 import com.mashiro.sokami.core.SessionSummary
 import com.mashiro.sokami.core.SessionTodoState
+import com.mashiro.sokami.core.SessionUsageTotals
 import com.mashiro.sokami.core.SwarmMember
 import com.mashiro.sokami.core.SwarmMessage
 import com.mashiro.sokami.core.SwarmSnapshot
@@ -41,6 +55,7 @@ import com.mashiro.sokami.core.ToolCallStatus
 import com.mashiro.sokami.core.Turn
 import com.mashiro.sokami.core.TurnEntry
 import com.mashiro.sokami.core.TurnStatus
+import com.mashiro.sokami.core.UserAttachmentRef
 import com.mashiro.sokami.core.UserMessageDelivery
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -49,6 +64,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 
@@ -60,6 +76,7 @@ object RemoteProtocolCodec {
     private fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.contentOrNull
     private fun JsonObject.lng(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull
     private fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
+    private fun JsonObject.dbl(key: String): Double? = (this[key] as? JsonPrimitive)?.doubleOrNull
     private fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
     private fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
     private fun JsonObject.arr(key: String): JsonArray? = this[key] as? JsonArray
@@ -126,6 +143,9 @@ object RemoteProtocolCodec {
         }
         val parentId = obj.str("parentSessionId")
         val kind = obj.str("kind")
+        val tags = obj.arr("tags")?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf { s -> s.isNotBlank() } }.orEmpty()
+        val worktree = obj.obj("worktree")?.str("branch") ?: obj.obj("worktree")?.str("name") ?: obj.str("worktree")
+        val hasExternalExecutor = obj["executor"] != null && obj["executor"] !is JsonNull
         return SessionSummary(
             id = id,
             projectId = obj.str("projectId"),
@@ -139,6 +159,10 @@ object RemoteProtocolCodec {
             isSubagent = kind == "subagent" || parentId != null,
             agentRole = obj.str("agentRole"),
             archivedAt = obj.lng("archivedAt"),
+            pinned = obj.bool("pinned") ?: false,
+            tags = tags,
+            worktree = worktree,
+            hasExternalExecutor = hasExternalExecutor,
         )
     }
 
@@ -174,7 +198,7 @@ object RemoteProtocolCodec {
         )
     }
 
-    fun parseSessionContent(obj: JsonObject): SessionContent {
+    fun parseSessionContent(obj: JsonObject, isDelta: Boolean = false): SessionContent {
         val seq = obj.lng("seq") ?: 0L
         val turns = obj.arr("turns")?.mapNotNull { el ->
             val entry = el as? JsonObject ?: return@mapNotNull null
@@ -182,8 +206,22 @@ object RemoteProtocolCodec {
             val items = entry.arr("items")?.mapNotNull { (it as? JsonObject)?.let(::parseItem) }.orEmpty()
             TurnEntry(turn = turn, items = items)
         }.orEmpty()
-        val todos = if ("todos" in obj) parseSessionTodos(obj["todos"]) else SessionReducer.deriveTodosFromTurns(turns)
-        return SessionContent(seq = seq, turns = turns, todos = todos)
+        val todos = when {
+            "todos" in obj -> parseSessionTodos(obj["todos"])
+            isDelta -> null
+            else -> SessionReducer.deriveTodosFromTurns(turns)
+        }
+        val compactions = obj.arr("compactions")?.mapNotNull { (it as? JsonObject)?.let(::parseCompactionCheckpoint) }.orEmpty()
+        val markers = obj.arr("markers")?.mapNotNull { (it as? JsonObject)?.let(::parseSessionMarker) }.orEmpty()
+        val stats = obj.obj("stats")?.let(::parseSessionStats)
+        return SessionContent(
+            seq = seq,
+            turns = turns,
+            todos = todos,
+            compactions = compactions,
+            markers = markers,
+            stats = stats,
+        )
     }
 
     fun parseAssistantBlock(obj: JsonObject): AssistantBlock = when (obj.str("type")) {
@@ -206,14 +244,32 @@ object RemoteProtocolCodec {
         val id = obj.str("id") ?: "unknown_${unknownSeq.incrementAndGet()}"
         val startedAt = obj.lng("startedAt") ?: 0L
         return when (type) {
-            "userMessage" -> ConversationItem.UserMessage(
-                id = id,
-                startedAt = startedAt,
-                completedAt = obj.lng("completedAt") ?: startedAt,
-                text = obj.str("text").orEmpty(),
-                delivery = UserMessageDelivery.fromWire(obj.str("delivery")),
-                attachmentCount = obj.arr("attachments")?.size ?: 0,
-            )
+            "userMessage", "user_message" -> {
+                val rawAtts = obj.arr("attachments")
+                val refs = rawAtts?.mapIndexedNotNull { idx, el ->
+                    val ao = el as? JsonObject ?: return@mapIndexedNotNull null
+                    val resId = ao.str("resourceId") ?: ao.str("id")
+                    val mime = ao.str("mimeType") ?: "application/octet-stream"
+                    val kindStr = ao.str("kind")
+                    UserAttachmentRef(
+                        id = resId ?: "${id}_att_$idx",
+                        filename = ao.str("filename") ?: if (kindStr == "image") "image.png" else "attachment",
+                        mimeType = mime,
+                        sizeBytes = ao.int("sizeBytes") ?: 0,
+                        resourceId = resId,
+                        isImage = kindStr == "image" || mime.startsWith("image/", ignoreCase = true),
+                    )
+                }.orEmpty()
+                ConversationItem.UserMessage(
+                    id = id,
+                    startedAt = startedAt,
+                    completedAt = obj.lng("completedAt") ?: startedAt,
+                    text = obj.str("text").orEmpty(),
+                    delivery = UserMessageDelivery.fromWire(obj.str("delivery")),
+                    attachmentCount = maxOf(rawAtts?.size ?: 0, refs.size),
+                    attachmentRefs = refs,
+                )
+            }
             "assistantMessage" -> {
                 val blocks = obj.arr("blocks")?.mapNotNull { (it as? JsonObject)?.let(::parseAssistantBlock) }.orEmpty()
                 val err = obj.obj("error")?.let { e ->
@@ -233,6 +289,13 @@ object RemoteProtocolCodec {
                         reasoningTokens = u.int("reasoningTokens"),
                     )
                 }
+                val timing = obj.obj("timing")
+                val ttftMs = timing?.lng("ttftMs")
+                val decodeMs = timing?.lng("decodeMs")?.takeIf { it > 0L } ?: timing?.lng("durationMs")?.takeIf { it > 0L }
+                val tps = if (usage != null && usage.outputTokens > 0 && decodeMs != null) {
+                    val rate = usage.outputTokens.toDouble() / (decodeMs.toDouble() / 1000.0)
+                    if (rate.isFinite() && rate > 0.0) kotlin.math.round(rate * 10.0) / 10.0 else null
+                } else null
                 val retrying = obj.obj("retrying")?.let { r ->
                     RetryNotice(
                         attempt = r.int("attempt") ?: 1,
@@ -256,6 +319,8 @@ object RemoteProtocolCodec {
                     outcome = obj.str("outcome"),
                     error = err,
                     usage = usage,
+                    ttftMs = ttftMs,
+                    tokensPerSecond = tps,
                 )
             }
             "toolCall" -> {
@@ -521,5 +586,228 @@ object RemoteProtocolCodec {
             )
         }.orEmpty()
         return SwarmSnapshot(team = team, members = members, messages = messages, tasks = tasks)
+    }
+
+    fun parseQueuedMessages(arr: JsonArray?): List<QueuedMessageItem> =
+        arr?.mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val id = obj.str("id") ?: return@mapNotNull null
+            val modeStr = obj.str("mode")
+            val mode = if (modeStr == "queue") QueueMode.QUEUE else QueueMode.STEER
+            QueuedMessageItem(
+                id = id,
+                text = obj.str("text").orEmpty(),
+                mode = mode,
+                attachmentCount = obj.arr("attachments")?.size ?: 0,
+            )
+        }.orEmpty()
+
+    private fun parseBucket(obj: JsonObject?): ContextBucketBreakdown {
+        if (obj == null) return ContextBucketBreakdown()
+        return ContextBucketBreakdown(
+            tokens = (obj.int("tokens") ?: 0).coerceAtLeast(0),
+            chars = (obj.int("chars") ?: 0).coerceAtLeast(0),
+            imageCount = (obj.int("imageCount") ?: 0).coerceAtLeast(0),
+            ratio = (obj.dbl("ratio") ?: 0.0).toFloat().coerceIn(0f, 1f),
+        )
+    }
+
+    fun parseContextUsage(obj: JsonObject?): SessionContextUsage? {
+        if (obj == null) return null
+        val total = obj.int("totalTokens") ?: obj.int("usedTokens") ?: return null
+        val window = obj.int("contextWindow") ?: return null
+        if (window <= 0) return null
+        val bucketsObj = obj.obj("buckets")
+        val buckets = bucketsObj?.let { b ->
+            ContextBuckets(
+                systemPrompt = parseBucket(b.obj("systemPrompt")),
+                rulesAndEnv = parseBucket(b.obj("rulesAndEnv")),
+                toolDefinitions = parseBucket(b.obj("toolDefinitions")),
+                conversation = parseBucket(b.obj("conversation")),
+                toolOutputs = parseBucket(b.obj("toolOutputs")),
+                attachments = parseBucket(b.obj("attachments")),
+            )
+        }
+        return SessionContextUsage(
+            usedTokens = total.coerceAtLeast(0),
+            contextWindow = window,
+            inputTokens = obj.int("inputTokens") ?: 0,
+            outputTokens = obj.int("outputTokens") ?: 0,
+            cacheReadTokens = obj.int("cacheReadTokens") ?: 0,
+            anchored = obj.bool("anchored") ?: false,
+            promptOutdated = obj.bool("promptOutdated") ?: false,
+            buckets = buckets,
+        )
+    }
+
+    fun parseContextInspection(obj: JsonObject): ContextInspection? {
+        val usage = parseContextUsage(obj.obj("usage")) ?: return null
+        val rules = obj.arr("loadedRuleFiles")?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+        val msgs = obj.arr("messagesPreview")?.mapNotNull { el ->
+            val m = el as? JsonObject ?: return@mapNotNull null
+            ContextMessagePreview(
+                role = m.str("role") ?: "user",
+                preview = m.str("preview").orEmpty(),
+                estimatedTokens = (m.int("estimatedTokens") ?: 0).coerceAtLeast(0),
+            )
+        }.orEmpty()
+        val cb = obj.obj("lastCacheBreak")?.let { d ->
+            CacheBreakDiagnostic(
+                reason = d.str("reason") ?: "ttl_or_upstream_evicted",
+                prevPromptTokens = d.int("prevPromptTokens") ?: 0,
+                cacheReadTokens = d.int("cacheReadTokens") ?: 0,
+                cacheWriteTokens = d.int("cacheWriteTokens") ?: 0,
+                inputTokens = d.int("inputTokens") ?: 0,
+                elapsedMs = d.lng("elapsedMs") ?: 0L,
+                addedTools = d.arr("addedTools")?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty(),
+                removedTools = d.arr("removedTools")?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty(),
+                modifiedTools = d.arr("modifiedTools")?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty(),
+                firstDiffIndex = d.int("firstDiffIndex"),
+                changedParams = d.arr("changedParams")?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty(),
+            )
+        }
+        return ContextInspection(
+            usage = usage,
+            lockedPromptRevision = obj.str("lockedPromptRevision"),
+            currentPromptRevision = obj.str("currentPromptRevision"),
+            loadedRuleFiles = rules,
+            systemPromptPreview = obj.str("systemPromptPreview").orEmpty(),
+            toolCount = obj.int("toolCount") ?: 0,
+            messageCount = obj.int("messageCount") ?: msgs.size,
+            messagesPreview = msgs,
+            lastCacheBreak = cb,
+        )
+    }
+
+    fun parseCompactionCheckpoint(obj: JsonObject): CompactionCheckpoint? {
+        val id = obj.str("id") ?: return null
+        return CompactionCheckpoint(
+            id = id,
+            afterTurnId = obj.str("afterTurnId"),
+            afterSeq = obj.lng("afterSeq"),
+            status = obj.str("status") ?: "completed",
+            trigger = obj.str("trigger") ?: "manual",
+            summary = obj.str("summary").orEmpty(),
+            tokensBefore = obj.int("tokensBefore"),
+            tokensAfter = obj.int("tokensAfter"),
+            error = obj.str("error"),
+            createdAt = obj.lng("createdAt") ?: 0L,
+            completedAt = obj.lng("completedAt"),
+        )
+    }
+
+    fun parseSessionMarker(obj: JsonObject): SessionMarker? {
+        val kind = obj.str("kind") ?: return null
+        val label = when (kind) {
+            "model" -> {
+                val m = obj.str("modelName") ?: obj.str("modelId").orEmpty()
+                val r = obj.str("reasoning")?.takeIf { it != "off" }
+                if (r != null) "$m · $r" else m
+            }
+            "permissionMode" -> obj.str("mode").orEmpty()
+            else -> obj.str("label").orEmpty()
+        }
+        val prev = when (kind) {
+            "model" -> {
+                val pm = obj.str("previousModelName") ?: obj.str("previousModelId").orEmpty()
+                val pr = obj.str("previousReasoning")?.takeIf { it != "off" }
+                if (pr != null && pm.isNotEmpty()) "$pm · $pr" else pm
+            }
+            "permissionMode" -> obj.str("previousMode").orEmpty()
+            else -> obj.str("previousLabel").orEmpty()
+        }
+        return SessionMarker(
+            kind = kind,
+            seq = obj.lng("seq") ?: 0L,
+            turnId = obj.str("turnId").orEmpty(),
+            createdAt = obj.lng("createdAt") ?: 0L,
+            label = label,
+            previousLabel = prev,
+        )
+    }
+
+    private fun parseUsageTotals(obj: JsonObject?): SessionUsageTotals {
+        if (obj == null) return SessionUsageTotals()
+        return SessionUsageTotals(
+            inputTokens = (obj.lng("inputTokens") ?: 0L).coerceAtLeast(0L),
+            outputTokens = (obj.lng("outputTokens") ?: 0L).coerceAtLeast(0L),
+            cacheReadTokens = (obj.lng("cacheReadTokens") ?: 0L).coerceAtLeast(0L),
+            cacheWriteTokens = (obj.lng("cacheWriteTokens") ?: 0L).coerceAtLeast(0L),
+            reasoningTokens = (obj.lng("reasoningTokens") ?: 0L).coerceAtLeast(0L),
+        )
+    }
+
+    fun parseSessionStats(obj: JsonObject): SessionStats = SessionStats(
+        turns = (obj.int("turns") ?: 0).coerceAtLeast(0),
+        steps = (obj.int("steps") ?: 0).coerceAtLeast(0),
+        llmMs = (obj.lng("llmMs") ?: 0L).coerceAtLeast(0L),
+        toolMs = (obj.lng("toolMs") ?: 0L).coerceAtLeast(0L),
+        ttftMs = (obj.lng("ttftMs") ?: 0L).coerceAtLeast(0L),
+        ttftSteps = (obj.int("ttftSteps") ?: 0).coerceAtLeast(0),
+        decodeMs = (obj.lng("decodeMs") ?: 0L).coerceAtLeast(0L),
+        decodeTokens = (obj.lng("decodeTokens") ?: 0L).coerceAtLeast(0L),
+        legacyOutputMs = (obj.lng("legacyOutputMs") ?: 0L).coerceAtLeast(0L),
+        legacyOutputTokens = (obj.lng("legacyOutputTokens") ?: 0L).coerceAtLeast(0L),
+        usage = parseUsageTotals(obj.obj("usage")),
+        auxiliaryUsage = parseUsageTotals(obj.obj("auxiliaryUsage")),
+    )
+
+    fun parseSessionChanges(obj: JsonObject): List<SessionChangeFile> {
+        val turnsArr = obj.arr("turns") ?: return emptyList()
+        val out = mutableListOf<SessionChangeFile>()
+        for (turnEl in turnsArr) {
+            val turnObj = turnEl as? JsonObject ?: continue
+            val turnId = turnObj.str("turnId") ?: continue
+            val filesArr = turnObj.arr("files") ?: continue
+            for (fileEl in filesArr) {
+                val f = fileEl as? JsonObject ?: continue
+                val path = f.str("path") ?: continue
+                out.add(
+                    SessionChangeFile(
+                        path = path,
+                        display = f.str("display") ?: path,
+                        kind = f.str("status") ?: "modified",
+                        added = f.int("additions") ?: 0,
+                        removed = f.int("deletions") ?: 0,
+                        turnId = turnId,
+                    ),
+                )
+            }
+        }
+        return out
+    }
+
+    fun parseFileDiff(turnId: String, obj: JsonObject): SessionChangeDiff {
+        val path = obj.str("display") ?: obj.str("path").orEmpty()
+        val kind = obj.str("kind") ?: "text"
+        val patch = when (kind) {
+            "text" -> {
+                val hunks = obj.arr("hunks")
+                buildString {
+                    appendLine("--- a/$path")
+                    appendLine("+++ b/$path")
+                    if (hunks != null) {
+                        for (hEl in hunks) {
+                            val h = hEl as? JsonObject ?: continue
+                            val oldStart = h.int("oldStart") ?: 1
+                            val oldLines = h.int("oldLines") ?: 0
+                            val newStart = h.int("newStart") ?: 1
+                            val newLines = h.int("newLines") ?: 0
+                            appendLine("@@ -$oldStart,$oldLines +$newStart,$newLines @@")
+                            h.arr("lines")?.forEach { lEl ->
+                                (lEl as? JsonPrimitive)?.contentOrNull?.let { appendLine(it) }
+                            }
+                        }
+                    }
+                }.trimEnd()
+            }
+            "binary" -> "Binary file ($path)"
+            else -> "Diff unavailable (${obj.str("reason") ?: "unknown"})"
+        }
+        return SessionChangeDiff(
+            path = path,
+            turnId = turnId,
+            patch = patch,
+        )
     }
 }

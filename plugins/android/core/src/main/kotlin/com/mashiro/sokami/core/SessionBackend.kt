@@ -21,6 +21,11 @@ data class BackendUiState(
     val supportsSwarm: Boolean = false,
     val fileBatches: List<FileOpBatch> = emptyList(),
     val queuedCount: Int = 0,
+    val queuedMessages: List<QueuedMessageItem> = emptyList(),
+    val contextUsage: SessionContextUsage? = null,
+    val sessionChanges: List<SessionChangeFile> = emptyList(),
+    val restoredDraftText: String? = null,
+    val isOfflineCache: Boolean = false,
     val bannerError: String? = null,
 ) {
     val activeSession: SessionSummary?
@@ -56,19 +61,80 @@ interface SessionBackend {
     val state: StateFlow<BackendUiState>
 
     suspend fun selectSession(sessionId: String)
+    /**
+     * Exits the current session into an unsaved draft state (`activeSessionId = null`)
+     * without persisting an empty session row. A real session is created only when
+     * the user sends the first message.
+     */
+    suspend fun clearActiveSession() {}
     suspend fun createSession(
         projectId: String? = null,
         modelId: String,
         reasoning: ReasoningLevel = ReasoningLevel.OFF,
+        permissionMode: PermissionMode? = null,
     ): Result<SessionSummary>
 
     suspend fun deleteSession(sessionId: String): Result<Unit>
     suspend fun renameSession(sessionId: String, title: String): Result<Unit>
+    suspend fun pinSession(sessionId: String, pinned: Boolean): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Pinning is not supported on this backend"))
+    suspend fun archiveSession(sessionId: String, archived: Boolean): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Archiving is not supported on this backend"))
     suspend fun searchSessions(query: String): List<SessionSummary>
+    suspend fun searchMessages(query: String): List<SearchHit> = emptyList()
 
-    suspend fun sendMessage(text: String, queueMode: QueueMode? = null): Result<Unit>
+    suspend fun sendMessage(
+        text: String,
+        queueMode: QueueMode? = null,
+        attachments: List<ChatAttachment> = emptyList(),
+        expectedSessionId: String? = null,
+    ): Result<Unit>
     suspend fun interruptTurn(): Result<Unit>
+    suspend fun retryTurn(turnId: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Retry turn is not supported on this backend"))
+    suspend fun editTurn(turnId: String, newText: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Edit turn is not supported on this backend"))
+    suspend fun removeQueuedMessage(messageId: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Queue editing is not supported on this backend"))
+    suspend fun promoteQueuedMessage(messageId: String, mode: QueueMode = QueueMode.STEER): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Queue promotion is not supported on this backend"))
+    suspend fun getDraft(sessionId: String?): String = ""
+    suspend fun saveDraft(sessionId: String?, text: String) {}
     suspend fun setPermissionMode(mode: PermissionMode): Result<Unit>
+
+    suspend fun setSessionModel(
+        modelId: String,
+        reasoning: ReasoningLevel = ReasoningLevel.OFF,
+    ): Result<Unit>
+
+    suspend fun forkSession(sessionId: String): Result<SessionSummary>
+
+    suspend fun compactSession(sessionId: String, instructions: String? = null): Result<Unit>
+
+    suspend fun inspectContext(sessionId: String): Result<ContextInspection> =
+        Result.failure(UnsupportedOperationException("Context inspection is unavailable on this backend"))
+
+    suspend fun refreshPrompt(sessionId: String): Result<Boolean> = Result.success(false)
+
+    suspend fun rewindToTurn(turnId: String): Result<Int> =
+        Result.failure(UnsupportedOperationException("Rewind is unavailable on this backend"))
+
+    suspend fun listWorkspaceFiles(relativePath: String = ""): Result<List<WorkspaceFileItem>> =
+        Result.success(emptyList())
+
+    suspend fun readWorkspaceFile(relativePath: String): Result<String> =
+        Result.failure(UnsupportedOperationException("Workspace file reading is unavailable on this backend"))
+
+    suspend fun readWorkspaceFileBytes(relativePath: String, maxBytes: Int = 2 * 1024 * 1024): Result<ByteArray> =
+        Result.failure(UnsupportedOperationException("Workspace file reading is unavailable on this backend"))
+
+    suspend fun loadRemoteImageDataUrl(resourceId: String, maxDimension: Int = 1024): Result<String> =
+        Result.failure(UnsupportedOperationException("Remote image preview is unavailable on this backend"))
+
+    suspend fun loadSessionChanges(sessionId: String): Result<List<SessionChangeFile>> = Result.success(emptyList())
+
+    suspend fun loadChangeDiff(sessionId: String, turnId: String, path: String): Result<SessionChangeDiff> =
+        Result.failure(UnsupportedOperationException("Diff inspection is unavailable on this backend"))
 
     suspend fun respondApproval(
         approvalId: String,
@@ -107,6 +173,7 @@ interface SessionBackend {
     suspend fun updateSwarmTask(taskId: String, status: SwarmTaskStatus, note: String? = null): Result<Unit>
 
     fun clearBannerError()
+    fun consumeRestoredDraft() {}
 }
 
 object SessionExporter {

@@ -134,7 +134,7 @@ object SessionReducer {
         val nextTurns = content.turns.map { entry ->
             if (entry.turn.id != turnId) return@map entry
             changed = true
-            val idx = entry.items.indexOfFirst { it.id == item.id }
+            val idx = entry.items.indexOfLast { it.id == item.id }
             val nextItems = if (idx == -1) {
                 entry.items + item
             } else {
@@ -173,14 +173,59 @@ object SessionReducer {
         seq: Long,
         removedTurnIds: Set<String>,
         explicitTodos: Pair<Boolean, SessionTodoState?> = false to null,
+        compactions: List<CompactionCheckpoint>? = null,
+        replaceCompactions: Boolean = false,
+        markers: List<SessionMarker>? = null,
+        replaceMarkers: Boolean = false,
     ): SessionContent {
         if (seq <= content.seq) return content
         val keptTurns = content.turns.filterNot { it.turn.id in removedTurnIds }
         val nextTodos = if (explicitTodos.first) explicitTodos.second else deriveTodosFromTurns(keptTurns)
+        val nextCompactions = if (replaceCompactions) {
+            compactions.orEmpty()
+        } else {
+            content.compactions.filterNot { it.afterTurnId != null && it.afterTurnId in removedTurnIds }
+        }
+        val nextMarkers = if (replaceMarkers) {
+            markers.orEmpty()
+        } else {
+            content.markers.filterNot { it.turnId.isNotEmpty() && it.turnId in removedTurnIds }
+        }
         return content.copy(
             seq = seq,
             turns = keptTurns,
             todos = nextTodos,
+            compactions = nextCompactions,
+            markers = nextMarkers,
+        )
+    }
+
+    /**
+     * Merges an incremental `session/subscribe({ afterSeq })` delta onto an existing [SessionContent]
+     * without wiping prior turns when `delta.turns` only contains newly touched turns (or is empty).
+     * Whole-session projections (`compactions`, `markers`, `stats`, `todos`) are always authoritative on `delta`.
+     */
+    fun mergeDeltaContent(
+        base: SessionContent,
+        delta: SessionContent,
+        hasTodosField: Boolean = true,
+    ): SessionContent {
+        if (delta.seq < base.seq) return base
+        val ordered = LinkedHashMap<String, TurnEntry>(base.turns.size + delta.turns.size)
+        for (entry in base.turns) {
+            ordered[entry.turn.id] = entry
+        }
+        for (entry in delta.turns) {
+            ordered[entry.turn.id] = entry
+        }
+        return SessionContent(
+            seq = maxOf(base.seq, delta.seq),
+            turns = ordered.values.toList(),
+            todos = if (hasTodosField) delta.todos else (delta.todos ?: base.todos),
+            compactions = delta.compactions,
+            markers = delta.markers,
+            stats = delta.stats,
+            readOnlyUnreadable = base.readOnlyUnreadable || delta.readOnlyUnreadable,
         )
     }
 
@@ -190,10 +235,10 @@ object SessionReducer {
         itemId: String,
         delta: ItemDelta,
     ): SessionContent {
-        val turnIdx = content.turns.indexOfFirst { it.turn.id == turnId }
+        val turnIdx = content.turns.indexOfLast { it.turn.id == turnId }
         if (turnIdx == -1) return content
         val entry = content.turns[turnIdx]
-        val itemIdx = entry.items.indexOfFirst { it.id == itemId }
+        val itemIdx = entry.items.indexOfLast { it.id == itemId }
         if (itemIdx == -1) return content
         val existing = entry.items[itemIdx]
         val updated = reduceSingleItem(existing, delta)

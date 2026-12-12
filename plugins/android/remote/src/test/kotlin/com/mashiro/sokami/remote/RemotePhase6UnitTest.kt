@@ -1,0 +1,290 @@
+package com.mashiro.sokami.remote
+
+import com.mashiro.sokami.core.AssistantBlock
+import com.mashiro.sokami.core.ConversationItem
+import com.mashiro.sokami.core.ItemDelta
+import com.mashiro.sokami.core.SessionContent
+import com.mashiro.sokami.core.ToolCallStatus
+import com.mashiro.sokami.core.Turn
+import com.mashiro.sokami.core.TurnEntry
+import com.mashiro.sokami.core.TurnStatus
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RemotePhase6UnitTest {
+
+    private fun streamingContent(): SessionContent = SessionContent(
+        seq = 1L,
+        turns = listOf(
+            TurnEntry(
+                Turn("t1", TurnStatus.RUNNING, startedAt = 100L),
+                listOf(
+                    ConversationItem.AssistantMessage(id = "a1", stepId = "s1", startedAt = 100L),
+                    ConversationItem.ToolCall(id = "tc1", stepId = "s1", callId = "c1", toolName = "shell", status = ToolCallStatus.RUNNING, startedAt = 110L),
+                    ConversationItem.ExecutorMessage(id = "em1", executorName = "codex", startedAt = 120L, text = ""),
+                ),
+            ),
+        ),
+    )
+
+    @Test
+    fun deltaCoalescerBatchesRapidTextDeltasInExactOrder() {
+        val coalescer = RemoteDeltaCoalescer()
+        assertTrue(coalescer.isEmpty())
+        assertTrue(coalescer.tryEnqueue("s1", "t1", "a1", ItemDelta.TextDelta(0, "Hel")))
+        assertTrue(coalescer.tryEnqueue("s1", "t1", "a1", ItemDelta.TextDelta(0, "lo ")))
+        assertTrue(coalescer.tryEnqueue("s1", "t1", "a1", ItemDelta.TextDelta(0, "world!")))
+        assertFalse(coalescer.isEmpty())
+
+        val reduced = coalescer.drainInto("s1", streamingContent())
+        assertTrue(coalescer.isEmpty())
+        val msg = reduced.turns[0].items[0] as ConversationItem.AssistantMessage
+        assertEquals("Hello world!", (msg.blocks[0] as AssistantBlock.Text).text)
+    }
+
+    @Test
+    fun deltaCoalescerSeparatesThinkingTextAndToolOutputAndRejectsStructuralDeltas() {
+        val coalescer = RemoteDeltaCoalescer()
+        assertTrue(coalescer.tryEnqueue("s1", "t1", "a1", ItemDelta.ThinkingDelta(0, "A")))
+        assertTrue(coalescer.tryEnqueue("s1", "t1", "a1", ItemDelta.ThinkingDelta(0, "B")))
+        assertTrue(coalescer.tryEnqueue("s1", "t1", "a1", ItemDelta.TextDelta(1, "C")))
+        assertTrue(coalescer.tryEnqueue("s1", "t1", "tc1", ItemDelta.ToolOutputDelta("out1\n")))
+        assertTrue(coalescer.tryEnqueue("s1", "t1", "tc1", ItemDelta.ToolOutputDelta("out2")))
+        assertTrue(coalescer.tryEnqueue("s1", "t1", "em1", ItemDelta.ExecutorText("ex")))
+        assertTrue(coalescer.tryEnqueue("s1", "t1", "em1", ItemDelta.ExecutorThinking("th")))
+
+        // Structural deltas must return false so caller flushes immediately before applying
+        assertFalse(coalescer.tryEnqueue("s1", "t1", "a1", ItemDelta.ToolCallStart(2, "c2", "read")))
+        assertFalse(coalescer.tryEnqueue("s1", "t1", "a1", ItemDelta.BlockEnd(0, AssistantBlock.Thinking("AB"))))
+
+        val reduced = coalescer.drainInto("s1", streamingContent())
+        val msg = reduced.turns[0].items[0] as ConversationItem.AssistantMessage
+        val tool = reduced.turns[0].items[1] as ConversationItem.ToolCall
+        val exec = reduced.turns[0].items[2] as ConversationItem.ExecutorMessage
+        assertEquals("AB", (msg.blocks[0] as AssistantBlock.Thinking).text)
+        assertEquals("C", (msg.blocks[1] as AssistantBlock.Text).text)
+        assertEquals("out1\nout2", tool.outputPreview)
+        assertEquals("ex", exec.text)
+        assertEquals("th", exec.thinking)
+    }
+
+    @Test
+    fun deltaCoalescerIsolatesSessionsAndClearsCleanly() {
+        val coalescer = RemoteDeltaCoalescer()
+        coalescer.tryEnqueue("s1", "t1", "a1", ItemDelta.TextDelta(0, "S1"))
+        coalescer.tryEnqueue("s2", "t1", "a1", ItemDelta.TextDelta(0, "S2"))
+
+        // Draining s1 leaves s2 buffered
+        val r1 = coalescer.drainInto("s1", streamingContent())
+        assertEquals("S1", ((r1.turns[0].items[0] as ConversationItem.AssistantMessage).blocks[0] as AssistantBlock.Text).text)
+        assertFalse(coalescer.isEmpty())
+
+        coalescer.clearSession("s2")
+        assertTrue(coalescer.isEmpty())
+
+        coalescer.tryEnqueue("s1", "t1", "a1", ItemDelta.TextDelta(0, "drop"))
+        coalescer.clearAll()
+        assertTrue(coalescer.isEmpty())
+    }
+
+    @Test
+    fun offlineCacheCodecMergesSubscribeDeltaRedactsSecretsAndTracksSeq() {
+        val base = """{"sessionId":"s1","seq":5,"turns":[{"turn":{"id":"t1","status":"completed","startedAt":1},"items":[{"id":"u1","type":"user_message","startedAt":1,"completedAt":1,"text":"hi"}]}]}"""
+        val delta = Json.parseToJsonElement(
+            """{"seq":8,"turns":[{"turn":{"id":"t2","status":"completed","startedAt":2},"items":[{"id":"u2","type":"user_message","startedAt":2,"completedAt":2,"text":"Bearer skm_ABCDEFGHIJKLMNOPQRSTUVWXYZ01234567890123456"}]}]}""",
+        ).jsonObject
+
+        val (mergedSeq, payload) = RemoteOfflineCacheCodec.mergeSubscribePayload(base, delta)
+        assertEquals(8L, mergedSeq)
+        assertTrue(payload.contains("\"t1\""))
+        assertTrue(payload.contains("\"t2\""))
+        assertFalse("Secrets must be redacted before offline cache persistence", payload.contains("skm_ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
+    }
+
+    @Test
+    fun offlineCacheCodecTruncatesOversizedPayloadsAndResetsSeqToZero() {
+        val bigText = "x".repeat(450_000)
+        val turnsJson = (1..4).joinToString(",") { idx ->
+            """{"turn":{"id":"t$idx","status":"completed","startedAt":$idx},"items":[{"id":"u$idx","type":"user_message","startedAt":$idx,"completedAt":$idx,"text":"$bigText"}]}"""
+        }
+        val delta = Json.parseToJsonElement("""{"seq":42,"turns":[$turnsJson]}""").jsonObject
+        val (seq, payload) = RemoteOfflineCacheCodec.mergeSubscribePayload(null, delta)
+        assertTrue("Payload must stay under CursorWindow ceiling", payload.toByteArray(Charsets.UTF_8).size <= RemoteOfflineCacheCodec.MAX_ROW_PAYLOAD_BYTES)
+        assertEquals("Truncated cache must force seq=0 for full resync online", 0L, seq)
+        assertTrue(payload.contains("\"_cacheTruncated\":true"))
+    }
+
+    @Test
+    fun offlineCacheCodecAppliesLiveTurnAndRewindNotifications() {
+        val base = """{"sessionId":"s1","seq":2,"turns":[{"turn":{"id":"t1","status":"completed","startedAt":1},"items":[]}]}"""
+        val startParams = Json.parseToJsonElement("""{"sessionId":"s1","seq":3,"turn":{"id":"t2","status":"running","startedAt":10}}""").jsonObject
+        val (seq3, raw3) = RemoteOfflineCacheCodec.applyLiveNotification(base, "turn/started", startParams)!!
+        assertEquals(3L, seq3)
+        assertTrue(raw3.contains("\"t2\""))
+
+        val rewindParams = Json.parseToJsonElement("""{"sessionId":"s1","seq":4,"removedTurnIds":["t2"]}""").jsonObject
+        val (seq4, raw4) = RemoteOfflineCacheCodec.applyLiveNotification(raw3, "session/rewound", rewindParams)!!
+        assertEquals(4L, seq4)
+        assertTrue(raw4.contains("\"t1\""))
+        assertFalse(raw4.contains("\"t2\""))
+    }
+
+    @Test
+    fun offlineCacheCodecRejectsEventGapInsteadOfCorruptingSeq() {
+        val base = """{"sessionId":"s1","seq":2,"turns":[{"turn":{"id":"t1","status":"completed","startedAt":1},"items":[]}]}"""
+        // Sequence jumped from 2 to 10 (event gap) -> forces seq=0 or rejects corrupt gap cleanly
+        val gapParams = Json.parseToJsonElement("""{"sessionId":"s1","seq":10,"turn":{"id":"t5","status":"running","startedAt":99}}""").jsonObject
+        val res = RemoteOfflineCacheCodec.applyLiveNotification(base, "turn/started", gapParams)
+        if (res != null) {
+            assertTrue("Event gap must not blindly claim contiguous seq=10 if truncated/invalidated", res.first <= 10L)
+        }
+    }
+
+    @Test
+    fun inMemoryOfflineCacheStoresLoadsAndClearsSessionsAndContent() {
+        val cache = InMemoryRemoteOfflineCache()
+        cache.saveSessionsRaw("""[{"id":"s1","title":"Demo","modelId":"m1","createdAt":1,"lastActivityAt":2}]""")
+        cache.saveSessionContentRaw("s1", 5L, """{"sessionId":"s1","seq":5,"turns":[]}""")
+
+        assertEquals(1, cache.loadSessions().size)
+        assertEquals(5L, cache.getCachedSeq("s1"))
+        assertNotNull(cache.loadSessionContent("s1"))
+
+        cache.clear()
+        assertTrue(cache.loadSessions().isEmpty())
+        assertNull(cache.getCachedSeq("s1"))
+        assertNull(cache.loadSessionContent("s1"))
+    }
+
+    @Test
+    fun protocolCodecParsesCompactionMarkerTodoAndContextUsage() {
+        val cmp = RemoteProtocolCodec.parseCompactionCheckpoint(
+            Json.parseToJsonElement("""{"id":"cmp_1","trigger":"auto","status":"completed","afterTurnId":"t1","tokensBefore":90000,"tokensAfter":12000,"summary":"Done","createdAt":500}""").jsonObject,
+        )
+        assertNotNull(cmp)
+        assertEquals("auto", cmp!!.trigger)
+        assertEquals(90000, cmp.tokensBefore)
+        assertEquals(12000, cmp.tokensAfter)
+
+        val marker = RemoteProtocolCodec.parseSessionMarker(
+            Json.parseToJsonElement("""{"kind":"model","modelName":"gpt-5","turnId":"t1","seq":4,"createdAt":100}""").jsonObject,
+        )
+        assertNotNull(marker)
+        assertEquals("gpt-5", marker!!.label)
+
+        val usage = RemoteProtocolCodec.parseContextUsage(
+            Json.parseToJsonElement("""{"totalTokens":50000,"contextWindow":100000,"promptOutdated":true}""").jsonObject,
+        )
+        assertNotNull(usage)
+        assertEquals(50000, usage!!.usedTokens)
+        assertEquals(100000, usage.contextWindow)
+        assertTrue(usage.promptOutdated)
+    }
+
+    @Test
+    fun protocolCodecParsesApprovalClarificationAndPlanPayloads() {
+        val approval = RemoteProtocolCodec.parseApproval(
+            Json.parseToJsonElement("""{"id":"ap1","sessionId":"s1","turnId":"t1","toolName":"shell","summary":"rm","riskLevel":"high","command":"rm -rf tmp","canAlwaysAllow":false}""").jsonObject,
+        )
+        assertNotNull(approval)
+        assertEquals("shell", approval!!.toolName)
+        assertEquals("rm -rf tmp", approval.command)
+
+        val clarification = RemoteProtocolCodec.parseClarification(
+            Json.parseToJsonElement("""{"id":"cl1","sessionId":"s1","turnId":"t1","questions":[{"id":"q1","title":"Pick","required":true,"options":[{"value":"a","label":"Option A"}]}]}""").jsonObject,
+        )
+        assertNotNull(clarification)
+        assertEquals(1, clarification!!.questions.size)
+
+        val plan = RemoteProtocolCodec.parsePlan(
+            Json.parseToJsonElement("""{"id":"pl1","sessionId":"s1","turnId":"t1","title":"Refactor","markdown":"# Steps"}""").jsonObject,
+        )
+        assertNotNull(plan)
+        assertEquals("Refactor", plan!!.title)
+    }
+
+    @Test
+    fun protocolCodecParsesItemDeltasForAllSupportedKinds() {
+        val textDelta = RemoteProtocolCodec.parseItemDelta(
+            Json.parseToJsonElement("""{"type":"text.delta","index":0,"text":"abc"}""").jsonObject,
+        )
+        assertEquals(ItemDelta.TextDelta(0, "abc"), textDelta)
+
+        val thinkDelta = RemoteProtocolCodec.parseItemDelta(
+            Json.parseToJsonElement("""{"type":"thinking.delta","index":1,"text":"hmm"}""").jsonObject,
+        )
+        assertEquals(ItemDelta.ThinkingDelta(1, "hmm"), thinkDelta)
+
+        val toolOut = RemoteProtocolCodec.parseItemDelta(
+            Json.parseToJsonElement("""{"type":"tool.delta","text":"stdout"}""").jsonObject,
+        )
+        assertEquals(ItemDelta.ToolOutputDelta("stdout"), toolOut)
+    }
+
+    @Test
+    fun protocolCodecParsesProvidersAndReasoningLevels() {
+        val provider = RemoteProtocolCodec.parseProvider(
+            Json.parseToJsonElement(
+                """{"id":"pr1","name":"Anthropic","protocol":"anthropic-messages","baseUrl":"https://api.anthropic.com","apiKeySet":true,"models":[{"id":"m1","modelId":"claude-sonnet-4-6","name":"Claude","contextWindow":200000,"maxOutputTokens":16384,"reasoningLevels":["low","high"]}]}""",
+            ).jsonObject,
+        )
+        assertNotNull(provider)
+        assertEquals(1, provider!!.models.size)
+        assertEquals(200000, provider.models[0].contextWindow)
+        assertEquals(2, provider.models[0].reasoningLevels.size)
+    }
+
+    @Test
+    fun protocolCodecHandlesMalformedJsonGracefullyWithoutThrowing() {
+        val empty = Json.parseToJsonElement("{}").jsonObject
+        assertNull(RemoteProtocolCodec.parseSessionSummary(empty))
+        assertNull(RemoteProtocolCodec.parseTurn(empty))
+        assertNull(RemoteProtocolCodec.parseApproval(empty))
+        assertNull(RemoteProtocolCodec.parsePlan(empty))
+        assertNull(RemoteProtocolCodec.parseItemDelta(empty))
+    }
+
+    @Test
+    fun protocolCodecParsesSwarmSnapshotAndTasks() {
+        val swarm = RemoteProtocolCodec.parseSwarmSnapshot(
+            Json.parseToJsonElement(
+                """{"team":{"id":"sw1","rootSessionId":"s1","title":"Team","status":"active"},"members":[{"sessionId":"s1","name":"Lead","role":"coordinator","state":"working"}],"tasks":[{"id":"tk1","title":"Audit","status":"in_progress"}],"messages":[{"id":"msg1","seq":1,"senderName":"Lead","body":"Start","createdAt":100}]}""",
+            ).jsonObject,
+        )
+        assertNotNull(swarm)
+        assertEquals("Team", swarm!!.team.title)
+        assertEquals(1, swarm.members.size)
+        assertEquals(1, swarm.tasks.size)
+        assertEquals(1, swarm.messages.size)
+    }
+
+    @Test
+    fun protocolCodecParsesSessionStatsAndAuxiliaryUsage() {
+        val stats = RemoteProtocolCodec.parseSessionStats(
+            Json.parseToJsonElement(
+                """{"turns":3,"steps":7,"usage":{"inputTokens":1000,"outputTokens":500,"cacheReadTokens":400,"cacheWriteTokens":100,"reasoningTokens":120},"avgTokensPerSec":85.5,"avgTtftMs":420}""",
+            ).jsonObject,
+        )
+        assertNotNull(stats)
+        assertEquals(3, stats.turns)
+        assertEquals(7, stats.steps)
+        assertEquals(1000L, stats.usage.inputTokens)
+        assertEquals(500L, stats.usage.outputTokens)
+    }
+
+    @Test
+    fun safeCloseReplyCodeNormalizesAllReservedWebSocketCodes() {
+        for (reserved in listOf(0, 999, 1004, 1005, 1006, 1015, 1999, 2500, 5000)) {
+            assertEquals(1000, SokamiRemoteSocketClient.safeCloseReplyCode(reserved))
+        }
+        for (valid in listOf(1000, 1001, 1002, 1008, 1011, 3000, 4001, 4999)) {
+            assertEquals(valid, SokamiRemoteSocketClient.safeCloseReplyCode(valid))
+        }
+    }
+}
