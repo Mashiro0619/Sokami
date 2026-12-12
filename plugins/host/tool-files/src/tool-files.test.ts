@@ -1,6 +1,7 @@
 // Tests for `@sokami/host-tool-files`: read (text + image), list, glob, grep, write, edit (BOM/CRLF/fuzzy/diff).
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -102,6 +103,7 @@ test("read, list, glob, grep, write and edit work end-to-end through ctx.tools",
     // write
     const written = await ctx.tools.execute("write", { path: "notes/new.md", content: "# Hello\n" }, execCtx);
     assert.equal(written.isError, false);
+    assert.equal(written.details?.writtenHash, createHash("sha256").update("# Hello\n").digest("hex"));
     assert.equal(readFileSync(join(dir, "notes", "new.md"), "utf8"), "# Hello\n");
 
     // edit schema must stay flat & unambiguous (`required: ["path", "oldText", "newText"]`) for Responses APIs
@@ -124,6 +126,12 @@ test("read, list, glob, grep, write and edit work end-to-end through ctx.tools",
       execCtx,
     );
     assert.equal(edited.isError, false);
+    assert.equal(
+      edited.details?.writtenHash,
+      createHash("sha256")
+        .update(readFileSync(join(dir, "src", "alpha.ts")))
+        .digest("hex"),
+    );
     assert.ok(readFileSync(join(dir, "src", "alpha.ts"), "utf8").includes("answer = 99"));
     assert.equal(typeof edited.details?.diff, "string");
 

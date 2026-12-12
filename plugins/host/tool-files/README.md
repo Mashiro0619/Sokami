@@ -2,7 +2,7 @@
 
 内置文件读写与代码检索工具插件，往 `ctx.tools` 注册 6 个结构化编程工具：
 
-`write` 和 `edit` 与桌面保存、检查点恢复共用 [Host 的文件写入队列](../../../packages/text-io/README.md)。排队后重新确认目标路径，取消或路径改变会中止写入。
+`write` 和 `edit` 与桌面保存、检查点恢复共用 [Host 的文件写入队列](../../../packages/text-io/README.md)。排队后重新确认目标路径，取消或路径改变会中止写入。写入成功后，`details.writtenHash` 是本次写入字节的 SHA-256，供 Host 改动追踪核对后续修改。
 
 | 工具 | 并发 | 说明 |
 |---|---|---|

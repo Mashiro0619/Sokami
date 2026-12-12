@@ -6,7 +6,7 @@ import { dirname, join, relative } from "node:path";
 import { isId, type JsonObject, type SessionId } from "@sokami/contracts";
 import type { ResourceService } from "@sokami/host-resources";
 import type { ToolDefinition, ToolExecutionContext, ToolResult, ToolService } from "@sokami/host-tools";
-import { atomicWriteUtf8, isLikelyBinary, runWithFileLocks } from "@sokami/text-io";
+import { atomicWriteUtf8, isLikelyBinary, runWithFileLocks, sha256Hex } from "@sokami/text-io";
 import { z } from "zod";
 import { applyEditsToText } from "./edit-engine.ts";
 import { parseRipgrepJson, runRipgrep } from "./ripgrep.ts";
@@ -706,7 +706,13 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
           content: [{ type: "text", text: `${action} "${rel}" (${lineCount} lines, ${byteCount} bytes).` }],
           isError: false,
           paths: { modified: [validated.realPath] },
-          details: { path: rel, created: !validated.exists, lines: lineCount, bytes: byteCount },
+          details: {
+            path: rel,
+            created: !validated.exists,
+            lines: lineCount,
+            bytes: byteCount,
+            writtenHash: sha256Hex(parsed.data.content),
+          },
         };
       });
     },
@@ -782,6 +788,7 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
           path: rel,
           replacements: applied.replacements,
           fuzzyUsed: applied.fuzzyUsed,
+          writtenHash: sha256Hex(applied.updated),
           addedLines: applied.addedLines,
           removedLines: applied.removedLines,
           diff: applied.diff,
