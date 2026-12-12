@@ -484,7 +484,11 @@ export function historyProjection(
         }
       }
       // Prevent empty user messages (HTTP 400 on Anthropic/Gemini) when switching from a vision model to text-only!
-      if (text.trim() === "" && images.length === 0 && imageAttCount > 0) {
+      if (hydration?.imageParts !== undefined && images.length < imageAttCount) {
+        const missing = imageAttCount - images.length;
+        const note = `[${missing} earlier image(s) not supplied: unavailable or outside the image budget.]`;
+        text = text ? `${text}\n\n${note}` : note;
+      } else if (text.trim() === "" && images.length === 0 && imageAttCount > 0) {
         text = `[${imageAttCount} attached image(s) omitted because the active model does not support image input.]`;
       }
       const msg: ModelMessage = {

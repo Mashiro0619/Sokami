@@ -53,6 +53,7 @@ const FAILURE: Record<ModelErrorCode, { message: MessageKey; action?: FailureAct
   "model.quota_exceeded": { message: "conversation.error.quotaExceeded" },
   "model.context_overflow": { message: "conversation.error.contextOverflow", action: "newSession" },
   "model.invalid_request": { message: "conversation.error.invalidRequest", open: true },
+  "model.image_unavailable": { message: "conversation.error.imageUnavailable", open: true },
   "model.refused": { message: "conversation.error.refused" },
   "model.network": { message: "conversation.error.network", action: "openModelSettings" },
   "model.timeout": { message: "conversation.error.timeout" },

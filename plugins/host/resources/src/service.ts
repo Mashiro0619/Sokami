@@ -66,6 +66,10 @@ export class ResourceService extends Service {
     return this.store.ensureImageVariant(id, limits);
   }
 
+  imageVariantBytes(id: ResourceId, limits: ImageVariantLimits): number | undefined {
+    return this.store.imageVariantBytes(id, limits);
+  }
+
   cloneForSession(ids: readonly ResourceId[], targetSessionId: SessionId): Map<ResourceId, ResourceMeta> {
     return this.store.cloneForSession(ids, targetSessionId);
   }

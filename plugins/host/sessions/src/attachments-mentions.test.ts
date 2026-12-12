@@ -23,6 +23,7 @@ import * as resourcesPlugin from "@sokami/host-resources";
 import * as storagePlugin from "@sokami/host-storage";
 import * as sessionsPlugin from "./index.ts";
 import { TurnErrorCode, type UserAttachment } from "./protocol.ts";
+import { hydrateResourceImages } from "./run-turn.ts";
 
 class FakePlatform extends Service {
   private readonly data: string;
@@ -188,6 +189,69 @@ async function mountEnv(t: test.TestContext) {
 
   return { ctx, rpc, models, waitCompleted };
 }
+
+test("metadata excludes older image bytes before decoding and deduplicates repeated references", async () => {
+  const ids = Array.from({ length: 12 }, () => newId("res"));
+  const reads: string[] = [];
+  const images = await hydrateResourceImages(
+    {
+      imageVariantBytes: () => 3 * 1024 * 1024,
+      ensureImageVariant: async (id) => {
+        reads.push(id);
+        return { mimeType: "image/png", buffer: TINY_PNG };
+      },
+    },
+    ids,
+  );
+  assert.deepEqual(reads, ids.slice(8).reverse());
+  assert.equal(images.size, 4);
+  const id = newId("res");
+  let count = 0;
+  await hydrateResourceImages(
+    {
+      imageVariantBytes: () => TINY_PNG.length,
+      ensureImageVariant: async () => {
+        count++;
+        return { mimeType: "image/png", buffer: TINY_PNG };
+      },
+    },
+    [id, id],
+  );
+  assert.equal(count, 1);
+});
+
+test("an unreadable current image does not dispatch a text-only prompt or poison later turns", async (t) => {
+  const { ctx, models, waitCompleted } = await mountEnv(t);
+  const id = ctx.sessions.create({ projectId: null, modelId: models.visionId, reasoning: "off" }).id;
+  const meta = await ctx.resources.createFromBuffer({
+    data: TINY_PNG,
+    kind: "image",
+    mimeType: "image/png",
+    filename: "screenshot.png",
+  });
+  const att: UserAttachment = {
+    resourceId: meta.id,
+    kind: "image",
+    filename: "screenshot.png",
+    mimeType: "image/png",
+    sizeBytes: meta.sizeBytes,
+    width: meta.width,
+    height: meta.height,
+  };
+  t.mock.method(ctx.resources, "ensureImageVariant", async () => {
+    throw new Error("decode failed");
+  });
+  ctx.sessions.startTurn(id, { text: "describe screenshot", attachments: [att] });
+  await waitCompleted(id);
+  assert.equal(models.requests.length, 0);
+  const evt = ctx.sessions.getEvents(id).find((e) => e.type === "assistant.message");
+  assert.equal(evt?.body.output.error?.code, "model.image_unavailable");
+  assert.match(evt?.body.output.error?.rawMessage ?? "", /screenshot\.png/);
+  ctx.sessions.startTurn(id, { text: "continue without the screenshot" });
+  await waitCompleted(id, 2);
+  assert.equal(models.requests.length, 1);
+  assert.ok(models.requests[0]?.messages.some((m) => m.role === "user" && m.text.includes("not supplied")));
+});
 
 test("non-vision model rejects image attachments with turn.images_unsupported; vision model hydrates them and fork clones resources", async (t) => {
   const { ctx, models, waitCompleted } = await mountEnv(t);

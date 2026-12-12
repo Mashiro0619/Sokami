@@ -250,6 +250,7 @@ export const ModelErrorCode = {
   quotaExceeded: "model.quota_exceeded",
   contextOverflow: "model.context_overflow",
   invalidRequest: "model.invalid_request",
+  imageUnavailable: "model.image_unavailable",
   refused: "model.refused",
   network: "model.network",
   timeout: "model.timeout",
@@ -269,6 +270,8 @@ export const ModelErrorMessage = {
   "model.quota_exceeded": "Provider quota exhausted",
   "model.context_overflow": "Input exceeds the model context window",
   "model.invalid_request": "Provider rejected the request",
+  "model.image_unavailable":
+    "Request not sent. An image could not be read or exceeded the image budget. Check the attachments and retry.",
   "model.refused": "Provider refused to generate content",
   "model.network": "Network error while contacting the provider",
   "model.timeout": "Provider did not respond in time",

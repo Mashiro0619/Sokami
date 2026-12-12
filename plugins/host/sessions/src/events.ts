@@ -402,6 +402,7 @@ const modelErrorCode = oneOf<ModelErrorCode>({
   "model.quota_exceeded": true,
   "model.context_overflow": true,
   "model.invalid_request": true,
+  "model.image_unavailable": true,
   "model.refused": true,
   "model.network": true,
   "model.timeout": true,

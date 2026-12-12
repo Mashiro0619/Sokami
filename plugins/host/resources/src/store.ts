@@ -71,6 +71,7 @@ export interface ResourceStore {
     options?: { offsetBytes?: number; maxBytes?: number },
   ): Promise<{ text: string; totalBytes: number; truncated: boolean }>;
   ensureImageVariant(id: ResourceId, limits: ImageVariantLimits): Promise<ImageVariantResult>;
+  imageVariantBytes(id: ResourceId, limits: ImageVariantLimits): number | undefined;
   readImageDataUrl(
     id: ResourceId,
     maxDimension?: number,
@@ -672,6 +673,20 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
       } finally {
         await handle?.close().catch(() => {});
       }
+    },
+
+    imageVariantBytes(id, limits) {
+      const meta = this.get(id);
+      if (meta?.kind !== "image" || meta.width === null || meta.height === null) return undefined;
+      if (
+        meta.width <= limits.maxDimension &&
+        meta.height <= limits.maxDimension &&
+        meta.sizeBytes <= limits.maxBytes &&
+        MODEL_IMAGE_MIMES.has(meta.mimeType)
+      )
+        return meta.sizeBytes;
+      const cached = stmtGetVariant.get(meta.sha256, `${limits.maxDimension}x${limits.maxBytes}`);
+      return typeof cached?.size_bytes === "number" ? cached.size_bytes : undefined;
     },
 
     async ensureImageVariant(id, limits) {

@@ -134,7 +134,7 @@ async function hydrateReplayProjection(
   const imageParts = await deps.hydrateImages([...imageIds], signal);
   if (signal.aborted) return null;
   return historyProjection(eventsToSummarize, undefined, {
-    ...(imageParts.size > 0 ? { imageParts } : {}),
+    imageParts,
     ...(deps.resolveBlobPath === undefined ? {} : { resolveBlobPath: deps.resolveBlobPath }),
   });
 }

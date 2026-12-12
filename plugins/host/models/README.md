@@ -1,5 +1,7 @@
 # @sokami/host-models
 
+`model.image_unavailable` 表示当前轮的图片无法读取或超出总预算。会话层在调用模型服务前结束该步，记录受影响附件名，不产生这一步的模型调用。
+
 模型服务与模型的配置、模型请求的统一入口、适配器注册表。[`sessions`](../sessions/README.md) 经 `ctx.models.stream()` 发请求；桌面的 [`models`](../../desktop/models/README.md) 插件经 RPC 管理配置；[`model-pi-ai`](../model-pi-ai/README.md) 向它注册适配器。
 
 依赖的服务：`storage`、`rpc`、`credentials`、`settings`。

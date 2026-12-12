@@ -173,6 +173,7 @@ export const zhCN = {
   "conversation.error.contextOverflow":
     "对话内容超过了这个模型的上下文容量。换一个容量更大的模型后重试，或开一个新会话。",
   "conversation.error.invalidRequest": "模型服务不接受这次请求。原因见详情。",
+  "conversation.error.imageUnavailable": "本次请求未发出。图片无法读取或超过图片总量上限，请检查或减少附件后重试。",
   "conversation.error.refused": "模型服务拒绝生成这段内容。",
   "conversation.error.network": "无法连接到 {host}。检查网络和接口地址。",
   "conversation.error.timeout": "模型服务长时间没有响应。",

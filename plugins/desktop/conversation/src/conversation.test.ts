@@ -412,6 +412,7 @@ test("every classification of a failed turn has its sentence, action and details
     "model.quota_exceeded": ["conversation.error.quotaExceeded", null, false],
     "model.context_overflow": ["conversation.error.contextOverflow", "newSession", false],
     "model.invalid_request": ["conversation.error.invalidRequest", null, true],
+    "model.image_unavailable": ["conversation.error.imageUnavailable", null, true],
     "model.refused": ["conversation.error.refused", null, false],
     "model.network": ["conversation.error.network", "openModelSettings", false],
     "model.timeout": ["conversation.error.timeout", null, false],

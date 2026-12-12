@@ -132,6 +132,7 @@ export interface SessionServiceParts {
         | "cloneForSession"
         | "attachToSession"
         | "ensureImageVariant"
+        | "imageVariantBytes"
         | "getBlobPath"
         | "assertAvailable"
       >

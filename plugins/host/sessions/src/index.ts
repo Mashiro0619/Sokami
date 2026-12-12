@@ -160,6 +160,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
         ResourceService,
         | "deleteForSession"
         | "ensureImageVariant"
+        | "imageVariantBytes"
         | "getBlobPath"
         | "cloneForSession"
         | "attachToSession"

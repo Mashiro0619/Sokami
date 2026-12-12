@@ -178,6 +178,8 @@ export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"conversation
   "conversation.error.contextOverflow":
     "Conversation exceeded this model's context window. Switch to a larger model or start a new session.",
   "conversation.error.invalidRequest": "Provider rejected the request. See details.",
+  "conversation.error.imageUnavailable":
+    "Request not sent. An image could not be read or the image limit was exceeded. Check the attachments or send fewer images.",
   "conversation.error.refused": "Provider refused to generate this content.",
   "conversation.error.network": "Could not reach {host}. Check your network and base URL.",
   "conversation.error.timeout": "Provider took too long to respond.",

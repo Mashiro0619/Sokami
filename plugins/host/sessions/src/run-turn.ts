@@ -31,6 +31,8 @@ import type { ResourceService } from "@sokami/host-resources";
 import type { RpcService } from "@sokami/host-rpc";
 import type { ToolExecutionContext, ToolResult, ToolScopeContext, ToolService } from "@sokami/host-tools";
 import {
+  DEFAULT_IMAGE_HIGH_WATER_BYTES,
+  DEFAULT_IMAGE_LOW_WATER_BYTES,
   extractValidSessionMentionIds,
   type HistoryHydration,
   historyProjection,
@@ -154,7 +156,9 @@ export interface TurnRunnerOptions {
         Partial<Pick<PromptService, "renderEnvironment">>)
     | undefined;
   /** Optional resources store for lazy per-model image downscaling, session attachment, and blob path hints. */
-  getResources?: () => Pick<ResourceService, "ensureImageVariant" | "getBlobPath" | "attachToSession"> | undefined;
+  getResources?: () =>
+    | Pick<ResourceService, "ensureImageVariant" | "imageVariantBytes" | "getBlobPath" | "attachToSession">
+    | undefined;
   /** Optional dynamic compaction configuration sourced from `ctx.settings`. */
   getCompactionConfig?: () => CompactionConfig;
   /** Optional reader returning the session's active permission mode for `step.started` auditing. */
@@ -282,6 +286,7 @@ export { sessionTopic };
 export async function hydrateResourceImages(
   resources:
     | {
+        imageVariantBytes: ResourceService["imageVariantBytes"];
         ensureImageVariant: (
           id: ResourceId,
           opts: { maxDimension: number; maxBytes: number },
@@ -291,24 +296,49 @@ export async function hydrateResourceImages(
   imageIds: readonly ResourceId[],
   signal?: AbortSignal,
   onError?: (id: ResourceId, error: unknown) => void,
+  required: ReadonlySet<ResourceId> = new Set(),
 ): Promise<Map<ResourceId, ModelImagePart>> {
   const imageParts = new Map<ResourceId, ModelImagePart>();
   if (resources === undefined || imageIds.length === 0) return imageParts;
+  const limits = { maxDimension: MODEL_IMAGE_MAX_DIM, maxBytes: MODEL_IMAGE_MAX_BYTES };
+  // Decode the latest input first. Unknown variant sizes are bounded by maxBytes until the first resize.
+  const chosen = new Set<ResourceId>();
+  const sizes: number[] = [];
+  let total = 0,
+    first = 0;
   for (const id of imageIds) {
+    if (signal?.aborted) return imageParts;
+    const bytes = resources.imageVariantBytes(id, limits) ?? limits.maxBytes;
+    const encoded = 4 * Math.ceil(bytes / 3);
+    sizes.push(encoded);
+    total += encoded;
+    if (total > DEFAULT_IMAGE_HIGH_WATER_BYTES) {
+      while (total > DEFAULT_IMAGE_LOW_WATER_BYTES && first < sizes.length) total -= sizes[first++] ?? 0;
+    }
+  }
+  for (const id of required) chosen.add(id);
+  for (let i = imageIds.length - 1; i >= first; i--) {
+    const id = imageIds[i];
+    if (id) chosen.add(id);
+  }
+  let used = 0;
+  for (const id of chosen) {
     if (signal?.aborted) break;
     try {
-      const variant = await resources.ensureImageVariant(id, {
-        maxDimension: MODEL_IMAGE_MAX_DIM,
-        maxBytes: MODEL_IMAGE_MAX_BYTES,
-      });
+      const variant = await resources.ensureImageVariant(id, limits);
       if (signal?.aborted) break;
+      used += 4 * Math.ceil(variant.buffer.byteLength / 3);
+      if (used > DEFAULT_IMAGE_HIGH_WATER_BYTES) break;
       imageParts.set(id, {
         type: "image",
         mimeType: variant.mimeType,
-        data: Buffer.from(variant.buffer).toString("base64"),
+        data: Buffer.from(variant.buffer.buffer, variant.buffer.byteOffset, variant.buffer.byteLength).toString(
+          "base64",
+        ),
       });
     } catch (error) {
-      onError?.(id, error);
+      if (!onError) throw error;
+      onError(id, error);
     }
   }
   return imageParts;
@@ -941,38 +971,50 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
         superseded.add(evt.body.retryOf);
       }
     }
-    const ids = new Set<ResourceId>();
+    const ids: ResourceId[] = [];
     for (const evt of activeEvents) {
       if (evt.seq <= boundarySeq) continue;
       if (evt.turnId !== null && superseded.has(evt.turnId)) continue;
       if (evt.type === "user.message" && evt.body.attachments !== undefined) {
         for (const att of evt.body.attachments) {
-          if (att.kind === "image") ids.add(att.resourceId);
+          if (att.kind === "image") ids.push(att.resourceId);
         }
       }
     }
     if (extraAttachments !== undefined) {
       for (const att of extraAttachments) {
-        if (att.kind === "image") ids.add(att.resourceId);
+        if (att.kind === "image") ids.push(att.resourceId);
       }
     }
-    return [...ids];
+    return ids;
   }
 
   function hydrateImageMap(
     imageIds: readonly ResourceId[],
     signal?: AbortSignal,
+    required?: ReadonlySet<ResourceId>,
   ): Promise<Map<ResourceId, ModelImagePart>> {
-    return hydrateResourceImages(options.getResources?.(), imageIds, signal, (resourceId, error) => {
-      options.error("failed to hydrate image attachment", { resourceId, error });
-    });
+    return hydrateResourceImages(
+      options.getResources?.(),
+      imageIds,
+      signal,
+      (resourceId, error) => {
+        options.error("failed to hydrate image attachment", { resourceId, error });
+        if (!required) throw error;
+      },
+      required,
+    );
   }
 
-  async function buildHydration(imageIds: readonly ResourceId[], signal?: AbortSignal): Promise<HistoryHydration> {
+  async function buildHydration(
+    imageIds: readonly ResourceId[],
+    signal: AbortSignal,
+    required: ReadonlySet<ResourceId>,
+  ): Promise<HistoryHydration> {
     const resources = options.getResources?.();
-    const imageParts = await hydrateImageMap(imageIds, signal);
+    const imageParts = await hydrateImageMap(imageIds, signal, required);
     return {
-      ...(imageParts.size > 0 ? { imageParts } : {}),
+      imageParts,
       ...(resources !== undefined ? { resolveBlobPath: (id) => resources.getBlobPath(id) } : {}),
     };
   }
@@ -2281,8 +2323,47 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
   }): AsyncIterable<ModelStreamEvent> {
     const resources = options.getResources?.();
     const resolveBlobPath = resources !== undefined ? (id: ResourceId) => resources.getBlobPath(id) : undefined;
+    const events = params.getEvents();
+    const required = new Set<ResourceId>();
+    if (params.imageIds.length) {
+      const floor = activeWindowBoundarySeq(events);
+      for (const event of events) {
+        if (event.seq <= floor || event.turnId !== params.entry.turn.id || event.type !== "user.message") continue;
+        for (const a of event.body.attachments ?? []) if (a.kind === "image") required.add(a.resourceId);
+      }
+    }
     const build = (hydration: HistoryHydration | undefined) => {
-      const projected = historyProjection(params.getEvents(), params.retryOf, hydration);
+      const projected = historyProjection(events, params.retryOf, hydration);
+      if (required.size) {
+        const sent = new Set(projected.messages.flatMap((m) => (m.role === "user" ? (m.images ?? []) : [])));
+        const missing = [...required].filter((id) => {
+          const part = hydration?.imageParts?.get(id);
+          return !part || !sent.has(part);
+        });
+        if (missing.length) {
+          const filenames = new Set<string>();
+          for (const evt of events) {
+            if (evt.type !== "user.message" || evt.turnId !== params.entry.turn.id) continue;
+            for (const att of evt.body.attachments ?? [])
+              if (missing.includes(att.resourceId)) filenames.add(att.filename ?? att.resourceId);
+          }
+          return (async function* (): AsyncIterable<ModelStreamEvent> {
+            yield {
+              type: "end",
+              output: {
+                outcome: "failed",
+                blocks: [],
+                error: {
+                  code: "model.image_unavailable",
+                  message:
+                    "Request not sent. An image could not be read or exceeded the image budget. Check the attachments and retry.",
+                  rawMessage: `Image input unavailable. Request not sent. Check or reduce attachments: ${[...filenames].join(", ")}`,
+                },
+              },
+            };
+          })();
+        }
+      }
       const request = stepRequest(
         params.step,
         projected.messages,
@@ -2295,11 +2376,11 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       recordDispatchedRequest(params.entry, request);
       return models.stream(request, params.stepSignal);
     };
-    if (params.imageIds.length === 0 || resources === undefined) {
+    if (params.imageIds.length === 0) {
       return build(resolveBlobPath === undefined ? undefined : { resolveBlobPath });
     }
     return (async function* () {
-      const hydration = await buildHydration(params.imageIds, params.stepSignal);
+      const hydration = await buildHydration(params.imageIds, params.stepSignal, required);
       if (params.stepSignal.aborted) {
         yield { type: "end", output: { blocks: [], outcome: "interrupted" } };
         return;
