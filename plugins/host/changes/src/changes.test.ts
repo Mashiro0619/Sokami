@@ -26,15 +26,17 @@ import { isGitLfsPointerBytes } from "./git-snapshot.ts";
 import { initial } from "./migrations/0001-initial.ts";
 import { invalidateLegacyAbsoluteGitSnapshots } from "./migrations/0002-invalidate-legacy-absolute-git-snapshots.ts";
 import { checkpointJournal } from "./migrations/0003-checkpoint.ts";
+import { gitTracking } from "./migrations/0004-git-tracking.ts";
 import { ChangesErrorCode } from "./protocol.ts";
 import { ChangesService, canonicalChangePath } from "./service.ts";
 import { createChangesStore } from "./store.ts";
 
-function makeHarness(opts?: { maxFileBytes?: number }) {
+function makeHarness(opts?: { maxFileBytes?: number; maxSessionBytes?: number }) {
   const root = mkdtempSync(join(tmpdir(), "sokami-changes-test-"));
   const db = new DatabaseSync(":memory:");
   db.exec(initial.sql);
   db.exec(checkpointJournal.sql);
+  db.exec(gitTracking.sql);
 
   const storage = {
     prepare: (sql: string) => db.prepare(sql),
@@ -60,6 +62,7 @@ function makeHarness(opts?: { maxFileBytes?: number }) {
   const store = createChangesStore({
     storage,
     changesRootDir: join(root, "changes"),
+    ...(opts?.maxSessionBytes === undefined ? {} : { maxSessionBytes: opts.maxSessionBytes }),
     ...(opts?.maxFileBytes === undefined ? {} : { maxFileBytes: opts.maxFileBytes }),
   });
 
@@ -126,6 +129,117 @@ function makeExecCtx(sessionId: SessionId, turnId: TurnId, cwd: string) {
     onDelta: () => {},
   };
 }
+
+test("a failed Git comparison stays visible and blocks checkpoint file restoration", async () => {
+  const h = makeHarness();
+  try {
+    const dir = join(h.root, "failed-comparison");
+    mkdirSync(dir);
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    const sid = newId("ses"),
+      turnId = newId("trn"),
+      anchor = newId("trn");
+    h.addSession(sid);
+    h.rewind.cwd = dir;
+    h.rewind.turnIds = [turnId];
+    const ctx = makeExecCtx(sid, turnId, dir);
+    h.service.onTurnStarted({ sessionId: sid, turnId, cwd: dir });
+    await h.service.onBeforeToolExecute({
+      toolName: "shell",
+      category: "execute",
+      target: { kind: "shell_command", command: "echo", summary: "test" },
+      ctx,
+    });
+    writeFileSync(join(dir, ".git", "config"), "[malformed");
+    await h.service.onTurnFinishing({ sessionId: sid, turnId, cwd: dir });
+    assert.equal(h.service.listSession(sid)[0]?.trackingFailure, "comparison");
+    const plan = await h.service.prepareRestore(sid, anchor);
+    assert.deepEqual(plan.trackingFailures, [turnId]);
+    await assert.rejects(h.service.restoreCheckpoint(sid, anchor, plan.revision, true), {
+      code: ChangesErrorCode.unavailable,
+    });
+    assert.equal(h.rewind.commits, 0);
+    const next = newId("trn");
+    await h.service.onBeforeToolExecute({
+      toolName: "shell",
+      category: "execute",
+      target: { kind: "shell_command", command: "echo", summary: "test" },
+      ctx: makeExecCtx(sid, next, dir),
+    });
+    await h.service.onTurnFinishing({ sessionId: sid, turnId: next, cwd: dir });
+    assert.equal(h.service.list(sid, next).trackingFailure, "baseline");
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("batched snapshots retain binary framing, UTF-16, CRLF and leading whitespace in filenames", async () => {
+  const h = makeHarness();
+  try {
+    const dir = join(h.root, "mixed");
+    mkdirSync(dir);
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir });
+    git("init", "-q");
+    git("config", "core.autocrlf", "false");
+    writeFileSync(
+      join(dir, ".gitattributes"),
+      "*.txt text eol=crlf\n*.wide text working-tree-encoding=UTF-16LE eol=lf\n",
+    );
+    const originals = new Map([
+      ["alpha file.txt", Buffer.from("first\r\nsecond\r\n")],
+      [" leading.txt", Buffer.from("before\r\n")],
+      ["binary.dat", Buffer.from([0, 13, 10, 0, 255, 0])],
+      ["编码.wide", Buffer.from("编码测试\n", "utf16le")],
+      ["zero.dat", Buffer.alloc(0)],
+    ]);
+    for (const [name, data] of originals) writeFileSync(join(dir, name), data);
+    git("add", "-A");
+    const sid = newId("ses"),
+      turnId = newId("trn");
+    h.addSession(sid);
+    const ctx = makeExecCtx(sid, turnId, dir);
+    await h.service.onBeforeToolExecute({
+      toolName: "shell",
+      category: "execute",
+      target: { kind: "shell_command", command: "echo", summary: "test" },
+      ctx,
+    });
+    for (const [name] of originals)
+      writeFileSync(join(dir, name), Buffer.from("changed\n", name.endsWith("wide") ? "utf16le" : "utf8"));
+    await h.service.onTurnFinishing({ sessionId: sid, turnId, cwd: dir });
+    const result = await h.service.undo(sid, turnId, { paths: [...originals.keys()] });
+    assert.equal(result.changedCount, originals.size);
+    for (const [name, data] of originals) assert.deepEqual(readFileSync(join(dir, name)), data);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("the snapshot byte budget rejects an entire pair before leaving a partial orphan", async () => {
+  const h = makeHarness({ maxSessionBytes: 5 });
+  try {
+    const dir = join(h.root, "budget");
+    mkdirSync(dir);
+    const sid = newId("ses"),
+      turnId = newId("trn");
+    h.addSession(sid);
+    const target = join(dir, "a");
+    writeFileSync(target, "old");
+    await h.service.onBeforeToolExecute({
+      toolName: "write",
+      category: "write",
+      target: { kind: "write_file", paths: [target], summary: "test" },
+      ctx: makeExecCtx(sid, turnId, dir),
+    });
+    writeFileSync(target, "new");
+    await h.service.onTurnFinishing({ sessionId: sid, turnId, cwd: dir });
+    assert.equal(h.service.list(sid, turnId).files[0]?.unstoredReason, "budget");
+    assert.equal(h.store.remainingBytes(sid), 5);
+    assert.equal(existsSync(join(h.root, "changes", sid)), false);
+  } finally {
+    h.cleanup();
+  }
+});
 
 test("Git dual-track captures file + shell mutations on a core.splitIndex=true repo with zero .git pollution", async () => {
   const h = makeHarness();

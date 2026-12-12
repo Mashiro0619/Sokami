@@ -76,7 +76,13 @@ export function TurnChangesCard({
     [visibleFiles, canTree, viewMode],
   );
 
-  if (turnChanges === undefined || turnChanges.files.length === 0) return null;
+  if (turnChanges === undefined) return null;
+  const warning = turnChanges.trackingFailure ? (
+    <p role="status" className="break-words px-3 py-2 text-sm text-destructive">
+      {t("changes.card.trackingFailed")}
+    </p>
+  ) : null;
+  if (turnChanges.files.length === 0) return warning;
 
   const totalFiles = turnChanges.files.length;
   const revertedCount = turnChanges.files.filter((file) => file.state === "reverted").length;
@@ -113,6 +119,7 @@ export function TurnChangesCard({
       data-turn-id={turn.id}
       className="mt-3 overflow-hidden rounded-2xl border border-border/80 bg-card/70 text-foreground"
     >
+      {warning}
       <div className="flex flex-wrap items-center gap-2 px-3 py-2">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
           <FileDiff className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />

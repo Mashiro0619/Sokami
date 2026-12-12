@@ -91,7 +91,7 @@ export function CheckpointMarker({
   }, [sessionView, turn.id]);
 
   const included = plan?.files.filter((file) => file.state !== "excluded") ?? [];
-  const unavailable = included.some((file) => file.state === "unavailable");
+  const unavailable = Boolean(plan?.trackingFailures.length) || included.some((file) => file.state === "unavailable");
   const showMarker =
     !turn.last &&
     !turn.superseded &&
@@ -320,7 +320,9 @@ export function CheckpointMarker({
             <p className="text-sm text-muted-foreground">{t("changes.checkpoint.checking")}</p>
           ) : null}
           {plan === null || unavailable ? (
-            <p className="text-sm text-destructive">{t("changes.checkpoint.unavailable")}</p>
+            <p className="text-sm text-destructive">
+              {t(plan?.trackingFailures.length ? "changes.card.trackingFailed" : "changes.checkpoint.unavailable")}
+            </p>
           ) : null}
           {plan?.files.length ? (
             <ul className="max-h-40 space-y-1 overflow-auto text-xs">

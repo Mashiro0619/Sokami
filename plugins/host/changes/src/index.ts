@@ -13,6 +13,7 @@ import { z } from "zod";
 import { initial } from "./migrations/0001-initial.ts";
 import { invalidateLegacyAbsoluteGitSnapshots } from "./migrations/0002-invalidate-legacy-absolute-git-snapshots.ts";
 import { checkpointJournal } from "./migrations/0003-checkpoint.ts";
+import { gitTracking } from "./migrations/0004-git-tracking.ts";
 import { ChangesLimits } from "./protocol.ts";
 import { ChangesService } from "./service.ts";
 import { createChangesStore } from "./store.ts";
@@ -80,7 +81,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   const changesRootDir = join(dataDir, "changes");
   const scratchBaseDir = join(dataDir, "changes-scratch");
 
-  ctx.storage.migrate("changes", [initial, invalidateLegacyAbsoluteGitSnapshots, checkpointJournal]);
+  ctx.storage.migrate("changes", [initial, invalidateLegacyAbsoluteGitSnapshots, checkpointJournal, gitTracking]);
   const store = createChangesStore({
     storage: ctx.storage,
     changesRootDir,

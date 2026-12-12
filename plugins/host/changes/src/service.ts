@@ -49,6 +49,7 @@ interface ToolCapturedBefore {
   /** `null` means file did not exist prior to the turn. */
   readonly beforeBuf: Uint8Array | null;
   readonly oversized: boolean;
+  readonly overBudget?: boolean;
   /** `true` only when captured strictly before any non-`write`/`edit` mutating tool (e.g. `shell`) ran in this turn. */
   readonly beforeExternalMutation: boolean;
 }
@@ -62,7 +63,9 @@ interface ActiveTurnTrack {
   externalMutated: boolean;
   shellCalls: number;
   gitStartPromise: Promise<GitTurnScratch | null> | null;
+  trackingFailure?: "baseline" | "comparison";
   readonly toolBefores: Map<string, ToolCapturedBefore>;
+  capturedBytes: number;
   readonly writes: Map<string, { origin: "fileTool" | "command"; hash: string }>;
 }
 
@@ -120,6 +123,7 @@ export class ChangesService extends Service {
       shellCalls: 0,
       gitStartPromise: null,
       toolBefores: new Map(),
+      capturedBytes: 0,
       writes: new Map(),
     });
   }
@@ -151,7 +155,18 @@ export class ChangesService extends Service {
 
     // Lazily capture the hardened Git baseline snapshot strictly before the FIRST mutating tool executes.
     if (track.gitStartPromise === null) {
-      track.gitStartPromise = startGitTurnSnapshot(track.cwd, this.deps.scratchBaseDir);
+      const active = track;
+      track.gitStartPromise = startGitTurnSnapshot(track.cwd, this.deps.scratchBaseDir, () => {
+        active.trackingFailure = "baseline";
+      }).catch((error) => {
+        active.trackingFailure = "baseline";
+        this.deps.logWarn?.("failed to initialize Git snapshot", {
+          error,
+          sessionId: active.sessionId,
+          turnId: active.turnId,
+        });
+        return null;
+      });
     }
     await track.gitStartPromise;
 
@@ -190,8 +205,17 @@ export class ChangesService extends Service {
               oversized: true,
               beforeExternalMutation,
             });
+          } else if (info.size + track.capturedBytes > this.deps.store.remainingBytes(input.ctx.sessionId)) {
+            track.toolBefores.set(mapKey, {
+              path: canonical,
+              beforeBuf: null,
+              oversized: false,
+              overBudget: true,
+              beforeExternalMutation,
+            });
           } else {
             const buf = await readFile(inspectTarget);
+            track.capturedBytes += buf.byteLength;
             track.toolBefores.set(mapKey, {
               path: canonical,
               beforeBuf: buf,
@@ -231,268 +255,33 @@ export class ChangesService extends Service {
     if (track === undefined || !track.mutated) return;
 
     const scratch = track.gitStartPromise === null ? null : await track.gitStartPromise;
-    let trackedByGit = false;
-    const merged = new Map<
-      string,
-      {
-        path: string;
-        source: ChangeTrackSource;
-        status: ChangedFileStatus;
-        beforeBuf: Uint8Array | null;
-        afterBuf: Uint8Array | null;
-        unstoredReason?: UnstoredReason;
-      }
-    >();
-
-    // 1. Collect Git track changes (covers shell commands, formatters, codegens, and file tools inside repo).
-    // Preserve worktree-formatted bytes (e.g. `.gitattributes` `eol=crlf` / `core.autocrlf=true`) for undo hash verification & restoration:
-    // - `beforeBuf`: materialize via `git --attr-source=<startTree> cat-file --filters --path=<relPath>` (or raw disk capture when merged with file-tool track below).
-    // - `afterBuf`: read exact raw bytes of the regular file on disk via `lstat` (never following symlinks!).
-    if (scratch !== null) {
-      trackedByGit = true;
-      const finished = await finishGitTurnSnapshot(scratch);
-      try {
-        const canonicalRepoRoot = canonicalWorkspaceRoot(finished.repoTopLevel);
-        for (const entry of finished.entries) {
-          // Keep the link's own repo-relative path; never resolve a symlink to an outside target path!
-          const canonical = canonicalRepoEntryPath(canonicalRepoRoot, entry.relPath);
-          const mapKey = pathMapKey(canonical);
-          const involvesSymlink =
-            entry.oldMode === "120000" ||
-            entry.newMode === "120000" ||
-            (await hasSymlinkInRelativePath(canonicalRepoRoot, entry.relPath));
-          if (involvesSymlink) {
-            merged.set(mapKey, {
-              path: canonical,
-              source: "git",
-              status: entry.status,
-              beforeBuf: null,
-              afterBuf: null,
-              unstoredReason: "incomplete",
-            });
-            continue;
-          }
-
-          const rawToolBefore = track.toolBefores.get(mapKey);
-          const trustedToolBefore = rawToolBefore?.beforeExternalMutation ? rawToolBefore : undefined;
-          const beforeFiltered =
-            entry.beforeOid !== null &&
-            finished.isFromBaseIndex(entry.relPath, entry.beforeOid) &&
-            finished.filteredBeforePaths.has(entry.relPath);
-          let beforeBuf: Uint8Array | null = null;
-          let beforeOversized = false;
-          let beforeIncomplete = false;
-          if (entry.beforeOid !== null) {
-            if (trustedToolBefore?.oversized) {
-              // File on disk before the turn exceeded `maxFileBytes` (e.g. smudged LFS binary whose index blob is 130B).
-              beforeOversized = true;
-            } else if (beforeFiltered) {
-              // Base index holds a cleaned/LFS pointer blob; raw pre-turn bytes are only recoverable if file-tool track
-              // captured them strictly BEFORE any shell/external mutation in this turn!
-              if (trustedToolBefore === undefined || trustedToolBefore.beforeBuf === null) {
-                beforeIncomplete = true;
-              } else {
-                beforeBuf = trustedToolBefore.beforeBuf;
-              }
-            } else {
-              const beforeSize = await finished.readBlobSize(entry.beforeOid);
-              if (beforeSize !== null && beforeSize > this.maxFileBytes) {
-                beforeOversized = true;
-              } else {
-                beforeBuf = await finished.readWorktreeBlob(entry.beforeOid, entry.relPath, "before");
-                if (beforeBuf === null) {
-                  // Fail closed: NEVER persist `beforeBuf: null` with `stored: true` when `beforeOid !== null`,
-                  // or Undo would unlink and permanently delete the pre-existing file!
-                  beforeIncomplete = true;
-                } else if (beforeBuf.byteLength > this.maxFileBytes) {
-                  beforeOversized = true;
-                }
-              }
-            }
-            if (!beforeOversized && beforeBuf === null) {
-              beforeIncomplete = true;
-            }
-          }
-
-          let afterBuf: Uint8Array | null = null;
-          let afterOversized = false;
-          let afterIsSymlink = false;
-          let afterIncomplete = false;
-          if (entry.afterOid !== null) {
-            try {
-              const diskInfo = await lstat(entry.absPath);
-              if (diskInfo.isSymbolicLink()) {
-                afterIsSymlink = true;
-              } else if (diskInfo.isFile()) {
-                if (diskInfo.size > this.maxFileBytes) {
-                  afterOversized = true;
-                } else {
-                  afterBuf = await readFile(entry.absPath);
-                }
-              } else {
-                afterIncomplete = true;
-              }
-            } catch {
-              const afterFiltered =
-                finished.isFromBaseIndex(entry.relPath, entry.afterOid) &&
-                finished.filteredAfterPaths.has(entry.relPath);
-              if (afterFiltered) {
-                afterIncomplete = true;
-              } else {
-                const afterSize = await finished.readBlobSize(entry.afterOid);
-                if (afterSize !== null && afterSize > this.maxFileBytes) {
-                  afterOversized = true;
-                } else {
-                  afterBuf = await finished.readWorktreeBlob(entry.afterOid, entry.relPath, "after");
-                  if (afterBuf === null) {
-                    afterIncomplete = true;
-                  } else if (afterBuf.byteLength > this.maxFileBytes) {
-                    afterOversized = true;
-                  }
-                }
-              }
-            }
-          }
-
-          // Defense-in-depth for LFS pointers even if `.gitattributes` was edited or absent:
-          // if `beforeBuf` came from `.git/index` as an LFS pointer while real disk bytes are non-pointer, refuse storing pointer!
-          if (
-            !beforeIncomplete &&
-            !beforeOversized &&
-            (trustedToolBefore === undefined || trustedToolBefore.oversized) &&
-            entry.beforeOid !== null &&
-            beforeBuf !== null &&
-            finished.isFromBaseIndex(entry.relPath, entry.beforeOid) &&
-            isGitLfsPointerBytes(beforeBuf) &&
-            afterBuf !== null &&
-            !isGitLfsPointerBytes(afterBuf)
-          ) {
-            beforeIncomplete = true;
-          }
-
-          if (afterIsSymlink || beforeIncomplete || afterIncomplete) {
-            merged.set(mapKey, {
-              path: canonical,
-              source: "git",
-              status: entry.status,
-              beforeBuf: null,
-              afterBuf: null,
-              unstoredReason: "incomplete",
-            });
-            continue;
-          }
-          const oversized = beforeOversized || afterOversized;
-          merged.set(mapKey, {
-            path: canonical,
-            source: "git",
-            status: entry.status,
-            beforeBuf: oversized ? null : beforeBuf,
-            afterBuf: oversized ? null : afterBuf,
-            ...(oversized ? { unstoredReason: "oversized" as const } : {}),
-          });
-        }
-      } finally {
-        await finished.cleanup();
-      }
-    }
-
-    // 2. Merge file-tool track changes (covers non-Git dirs, ignored files, or paths outside repo root).
-    // When a file was captured by BOTH tracks, prefer the raw disk `beforeBuf` from the file-tool track so Windows
-    // repos with `core.autocrlf=true` (whose copied `.git/index` points to an LF-normalized blob) still restore exact CRLF bytes.
-    for (const [mapKey, captured] of track.toolBefores) {
-      const existing = merged.get(mapKey);
-      if (existing !== undefined) {
-        existing.source = "both";
-        if (
-          captured.beforeExternalMutation &&
-          !captured.oversized &&
-          existing.unstoredReason === undefined &&
-          !(existing.beforeBuf !== null && captured.beforeBuf === null)
-        ) {
-          existing.beforeBuf = captured.beforeBuf;
-        }
-        continue;
-      }
-      const relToCwd = displayRelative(captured.path, track.canonicalCwd);
-      const traversesSymlink =
-        relToCwd !== captured.path && (await hasSymlinkInRelativePath(track.canonicalCwd, relToCwd));
-      if (traversesSymlink) {
-        merged.set(mapKey, {
-          path: captured.path,
-          source: "tool",
-          status: captured.beforeBuf === null ? "added" : "modified",
-          beforeBuf: null,
-          afterBuf: null,
-          unstoredReason: "incomplete",
-        });
-        continue;
-      }
-
-      let afterBuf: Uint8Array | null = null;
-      let afterOversized = false;
-      let afterIsSymlink = false;
-      let afterUnreadable = false;
-      try {
-        const diskInfo = await lstat(captured.path);
-        if (diskInfo.isSymbolicLink()) {
-          afterIsSymlink = true;
-        } else if (diskInfo.isFile()) {
-          if (diskInfo.size > this.maxFileBytes) {
-            afterOversized = true;
-          } else {
-            afterBuf = await readFile(captured.path);
-          }
-        } else {
-          afterUnreadable = true;
-        }
-      } catch (error) {
-        if (!isMissingFsError(error)) {
-          afterUnreadable = true;
-        }
-      }
-
-      if (afterIsSymlink || afterUnreadable) {
-        merged.set(mapKey, {
-          path: captured.path,
-          source: "tool",
-          status: captured.beforeBuf === null ? "added" : "modified",
-          beforeBuf: null,
-          afterBuf: null,
-          unstoredReason: "incomplete",
-        });
-        continue;
-      }
-
-      const oversized = captured.oversized || afterOversized;
-      if (!oversized) {
-        const beforeHash = captured.beforeBuf === null ? null : sha256Hex(captured.beforeBuf);
-        const afterHash = afterBuf === null ? null : sha256Hex(afterBuf);
-        if (beforeHash === afterHash) continue;
-      }
-
-      const status: ChangedFileStatus =
-        captured.beforeBuf === null && !captured.oversized
-          ? "added"
-          : afterBuf === null && !afterOversized
-            ? "deleted"
-            : "modified";
-
-      merged.set(mapKey, {
-        path: captured.path,
-        source: "tool",
-        status,
-        beforeBuf: oversized ? null : captured.beforeBuf,
-        afterBuf: oversized ? null : afterBuf,
-        ...(oversized ? { unstoredReason: "oversized" as const } : {}),
-      });
-    }
-
-    // 3. Persist blobs and compute net diff counts inside the per-session queue so concurrent
-    //    `session.rewound` / `deleteTurns` blob GC cannot race between `writeBlob` and `saveTurnChanges`.
     await this.enqueueSession(info.sessionId, async () => {
-      if (this.deps.sessions.getSummary(info.sessionId) === undefined) return;
+      if (this.deps.sessions.getSummary(info.sessionId) === undefined) {
+        if (scratch) await this.cleanupActiveTurn(track);
+        return;
+      }
+      let trackedByGit = false;
       const fileRows: Omit<StoredChangeFileRow, "sessionId" | "turnId" | "updatedAt">[] = [];
-      for (const item of merged.values()) {
+      // Persist one file before reading the next. The per-session lock keeps GC from crossing the final SQL commit.
+      const persist = async (
+        mapKey: string,
+        item: {
+          path: string;
+          source: ChangeTrackSource;
+          status: ChangedFileStatus;
+          beforeBuf: Uint8Array | null;
+          afterBuf: Uint8Array | null;
+          unstoredReason?: UnstoredReason;
+        },
+      ) => {
+        const captured = track.toolBefores.get(mapKey);
+        if (captured) {
+          if (item.source === "git") item.source = "both";
+          track.toolBefores.delete(mapKey);
+        }
+        if (!item.unstoredReason && !this.deps.store.canFitPair(info.sessionId, item.beforeBuf, item.afterBuf)) {
+          item.unstoredReason = "budget";
+        }
         const display = displayRelative(item.path, track.canonicalCwd);
         const write = track.writes.get(pathMapKey(item.path));
         if (item.unstoredReason !== undefined) {
@@ -514,7 +303,7 @@ export class ChangesService extends Service {
             origin: write?.origin ?? "unknown",
             state: "applied",
           });
-          continue;
+          return;
         }
 
         let stored = true;
@@ -545,7 +334,7 @@ export class ChangesService extends Service {
           }
         }
 
-        if (stored && beforeHash === afterHash) continue;
+        if (stored && beforeHash === afterHash) return;
 
         let binary = false;
         let additions: number | null = null;
@@ -581,9 +370,279 @@ export class ChangesService extends Service {
               : "unknown",
           state: "applied",
         });
+      };
+      // 1. Collect Git track changes (covers shell commands, formatters, codegens, and file tools inside repo).
+      // Preserve worktree-formatted bytes (e.g. `.gitattributes` `eol=crlf` / `core.autocrlf=true`) for undo hash verification & restoration:
+      // - `beforeBuf`: materialize via `git --attr-source=<startTree> cat-file --filters --path=<relPath>` (or raw disk capture when merged with file-tool track below).
+      // - `afterBuf`: read exact raw bytes of the regular file on disk via `lstat` (never following symlinks!).
+      if (scratch !== null) {
+        trackedByGit = true;
+        const finished = await finishGitTurnSnapshot(scratch, {
+          maxFileBytes: this.maxFileBytes,
+          remainingBytes: () => this.deps.store.remainingBytes(info.sessionId),
+        });
+        if (finished.comparisonFailed) track.trackingFailure = "comparison";
+        try {
+          const canonicalRepoRoot = canonicalWorkspaceRoot(finished.repoTopLevel);
+          for (const entry of finished.entries) {
+            // Keep the link's own repo-relative path; never resolve a symlink to an outside target path!
+            const canonical = canonicalRepoEntryPath(canonicalRepoRoot, entry.relPath);
+            const mapKey = pathMapKey(canonical);
+            const involvesSymlink =
+              entry.oldMode === "120000" ||
+              entry.newMode === "120000" ||
+              (await hasSymlinkInRelativePath(canonicalRepoRoot, entry.relPath));
+            if (involvesSymlink) {
+              await persist(mapKey, {
+                path: canonical,
+                source: "git",
+                status: entry.status,
+                beforeBuf: null,
+                afterBuf: null,
+                unstoredReason: "incomplete",
+              });
+              continue;
+            }
+
+            const rawToolBefore = track.toolBefores.get(mapKey);
+            const trustedToolBefore = rawToolBefore?.beforeExternalMutation ? rawToolBefore : undefined;
+            const beforeFiltered =
+              entry.beforeOid !== null &&
+              finished.isFromBaseIndex(entry.relPath, entry.beforeOid) &&
+              finished.filteredBeforePaths.has(entry.relPath);
+            const beforeSize = entry.beforeOid !== null ? await finished.readBlobSize(entry.beforeOid) : 0;
+            if (
+              rawToolBefore?.overBudget ||
+              (!trustedToolBefore &&
+                beforeSize !== null &&
+                beforeSize <= this.maxFileBytes &&
+                beforeSize > this.deps.store.remainingBytes(info.sessionId))
+            ) {
+              await persist(mapKey, {
+                path: canonical,
+                source: "git",
+                status: entry.status,
+                beforeBuf: null,
+                afterBuf: null,
+                unstoredReason: "budget",
+              });
+              continue;
+            }
+            let beforeBuf: Uint8Array | null = null;
+            let beforeOversized = false;
+            let beforeIncomplete = false;
+            if (entry.beforeOid !== null) {
+              if (trustedToolBefore?.oversized) {
+                // File on disk before the turn exceeded `maxFileBytes` (e.g. smudged LFS binary whose index blob is 130B).
+                beforeOversized = true;
+              } else if (trustedToolBefore?.beforeBuf !== undefined && trustedToolBefore.beforeBuf !== null) {
+                beforeBuf = trustedToolBefore.beforeBuf;
+              } else if (beforeFiltered) {
+                // A filtered index entry has no recoverable original without a trusted direct tool capture.
+                beforeIncomplete = true;
+              } else {
+                if (beforeSize === null) {
+                  beforeIncomplete = true;
+                } else if (beforeSize > this.maxFileBytes) {
+                  beforeOversized = true;
+                } else {
+                  beforeBuf = await finished.readWorktreeBlob(entry.beforeOid, entry.relPath, "before");
+                  if (beforeBuf === null) {
+                    // Fail closed: NEVER persist `beforeBuf: null` with `stored: true` when `beforeOid !== null`,
+                    // or Undo would unlink and permanently delete the pre-existing file!
+                    beforeIncomplete = true;
+                  } else if (beforeBuf.byteLength > this.maxFileBytes) {
+                    beforeOversized = true;
+                  }
+                }
+              }
+              if (!beforeOversized && beforeBuf === null) {
+                beforeIncomplete = true;
+              }
+            }
+
+            let afterBuf: Uint8Array | null = null;
+            let afterOversized = false;
+            let afterIsSymlink = false;
+            let afterIncomplete = false;
+            if (entry.afterOid !== null) {
+              try {
+                const diskInfo = await lstat(entry.absPath);
+                if (diskInfo.isSymbolicLink()) {
+                  afterIsSymlink = true;
+                } else if (diskInfo.isFile()) {
+                  if (diskInfo.size > this.maxFileBytes) {
+                    afterOversized = true;
+                  } else if (diskInfo.size > this.deps.store.remainingBytes(info.sessionId)) {
+                    await persist(mapKey, {
+                      path: canonical,
+                      source: "git",
+                      status: entry.status,
+                      beforeBuf: null,
+                      afterBuf: null,
+                      unstoredReason: "budget",
+                    });
+                    continue;
+                  } else {
+                    afterBuf = await readFile(entry.absPath);
+                  }
+                } else {
+                  afterIncomplete = true;
+                }
+              } catch {
+                const afterFiltered =
+                  finished.isFromBaseIndex(entry.relPath, entry.afterOid) &&
+                  finished.filteredAfterPaths.has(entry.relPath);
+                if (afterFiltered) {
+                  afterIncomplete = true;
+                } else {
+                  const afterSize = await finished.readBlobSize(entry.afterOid);
+                  if (afterSize !== null && afterSize > this.maxFileBytes) {
+                    afterOversized = true;
+                  } else {
+                    afterBuf = await finished.readWorktreeBlob(entry.afterOid, entry.relPath, "after");
+                    if (afterBuf === null) {
+                      afterIncomplete = true;
+                    } else if (afterBuf.byteLength > this.maxFileBytes) {
+                      afterOversized = true;
+                    }
+                  }
+                }
+              }
+            }
+
+            // Defense-in-depth for LFS pointers even if `.gitattributes` was edited or absent:
+            // if `beforeBuf` came from `.git/index` as an LFS pointer while real disk bytes are non-pointer, refuse storing pointer!
+            if (
+              !beforeIncomplete &&
+              !beforeOversized &&
+              (trustedToolBefore === undefined || trustedToolBefore.oversized) &&
+              entry.beforeOid !== null &&
+              beforeBuf !== null &&
+              finished.isFromBaseIndex(entry.relPath, entry.beforeOid) &&
+              isGitLfsPointerBytes(beforeBuf) &&
+              afterBuf !== null &&
+              !isGitLfsPointerBytes(afterBuf)
+            ) {
+              beforeIncomplete = true;
+            }
+
+            if (afterIsSymlink || beforeIncomplete || afterIncomplete) {
+              await persist(mapKey, {
+                path: canonical,
+                source: "git",
+                status: entry.status,
+                beforeBuf: null,
+                afterBuf: null,
+                unstoredReason: "incomplete",
+              });
+              continue;
+            }
+            const oversized = beforeOversized || afterOversized;
+            await persist(mapKey, {
+              path: canonical,
+              source: "git",
+              status: entry.status,
+              beforeBuf: oversized ? null : beforeBuf,
+              afterBuf: oversized ? null : afterBuf,
+              ...(oversized ? { unstoredReason: "oversized" as const } : {}),
+            });
+          }
+        } finally {
+          await finished.cleanup();
+        }
       }
 
-      if (fileRows.length === 0 && track.shellCalls === 0) return;
+      // 2. Merge file-tool track changes (covers non-Git dirs, ignored files, or paths outside repo root).
+      // When a file was captured by BOTH tracks, prefer the raw disk `beforeBuf` from the file-tool track so Windows
+      // repos with `core.autocrlf=true` (whose copied `.git/index` points to an LF-normalized blob) still restore exact CRLF bytes.
+      for (const [mapKey, captured] of track.toolBefores) {
+        if (captured.overBudget) {
+          await persist(mapKey, {
+            path: captured.path,
+            source: "tool",
+            status: "modified",
+            beforeBuf: null,
+            afterBuf: null,
+            unstoredReason: "budget",
+          });
+          continue;
+        }
+        const relToCwd = displayRelative(captured.path, track.canonicalCwd);
+        const traversesSymlink =
+          relToCwd !== captured.path && (await hasSymlinkInRelativePath(track.canonicalCwd, relToCwd));
+        if (traversesSymlink) {
+          await persist(mapKey, {
+            path: captured.path,
+            source: "tool",
+            status: captured.beforeBuf === null ? "added" : "modified",
+            beforeBuf: null,
+            afterBuf: null,
+            unstoredReason: "incomplete",
+          });
+          continue;
+        }
+
+        let afterBuf: Uint8Array | null = null;
+        let afterOversized = false;
+        let afterIsSymlink = false;
+        let afterUnreadable = false;
+        try {
+          const diskInfo = await lstat(captured.path);
+          if (diskInfo.isSymbolicLink()) {
+            afterIsSymlink = true;
+          } else if (diskInfo.isFile()) {
+            if (diskInfo.size > this.maxFileBytes) {
+              afterOversized = true;
+            } else {
+              afterBuf = await readFile(captured.path);
+            }
+          } else {
+            afterUnreadable = true;
+          }
+        } catch (error) {
+          if (!isMissingFsError(error)) {
+            afterUnreadable = true;
+          }
+        }
+
+        if (afterIsSymlink || afterUnreadable) {
+          await persist(mapKey, {
+            path: captured.path,
+            source: "tool",
+            status: captured.beforeBuf === null ? "added" : "modified",
+            beforeBuf: null,
+            afterBuf: null,
+            unstoredReason: "incomplete",
+          });
+          continue;
+        }
+
+        const oversized = captured.oversized || afterOversized;
+        if (!oversized) {
+          const beforeHash = captured.beforeBuf === null ? null : sha256Hex(captured.beforeBuf);
+          const afterHash = afterBuf === null ? null : sha256Hex(afterBuf);
+          if (beforeHash === afterHash) continue;
+        }
+
+        const status: ChangedFileStatus =
+          captured.beforeBuf === null && !captured.oversized
+            ? "added"
+            : afterBuf === null && !afterOversized
+              ? "deleted"
+              : "modified";
+
+        await persist(mapKey, {
+          path: captured.path,
+          source: "tool",
+          status,
+          beforeBuf: oversized ? null : captured.beforeBuf,
+          afterBuf: oversized ? null : afterBuf,
+          ...(oversized ? { unstoredReason: "oversized" as const } : {}),
+        });
+      }
+
+      if (fileRows.length === 0 && track.shellCalls === 0 && !track.trackingFailure) return;
 
       this.deps.store.saveTurnChanges(
         {
@@ -591,6 +650,7 @@ export class ChangesService extends Service {
           turnId: info.turnId,
           cwd: track.canonicalCwd,
           trackedByGit,
+          ...(track.trackingFailure ? { trackingFailure: track.trackingFailure } : {}),
           shellCalls: track.shellCalls,
           updatedAt: this.now(),
         },

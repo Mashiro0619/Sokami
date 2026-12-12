@@ -35,6 +35,7 @@ export interface TurnChanges {
   readonly turnId: TurnId;
   /** Whether the turn was tracked with the hardened Git worktree snapshot track in addition to file tools. */
   readonly trackedByGit: boolean;
+  readonly trackingFailure?: "baseline" | "comparison";
   readonly files: readonly ChangedFile[];
   readonly additions: number;
   readonly deletions: number;
@@ -117,6 +118,7 @@ export interface CheckpointFile {
 }
 
 export interface RestorePlan {
+  readonly trackingFailures: readonly TurnId[];
   readonly revision: string;
   readonly turnIds: readonly TurnId[];
   readonly files: readonly CheckpointFile[];

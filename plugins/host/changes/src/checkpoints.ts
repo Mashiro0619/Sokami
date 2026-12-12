@@ -59,9 +59,11 @@ export class Checkpoints {
 
   private collect(sessionId: SessionId, turnIds: readonly TurnId[], cwd: string) {
     const paths = new Map<string, Chain>();
+    const trackingFailures: TurnId[] = [];
     for (const turnId of turnIds) {
       const turn = this.deps.store.getTurnRow(sessionId, turnId);
       if (!turn) continue;
+      if (turn.trackingFailure) trackingFailures.push(turnId);
       for (const row of this.deps.store.getFileRows(sessionId, turnId)) {
         if (row.state !== "applied") continue;
         const key = pathMapKey(row.path);
@@ -71,7 +73,7 @@ export class Checkpoints {
         paths.set(key, chain);
       }
     }
-    return Array.from(paths.values());
+    return { chains: Array.from(paths.values()), trackingFailures };
   }
 
   private async inspect(sessionId: SessionId, cwd: string, chain: Chain): Promise<CheckpointFile> {
@@ -121,13 +123,13 @@ export class Checkpoints {
     anchor: TurnId,
     cwd: string,
     turnIds: readonly TurnId[],
-    chains: Chain[],
+    { chains, trackingFailures }: { chains: Chain[]; trackingFailures: TurnId[] },
   ): Promise<RestorePlan> {
     const files: CheckpointFile[] = [];
     for (const chain of chains) files.push(await this.inspect(sessionId, cwd, chain));
     const hashes = chains.map(({ rows }) => rows.map((row) => [row.turnId, row.beforeHash, row.afterHash]));
-    const revision = sha256Hex(JSON.stringify([sessionId, anchor, cwd, turnIds, files, hashes]));
-    return { revision, turnIds, files };
+    const revision = sha256Hex(JSON.stringify([sessionId, anchor, cwd, turnIds, files, hashes, trackingFailures]));
+    return { revision, turnIds, files, trackingFailures };
   }
 
   prepare(sessionId: SessionId, anchor: TurnId) {
@@ -189,11 +191,12 @@ export class Checkpoints {
     const turnIds = sessions.previewRewind(sessionId, anchor);
     return sessions.withCheckpointLock(sessionId, async (commit) => {
       const cwd = this.root(sessionId);
-      const chains = this.collect(sessionId, turnIds, cwd);
+      const { chains, trackingFailures } = this.collect(sessionId, turnIds, cwd);
+      if (trackingFailures.length) throw unavailable();
       return runWithFileLocks(
         chains.flatMap(({ rows }) => rows.map((row) => row.path)),
         async () => {
-          const plan = await this.plan(sessionId, anchor, cwd, turnIds, chains);
+          const plan = await this.plan(sessionId, anchor, cwd, turnIds, { chains, trackingFailures });
           if (plan.revision !== revision) throw changed();
           const bad = plan.files.find((file) => file.state === "unavailable");
           if (bad || !plan.files.some((file) => file.state !== "excluded")) throw unavailable(bad?.display);

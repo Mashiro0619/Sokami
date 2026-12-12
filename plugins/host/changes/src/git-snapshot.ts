@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   attachProcessTreeGuard,
   buildSafePathEnv,
@@ -13,6 +13,7 @@ import {
   findExecutableOnPath,
   scrubbedChildEnv,
 } from "@sokami/process-tree";
+import { createGitObjectReader } from "./git-batch.ts";
 
 function baseGitEnv(extra: Readonly<Record<string, string>> = {}): NodeJS.ProcessEnv {
   return scrubbedChildEnv({
@@ -28,7 +29,7 @@ function resolveGitBinary(): string {
   return findExecutableOnPath("git") ?? "git";
 }
 
-import type { ChangedFileStatus } from "./protocol.ts";
+import { type ChangedFileStatus, ChangesLimits } from "./protocol.ts";
 
 const GIT_TIMEOUT_MS = 15_000;
 const GIT_MAX_BUFFER = 32 * 1024 * 1024;
@@ -276,12 +277,6 @@ async function runGit(
   return { stdout: res.stdout.toString("utf8"), stderr: res.stderr };
 }
 
-async function runGitBuffer(cwd: string, args: readonly string[], env: NodeJS.ProcessEnv): Promise<Buffer | null> {
-  const res = await runGitProcess(cwd, args, env);
-  if (res === null || res.code !== 0) return null;
-  return res.stdout;
-}
-
 const chunkPaths = (paths: readonly string[], maxChars = GIT_ARGV_CHUNK_CHARS): string[][] =>
   chunkArgvPaths(paths, maxChars);
 
@@ -516,9 +511,26 @@ async function captureWorktreeTree(
 }
 
 /** Creates an isolated scratch space and captures the baseline tree before any mutating tool runs. */
-export async function startGitTurnSnapshot(cwd: string, scratchBaseDir?: string): Promise<GitTurnScratch | null> {
+export async function startGitTurnSnapshot(
+  cwd: string,
+  scratchBaseDir?: string,
+  onFailure?: () => void,
+): Promise<GitTurnScratch | null> {
   const repo = await detectGitRepo(cwd);
-  if (repo === null) return null;
+  if (repo === null) {
+    // No Git metadata is normal for a plain folder. If a repository exists, a failed rev-parse is a tracking error.
+    let path = resolve(cwd);
+    while (true) {
+      if (existsSync(join(path, ".git"))) {
+        onFailure?.();
+        break;
+      }
+      const parent = dirname(path);
+      if (parent === path) break;
+      path = parent;
+    }
+    return null;
+  }
 
   const base = scratchBaseDir ?? join(tmpdir(), "sokami-git-snapshots");
   await mkdir(base, { recursive: true });
@@ -534,6 +546,7 @@ export async function startGitTurnSnapshot(cwd: string, scratchBaseDir?: string)
     const disabledFilterOverrides = await collectDisabledFilterOverrides(repo.topLevel);
     if (disabledFilterOverrides === null) {
       await rm(scratchDir, { recursive: true, force: true }).catch(() => {});
+      onFailure?.();
       return null;
     }
     const basePart = { repo, scratchDir, indexFile, baseIndexFile, objectsDir, lfsDir };
@@ -542,6 +555,7 @@ export async function startGitTurnSnapshot(cwd: string, scratchBaseDir?: string)
     const captured = await captureWorktreeTree({ ...basePart, emptyTreeOid }, disabledFilterOverrides);
     if (captured === null) {
       await rm(scratchDir, { recursive: true, force: true }).catch(() => {});
+      onFailure?.();
       return null;
     }
     return {
@@ -553,6 +567,7 @@ export async function startGitTurnSnapshot(cwd: string, scratchBaseDir?: string)
       startTree: captured.tree,
     };
   } catch {
+    onFailure?.();
     await rm(scratchDir, { recursive: true, force: true }).catch(() => {});
     return null;
   }
@@ -593,22 +608,25 @@ export function parseRawDiffTreeZ(stdout: string, topLevel: string): GitDiffEntr
       status,
       oldMode,
       newMode,
-      beforeOid: oldOid === ZERO_OID ? null : oldOid,
-      afterOid: newOid === ZERO_OID ? null : newOid,
+      beforeOid: /^0+$/.test(oldOid) ? null : oldOid,
+      afterOid: /^0+$/.test(newOid) ? null : newOid,
     });
   }
   return entries;
 }
 
 /** Captures the end-of-turn worktree tree and diffs it against `scratch.startTree` with `--no-renames`. */
-export async function finishGitTurnSnapshot(scratch: GitTurnScratch): Promise<{
+export async function finishGitTurnSnapshot(
+  scratch: GitTurnScratch,
+  options?: { maxFileBytes: number; remainingBytes: () => number },
+): Promise<{
+  readonly comparisonFailed: boolean;
   readonly repoTopLevel: string;
   readonly entries: readonly GitDiffEntry[];
   readonly filteredBeforePaths: ReadonlySet<string>;
   readonly filteredAfterPaths: ReadonlySet<string>;
   isFromBaseIndex(relPath: string, oid: string): boolean;
   readBlobSize(oid: string): Promise<number | null>;
-  readBlob(oid: string): Promise<Buffer | null>;
   readWorktreeBlob(oid: string, relPath: string, side?: "before" | "after"): Promise<Buffer | null>;
   cleanup(): Promise<void>;
 }> {
@@ -617,13 +635,13 @@ export async function finishGitTurnSnapshot(scratch: GitTurnScratch): Promise<{
     await rm(scratch.scratchDir, { recursive: true, force: true }).catch(() => {});
   };
   const emptyResult = {
+    comparisonFailed: true,
     repoTopLevel: scratch.repo.topLevel,
     entries: [] as readonly GitDiffEntry[],
     filteredBeforePaths: emptySet,
     filteredAfterPaths: emptySet,
     isFromBaseIndex: () => false,
     readBlobSize: async () => null,
-    readBlob: async () => null,
     readWorktreeBlob: async () => null,
     cleanup,
   };
@@ -643,9 +661,8 @@ export async function finishGitTurnSnapshot(scratch: GitTurnScratch): Promise<{
   const filterCfg = worktreeFilterConfigArgs(scratch.lfsDir, overrides);
 
   const endCaptured = await captureWorktreeTree(scratch, overrides);
-  if (endCaptured === null || endCaptured.tree === scratch.startTree) {
-    return emptyResult;
-  }
+  if (endCaptured === null) return emptyResult;
+  if (endCaptured.tree === scratch.startTree) return { ...emptyResult, comparisonFailed: false };
   const endTree = endCaptured.tree;
 
   const diffRes = await runGit(
@@ -681,69 +698,69 @@ export async function finishGitTurnSnapshot(scratch: GitTurnScratch): Promise<{
     : entries.filter((e) => e.afterOid !== null && !isFromBaseIndex(e.relPath, e.afterOid)).map((e) => e.relPath);
 
   const normAttrs = ["text", "eol", "working-tree-encoding", "ident"] as const;
-  const [filteredBeforePaths, filteredAfterPaths, normNonBaseBefore, normNonBaseAfter] = await Promise.all([
+  const [filteredBeforePaths, filteredAfterPaths, normalizedBefore, normalizedAfter, autoCrlf] = await Promise.all([
     detectPathsWithAttributes(scratch.repo.topLevel, scratch.startTree, ["filter"], baseBeforePaths, cfg, env),
     detectPathsWithAttributes(scratch.repo.topLevel, endTree, ["filter"], baseAfterPaths, cfg, env),
-    detectPathsWithAttributes(scratch.repo.topLevel, scratch.startTree, normAttrs, nonBaseBeforePaths, cfg, env),
-    detectPathsWithAttributes(scratch.repo.topLevel, endTree, normAttrs, nonBaseAfterPaths, cfg, env),
+    detectPathsWithAttributes(
+      scratch.repo.topLevel,
+      scratch.startTree,
+      normAttrs,
+      [...baseBeforePaths, ...nonBaseBeforePaths],
+      cfg,
+      env,
+    ),
+    detectPathsWithAttributes(
+      scratch.repo.topLevel,
+      endTree,
+      normAttrs,
+      [...baseAfterPaths, ...nonBaseAfterPaths],
+      cfg,
+      env,
+    ),
+    runGit(scratch.repo.topLevel, [...filterCfg, "config", "--default=false", "--get", "core.autocrlf"], env),
   ]);
   for (const p of baseIndexUnknown) {
     filteredBeforePaths.add(p);
     filteredAfterPaths.add(p);
   }
 
-  const readBlobSize = async (oid: string): Promise<number | null> => {
-    const res = await runGit(scratch.repo.topLevel, [...cfg, "cat-file", "-s", oid], env);
-    if (res === null) return null;
-    const parsed = Number.parseInt(res.stdout.trim(), 10);
-    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+  const read = async (args: string[], stdin: string) => {
+    const result = await runGitProcess(scratch.repo.topLevel, [...cfg, ...args], env, { stdin });
+    return result?.code === 0 ? result.stdout : null;
   };
-
-  const readBlob = (oid: string): Promise<Buffer | null> =>
-    runGitBuffer(scratch.repo.topLevel, [...cfg, "cat-file", "blob", oid], env);
-
-  const readWorktreeBlob = async (
-    oid: string,
-    relPath: string,
-    side: "before" | "after" = "before",
-  ): Promise<Buffer | null> => {
-    const fromBase = isFromBaseIndex(relPath, oid);
-    const needsAttrCheckout =
-      fromBase || (side === "before" ? normNonBaseBefore.has(relPath) : normNonBaseAfter.has(relPath));
-    // Blobs freshly hashed with `--attr-source=<emptyTree>` and `core.autocrlf=false` already hold exact raw disk bytes.
-    if (!needsAttrCheckout) {
-      return readBlob(oid);
-    }
-    // Evaluate `.gitattributes` from the corresponding snapshot tree (`startTree` for `before`, `endTree` for `after`)
-    // so modifying `.gitattributes` in the same turn preserves exact historical EOL/encoding rules.
-    const attrTree = side === "before" ? scratch.startTree : endTree;
-    const primary = await runGitProcess(
-      scratch.repo.topLevel,
-      [...filterCfg, `--attr-source=${attrTree}`, "cat-file", "--filters", `--path=${relPath}`, oid],
-      env,
-    );
-    if (primary !== null && primary.code === 0) return primary.stdout;
-    if (primary !== null && /unknown option.*attr-source/i.test(primary.stderr)) {
-      const fallback = await runGitBuffer(
+  const reader = await createGitObjectReader({
+    entries,
+    limit: options?.maxFileBytes ?? ChangesLimits.maxFileBytes,
+    budget: options?.remainingBytes ?? (() => ChangesLimits.maxSessionBytes),
+    run: read,
+    filtered: async (side, args, stdin) => {
+      const attrTree = side === "before" ? scratch.startTree : endTree;
+      const result = await runGitProcess(
         scratch.repo.topLevel,
-        [...filterCfg, "cat-file", "--filters", `--path=${relPath}`, oid],
+        [...filterCfg, `--attr-source=${attrTree}`, ...args],
         env,
+        { stdin },
       );
-      return fallback;
-    }
-    // Fail closed (never silently fall back to unfiltered LF bytes on timeout / maxBuffer / iconv error).
-    return null;
-  };
-
+      if (result?.code === 0) return result.stdout;
+      if (result && /unknown option.*attr-source/i.test(result.stderr)) {
+        const fallback = await runGitProcess(scratch.repo.topLevel, [...filterCfg, ...args], env, { stdin });
+        if (fallback?.code === 0) return fallback.stdout;
+      }
+      return null;
+    },
+    needsCheckout: (side, path, oid) =>
+      (isFromBaseIndex(path, oid) && autoCrlf?.stdout.trim().toLowerCase() !== "false") ||
+      (side === "before" ? normalizedBefore : normalizedAfter).has(path),
+    unavailable: (side, path) => (side === "before" ? filteredBeforePaths : filteredAfterPaths).has(path),
+  });
   return {
+    comparisonFailed: false,
     repoTopLevel: scratch.repo.topLevel,
     entries,
     filteredBeforePaths,
     filteredAfterPaths,
     isFromBaseIndex,
-    readBlobSize,
-    readBlob,
-    readWorktreeBlob,
+    ...reader,
     cleanup,
   };
 }

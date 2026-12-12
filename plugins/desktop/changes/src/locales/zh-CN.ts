@@ -3,6 +3,7 @@
 import type { Dictionary } from "@sokami/desktop-i18n";
 
 export const zhCN = {
+  "changes.card.trackingFailed": "Git 快照追踪失败。本轮文件记录可能不完整，无法联合恢复。请在工作树中核对实际改动。",
   "changes.card.title": "改动了 {count} 个文件",
   "changes.card.revertedAll": "已撤销",
   "changes.card.revertedPartial": "部分已撤销",

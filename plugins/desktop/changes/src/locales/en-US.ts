@@ -4,6 +4,8 @@ import type { Dictionary } from "@sokami/desktop-i18n";
 import type { zhCN } from "./zh-CN.ts";
 
 export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"changes"> = {
+  "changes.card.trackingFailed":
+    "Git snapshot tracking failed. Changes may be missing and joint restore is unavailable. Review the working tree.",
   "changes.card.title": "Modified {count} file(s)",
   "changes.card.revertedAll": "Reverted",
   "changes.card.revertedPartial": "Partially reverted",

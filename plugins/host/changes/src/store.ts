@@ -26,6 +26,7 @@ export interface StoredChangeTurnRow {
   readonly turnId: TurnId;
   readonly cwd: string;
   readonly trackedByGit: boolean;
+  readonly trackingFailure?: NonNullable<TurnChanges["trackingFailure"]>;
   readonly shellCalls: number;
   readonly updatedAt: number;
 }
@@ -132,6 +133,21 @@ export function createChangesStore(options: ChangesStoreOptions) {
     return total;
   }
 
+  /** Only hash to check for deduplication if the naive combined size exceeds the remaining space. */
+  function canFitPair(sessionId: SessionId, before: Uint8Array | null, after: Uint8Array | null) {
+    const remaining = maxSessionBytes - measureSessionBytes(sessionId);
+    let needed = (before?.byteLength ?? 0) + (after?.byteLength ?? 0);
+    if (needed <= remaining) return true;
+    const counted = new Set<string>();
+    for (const data of [before, after]) {
+      if (!data) continue;
+      const hash = sha256Hex(data);
+      if (counted.has(hash) || existsSync(blobPath(sessionId, hash))) needed -= data.byteLength;
+      counted.add(hash);
+    }
+    return needed <= remaining;
+  }
+
   /** Persists a content-addressed blob under `<changesRootDir>/<sessionId>/<sha256>`. */
   async function writeBlob(
     sessionId: SessionId,
@@ -172,11 +188,12 @@ export function createChangesStore(options: ChangesStoreOptions) {
 
   const restore = createRestoreStore(storage);
   const upsertTurnStmt = storage.prepare(`
-    INSERT INTO changes_turn (session_id, turn_id, cwd, tracked_by_git, shell_calls, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?)
+    INSERT INTO changes_turn (session_id, turn_id, cwd, tracked_by_git, shell_calls, updated_at,tracking_failure)
+    VALUES (?, ?, ?, ?, ?, ?,?)
     ON CONFLICT (session_id, turn_id) DO UPDATE SET
       cwd = excluded.cwd,
       tracked_by_git = excluded.tracked_by_git,
+      tracking_failure=excluded.tracking_failure,
       shell_calls = excluded.shell_calls,
       updated_at = excluded.updated_at
   `);
@@ -208,10 +225,10 @@ export function createChangesStore(options: ChangesStoreOptions) {
   `);
 
   const selectTurnStmt = storage.prepare(
-    `SELECT session_id, turn_id, cwd, tracked_by_git, shell_calls, updated_at FROM changes_turn WHERE session_id = ? AND turn_id = ?`,
+    `SELECT session_id, turn_id, cwd, tracked_by_git, shell_calls, updated_at,tracking_failure FROM changes_turn WHERE session_id = ? AND turn_id = ?`,
   );
   const selectSessionTurnsStmt = storage.prepare(
-    `SELECT session_id, turn_id, cwd, tracked_by_git, shell_calls, updated_at FROM changes_turn WHERE session_id = ? ORDER BY rowid ASC`,
+    `SELECT session_id, turn_id, cwd, tracked_by_git, shell_calls, updated_at,tracking_failure FROM changes_turn WHERE session_id = ? ORDER BY rowid ASC`,
   );
   const selectFilesByTurnStmt = storage.prepare(
     `SELECT * FROM changes_file WHERE session_id = ? AND turn_id = ? ORDER BY display ASC`,
@@ -247,6 +264,7 @@ export function createChangesStore(options: ChangesStoreOptions) {
         turn.trackedByGit ? 1 : 0,
         turn.shellCalls,
         turn.updatedAt,
+        turn.trackingFailure ?? null,
       );
       for (const file of files) {
         upsertFileStmt.run(
@@ -291,6 +309,7 @@ export function createChangesStore(options: ChangesStoreOptions) {
       sessionId: turn.sessionId,
       turnId: turn.turnId,
       trackedByGit: turn.trackedByGit,
+      ...(turn.trackingFailure ? { trackingFailure: turn.trackingFailure } : {}),
       files,
       additions,
       deletions,
@@ -306,6 +325,9 @@ export function createChangesStore(options: ChangesStoreOptions) {
       turnId: rawTurn.turn_id as TurnId,
       cwd: String(rawTurn.cwd),
       trackedByGit: Number(rawTurn.tracked_by_git) === 1,
+      ...(rawTurn.tracking_failure === "baseline" || rawTurn.tracking_failure === "comparison"
+        ? { trackingFailure: rawTurn.tracking_failure }
+        : {}),
       shellCalls: Number(rawTurn.shell_calls),
       updatedAt: Number(rawTurn.updated_at),
     };
@@ -335,7 +357,7 @@ export function createChangesStore(options: ChangesStoreOptions) {
     for (const rawTurn of rawTurns) {
       const turn = mapTurnRow(rawTurn);
       const rows = getFileRows(sessionId, turn.turnId);
-      if (rows.length === 0 && turn.shellCalls === 0) continue;
+      if (rows.length === 0 && turn.shellCalls === 0 && !turn.trackingFailure) continue;
       results.push(buildTurnChanges(turn, rows));
     }
     return results;
@@ -467,6 +489,8 @@ export function createChangesStore(options: ChangesStoreOptions) {
 
   return {
     restore,
+    canFitPair,
+    remainingBytes: (sessionId: SessionId) => Math.max(0, maxSessionBytes - measureSessionBytes(sessionId)),
     gcUnreferencedBlobs,
     writeBlob,
     readBlob,
