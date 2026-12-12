@@ -11,6 +11,7 @@ import { Square, Terminal } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { BackgroundJobsBarProps } from "../entries.ts";
 import { filterBarBackgroundJobs } from "../store.ts";
+import { useConfirmTarget } from "./use-confirm-target.ts";
 
 /** Compact live strip showing every running background shell task for the active session/project, with 1-click inspect & stop. */
 export function BackgroundJobsBar({
@@ -27,10 +28,10 @@ export function BackgroundJobsBar({
   const scope = useScope();
   const connected = useConnection((connection) => connection.state === "connected");
   const [killingIds, setKillingIds] = useState<ReadonlySet<BackgroundJobId>>(() => new Set());
-  const [stopConfirmJob, setStopConfirmJob] = useState<{
+  const [stopConfirmJob, setStopConfirmJob, descriptionJob] = useConfirmTarget<{
     readonly id: BackgroundJobId;
     readonly command: string;
-  } | null>(null);
+  }>();
   const [now, setNow] = useState(() => Date.now());
 
   const runningJobs = useMemo(
@@ -43,7 +44,7 @@ export function BackgroundJobsBar({
     if (stopConfirmJob !== null && !runningJobs.some((job) => job.id === stopConfirmJob.id)) {
       setStopConfirmJob(null);
     }
-  }, [runningJobs, stopConfirmJob]);
+  }, [runningJobs, stopConfirmJob, setStopConfirmJob]);
 
   useEffect(() => {
     if (!hasRunning) return;
@@ -130,7 +131,7 @@ export function BackgroundJobsBar({
           if (!open) setStopConfirmJob(null);
         }}
         title={t("terminal.confirm.stopJobTitle")}
-        description={t("terminal.confirm.stopJobBody", { command: stopConfirmJob?.command ?? "" })}
+        description={t("terminal.confirm.stopJobBody", { command: descriptionJob?.command ?? "" })}
         cancelLabel={t("terminal.confirm.cancel")}
         confirmLabel={t("terminal.confirm.stopJobAction")}
         confirmVariant="destructive"

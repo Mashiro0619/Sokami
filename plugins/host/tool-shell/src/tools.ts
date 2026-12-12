@@ -5,7 +5,7 @@ import { isId, type JsonObject } from "@sokami/contracts";
 import type { ToolDefinition, ToolResult, ToolService } from "@sokami/host-tools";
 import { z } from "zod";
 import type { ShellJobManager } from "./jobs.ts";
-import { type ResolvedShellKind, ShellLimits, type ShellPreference } from "./protocol.ts";
+import { type BackgroundJobInfo, type ResolvedShellKind, ShellLimits, type ShellPreference } from "./protocol.ts";
 import { describeActiveShell } from "./shell-detect.ts";
 
 export interface ShellToolsDeps {
@@ -14,6 +14,15 @@ export interface ShellToolsDeps {
   getPreference(): ShellPreference;
   getAutoBackgroundMs(): number;
   getLoadProfile?(): boolean;
+}
+
+function jobHeader(info: BackgroundJobInfo, output: string): string {
+  const shown = Buffer.byteLength(output);
+  const status = [`Job ${info.id}: status=${info.status}`];
+  if (info.exitSignal !== null) status.push(`signal=${info.exitSignal}`);
+  else if (info.status !== "running") status.push(`exitCode=${info.exitCode ?? "unknown"}`);
+  if (shown < info.outputBytes) status.push(`showing the last ${shown} of ${info.outputBytes} UTF-8 bytes`);
+  return status.join(", ");
 }
 
 const PS51_CHAIN_PARSE_ERROR_RE =
@@ -153,10 +162,10 @@ export function createShellTools(deps: ShellToolsDeps): ToolDefinition[] {
       }
 
       if (outcome.kind === "backgrounded") {
-        const snippet = outcome.outputSoFar.trim();
+        const snippet = outcome.outputSoFar;
         const text = [
           `Command is still running after ${Math.round(outcome.durationMs / 1000)}s and was moved to a background job (${outcome.job.id}).`,
-          snippet === "" ? "(No output yet)" : `Output so far:\n${snippet}`,
+          `${jobHeader(outcome.job, snippet)}\n${snippet === "" ? "(No output yet)" : snippet}`,
           `Use shell_status(jobId="${outcome.job.id}"), shell_wait(jobId="${outcome.job.id}"), or shell_kill(jobId="${outcome.job.id}") to monitor or stop it.`,
         ].join("\n\n");
         const details: JsonObject = {
@@ -171,11 +180,16 @@ export function createShellTools(deps: ShellToolsDeps): ToolDefinition[] {
 
       // Treat `exitCode === null` (terminated by signal / crashed) as an error, NEVER as exit 0!
       const isError = outcome.exitCode === null || outcome.exitCode !== 0;
-      const exitLabel = outcome.exitCode === null ? "terminated abnormally" : `exit code ${outcome.exitCode}`;
+      const exitLabel =
+        outcome.exitSignal !== undefined
+          ? `terminated by ${outcome.exitSignal}`
+          : outcome.exitCode === null
+            ? "unknown exit code"
+            : `exit code ${outcome.exitCode}`;
       const rawBody = outcome.output.trim() === "" ? `(No output, ${exitLabel})` : outcome.output;
       const body = isError ? appendShellErrorHints(outcome.shell, rawBody) : rawBody;
       const text = isError
-        ? `${outcome.exitCode === null ? "Process terminated abnormally" : `Exit code ${outcome.exitCode}`}\n${body}`
+        ? `${outcome.exitCode === null ? `Process terminated (${exitLabel})` : `Exit code ${outcome.exitCode}`}\n${body}`
         : body;
       return {
         content: [{ type: "text", text }],
@@ -185,6 +199,7 @@ export function createShellTools(deps: ShellToolsDeps): ToolDefinition[] {
           command: parsed.data.command,
           shell: outcome.shell,
           exitCode: outcome.exitCode,
+          ...(outcome.exitSignal !== undefined ? { exitSignal: outcome.exitSignal } : {}),
           durationMs: outcome.durationMs,
         },
       };
@@ -217,11 +232,11 @@ export function createShellTools(deps: ShellToolsDeps): ToolDefinition[] {
         return errResult(`Background job not found: ${parsed.data.jobId}`);
       }
       const { info, output } = data;
-      const header = `Job ${info.id}: status=${info.status}${info.exitCode !== null ? `, exitCode=${info.exitCode}` : ""}`;
+      const header = jobHeader(info, output);
       return {
         content: [{ type: "text", text: output === "" ? `${header}\n(No output yet)` : `${header}\n${output}` }],
         isError: false,
-        details: { jobId: info.id, status: info.status, exitCode: info.exitCode },
+        details: { jobId: info.id, status: info.status, exitCode: info.exitCode, exitSignal: info.exitSignal },
       };
     },
   };
@@ -269,12 +284,16 @@ export function createShellTools(deps: ShellToolsDeps): ToolDefinition[] {
       }
       const full = deps.jobs.readOutput(parsed.data.jobId);
       const output = full?.output ?? waited.outputTail;
-      const steered = !ctx.signal.aborted && ctx.steerSignal?.aborted === true && waited.status === "running";
-      const isError = waited.status === "exited" && (waited.exitCode === null || waited.exitCode !== 0);
-      const header = `Job ${waited.id}: status=${waited.status}${waited.exitCode !== null ? `, exitCode=${waited.exitCode}` : ""}`;
+      const info = full?.info ?? waited;
+      const steered = !ctx.signal.aborted && ctx.steerSignal?.aborted === true && info.status === "running";
+      const timedOut = !ctx.signal.aborted && !steered && info.status === "running";
+      const isError = timedOut || info.status === "killed" || (info.status === "exited" && info.exitCode !== 0);
+      const header = jobHeader(info, output);
       const note = steered
-        ? "\n[Wait paused because the user sent a steering message; the background job is still running.]"
-        : "";
+        ? "\n[Wait paused because the user sent a steering message. The background job is still running.]"
+        : timedOut
+          ? "\n[Wait timed out. The background job is still running.]"
+          : "";
       return {
         content: [
           {
@@ -285,9 +304,11 @@ export function createShellTools(deps: ShellToolsDeps): ToolDefinition[] {
         isError,
         outcome: ctx.signal.aborted ? "interrupted" : isError ? "error" : "completed",
         details: {
-          jobId: waited.id,
-          status: waited.status,
-          exitCode: waited.exitCode,
+          jobId: info.id,
+          status: info.status,
+          exitCode: info.exitCode,
+          exitSignal: info.exitSignal,
+          ...(timedOut ? { timedOut: true } : {}),
           ...(steered ? { steered: true } : {}),
         },
       };

@@ -2,7 +2,7 @@
 // Uses quiet iconless rows by default (showing spinning/error/denied status when active or abnormal),
 // or semantic per-tool Lucide icons when `view.conversation.showTraceIcons` is enabled.
 
-import type { BackgroundJobId, ItemId, ResourceId, SessionId } from "@sokami/contracts";
+import type { BackgroundJobId, ItemId, ResourceId, ResultOf, SessionId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
 import type { SessionSummary, SessionTodoItem, ToolCallItem } from "@sokami/host-sessions/protocol";
@@ -87,7 +87,7 @@ export interface ToolItemInjected {
   onOpenFile(sessionId: SessionId, relPath: string, line: number, col?: number): void;
   getPreviousTodos(sessionId: SessionId, itemId: ItemId): readonly SessionTodoItem[] | null;
   onKillJob(jobId: BackgroundJobId): Promise<boolean>;
-  onReadJobOutput(jobId: BackgroundJobId): Promise<string>;
+  onReadJobOutput(jobId: BackgroundJobId): Promise<ResultOf<"shell/readJobOutput">>;
   onPromoteCall(callId: string, sessionId?: SessionId): Promise<boolean>;
   onKillCall(callId: string, sessionId?: SessionId): Promise<boolean>;
   onReadResourceText(resourceId: ResourceId): Promise<{ text: string; truncated: boolean }>;
@@ -218,7 +218,12 @@ export function ToolCallCard(props: ToolItemProps) {
   const [promoting, setPromoting] = useState(false);
   const [killedLocal, setKilledLocal] = useState(false);
   const [loadingFull, setLoadingFull] = useState(false);
-  const [fullText, setFullText] = useState<{ text: string; outputBytes: number; truncated?: boolean } | null>(null);
+  const [fullText, setFullText] = useState<{
+    text: string;
+    outputBytes: number;
+    truncated?: boolean;
+    retainedBytes?: number;
+  } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [sheetMode, setSheetMode] = useState<"diff" | "output" | null>(null);
   const [sheetSnapshotMode, setSheetSnapshotMode] = useState<"diff" | "output" | null>(null);
@@ -236,7 +241,7 @@ export function ToolCallCard(props: ToolItemProps) {
     item.type !== "toolCall" || isSubagentTool
       ? ""
       : (fullText?.text ??
-        (bgJobId !== null && liveJob !== undefined && liveJob.outputTail.trim() !== "" ? liveJob.outputTail : null) ??
+        (bgJobId !== null && liveJob !== undefined && liveJob.outputTail !== "" ? liveJob.outputTail : null) ??
         extractToolText(item, t));
   const isSettledShell =
     item.type === "toolCall" &&
@@ -321,8 +326,7 @@ export function ToolCallCard(props: ToolItemProps) {
   const diff =
     typeof toolItem.details?.diff === "string" && toolItem.details.diff !== "" ? toolItem.details.diff : null;
   const offloadResourceId = toolItem.truncated === true ? toolItem.resourceIds?.[0] : undefined;
-  const liveTail =
-    bgJobId !== null && liveJob !== undefined && liveJob.outputTail.trim() !== "" ? liveJob.outputTail : null;
+  const liveTail = bgJobId !== null && liveJob !== undefined && liveJob.outputTail !== "" ? liveJob.outputTail : null;
   const outputText = fullText?.text ?? liveTail ?? extractToolText(toolItem, t);
 
   const effectiveJobStatus = killedLocal ? "killed" : liveJob?.status;
@@ -381,7 +385,13 @@ export function ToolCallCard(props: ToolItemProps) {
   } else if (bgJobId !== null && jobSucceeded) {
     description = t("tools.status.jobCompleted");
   } else if (bgJobId !== null && jobFailed) {
-    description = t("tools.status.jobFailed", { code: liveJob?.exitCode ?? "?" });
+    description = liveJob?.exitSignal
+      ? t("tools.status.jobSignaled", { signal: liveJob.exitSignal })
+      : liveJob?.exitCode === null
+        ? t("tools.status.jobUnknownExit")
+        : t("tools.status.jobFailed", { code: liveJob?.exitCode ?? "?" });
+  } else if (toolItem.toolName === "shell_wait" && toolItem.details?.timedOut === true) {
+    description = t("tools.status.waitTimedOut");
   } else if (bgJobId !== null && jobEndedUnknown) {
     description = t("tools.status.jobEnded");
   } else if (isDenied) {
@@ -456,10 +466,27 @@ export function ToolCallCard(props: ToolItemProps) {
 
   const tailByteLen = liveJob !== undefined ? new TextEncoder().encode(liveJob.outputTail).byteLength : 0;
   const jobHasMoreOutput =
-    bgJobId !== null &&
     liveJob !== undefined &&
-    (fullText !== null ? liveJob.outputBytes > fullText.outputBytes : liveJob.outputBytes > tailByteLen);
-  const canLoadFull = jobHasMoreOutput || (offloadResourceId !== undefined && fullText === null);
+    (fullText !== null ? liveJob.outputBytes > fullText.outputBytes : liveJob.retainedBytes > tailByteLen);
+  const retained =
+    liveJob === undefined || (fullText?.outputBytes ?? 0) > liveJob.outputBytes
+      ? fullText?.retainedBytes
+      : liveJob.retainedBytes;
+  const total = Math.max(liveJob?.outputBytes ?? 0, fullText?.outputBytes ?? 0);
+  const jobRange =
+    retained !== undefined && total > 0 ? (
+      <span className="text-xs text-muted-foreground">
+        {t("tools.action.jobBytes", { shown: fullText?.retainedBytes ?? tailByteLen, retained, total })}
+        {retained < total ? ` · ${t("tools.action.jobTruncated")}` : null}
+      </span>
+    ) : null;
+  const canLoadFull =
+    jobHasMoreOutput || (liveJob === undefined && offloadResourceId !== undefined && fullText === null);
+  const loadLabel = loadingFull
+    ? t("tools.action.loading")
+    : jobHasMoreOutput
+      ? t("tools.action.loadRetained")
+      : t("tools.action.loadFull");
 
   const handleLoadFull = async (): Promise<boolean> => {
     if (!canLoadFull || loadingFull) return false;
@@ -467,9 +494,8 @@ export function ToolCallCard(props: ToolItemProps) {
     setActionError(null);
     try {
       if (bgJobId !== null && jobHasMoreOutput) {
-        const snapshotBytes = liveJob?.outputBytes ?? 0;
-        const text = await props.onReadJobOutput(bgJobId);
-        setFullText({ text, outputBytes: Math.max(snapshotBytes, new TextEncoder().encode(text).byteLength) });
+        const { info, output } = await props.onReadJobOutput(bgJobId);
+        setFullText({ text: output, outputBytes: info.outputBytes, retainedBytes: info.retainedBytes });
         return true;
       }
       if (offloadResourceId !== undefined) {
@@ -491,7 +517,7 @@ export function ToolCallCard(props: ToolItemProps) {
   };
 
   const copyPayload = fullText?.text ?? diff ?? outputText;
-  const hasFooter = canLoadFull || actionError !== null;
+  const hasFooter = canLoadFull || actionError !== null || jobRange !== null;
 
   const statusIcon: ReactNode = isAwaitingApproval ? (
     <ShieldAlert className="text-warning" />
@@ -804,7 +830,7 @@ export function ToolCallCard(props: ToolItemProps) {
         {(() => {
           const footerContent = hasFooter ? (
             <>
-              {actionError !== null ? <RowError className="mt-0">{actionError}</RowError> : <span />}
+              {actionError !== null ? <RowError className="mt-0">{actionError}</RowError> : (jobRange ?? <span />)}
               {canLoadFull ? (
                 <Button
                   type="button"
@@ -813,7 +839,7 @@ export function ToolCallCard(props: ToolItemProps) {
                   disabled={!connected || loadingFull}
                   onClick={() => void handleLoadFull()}
                 >
-                  {loadingFull ? t("tools.action.loading") : t("tools.action.loadFull")}
+                  {loadLabel}
                 </Button>
               ) : null}
             </>
@@ -933,10 +959,11 @@ export function ToolCallCard(props: ToolItemProps) {
                       void handleLoadFull();
                     }}
                   >
-                    {loadingFull ? t("tools.action.loading") : t("tools.action.loadFull")}
+                    {loadLabel}
                   </Button>
                 ) : null}
               </div>
+              {activeSheetMode === "output" ? jobRange : null}
               {activeSheetMode === "output" && fullText?.truncated === true ? (
                 <p className="text-xs text-muted-foreground">{t("tools.sheet.truncated")}</p>
               ) : null}

@@ -1,6 +1,6 @@
 // Unified multi-tab PTY terminal + `host-tool-shell` background jobs console shared by bottom drawer and aside panel.
 
-import type { BackgroundJobId, ProjectId, SessionId, TerminalId } from "@sokami/contracts";
+import type { BackgroundJobId, ProjectId, ResultOf, SessionId, TerminalId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { PanelScope } from "@sokami/desktop-panel";
@@ -35,7 +35,7 @@ import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { ChevronDown, Cpu, PanelBottom, PanelRight, Plus, Square, SquareTerminal, X } from "lucide-react";
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   type ActiveTerminalEntry,
   isJobInProject,
@@ -44,6 +44,7 @@ import {
   type TerminalViewState,
   terminalScopeKey,
 } from "../store.ts";
+import { useConfirmTarget } from "./use-confirm-target.ts";
 
 const LazyXtermSurface = lazy(() => import("./xterm-surface.tsx"));
 
@@ -70,7 +71,7 @@ export interface TerminalWorkspaceDeps {
   closeTerminal(terminalId: TerminalId): Promise<void>;
   killJob(jobId: BackgroundJobId): Promise<void>;
   dismissJob(jobId: BackgroundJobId): Promise<void>;
-  readJobOutput(jobId: BackgroundJobId): Promise<string>;
+  readJobOutput(jobId: BackgroundJobId): Promise<ResultOf<"shell/readJobOutput">>;
   openExternal(url: string): void;
   toggleDock(target: TerminalDock): void;
 }
@@ -97,39 +98,48 @@ function JobOutputView({
   readonly connected: boolean;
   readonly t: Translate;
   onKillJob(jobId: BackgroundJobId): void;
-  onReadJobOutput(jobId: BackgroundJobId): Promise<string>;
+  onReadJobOutput(jobId: BackgroundJobId): Promise<ResultOf<"shell/readJobOutput">>;
 }) {
-  const [fullOutput, setFullOutput] = useState<{ jobId: BackgroundJobId; text: string; outputBytes: number } | null>(
-    null,
-  );
-  const [loadingJobId, setLoadingJobId] = useState<BackgroundJobId | null>(null);
-  const [failedJobId, setFailedJobId] = useState<BackgroundJobId | null>(null);
-  const loadedForThisJob = fullOutput?.jobId === job.id ? fullOutput : null;
+  const [snapshot, setSnapshot] = useState<{ text: string; total: number; shown: number } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const output = useRef<HTMLPreElement>(null);
   const tailBytes = new TextEncoder().encode(job.outputTail).byteLength;
-  const hasMore =
-    loadedForThisJob !== null ? job.outputBytes > loadedForThisJob.outputBytes : job.outputBytes > tailBytes;
-  const loadingFull = loadingJobId === job.id;
-  const loadFailed = failedJobId === job.id;
+  const displayed = snapshot?.text ?? job.outputTail;
+  const shown = snapshot?.shown ?? tailBytes;
+  const latest = Math.max(job.outputBytes, snapshot?.total ?? 0);
+  const retained = (snapshot?.total ?? 0) > job.outputBytes ? shown : job.retainedBytes;
+  const older = snapshot !== null && snapshot.total < job.outputBytes;
+  const canLoad = older || shown < retained;
 
-  const displayed = loadedForThisJob !== null ? loadedForThisJob.text : job.outputTail;
+  // Live mode consumes the existing 4 KiB notifications. Never poll the full buffer on every update.
+  useLayoutEffect(() => {
+    const element = output.current;
+    if (snapshot === null && element !== null && displayed !== "") element.scrollTop = element.scrollHeight;
+  }, [displayed, snapshot]);
 
-  const handleLoadFull = (): void => {
-    if (!connected || loadingFull) return;
-    const targetJobId = job.id;
-    const snapshotBytes = job.outputBytes;
-    setLoadingJobId(targetJobId);
-    setFailedJobId((prev) => (prev === targetJobId ? null : prev));
-    void onReadJobOutput(targetJobId)
-      .then((text) =>
-        setFullOutput({
-          jobId: targetJobId,
-          text,
-          outputBytes: Math.max(snapshotBytes, new TextEncoder().encode(text).byteLength),
-        }),
-      )
-      .catch(() => setFailedJobId(targetJobId))
-      .finally(() => setLoadingJobId((prev) => (prev === targetJobId ? null : prev)));
+  const readSnapshot = async () => {
+    setLoading(true);
+    setFailed(false);
+    try {
+      const { info, output } = await onReadJobOutput(job.id);
+      setSnapshot({ text: output, total: info.outputBytes, shown: info.retainedBytes });
+    } catch {
+      setFailed(true);
+    } finally {
+      setLoading(false);
+    }
   };
+  const status =
+    job.status === "running"
+      ? t("terminal.jobs.running")
+      : job.status === "killed"
+        ? t("terminal.jobs.killed")
+        : job.exitSignal !== null
+          ? t("terminal.jobs.signaled", { signal: job.exitSignal })
+          : job.exitCode === null
+            ? t("terminal.jobs.unknown")
+            : t("terminal.jobs.exited", { code: job.exitCode });
 
   return (
     <div data-slot="terminal-job-view" className="flex size-full min-h-0 flex-col bg-background">
@@ -141,22 +151,34 @@ function JobOutputView({
           </TooltipTrigger>
           <TooltipContent className="max-w-md font-mono break-all">{job.command}</TooltipContent>
         </Tooltip>
-        <Badge variant={job.status === "running" ? "secondary" : "outline"}>
-          {job.status === "running"
-            ? t("terminal.jobs.running")
-            : job.status === "killed"
-              ? t("terminal.jobs.killed")
-              : t("terminal.jobs.exited", { code: job.exitCode ?? 0 })}
-        </Badge>
-        {hasMore ? (
+        <Badge variant={job.status === "running" ? "secondary" : "outline"}>{status}</Badge>
+        {canLoad ? (
           <Button
             type="button"
             variant="outline"
             size="xs"
-            disabled={!connected || loadingFull}
-            onClick={handleLoadFull}
+            disabled={!connected || loading}
+            onClick={() => void readSnapshot()}
           >
-            {loadingFull ? t("terminal.jobs.loadingFull") : t("terminal.jobs.loadFull")}
+            {loading
+              ? t("terminal.jobs.loadingFull")
+              : older
+                ? t("terminal.jobs.refresh")
+                : t("terminal.jobs.loadFull")}
+          </Button>
+        ) : null}
+        {snapshot !== null && (job.status === "running" || older) ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={!connected || loading}
+            onClick={() => {
+              setSnapshot(null);
+              setFailed(false);
+            }}
+          >
+            {t("terminal.jobs.follow")}
           </Button>
         ) : null}
         {job.status === "running" ? (
@@ -166,12 +188,28 @@ function JobOutputView({
           </Button>
         ) : null}
       </div>
-      <div className="flex items-center justify-between gap-2 px-3 py-1 text-xs text-muted-foreground">
-        <span className="min-w-0 truncate">{t("terminal.jobs.cwd", { cwd: job.cwd })}</span>
-        {loadFailed ? <span className="shrink-0 text-destructive">{t("terminal.jobs.loadFullFailed")}</span> : null}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-3 py-1 text-xs text-muted-foreground">
+        <span className="min-w-0 flex-1 truncate" title={job.cwd}>
+          {t("terminal.jobs.cwd", { cwd: job.cwd })}
+        </span>
+        <span>{t("terminal.jobs.bytes", { shown, retained, total: latest })}</span>
+        {retained < latest ? <span className="text-warning">{t("terminal.jobs.truncated")}</span> : null}
+        {snapshot !== null && (job.status === "running" || older) ? <span>{t("terminal.jobs.paused")}</span> : null}
+        {!connected ? <span className="text-warning">{t("terminal.jobs.offline")}</span> : null}
+        {failed ? <span className="text-destructive">{t("terminal.jobs.loadFullFailed")}</span> : null}
       </div>
       <CodeBlock size="sm" className="min-h-0 flex-1 rounded-none border-t border-border/50 bg-background">
-        <CodeBlockContent wrap className="h-full">
+        <CodeBlockContent
+          ref={output}
+          wrap
+          className="h-full"
+          onScroll={({ currentTarget }) => {
+            if (snapshot !== null || job.status !== "running") return;
+            if (currentTarget.scrollTop + currentTarget.clientHeight < currentTarget.scrollHeight - 8) {
+              setSnapshot({ text: displayed, total: job.outputBytes, shown });
+            }
+          }}
+        >
           {displayed === "" ? t("terminal.jobs.emptyOutput") : displayed}
         </CodeBlockContent>
       </CodeBlock>
@@ -202,18 +240,17 @@ export function TerminalWorkspace({
   const scopeKey = terminalScopeKey(projectId, isolatedSessionId);
   const [creating, setCreating] = useState(false);
   const creatingSlow = useLasting(creating);
-  const [confirmAction, setConfirmAction] = useState<
+  const [confirmAction, setConfirmAction, dialogTarget] = useConfirmTarget<
     | { readonly kind: "closePty"; readonly id: TerminalId; readonly title: string }
     | { readonly kind: "killPty"; readonly id: TerminalId; readonly title: string }
     | { readonly kind: "killJob"; readonly id: BackgroundJobId; readonly command: string }
-    | null
-  >(null);
+  >();
 
   // Clear pending close/kill confirmation when switching scope or after the target PTY/job exits.
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset confirmation when workspace scope changes.
   useEffect(() => {
     setConfirmAction(null);
-  }, [scopeKey]);
+  }, [scopeKey, setConfirmAction]);
 
   useEffect(() => {
     if (confirmAction === null) return;
@@ -223,7 +260,7 @@ export function TerminalWorkspace({
     } else if (!state.terminals.some((item) => item.id === confirmAction.id)) {
       setConfirmAction(null);
     }
-  }, [confirmAction, state.jobs, state.terminals]);
+  }, [confirmAction, state.jobs, state.terminals, setConfirmAction]);
 
   const scopeTerminals = useMemo(
     () => state.terminals.filter((item) => terminalScopeKey(item.projectId, item.sessionId) === scopeKey),
@@ -575,8 +612,9 @@ export function TerminalWorkspace({
               </div>
             ) : null}
 
-            {activeJob !== null ? (
+            {activeJob !== null && activeInThisHost ? (
               <JobOutputView
+                key={activeJob.id}
                 job={activeJob}
                 connected={connected}
                 t={t}
@@ -594,24 +632,24 @@ export function TerminalWorkspace({
           if (!open) setConfirmAction(null);
         }}
         title={
-          confirmAction?.kind === "closePty"
+          dialogTarget?.kind === "closePty"
             ? t("terminal.confirm.closeRunningTitle")
-            : confirmAction?.kind === "killPty"
+            : dialogTarget?.kind === "killPty"
               ? t("terminal.confirm.killTitle")
               : t("terminal.confirm.stopJobTitle")
         }
         description={
-          confirmAction?.kind === "closePty"
-            ? t("terminal.confirm.closeRunningBody", { title: confirmAction.title })
-            : confirmAction?.kind === "killPty"
-              ? t("terminal.confirm.killBody", { title: confirmAction.title })
-              : t("terminal.confirm.stopJobBody", { command: confirmAction?.command ?? "" })
+          dialogTarget?.kind === "closePty"
+            ? t("terminal.confirm.closeRunningBody", { title: dialogTarget.title })
+            : dialogTarget?.kind === "killPty"
+              ? t("terminal.confirm.killBody", { title: dialogTarget.title })
+              : t("terminal.confirm.stopJobBody", { command: dialogTarget?.command ?? "" })
         }
         cancelLabel={t("terminal.confirm.cancel")}
         confirmLabel={
-          confirmAction?.kind === "closePty"
+          dialogTarget?.kind === "closePty"
             ? t("terminal.confirm.closeRunningAction")
-            : confirmAction?.kind === "killPty"
+            : dialogTarget?.kind === "killPty"
               ? t("terminal.confirm.killAction")
               : t("terminal.confirm.stopJobAction")
         }

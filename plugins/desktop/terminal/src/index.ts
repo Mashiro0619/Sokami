@@ -372,10 +372,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         toast.error(i18n.t("terminal.jobs.stopFailed"));
       }
     },
-    readJobOutput: async (jobId) => {
-      const res = await host.request("shell/readJobOutput", { jobId });
-      return res.output;
-    },
+    readJobOutput: (jobId) => host.request("shell/readJobOutput", { jobId }),
     openExternal: (url) => {
       native.shell.openExternal(url).catch((error: unknown) => {
         logger.warn("failed to open terminal url", { url, error });

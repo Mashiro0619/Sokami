@@ -145,6 +145,8 @@ test("filterBarBackgroundJobs isolates jobs per active session and avoids global
     startedAt: 1000,
     endedAt: null,
     outputTail: "",
+    exitSignal: null,
+    retainedBytes: 0,
     outputBytes: 0,
   });
 

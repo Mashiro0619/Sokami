@@ -5,6 +5,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import { type BackgroundJobId, newId, type SessionId, SokamiError } from "@sokami/contracts";
 import { attachProcessTreeGuard, type ProcessTreeGuard, scrubbedChildEnv } from "@sokami/process-tree";
+import { ShellOutput } from "./output.ts";
 import {
   type BackgroundJobInfo,
   type BackgroundJobStatus,
@@ -47,6 +48,7 @@ export type ShellRunOutcome =
   | {
       kind: "exited";
       exitCode: number | null;
+      exitSignal?: string;
       output: string;
       shell: ResolvedShellKind;
       durationMs: number;
@@ -72,12 +74,12 @@ interface ManagedJob {
   shell: ResolvedShellKind;
   status: BackgroundJobStatus;
   exitCode: number | null;
+  exitSignal: string | null;
   startedAt: number;
   endedAt: number | null;
   child: ChildProcess;
   guard: ProcessTreeGuard;
-  buffer: string;
-  outputBytes: number;
+  buffer: ShellOutput;
   done: Promise<void>;
   /** Prevents double `shell/jobUpdated` notification when `kill()` races with `close`. */
   notifiedTerminal: boolean;
@@ -135,15 +137,14 @@ export interface ShellJobManagerOptions {
   warn?: (message: string, fields: Record<string, unknown>) => void;
 }
 
-function appendRollingBuffer(current: string, chunk: string, capChars: number): string {
-  const combined = current + chunk;
-  if (combined.length <= capChars) return combined;
-  return combined.slice(combined.length - capChars);
+function foregroundText(buffer: ShellOutput): string {
+  const text = buffer.read();
+  return buffer.retainedBytes < buffer.totalBytes
+    ? `[Showing the last ${buffer.retainedBytes} of ${buffer.totalBytes} UTF-8 bytes]\n${text}`
+    : text;
 }
 
 function toJobInfo(job: ManagedJob): BackgroundJobInfo {
-  const tailLimit = 4096;
-  const outputTail = job.buffer.length > tailLimit ? job.buffer.slice(job.buffer.length - tailLimit) : job.buffer;
   return {
     id: job.id,
     sessionId: job.sessionId,
@@ -152,10 +153,12 @@ function toJobInfo(job: ManagedJob): BackgroundJobInfo {
     shell: job.shell,
     status: job.status,
     exitCode: job.exitCode,
+    exitSignal: job.exitSignal,
     startedAt: job.startedAt,
     endedAt: job.endedAt,
-    outputTail,
-    outputBytes: job.outputBytes,
+    outputTail: job.buffer.read(4096),
+    outputBytes: job.buffer.totalBytes,
+    retainedBytes: job.buffer.retainedBytes,
   };
 }
 
@@ -401,12 +404,12 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
         shell: invocation.kind,
         status: "running",
         exitCode: null,
+        exitSignal: null,
         startedAt,
         endedAt: null,
         child,
         guard,
-        buffer: "",
-        outputBytes: 0,
+        buffer: new ShellOutput(ShellLimits.maxJobBufferBytes),
         done,
         notifiedTerminal: false,
         killRequested: false,
@@ -437,7 +440,7 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
 
       const pushText = (stream: "stdout" | "stderr", text: string): void => {
         if (text === "") return;
-        job.buffer = appendRollingBuffer(job.buffer, text, ShellLimits.maxJobBufferBytes);
+        job.buffer.append(text);
         if (!foreground) {
           scheduleBgUpdate(job);
           return;
@@ -453,7 +456,7 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
       };
 
       const onData = (stream: "stdout" | "stderr", chunk: Buffer): void => {
-        job.outputBytes += chunk.byteLength;
+        if (settled) return;
         const decoder = stream === "stdout" ? stdoutDecoder : stderrDecoder;
         pushText(stream, decoder.write(chunk));
       };
@@ -461,7 +464,7 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
       child.stdout?.on("data", (chunk: Buffer) => onData("stdout", chunk));
       child.stderr?.on("data", (chunk: Buffer) => onData("stderr", chunk));
 
-      const finalizeProcess = (code: number | null, killed: boolean): void => {
+      const finalizeProcess = (code: number | null, signal: NodeJS.Signals | null): void => {
         if (settled) return;
         settled = true;
         clearTimeout(exitGraceTimer);
@@ -473,8 +476,9 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
         activeRuns.delete(job);
         invocation.cleanup?.();
         sandboxCleanup?.();
-        job.status = killed || job.killRequested ? "killed" : "exited";
+        job.status = job.killRequested ? "killed" : "exited";
         job.exitCode = code;
+        job.exitSignal = signal;
         job.endedAt = now();
         guard.close();
         if (!foreground && jobs.has(job.id)) {
@@ -486,12 +490,10 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
         resolveDone();
       };
 
-      child.once("exit", (code) => {
-        exitGraceTimer = setTimeout(() => finalizeProcess(code, job.status === "killed"), STDIO_EXIT_GRACE_MS);
+      child.once("exit", (code, signal) => {
+        exitGraceTimer = setTimeout(() => finalizeProcess(code, signal), STDIO_EXIT_GRACE_MS);
       });
-      child.once("close", (code) => {
-        finalizeProcess(code, job.status === "killed");
-      });
+      child.once("close", finalizeProcess);
       child.on("error", (error) => {
         if (child.pid !== undefined) {
           options.warn?.("Shell process error while waiting for exit", { jobId, error: error.message });
@@ -499,8 +501,8 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
         }
         childExited = true;
         const msg = `\n[spawn error: ${error.message}]\n`;
-        job.buffer = appendRollingBuffer(job.buffer, msg, ShellLimits.maxJobBufferBytes);
-        finalizeProcess(-1, false);
+        job.buffer.append(msg);
+        finalizeProcess(-1, null);
       });
 
       return new Promise<ShellRunOutcome>((resolve) => {
@@ -541,7 +543,7 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
           finishForeground({
             kind: "backgrounded",
             job: info,
-            outputSoFar: job.buffer,
+            outputSoFar: job.buffer.read(),
             durationMs: now() - startedAt,
           });
           return info;
@@ -568,7 +570,7 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
           if (job.killRequested) {
             finishForeground({
               kind: "aborted",
-              output: job.buffer,
+              output: foregroundText(job.buffer),
               shell: job.shell,
               durationMs: now() - startedAt,
             });
@@ -577,7 +579,8 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
           finishForeground({
             kind: "exited",
             exitCode: job.exitCode,
-            output: job.buffer,
+            ...(job.exitSignal !== null ? { exitSignal: job.exitSignal } : {}),
+            output: foregroundText(job.buffer),
             shell: job.shell,
             durationMs: now() - startedAt,
           });
@@ -593,7 +596,7 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
     readOutput(jobId) {
       const job = jobs.get(jobId);
       if (job === undefined) return undefined;
-      return { info: toJobInfo(job), output: job.buffer };
+      return { info: toJobInfo(job), output: job.buffer.read() };
     },
 
     async wait(jobId, timeoutMs, signal, steerSignal) {

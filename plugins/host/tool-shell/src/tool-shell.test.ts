@@ -8,6 +8,7 @@ import { Context } from "@deepseek-ai/cordis";
 import { newId } from "@sokami/contracts";
 import * as toolsPlugin from "@sokami/host-tools";
 import * as shellPlugin from "./index.ts";
+import { ShellOutput } from "./output.ts";
 import { buildShellEnvironmentContext, STATIC_SHELL_TOOL_DESCRIPTION } from "./tools.ts";
 
 function isAlive(pid: number): boolean {
@@ -18,6 +19,32 @@ function isAlive(pid: number): boolean {
     return false;
   }
 }
+
+test("shell output keeps an exact UTF-8 suffix across growth, wraparound and partial code points", () => {
+  const output = new ShellOutput(512 * 1024);
+  let all = "";
+  for (const part of [
+    "中文",
+    "🙂".repeat(2100),
+    "界".repeat(180000),
+    "x",
+    "y",
+    "z",
+    "a".repeat(15000),
+    "😀中文".repeat(2),
+  ]) {
+    all += part;
+    output.append(part);
+    assert.equal(output.totalBytes, Buffer.byteLength(all));
+    for (const limit of [4096, 512 * 1024]) {
+      const suffix = output.read(limit);
+      const length = Buffer.byteLength(suffix);
+      assert.ok(all.endsWith(suffix));
+      assert.ok(length <= limit && length >= Math.min(limit - 3, Buffer.byteLength(all)));
+      if (limit === 512 * 1024) assert.equal(output.retainedBytes, length);
+    }
+  }
+});
 
 test("shell runs UTF-8 commands cleanly, preserves native exit codes across pipelines/statements, and avoids CLIXML/wrapper leaks", async () => {
   const ctx = new Context();
@@ -344,6 +371,11 @@ test("shell_wait yields immediately on steerSignal while leaving the background 
     const jobId = String(started.details?.jobId ?? "");
     assert.ok(jobId.startsWith("job_"));
 
+    const timeout = await ctx.tools.execute("shell_wait", { jobId, timeoutMs: 100 }, execCtx);
+    assert.equal(timeout.isError, true);
+    assert.equal(timeout.details?.timedOut, true);
+    assert.equal(timeout.details?.status, "running");
+
     const steerAc = new AbortController();
     const t0 = Date.now();
     const waitPromise = ctx.tools.execute(
@@ -419,6 +451,8 @@ test("ShellJobManager supports promoteCall, throttled live job updates, readOutp
     assert.equal(finished?.status, "exited");
     const full = manager.readOutput(promoted.id);
     assert.ok(full !== undefined);
+    assert.equal(full.info.retainedBytes, Buffer.byteLength(full.output));
+    assert.equal(full.info.exitSignal, null);
     assert.ok(full.output.includes("FIRST_LINE"));
     assert.ok(full.output.includes("SECOND_LINE"));
     assert.ok(

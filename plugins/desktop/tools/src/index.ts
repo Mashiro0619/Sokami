@@ -215,10 +215,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           const res = await host.request("shell/killJob", { jobId });
           return res.killed;
         },
-        onReadJobOutput: async (jobId) => {
-          const res = await host.request("shell/readJobOutput", { jobId });
-          return res.output;
-        },
+        onReadJobOutput: (jobId) => host.request("shell/readJobOutput", { jobId }),
         onPromoteCall: async (callId, sessionId) => {
           const res = await host.request("shell/promoteCall", {
             callId,

@@ -21,10 +21,13 @@ export interface BackgroundJobInfo {
   shell: ResolvedShellKind;
   status: BackgroundJobStatus;
   exitCode: number | null;
+  exitSignal: string | null;
   startedAt: number;
   endedAt: number | null;
   outputTail: string;
+  /** Total and retained size of decoded UTF-8 text, including stdout and stderr. */
   outputBytes: number;
+  retainedBytes: number;
 }
 
 declare module "@sokami/contracts" {
