@@ -15,6 +15,7 @@ export interface SubagentCompletionReceipt {
   readonly summaryText: string;
   readonly worktreeBranch?: string;
   readonly completedAt: number;
+  readonly failure?: string;
 }
 
 export interface SubagentMailboxPersistence {
@@ -26,7 +27,7 @@ export interface SubagentMailboxPersistence {
     parentSessionId?: SessionId,
   ): void;
   hasState(childSessionId: SessionId, turnId: TurnId, state: "delivered" | "consumed"): boolean;
-  clearPendingForParent(parentSessionId: SessionId): void;
+  setFailure(receipt: SubagentCompletionReceipt, failure: string | null): void;
   purgeParent(parentSessionId: SessionId): void;
   purgeSession?(sessionId: SessionId): void;
   loadPending(): readonly SubagentCompletionReceipt[];
@@ -40,10 +41,14 @@ export interface SubagentMailboxDeps {
   isParentRunning(parentSessionId: SessionId): boolean;
   isParentCompacting?(parentSessionId: SessionId): boolean;
   parentExists(parentSessionId: SessionId): boolean;
-  /** Returns `true` if safely buffered into the running turn's post-step queue; `false` if parent cannot accept it. */
-  deliverWhileRunning(parentSessionId: SessionId, contextText: string): boolean;
-  /** Returns `true` if a wakeup turn started cleanly; `false` if parent is transiently busy/compacting and should retry. */
-  deliverIdleWakeup(parentSessionId: SessionId, contextText: string): boolean;
+  deliverWhileRunning(
+    parentSessionId: SessionId,
+    contextText: string,
+    delivery: { isPending(): boolean; onPersist(): void },
+  ): boolean | "buffered";
+  deliverIdleWakeup(parentSessionId: SessionId, contextText: string, onPersist: () => void): boolean;
+  onFailure?(parentId: SessionId): void;
+  lastFailure?(parentId: SessionId): string | undefined;
 }
 
 export function formatReceiptsForParent(receipts: readonly SubagentCompletionReceipt[]): string {
@@ -89,6 +94,9 @@ export class SubagentMailbox {
   /** Receipts already delivered into parent context so a subsequent `wait_agents` avoids duplicate payloads. */
   private readonly deliveredKeys = new Set<string>();
 
+  private readonly queued = new Map<SessionId, SubagentCompletionReceipt>();
+  private readonly buffered = new Map<string, SubagentCompletionReceipt>();
+  private readonly failed = new Map<string, SubagentCompletionReceipt>();
   private hydrated = false;
 
   constructor(deps: SubagentMailboxDeps) {
@@ -110,6 +118,10 @@ export class SubagentMailbox {
     for (const receipt of persisted) {
       if (!this.deps.parentExists(receipt.parentSessionId)) {
         this.deps.persistence?.purgeParent(receipt.parentSessionId);
+        continue;
+      }
+      if (receipt.failure) {
+        this.failed.set(this.receiptKey(receipt.childSessionId, receipt.turnId), receipt);
         continue;
       }
       if (receipt.status === "interrupted") continue;
@@ -143,8 +155,11 @@ export class SubagentMailbox {
   /** Marks a child's completion as already consumed by an active `wait_agents` call. */
   markConsumed(childSessionId: SessionId, turnId: TurnId, parentSessionId?: SessionId): void {
     const key = this.receiptKey(childSessionId, turnId);
+    if (this.deps.persistence) {
+      this.deps.persistence.markState(childSessionId, turnId, "consumed", parentSessionId);
+      return;
+    }
     rememberKey(this.consumedKeys, key);
-    this.deps.persistence?.markState(childSessionId, turnId, "consumed", parentSessionId);
     for (const [parentId, list] of this.pendingByParent.entries()) {
       const filtered = list.filter((r) => !(r.childSessionId === childSessionId && r.turnId === turnId));
       if (filtered.length === 0) {
@@ -155,33 +170,93 @@ export class SubagentMailbox {
     }
   }
 
-  enqueue(receipt: SubagentCompletionReceipt): void {
-    const key = this.receiptKey(receipt.childSessionId, receipt.turnId);
-    if (
-      this.consumedKeys.has(key) ||
-      this.deliveredKeys.has(key) ||
-      this.deps.persistence?.hasState(receipt.childSessionId, receipt.turnId, "consumed") === true ||
-      this.deps.persistence?.hasState(receipt.childSessionId, receipt.turnId, "delivered") === true
-    ) {
-      return;
-    }
-    if (!this.deps.parentExists(receipt.parentSessionId)) return;
+  private pending(receipt: SubagentCompletionReceipt) {
+    const { childSessionId: child, turnId: turn } = receipt;
+    return (
+      !this.consumedKeys.has(this.receiptKey(child, turn)) &&
+      !this.wasDelivered(child, turn) &&
+      !this.deps.persistence?.hasState(child, turn, "consumed")
+    );
+  }
 
-    if (this.deps.isParentRunning(receipt.parentSessionId)) {
-      if (this.deps.deliverWhileRunning(receipt.parentSessionId, formatReceiptsForParent([receipt]))) {
-        rememberKey(this.deliveredKeys, key);
-        this.deps.persistence?.savePending(receipt);
-        this.deps.persistence?.markState(receipt.childSessionId, receipt.turnId, "delivered");
-        return;
-      }
-    }
+  private acknowledge(r: SubagentCompletionReceipt) {
+    if (this.deps.persistence)
+      this.deps.persistence.markState(r.childSessionId, r.turnId, "delivered", r.parentSessionId);
+    else rememberKey(this.deliveredKeys, this.receiptKey(r.childSessionId, r.turnId));
+  }
 
-    // Never auto-wake an idle parent just because a user/parent interrupted a subagent.
-    if (receipt.status === "interrupted") {
-      return;
-    }
+  private offer(r: SubagentCompletionReceipt) {
+    const key = this.receiptKey(r.childSessionId, r.turnId);
+    if (this.buffered.has(key)) return true;
+    const accepted = this.deps.deliverWhileRunning(r.parentSessionId, formatReceiptsForParent([r]), {
+      isPending: () => this.buffered.has(key) && this.pending(r),
+      onPersist: () => this.acknowledge(r),
+    });
+    if (accepted === "buffered") this.buffered.set(key, r);
+    else if (accepted) this.acknowledge(r);
+    return !!accepted;
+  }
 
+  private park(r: SubagentCompletionReceipt, failure: string) {
+    if (!this.pending(r)) return;
+    this.deps.persistence?.setFailure(r, failure);
+    this.failed.set(this.receiptKey(r.childSessionId, r.turnId), { ...r, failure });
+    this.deps.onFailure?.(r.parentSessionId);
+  }
+
+  failureFor(child: SessionId) {
+    for (const [key, r] of this.failed) {
+      if (r.childSessionId !== child) continue;
+      if (this.pending(r)) return r.failure;
+      this.failed.delete(key);
+    }
+    return;
+  }
+
+  retry(child: SessionId) {
+    let retried = 0;
+    for (const [key, r] of this.failed) {
+      if (r.childSessionId !== child || !this.pending(r)) continue;
+      this.deps.persistence?.setFailure(r, null);
+      this.failed.delete(key);
+      const { failure: _, ...receipt } = r;
+      this.enqueue(receipt);
+      retried++;
+    }
+    return retried;
+  }
+
+  parentFinished(parent: SessionId, status: "completed" | "failed" | "interrupted") {
+    const waiting = this.pendingByParent.get(parent) ?? [];
+    this.clearParent(parent);
+    for (const [key, r] of this.buffered) {
+      if (r.parentSessionId !== parent) continue;
+      this.buffered.delete(key);
+      waiting.push(r);
+    }
+    for (const r of waiting) {
+      if (this.queued.get(r.childSessionId) === r) this.queued.delete(r.childSessionId);
+      if (!this.pending(r)) continue;
+      if (status === "completed") this.enqueue(r);
+      else this.park(r, status === "failed" ? "parent_failed" : "parent_interrupted");
+    }
+  }
+
+  supersedeQueued(child: SessionId) {
+    const previous = this.queued.get(child);
+    if (!previous) return;
+    this.queued.delete(child);
+    if (this.pending(previous)) this.markConsumed(child, previous.turnId, previous.parentSessionId);
+  }
+
+  enqueue(receipt: SubagentCompletionReceipt, defer = false, waiting = false): void {
+    if (!this.pending(receipt) || !this.deps.parentExists(receipt.parentSessionId)) return;
+    const running = this.deps.isParentRunning(receipt.parentSessionId);
+    if (!running && receipt.status === "interrupted") return;
     this.deps.persistence?.savePending(receipt);
+    if (defer) this.queued.set(receipt.childSessionId, receipt);
+    if (!defer && !waiting && running && this.offer(receipt)) return;
+    if (receipt.status === "interrupted") return;
     let list = this.pendingByParent.get(receipt.parentSessionId);
     if (list === undefined) {
       list = [];
@@ -189,7 +264,8 @@ export class SubagentMailbox {
       this.firstQueuedAtByParent.set(receipt.parentSessionId, Date.now());
       this.retriesByParent.set(receipt.parentSessionId, 0);
     }
-    list.push(receipt);
+    if (!list.some((r) => r.turnId === receipt.turnId && r.childSessionId === receipt.childSessionId))
+      list.push(receipt);
     this.scheduleFlush(receipt.parentSessionId);
   }
 
@@ -214,22 +290,16 @@ export class SubagentMailbox {
         return;
       }
 
-      const activeBatch = batch.filter((r) => {
-        const key = this.receiptKey(r.childSessionId, r.turnId);
-        return !this.consumedKeys.has(key) && !this.deliveredKeys.has(key);
-      });
+      for (const r of batch) if (this.queued.get(r.childSessionId) === r) this.queued.delete(r.childSessionId);
+      let activeBatch = batch.filter((r) => this.pending(r));
       if (activeBatch.length === 0) {
         this.clearParent(parentSessionId);
         return;
       }
 
       if (this.deps.isParentRunning(parentSessionId)) {
-        const text = formatReceiptsForParent(activeBatch);
-        if (this.deps.deliverWhileRunning(parentSessionId, text)) {
-          for (const r of activeBatch) {
-            rememberKey(this.deliveredKeys, this.receiptKey(r.childSessionId, r.turnId));
-            this.deps.persistence?.markState(r.childSessionId, r.turnId, "delivered");
-          }
+        activeBatch = activeBatch.filter((r) => !this.offer(r));
+        if (!activeBatch.length) {
           this.clearParent(parentSessionId);
           return;
         }
@@ -240,11 +310,11 @@ export class SubagentMailbox {
           return;
         }
         const text = formatReceiptsForParent(wakeupBatch);
-        if (this.deps.deliverIdleWakeup(parentSessionId, text)) {
-          for (const r of wakeupBatch) {
-            rememberKey(this.deliveredKeys, this.receiptKey(r.childSessionId, r.turnId));
-            this.deps.persistence?.markState(r.childSessionId, r.turnId, "delivered");
-          }
+        const acknowledge = () => {
+          for (const r of wakeupBatch) this.acknowledge(r);
+        };
+        if (this.deps.deliverIdleWakeup(parentSessionId, text, acknowledge)) {
+          for (const r of wakeupBatch) if (this.pending(r)) this.acknowledge(r);
           this.clearParent(parentSessionId);
           return;
         }
@@ -265,7 +335,9 @@ export class SubagentMailbox {
       }
       const retries = (this.retriesByParent.get(parentSessionId) ?? 0) + 1;
       if (retries >= MAX_RETRY_ATTEMPTS) {
-        this.clearParent(parentSessionId, true);
+        const reason = this.deps.lastFailure?.(parentSessionId) ?? "unavailable";
+        for (const r of activeBatch) this.park(r, reason);
+        this.clearParent(parentSessionId);
         return;
       }
       this.pendingByParent.set(parentSessionId, activeBatch);
@@ -276,7 +348,7 @@ export class SubagentMailbox {
     this.timersByParent.set(parentSessionId, timer);
   }
 
-  clearParent(parentSessionId: SessionId, clearPendingStore = false): void {
+  clearParent(parentSessionId: SessionId): void {
     this.pendingByParent.delete(parentSessionId);
     this.firstQueuedAtByParent.delete(parentSessionId);
     this.retriesByParent.delete(parentSessionId);
@@ -286,22 +358,24 @@ export class SubagentMailbox {
       clearTimeout(timer);
       this.timersByParent.delete(parentSessionId);
     }
-    if (clearPendingStore) {
-      this.deps.persistence?.clearPendingForParent(parentSessionId);
-    }
   }
 
   purgeParent(parentSessionId: SessionId): void {
-    this.clearParent(parentSessionId, false);
+    this.clearParent(parentSessionId);
     this.deps.persistence?.purgeParent(parentSessionId);
   }
 
   purgeSession(sessionId: SessionId): void {
-    this.clearParent(sessionId, false);
+    for (const set of [this.failed, this.buffered])
+      for (const [key, r] of set)
+        if (r.parentSessionId === sessionId || r.childSessionId === sessionId) set.delete(key);
+    for (const [key, r] of this.queued)
+      if (r.childSessionId === sessionId || r.parentSessionId === sessionId) this.queued.delete(key);
+    this.clearParent(sessionId);
     for (const [parentId, list] of this.pendingByParent.entries()) {
       const filtered = list.filter((r) => r.childSessionId !== sessionId);
       if (filtered.length === 0) {
-        this.clearParent(parentId, false);
+        this.clearParent(parentId);
       } else if (filtered.length !== list.length) {
         this.pendingByParent.set(parentId, filtered);
       }
@@ -317,6 +391,9 @@ export class SubagentMailbox {
     for (const timer of this.timersByParent.values()) clearTimeout(timer);
     this.timersByParent.clear();
     this.pendingByParent.clear();
+    this.failed.clear();
+    this.buffered.clear();
+    this.queued.clear();
     this.firstQueuedAtByParent.clear();
     this.retriesByParent.clear();
     this.compactionSinceByParent.clear();

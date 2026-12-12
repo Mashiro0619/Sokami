@@ -4,6 +4,12 @@
 
 Sokami 的异步并行子 Agent 编排引擎与托管 Worktree 隔离会话服务。
 
+## 结果回执
+
+子会话的完成回执按会话和轮次去重。父会话收到回执后，在 `context.message` 或成功的 `wait_agents` 结果写入的同一事务中确认。父轮失败、用户中断与自动投递重试耗尽都保留未确认内容。仅在后续排队轮次实际开始时替代前一轮等待中的通知。
+
+`subagents/list` 通过 `deliveryFailure` 标明未送达原因。桌面子 Agent 面板可调用仅本地的 `subagents/retryDelivery`，按子会话重新排队并返回条数。已消费或已送达的回执不会再次发送。父子会话删除同步移除关联回执。
+
 ## 批量停止
 
 `subagents/stopAll` 按父会话收集普通子 Agent 及其后代，由 [Host 执行协调](../sessions/README.md#执行协调)停止这些会话拥有的任务。每项独立返回退出结果。父轮保留，Swarm 成员由团队入口或总览管理。

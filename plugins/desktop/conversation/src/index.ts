@@ -432,6 +432,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         formatDuration: (ms) => i18n.formatDuration(ms),
         formatRelativeTime: (timestamp) => i18n.formatRelativeTime(timestamp),
         onSetAsideSession: (sessionId) => innerSessions.setAsideSession(sessionId),
+        onRetryDelivery: async (sessionId) => {
+          const { count } = await innerHost.request("subagents/retryDelivery", { sessionId });
+          await innerSubagents.reload();
+          return count;
+        },
         onStopAll: async (parentSessionId) => {
           const res = await innerHost.request("subagents/stopAll", { parentSessionId });
           await innerSubagents.reload();

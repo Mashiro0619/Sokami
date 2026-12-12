@@ -30,6 +30,7 @@ export interface SubagentInfo {
   readonly lastActivityAt: number;
   readonly lastReplyPreview?: string;
   readonly replyTurnId?: TurnId;
+  readonly deliveryFailure?: string;
 }
 
 export const SubagentSettingsKey = {
@@ -60,6 +61,7 @@ declare module "@sokami/contracts" {
       params: { parentSessionId?: SessionId };
       result: { subagents: SubagentInfo[] };
     };
+    "subagents/retryDelivery": { params: { sessionId: SessionId }; result: { count: number } };
     "subagents/stop": {
       params: { sessionId: SessionId };
       result: Record<string, never>;

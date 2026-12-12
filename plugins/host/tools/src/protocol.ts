@@ -111,6 +111,8 @@ export interface ToolHookContextEntry {
 
 /** Normalized return value of a tool invocation. */
 export interface ToolResult {
+  /** Host-only, synchronous acknowledgement inside the same SQLite transaction as the successful tool result. */
+  onPersist?(): void;
   content: ModelContentPart[];
   isError: boolean;
   /** Canonical file paths read or modified (used by AGENTS.md discovery & compaction tracking). */

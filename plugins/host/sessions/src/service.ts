@@ -79,6 +79,7 @@ import {
 } from "./protocol.ts";
 import {
   hydrateResourceImages,
+  type PendingContext,
   planRewind,
   type SessionContextSource,
   type StopGateHook,
@@ -433,7 +434,7 @@ export class SessionService extends Service {
    * Delivers a system/subagent context payload into an active turn's post-step boundary (triggers a continuation step
    * if the model is finishing with text-only output). Returns `false` if no turn is accepting in-turn delivery.
    */
-  deliverTurnContext(sessionId: SessionId, input: { source: string; text: string }): boolean {
+  deliverTurnContext(sessionId: SessionId, input: PendingContext): boolean {
     return this.parts.runner.enqueuePostStepContext(sessionId, input);
   }
 
@@ -2385,7 +2386,7 @@ export class SessionService extends Service {
   }
 
   /** Starts an internal/system-initiated turn (e.g. async subagent wakeup) without injecting a synthetic `user.message`. */
-  startSystemTurn(sessionId: SessionId, contexts: ReadonlyArray<{ source: string; text: string }>): TurnId {
+  startSystemTurn(sessionId: SessionId, contexts: readonly PendingContext[]): TurnId {
     this.assertSessionWritable(sessionId);
     this.assertNotStarting(sessionId);
     if (this.isRunning(sessionId)) {

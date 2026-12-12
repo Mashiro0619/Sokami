@@ -21,4 +21,5 @@ export const SUBAGENT_MIGRATIONS: readonly Migration[] = [
         ON subagent_mailbox_outbox (parent_session_id, state, created_at ASC);
     `,
   },
+  { version: 2, sql: `ALTER TABLE subagent_mailbox_outbox ADD COLUMN failure TEXT;` },
 ];

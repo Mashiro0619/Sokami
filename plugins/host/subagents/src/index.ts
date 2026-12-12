@@ -128,6 +128,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     return undefined;
   });
 
+  ctx.on("sessions/turnStarted", ({ sessionId }) => service.handleTurnStarted(sessionId));
   ctx.on("sessions/turnCompleted", ({ summary, status, turnId, hasQueuedMessages }) => {
     service.handleTurnCompleted(summary, status, turnId, hasQueuedMessages);
   });
@@ -138,6 +139,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.rpc.method("subagents/list", {
     params: listSchema,
     handler: ({ parentSessionId }) => ({ subagents: service.listSubagents(parentSessionId) }),
+  });
+  ctx.rpc.method("subagents/retryDelivery", {
+    params: stopSchema,
+    handler: ({ sessionId }) => ({ count: service.retryDelivery(sessionId) }),
   });
   ctx.rpc.method("subagents/stop", {
     params: stopSchema,

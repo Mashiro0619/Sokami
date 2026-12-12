@@ -10,3 +10,5 @@ Host 工具注册表、统一执行管线、输出截断落盘与 Windows 路径
   - 默认保护 `.git`（含 worktree `gitdir:` 指向目标）、`.sokami`、Sokami 数据目录（放行当前无项目会话专属工作区）、`.agents`/`.claude`/`.codex`、`.env*`（放行 `.env.example` 等模板）与常见私钥/凭据目录。
 - 预执行守卫链：`ctx.tools.addGuard(guard)` 供权限系统挂接（如 `@sokami/host-permissions`），任意守卫抛错一律 fail-closed 拒绝执行。
 - 稳定工具排序：`listModelDefinitions` / `resolveModelDefinitions` 采用区域无关 UTF-16 码点比较，并支持 `baselineOrder` 锚定已声明工具顺序、仅将新激活工具追加至尾部以保护 Prompt Cache 前缀。
+
+工具结果上的可选 `onPersist()` 只在 Host 内部使用。在成功结果写入的同一 SQLite 事务中同步执行，供子 Agent 邮箱确认收件。未完成或中断的结果不触发确认，回调不属于模型输入或事件正文。

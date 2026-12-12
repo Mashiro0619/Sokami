@@ -61,6 +61,7 @@ export interface SubagentsPanelTabDeps {
   formatDuration(ms: number): string;
   formatRelativeTime(timestamp: number): string;
   onSetAsideSession(sessionId: SessionId | null): void;
+  onRetryDelivery(sessionId: SessionId): Promise<number>;
   onStopAll(parentSessionId: SessionId): Promise<ExecutionStopReceipt>;
   onReadOlder(sessionId: SessionId): void;
   onReadItem(sessionId: SessionId, turnId: TurnId, itemId: ItemId): Promise<void>;
@@ -400,6 +401,7 @@ export function SubagentsPanelTab({ tab, active, updateTab, useSource, deps }: S
     () => collectDescendantSubagents(rootSessionId, sessions, subagentsInfo),
     [rootSessionId, sessions, subagentsInfo],
   );
+  const [retrying, setRetrying] = useState<SessionId | null>(null);
   const runningCount = useMemo(
     () => descendants.filter((d) => d.status === "running" || d.status === "awaiting_approval").length,
     [descendants],
@@ -539,89 +541,126 @@ export function SubagentsPanelTab({ tab, active, updateTab, useSource, deps }: S
               const modelLabel = resolveModelLabel(providers, item, t);
               const ageText = item.lastActivityAt > 0 ? deps.formatRelativeTime(item.lastActivityAt) : "";
               return (
-                <Item
-                  key={item.sessionId}
-                  variant="outline"
-                  size="sm"
-                  render={
-                    <button
-                      type="button"
-                      data-subagent-list-row={item.sessionId}
-                      onClick={() => {
-                        updateTab({
-                          params: { sessionId: item.sessionId, rootSessionId },
-                        });
-                      }}
-                    />
-                  }
-                  className={cn(
-                    "group cursor-pointer flex-col items-stretch gap-1.5 rounded-xl text-left",
-                    "hover:border-border hover:bg-accent/45",
-                    item.status === "awaiting_approval"
-                      ? "border-warning/40 bg-warning/[0.04]"
-                      : item.status === "running"
-                        ? "border-primary/30 bg-primary/[0.03]"
-                        : item.status === "failed"
-                          ? "border-destructive/30 bg-destructive/[0.03]"
-                          : "border-border/70 bg-card/50",
-                  )}
-                >
-                  {/* Row 1: Identity on left, status + age + chevron aligned cleanly on right */}
-                  <div className="flex min-w-0 items-center gap-2">
-                    <SubagentOrb seed={item.sessionId} className="size-4 shrink-0" />
-                    <span className="min-w-0 truncate text-ui-sm font-medium text-foreground">{role}</span>
-                    {item.parentRole !== undefined ? (
-                      <Badge variant="secondary" className="shrink-0 font-normal text-muted-foreground">
-                        {t("conversation.subagentsPanel.parentHint", { role: item.parentRole })}
-                      </Badge>
-                    ) : null}
-                    <div className="ml-auto flex shrink-0 items-center gap-2">
-                      <StatusLabel status={item.status} pendingApprovalCount={item.pendingApprovalCount} t={t} />
-                      {ageText !== "" ? (
-                        <span className="text-xs text-muted-foreground tabular-nums">{ageText}</span>
-                      ) : null}
-                      <ChevronRight
-                        className="size-3.5 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
-                        aria-hidden="true"
+                <div key={item.sessionId} className="flex min-w-0 flex-col gap-1">
+                  <Item
+                    variant="outline"
+                    size="sm"
+                    render={
+                      <button
+                        type="button"
+                        data-subagent-list-row={item.sessionId}
+                        onClick={() => {
+                          updateTab({
+                            params: { sessionId: item.sessionId, rootSessionId },
+                          });
+                        }}
                       />
-                    </div>
-                  </div>
-
-                  {/* Row 2: Meaningful preview (final reply or cleaned task) aligned to the role text axis */}
-                  {item.preview !== undefined ? (
-                    <p className="line-clamp-2 pl-6 text-xs leading-relaxed text-muted-foreground">{item.preview}</p>
-                  ) : null}
-
-                  {/* Row 3: Unified quiet metadata strip (model · reasoning · worktree branch) */}
-                  {modelLabel !== "" || item.branch !== undefined ? (
-                    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pl-6 text-xs text-muted-foreground">
-                      {modelLabel !== "" ? <span className="truncate">{modelLabel}</span> : null}
-                      {modelLabel !== "" && item.branch !== undefined ? (
-                        <span aria-hidden="true" className="text-border">
-                          ·
-                        </span>
+                    }
+                    className={cn(
+                      "group cursor-pointer flex-col items-stretch gap-1.5 rounded-xl text-left",
+                      "hover:border-border hover:bg-accent/45",
+                      item.status === "awaiting_approval"
+                        ? "border-warning/40 bg-warning/[0.04]"
+                        : item.status === "running"
+                          ? "border-primary/30 bg-primary/[0.03]"
+                          : item.status === "failed"
+                            ? "border-destructive/30 bg-destructive/[0.03]"
+                            : "border-border/70 bg-card/50",
+                    )}
+                  >
+                    {/* Row 1: Identity on left, status + age + chevron aligned cleanly on right */}
+                    <div className="flex min-w-0 items-center gap-2">
+                      <SubagentOrb seed={item.sessionId} className="size-4 shrink-0" />
+                      <span className="min-w-0 truncate text-ui-sm font-medium text-foreground">{role}</span>
+                      {item.parentRole !== undefined ? (
+                        <Badge variant="secondary" className="shrink-0 font-normal text-muted-foreground">
+                          {t("conversation.subagentsPanel.parentHint", { role: item.parentRole })}
+                        </Badge>
                       ) : null}
-                      {item.branch !== undefined ? (
-                        <Tooltip>
-                          <TooltipTrigger
-                            render={
-                              <Badge
-                                variant="secondary"
-                                className="max-w-[240px] min-w-0 gap-1 font-mono font-normal text-muted-foreground"
-                              />
-                            }
-                          >
-                            <GitBranch className="size-3 shrink-0" aria-hidden="true" />
-                            <span className="truncate">{item.branch}</span>
-                          </TooltipTrigger>
-                          <TooltipContent side="bottom" className="font-mono">
-                            {t("conversation.subagentsPanel.branchTooltip", { branch: item.branch })}
-                          </TooltipContent>
-                        </Tooltip>
-                      ) : null}
+                      <div className="ml-auto flex shrink-0 items-center gap-2">
+                        <StatusLabel status={item.status} pendingApprovalCount={item.pendingApprovalCount} t={t} />
+                        {ageText !== "" ? (
+                          <span className="text-xs text-muted-foreground tabular-nums">{ageText}</span>
+                        ) : null}
+                        <ChevronRight
+                          className="size-3.5 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
+                          aria-hidden="true"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Row 2: Meaningful preview (final reply or cleaned task) aligned to the role text axis */}
+                    {item.preview !== undefined ? (
+                      <p className="line-clamp-2 pl-6 text-xs leading-relaxed text-muted-foreground">{item.preview}</p>
+                    ) : null}
+
+                    {/* Row 3: Unified quiet metadata strip (model · reasoning · worktree branch) */}
+                    {modelLabel !== "" || item.branch !== undefined ? (
+                      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pl-6 text-xs text-muted-foreground">
+                        {modelLabel !== "" ? <span className="truncate">{modelLabel}</span> : null}
+                        {modelLabel !== "" && item.branch !== undefined ? (
+                          <span aria-hidden="true" className="text-border">
+                            ·
+                          </span>
+                        ) : null}
+                        {item.branch !== undefined ? (
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Badge
+                                  variant="secondary"
+                                  className="max-w-[240px] min-w-0 gap-1 font-mono font-normal text-muted-foreground"
+                                />
+                              }
+                            >
+                              <GitBranch className="size-3 shrink-0" aria-hidden="true" />
+                              <span className="truncate">{item.branch}</span>
+                            </TooltipTrigger>
+                            <TooltipContent side="bottom" className="font-mono">
+                              {t("conversation.subagentsPanel.branchTooltip", { branch: item.branch })}
+                            </TooltipContent>
+                          </Tooltip>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </Item>
+                  {item.deliveryFailure ? (
+                    <div role="status" className="flex items-center gap-2 px-2 text-xs">
+                      <span className="min-w-0 flex-1 break-words text-destructive">
+                        {item.deliveryFailure === "parent_interrupted"
+                          ? t("conversation.subagentsPanel.deliveryInterrupted")
+                          : item.deliveryFailure === "parent_failed"
+                            ? t("conversation.subagentsPanel.deliveryParentFailed")
+                            : t("conversation.subagentsPanel.deliveryFailed", { reason: item.deliveryFailure })}
+                      </span>
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={!connected || retrying !== null}
+                        onClick={() => {
+                          setRetrying(item.sessionId);
+                          void deps
+                            .onRetryDelivery(item.sessionId)
+                            .then(
+                              (count) => {
+                                if (count) toast(t("conversation.subagentsPanel.deliveryQueued", { count }));
+                              },
+                              (error) =>
+                                toast.error(
+                                  t("conversation.subagentsPanel.deliveryFailed", {
+                                    reason: error instanceof Error ? error.message : String(error),
+                                  }),
+                                ),
+                            )
+                            .finally(() => setRetrying(null));
+                        }}
+                      >
+                        {retrying === item.sessionId ? <Spinner className="size-3" /> : null}
+                        {t("conversation.subagentsPanel.retryDelivery")}
+                      </Button>
                     </div>
                   ) : null}
-                </Item>
+                </div>
               );
             })}
           </div>

@@ -213,6 +213,14 @@ export interface TurnRunnerOptions {
 }
 
 /** The turns that are running, one per session at most. */
+/** In-process delivery hooks never reach the model or the wire. onPersist must only write through the current transaction. */
+export interface PendingContext {
+  source: string;
+  text: string;
+  isPending?(): boolean;
+  onPersist?(): void;
+}
+
 export interface TurnRunner {
   /** Reject invalid model or attachment selections before a replay creates a child session. */
   validateReplay(sessionId: SessionId, attachments?: readonly UserAttachment[]): void;
@@ -226,7 +234,7 @@ export interface TurnRunner {
           extraContexts?: ReadonlyArray<{ source: string; text: string }>;
           consumeQueued?: QueuedMessage;
         }
-      | { systemContexts: ReadonlyArray<{ source: string; text: string }> }
+      | { systemContexts: readonly PendingContext[] }
       | { retryOf: TurnId; extraContexts?: ReadonlyArray<{ source: string; text: string }> },
   ): TurnId;
   /** Rewinds the session in-place keeping `throughTurnId` and removing all subsequent turns via `session.rewound`. */
@@ -246,7 +254,7 @@ export interface TurnRunner {
    * Buffers a system/subagent continuation context for delivery after the current step's `assistant.message`
    * (and forces a continuation step if the model was ending with text-only output). Returns `false` if unavailable.
    */
-  enqueuePostStepContext(sessionId: SessionId, ctx: { source: string; text: string }): boolean;
+  enqueuePostStepContext(sessionId: SessionId, ctx: PendingContext): boolean;
   /** Signals passive waiting tools (`wait_agents`, `shell_wait`) in the active turn to yield early for a mid-turn Steer. */
   notifySteer(sessionId: SessionId): void;
   /** All live in-memory running items of the session's active turn (assistant message & running tool calls). */
@@ -315,7 +323,7 @@ interface RunningTurn {
   /** Post-batch / post-step callbacks flushed immediately after `assistant.message` or the final `tool.result`. */
   postBatchQueue: Array<() => void>;
   /** Buffered system/subagent continuation contexts committed after threshold compaction before next step. */
-  pendingContinuationContexts: Array<{ source: string; text: string }>;
+  pendingContinuationContexts: PendingContext[];
   controller: AbortController;
   /** Per-step abort controller allowing mid-turn `steer` to preempt an in-flight LLM step without ending the turn. */
   stepController: AbortController;
@@ -963,7 +971,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
           extraContexts?: ReadonlyArray<{ source: string; text: string }>;
           consumeQueued?: QueuedMessage;
         }
-      | { systemContexts: ReadonlyArray<{ source: string; text: string }> }
+      | { systemContexts: readonly PendingContext[] }
       | { retryOf: TurnId; extraContexts?: ReadonlyArray<{ source: string; text: string }> },
   ): TurnId {
     const summary = store.requireSummary(sessionId);
@@ -1041,7 +1049,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
         ? input.attachments
         : retriedAttachments(sessionId, activeEvents, input.retryOf);
     const delivery = "text" in input ? input.delivery : undefined;
-    const extraContexts = isSystemTurn
+    const extraContexts: readonly PendingContext[] = isSystemTurn
       ? input.systemContexts
       : "text" in input
         ? (input.extraContexts ?? [])
@@ -1160,6 +1168,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
           turnId,
           body: { itemId: newId("itm", time), source: extra.source, text: extra.text },
         });
+        extra.onPersist?.();
       }
       const user =
         text === undefined
@@ -1502,8 +1511,8 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
 
     const commitCallResult = (item: ToolCallItem, result: ToolResult, durationMs: number): void => {
       const outcome = result.outcome ?? (result.isError ? "error" : "completed");
-      const writtenResult = store.write(sessionId, now(), (append) =>
-        append({
+      const writtenResult = store.write(sessionId, now(), (append) => {
+        const event = append({
           type: "tool.result",
           turnId,
           body: {
@@ -1519,8 +1528,10 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
             durationMs,
             outcome,
           },
-        }),
-      );
+        });
+        if (outcome === "completed") result.onPersist?.();
+        return event;
+      });
       entry.runningTools.delete(item.id);
       const completed = completedToolCallItem(item, writtenResult.result);
       notifyHistoryItem(rpc, topic, "item/completed", {
@@ -2316,7 +2327,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     return written;
   }
 
-  function appendContextMessages(entry: RunningTurn, items: ReadonlyArray<{ source: string; text: string }>): void {
+  function appendContextMessages(entry: RunningTurn, items: readonly PendingContext[]): void {
     if (items.length === 0) return;
     const t = now();
     store.write(entry.sessionId, t, (append) => {
@@ -2326,6 +2337,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
           turnId: entry.turn.id,
           body: { itemId: newId("itm", t), source: ctxMsg.source, text: ctxMsg.text },
         });
+        ctxMsg.onPersist?.();
       }
     });
   }
@@ -2574,7 +2586,9 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
             await safeFinishTurn(entry, undefined, { status: "interrupted", interruptReason: entry.interruptReason });
             return;
           }
-          const continuationContexts = entry.pendingContinuationContexts.splice(0);
+          const continuationContexts = entry.pendingContinuationContexts
+            .splice(0)
+            .filter((msg) => msg.isPending?.() !== false);
           appendContextMessages(entry, continuationContexts);
           const steerDrained = await drainSteerIntoTurn(entry);
           if (entry.interruptReason !== undefined) {
@@ -2619,7 +2633,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
           endedTextOnlyStep = true;
           // Check if mid-turn Steer or async subagent completion arrived while the model generated its final response.
           let hasSteer = store.listQueue(entry.sessionId, "steer", { excludePaused: true }).length > 0;
-          let hasContinuation = entry.pendingContinuationContexts.length > 0;
+          let hasContinuation = entry.pendingContinuationContexts.some((msg) => msg.isPending?.() !== false);
           if (!hasSteer && !hasContinuation && !stopHookActive) {
             const gates = options.getStopGates?.() ?? [];
             for (const gate of gates) {
@@ -2652,7 +2666,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
             return;
           }
           hasSteer = store.listQueue(entry.sessionId, "steer", { excludePaused: true }).length > 0;
-          hasContinuation = entry.pendingContinuationContexts.length > 0;
+          hasContinuation = entry.pendingContinuationContexts.some((msg) => msg.isPending?.() !== false);
           if (!hasSteer && !hasContinuation && pendingStopBlock === undefined) {
             await safeFinishTurn(entry, output, { status: "completed" });
             return;
@@ -2687,7 +2701,9 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
           return;
         }
 
-        const continuationContexts = entry.pendingContinuationContexts.splice(0);
+        const continuationContexts = entry.pendingContinuationContexts
+          .splice(0)
+          .filter((msg) => msg.isPending?.() !== false);
         appendContextMessages(entry, [
           ...(pendingStopBlock === undefined
             ? []

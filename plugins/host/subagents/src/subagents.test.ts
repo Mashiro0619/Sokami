@@ -261,6 +261,8 @@ describe("host-subagents", () => {
       assert.equal(waitRes.isError, false);
       const waitText = waitRes.content[0]?.type === "text" ? waitRes.content[0].text : "";
       assert.match(waitText, /Auth module uses PKCE/);
+      assert.ok(waitRes.onPersist);
+      waitRes.onPersist();
       const { turnId } = JSON.parse(waitText).agents[0];
       assert.ok(turnId);
       const reply = `${"a".repeat(4095)}😀${"尾部".repeat(3000)}`;
@@ -422,6 +424,59 @@ describe("host-subagents", () => {
       });
       assert.equal(runningDeliveries.length, 1);
       assert.equal(mailbox.wasDelivered(childA, turn4), true);
+    } finally {
+      mailbox.dispose();
+    }
+  });
+
+  it("keeps buffered receipts until durable acknowledgement and parks failed parent deliveries for retry", async () => {
+    const parentSessionId = newId("ses"),
+      childSessionId = newId("ses");
+    const receipt = {
+      parentSessionId,
+      childSessionId,
+      turnId: newId("trn"),
+      role: "dev",
+      status: "completed" as const,
+      summaryText: "result",
+      completedAt: 10,
+    };
+    const callbacks: { isPending(): boolean; onPersist(): void }[] = [];
+    const mailbox = new SubagentMailbox({
+      isParentRunning: () => true,
+      parentExists: () => true,
+      deliverWhileRunning: (_id, _text, delivery) => {
+        callbacks.push(delivery);
+        return "buffered";
+      },
+      deliverIdleWakeup: () => false,
+      coalesceMs: 5,
+    });
+    try {
+      mailbox.enqueue(receipt);
+      assert.equal(mailbox.wasDelivered(childSessionId, receipt.turnId), false);
+      mailbox.parentFinished(parentSessionId, "interrupted");
+      assert.equal(callbacks[0]?.isPending(), false);
+      assert.equal(mailbox.failureFor(childSessionId), "parent_interrupted");
+      assert.equal(mailbox.retry(childSessionId), 1);
+      assert.equal(callbacks[1]?.isPending(), true);
+      callbacks[1]?.onPersist();
+      mailbox.parentFinished(parentSessionId, "completed");
+      assert.equal(mailbox.wasDelivered(childSessionId, receipt.turnId), true);
+      assert.equal(mailbox.retry(childSessionId), 0);
+      const next = { ...receipt, turnId: newId("trn") };
+      mailbox.enqueue(next);
+      mailbox.markConsumed(childSessionId, next.turnId, parentSessionId);
+      assert.equal(callbacks[2]?.isPending(), false);
+      mailbox.parentFinished(parentSessionId, "completed");
+      const held = { ...receipt, turnId: newId("trn") };
+      mailbox.enqueue(held, true);
+      mailbox.supersedeQueued(childSessionId);
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(callbacks.length, 3);
+      mailbox.enqueue({ ...receipt, turnId: newId("trn") }, true);
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(callbacks.length, 4, "a blocked queue must not suppress the preceding completion");
     } finally {
       mailbox.dispose();
     }
@@ -1251,6 +1306,64 @@ describe("host-subagents", () => {
       assert.equal(replayedWakeups.length, 1);
     } finally {
       svc2.dispose();
+    }
+    // Buffering a context is not delivery. Roll back its acknowledgement, stop the parent, then restart.
+    const pendingId = newId("trn");
+    const callbacks: { isPending?(): boolean; onPersist?(): void }[] = [];
+    const mount = () =>
+      new SubagentService(new Context(), {
+        storage,
+        coalesceMs: 5,
+        sessions: {
+          ...makeSessions([]),
+          isRunning: (id) => id === parentId,
+          deliverTurnContext: (_id, input) => {
+            callbacks.push(input);
+            return true;
+          },
+        },
+        getPermissions: () => undefined,
+        getModels: () => undefined,
+        getGit: () => undefined,
+        getSettings: () => undefined,
+        getRpc: () => undefined,
+      });
+    const state = () => db.prepare("SELECT state,failure FROM subagent_mailbox_outbox WHERE turn_id=?").get(pendingId);
+    const svc3 = mount();
+    try {
+      svc3.handleTurnCompleted(
+        { ...childSummary, lastTurn: { id: pendingId, status: "completed" } },
+        "completed",
+        pendingId,
+      );
+      assert.equal(state()?.state, "pending");
+      assert.ok(callbacks[0]?.isPending?.());
+      assert.throws(
+        () =>
+          storage.transaction(() => {
+            callbacks[0]?.onPersist?.();
+            assert.equal(state()?.state, "delivered");
+            throw new Error("abort transaction");
+          }),
+        /abort transaction/,
+      );
+      assert.equal(state()?.state, "pending");
+      svc3.handleTurnCompleted(parentSummary, "failed");
+      assert.equal(state()?.failure, "parent_failed");
+    } finally {
+      svc3.dispose();
+    }
+    const svc4 = mount();
+    try {
+      assert.equal(svc4.listSubagents(parentId)[0]?.deliveryFailure, "parent_failed");
+      assert.equal(svc4.retryDelivery(childId), 1);
+      assert.equal(callbacks.length, 2);
+      storage.transaction(() => callbacks[1]?.onPersist?.());
+      assert.equal(state()?.state, "delivered");
+      assert.equal(state()?.failure, null);
+      assert.equal(svc4.retryDelivery(childId), 0);
+    } finally {
+      svc4.dispose();
       db.close();
     }
   });

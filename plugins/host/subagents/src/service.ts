@@ -177,15 +177,15 @@ export class SubagentService extends Service {
       const stmtCheck = deps.storage.prepare(
         `SELECT 1 AS hit FROM subagent_mailbox_outbox WHERE receipt_key = ? AND state = ? LIMIT 1`,
       );
-      const stmtClearPending = deps.storage.prepare(
-        `DELETE FROM subagent_mailbox_outbox WHERE parent_session_id = ? AND state = 'pending'`,
+      const stmtFailure = deps.storage.prepare(
+        "UPDATE subagent_mailbox_outbox SET failure=? WHERE receipt_key=? AND state='pending'",
       );
       const stmtPurgeParent = deps.storage.prepare(`DELETE FROM subagent_mailbox_outbox WHERE parent_session_id = ?`);
       const stmtPurgeSession = deps.storage.prepare(
         `DELETE FROM subagent_mailbox_outbox WHERE parent_session_id = ? OR child_session_id = ?`,
       );
       const stmtLoadPending = deps.storage.prepare(
-        `SELECT payload_json FROM subagent_mailbox_outbox WHERE state = 'pending' ORDER BY created_at ASC`,
+        `SELECT payload_json,failure FROM subagent_mailbox_outbox WHERE state = 'pending' ORDER BY created_at ASC`,
       );
       persistence = {
         savePending: (receipt) => {
@@ -207,8 +207,8 @@ export class SubagentService extends Service {
           stmtMark.run(`${childSessionId}:${turnId}`, resolvedParent, childSessionId, turnId, state, now, now);
         },
         hasState: (childSessionId, turnId, state) => stmtCheck.get(`${childSessionId}:${turnId}`, state) !== undefined,
-        clearPendingForParent: (parentSessionId) => {
-          stmtClearPending.run(parentSessionId);
+        setFailure: (receipt, failure) => {
+          stmtFailure.run(failure, `${receipt.childSessionId}:${receipt.turnId}`);
         },
         purgeParent: (parentSessionId) => {
           stmtPurgeParent.run(parentSessionId);
@@ -217,7 +217,7 @@ export class SubagentService extends Service {
           stmtPurgeSession.run(sessionId, sessionId);
         },
         loadPending: () => {
-          const rows = stmtLoadPending.all() as unknown as Array<{ payload_json: string }>;
+          const rows = stmtLoadPending.all() as unknown as Array<{ payload_json: string; failure: string | null }>;
           const out: SubagentCompletionReceipt[] = [];
           for (const row of rows) {
             try {
@@ -227,7 +227,7 @@ export class SubagentService extends Service {
                 typeof parsed?.parentSessionId === "string" &&
                 typeof parsed?.turnId === "string"
               ) {
-                out.push(parsed);
+                out.push(row.failure ? { ...parsed, failure: row.failure } : parsed);
               }
             } catch {
               // Skip corrupted JSON entry.
@@ -237,6 +237,7 @@ export class SubagentService extends Service {
         },
       };
     }
+    const reasons = new Map<SessionId, string>();
     this.mailbox = new SubagentMailbox({
       ...(deps.coalesceMs === undefined ? {} : { coalesceMs: deps.coalesceMs }),
       ...(deps.deferReplayUntilReady === true ? { deferHydration: true } : {}),
@@ -244,26 +245,35 @@ export class SubagentService extends Service {
       isParentRunning: (pid) => this.isSessionRunning(pid),
       isParentCompacting: (pid) => this.deps.sessions.isCompacting?.(pid) === true,
       parentExists: (pid) => this.deps.sessions.getSummary(pid) !== undefined,
-      deliverWhileRunning: (pid, text) => {
+      lastFailure: (pid) => reasons.get(pid),
+      onFailure: (parentSessionId) => {
+        reasons.delete(parentSessionId);
+        deps.getRpc()?.notifyOrigin("local", "subagents/updated", { parentSessionId });
+      },
+      deliverWhileRunning: (pid, text, delivery) => {
         if (this.deps.sessions.deliverTurnContext !== undefined) {
-          return this.deps.sessions.deliverTurnContext(pid, { source: "subagent-result", text });
+          return this.deps.sessions.deliverTurnContext(pid, { source: "subagent-result", text, ...delivery })
+            ? "buffered"
+            : false;
         }
         this.deps.sessions.appendContextMessage(pid, { source: "subagent-result", text });
         return true;
       },
-      deliverIdleWakeup: (pid, text) => {
+      deliverIdleWakeup: (pid, text, onPersist) => {
         if (this.deps.sessions.isCompacting?.(pid) === true) return false;
         try {
           if (this.deps.sessions.startSystemTurn !== undefined) {
-            this.deps.sessions.startSystemTurn(pid, [{ source: "subagent-result", text }]);
+            this.deps.sessions.startSystemTurn(pid, [{ source: "subagent-result", text, onPersist }]);
           } else {
             this.deps.sessions.startTurn(pid, {
               text: "[Subagent completion]",
               extraContexts: [{ source: "subagent-result", text }],
             });
           }
+          reasons.delete(pid);
           return true;
-        } catch {
+        } catch (error) {
+          reasons.set(pid, error instanceof SokamiError ? String(error.code) : "unavailable");
           return false;
         }
       },
@@ -379,9 +389,11 @@ export class SubagentService extends Service {
 
     const interruptReason = status === "interrupted" ? summary.lastTurn?.interruptReason : undefined;
     const outcome = status === "running" ? undefined : this.getCachedLastAssistantOutcome(summary);
+    const deliveryFailure = this.mailbox.failureFor(summary.id);
     const errorMessage = status === "failed" ? outcome?.errorMessage : undefined;
     return {
       sessionId: summary.id,
+      ...(deliveryFailure ? { deliveryFailure } : {}),
       parentSessionId: summary.parentSessionId,
       role: summary.agentRole ?? "worker",
       title: summary.title,
@@ -585,6 +597,19 @@ export class SubagentService extends Service {
     };
   }
 
+  retryDelivery(childSessionId: SessionId) {
+    const child = this.deps.sessions.getSummary(childSessionId);
+    if (!child?.parentSessionId || child.kind !== "subagent" || isSwarmOwnedSubagent(child))
+      throw new SokamiError(SubagentErrorCode.notFound, "Child session not found");
+    const count = this.mailbox.retry(childSessionId);
+    this.deps.getRpc()?.notifyOrigin("local", "subagents/updated", { parentSessionId: child.parentSessionId });
+    return count;
+  }
+
+  handleTurnStarted(childSessionId: SessionId) {
+    this.mailbox.supersedeQueued(childSessionId);
+  }
+
   /** Called when any turn finishes; routes subagent completion receipts into parent mailbox & wakes `wait_agents`. */
   handleTurnCompleted(
     summary: SessionSummary,
@@ -592,17 +617,13 @@ export class SubagentService extends Service {
     turnId?: TurnId,
     hasQueuedMessages?: boolean,
   ): void {
+    this.mailbox.parentFinished(summary.id, status);
     if (summary.kind !== "subagent" || summary.parentSessionId === undefined || isSwarmOwnedSubagent(summary)) return;
     // Update reply preview cache right away for O(1) subsequent `subagents/list` queries.
     const resolvedTurnId = turnId ?? summary.lastTurn?.id;
     const outcome = this.extractLastAssistantOutcome(summary.id, resolvedTurnId);
     this.replyPreviewCache.set(summary.id, { turnId: resolvedTurnId ?? null, ...outcome });
 
-    // If a queued follow-up turn is starting immediately on this child, do NOT emit premature terminal completion!
-    if (hasQueuedMessages === true) {
-      this.deps.getRpc()?.notifyOrigin("local", "subagents/updated", { parentSessionId: summary.parentSessionId });
-      return;
-    }
     if (resolvedTurnId === undefined) return;
 
     const interruptReason = status === "interrupted" ? summary.lastTurn?.interruptReason : undefined;
@@ -622,11 +643,11 @@ export class SubagentService extends Service {
       ...(summary.worktree?.branch === undefined ? {} : { worktreeBranch: summary.worktree.branch }),
       completedAt,
     };
-    // Wake active `wait_agents` callers FIRST so they can mark receipts consumed before mailbox wakes an idle parent!
+    // Persist before waking a waiter. Only the successful tool-result transaction can consume this receipt.
+    this.mailbox.enqueue(receipt, hasQueuedMessages === true, this.terminalWaiters.size > 0);
     for (const listener of [...this.terminalWaiters]) {
       listener({ kind: "receipt", receipt });
     }
-    this.mailbox.enqueue(receipt);
     this.deps.getRpc()?.notifyOrigin("local", "subagents/updated", { parentSessionId: summary.parentSessionId });
   }
 
@@ -1087,7 +1108,6 @@ export class SubagentService extends Service {
                     return;
                   }
                   if (!targetIds.has(ev.receipt.childSessionId)) return;
-                  this.mailbox.markConsumed(ev.receipt.childSessionId, ev.receipt.turnId);
                   if (checkSatisfied() !== null) finish();
                 };
                 const onAbort = (): void => finish();
@@ -1118,14 +1138,15 @@ export class SubagentService extends Service {
           const wasAborted = execCtx.signal.aborted;
           const wasSteered = !wasAborted && steered;
 
-          // Mark only already-finished targets as consumed so still-running subagents still deliver via mailbox later.
+          // A waiter can be cancelled or its result write can fail. Acknowledge only inside the tool-result transaction.
+          const consumed: { child: SessionId; turn: TurnId }[] = [];
           const agentsPayload = finalSnap.map((a) => {
             const turnId =
               this.latestTerminalTurn.get(a.sessionId) ?? this.deps.sessions.getSummary(a.sessionId)?.lastTurn?.id;
             const alreadyDelivered =
               turnId !== undefined && isTerminal(a) && this.mailbox.wasDelivered(a.sessionId, turnId);
             if (turnId !== undefined && isTerminal(a)) {
-              this.mailbox.markConsumed(a.sessionId, turnId);
+              if (!alreadyDelivered) consumed.push({ child: a.sessionId, turn: turnId });
             }
             return {
               agentSessionId: a.sessionId,
@@ -1169,6 +1190,13 @@ export class SubagentService extends Service {
             content: [{ type: "text", text: JSON.stringify(responsePayload, null, 2) }],
             isError: false,
             outcome: wasAborted ? "interrupted" : "completed",
+            ...(wasAborted || !consumed.length
+              ? {}
+              : {
+                  onPersist: () => {
+                    for (const { child, turn } of consumed) this.mailbox.markConsumed(child, turn, execCtx.sessionId);
+                  },
+                }),
             details: {
               timedOut,
               aborted: wasAborted,

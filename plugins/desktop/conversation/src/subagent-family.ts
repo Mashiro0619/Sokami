@@ -21,6 +21,7 @@ export interface DescendantSubagentEntry {
   readonly preview?: string;
   readonly status: SubagentListStatus;
   readonly pendingApprovalCount: number;
+  readonly deliveryFailure?: string;
   readonly modelId: ModelId | null;
   readonly modelName?: string;
   readonly reasoning: ReasoningLevel | null;
@@ -170,6 +171,7 @@ export function collectDescendantSubagents(
       reasoning: summary?.reasoning ?? info?.reasoning ?? null,
       ...(branch === undefined ? {} : { branch }),
       lastActivityAt: summary?.lastActivityAt ?? info?.lastActivityAt ?? 0,
+      ...(info?.deliveryFailure ? { deliveryFailure: info.deliveryFailure } : {}),
     });
   }
 
