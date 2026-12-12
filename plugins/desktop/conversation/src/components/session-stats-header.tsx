@@ -136,7 +136,10 @@ function ActivityStatPill({
 
   if (stats.steps === 0) return null;
 
-  const counts = t("conversation.stats.counts", { turns: stats.turns, steps: stats.steps });
+  const counts = t("conversation.stats.counts", {
+    turns: t("conversation.stats.turnsOnly", { count: stats.turns }),
+    steps: t("conversation.stats.stepsOnly", { count: stats.steps }),
+  });
   const ariaLabel = speedText === null ? counts : `${counts} · ${speedText}`;
   const hasDetailRows = stats.llmMs > 0 || stats.toolMs > 0 || stats.ttftSteps > 0 || speedText !== null;
 
@@ -307,9 +310,7 @@ function UsageStatPill({
         </>
       ) : null}
       {inherited > 0 && (
-        <p className="text-xs text-muted-foreground">
-          {t("conversation.stats.inherited", { count: formatExactTokens(inherited) })}
-        </p>
+        <p className="text-xs text-muted-foreground">{t("conversation.stats.inherited", { count: inherited })}</p>
       )}
       {!!stats.missingUsageSteps && (
         <p className="text-xs text-muted-foreground">

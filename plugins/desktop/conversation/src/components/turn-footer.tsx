@@ -168,7 +168,7 @@ function TurnUsagePopover({ usage, t }: { usage: TurnUsageSummary; t: Translate 
             <>
               <dt className="text-muted-foreground">{t("conversation.stats.stepsLabel")}</dt>
               <dd className="text-right font-medium text-foreground tabular-nums">
-                {t("conversation.stats.stepsOnly", { steps: usage.steps })}
+                {t("conversation.stats.stepsOnly", { count: usage.steps })}
               </dd>
             </>
           ) : null}

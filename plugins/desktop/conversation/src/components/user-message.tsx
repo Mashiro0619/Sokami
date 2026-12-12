@@ -297,12 +297,12 @@ export function UserMessage({
                 </AttachmentMedia>
                 <AttachmentContent>
                   <AttachmentTitle>
-                    {t("conversation.user.attachmentPaste", { lines: att.lineCount ?? 0 })}
+                    {t("conversation.user.attachmentPaste", { count: att.lineCount ?? 0 })}
                   </AttachmentTitle>
                 </AttachmentContent>
                 <AttachmentTrigger
                   aria-expanded={expandedPasteId === att.resourceId}
-                  aria-label={t("conversation.user.attachmentPaste", { lines: att.lineCount ?? 0 })}
+                  aria-label={t("conversation.user.attachmentPaste", { count: att.lineCount ?? 0 })}
                   onClick={() => setExpandedPasteId(expandedPasteId === att.resourceId ? null : att.resourceId)}
                 />
               </Attachment>
@@ -391,7 +391,7 @@ export function UserMessage({
                     <AttachmentContent>
                       <AttachmentTitle>
                         {att.kind === "paste"
-                          ? t("conversation.user.attachmentPaste", { lines: att.lineCount ?? 0 })
+                          ? t("conversation.user.attachmentPaste", { count: att.lineCount ?? 0 })
                           : (att.filename ?? (att.kind === "image" ? t("conversation.user.imageAlt") : att.resourceId))}
                       </AttachmentTitle>
                     </AttachmentContent>
