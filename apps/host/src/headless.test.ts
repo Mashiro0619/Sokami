@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { consumeMasterKeyEnv, startHeadlessHost } from "./headless.ts";
+import { CONNECTION_CLOSED, RPC_CODE, RpcError } from "@sokami/rpc";
+import { consumeMasterKeyEnv, requestHeadlessShutdown, startHeadlessHost } from "./headless.ts";
 import { createHeadlessCredentialCrypto } from "./headless-crypto.ts";
 
 const tempRoots: string[] = [];
@@ -130,6 +132,65 @@ describe("startHeadlessHost", () => {
     });
     assert.equal(handle.encryptionAvailable, false);
     assert.deepEqual(handle.plugins, ["platform", "rpc"]);
-    await handle.shutdown();
+    const shutdown = handle.shutdown();
+    assert.equal(handle.shutdown(), shutdown);
+    assert.deepEqual(await shutdown, { status: "completed" });
+    await assert.rejects(() => handle.connectClient(), /shutting down/);
+  });
+
+  it("distinguishes a negative reply, timeout and premature connection closure", async () => {
+    assert.deepEqual(
+      await requestHeadlessShutdown(async () => {
+        throw new Error("storage failed");
+      }),
+      { status: "failed", message: "storage failed" },
+    );
+    assert.deepEqual(
+      await requestHeadlessShutdown(async () => {
+        throw new RpcError(RPC_CODE.application, "gone", { code: CONNECTION_CLOSED });
+      }),
+      { status: "connection_closed" },
+    );
+    assert.deepEqual(await requestHeadlessShutdown(() => new Promise(() => {}), 5), { status: "timeout" });
+  });
+  it("requires a listener for explicit remote startup and releases the database after a bind error", async () => {
+    const homeDir = makeTempDir("sokami-headless-listening-");
+    let assembled = false;
+    const server = createServer();
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const options = {
+      homeDir,
+      disablePlugins: true,
+      consoleLog: false,
+      enableRemote: true,
+      remoteHost: "127.0.0.1",
+      remotePort: address.port,
+    };
+    try {
+      await assert.rejects(
+        () =>
+          startHeadlessHost({
+            ...options,
+            onAssembled: () => {
+              assembled = true;
+            },
+          }),
+        /headless.remote_unavailable/,
+      );
+      assert.ok(assembled);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    const host = await startHeadlessHost(options);
+    try {
+      const status = await host.getRemoteStatus();
+      assert.equal(status?.listening, true);
+      assert.equal(status?.port, address.port);
+    } finally {
+      assert.deepEqual(await host.shutdown(), { status: "completed" });
+    }
+    await assert.rejects(() => startHeadlessHost({ ...options, entries: [] }), /remote plugin not mounted/);
   });
 });

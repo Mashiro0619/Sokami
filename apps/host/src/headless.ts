@@ -13,7 +13,7 @@ import { PROTOCOL_VERSION, redact } from "@sokami/contracts";
 import type { PlatformErrorCode, StartFailure } from "@sokami/host-platform/protocol";
 import { type ProfileEntry, type ProfilePatchSection, parseProfilePatch } from "@sokami/profile-desktop";
 import hostEntries from "@sokami/profile-desktop/host";
-import { type Connection, RPC_CODE, RpcError, type Transport } from "@sokami/rpc";
+import { type Connection, isDisconnectedError, RPC_CODE, RpcError, type Transport } from "@sokami/rpc";
 import { createConnection, type PortLike, portTransport } from "@sokami/rpc/node";
 import { z } from "zod";
 import { createHeadlessCredentialCrypto, type HeadlessCredentialCrypto } from "./headless-crypto.ts";
@@ -43,6 +43,8 @@ export interface HeadlessHostOptions {
   readonly keyFile?: string;
   readonly initKeyFile?: boolean;
   readonly enableRemote?: boolean;
+  /** Assembly is complete. A requested listener is still being checked. */
+  readonly onAssembled?: (plugins: readonly string[]) => void;
   readonly remoteHost?: string;
   readonly remotePort?: number;
   readonly tlsCertPath?: string;
@@ -63,6 +65,44 @@ export interface HeadlessRemoteSummary {
   readonly lastError: string | null;
 }
 
+export type HeadlessShutdownResult =
+  | { readonly status: "completed" }
+  | { readonly status: "timeout" }
+  | { readonly status: "connection_closed" }
+  | { readonly status: "failed"; readonly message: string };
+
+export async function requestHeadlessShutdown(
+  request: () => Promise<unknown>,
+  timeoutMs = SHUTDOWN_TIMEOUT_MS,
+): Promise<HeadlessShutdownResult> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<HeadlessShutdownResult>((resolve) => {
+    timer = setTimeout(() => resolve({ status: "timeout" }), timeoutMs);
+  });
+  try {
+    return await Promise.race([request().then(() => ({ status: "completed" as const })), timeout]);
+  } catch (error) {
+    if (isDisconnectedError(error)) return { status: "connection_closed" };
+    return { status: "failed", message: redact(error instanceof Error ? error.message : String(error)) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function shutdownFailure(result: Exclude<HeadlessShutdownResult, { status: "completed" }>) {
+  if (result.status === "failed") return `Host shutdown failed: ${result.message}`;
+  return result.status === "timeout"
+    ? "Host shutdown timed out"
+    : "Platform connection closed before Host shutdown acknowledgement";
+}
+
+function requireRemote(status: HeadlessRemoteSummary | null) {
+  if (!status?.listening)
+    throw new Error(
+      `headless.remote_unavailable: ${redact(status === null ? "remote plugin not mounted" : (status.lastError ?? "remote server is disabled"))}`,
+    );
+}
+
 export interface HeadlessHostHandle {
   readonly homeDir: string;
   readonly encryptionAvailable: boolean;
@@ -74,8 +114,8 @@ export interface HeadlessHostHandle {
   getRemoteStatus(): Promise<HeadlessRemoteSummary | null>;
   /** Creates a single-use pairing code via `remote/createPairingCode`. */
   createPairingCode(ttlSeconds?: number): Promise<{ code: string; expiresAt: number; urls: readonly string[] }>;
-  /** Requests graceful `host/shutdown`, closes connections, zeroes out key; resolves `false` if shutdown timed out. */
-  shutdown(): Promise<boolean>;
+  /** Always closes connections and disposes of the credential key, even on timeout or a negative reply. */
+  shutdown(): Promise<HeadlessShutdownResult>;
 }
 
 function adaptWorkerPort(port: MessagePort): PortLike {
@@ -320,7 +360,7 @@ export async function startHeadlessHost(options: HeadlessHostOptions): Promise<H
   }
   messageListener(startMsg, [platformHostTransport]);
 
-  let shuttingDown: Promise<boolean> | undefined;
+  let shuttingDown: Promise<HeadlessShutdownResult> | undefined;
   const connectRawClient = async (): Promise<{ conn: Connection; plugins: string[] }> => {
     if (shuttingDown !== undefined) {
       throw new Error("Headless Host is shutting down");
@@ -348,32 +388,19 @@ export async function startHeadlessHost(options: HeadlessHostOptions): Promise<H
     }
   };
 
-  const shutdown = (): Promise<boolean> => {
+  const shutdown = (): Promise<HeadlessShutdownResult> => {
     shuttingDown ??= (async () => {
-      for (const client of [...openClients]) {
-        client.close();
+      try {
+        for (const client of [...openClients]) client.close();
+        return await requestHeadlessShutdown(() => platformConn.request("host/shutdown", {}));
+      } finally {
+        try {
+          platformConn.close();
+          await platformConn.closed;
+        } finally {
+          crypto.dispose();
+        }
       }
-      let timedOut = false;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const timeout = new Promise<void>((resolveTimer) => {
-        timer = setTimeout(() => {
-          timedOut = true;
-          resolveTimer();
-        }, SHUTDOWN_TIMEOUT_MS);
-        timer.unref?.();
-      });
-      await Promise.race([
-        platformConn.request("host/shutdown", {}).then(
-          () => {},
-          () => {},
-        ),
-        timeout,
-      ]);
-      if (timer !== undefined) clearTimeout(timer);
-      platformConn.close();
-      await platformConn.closed;
-      crypto.dispose();
-      return !timedOut;
     })();
     return shuttingDown;
   };
@@ -384,17 +411,24 @@ export async function startHeadlessHost(options: HeadlessHostOptions): Promise<H
     const opened = await connectRawClient();
     adminConn = opened.conn;
     plugins = opened.plugins;
+    options.onAssembled?.(plugins);
+    let status: HeadlessRemoteSummary | null = null;
 
     if (plugins.includes("remote")) {
       // Wait for the initial reconcile (already using in-memory `config.overrides`) to finish before returning
       // so `--print-pairing-code` and `getRemoteStatus()` immediately observe the final bound listener.
-      await adminConn.request("remote/updateConfig", {});
+      status = ((await adminConn.request("remote/updateConfig", {})) as { status: HeadlessRemoteSummary }).status;
     }
+    if (options.enableRemote === true) requireRemote(status);
     adminConn.close();
     await adminConn.closed;
   } catch (error) {
     adminConn?.close();
-    await shutdown();
+    const result = await shutdown();
+    if (result.status !== "completed")
+      throw new Error(`${error instanceof Error ? error.message : String(error)}. ${shutdownFailure(result)}`, {
+        cause: error,
+      });
     throw error;
   }
 
@@ -532,9 +566,9 @@ async function main(): Promise<void> {
     process.stdout.write(`sokami-headless: received ${signal}, shutting down...\n`);
     void handle
       .shutdown()
-      .then((clean) => {
-        if (!clean) {
-          writeSync(2, "sokami-headless: graceful shutdown timed out\n");
+      .then((result) => {
+        if (result.status !== "completed") {
+          writeSync(2, `sokami-headless: ${shutdownFailure(result)}\n`);
           process.exit(1);
         }
         process.exit(0);
@@ -565,6 +599,7 @@ async function main(): Promise<void> {
   const handle = await startHeadlessHost({
     homeDir,
     consoleLog: values.quiet !== true,
+    onAssembled: (plugins) => process.stdout.write(`sokami-headless: host assembled (${plugins.length} plugins)\n`),
     disablePlugins: values["disable-plugins"] === true,
     ...(masterKeyEnv !== undefined ? { masterKeyEnv } : {}),
     ...(values["key-file"] !== undefined ? { keyFile: values["key-file"] } : {}),
@@ -585,7 +620,6 @@ async function main(): Promise<void> {
   }
 
   try {
-    process.stdout.write(`sokami-headless: ready (home=${handle.homeDir}, credentials=${handle.encryptionSource})\n`);
     if (!handle.encryptionAvailable) {
       process.stderr.write(
         "sokami-headless: warning: no SOKAMI_MASTER_KEY or --key-file set; encrypted credential store is disabled (fail-closed).\n",
@@ -593,6 +627,7 @@ async function main(): Promise<void> {
     }
 
     const status = await handle.getRemoteStatus();
+    if (values["enable-remote"] || values["print-pairing-code"]) requireRemote(status);
     if (status !== null) {
       if (status.listening) {
         process.stdout.write(
@@ -620,8 +655,13 @@ async function main(): Promise<void> {
         process.stdout.write("sokami-headless: remote server is disabled (pass --enable-remote to start listening).\n");
       }
     }
+    if (!exiting)
+      process.stdout.write(
+        `sokami-headless: ready (home=${handle.homeDir}, credentials=${handle.encryptionSource}, remote=${status?.listening ? "listening" : status?.lastError ? "unavailable" : "disabled"})\n`,
+      );
   } catch (error) {
-    await handle.shutdown();
+    const result = await handle.shutdown();
+    if (result.status !== "completed") writeSync(2, `sokami-headless: ${shutdownFailure(result)}\n`);
     throw error;
   }
 }

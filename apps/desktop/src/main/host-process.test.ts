@@ -291,6 +291,18 @@ test("a Host that does not answer is ended after the timeout", async (t) => {
   );
 });
 
+test("a failed shutdown acknowledgement is logged and does not block exit", async (t) => {
+  const h = setup(t);
+  h.supervisor.start();
+  child(h).spawn();
+  child(h).openHost(() => {
+    throw new RpcError(RPC_CODE.application, "cleanup failed", { code: "host.shutdown_failed" });
+  });
+  await h.supervisor.quit();
+  assert.equal(child(h).killed, 1);
+  assert.ok(h.records.some((item) => item.level === "error" && item.msg === "host shutdown failed"));
+});
+
 test("a Host that exits while it is being asked ends the wait", async (t) => {
   const harness = setup(t);
   harness.supervisor.start();
@@ -305,7 +317,11 @@ test("a Host that exits while it is being asked ends the wait", async (t) => {
   child(harness).exit(0);
   await quit;
   assert.deepEqual(harness.statuses.at(-1), { state: "exited", code: 0 });
-  assert.equal(harness.records.at(-1)?.level, "info");
+  assert.ok(
+    harness.records.some(
+      (r) => r.level === "warn" && r.msg === "host connection closed before shutdown acknowledgement",
+    ),
+  );
 });
 
 test("after quit, restart and connect do nothing", async (t) => {

@@ -140,8 +140,8 @@ export function apply(ctx: Context, link: PlatformLink): void {
       try {
         await shutdown;
       } catch (error) {
-        // Exit must not get stuck on one failed cleanup: the platform still gets its answer.
         logger.error("host shutdown failed", { error });
+        throw new RpcError(RPC_CODE.application, "Host cleanup reported an error", { code: "host.shutdown_failed" });
       }
       return {};
     },

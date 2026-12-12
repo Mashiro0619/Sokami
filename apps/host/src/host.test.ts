@@ -85,8 +85,11 @@ function boot(entries: readonly ProfileEntry[] = []): Harness {
     lines: () => out.map((line) => line.replace(/^\d\d:\d\d:\d\d\.\d{3} /, "").trimEnd()),
     startFailures,
     async stop() {
-      await platformPeer?.request("host/shutdown", {});
-      for (const connection of opened) connection.close();
+      try {
+        await platformPeer?.request("host/shutdown", {});
+      } finally {
+        for (const connection of opened) connection.close();
+      }
     },
   };
 }
@@ -333,7 +336,10 @@ test("shutdown: a failing cleanup does not stop the others, and the platform sti
   const platformPeer = h.start();
   const gui = h.client();
   await gui.request("initialize", HELLO);
-  assert.deepEqual(await platformPeer.request("host/shutdown", {}), {});
+  await assert.rejects(
+    platformPeer.request("host/shutdown", {}),
+    (error) => error instanceof RpcError && error.data?.code === "host.shutdown_failed",
+  );
   assert.deepEqual(order, ["storage", "logger"]);
   // Cordis catches the failing cleanup and logs it under the plugin's name; dispose() does not reject.
   const lines = h.lines();
@@ -341,7 +347,7 @@ test("shutdown: a failing cleanup does not stop the others, and the platform sti
     lines.some((line) => line.startsWith('ERROR storage checkpoint failed {"error":')),
     lines.join("\n"),
   );
-  await h.stop();
+  await assert.rejects(h.stop(), (error) => error instanceof RpcError && error.data?.code === "host.shutdown_failed");
 });
 
 test("shutdown before assembly has a result waits for it and reports nothing afterwards", async () => {

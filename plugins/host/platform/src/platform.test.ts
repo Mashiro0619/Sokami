@@ -169,13 +169,13 @@ test("host/shutdown answers only after link.shutdown() settles, and repeated req
   await h.close();
 });
 
-test("host/shutdown still answers {} when a cleanup failed, and encrypt keeps working meanwhile", async () => {
+test("host/shutdown reports a cleanup failure after servicing requests during shutdown", async () => {
   const h = await mount((method) => (method === "platform/credential/encrypt" ? { ciphertext: "QQ==" } : {}));
   const answer = h.peer.request("host/shutdown", {});
   await tick();
   assert.equal(await h.service.encrypt("x"), "QQ==");
   h.finishShutdown(new Error("dispose failed"));
-  assert.deepEqual(await answer, {});
+  await assert.rejects(answer, (error) => error instanceof RpcError && error.data?.code === "host.shutdown_failed");
   await h.close();
 });
 

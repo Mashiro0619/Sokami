@@ -7,6 +7,12 @@ Host 进程的入口。桌面上主进程用 `utilityProcess.fork` 运行它：�
 - 依赖：[`@sokami/profile-desktop`](../../profiles/README.md)（`./host` 的清单；`"."` 的 `resolveProfile` 与 `assemble`）、[`@sokami/host-platform`](../../plugins/host/platform/README.md) 与 [`@sokami/host-rpc`](../../plugins/host/rpc/README.md)（由入口固定挂载，入口实现它们的链接对象）、[`@sokami/rpc`](../../packages/rpc/README.md)（端口上的传输）、[`@sokami/contracts`](../../packages/contracts/README.md)（`SokamiError`、`redact`）、Cordis、Zod。
 - 入口是 Host 进程里唯一接触进程级资源的地方：`process.parentPort`、标准输出、标准错误、未捕获的异常、退出码。Host 插件都不碰这些，需要的东西从入口交来的链接对象得到，便于测试与扩展其他桌面/无头宿主。
 
+## 无界面启动与退出
+
+`startHeadlessHost` 的 `onAssembled` 只报告已装配插件。显式要求 `--enable-remote` 时，启动会等待实际监听成功。插件未装载、端口占用或 TLS 配置无法启用监听会触发 `headless.remote_unavailable`，关闭 Host 并以 1 退出。单独使用 `--print-pairing-code` 不会擅自开启远程访问，也要求监听已经就绪。命令行仅在完成所请求的启动操作后输出 `sokami-headless: ready`，同时给出远程监听状态。未要求远程访问时，原有远程设置未能监听会单独告警。
+
+`handle.shutdown()` 返回的结果以 `status` 区分完成（`completed`）、后台拒绝（`failed`）、等待 15 秒超时（`timeout`）和收到回执前断开（`connection_closed`）。重复请求复用同一个 Promise。只有完成时命令行按正常关闭退出，其他结果向标准错误报告原因并以 1 退出。所有路径都会关闭本地连接并清除凭据密钥。
+
 ## 结构
 
 ```text
@@ -115,7 +121,7 @@ const { result, mounted } = await assemble(ctx, [...fixed, ...resolveProfile(hos
 | `PlatformLink.paths` | `start.paths`，整个生命周期不变 |
 | `PlatformLink.transport` | `start` 带来的那个端口包成的 `Transport` |
 | `PlatformLink.startFailure` | 入口持有的 Promise。补丁不合法或装配的结果是失败时兑现一次；装配成功时永不兑现 |
-| `PlatformLink.shutdown()` | 开始[退出](#退出)。全部卸载结束后兑现。清理函数抛错不让它拒绝（见[退出](#退出)） |
+| `PlatformLink.shutdown()` | 开始[退出](#退出)。全部卸载结束后兑现。收尾出错时在其他插件完成清理后拒绝（见[退出](#退出)） |
 | `RpcLink.appVersion` | `start.appVersion` |
 | `RpcLink.onClient(listener)` | 登记 GUI 连接的监听者，返回撤销函数。登记时把队列里的传输按到达的顺序逐个交给它，之后每到一条 `client` 调用一次。监听者只有 `rpc` 一个 |
 | `RpcLink.started` | 入口持有的 Promise。装配成功时兑现为已挂载条目的 `id`，顺序是 `platform`、`rpc`、清单里没有停用的条目；失败时永不兑现 |
@@ -156,14 +162,14 @@ const { result, mounted } = await assemble(ctx, [...fixed, ...resolveProfile(hos
 1. 中止 `rpcLink.closing`。`rpc` 从此对新请求一律返回 `protocol.shutting_down`，已在处理的请求照常完成。
 2. 装配还没有结果时，等 `assemble` 返回。一直没有结果时入口就停在这一步，平台等回应的上限到了会直接结束进程。
 3. 按 `mounted` 的逆序逐个 `await entry.dispose()`，跳过 `platform`：先是清单里的条目（默认清单下是 `sessions`、`model-pi-ai`、`models`、`projects`、`credentials`、`settings`、`storage`、`logger`），然后是 `rpc`。
-4. 兑现 `shutdown()` 返回的 Promise。`platform` 回应 `{}`，平台结束进程。
+4. 收尾无错误时 `platform` 回应 `{}`，收尾报告错误时返回 `host.shutdown_failed`，平台结束进程。
 
 - `mounted` 的每一项是 `assemble` 挂载这个条目时 `ctx.plugin()` 返回的 fiber 的卸载入口（[`assemble` 的返回值](../../profiles/README.md#接口)）。入口不从 `ctx.registry` 里找 fiber：那里的对象与 `ctx.plugin()` 返回的不是同一个。
 - `platform` 不在这次卸载之内：它要留着把回应发出去（[`platform` 的退出](../../plugins/host/platform/README.md#退出)）。
 - 入口不调用 `process.exit()`。结束进程是平台的事；平台等回应的上限在 [`apps/desktop`](../desktop/README.md#host-进程)，Host 这一侧不给收尾设上限。
 - 顺序由两件事保证：入口的逆序，以及 Cordis 自己保证“依赖方的清理全部结束之后，提供方的清理才开始”，依赖方在清理期间仍然可以使用提供方的服务（[生命周期](../../docs/subsystems/plugins.md#生命周期)）。`sessions` 因此可以在清理函数里结束运行中的轮次、写库、发 `turn/completed`，这时 `storage` 与 `rpc` 都还在。
 - `logger` 在清单里排第一，所以它是清单里最后一个被卸载的，其他插件收尾时记下的日志都能落盘。这是清单顺序唯一有影响的地方。`logger` 卸载之后的记录（`rpc` 关闭连接、入口的收尾）不落盘，只在 `consoleLog` 为 `true` 时出现在终端里。
-- 一个插件的清理函数抛错或拒绝时，退出照常进行：Cordis 接住这个错误，以该插件的名字记一条 `error`（消息是错误的 `message`），这个条目的 `dispose()` 照常兑现，入口接着卸载其余条目，`shutdown()` 照常兑现（[生命周期](../../docs/subsystems/plugins.md#生命周期)里实际运行过的行为）。入口因此不接 `dispose()` 的错误，也没有自己的记录。
+- Cordis 会把清理函数的异常记录为错误并继续卸载。入口只在卸载期间收集 `error` 级别的来源名称。这个时间段内任何错误都使收尾报告失败，其他插件仍按逆序清理。
 - 没有启动成功的条目（装配失败时处于 `FAILED` 或停在等待的）没有清理函数可运行，对它们调用 `dispose()` 直接完成。这一点实际运行过（[生命周期](../../docs/subsystems/plugins.md#生命周期)）。
 - 开始退出之后到达的 `client`：入口对它带来的传输调用 `transport.close()`，不交给 `rpc`。
 - 开始退出之后装配才有结果的，入口不再兑现 `started` 或 `startFailure`：这时平台已经在结束 Host。
@@ -214,7 +220,7 @@ const { result, mounted } = await assemble(ctx, [...fixed, ...resolveProfile(hos
 - 装配成功：`started` 兑现为全部条目的 `id`，`startFailure` 不兑现。
 - 装配失败：一个插件抛 `SokamiError`、依赖它的插件停在等待时，`startFailure` 的 `failed` 带 `code`，`waiting` 带缺的服务，`started` 不兑现。
 - 补丁不合法：只挂载两个固定的插件，`startFailure` 是 `kind: "profile"` 并带 `path`。
-- 退出：`closing` 先中止；卸载按挂载的逆序；`platform` 不被卸载；一个清理抛错不影响其余条目，`host/shutdown` 照常得到回应，标准输出里有以该插件为名的 `error`；开始退出之后到达的传输被关闭。
+- 退出：`closing` 先中止；卸载按挂载的逆序；`platform` 不被卸载；一个清理抛错不影响其余条目，`host/shutdown` 收到失败回执，标准输出里有以该插件为名的 `error`；开始退出之后到达的传输被关闭。
 - 标准输出的输出端：`consoleLog` 为 `false` 时不写；为 `true` 时每条记录一行，字段经过脱敏。参数的四种形状由 `@sokami/contracts` 里 `readLogArgs` 的测试覆盖。
 
 `main.ts` 没有单元测试。未捕获的异常让进程以退出码 `1` 结束、错误出现在 `logs/main-<日期>.log` 里，这两点在应用里人工确认。

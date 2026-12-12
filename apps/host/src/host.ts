@@ -192,19 +192,35 @@ export function runHost(io: HostIo, entries: readonly ProfileEntry[]): void {
       logger.info("host shutting down");
       for (const transport of queue.splice(0)) transport.close();
       const { mounted } = await assembling;
-      const manager = getPluginManager(ctx);
-      if (manager !== undefined) {
-        try {
-          await manager.disposeExternalPlugins();
-        } catch (error) {
-          logger.error("external plugin shutdown failed", { error });
+      // Cordis reports disposer exceptions to the logger instead of rejecting fiber.dispose().
+      // Observe only the unload phase and always let the remaining plugins finish.
+      const errors = new Set<string>();
+      const stopObserving = ctx.logger.exporter({
+        export(message) {
+          if (message.type === "error") errors.add(message.name);
+        },
+      });
+      try {
+        const manager = getPluginManager(ctx);
+        if (manager) {
+          try {
+            await manager.disposeExternalPlugins();
+          } catch (error) {
+            logger.error("external plugin shutdown failed", { error });
+          }
         }
+        for (const item of [...mounted].reverse()) {
+          if (item.id === "platform") continue;
+          try {
+            await item.dispose();
+          } catch (error) {
+            logger.error("host plugin shutdown failed", { plugin: item.id, error });
+          }
+        }
+      } finally {
+        await stopObserving();
       }
-      // Reverse of the mount order; `platform` stays so that it can still send the response.
-      // A throwing cleanup does not reject dispose(): Cordis catches it and logs it under the plugin's name.
-      for (const item of [...mounted].reverse()) {
-        if (item.id !== "platform") await item.dispose();
-      }
+      if (errors.size) throw new Error(`Errors during Host cleanup (${[...errors].join(", ")})`);
     }
   }
 }

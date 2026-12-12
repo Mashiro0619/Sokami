@@ -7,7 +7,7 @@ import type {
   PlatformRequests,
   StartFailure,
 } from "@sokami/host-platform/protocol";
-import { type Connection, isRpcError, RPC_CODE, RpcError, type Transport } from "@sokami/rpc";
+import { type Connection, isDisconnectedError, isRpcError, RPC_CODE, RpcError, type Transport } from "@sokami/rpc";
 import { createConnection } from "@sokami/rpc/node";
 import { z } from "zod";
 import type { MainLog } from "./log.ts";
@@ -217,8 +217,10 @@ export function createPlatformEnd(transport: Transport, options: PlatformEndOpti
     requestShutdown: () =>
       connection.request("host/shutdown", {}).then(
         () => {},
-        // The connection ended, or the Host answered with an error: either way the wait is over.
-        () => {},
+        (error: unknown) => {
+          if (isDisconnectedError(error)) log.warn("host", "host connection closed before shutdown acknowledgement");
+          else log.error("host", "host shutdown failed", { error });
+        },
       ),
     notifyBrowserEvent(event, payload) {
       try {

@@ -643,6 +643,8 @@ const { result } = await assemble(ctx, [...fixed, ...resolveProfile(desktopEntri
 | `host` | `warn` | `host stderr` | `{ text }` | Host 的标准错误每来一块数据 |
 | `host` | `error` | `host start failed` | 失败报告 | 收到 `host/startFailed` |
 | `host` | `error` | `host start failure report invalid` | `{ issues }` | `host/startFailed` 的载荷通不过校验 |
+| `host` | `error` | `host shutdown failed` | `{ error }` | Host 拒绝收尾请求，主进程记录错误并继续退出 |
+| `host` | `warn` | `host connection closed before shutdown acknowledgement` | 无 | 收尾完成前连接已断开 |
 | `host` | `warn` | `host shutdown timed out` | `{ timeoutMs }` | 等 `host/shutdown` 的回应到时 |
 | `host` | `warn` | `host restart forced` | `{ state }` | 启动失败视图要求结束不回应的 Host |
 | `host` | `info` 或 `error` | `host exited` | `{ code, expected }` | `exit` 事件；主进程结束它时是 `info`，否则是 `error` |

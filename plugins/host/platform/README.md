@@ -102,7 +102,7 @@ export interface StartFailure {
 - 收尾期间又收到 `host/shutdown`：等同一次收尾，一起回应。
 - 收尾期间 `encrypt`、`decrypt` 照常可用：正在结束的轮次不需要它们，但别的插件的清理不应当因为平台服务提前消失而失败。
 - Host 这一侧不给收尾设上限。平台等回应的上限在 [`apps/desktop`](../../../apps/desktop/README.md)，到时它直接结束进程，没有结束的轮次由下次启动的[补记](../../../docs/subsystems/sessions.md#启动时补记)处理。
-- 插件的清理函数抛错不会让 `link.shutdown()` 拒绝：Cordis 接住它并记日志（[`apps/host` 的退出](../../../apps/host/README.md#退出)）。`link.shutdown()` 拒绝只会出自入口的缺陷，这时记 `error`（`host shutdown failed`），仍然回应 `{}`：退出不因此卡住。
+- [Host 卸载](../../../apps/host/README.md#退出)期间报告错误时，`link.shutdown()` 在其余清理结束后拒绝。平台插件记下 `host shutdown failed` 并返回 RPC 错误 `host.shutdown_failed`，不向调用端暴露底层错误详情。
 
 ## 数据
 
