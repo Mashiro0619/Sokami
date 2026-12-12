@@ -11,6 +11,7 @@ import {
   projectActiveEvents,
   startedTurn,
 } from "./fold-events.ts";
+import { createOutlineReader } from "./outline.ts";
 import { type Item, type SessionContent, SessionErrorCode, type SessionHistoryCursor, type Turn } from "./protocol.ts";
 import { createEmptySessionStats, foldSessionStats, hasSessionStatsActivity } from "./stats.ts";
 
@@ -132,6 +133,7 @@ export function createHistoryProjection(
     return JSON.stringify(preview(item, version, bytes));
   }
   const timeline = createTimeline(storage);
+  const readOutline = createOutlineReader(storage);
   const getHead = storage.prepare("SELECT * FROM sessions_history WHERE session_id=?");
   const saveHead = storage.prepare("INSERT OR REPLACE INTO sessions_history VALUES(?,?,?,?,?)");
   const clearTurns = storage.prepare("DELETE FROM sessions_history_turn WHERE session_id=?");
@@ -203,9 +205,15 @@ export function createHistoryProjection(
     );
   }
 
-  function rebuild(id: SessionId, raw: readonly SessionEvent[] = events(id)): Head {
-    const { turns, seq, ...all } = foldContent(id, raw, undefined, options);
-    const metadata = timeline.replace(id, seq, all);
+  function project(id: SessionId, seq: number, supplied?: readonly SessionEvent[]) {
+    const outline = !supplied && seq > 512 ? readOutline(id, at) : undefined;
+    const raw = supplied ?? outline?.structure ?? events(id);
+    const { turns, seq: _projectedSeq, ...all } = foldContent(id, raw, undefined, options, outline);
+    return { turns, raw, withSteps: outline?.withSteps, metadata: timeline.replace(id, seq, all) };
+  }
+  function rebuild(id: SessionId, supplied?: readonly SessionEvent[]): Head {
+    const seq = lastSeq(id);
+    const { turns, raw, withSteps, metadata } = project(id, seq, supplied);
     const generation = raw.findLast((e) => e.type === "session.rewound")?.seq ?? 0;
     const positions = new Map<TurnId, { first: number; last: number }>();
     for (const e of projectActiveEvents(raw)) {
@@ -220,7 +228,8 @@ export function createHistoryProjection(
     for (const [ordinal, { turn, items }] of turns.entries()) {
       const pos = positions.get(turn.id);
       if (!pos) throw new Error(`Missing turn start ${turn.id}`);
-      const step = items.some((i) => i.type === "assistantMessage" && i.completedAt !== undefined);
+      const step =
+        withSteps?.has(turn.id) ?? items.some((i) => i.type === "assistantMessage" && i.completedAt !== undefined);
       putTurn.run(id, turn.id, pos.first, pos.last, ordinal, JSON.stringify(turn), step ? 1 : 0);
       // Closed historical turns are immutable. Materialize their items only if a page actually visits them.
       if (turn.status === "running") materialize(id, turn.id, pos.first, pos.last);
@@ -324,8 +333,7 @@ export function createHistoryProjection(
           (e.type === "turn.started" && e.body.retryOf !== undefined),
       )
     ) {
-      const { turns: _, seq: _seq, ...metadata } = foldContent(id, events(id), undefined, options);
-      h.metadata = timeline.replace(id, h.seq, metadata);
+      h.metadata = project(id, h.seq).metadata;
     }
     saveHead.run(id, h.seq, h.generation, h.count, JSON.stringify(h.metadata));
   }
@@ -501,6 +509,7 @@ export function createHistoryProjection(
     release,
     page,
     readItem,
+    markerNotification: timeline.markerNotification,
     readCompaction(params: ParamsOf<"session/readCompaction">) {
       current(params.sessionId);
       return timeline.readCompaction(params);

@@ -116,7 +116,7 @@ interface SessionService {
 
 ### 会话内容的读出
 
-`subscribe()` 同步核对会话和水位，从 `sessions_history`、`sessions_history_turn`、`sessions_history_item` 读取已提交的页，叠加运行中的内容后登记订阅。事件、摘要和投影同事务写入。旧库首次读取或投影过期时按会话重建轮次与统计，再按页填充已结束的条目。会话删除同步释放投影。
+`subscribe()` 同步核对会话和水位，从 `sessions_history`、`sessions_history_turn`、`sessions_history_item` 和 `sessions_history_timeline` 读取已提交的页，叠加运行中的内容后登记订阅。事件、摘要和投影同事务写入。旧库首次读取或投影过期时按会话重建轮次与统计，再按页填充已结束的条目。会话删除同步释放投影。
 
 - `seq` 是这个会话最后一条事件的序号。
 - [订阅与回读](../../../docs/subsystems/protocol.md#订阅一个会话)规定首屏预算、轮内切页、条目版本、订阅进度和失效后的重同步。
@@ -474,6 +474,8 @@ CREATE TABLE sessions_draft (
 
 - 三张表之间不声明外键，引用项目和模型的列也不建外键（[表的归属与命名](../../../docs/subsystems/storage.md#表的归属与命名)）。会话的三类行只在 `delete()` 的一个事务里一起删除。
 - 迁移 11 增加会话、轮次、序号联合索引与运行中会话、未暂停队列的部分索引。`sessions_pending_compaction` 由事件插入触发器在同一事务维护。启动恢复只处理有未完成工作的会话。按轮次内条目 ID 建立位置映射，更新工具结果及实时条目时避免反复线性查找。
+- 迁移 12 至 15 增加历史分页、队列阻断原因、发送回执与时间线索引。回执和草稿的持久化边界见[首发与发送回执](../../../docs/subsystems/sessions.md#首发与发送回执)。
+- 迁移 16 增加 `sessions_event_outline` 表达式索引。投影缺失且日志超过 512 条事件时，先从该索引读轮次边界、标记定位、时间和用量。压缩记录、任务清单按需从事件取回，消息和工具正文在读取相关页时校验。仍有活动轮次或已有已验证日志时使用完整事件。精简事件只能重建界面投影，不能重放给模型。
 - `sessions_summary` 是投影，与事件在同一个事务里更新，随时可以按下一节从事件重算。`projectId`、`removedProject` 不在表里（[摘要的读出](#摘要的读出)）。
 - `reasoning` 不加 `CHECK`：取值的集合属于 `models`，经 RPC 的 schema 校验后写入。`last_turn_status`、`last_turn_interrupt_reason` 的取值属于本插件，加 `CHECK`。
 - `sessions_draft` 不用 `WITHOUT ROWID`：一行的 `text` 可以有几 MB。草稿没有时间列，协议里没有用到它的地方。

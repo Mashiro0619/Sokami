@@ -1,4 +1,3 @@
-import { notificationTimeline } from "./timeline.ts";
 // SessionService: ctx.sessions. Sessions, their content, turns, compactions, audit events, queue and drafts.
 
 import { realpathSync } from "node:fs";
@@ -42,7 +41,6 @@ import { type ExportMarkdownOptions, exportSessionToMarkdown } from "./export-ma
 import {
   collectSupersededTurns,
   completedTurn,
-  foldMarkers,
   projectActiveEvents,
   type SummaryState,
   startedTurn,
@@ -3323,12 +3321,10 @@ export class SessionService extends Service {
   }
 
   private publishMarkers(sessionId: SessionId, seq: number): void {
-    const markers = foldMarkers(this.parts.store.events(sessionId), (id) => this.parts.models.getModel(id)?.name);
     this.parts.rpc.notifyTopic(sessionTopic(sessionId), "session/markersUpdated", {
       sessionId,
       seq,
-      markers: [],
-      ...notificationTimeline({ markers }),
+      ...this.parts.store.history.markerNotification(sessionId),
     });
   }
 

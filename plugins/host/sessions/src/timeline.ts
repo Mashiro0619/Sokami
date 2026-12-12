@@ -41,6 +41,20 @@ export function createTimeline(storage: StorageService) {
   const list = storage.prepare(
     "SELECT seq,item_id,entry_json FROM sessions_history_timeline WHERE session_id=? AND seq<? ORDER BY seq DESC",
   );
+  const sessionMarkers = storage.prepare(
+    "SELECT entry_json FROM sessions_history_timeline WHERE session_id=? AND item_id IS NULL ORDER BY seq",
+  );
+  function markerNotification(id: SessionId) {
+    const markers: SessionMarker[] = [];
+    let bytes = 0;
+    for (const row of sessionMarkers.iterate(id)) {
+      const json = String(row.entry_json);
+      bytes += Buffer.byteLength(json) + 1;
+      if (bytes > 128 * 1024) return { markers: [], resync: true as const };
+      markers.push(JSON.parse(json));
+    }
+    return { markers };
+  }
   const switches = storage.prepare(
     "SELECT seq,entry_json FROM sessions_history_timeline WHERE session_id=? AND turn_id=? AND item_id IS NULL",
   );
@@ -95,5 +109,5 @@ export function createTimeline(storage: StorageService) {
       ? { chunk: codepoints.slice(0, size).join(""), nextOffset: offset + size }
       : { chunk: data, nextOffset: null };
   }
-  return { replace, settle, descending, readCompaction };
+  return { replace, settle, descending, readCompaction, markerNotification };
 }

@@ -2,7 +2,7 @@
 
 import type { ItemId, JsonObject, TurnId } from "@sokami/contracts";
 import type { ModelUsage } from "@sokami/host-models/protocol";
-import type { SessionEvent } from "./events.ts";
+import type { OutlineEvent } from "./events.ts";
 import type { SessionStats, SessionUsageTotals } from "./protocol.ts";
 
 function nonNegFinite(value: unknown): number {
@@ -104,7 +104,7 @@ export function hasSessionStatsActivity(stats: SessionStats): boolean {
  *   settled conversation model steps and tool executions across the full log (independent of compaction).
  * - Compaction, auto-title, and Guardian auto-review usage accrue into `auxiliaryUsage` so main KV cache hit rate stays honest.
  */
-export function foldSessionStats(events: readonly SessionEvent[], initial?: SessionStats): SessionStats {
+export function foldSessionStats(events: readonly OutlineEvent[], initial?: SessionStats): SessionStats {
   const stats = initial
     ? { ...initial, usage: { ...initial.usage }, auxiliaryUsage: { ...initial.auxiliaryUsage } }
     : createEmptySessionStats();

@@ -36,6 +36,7 @@ import { historyPages } from "./migrations/0012-history-pages.ts";
 import { queueBlocked } from "./migrations/0013-queue-blocked.ts";
 import { sendReceipts } from "./migrations/0014-send-receipts.ts";
 import { historyTimeline } from "./migrations/0015-history-timeline.ts";
+import { eventOutline } from "./migrations/0016-event-outline.ts";
 import { type SessionExecutorRef, TurnErrorCode } from "./protocol.ts";
 import { recoverTurns } from "./recover-turns.ts";
 import { createTurnRunner } from "./run-turn.ts";
@@ -82,6 +83,7 @@ async function createTestSessions(t: test.TestContext) {
     queueBlocked,
     sendReceipts,
     historyTimeline,
+    eventOutline,
   ]);
   const store = createSessionStore(ctx.storage);
   const topicNotes: Array<{ method: string; params: unknown }> = [];

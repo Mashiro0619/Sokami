@@ -44,6 +44,7 @@ import * as sessions from "./index.ts";
 import type { AssistantMessageItem, SessionSummary } from "./protocol.ts";
 import { createSessionStore } from "./store.ts";
 import { localDate, renderSystemPrompt } from "./system-prompt.ts";
+import { addTurn, createLog, endTurn, textOutput } from "./testing.ts";
 import { titlePrompt } from "./title-prompt.ts";
 
 interface Method {
@@ -798,6 +799,84 @@ test("large timelines paginate by sequence and recover deferred summaries withou
   assert.throws(() => h.call("session/readCompaction", { sessionId, itemId: entry, version: seq - 1, offset: 0 }), {
     code: "session.history_stale",
   });
+});
+
+test("a cold outline and full replay agree after a fork, retry, mid-turn permission switch and rewind", async (t) => {
+  const h = await mount(t);
+  const log = createLog();
+  const usage = { inputTokens: 7, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 1 };
+  const output = { ...textOutput("answer"), usage, timing: { durationMs: 120, ttftMs: 25, decodeMs: 95 } };
+  for (let i = 0; i < 105; i++) {
+    const turn = addTurn(log, { text: `history ${i}` });
+    endTurn(log, turn, output);
+  }
+  const previous = addTurn(log, { text: "previous" });
+  endTurn(log, previous, output);
+  log.add({
+    type: "session.forked",
+    turnId: null,
+    body: { from: { sessionId: newId("ses"), turnId: previous.turnId, cut: "after" } },
+  });
+  const retry = addTurn(log, { text: "retry", retryOf: previous.turnId });
+  log.add({ type: "permission.mode_changed", turnId: null, body: { previousMode: "plan", mode: "ask" } });
+  for (const toolName of ["read", "todo_write"]) {
+    const id = { itemId: newId("itm"), stepId: retry.stepId, callId: toolName, toolName };
+    log.add({ type: "tool.call", turnId: retry.turnId, body: { ...id, arguments: {}, cwd: "." } });
+    log.add({
+      type: "tool.result",
+      turnId: retry.turnId,
+      body: {
+        ...id,
+        durationMs: 14,
+        content: [],
+        isError: false,
+        outcome: "completed",
+        details: { guardian: { usage }, todos: [{ content: "keep", status: "pending" }] },
+      },
+    });
+  }
+  endTurn(log, retry, output);
+  const keepThroughSeq = log.events.length;
+  const removed = addTurn(log, { text: "removed" });
+  log.add({
+    type: "session.model_changed",
+    turnId: null,
+    body: { modelId: newId("mdl"), modelName: "Next", reasoning: "low" },
+  });
+  endTurn(log, removed, output);
+  log.add({ type: "session.rewound", turnId: null, body: { keepThroughSeq, fromTurnId: removed.turnId } });
+  log.add({
+    type: "compaction.completed",
+    turnId: null,
+    body: {
+      itemId: newId("itm"),
+      summary: "summary",
+      firstKeptSeq: 3,
+      readFiles: [],
+      modifiedFiles: [],
+      promptUsed: "test",
+      status: "completed",
+      usage,
+    },
+  });
+  // No item body from an unrelated session-level context is needed for the outline, but the cursor includes it.
+  log.add({ type: "context.message", turnId: null, body: { itemId: newId("itm"), source: "test", text: "hidden" } });
+  const store = createSessionStore(h.ctx.storage);
+  const insert = h.ctx.storage.prepare(
+    "INSERT INTO sessions_event(session_id,seq,type,turn_id,created_at,body_json) VALUES (?,?,?,?,?,?)",
+  );
+  h.ctx.storage.transaction(() => {
+    for (const e of log.events) insert.run(log.sessionId, e.seq, e.type, e.turnId, e.createdAt, JSON.stringify(e.body));
+  });
+  const first = store.history.page(log.sessionId, "remote");
+  assert.equal(first.seq, log.events.length);
+  assert.ok(first.stats?.inherited?.mainTokens);
+  assert.equal(first.stats?.toolMs, 28);
+  assert.equal(first.compactions?.[0]?.summary, "summary");
+  assert.equal(first.markers?.length, 2);
+  h.exec("DELETE FROM sessions_history");
+  store.history.projectIfMissing(log.sessionId, store.events(log.sessionId));
+  assert.deepEqual(store.history.page(log.sessionId, "remote"), first);
 });
 
 test("the params schemas hold the documented limits", async (t) => {

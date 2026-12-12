@@ -369,6 +369,24 @@ export type SessionEvent = NewEvent & {
 /** The event of one type. */
 export type EventOf<T extends SessionEvent["type"]> = Extract<SessionEvent, { type: T }>;
 
+/** Enough to reconstruct timing and marker anchors. These records can never be replayed as model input. */
+export type OutlineEvent =
+  | SessionEvent
+  | ({ seq: number; turnId: TurnId; createdAt: number } & (
+      | {
+          type:
+            | "user.message"
+            | "tool.call"
+            | "plan.proposed"
+            | "executor.message_started"
+            | "executor.activity_started";
+          body: { itemId: ItemId };
+        }
+      | { type: "step.started"; body: { itemId: ItemId; model: { id: ModelId; name: string } } }
+      | { type: "assistant.message"; body: { itemId: ItemId; output: Pick<AssistantOutput, "usage" | "timing"> } }
+      | { type: "tool.result"; body: Pick<EventOf<"tool.result">["body"], "itemId" | "durationMs" | "details"> }
+    ));
+
 /** The columns of `sessions_event` a row is decoded from. */
 export interface EventRow {
   seq: unknown;
@@ -441,7 +459,7 @@ const jsonObject = z.custom<JsonObject>(
 );
 const interruptReason = z.enum(["user", "host_shutdown", "host_restarted"]);
 
-const usage = z.looseObject({
+export const usage = z.looseObject({
   inputTokens: z.number(),
   outputTokens: z.number(),
   cacheReadTokens: z.number(),
@@ -449,7 +467,7 @@ const usage = z.looseObject({
   reasoningTokens: z.number().exactOptional(),
 });
 
-const timing = z.looseObject({
+export const timing = z.looseObject({
   host: z
     .strictObject({
       preparationMs: z.number().finite().nonnegative(),

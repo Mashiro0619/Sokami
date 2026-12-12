@@ -33,6 +33,7 @@ import { historyPages } from "./migrations/0012-history-pages.ts";
 import { queueBlocked } from "./migrations/0013-queue-blocked.ts";
 import { sendReceipts } from "./migrations/0014-send-receipts.ts";
 import { historyTimeline } from "./migrations/0015-history-timeline.ts";
+import { eventOutline } from "./migrations/0016-event-outline.ts";
 import { SessionSettingsKey, type SessionSummary, type TurnStatus } from "./protocol.ts";
 import { recoverTurns } from "./recover-turns.ts";
 import { registerRpc } from "./rpc.ts";
@@ -141,6 +142,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     queueBlocked,
     sendReceipts,
     historyTimeline,
+    eventOutline,
   ]);
   const store = createSessionStore(ctx.storage, {
     resolveModelName: (id) => ctx.models.getModel(id)?.name,

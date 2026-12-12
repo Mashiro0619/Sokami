@@ -2,7 +2,7 @@
 
 import { assertNever, type ItemId, type ModelId, type ProjectId, type SessionId, type TurnId } from "@sokami/contracts";
 import type { ModelProtocol, ReasoningLevel } from "@sokami/host-models/protocol";
-import type { EventOf, SessionEvent } from "./events.ts";
+import type { EventOf, OutlineEvent, SessionEvent } from "./events.ts";
 import type {
   AssistantMessageItem,
   CompactionEntry,
@@ -35,7 +35,7 @@ const SESSION_METADATA_EVENT_TYPES = new Set<SessionEvent["type"]>([
   "session.forked",
 ]);
 
-function preservedAcrossRewind(event: SessionEvent): boolean {
+function preservedAcrossRewind(event: OutlineEvent): boolean {
   if (SESSION_METADATA_EVENT_TYPES.has(event.type)) return true;
   // Preserve explicit user renames across rewind, while letting auto-generated titles & `title.requested` reset when turn 1 is edited.
   return event.type === "session.renamed" && event.body.source === "user";
@@ -48,7 +48,7 @@ function preservedAcrossRewind(event: SessionEvent): boolean {
  * - Session-level metadata/config events are preserved in order so session title, model, permission mode, system
  *   snapshot, and fork lineage stay intact across in-place edits.
  */
-export function projectActiveEvents(events: readonly SessionEvent[]): SessionEvent[] {
+export function projectActiveEvents<T extends OutlineEvent>(events: readonly T[]): T[] {
   let hasRewind = false;
   for (const event of events) {
     if (event.type === "session.rewound") {
@@ -58,7 +58,7 @@ export function projectActiveEvents(events: readonly SessionEvent[]): SessionEve
   }
   if (!hasRewind) return [...events];
 
-  const active: SessionEvent[] = [];
+  const active: T[] = [];
   for (const event of events) {
     if (event.type === "session.rewound") {
       const keep = event.body.keepThroughSeq;
@@ -406,7 +406,7 @@ function pushCoalescedMarker(markers: SessionMarker[], incoming: SessionMarker, 
  *   one net change, and net no-ops (e.g. A -> B -> A) disappear cleanly.
  */
 export function foldMarkers(
-  events: readonly SessionEvent[],
+  events: readonly OutlineEvent[],
   resolveModelName?: (modelId: ModelId) => string | undefined,
 ): SessionMarker[] {
   const activeEvents = projectActiveEvents(events);
@@ -611,6 +611,7 @@ export function foldContent(
   events: readonly SessionEvent[],
   afterSeq?: number,
   options?: FoldContentOptions,
+  outline?: { measurements: readonly OutlineEvent[]; tasks: readonly SessionEvent[] },
 ): SessionContent {
   interface Entry {
     turn: Turn;
@@ -875,9 +876,9 @@ export function foldContent(
     afterSeq === undefined
       ? entries
       : entries.filter((entry) => entry.lastSeq > afterSeq || entry.turn.status === "running");
-  const markers = foldMarkers(events, options?.resolveModelName);
-  const stats = foldSessionStats(events);
-  const todos = foldSessionTodos(events);
+  const markers = foldMarkers(outline?.measurements ?? events, options?.resolveModelName);
+  const stats = foldSessionStats(outline?.measurements ?? events);
+  const todos = foldSessionTodos(outline?.tasks ?? events);
   return {
     seq: events.at(-1)?.seq ?? 0,
     turns: kept.map(({ turn, items }) => ({ turn, items })),
