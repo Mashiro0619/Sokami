@@ -3,6 +3,7 @@
 import type { ItemId, SessionId, TurnId } from "@sokami/contracts";
 import type { ForkCut } from "@sokami/host-sessions/protocol";
 import { defineStore } from "@sokami/store";
+import type { VirtualWindow } from "@sokami/ui-desktop/hooks/use-virtual-rows";
 import type { ShownError } from "./errors.ts";
 
 /** Where a session's conversation is scrolled to. */
@@ -11,6 +12,8 @@ export interface ScrollState {
   readonly top: number;
   /** The view was following the end. */
   readonly following: boolean;
+  readonly anchor?: { turnId: TurnId; offset: number };
+  readonly viewport?: VirtualWindow;
 }
 
 /** The retry of a session's last turn, from the click to its outcome. */
@@ -116,7 +119,10 @@ export function createConversationViewStore() {
     actions: {
       setScroll: (state, sessionId: SessionId, scroll: ScrollState) =>
         withSession(state, sessionId, (session) =>
-          session.scroll?.top === scroll.top && session.scroll.following === scroll.following
+          session.scroll?.top === scroll.top &&
+          session.scroll.following === scroll.following &&
+          session.scroll.anchor?.turnId === scroll.anchor?.turnId &&
+          session.scroll.anchor?.offset === scroll.anchor?.offset
             ? session
             : { ...session, scroll },
         ),

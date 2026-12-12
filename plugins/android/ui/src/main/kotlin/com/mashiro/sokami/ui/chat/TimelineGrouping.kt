@@ -8,6 +8,7 @@ import com.mashiro.sokami.core.SessionMarker
 import com.mashiro.sokami.core.ToolCallStatus
 import com.mashiro.sokami.core.TurnEntry
 import com.mashiro.sokami.core.TurnStatus
+import com.mashiro.sokami.core.SearchHit
 import kotlinx.serialization.json.Json
 import java.util.Locale
 
@@ -309,6 +310,21 @@ private fun summarizeTurnTelemetry(entry: TurnEntry): TurnTelemetrySummary? {
         tokensPerSecond = lastTps,
         ttftMs = lastTtft,
     )
+}
+
+internal fun List<TimelineSegment>.indexOfSearchHit(hit: SearchHit): Int {
+    val primary = indexOfFirst {
+        it.turnId == hit.turnId && (hit.itemId == null || it is TimelineSegment.SingleItem && it.item.id == hit.itemId)
+    }
+    if (primary >= 0) return primary
+    return indexOfFirst { segment ->
+        segment.turnId == hit.turnId && segment is TimelineSegment.Trace && segment.entries.any { step ->
+            when (step) {
+                is TraceEntry.Single -> step.item.id == hit.itemId
+                is TraceEntry.ToolGroup -> step.tools.any { it.id == hit.itemId }
+            }
+        }
+    }
 }
 
 internal fun groupTurnSegments(turns: List<TurnEntry>): List<TimelineSegment> {

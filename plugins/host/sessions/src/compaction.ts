@@ -46,7 +46,7 @@ import {
   type SessionTodoState,
   TurnErrorCode,
 } from "./protocol.ts";
-import { foldSessionStats, hasSessionStatsActivity } from "./stats.ts";
+import { hasSessionStatsActivity } from "./stats.ts";
 import type { SessionStore } from "./store.ts";
 
 const DEFAULT_FALLBACK_COMPACTION_PROMPT = [
@@ -217,7 +217,7 @@ function notifyCompactionAndStats(
   const topic = sessionTopic(sessionId);
   rpc.notifyTopic(topic, "session/compactionUpdated", { sessionId, compaction });
   if (hasUsage) {
-    const stats = foldSessionStats(store.events(sessionId));
+    const stats = store.history.stats(sessionId);
     if (hasSessionStatsActivity(stats)) {
       rpc.notifyTopic(topic, "session/statsUpdated", { sessionId, stats });
     }

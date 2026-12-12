@@ -217,6 +217,7 @@ internal suspend fun RemoteDesktopBackend.refreshPromptImpl(sessionId: String): 
 internal suspend fun RemoteDesktopBackend.rewindToTurnImpl(turnId: String): Result<Int> = runRpc {
     val sock = requireConnected()
     val sid = _state.value.activeSessionId ?: error("No active session")
+    val selection = subSeq.get()
     val res = sock.request(
         "session/rewind",
         buildJsonObject {
@@ -225,7 +226,7 @@ internal suspend fun RemoteDesktopBackend.rewindToTurnImpl(turnId: String): Resu
         },
     )
     val removedCount = (res["removedTurnIds"] as? JsonArray)?.size ?: 0
-    if (client === sock && _state.value.activeSessionId == sid) {
+    if (client === sock && _state.value.activeSessionId == sid && subSeq.get() == selection && !synchronized(syncLock) { resyncPending }) {
         loadSessionDetail(sock, sid, forceFullSync = true)
     }
     removedCount

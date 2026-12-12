@@ -1,7 +1,7 @@
 // One turn of the conversation: its items through `conversation.item`, consecutive reasoning/tool steps unified in
 // an official shadcn `Trace`, the row of the turns it replaced, and its footer.
 
-import type { SessionId, TurnId } from "@sokami/contracts";
+import type { ItemId, SessionId, TurnId } from "@sokami/contracts";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { TurnView } from "@sokami/desktop-sessions";
 import type { KeyedSourceHook } from "@sokami/desktop-slots";
@@ -68,6 +68,7 @@ export interface TurnContext {
   t: Translate;
   formatDuration(ms: number): string;
   useItems: KeyedSourceHook<TurnItemsKey, TurnItems>;
+  onReadItem(sessionId: SessionId, turnId: TurnId, itemId: ItemId): Promise<void>;
   /** Renders an item through `conversation.item`. */
   renderItem(props: ConversationItemProps): ReactNode;
   /** Renders contributed cards at the end of a finished turn (`conversation.turn.footer`). */
@@ -318,11 +319,61 @@ function TraceSegmentView({
   );
 }
 
+/** Streaming text changes stay local to the item. Its parent only tracks grouping and status. */
+function StreamingItem({ context, props }: { context: TurnContext; props: ConversationItemProps }) {
+  const ids = useMemo(() => [props.item.id], [props.item.id]);
+  const [item] = context.useItems({ sessionId: context.sessionId, ids });
+  return item ? context.renderItem({ ...props, item, streaming: item.completedAt === undefined }) : null;
+}
+
+function DeferredItem({ item, turnId, context }: { item: Item; turnId: TurnId; context: TurnContext }) {
+  const [state, setState] = useState<"idle" | "reading" | "error">("idle");
+  if (!item.deferred) return null;
+  const preview =
+    item.type === "userMessage" || item.type === "executorMessage"
+      ? item.text
+      : item.type === "assistantMessage"
+        ? item.blocks.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n")
+        : item.type === "toolCall"
+          ? item.outputPreview
+          : null;
+  return (
+    <div className="flex flex-col items-start gap-2 rounded-lg border px-3 py-2">
+      {preview ? <div className="line-clamp-4 whitespace-pre-wrap break-words text-sm">{preview}</div> : null}
+      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        {context.t("conversation.history.preview", { bytes: item.deferred.bytes })}
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={!context.connected || state === "reading"}
+          onClick={() => {
+            setState("reading");
+            void context.onReadItem(context.sessionId, turnId, item.id).then(
+              () => setState("idle"),
+              () => setState("error"),
+            );
+          }}
+        >
+          {context.t(state === "reading" ? "conversation.history.reading" : "conversation.history.loadItem")}
+        </Button>
+        {state === "error" ? (
+          <span role="alert" className="text-destructive">
+            {context.t("conversation.history.itemFailed")}
+          </span>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 /** Renders the items in the order they were produced, collapsing settled multi-step thinking & tool traces cleanly. */
 export function Turn(props: TurnProps) {
   const { sessionId, turn, last, connected, retry, fork, t, inlineMarkers = [], expandTracesNonce } = props;
-  const items = props.useItems({ sessionId, ids: turn.itemIds });
-  const segments = groupTurnItems(items, turn.status, inlineMarkers);
+  const items = props.useItems({ sessionId, ids: turn.itemIds, structure: true });
+  const segments = useMemo(
+    () => groupTurnItems(items, turn.status, inlineMarkers),
+    [items, turn.status, inlineMarkers],
+  );
   const { traceOpen, onTraceOpenChange } = props;
   const lastExpandedNonceRef = useRef<number | undefined>(undefined);
   useEffect(() => {
@@ -353,7 +404,10 @@ export function Turn(props: TurnProps) {
   const retrying =
     turn.status === "running" && items.some((item) => item?.type === "assistantMessage" && item.retrying !== undefined);
   const now = useNow(waiting || retrying);
-  const footer = turnFooter({ turn, items, last, connected, now });
+  const computedFooter = turnFooter({ turn, items, last, connected, now });
+  const footer = items.some((item) => item?.deferred !== undefined)
+    ? { ...computedFooter, copy: false }
+    : computedFooter;
   const turnUsage = turn.status === "running" ? null : summarizeTurnUsage(items);
   const mine = retry !== null && retry.turnId === turn.id ? retry : null;
   // The fork after this turn; the one before a message of it belongs to that message.
@@ -362,8 +416,9 @@ export function Turn(props: TurnProps) {
   const retryDisabled = footer.retry === "disabled" || mine?.phase === "pending";
   const forkBusy = fork?.phase === "pending";
 
-  const renderOne = (item: Item, renderMode: ItemRenderMode = "all") =>
-    props.renderItem({
+  const renderOne = (item: Item, renderMode: ItemRenderMode = "all") => {
+    if (item.deferred) return <DeferredItem item={item} turnId={turn.id} context={props} />;
+    const payload: ConversationItemProps = {
       sessionId,
       item,
       turn: {
@@ -376,7 +431,9 @@ export function Turn(props: TurnProps) {
       streaming: item.completedAt === undefined,
       showTraceIcons: props.showTraceIcons,
       ...(renderMode === "all" ? {} : { renderMode }),
-    });
+    };
+    return payload.streaming ? <StreamingItem context={props} props={payload} /> : props.renderItem(payload);
+  };
 
   // Memoize settled tool call references so streaming assistant text deltas never rebuild `sources`/`citationMap`
   // or invalidate `memo(Markdown)` on already-stable blocks.

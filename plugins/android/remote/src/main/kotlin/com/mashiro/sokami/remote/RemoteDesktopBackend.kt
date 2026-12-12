@@ -26,6 +26,8 @@ import com.mashiro.sokami.core.RemoteSessionDrafts
 import com.mashiro.sokami.core.SessionChangeDiff
 import com.mashiro.sokami.core.SessionChangeFile
 import com.mashiro.sokami.core.SessionContent
+import com.mashiro.sokami.core.SessionHistoryReader
+import com.mashiro.sokami.core.SessionHistoryCursor
 import com.mashiro.sokami.core.SessionContextUsage
 import com.mashiro.sokami.core.SessionExporter
 import com.mashiro.sokami.core.SessionReducer
@@ -94,7 +96,7 @@ class RemoteDesktopBackend(
             else -> detail ?: "Sokami"
         }
     },
-) : SessionBackend, RemoteSessionDrafts {
+) : SessionBackend, RemoteSessionDrafts, SessionHistoryReader {
     override val kind: BackendKind = BackendKind.REMOTE
 
     private val pairApi = RemotePairApi(httpClient)
@@ -124,6 +126,9 @@ class RemoteDesktopBackend(
     internal var activeSubSeq: Long = 0L
     internal var bufferingSessionId: String? = null
     internal var bufferOverflow = false
+    internal var progress = SubscriptionProgress(null)
+    internal var resyncPending = false
+    internal val historyMutex = Mutex()
     internal val bufferedContentEvents = ArrayList<Pair<String, JsonObject>>()
     internal val deltaCoalescer = RemoteDeltaCoalescer()
     internal val notifiedTurns = linkedSetOf<Pair<String, String>>()
@@ -437,6 +442,10 @@ class RemoteDesktopBackend(
     // ---- SessionBackend RPC delegates (implementations in RemoteSessionRpcOps & RemoteTurnAndSwarmRpcOps) ----
 
     override suspend fun selectSession(sessionId: String) = selectSessionImpl(sessionId)
+    override suspend fun readOlder(sessionId: String, cursor: SessionHistoryCursor): Result<Unit> =
+        readOlderImpl(sessionId, cursor)
+    override suspend fun readFullItem(sessionId: String, turnId: String, item: ConversationItem.Deferred): Result<Unit> =
+        readFullItemImpl(sessionId, turnId, item)
     override suspend fun clearActiveSession() = clearActiveSessionImpl()
     override suspend fun createSession(projectId: String?, modelId: String, reasoning: ReasoningLevel, permissionMode: PermissionMode?): Result<SessionSummary> =
         createSessionImpl(projectId, modelId, reasoning, permissionMode)

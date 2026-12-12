@@ -256,13 +256,18 @@ export interface ExecutorActivityItem {
 }
 
 /** What the conversation shows and the model context is made of. */
-export type Item =
+export interface DeferredItem {
+  version: number;
+  bytes: number;
+}
+export type Item = (
   | UserMessageItem
   | AssistantMessageItem
   | ToolCallItem
   | PlanProposalItem
   | ExecutorMessageItem
-  | ExecutorActivityItem;
+  | ExecutorActivityItem
+) & { deferred?: DeferredItem };
 
 /** A pending user message waiting to steer the current turn or run in the next turn. */
 export interface QueuedMessage {
@@ -514,11 +519,19 @@ export interface SessionTodoState {
   callId: string;
 }
 
-/** The content of a session as `session/subscribe` returns it. */
+/** Exclusive boundary within the same active history. */
+export interface SessionHistoryCursor {
+  generation: number;
+  beforeSeq: number;
+}
+
 export interface SessionContent {
+  olderCursor?: SessionHistoryCursor;
+  turnOffset?: number;
+  subscriptionCursor?: number;
   /** The `seq` of the session's last event: what the content corresponds to. */
   seq: number;
-  /** In the order the turns started; each with all its items. */
+  /** Chronological. A page boundary can split a single dense turn. */
   turns: { turn: Turn; items: Item[] }[];
   /** Compaction checkpoints present in this session, when any exist. */
   compactions?: CompactionEntry[];
@@ -649,6 +662,11 @@ declare module "@sokami/contracts" {
     };
     "session/delete": { params: { sessionId: SessionId }; result: Record<string, never> };
     "session/subscribe": { params: { sessionId: SessionId; afterSeq?: number }; result: SessionContent };
+    "session/readPage": { params: { sessionId: SessionId; cursor: SessionHistoryCursor }; result: SessionContent };
+    "session/readItem": {
+      params: { sessionId: SessionId; turnId: TurnId; itemId: ItemId; version: number; offset: number };
+      result: { chunk: string; nextOffset: number | null };
+    };
     "session/unsubscribe": { params: { sessionId: SessionId }; result: Record<string, never> };
     "session/inspectContext": { params: { sessionId: SessionId }; result: ContextInspection };
     "session/compact": {
@@ -742,18 +760,25 @@ declare module "@sokami/contracts" {
       todos?: SessionTodoState | null;
     };
     /** The five below go to the connections subscribed to the session. `seq` is that of the event they stand for. */
-    "turn/started": { sessionId: SessionId; seq: number; turn: Turn };
-    "item/started": { sessionId: SessionId; seq: number; turnId: TurnId; item: Item };
+    "turn/started": { sessionId: SessionId; subscriptionCursor?: number; seq: number; turn: Turn };
+    "item/started": { sessionId: SessionId; subscriptionCursor?: number; seq: number; turnId: TurnId; item: Item };
     /** Not saved anywhere: `item/completed` carries the whole item. */
-    "item/delta": { sessionId: SessionId; turnId: TurnId; itemId: ItemId; delta: ItemDelta };
-    "item/completed": { sessionId: SessionId; seq: number; turnId: TurnId; item: Item };
-    "turn/completed": { sessionId: SessionId; seq: number; turn: Turn };
+    "item/delta": {
+      sessionId: SessionId;
+      subscriptionCursor?: number;
+      turnId: TurnId;
+      itemId: ItemId;
+      delta: ItemDelta;
+    };
+    "item/completed": { sessionId: SessionId; subscriptionCursor?: number; seq: number; turnId: TurnId; item: Item };
+    "turn/completed": { sessionId: SessionId; subscriptionCursor?: number; seq: number; turn: Turn };
   }
 }
 
 /** `code` values of the `SokamiError` about a session. */
 export const SessionErrorCode = {
   notFound: "session.not_found",
+  historyStale: "session.history_stale",
   compactionEmpty: "session.compaction_empty",
   compactionRunning: "session.compaction_running",
 } as const;

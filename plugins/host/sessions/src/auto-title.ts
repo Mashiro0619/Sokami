@@ -7,7 +7,7 @@ import type { RpcService } from "@sokami/host-rpc";
 import type { StepSnapshot, TitleSnapshot } from "./events.ts";
 import { projectActiveEvents, type SummaryState } from "./fold-events.ts";
 import type { SessionSummary } from "./protocol.ts";
-import { foldSessionStats, hasSessionStatsActivity } from "./stats.ts";
+import { hasSessionStatsActivity } from "./stats.ts";
 import type { SessionStore } from "./store.ts";
 import { normalizeTitle } from "./title.ts";
 import { TITLE_PROMPT_VERSION, titleRequest } from "./title-prompt.ts";
@@ -163,7 +163,7 @@ export function createAutoTitle(options: AutoTitleOptions): AutoTitle {
         );
         rpc.notify("session/updated", { session: options.summaryOf(written.summary) });
         if (usage !== undefined) {
-          const stats = foldSessionStats(store.events(sessionId));
+          const stats = store.history.stats(sessionId);
           if (hasSessionStatsActivity(stats)) {
             rpc.notifyTopic(`session:${sessionId}`, "session/statsUpdated", { sessionId, stats });
           }

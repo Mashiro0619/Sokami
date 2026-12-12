@@ -1,6 +1,6 @@
 // Sending, stopping, mid-turn Steer/Queue management, and moving between places. No React, no Cordis.
 
-import type { MethodName, ModelId, ParamsOf, QueuedMessageId, ResultOf, SessionId } from "@sokami/contracts";
+import type { MethodName, ModelId, ParamsOf, QueuedMessageId, ResultOf, SessionId, TurnId } from "@sokami/contracts";
 import type { ModelsStatus, ResolvedSelection } from "@sokami/desktop-models";
 import type { CurrentState, PanesState, SessionView, Target } from "@sokami/desktop-sessions";
 import type {
@@ -18,6 +18,7 @@ export interface ComposerFlowOptions {
   /** `ctx.host.request`. */
   request<M extends MethodName>(method: M, params: ParamsOf<M>): Promise<ResultOf<M>>;
   store: ComposerViewStore;
+  followOwnTurn?(sessionId: SessionId, turnId: TurnId): void;
   drafts: Pick<Drafts, "enter" | "save" | "cancel">;
   /** The snapshot of `ctx.sessions.currentSource`. */
   current(): CurrentState;
@@ -107,10 +108,11 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
     const target: Target = { kind: "session", sessionId };
     const key = placeKey(target);
     try {
-      await request("turn/start", {
+      const started = await request("turn/start", {
         sessionId,
         input: attachments.length > 0 ? { text, attachments: [...attachments] } : { text },
       });
+      options.followOwnTurn?.(sessionId, started.turnId);
     } catch (error) {
       actions.setSending(key, false);
       if (!isDisconnected(error)) actions.setError(key, sendError(error));

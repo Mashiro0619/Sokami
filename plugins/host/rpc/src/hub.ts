@@ -62,6 +62,7 @@ interface Client {
   initialized: boolean;
   ended: boolean;
   readonly topics: Set<string>;
+  readonly cursors: Map<string, { value: number; methods: ReadonlySet<string> }>;
   /** One controller per request being handled. */
   readonly controllers: Set<AbortController>;
 }
@@ -160,6 +161,7 @@ export class RpcHub {
       initialized: false,
       ended: false,
       topics: new Set(),
+      cursors: new Map(),
       controllers: new Set(),
     };
     client = created;
@@ -169,6 +171,7 @@ export class RpcHub {
       for (const controller of created.controllers) controller.abort();
       created.controllers.clear();
       created.topics.clear();
+      created.cursors.clear();
       this.clients.delete(id);
       this.options.onDisconnected?.(id, origin);
       this.options.logger.info("client disconnected", { connection: id, origin });
@@ -188,7 +191,11 @@ export class RpcHub {
   /** Sends a notification to the connections subscribed to `topic`. */
   notifyTopic(topic: string, name: string, payload: unknown): void {
     for (const client of this.clients.values()) {
-      if (client.topics.has(topic)) client.connection.notify(name, payload);
+      if (!client.topics.has(topic)) continue;
+      const cursor = client.cursors.get(topic);
+      if (cursor?.methods.has(name) && payload !== null && typeof payload === "object") {
+        client.connection.notify(name, { ...payload, subscriptionCursor: ++cursor.value });
+      } else client.connection.notify(name, payload);
     }
   }
 
@@ -200,14 +207,27 @@ export class RpcHub {
     return true;
   }
 
+  /** A cursor counts only the selected notifications on this subscription, independently of storage offsets. */
+  trackTopic(connection: ConnectionId, topic: string, methods: ReadonlySet<string>): number {
+    const client = this.clients.get(connection);
+    if (!client?.topics.has(topic)) return 0;
+    const value = client.cursors.get(topic)?.value ?? 0;
+    client.cursors.set(topic, { value, methods });
+    return value;
+  }
+
   /** Removes one subscription. `false` when there was none. */
   unsubscribe(connection: ConnectionId, topic: string): boolean {
+    this.clients.get(connection)?.cursors.delete(topic);
     return this.clients.get(connection)?.topics.delete(topic) ?? false;
   }
 
   /** Removes every connection's subscription to `topic`. */
   clearTopic(topic: string): void {
-    for (const client of this.clients.values()) client.topics.delete(topic);
+    for (const client of this.clients.values()) {
+      client.topics.delete(topic);
+      client.cursors.delete(topic);
+    }
   }
 
   /** Closes a single connection by id (`true` if found and not yet ended). */

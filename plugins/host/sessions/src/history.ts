@@ -1,0 +1,430 @@
+// A rebuildable keyset projection. Events, the summary, and the history watermark commit together.
+import { type ParamsOf, type PayloadOf, type SessionId, SokamiError, type TurnId } from "@sokami/contracts";
+import type { ConnectionOrigin, RpcService } from "@sokami/host-rpc";
+import type { StorageService } from "@sokami/host-storage";
+import { decodeEvent, type SessionEvent } from "./events.ts";
+import {
+  completedTurn,
+  type FoldContentOptions,
+  foldContent,
+  foldSessionTodos,
+  projectActiveEvents,
+  startedTurn,
+} from "./fold-events.ts";
+import { type Item, type SessionContent, SessionErrorCode, type SessionHistoryCursor, type Turn } from "./protocol.ts";
+import { createEmptySessionStats, foldSessionStats, hasSessionStatsActivity } from "./stats.ts";
+
+type Metadata = Omit<SessionContent, "turns" | "seq">;
+interface Head {
+  seq: number;
+  generation: number;
+  count: number;
+  metadata: Metadata;
+}
+const maxTurns = 30;
+const itemLimit = 32 * 1024;
+const visibleTypes = new Set<SessionEvent["type"]>([
+  "user.message",
+  "step.started",
+  "assistant.message",
+  "tool.call",
+  "tool.result",
+  "plan.proposed",
+  "plan.resolved",
+  "executor.message_started",
+  "executor.message",
+  "executor.activity_started",
+  "executor.activity_ended",
+]);
+function stale(): never {
+  throw new SokamiError(SessionErrorCode.historyStale, "Session history changed. Subscribe again.");
+}
+
+function preview(item: Item, version: number, bytes: number): Item {
+  const deferred = { version, bytes };
+  switch (item.type) {
+    case "userMessage": {
+      const { attachments: _, ...rest } = item;
+      return { ...rest, text: item.text.slice(0, 1024), deferred };
+    }
+    case "assistantMessage": {
+      const { error: _, ...rest } = item;
+      const block = item.blocks.find((b) => b.type === "text");
+      return { ...rest, blocks: block ? [{ type: "text", text: block.text.slice(0, 1024) }] : [], deferred };
+    }
+    case "toolCall": {
+      const { details: _, content, resourceIds: _ids, outputPreview: _output, ...rest } = item;
+      const part = content?.find((p) => p.type === "text");
+      return {
+        ...rest,
+        arguments: {},
+        truncated: true,
+        ...(part ? { content: [{ type: "text", text: part.text.slice(0, 1024) }] } : {}),
+        deferred,
+      };
+    }
+    case "planProposal": {
+      const { feedback: _, ...rest } = item;
+      return { ...rest, title: item.title.slice(0, 256), markdown: item.markdown.slice(0, 1024), deferred };
+    }
+    case "executorMessage": {
+      const { thinking: _, error: _error, handoffSummary: _summary, ...rest } = item;
+      return { ...rest, text: item.text.slice(0, 1024), deferred };
+    }
+    case "executorActivity": {
+      const { diffs: _, detail: _detail, output: _output, ...rest } = item;
+      return { ...rest, title: item.title.slice(0, 1024), deferred };
+    }
+  }
+}
+
+/** Use the committed event version for live and replayed notifications alike. */
+export function notifyHistoryItem(
+  rpc: Pick<RpcService, "notifyTopic">,
+  topic: string,
+  name: "item/started" | "item/completed",
+  data: PayloadOf<"item/started">,
+) {
+  const bytes = Buffer.byteLength(JSON.stringify(data.item));
+  rpc.notifyTopic(topic, name, bytes > itemLimit ? { ...data, item: preview(data.item, data.seq, bytes) } : data);
+}
+
+export function createHistoryProjection(
+  storage: StorageService,
+  events: (id: SessionId) => SessionEvent[],
+  lastSeq: (id: SessionId) => number,
+  options?: FoldContentOptions,
+) {
+  // Streaming bodies have no durable completion event yet. Keep bounded immutable
+  // snapshots, never combine chunks from two live revisions or write deltas to the log.
+  const liveSnapshots = new Map<
+    number,
+    { id: SessionId; turnId: TurnId; itemId: Item["id"]; json: string; bytes: number }
+  >();
+  let nextLive = Number.MAX_SAFE_INTEGER;
+  let snapshotBytes = 0;
+  function expire(version: number) {
+    const snapshot = liveSnapshots.get(version);
+    if (snapshot) {
+      snapshotBytes -= snapshot.bytes;
+      liveSnapshots.delete(version);
+    }
+  }
+  function release(id: SessionId) {
+    for (const [version, entry] of liveSnapshots) if (entry.id === id) expire(version);
+  }
+  function snapshot(id: SessionId, turnId: TurnId, item: Item) {
+    const json = JSON.stringify(item);
+    const bytes = Buffer.byteLength(json);
+    if (bytes <= itemLimit) return json;
+    for (const [version, entry] of liveSnapshots) {
+      if (entry.id === id && entry.turnId === turnId && entry.itemId === item.id && entry.json === json)
+        return JSON.stringify(preview(item, version, bytes));
+    }
+    for (const version of liveSnapshots.keys()) {
+      if (snapshotBytes + bytes <= 16 * 1024 * 1024) break;
+      expire(version);
+    }
+    const version = nextLive--;
+    liveSnapshots.set(version, { id, turnId, itemId: item.id, json, bytes });
+    snapshotBytes += bytes;
+    return JSON.stringify(preview(item, version, bytes));
+  }
+  const getHead = storage.prepare("SELECT * FROM sessions_history WHERE session_id=?");
+  const saveHead = storage.prepare("INSERT OR REPLACE INTO sessions_history VALUES(?,?,?,?,?)");
+  const clearTurns = storage.prepare("DELETE FROM sessions_history_turn WHERE session_id=?");
+  const clearItems = storage.prepare("DELETE FROM sessions_history_item WHERE session_id=?");
+  const putTurn = storage.prepare("INSERT INTO sessions_history_turn VALUES(?,?,?,?,?,?,?)");
+  const getTurn = storage.prepare(
+    "SELECT first_seq,turn_json,has_step FROM sessions_history_turn WHERE session_id=? AND turn_id=?",
+  );
+  const putItem = storage.prepare("INSERT OR REPLACE INTO sessions_history_item VALUES(?,?,?,?,?,?,?)");
+  const getItem = storage.prepare(
+    "SELECT first_seq FROM sessions_history_item WHERE session_id=? AND turn_id=? AND item_id=?",
+  );
+  const updateTurn = storage.prepare(
+    "UPDATE sessions_history_turn SET last_seq=?,turn_json=coalesce(?,turn_json),has_step=max(has_step,?) WHERE session_id=? AND turn_id=?",
+  );
+  const selectEvent = storage.prepare(
+    "SELECT seq,type,turn_id,created_at,body_json FROM sessions_event WHERE session_id=? AND seq=?",
+  );
+  const olderTurns = storage.prepare(
+    "SELECT * FROM sessions_history_turn WHERE session_id=? AND first_seq<? ORDER BY first_seq DESC LIMIT ?",
+  );
+  const turnEvents = storage.prepare(
+    "SELECT seq,type,turn_id,created_at,body_json FROM sessions_event WHERE session_id=? AND turn_id=? AND seq BETWEEN ? AND ? ORDER BY seq",
+  );
+  const lastItem = storage.prepare(
+    "SELECT item_id FROM sessions_history_item WHERE session_id=? AND turn_id=? ORDER BY first_seq DESC LIMIT 1",
+  );
+  const changedTurns = storage.prepare(
+    "SELECT * FROM sessions_history_turn WHERE session_id=? AND last_seq>? ORDER BY last_seq DESC LIMIT ?",
+  );
+  const items = storage.prepare(
+    "SELECT first_seq,item_id,item_json FROM sessions_history_item WHERE session_id=? AND turn_id=? AND first_seq<? ORDER BY first_seq DESC",
+  );
+  const chunk = storage.prepare(
+    "SELECT substr(full_json,?,?) AS chunk FROM sessions_history_item WHERE session_id=? AND turn_id=? AND item_id=? AND last_seq=?",
+  );
+
+  function readHead(id: SessionId, seq: number): Head | undefined {
+    const row = getHead.get(id);
+    if (!row || row.through_seq !== seq) return;
+    return {
+      seq,
+      generation: Number(row.generation),
+      count: Number(row.turn_count),
+      metadata: JSON.parse(String(row.metadata)),
+    };
+  }
+
+  function saveItem(id: SessionId, turnId: TurnId, item: Item, first: number, last: number) {
+    const json = JSON.stringify(item);
+    const bytes = Buffer.byteLength(json);
+    const large = bytes > itemLimit;
+    putItem.run(
+      id,
+      turnId,
+      item.id,
+      first,
+      last,
+      large ? JSON.stringify(preview(item, last, bytes)) : json,
+      large ? json : null,
+    );
+  }
+
+  function rebuild(id: SessionId, raw: readonly SessionEvent[] = events(id)): Head {
+    const { turns, seq, ...metadata } = foldContent(id, raw, undefined, options);
+    const generation = raw.findLast((e) => e.type === "session.rewound")?.seq ?? 0;
+    const positions = new Map<TurnId, { first: number; last: number }>();
+    for (const e of projectActiveEvents(raw)) {
+      if (e.turnId === null) continue;
+      if (e.type === "turn.started") positions.set(e.turnId, { first: e.seq, last: e.seq });
+      if (e.type !== "turn.completed" && !visibleTypes.has(e.type)) continue;
+      const turn = positions.get(e.turnId);
+      if (turn) turn.last = e.seq;
+    }
+    clearItems.run(id);
+    clearTurns.run(id);
+    for (const [ordinal, { turn, items }] of turns.entries()) {
+      const pos = positions.get(turn.id);
+      if (!pos) throw new Error(`Missing turn start ${turn.id}`);
+      const step = items.some((i) => i.type === "assistantMessage" && i.completedAt !== undefined);
+      putTurn.run(id, turn.id, pos.first, pos.last, ordinal, JSON.stringify(turn), step ? 1 : 0);
+      // Closed historical turns are immutable. Materialize their items only if a page actually visits them.
+      if (turn.status === "running") materialize(id, turn.id, pos.first, pos.last);
+    }
+    saveHead.run(id, seq, generation, turns.length, JSON.stringify(metadata));
+    return { seq, generation, count: turns.length, metadata };
+  }
+
+  function materialize(id: SessionId, turnId: TurnId, first: number, last: number) {
+    if (first === last || lastItem.get(id, turnId)) return;
+    const source = turnEvents
+      .all(id, turnId, first, last)
+      .map(({ seq, type, turn_id, created_at, body_json }) =>
+        decodeEvent(id, { seq, type, turn_id, created_at, body_json }),
+      );
+    const positions = new Map<string, { start: number; end: number }>();
+    for (const e of source) {
+      if (!visibleTypes.has(e.type) || !("itemId" in e.body)) continue;
+      const key = e.body.itemId;
+      positions.set(key, { start: positions.get(key)?.start ?? e.seq, end: e.seq });
+    }
+    const turn = foldContent(id, source).turns[0];
+    if (!turn) throw new Error(`Missing history turn ${turnId}`);
+    storage.transaction(() => {
+      for (const item of turn.items) {
+        const p = positions.get(item.id);
+        if (!p) throw new Error(`Missing item start ${item.id}`);
+        saveItem(id, turnId, item, p.start, p.end);
+      }
+    });
+  }
+
+  function at(id: SessionId, position: number): SessionEvent {
+    const row = selectEvent.get(id, position);
+    if (!row) throw new Error(`Missing session event ${id}/${position}`);
+    const { seq, type, turn_id, created_at, body_json } = row;
+    return decodeEvent(id, { seq, type, turn_id, created_at, body_json });
+  }
+
+  // Reuse the canonical fold on the two or three source events of one visible item.
+  function append(id: SessionId, h: Head, e: SessionEvent) {
+    const meta = h.metadata;
+    let pair = [e];
+    let counted = false;
+    if (e.type === "turn.started") {
+      putTurn.run(id, e.turnId, e.seq, e.seq, h.count++, JSON.stringify(startedTurn(e)), 0);
+    } else if (e.turnId !== null && (e.type === "turn.completed" || visibleTypes.has(e.type))) {
+      const turn = getTurn.get(id, e.turnId);
+      if (!turn) throw new Error(`Missing history turn ${e.turnId}`);
+      let completed: string | null = null;
+      if (e.type === "turn.completed") {
+        if (meta.markers?.at(-1)?.turnId === e.turnId) {
+          const tail = lastItem.get(id, e.turnId)?.item_id;
+          meta.markers = meta.markers.map((m) =>
+            m.turnId === e.turnId && m.afterItemId === tail ? { ...m, afterItemId: null } : m,
+          );
+        }
+        completed = JSON.stringify(completedTurn(JSON.parse(String(turn.turn_json)), e));
+      } else if ("itemId" in e.body) {
+        const existing = getItem.get(id, e.turnId, e.body.itemId);
+        const first = Number(existing?.first_seq ?? e.seq);
+        if (existing) pair = [at(id, first), e];
+        const item = foldContent(id, [at(id, Number(turn.first_seq)), ...pair]).turns[0]?.items[0];
+        if (!item) throw new Error(`Unprojectable item at ${e.seq}`);
+        saveItem(id, e.turnId, item, first, e.seq);
+      }
+      counted = turn.has_step === 1;
+      updateTurn.run(e.seq, completed, e.type === "assistant.message" ? 1 : 0, id, e.turnId);
+    }
+    if (e.type === "assistant.message" || e.type === "tool.result" || e.type === "session.renamed") {
+      const stats = foldSessionStats(pair, meta.stats);
+      if (counted && e.type === "assistant.message") stats.turns--;
+      if (hasSessionStatsActivity(stats)) meta.stats = stats;
+    }
+    if (e.type === "turn.started" || e.type === "tool.result" || e.type === "plan.adopted") {
+      const todos = foldSessionTodos([e], meta.todos);
+      if (todos) meta.todos = todos;
+      else delete meta.todos;
+    }
+    h.seq = e.seq;
+  }
+
+  function commit(id: SessionId, after: number, committed: readonly SessionEvent[]) {
+    if (!committed.length) return;
+    if (liveSnapshots.size && committed.some((e) => e.type === "turn.completed" || e.type === "session.rewound"))
+      release(id);
+    const h = readHead(id, after);
+    if (!h || committed.some((e) => e.type === "session.rewound" || e.type === "session.forked")) {
+      rebuild(id);
+      return;
+    }
+    for (const e of committed) append(id, h, e);
+    // A retry can supersede old todos and counted turns. Markers coalesce across turn and fork boundaries.
+    if (
+      committed.some(
+        (e) =>
+          e.type === "session.model_changed" ||
+          e.type === "permission.mode_changed" ||
+          e.type === "compaction.requested" ||
+          e.type === "compaction.completed" ||
+          (e.type === "turn.started" && e.body.retryOf !== undefined),
+      )
+    ) {
+      const { turns: _, seq: _seq, ...metadata } = foldContent(id, events(id), undefined, options);
+      h.metadata = metadata;
+    }
+    saveHead.run(id, h.seq, h.generation, h.count, JSON.stringify(h.metadata));
+  }
+  // Search and export may be the first reader after an upgrade. Reuse that validated
+  // log to avoid a second pass when the foreground opens the same history.
+  function projectIfMissing(id: SessionId, raw: readonly SessionEvent[]) {
+    if (!raw.length || getHead.get(id)?.through_seq === raw.at(-1)?.seq) return;
+    storage.transaction(() => rebuild(id, raw));
+  }
+
+  function current(id: SessionId): Head {
+    return readHead(id, lastSeq(id)) ?? storage.transaction(() => rebuild(id));
+  }
+
+  function page(
+    id: SessionId,
+    origin: ConnectionOrigin,
+    afterSeq?: number,
+    cursor?: SessionHistoryCursor,
+    running?: TurnId,
+    live?: ReadonlyMap<string, Item>,
+  ): SessionContent {
+    const h = current(id);
+    if (cursor && (cursor.generation !== h.generation || cursor.beforeSeq > h.seq)) stale();
+    if (afterSeq !== undefined && afterSeq < h.generation) stale();
+    const before = cursor?.beforeSeq ?? h.seq + 1;
+    const delta = afterSeq !== undefined;
+    const result: SessionContent = { seq: h.seq, turns: [], ...h.metadata };
+    const budget = (origin === "remote" ? 256 : 512) * 1024;
+    let remaining = budget - 512 - Buffer.byteLength(JSON.stringify(result));
+    const rows = delta ? changedTurns.all(id, afterSeq, maxTurns + 1) : olderTurns.all(id, before, maxTurns + 1);
+    if (delta && running && !rows.some((row) => row.turn_id === running)) {
+      const last = olderTurns.get(id, before, 1);
+      if (last?.turn_id === running) rows.push(last);
+    }
+    if (delta) rows.sort((a, b) => Number(b.first_seq) - Number(a.first_seq));
+    if (delta && rows.length > maxTurns) stale();
+    const fill = () => {
+      let boundary = before;
+      let offset = 0;
+      for (const row of rows) {
+        const turnJson = String(row.turn_json);
+        const cost = Buffer.byteLength(turnJson) + 32;
+        if (result.turns.length >= maxTurns || remaining < cost) {
+          if (delta || !result.turns.length) stale();
+          result.olderCursor = { generation: h.generation, beforeSeq: boundary };
+          break;
+        }
+        remaining -= cost;
+        const turn: Turn = JSON.parse(turnJson);
+        materialize(id, turn.id, Number(row.first_seq), Number(row.last_seq));
+        const selected: Item[] = [];
+        for (const source of items.iterate(id, turn.id, before)) {
+          const active = turn.id === running ? live?.get(String(source.item_id)) : undefined;
+          const json = active ? snapshot(id, turn.id, active) : String(source.item_json);
+          const bytes = Buffer.byteLength(json) + 1;
+          if (remaining < bytes) {
+            if (delta || (!selected.length && !result.turns.length)) stale();
+            result.olderCursor = { generation: h.generation, beforeSeq: boundary };
+            break;
+          }
+          remaining -= bytes;
+          selected.push(JSON.parse(json));
+          boundary = Number(source.first_seq);
+        }
+        if (selected.length || !result.olderCursor) {
+          result.turns.push({ turn, items: selected.reverse() });
+          offset = Number(row.ordinal);
+        }
+        if (result.olderCursor) break;
+        boundary = Number(row.first_seq);
+      }
+      result.turns.reverse();
+      if (!delta && offset > 0) result.turnOffset = offset;
+      return result;
+    };
+    // A page of legacy turns needs at most one write transaction, warm pages are read-only.
+    const needsItems = rows.some((row) => row.first_seq !== row.last_seq && !lastItem.get(id, String(row.turn_id)));
+    return needsItems ? storage.transaction(fill) : fill();
+  }
+
+  // SQLite substr counts Unicode code points, so a boundary cannot bisect an emoji.
+  function readItem({ sessionId, turnId, itemId, version, offset }: ParamsOf<"session/readItem">) {
+    const size = 16384;
+    const active = liveSnapshots.get(version);
+    if (active) {
+      if (
+        active.id !== sessionId ||
+        active.turnId !== turnId ||
+        active.itemId !== itemId ||
+        offset >= active.json.length
+      )
+        stale();
+      let end = Math.min(offset + size, active.json.length);
+      if (end < active.json.length && /[\uD800-\uDBFF]/.test(active.json.charAt(end - 1))) end--;
+      return { chunk: active.json.slice(offset, end), nextOffset: end === active.json.length ? null : end };
+    }
+    const value = chunk.get(offset + 1, size + 1, sessionId, turnId, itemId, version)?.chunk;
+    if (typeof value !== "string" || !value) stale();
+    const points = Array.from(value);
+    return points.length > size
+      ? { chunk: points.slice(0, size).join(""), nextOffset: offset + size }
+      : { chunk: value, nextOffset: null };
+  }
+  return {
+    commit,
+    projectIfMissing,
+    release,
+    page,
+    readItem,
+    stats: (id: SessionId) => current(id).metadata.stats ?? createEmptySessionStats(),
+  };
+}

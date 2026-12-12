@@ -45,6 +45,7 @@ import {
   thinkingDisplaySchema,
 } from "./settings.ts";
 import { CHAT_SETTINGS_CHILDREN, MAIN_CHILDREN } from "./slots.ts";
+import { cachedThumbnails } from "./thumbnails.ts";
 import { createConversationViewStore } from "./view-store.ts";
 
 export type { ConversationComposerProps, ConversationItemProps, ConversationTurnFooterProps } from "./slots.ts";
@@ -77,6 +78,19 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const performanceUsage = settings.source(PERFORMANCE_USAGE_KEY);
 
   const store = createConversationViewStore();
+  const thumbnails = cachedThumbnails((resourceId, maxDimension) =>
+    host
+      .request("resource/readImageDataUrl", {
+        resourceId,
+        ...(maxDimension === undefined ? {} : { maxDimension }),
+      })
+      .then(
+        (result) => result.dataUrl,
+        () => null,
+      ),
+  );
+  ctx.effect(() => thumbnails.clear);
+  host.onNotification("session/removed", () => thumbnails.clear());
   let composerService: ComposerService | undefined;
   const canInsertSuggestion = createStore(false);
   ctx.plugin({
@@ -92,6 +106,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     },
   });
   const actions = createConversationActions({
+    followOwnTurn: (sessionId, turnId) => sessions.followOwnTurn(sessionId, turnId),
     request: (method, params) => host.request(method, params),
     store,
     current: () => sessions.currentSource.getSnapshot(),
@@ -253,6 +268,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onDelete: (sessionId) => void ctx.commands.run("sessions.delete", { sessionId }),
         onNewSession: openNew,
         onReloadSessions: () => void sessions.reload(),
+        onReadOlder: (sessionId) => sessions.readOlder(sessionId),
+        onReadItem: (sessionId, turnId, itemId) => sessions.readItem(sessionId, turnId, itemId),
         onResubscribe: (sessionId) => sessions.resubscribe(sessionId),
         onRetry: (sessionId, turnId) => void actions.retry(sessionId, turnId),
         onFork: (sessionId, turnId) => void actions.fork(sessionId, turnId, "after"),
@@ -318,16 +335,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onEdit: (sessionId, turnId, itemId, text, attachments) =>
           actions.edit(sessionId, turnId, itemId, text, attachments),
         onRewrite: (sessionId, turnId) => void actions.fork(sessionId, turnId, "before"),
-        onReadImageDataUrl: (resourceId, maxDimension) =>
-          host
-            .request("resource/readImageDataUrl", {
-              resourceId,
-              ...(maxDimension === undefined ? {} : { maxDimension }),
-            })
-            .then(
-              (res) => res.dataUrl,
-              () => null,
-            ),
+        onReadImageDataUrl: thumbnails.load,
         onReadResourceText: (resourceId, offsetBytes, maxBytes) =>
           host.request("resource/readText", { resourceId, offsetBytes, maxBytes }).catch(() => null),
       }),
@@ -435,6 +443,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           await innerSubagents.reload();
           return res.stoppedCount;
         },
+        onReadOlder: (sessionId) => sessions.readOlder(sessionId),
+        onReadItem: (sessionId, turnId, itemId) => sessions.readItem(sessionId, turnId, itemId),
         onResubscribe: (sessionId) => innerSessions.resubscribe(sessionId),
         onRetry: (sessionId, turnId) => void actions.retry(sessionId, turnId),
         onFork: (sessionId, turnId) => void actions.fork(sessionId, turnId, "after"),

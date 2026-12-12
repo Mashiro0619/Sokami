@@ -64,6 +64,7 @@ import {
   userMessageItem,
 } from "./fold-events.ts";
 import { findLatestBalancedPrefixSeq } from "./fork.ts";
+import { notifyHistoryItem } from "./history.ts";
 import {
   type AssistantMessageItem,
   type CacheBreakDiagnostic,
@@ -78,7 +79,7 @@ import {
   type UserAttachment,
   type UserMessageDelivery,
 } from "./protocol.ts";
-import { foldSessionStats, hasSessionStatsActivity } from "./stats.ts";
+import { hasSessionStatsActivity } from "./stats.ts";
 import { queuedMessageMatchesVersion, queuedMessageVersionKey, type SessionStore } from "./store.ts";
 import { localDate, renderSystemPrompt, SYSTEM_PROMPT_VERSION } from "./system-prompt.ts";
 
@@ -1232,10 +1233,10 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     rpc.notifyTopic(topic, "turn/started", { sessionId, seq: saved.started.seq, turn });
     if (saved.user !== undefined) {
       const userItem = userMessageItem(saved.user);
-      rpc.notifyTopic(topic, "item/started", { sessionId, seq: saved.user.seq, turnId, item: userItem });
-      rpc.notifyTopic(topic, "item/completed", { sessionId, seq: saved.user.seq, turnId, item: userItem });
+      notifyHistoryItem(rpc, topic, "item/started", { sessionId, seq: saved.user.seq, turnId, item: userItem });
+      notifyHistoryItem(rpc, topic, "item/completed", { sessionId, seq: saved.user.seq, turnId, item: userItem });
     }
-    rpc.notifyTopic(topic, "item/started", { sessionId, seq: saved.step.seq, turnId, item });
+    notifyHistoryItem(rpc, topic, "item/started", { sessionId, seq: saved.step.seq, turnId, item });
     rpc.notify("session/updated", { session: summaryOf(written.summary) });
     if (retryOf !== undefined) {
       emitSessionStats(sessionId);
@@ -1384,7 +1385,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       );
       const callItem = startedToolCallItem(writtenCall.result);
       entry.runningTools.set(callItem.id, callItem);
-      rpc.notifyTopic(topic, "item/started", { sessionId, seq: writtenCall.result.seq, turnId, item: callItem });
+      notifyHistoryItem(rpc, topic, "item/started", { sessionId, seq: writtenCall.result.seq, turnId, item: callItem });
 
       if (call.argumentsError !== undefined) {
         return {
@@ -1522,7 +1523,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
         }),
       );
       const completed = completedToolCallItem(item, writtenResult.result);
-      rpc.notifyTopic(topic, "item/completed", {
+      notifyHistoryItem(rpc, topic, "item/completed", {
         sessionId,
         seq: writtenResult.result.seq,
         turnId,
@@ -1610,8 +1611,8 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
         return { c, r };
       });
       const item = startedToolCallItem(written.result.c);
-      rpc.notifyTopic(topic, "item/started", { sessionId, seq: written.result.c.seq, turnId, item });
-      rpc.notifyTopic(topic, "item/completed", {
+      notifyHistoryItem(rpc, topic, "item/started", { sessionId, seq: written.result.c.seq, turnId, item });
+      notifyHistoryItem(rpc, topic, "item/completed", {
         sessionId,
         seq: written.result.r.seq,
         turnId,
@@ -1891,8 +1892,18 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
 
       for (const evt of drained.result) {
         const userItem = userMessageItem(evt);
-        rpc.notifyTopic(topic, "item/started", { sessionId: entry.sessionId, seq: evt.seq, turnId, item: userItem });
-        rpc.notifyTopic(topic, "item/completed", { sessionId: entry.sessionId, seq: evt.seq, turnId, item: userItem });
+        notifyHistoryItem(rpc, topic, "item/started", {
+          sessionId: entry.sessionId,
+          seq: evt.seq,
+          turnId,
+          item: userItem,
+        });
+        notifyHistoryItem(rpc, topic, "item/completed", {
+          sessionId: entry.sessionId,
+          seq: evt.seq,
+          turnId,
+          item: userItem,
+        });
       }
       for (const msg of drained.steers) {
         const verdict = verdictCache.get(queuedMessageVersionKey(msg));
@@ -1917,7 +1928,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
 
   /** Broadcasts authoritative whole-log session telemetry after settled steps, tools, retries, or turn completion. */
   function emitSessionStats(sessionId: SessionId): void {
-    const stats = foldSessionStats(store.events(sessionId));
+    const stats = store.history.stats(sessionId);
     if (hasSessionStatsActivity(stats)) {
       rpc.notifyTopic(sessionTopic(sessionId), "session/statsUpdated", { sessionId, stats });
     }
@@ -2202,7 +2213,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     entry.steerPreempted = false;
     const stepSignal = AbortSignal.any([entry.controller.signal, entry.stepController.signal]);
     entry.inStreamingStep = true;
-    rpc.notifyTopic(sessionTopic(sessionId), "item/started", {
+    notifyHistoryItem(rpc, sessionTopic(sessionId), "item/started", {
       sessionId,
       seq: written.result.seq,
       turnId,
@@ -2294,7 +2305,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       }),
     );
     if (opts.flushPostBatch) flushPostBatchQueue(entry);
-    rpc.notifyTopic(sessionTopic(entry.sessionId), "item/completed", {
+    notifyHistoryItem(rpc, sessionTopic(entry.sessionId), "item/completed", {
       sessionId: entry.sessionId,
       seq: written.result.seq,
       turnId: entry.turn.id,
@@ -2416,7 +2427,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     const topic = sessionTopic(sessionId);
     if (message !== undefined) {
       const item = completedAssistantItem(entry.item, message);
-      rpc.notifyTopic(topic, "item/completed", { sessionId, seq: message.seq, turnId, item });
+      notifyHistoryItem(rpc, topic, "item/completed", { sessionId, seq: message.seq, turnId, item });
     }
     const turn = completedTurn(entry.turn, completed);
     rpc.notifyTopic(topic, "turn/completed", { sessionId, seq: completed.seq, turn });

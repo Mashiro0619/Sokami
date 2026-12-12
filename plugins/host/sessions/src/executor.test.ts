@@ -32,6 +32,7 @@ import { worktreeOwnership } from "./migrations/0008-worktree-ownership.ts";
 import { draftRevision } from "./migrations/0009-draft-revision.ts";
 import { draftQuotes } from "./migrations/0010-draft-quotes.ts";
 import { recoveryIndex } from "./migrations/0011-recovery-index.ts";
+import { historyPages } from "./migrations/0012-history-pages.ts";
 import { type SessionExecutorRef, TurnErrorCode } from "./protocol.ts";
 import { recoverTurns } from "./recover-turns.ts";
 import { createTurnRunner } from "./run-turn.ts";
@@ -74,6 +75,7 @@ async function createTestSessions(t: test.TestContext) {
     draftRevision,
     draftQuotes,
     recoveryIndex,
+    historyPages,
   ]);
   const store = createSessionStore(ctx.storage);
   const topicNotes: Array<{ method: string; params: unknown }> = [];

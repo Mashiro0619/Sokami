@@ -61,6 +61,7 @@ import com.mashiro.sokami.core.BackendKind
 import com.mashiro.sokami.core.ConnectionPhase
 import androidx.compose.material3.TextButton
 import com.mashiro.sokami.ui.navigation.MessageSearchUiState
+import com.mashiro.sokami.core.SearchHit
 import com.mashiro.sokami.core.SessionSummary
 import com.mashiro.sokami.core.TurnStatus
 import com.mashiro.sokami.ui.R
@@ -129,7 +130,7 @@ fun ExpressiveSessionDrawer(
     onSwitchBackend: (BackendKind) -> Unit,
     onSearchQueryChanged: (String) -> Unit,
     onNewSession: () -> Unit,
-    onSelectSession: (sessionId: String, jumpTurnId: String?) -> Unit,
+    onSelectSession: (sessionId: String, hit: SearchHit?) -> Unit,
     onPinSession: (sessionId: String, pinned: Boolean) -> Unit,
     onArchiveSession: (sessionId: String) -> Unit,
     onRenameSession: (SessionSummary, String) -> Unit,
@@ -308,7 +309,7 @@ fun ExpressiveSessionDrawer(
                                 Surface(
                                     onClick = {
                                         haptics.click()
-                                        onSelectSession(hit.sessionId, hit.turnId)
+                                        onSelectSession(hit.sessionId, hit.takeIf { it.turnId != null })
                                     },
                                     interactionSource = hitInteraction,
                                     shape = RoundedCornerShape(16.dp),

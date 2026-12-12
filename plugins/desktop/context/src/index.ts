@@ -47,19 +47,39 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   let disposed = false;
   let promptSeq = 0;
   const inspectionSeqBySession = new Map<SessionId, number>();
+  const usageSeq = new Map<SessionId, number>();
+  const scheduled = new Map<SessionId, ReturnType<typeof setTimeout>>();
+  const cancelScheduled = (sessionId: SessionId) => {
+    const timer = scheduled.get(sessionId);
+    if (timer !== undefined) clearTimeout(timer);
+    scheduled.delete(sessionId);
+  };
+  const visibleSeq = (sessionId: SessionId) => {
+    const panes = sessions.panesSource.getSnapshot();
+    const view = [panes.primary.view, panes.secondary?.view, panes.aside?.view].find(
+      (entry) => entry?.sessionId === sessionId,
+    );
+    return view?.status === "ready" ? view.seq : undefined;
+  };
   ctx.effect(() => () => {
     disposed = true;
     inspectionSeqBySession.clear();
+    usageSeq.clear();
+    for (const timer of scheduled.values()) clearTimeout(timer);
+    scheduled.clear();
   });
 
   const fetchInspection = async (sessionId: SessionId): Promise<void> => {
     if (disposed || host.connection.getSnapshot().state !== "connected") return;
+    cancelScheduled(sessionId);
+    const revision = visibleSeq(sessionId);
     const seq = (inspectionSeqBySession.get(sessionId) ?? 0) + 1;
     inspectionSeqBySession.set(sessionId, seq);
     store.actions.setLoadingInspection(sessionId, true);
     try {
       const inspection = await host.request("session/inspectContext", { sessionId });
       if (disposed || inspectionSeqBySession.get(sessionId) !== seq) return;
+      if (revision !== undefined && revision === visibleSeq(sessionId)) usageSeq.set(sessionId, revision);
       store.actions.setInspection(sessionId, inspection);
     } catch (error) {
       if (!disposed && inspectionSeqBySession.get(sessionId) === seq) {
@@ -110,11 +130,30 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     return ids;
   };
 
+  // Context inspection also constructs the model input. Keep it off the path to
+  // the first history page, coalesce short visits, and reuse unchanged usage.
+  const scheduleUsage = (sessionId: SessionId) => {
+    if (scheduled.has(sessionId)) return;
+    scheduled.set(
+      sessionId,
+      setTimeout(() => {
+        scheduled.delete(sessionId);
+        const revision = visibleSeq(sessionId);
+        if (disposed || revision === undefined || usageSeq.get(sessionId) === revision) return;
+        void fetchInspection(sessionId).catch(() => {});
+      }, 600),
+    );
+  };
+
   host.onNotification("session/contextUsage", ({ sessionId, usage }) => {
+    cancelScheduled(sessionId);
+    const revision = visibleSeq(sessionId);
+    if (revision !== undefined) usageSeq.set(sessionId, revision);
     store.actions.setUsage(sessionId, usage);
   });
 
   host.onNotification("prompt/updated", () => {
+    usageSeq.clear();
     for (const sid of visibleSessionIds()) {
       void fetchInspection(sid).catch(() => {});
     }
@@ -132,21 +171,22 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     const next = resolveActiveProject();
     if (activeProjectStore.getSnapshot() !== next) activeProjectStore.set(next);
   };
-  let prevVisibleIds = new Set<SessionId>(visibleSessionIds());
+  let prevVisibleIds = new Set<SessionId>();
+  let previousActive = sessions.current;
   ctx.effect(() =>
     sessions.panesSource.subscribe(() => {
       syncActiveProject();
       const nextIds = visibleSessionIds();
-      for (const sid of nextIds) {
-        if (!prevVisibleIds.has(sid)) {
-          void fetchInspection(sid).catch(() => {});
-        }
-      }
-      prevVisibleIds = new Set(nextIds);
+      for (const sid of prevVisibleIds) if (!nextIds.includes(sid)) cancelScheduled(sid);
+      for (const sid of nextIds) if (!prevVisibleIds.has(sid) && visibleSeq(sid) !== undefined) scheduleUsage(sid);
+      prevVisibleIds = new Set(nextIds.filter((sid) => visibleSeq(sid) !== undefined));
       const current = sessions.currentSource.getSnapshot().current;
+      if (current === previousActive) return;
+      previousActive = current;
       if (current?.kind === "session") {
         if (store.getSnapshot().inspectorOpen) {
           store.actions.openInspector(current.sessionId);
+          void fetchInspection(current.sessionId).catch(() => {});
         }
       } else if (store.getSnapshot().inspectorOpen) {
         store.actions.closeInspector();
@@ -160,15 +200,16 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       () => sessions.list().map((s) => s.id),
       (id) => {
         inspectionSeqBySession.set(id, (inspectionSeqBySession.get(id) ?? 0) + 1);
+        cancelScheduled(id);
+        usageSeq.delete(id);
         store.actions.dropSession(id);
       },
     ),
   );
 
   host.onConnected(() => {
-    for (const sid of visibleSessionIds()) {
-      void fetchInspection(sid).catch(() => {});
-    }
+    usageSeq.clear();
+    for (const sid of visibleSessionIds()) scheduleUsage(sid);
     void reloadPrompts(resolveActiveProject());
   });
 

@@ -109,7 +109,10 @@ function SessionView({
         : main.renderSlot("workbench.main.actions", { group: actionsGroup });
 
   return (
-    <MessageScrollerProvider autoScroll scrollEdgeThreshold={SCROLL_EDGE_THRESHOLD} defaultScrollPosition="end">
+    <MessageScrollerProvider
+      scrollEdgeThreshold={SCROLL_EDGE_THRESHOLD}
+      defaultScrollPosition={savedScroll?.following === false ? "start" : "end"}
+    >
       <div className="flex min-h-0 flex-1 flex-col">
         <SessionHeader
           sessionId={sessionId}
@@ -139,6 +142,9 @@ function SessionView({
             <Transcript
               sessionId={sessionId}
               turns={view.turns}
+              history={view}
+              onReadOlder={main.onReadOlder}
+              onReadItem={main.onReadItem}
               {...(view.compactions === undefined ? {} : { compactions: view.compactions })}
               {...(view.markers === undefined ? {} : { markers: view.markers })}
               connected={connected}

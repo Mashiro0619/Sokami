@@ -24,6 +24,7 @@ import com.mashiro.sokami.core.ReasoningLevel
 import com.mashiro.sokami.core.RemoteConnectionSnapshot
 import com.mashiro.sokami.core.SessionContextUsage
 import com.mashiro.sokami.core.SessionMarker
+import com.mashiro.sokami.core.SessionHistoryCursor
 import com.mashiro.sokami.core.SessionSummary
 import com.mashiro.sokami.core.SessionTodoState
 import com.mashiro.sokami.core.SkillEntry
@@ -92,6 +93,7 @@ data class ChatBodyUiState(
     val activeSession: SessionSummary? = null,
     val hasSessionContent: Boolean = false,
     val turns: List<TurnEntry> = emptyList(),
+    val olderCursor: SessionHistoryCursor? = null,
     val todos: SessionTodoState? = null,
     val fileBatches: List<FileOpBatch> = emptyList(),
     val compactions: List<CompactionCheckpoint> = emptyList(),
@@ -173,6 +175,7 @@ internal fun BackendUiState.toChatBodySlice(): ChatBodyUiState {
         activeSession = ses,
         hasSessionContent = ses != null && !c?.turns.isNullOrEmpty(),
         turns = c?.turns.orEmpty(),
+        olderCursor = c?.olderCursor,
         todos = c?.todos,
         fileBatches = fileBatches,
         compactions = c?.compactions.orEmpty(),

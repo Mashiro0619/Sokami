@@ -36,6 +36,7 @@ import com.mashiro.sokami.core.SessionChangeDiff
 import com.mashiro.sokami.core.SessionChangeFile
 import com.mashiro.sokami.core.SessionDiffHunk
 import com.mashiro.sokami.core.SessionContent
+import com.mashiro.sokami.core.SessionHistoryCursor
 import com.mashiro.sokami.core.SessionContextUsage
 import com.mashiro.sokami.core.SessionMarker
 import com.mashiro.sokami.core.SessionReducer
@@ -219,6 +220,13 @@ object RemoteProtocolCodec {
         return SessionContent(
             seq = seq,
             turns = turns,
+            olderCursor = obj.obj("olderCursor")?.let {
+                SessionHistoryCursor(
+                    generation = requireNotNull(it.lng("generation")).also { value -> require(value >= 0L) },
+                    beforeSeq = requireNotNull(it.lng("beforeSeq")).also { value -> require(value > 0L) },
+                )
+            },
+            subscriptionCursor = obj.lng("subscriptionCursor"),
             todos = todos,
             compactions = compactions,
             markers = markers,
@@ -245,6 +253,15 @@ object RemoteProtocolCodec {
         val type = obj.str("type") ?: "unknown"
         val id = obj.str("id") ?: "unknown_${unknownSeq.incrementAndGet()}"
         val startedAt = obj.lng("startedAt") ?: 0L
+        obj.obj("deferred")?.let { ref ->
+            val preview = obj.str("text") ?: obj.str("outputPreview") ?: obj.str("outputText") ?: obj.str("markdown")
+                ?: obj.str("title") ?: obj.arr("blocks")?.firstNotNullOfOrNull { (it as? JsonObject)?.str("text") }
+                ?: obj.arr("content")?.firstNotNullOfOrNull { (it as? JsonObject)?.str("text") }
+            return ConversationItem.Deferred(
+                id, startedAt, type, preview.orEmpty().take(1024), requireNotNull(ref.lng("version")),
+                requireNotNull(ref.lng("bytes")).also { require(it > 0L) },
+            )
+        }
         return when (type) {
             "userMessage", "user_message" -> {
                 val rawAtts = obj.arr("attachments")

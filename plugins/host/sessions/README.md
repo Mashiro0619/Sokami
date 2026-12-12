@@ -42,7 +42,7 @@ interface SessionService {
   delete(sessionId: SessionId): Promise<void>;
 
   // 会话内容
-  subscribe(connection: ConnectionId, sessionId: SessionId, afterSeq?: number): SessionContent;
+  subscribe(connection: ConnectionId, sessionId: SessionId, afterSeq?: number, origin?: ConnectionOrigin): SessionContent;
   unsubscribe(connection: ConnectionId, sessionId: SessionId): void;
 
   // 轮次
@@ -64,7 +64,7 @@ interface SessionService {
 | `setModel(sessionId, modelId, reasoning, protocol?)` | `session/setModel` | 改会话选定的模型、思考强度与显式线协议（`protocol` 省略时视为 `null`，即跟随模型默认）。三项都没变时不写库，原样返回摘要。轮次运行中可以调用，进行中的请求不受影响 | `session.not_found`；`model.not_found`；`-32602`（同 `create`） | 有变化时：追加 `session.model_changed`，更新摘要，通知 `session/updated` |
 | `fork(sessionId, turnId, cut, options?)` | `session/fork` | 在一个轮次处分叉出一个新会话，返回新会话的摘要。过程见[分叉](#分叉) | `session.not_found`；`turn.not_found`；`turn.not_ended`：`cut` 为 `after` 而这个轮次还没有结束 | 一个事务：把来源的事件复制到新会话名下，追加 `session.forked` 以及带过来的标题与选择，插入摘要行，`cut` 为 `before` 时写入草稿；发出 `sessions/created(targetId, { origin, sourceSessionId })` 供 `permissions` 夹紧分叉与远端模式。通知 `session/updated`（新会话）。来源的行不变 |
 | `delete(sessionId)` | `session/delete` | 删除会话的全部数据，过程见[删除](#删除)。兑现时数据已经删除、通知已经发出 | `session.not_found`；结束事务或删除事务失败时以那个错误拒绝 | 停止运行中的轮次与标题请求；一个事务删除事件、摘要、草稿；通知 `session/removed`；清掉这个 `topic` 上的订阅 |
-| `subscribe(connection, sessionId, afterSeq?)` | `session/subscribe` | 让这条连接订阅 `topic` `session:<会话 ID>`，返回[会话内容](#会话内容的读出) | `session.not_found`；`-32602`：`afterSeq` 大于这个会话最后一条事件的 `seq`。失败时不登记订阅 | `ctx.rpc.subscribe(connection, topic)`。不写库，不发通知 |
+| `subscribe(connection, sessionId, afterSeq?)` | `session/subscribe` | 让这条连接订阅 `topic` `session:<会话 ID>`，返回[会话内容](#会话内容的读出) | `session.not_found`；`-32602`：`afterSeq` 大于这个会话最后一条事件的 `seq`。失败时不登记订阅 | `ctx.rpc.subscribe(connection, topic)`。旧库可能补建投影，不发通知 |
 | `unsubscribe(connection, sessionId)` | `session/unsubscribe` | 取消订阅。连接没有订阅它、会话已经不存在时也成功 | 不失败 | `ctx.rpc.unsubscribe(connection, topic)` |
 | `startTurn(sessionId, input)` | `turn/start` | 发送一条消息，返回新轮次的 ID。过程见[发送与重试](#发送与重试) | `session.not_found`、`turn.already_running`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported` | 发送事务；通知；开始模型请求 |
 | `retryTurn(sessionId, turnId, selection?)` | `turn/retry` | 末轮追加新尝试，历史轮次自动分叉，返回目标会话和轮次 ID | `session.not_found`、`turn.not_found`、`turn.already_running`、`turn.not_retryable`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported` | 同 `startTurn` |
@@ -93,10 +93,10 @@ interface SessionService {
 
 ### 会话内容的读出
 
-`subscribe()` 在一个同步步骤里依次：检查会话存在；检查 `afterSeq`；按主键读出这个会话的全部事件，折叠成轮次与条目（[从事件到摘要与内容](#从事件到摘要与内容)），生成 `SessionContent`；最后调用 `ctx.rpc.subscribe()`。登记放在最后，所以读出失败时同样不登记订阅。
+`subscribe()` 同步核对会话和水位，从 `sessions_history`、`sessions_history_turn`、`sessions_history_item` 读取已提交的页，叠加运行中的内容后登记订阅。事件、摘要和投影同事务写入。旧库首次读取或投影过期时按会话重建轮次与统计，再按页填充已结束的条目。会话删除同步释放投影。
 
 - `seq` 是这个会话最后一条事件的序号。
-- 不带 `afterSeq` 时 `turns` 是全部轮次；带 `afterSeq` 时只留下有序号大于它的事件的轮次，以及运行中的轮次。每个轮次都带着它的全部条目。
+- [订阅与回读](../../../docs/subsystems/protocol.md#订阅一个会话)规定首屏预算、轮内切页、条目版本、订阅进度和失效后的重同步。
 - 运行中的轮次的助手消息条目取自内存（[运行中的轮次](#运行中的轮次)）：`blocks` 是到此刻为止折叠出的内容，没有 `completedAt`、`outcome`。
 - 会话有 `session.forked` 事件时带 `forkedFrom`：最后一条的 `body.from`，加上 `inheritedTurns`，即这条事件之前开始的轮次数。带不带 `afterSeq` 它都在，值相同。
 - 会话有已落库的模型步骤、工具调用、上下文压缩、自动标题或 Guardian 自动审查用量时，响应附带全会话统计 `stats: SessionStats`（由纯函数 `foldSessionStats` 折叠完整事件日志得到，带不带 `afterSeq` 均覆盖整条会话）：统计有效轮次、总步数、LLM/工具累计耗时、TTFT 与解码阶段速率（`decodeMs` / `decodeTokens`）及历史无 `timing` 步骤的回退计量，并将主对话用量 `usage` 与压缩/自动标题/Guardian 自动审查产生的辅助用量 `auxiliaryUsage` 严格隔离。
@@ -264,7 +264,9 @@ interface RunningTurn {
 | `session/compact` | 桌面 `context` / 远程 | `{ sessionId, instructions? }` | `{ compaction: CompactionEntry }` | `session.not_found`、`turn.already_running`、`session.compaction_running`、`permission.forbidden`（远端外部执行器） | `session/compactionUpdated`、`session/contextUsage`、`session/statsUpdated` | 否 |
 | `session/refreshPrompt` | 桌面 `context` / 远程 | `{ sessionId }` | `{ revision, updated }` | `session.not_found`、`turn.already_running`、`session.compaction_running`、`permission.forbidden`（远端外部执行器） | 有变化时追加 `system.snapshot`/`tools.declared` 并推 `session/contextUsage` | 否 |
 | `session/delete` | 桌面 `sessions` / 远程 | `{ sessionId }` | `{}` | `session.not_found` | 有运行中的轮次时先是它的 `item/completed`、`turn/completed`、`session/updated`；最后 `session/removed` | 否 |
-| `session/subscribe` | 桌面 `sessions` / 远程 | `{ sessionId, afterSeq? }` | `SessionContent`，即 `{ seq, turns: [{ turn, items }], forkedFrom?, compactions?, markers?, stats?, todos? }` | `session.not_found`（`afterSeq` 越界或跨越 `session.rewound` 时返回 `-32602` 要求全量重同步） | 无 | 否 |
+| `session/subscribe` | 桌面及远程 | `{ sessionId, afterSeq? }` | `SessionContent`，含订阅水位、最近一页或有变化的轮次 | `session.not_found`、`session.history_stale`、越界 `-32602` | 无 | 否 |
+| `session/readPage` | 桌面及远程 | `{ sessionId, cursor }` | 更早一页，可能与当前页共享一轮 | `session.not_found`、`session.history_stale` | 无 | 否 |
+| `session/readItem` | 桌面及远程 | `{ sessionId, turnId, itemId, version, offset }` | `{ chunk, nextOffset }` | `session.not_found`、`session.history_stale` | 无 | 否 |
 | `session/unsubscribe` | 桌面 `sessions` / 远程 | `{ sessionId }` | `{}` | — | 无 | 否 |
 | `turn/start` | 桌面 `composer` / 远程 | `{ sessionId, input: { text, attachments? } }` | `{ turnId }` | `session.not_found`、`turn.already_running`、`turn.executor_unavailable`、`turn.model_unavailable`、`turn.protocol_unsupported`、`turn.reasoning_unsupported`、`permission.forbidden`（远端外部执行器） | [时序表](#一个轮次的时序)的全部通知（外部执行器轮次发射 `executor.*` 增量与条目），前五条先于响应 | 否 |
 | `turn/interrupt` | 桌面 `composer` / 远程 | `{ sessionId, turnId }` | `{}` | `session.not_found`、`turn.not_found`、`turn.not_running` | 时序表的后三条，先于响应 | 否 |
@@ -369,7 +371,7 @@ export type TurnErrorCode = (typeof TurnErrorCode)[keyof typeof TurnErrorCode];
 
 - `topic` 是 `session:<会话 ID>`。`notify` 发给所有完成握手的连接，`notifyTopic` 发给订阅了这个 `topic` 的连接。
 - `seq` 是这条通知对应的那条事件的序号（[通知与事件的对应](../../../docs/subsystems/sessions.md#通知与事件的对应)）。
-- 通知里的 `turn`、`item` 与之后订阅响应里的同一个对象逐字段相同：两者出自同一个折叠函数。助手消息的 `item/started` 带 `request`，`blocks` 为空；`item/completed` 带完整的条目（且不含运行态的 `retrying`）。
+- 通知里的 `turn`、`item` 与之后订阅响应里的同一个对象逐字段相同：两者出自同一个折叠函数。助手消息的 `item/started` 带 `request`，`blocks` 为空；`item/completed` 确认条目终态，不含运行态的 `retrying`。大条目携带 `deferred`，按版本分块读取。运行中重订阅的超大正文使用内存快照，完成、回退、会话删除或缓存淘汰使该临时版本失效。
 - `session/updated` 在摘要行变化之后发出，另有一种情况不写库：项目被移除（[事件](#事件)）。
 
 ### 一个轮次的时序
@@ -600,7 +602,7 @@ You write titles for conversations in Sokami, a desktop AI assistant app. The us
 
 ## 限制与后续
 
-- 每次发送、重试、订阅都读出并折叠这个会话的全部事件，内存里不缓存已落库的内容。会话很长时这几个操作的耗时随之增长：一万条事件、17.7 MB 正文的会话每次约 0.12 到 0.15 秒（[会话事件存 SQLite](../../../.agents/notes/implemented/architecture/2026-11-16-session-events-in-sqlite.md#验证)）。订阅的响应不分页。
+- 首次升级、历史回退或投影被清除时，需要重读受影响会话。通常的查看和续订从持久化投影取页。模型输入、导出、重试及部分元数据重算仍会读取历史。
 - 不合并 `item/delta`：模型每给出一段增量，每个订阅的连接收到一条通知。
 - 不压缩上下文，不估算长度；输入超过模型容量时轮次以 `model.context_overflow` 失败。
 - 编辑通过 `itemId` 锁定原消息，从它之前的历史[分叉](#分叉)，沿用当前工作区。插话分叉只继承该条插话前工具调用和结果已配对的部分。重试较早的轮次同样分叉；末轮重试保留旧尝试。客户端根据返回的会话 ID 定位结果。

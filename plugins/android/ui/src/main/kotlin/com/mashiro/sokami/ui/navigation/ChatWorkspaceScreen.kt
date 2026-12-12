@@ -69,7 +69,9 @@ import com.mashiro.sokami.core.ConnectionPhase
 import com.mashiro.sokami.core.PermissionMode
 import com.mashiro.sokami.core.QueueMode
 import com.mashiro.sokami.core.ReasoningLevel
+import com.mashiro.sokami.core.SearchHit
 import com.mashiro.sokami.core.SessionBackend
+import com.mashiro.sokami.core.SessionHistoryReader
 import com.mashiro.sokami.ui.R
 import com.mashiro.sokami.ui.chat.BuiltinSlashCommand
 import com.mashiro.sokami.ui.chat.ChatExpressiveTopBar
@@ -110,8 +112,8 @@ internal fun ChatWorkspaceScreen(
     pendingNewSession: PendingNewSessionDraft,
     composerTextState: TextFieldState,
     snackbarHostState: SnackbarHostState,
-    scrollToTurnId: String?,
-    onScrolledToTurn: () -> Unit,
+    scrollToHit: SearchHit?,
+    onScrolledToHit: () -> Unit,
     isVoiceListening: Boolean,
     vdPreviewFramePng: ByteArray?,
     forkedToast: String,
@@ -235,8 +237,8 @@ internal fun ChatWorkspaceScreen(
                         activeBackend = activeBackend,
                         pendingNewSession = pendingNewSession,
                         snackbarHostState = snackbarHostState,
-                        scrollToTurnId = scrollToTurnId,
-                        onScrolledToTurn = onScrolledToTurn,
+                        scrollToHit = scrollToHit,
+                        onScrolledToHit = onScrolledToHit,
                         forkedToast = forkedToast,
                         onSwitchBackend = onSwitchBackend,
                         onQuickPrompt = { prompt -> onSend(prompt, null) },
@@ -319,6 +321,7 @@ private data class ChatBannerSlice(
     val retrySec: Int?,
     val isOfflineCache: Boolean,
     val ready: Boolean,
+    val failedSessionId: String?,
 )
 
 @Composable
@@ -330,15 +333,14 @@ private fun ChatBannersSliceSlot(
 ) {
     val semantic = LocalSokamiColors.current
     val haptics = LocalSokamiHaptics.current
-    val sliceFlow = remember(activeBackend) {
-        activeBackend.state.map {
-            ChatBannerSlice(it.bannerError, it.connection?.phase, it.connection?.retryInSeconds, it.isOfflineCache, it.ready)
-        }.distinctUntilChanged()
-    }
+    val scope = rememberCoroutineScope()
+    fun bannerSlice(state: com.mashiro.sokami.core.BackendUiState) = ChatBannerSlice(
+        state.bannerError, state.connection?.phase, state.connection?.retryInSeconds, state.isOfflineCache, state.ready,
+        state.activeSessionId?.takeIf { state.sessionLoadError != null },
+    )
+    val sliceFlow = remember(activeBackend) { activeBackend.state.map { bannerSlice(it) }.distinctUntilChanged() }
     val banner by sliceFlow.collectAsStateWithLifecycle(
-        initialValue = activeBackend.state.value.let {
-            ChatBannerSlice(it.bannerError, it.connection?.phase, it.connection?.retryInSeconds, it.isOfflineCache, it.ready)
-        },
+        initialValue = bannerSlice(activeBackend.state.value),
     )
     var lastErrorText by remember { mutableStateOf("") }
     LaunchedEffect(banner.bannerError) {
@@ -382,6 +384,20 @@ private fun ChatBannersSliceSlot(
         }
     }
     val showReconnecting = backendKind == BackendKind.REMOTE && banner.connPhase == ConnectionPhase.RECONNECTING
+    banner.failedSessionId?.takeIf { banner.connPhase == ConnectionPhase.CONNECTED }?.let { failedId ->
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                stringResource(R.string.history_read_failed), modifier = Modifier.weight(1f),
+                color = semantic.danger, style = MaterialTheme.typography.bodySmall,
+            )
+            TextButton(onClick = { scope.launch { activeBackend.selectSession(failedId) } }) {
+                Text(stringResource(R.string.action_retry))
+            }
+        }
+    }
     val showOfflineCache = !showReconnecting && backendKind == BackendKind.REMOTE && banner.isOfflineCache && !banner.ready
     AnimatedVisibility(
         visible = showReconnecting,
@@ -488,8 +504,8 @@ private fun ChatBodySliceSlot(
     activeBackend: SessionBackend,
     pendingNewSession: PendingNewSessionDraft,
     snackbarHostState: SnackbarHostState,
-    scrollToTurnId: String?,
-    onScrolledToTurn: () -> Unit,
+    scrollToHit: SearchHit?,
+    onScrolledToHit: () -> Unit,
     forkedToast: String,
     onSwitchBackend: (BackendKind) -> Unit,
     onQuickPrompt: (String) -> Unit,
@@ -545,12 +561,15 @@ private fun ChatBodySliceSlot(
         } else {
             ExpressiveMessageTimeline(
                 turns = body.turns,
+                olderCursor = body.olderCursor,
+                historyReader = (activeBackend as? SessionHistoryReader)?.takeIf { body.connection?.isConnected == true },
+                onHistoryUnavailable = { showChatSnack(context.getString(R.string.history_read_failed)) },
                 todos = body.todos,
                 fileBatches = body.fileBatches,
                 markdownScale = prefs.markdownScale,
                 showSensitivePlaintext = prefs.showSensitivePlaintext,
-                scrollToTurnId = scrollToTurnId,
-                onScrolledToTurn = onScrolledToTurn,
+                scrollToHit = scrollToHit,
+                onScrolledToHit = onScrolledToHit,
                 onDecryptSensitive = onDecryptSensitive,
                 onUndoFileBatch = { batchId ->
                     scope.launch {

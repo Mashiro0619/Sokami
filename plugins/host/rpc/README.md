@@ -36,6 +36,7 @@ export interface RpcService {
   notifyOrigin<N extends NotificationName>(origin: ConnectionOrigin, name: N, payload: PayloadOf<N>): void;
   notifyTopic<N extends NotificationName>(topic: string, name: N, payload: PayloadOf<N>): void;
   subscribe(connection: ConnectionId, topic: string): boolean;
+  trackTopic(connection: ConnectionId, topic: string, methods: ReadonlySet<string>): number;
   unsubscribe(connection: ConnectionId, topic: string): boolean;
   clearTopic(topic: string): void;
   attachClient(transport: Transport, origin?: ConnectionOrigin): ConnectionId;
@@ -49,6 +50,7 @@ export interface RpcService {
 | `notify(name, payload)` | 把通知发给所有完成握手的连接 | 不失败 |
 | `notifyOrigin(origin, name, payload)` | 仅把通知发给指定 `origin`（`"local"` 或 `"remote"`）且已完成握手的连接（防止本地凭据/敏感事件外泄给远程客户端） | 不失败 |
 | `notifyTopic(topic, name, payload)` | 把通知发给订阅了 `topic` 的连接 | 不失败。没有订阅者时什么也不做 |
+| `trackTopic(connection, topic, methods)` | 为已订阅主题的指定通知附上连续的 `subscriptionCursor`，重复订阅返回当前水位 | 未订阅时不登记，返回 0。断开、取消或清空主题时释放 |
 | `subscribe(connection, topic)` | 让这条连接订阅 `topic`。返回 `true` 表示新增，`false` 表示它已经订阅 | 连接已经结束或还没有完成握手：返回 `false`，不登记 |
 | `unsubscribe(connection, topic)` | 取消订阅。返回 `true` 表示取消了一项，`false` 表示它本来就没有订阅 | 不失败 |
 | `clearTopic(topic)` | 清掉所有连接对 `topic` 的订阅。对象被删除时由它的所有者调用 | 不失败 |

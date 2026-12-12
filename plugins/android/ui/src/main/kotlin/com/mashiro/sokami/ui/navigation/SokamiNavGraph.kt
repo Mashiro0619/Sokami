@@ -55,6 +55,7 @@ import com.mashiro.sokami.core.BackendKind
 import com.mashiro.sokami.core.ChatAttachment
 import com.mashiro.sokami.core.PermissionMode
 import com.mashiro.sokami.core.ReasoningLevel
+import com.mashiro.sokami.core.SearchHit
 import com.mashiro.sokami.core.SessionBackend
 import com.mashiro.sokami.ui.R
 import com.mashiro.sokami.ui.kit.SokamiExpressiveDialog
@@ -158,7 +159,7 @@ fun SokamiAppShell(
     var showContextInspector by remember { mutableStateOf(false) }
     var showRemoteProjectPicker by remember { mutableStateOf(false) }
     var isRefreshingDrawer by remember { mutableStateOf(false) }
-    var scrollToTurnId by remember { mutableStateOf<String?>(null) }
+    var scrollToHit by remember { mutableStateOf<SearchHit?>(null) }
     var qrPrefillOrigin by remember { mutableStateOf<String?>(null) }
     var qrPrefillCode by remember { mutableStateOf<String?>(null) }
 
@@ -487,14 +488,14 @@ fun SokamiAppShell(
                         onSwitchBackend(next)
                     },
                     onNewSession = { startNewSession(closeDrawerFirst = true) },
-                    onSelectSession = { sid, jumpTurn ->
+                    onSelectSession = { sid, hit ->
                         scope.launch {
                             drawerState.close()
                             shellController.updatePendingNewSession(prefs.activeBackend) {
                                 it.copy(projectId = null, modelId = null, permissionMode = null)
                             }
                             activeBackend.selectSession(sid)
-                            scrollToTurnId = jumpTurn
+                            scrollToHit = hit
                         }
                     },
                     onPinSession = { sid, pinned -> scope.launch { activeBackend.pinSession(sid, pinned) } },
@@ -591,8 +592,8 @@ fun SokamiAppShell(
                                 pendingNewSession = pendingNewSession,
                                 composerTextState = composerTextState,
                                 snackbarHostState = snackbarHostState,
-                                scrollToTurnId = scrollToTurnId,
-                                onScrolledToTurn = { scrollToTurnId = null },
+                                scrollToHit = scrollToHit,
+                                onScrolledToHit = { scrollToHit = null },
                                 isVoiceListening = isVoiceListening,
                                 vdPreviewFramePng = vdPreviewFramePng,
                                 forkedToast = forkedToast,
@@ -837,7 +838,7 @@ private fun DrawerSliceHost(
     onRefresh: () -> Unit,
     onSwitchBackend: (BackendKind) -> Unit,
     onNewSession: () -> Unit,
-    onSelectSession: (sessionId: String, jumpTurnId: String?) -> Unit,
+    onSelectSession: (sessionId: String, hit: SearchHit?) -> Unit,
     onPinSession: (sessionId: String, pinned: Boolean) -> Unit,
     onArchiveSession: (sessionId: String) -> Unit,
     onRenameSession: (com.mashiro.sokami.core.SessionSummary, String) -> Unit,

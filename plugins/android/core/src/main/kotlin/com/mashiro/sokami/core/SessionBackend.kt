@@ -177,6 +177,12 @@ interface SessionBackend {
     fun consumeRestoredDraft() {}
 }
 
+/** Remote-only explicit paging and deferred reads. In-memory items stay scoped to one selected session. */
+interface SessionHistoryReader {
+    suspend fun readOlder(sessionId: String, cursor: SessionHistoryCursor): Result<Unit>
+    suspend fun readFullItem(sessionId: String, turnId: String, item: ConversationItem.Deferred): Result<Unit>
+}
+
 object SessionExporter {
     private val backtickRunRegex = Regex("""`{3,}""")
 
@@ -196,6 +202,7 @@ object SessionExporter {
         maskedPlaceholder: (String) -> String,
     ): String = buildString {
         append("# ").append(SecretRedactor.redact(title)).append("\n\n")
+        if (content.olderCursor != null) append("> Earlier history is not loaded.\n\n")
         for (entry in content.turns) {
             for (item in entry.items) {
                 when (item) {
@@ -255,6 +262,9 @@ object SessionExporter {
                             val fence = safeFence(clean)
                             append(fence).append("text\n").append(clean).append('\n').append(fence).append("\n\n")
                         }
+                    }
+                    is ConversationItem.Deferred -> {
+                        append("> Item not loaded (").append(item.bytes).append(" bytes)\n\n")
                     }
                     is ConversationItem.UnknownItem -> {
                         append("> Unsupported item type: `").append(item.rawType).append("`\n\n")

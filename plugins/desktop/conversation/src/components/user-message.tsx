@@ -53,6 +53,8 @@ import { INPUT_MAX_LENGTH, type UserItemProps } from "../entries.ts";
 import type { ShownError } from "../errors.ts";
 import { rewriteAction } from "../turn-view.ts";
 import { CopyButton } from "./copy-button.tsx";
+import { observeTextSize, whenNearViewport } from "./row-observers.ts";
+import { useTurnPin } from "./row-pin.ts";
 import { useStayInPlace } from "./stay-in-place.ts";
 
 /** Twelve lines of the bubble's 26px line height. */
@@ -70,19 +72,25 @@ function UserImageThumbnail({
   altFallback: string;
 }) {
   const [src, setSrc] = useState<string | null>(null);
+  const target = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    const node = target.current;
+    if (!node) return;
     let active = true;
-    void onReadImageDataUrl(attachment.resourceId, 240).then((url) => {
-      if (active && url !== null) setSrc(url);
+    const release = whenNearViewport(node, () => {
+      void onReadImageDataUrl(attachment.resourceId, 240).then((url) => {
+        if (active && url !== null) setSrc(url);
+      });
     });
     return () => {
       active = false;
+      release();
     };
   }, [attachment.resourceId, onReadImageDataUrl]);
 
   const label = attachment.filename ?? altFallback;
   return (
-    <Attachment orientation="vertical" size="default" className="w-20">
+    <Attachment ref={target} orientation="vertical" size="default" className="w-20">
       <AttachmentMedia variant={src !== null ? "image" : "icon"}>
         {src !== null ? <img src={src} alt={label} /> : <ImageIcon />}
       </AttachmentMedia>
@@ -131,6 +139,7 @@ export function UserMessage({
     label: string;
     openSeq: number;
   } | null>(null);
+  useTurnPin(turn.id, editing || lightbox !== null || editSubmitting);
   const lightboxSeqRef = useRef(0);
   const [expandedPasteId, setExpandedPasteId] = useState<ResourceId | null>(null);
   const [copyingPaste, setCopyingPaste] = useState(false);
@@ -144,9 +153,7 @@ export function UserMessage({
     if (element === null) return;
     const measure = (): void => setLong(element.scrollHeight > FOLDED_HEIGHT);
     measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
+    return observeTextSize(element, measure);
   }, [editing]);
 
   useEffect(() => {

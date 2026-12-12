@@ -93,8 +93,10 @@ export function hasSessionStatsActivity(stats: SessionStats): boolean {
  *   settled conversation model steps and tool executions across the full log (independent of compaction).
  * - Compaction, auto-title, and Guardian auto-review usage accrue into `auxiliaryUsage` so main KV cache hit rate stays honest.
  */
-export function foldSessionStats(events: readonly SessionEvent[]): SessionStats {
-  const stats = createEmptySessionStats();
+export function foldSessionStats(events: readonly SessionEvent[], initial?: SessionStats): SessionStats {
+  const stats = initial
+    ? { ...initial, usage: { ...initial.usage }, auxiliaryUsage: { ...initial.auxiliaryUsage } }
+    : createEmptySessionStats();
   if (events.length === 0) return stats;
 
   const supersededTurns = new Set<TurnId>();
@@ -182,6 +184,6 @@ export function foldSessionStats(events: readonly SessionEvent[]): SessionStats 
     }
   }
 
-  stats.turns = activeTurnsWithSteps.size;
+  stats.turns += activeTurnsWithSteps.size;
   return stats;
 }

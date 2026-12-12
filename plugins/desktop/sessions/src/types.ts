@@ -48,6 +48,13 @@ export interface SessionView {
   /** The session event the content corresponds to. */
   readonly seq: number;
   readonly turns: readonly TurnView[];
+  /** Older history is requested explicitly. The cursor is immutable for this boundary. */
+  readonly olderCursor?: NonNullable<SessionContent["olderCursor"]>;
+  readonly turnOffset?: number;
+  readonly loadingOlder?: boolean;
+  readonly olderError?: RpcError;
+  /** Receipt of a turn started from this window only. */
+  readonly ownTurnId?: TurnId;
   /** Compaction checkpoints in this session, when any exist. */
   readonly compactions?: readonly CompactionEntry[];
   /** Coalesced model/reasoning/protocol and permission-mode switch markers, when any exist. */
@@ -146,6 +153,9 @@ export interface SessionsClient {
   getItem(sessionId: SessionId, id: ItemId): Item | undefined;
   /** Subscribes to the active pane's session (or given session) again, after a failure. */
   resubscribe(sessionId?: SessionId): void;
+  readOlder(sessionId: SessionId): void;
+  readItem(sessionId: SessionId, turnId: TurnId, itemId: ItemId): Promise<void>;
+  followOwnTurn(sessionId: SessionId, turnId: TurnId): void;
 
   rename(id: SessionId, title: string): Promise<void>;
   remove(id: SessionId): Promise<boolean>;

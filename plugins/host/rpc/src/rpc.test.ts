@@ -510,6 +510,37 @@ test("topics: subscribe, notifyTopic, unsubscribe, clearTopic", async () => {
   assert.deepEqual(silent.sent, []);
 });
 
+test("only tracked messages advance a cursor and a fresh subscription starts at zero", async () => {
+  const h = harness();
+  h.start();
+  const a = await handshake(h);
+  const b = await handshake(h);
+  const topic = "session:1";
+  const methods = new Set(["item/delta"]);
+  h.hub.subscribe(a.id, topic);
+  h.hub.subscribe(b.id, topic);
+  assert.equal(h.hub.trackTopic(a.id, topic, methods), 0);
+  h.hub.notifyTopic(topic, "item/delta", { a: 1 });
+  h.hub.notifyTopic(topic, "session/stats", { b: 2 });
+  assert.equal(h.hub.trackTopic(a.id, topic, methods), 1);
+  assert.equal(h.hub.trackTopic(b.id, topic, methods), 0);
+  h.hub.notifyTopic(topic, "item/delta", { a: 3 });
+  assert.deepEqual(
+    a.sent.map((m) => m.params),
+    [{ a: 1, subscriptionCursor: 1 }, { b: 2 }, { a: 3, subscriptionCursor: 2 }],
+  );
+  assert.deepEqual(
+    b.sent.map((m) => m.params),
+    [{ a: 1 }, { b: 2 }, { a: 3, subscriptionCursor: 1 }],
+  );
+  h.hub.unsubscribe(a.id, topic);
+  h.hub.subscribe(a.id, topic);
+  assert.equal(h.hub.trackTopic(a.id, topic, methods), 0);
+  h.hub.clearTopic(topic);
+  h.hub.subscribe(b.id, topic);
+  assert.equal(h.hub.trackTopic(b.id, topic, methods), 0);
+});
+
 test("when a connection ends its requests are aborted and its subscriptions dropped", async () => {
   const h = harness();
   h.start();

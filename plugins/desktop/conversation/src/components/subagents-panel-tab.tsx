@@ -2,7 +2,7 @@
 // single `子智能体` tab hosting a Codex-style detail view (`← [Orb] <role>   Model · Effort` + Transcript + Composer)
 // and a subagents list view anchored to the active main conversation.
 
-import type { SessionId, TurnId } from "@sokami/contracts";
+import type { ItemId, SessionId, TurnId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { PanelTabComponentProps, PanelUseSource } from "@sokami/desktop-panel";
@@ -62,6 +62,8 @@ export interface SubagentsPanelTabDeps {
   formatRelativeTime(timestamp: number): string;
   onSetAsideSession(sessionId: SessionId | null): void;
   onStopAll(parentSessionId: SessionId): Promise<number>;
+  onReadOlder(sessionId: SessionId): void;
+  onReadItem(sessionId: SessionId, turnId: TurnId, itemId: ItemId): Promise<void>;
   onResubscribe(sessionId: SessionId): void;
   onRetry(sessionId: SessionId, turnId: TurnId): void;
   onFork(sessionId: SessionId, turnId: TurnId): void;
@@ -227,7 +229,10 @@ function SubagentSessionDetail({
   const fullTitle = entry.title || role;
 
   return (
-    <MessageScrollerProvider autoScroll scrollEdgeThreshold={SCROLL_EDGE_THRESHOLD} defaultScrollPosition="end">
+    <MessageScrollerProvider
+      scrollEdgeThreshold={SCROLL_EDGE_THRESHOLD}
+      defaultScrollPosition={savedScroll?.following === false ? "start" : "end"}
+    >
       <div
         data-slot="subagent-panel-detail"
         data-session-id={sessionId}
@@ -282,6 +287,9 @@ function SubagentSessionDetail({
             <Transcript
               sessionId={sessionId}
               turns={asideView.turns}
+              history={asideView}
+              onReadOlder={deps.onReadOlder}
+              onReadItem={deps.onReadItem}
               {...(asideView.compactions === undefined ? {} : { compactions: asideView.compactions })}
               {...(asideView.markers === undefined ? {} : { markers: asideView.markers })}
               connected={connected}

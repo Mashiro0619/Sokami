@@ -88,11 +88,6 @@ function ToolCallCard({
 }) {
   const [open, setOpen] = useState(false);
   const badge = toolBadge(item, t);
-  const formattedArgs = useMemo(() => JSON.stringify(item.arguments, null, 2), [item.arguments]);
-  const finalOutput =
-    item.content?.map((part) => (part.type === "text" ? part.text : `[image:${part.mimeType}]`)).join("\n") ??
-    item.outputPreview;
-
   if (item.toolName === "todo_write" && item.status === "completed" && item.isError !== true) {
     const snap = extractTodoFromItem(item, "trn_view" as never);
     if (snap === null) {
@@ -165,14 +160,25 @@ function ToolCallCard({
         </span>
         <span className={`shrink-0 text-[11px] ${badge.cls}`}>{badge.label}</span>
       </button>
-      {open ? (
-        <div className="flex flex-col gap-2 border-t border-border bg-bg/60 p-2.5 font-mono text-[11px]">
-          <div className="max-h-40 overflow-auto whitespace-pre-wrap text-muted">{formattedArgs}</div>
-          {finalOutput !== undefined && finalOutput.length > 0 ? (
-            <div className="max-h-60 overflow-auto rounded-xl border border-border bg-bg p-2.5 whitespace-pre-wrap text-fg">
-              {finalOutput}
-            </div>
-          ) : null}
+      {open ? <ToolOutput item={item} /> : null}
+    </div>
+  );
+}
+
+function ToolOutput({ item }: { item: ToolCallItem }) {
+  const formattedArgs = useMemo(() => JSON.stringify(item.arguments, null, 2), [item.arguments]);
+  const finalOutput = useMemo(
+    () =>
+      item.content?.map((part) => (part.type === "text" ? part.text : `[image:${part.mimeType}]`)).join("\n") ??
+      item.outputPreview,
+    [item.content, item.outputPreview],
+  );
+  return (
+    <div className="flex flex-col gap-2 border-t border-border bg-bg/60 p-2.5 font-mono text-[11px]">
+      <div className="max-h-40 overflow-auto whitespace-pre-wrap text-muted">{formattedArgs}</div>
+      {finalOutput !== undefined && finalOutput.length > 0 ? (
+        <div className="max-h-60 overflow-auto rounded-xl border border-border bg-bg p-2.5 whitespace-pre-wrap text-fg">
+          {finalOutput}
         </div>
       ) : null}
     </div>

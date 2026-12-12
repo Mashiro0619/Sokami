@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.mashiro.sokami.core.SecretRedactor
 import com.mashiro.sokami.core.SessionContent
+import com.mashiro.sokami.core.SessionHistoryCursor
 import com.mashiro.sokami.core.SessionSummary
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -61,7 +62,18 @@ object RemoteOfflineCacheCodec {
                     ?.get("id")
                     ?.let { (it as? JsonPrimitive)?.contentOrNull }
                     ?: "__anon_${anonymousIdx++}"
-                orderedTurns[turnId] = entry
+                val earlier = orderedTurns[turnId]
+                orderedTurns[turnId] = if (earlier == null) entry else {
+                    val items = linkedMapOf<String, JsonObject>()
+                    for (part in listOf(earlier, entry)) {
+                        for (item in (part["items"] as? JsonArray).orEmpty()) {
+                            val row = item as? JsonObject ?: continue
+                            val id = (row["id"] as? JsonPrimitive)?.contentOrNull ?: continue
+                            items[id] = row
+                        }
+                    }
+                    JsonObject(entry + ("items" to JsonArray(items.values.toList())))
+                }
             }
         }
 
@@ -107,6 +119,20 @@ object RemoteOfflineCacheCodec {
         }
         val persistedSeq = if (truncated) 0L else mergedSeq
         return persistedSeq to serialized
+    }
+
+    /** Keep the latest coherent window if an earlier page would force the cache to evict newer content. */
+    fun prependPage(current: String, cursor: SessionHistoryCursor, page: JsonObject): Pair<Long, String>? {
+        val recent = Json.parseToJsonElement(current).jsonObject
+        val expected = recent["olderCursor"] as? JsonObject ?: return null
+        if ((expected["generation"] as? JsonPrimitive)?.longOrNull != cursor.generation ||
+            (expected["beforeSeq"] as? JsonPrimitive)?.longOrNull != cursor.beforeSeq
+        ) return null
+        val merged = recent.toMutableMap()
+        merged.remove("olderCursor")
+        page["olderCursor"]?.let { merged["olderCursor"] = it }
+        val older = JsonObject(mapOf("turns" to (page["turns"] as? JsonArray ?: return null)))
+        return mergeSubscribePayload(older.toString(), JsonObject(merged)).takeIf { it.first > 0L }
     }
 
     /**
@@ -197,6 +223,7 @@ object RemoteOfflineCacheCodec {
                 }
                 "session/rewound" -> {
                     if (candidate == null || candidate <= seq) continue
+                    if (metadata.remove("olderCursor") != null) metadata["_cacheTruncated"] = JsonPrimitive(true)
                     for (raw in params["removedTurnIds"] as? JsonArray ?: return null) {
                         val removed = (raw as? JsonPrimitive)?.contentOrNull ?: return null
                         turns.remove(removed)

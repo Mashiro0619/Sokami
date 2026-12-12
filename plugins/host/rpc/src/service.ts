@@ -58,6 +58,10 @@ export class RpcService extends Service {
   }
 
   /** Subscribes a connection to `topic`; `true` when the subscription is new. */
+  trackTopic(connection: ConnectionId, topic: string, methods: ReadonlySet<NotificationName>): number {
+    return this.hub.trackTopic(connection, topic, methods);
+  }
+
   subscribe(connection: ConnectionId, topic: string): boolean {
     return this.hub.subscribe(connection, topic);
   }

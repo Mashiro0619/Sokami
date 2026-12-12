@@ -138,28 +138,28 @@ GUI 连接上的消息方向：
 ### 订阅一个会话
 
 ```jsonc
-// GUI → Host：第一次打开，取完整内容
+// GUI → Host：第一次打开，取最近一页
 { "method": "session/subscribe", "params": { "sessionId": "ses_01jd3k8z5vq4w7r9t2y6n8b0ca" } }
 // GUI → Host：手里有到第 41 条事件为止的内容，只要之后的
 { "method": "session/subscribe", "params": { "sessionId": "ses_01jd3k8z5vq4w7r9t2y6n8b0ca", "afterSeq": 41 } }
 ```
 
 - 会话事件有按会话从 1 递增、没有空洞的序号 `seq`（[存储](storage.md#会话事件)）。订阅的响应带 `seq`：响应里的内容对应到第几条事件为止。响应的形状与内容的模型见[会话](sessions.md#订阅)。
-- 不带 `afterSeq`：返回会话的完整内容，GUI 用它替换本地的全部内容。
-- 带 `afterSeq`：只返回有变化的轮次，即有 `seq` 大于它的事件属于它的轮次，每个都带着它完整的条目。GUI 按轮次 ID 新增或整体替换，本地那个轮次原有的条目随之丢弃。`afterSeq` 大于当前的 `seq` 是调用方的错误，返回 `-32602`，`data.issues` 指向 `afterSeq`。
+- 首次订阅返回最近一页。每页最多 30 轮，桌面目标 512 KiB，远程目标 256 KiB。使用 `session/readPage({sessionId, cursor: olderCursor})` 回读，游标的 `generation` 标识活动历史代次，`beforeSeq` 是不包含在下一页内的上界。页可能在轮内切开，按轮次 ID 和条目 ID 合并，保留已收到的较新状态。旧页不推进实时水位。
+- 超大条目的 `deferred` 含版本和原始 JSON 字节数。`session/readItem` 绑定会话、轮次、条目和版本，从 `offset: 0` 开始逐次使用返回的 `nextOffset`，到 `null` 为止。按序拼接 `chunk` 后解析，并在展示前再核对身份。偏移是 Host 返回的续读位置，客户端不能用字节数或字符串长度推算。
+- 带 `afterSeq` 时返回变化的完整轮次和活动轮。越过当前事件序号返回 `-32602`。跨越回退、页游标或条目版本失效、增量超过预算时返回 `session.history_stale`，重新订阅该会话的最新页即可。
 - 运行中的轮次总是在响应里，与 `afterSeq` 无关。它的最后一个条目是正在生成的助手消息，带着到此刻为止的内容；条目在这次模型请求开始时就有了自己的 `seq`，还没有落库的只是它的内容。之后到达的 `item/delta` 接在它后面。
 - Host 在同一个同步步骤里登记订阅并生成响应，中间不让出事件循环；追加事件和发出它引起的通知也在同一个同步步骤里。因此对一条连接来说，响应之后到达的通知恰好是响应之后发生的变化，不重不漏。
 - 订阅属于连接，按会话 ID 去重。对已订阅的会话再次调用 `session/subscribe` 不产生第二份通知，只是再返回一次内容。
 - `session/unsubscribe` 取消订阅。对没有订阅的会话、已经不存在的会话调用也成功：调用之后“这条连接没有订阅它”都成立。连接结束时它的订阅全部取消。会话被删除时 Host 发 `session/removed` 并清掉所有连接对它的订阅。
 - 会话不存在时 `session/subscribe` 返回 `session.not_found`。
-- v0.1 的桌面界面每次打开会话都不带 `afterSeq`，取完整的内容（[桌面 `sessions` 的限制](../../plugins/desktop/sessions/README.md#限制与后续)）。
 
 ### 位置与缺口
 
 - 会话内容通知里，`turn/started`、`item/started`、`item/completed`、`turn/completed` 带 `seq`：应用这条通知之后，内容对应到第几条事件。同一个会话里它只增不减；一条事件引出几条通知时，这几条的 `seq` 相同。`item/delta` 不带 `seq`，它不对应任何事件；丢掉它不影响最终状态，因为 `item/completed` 带完整内容。
 - GUI 为每个已订阅的会话记住本地内容的位置：订阅的响应给出初值，之后每应用一条带 `seq` 的通知，就把位置设为它的 `seq`。
-- 一条连接之内既没有缺口也没有重复：传输不丢消息，订阅的响应与之后的通知恰好衔接。所以 GUI 按到达顺序逐条应用通知，不按 `seq` 去重，不做“序号是否连续”的检查；Host 也不为此保留重发缓冲。
-- 缺口只出现在 GUI 留着一份旧内容的时候：取消订阅后保留的缓存，或 Host 重启后换了一条新连接。这时带着本地位置作 `afterSeq` 重新订阅，Host 补上中间的变化。不想保留缓存就丢弃本地内容，不带 `afterSeq` 订阅。
+- `subscriptionCursor` 按连接和会话独立计数，只覆盖上述五种内容通知。订阅快照带当前值。客户端暂存订阅中的通知，丢弃水位以内的重复项，连续应用更新。缺口或暂存溢出时单独重订阅该会话。事件序号跨过了未广播事件，不能据此判定丢包。
+- 取消订阅、清理主题及断开连接均释放订阅进度。重连可带本地缓存的 `afterSeq`，新的订阅进度以新快照为准。
 
 ### 多个窗口
 
@@ -284,7 +284,7 @@ GUI 连接上的消息方向：
 
 - MessagePort 上，Host 一侧拿到的是 Electron 的 `MessagePortMain`，页面一侧是浏览器的 `MessagePort`；两种端口各有一个读写器实现，都在 `@sokami/rpc`。端口在挂上监听之后调用 `start()`。
 - 两种传输都保证有序、不丢失。协议不含重发、确认和去重。
-- 消息的大小不设上限。v0.1 的 `session/subscribe` 一次返回会话的全部内容，不分页。
+- [历史分页](#订阅一个会话)控制首屏和增量响应大小。传输层的帧限制和待发送缓冲限制仍独立生效。
 - Android 端不在手机上运行 Node Host，而是通过加密 WebSocket 远程连接器消费桌面 Host 的同一套 JSON-RPC 协议（[Android 提案](../../.agents/notes/proposed/architecture/2026-11-16-android.md#远程连接桌面-host)）。
 
 ## 确认与交互请求

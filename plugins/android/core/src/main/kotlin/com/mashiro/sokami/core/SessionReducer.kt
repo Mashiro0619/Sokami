@@ -194,6 +194,7 @@ object SessionReducer {
         return content.copy(
             seq = seq,
             turns = keptTurns,
+            olderCursor = null,
             todos = nextTodos,
             compactions = nextCompactions,
             markers = nextMarkers,
@@ -211,22 +212,51 @@ object SessionReducer {
         hasTodosField: Boolean = true,
     ): SessionContent {
         if (delta.seq < base.seq) return base
-        val ordered = LinkedHashMap<String, TurnEntry>(base.turns.size + delta.turns.size)
-        for (entry in base.turns) {
-            ordered[entry.turn.id] = entry
-        }
-        for (entry in delta.turns) {
-            ordered[entry.turn.id] = entry
-        }
         return SessionContent(
             seq = maxOf(base.seq, delta.seq),
-            turns = ordered.values.toList(),
+            turns = mergeTurnPages(base.turns, delta.turns),
             todos = if (hasTodosField) delta.todos else (delta.todos ?: base.todos),
             compactions = delta.compactions,
             markers = delta.markers,
             stats = delta.stats,
             readOnlyUnreadable = base.readOnlyUnreadable || delta.readOnlyUnreadable,
+            olderCursor = base.olderCursor,
+            subscriptionCursor = delta.subscriptionCursor,
         )
+    }
+
+    /** Pages may split one turn. Newer data wins for the same ID without changing the item's original position. */
+    private fun mergeTurnPages(earlier: List<TurnEntry>, newer: List<TurnEntry>): List<TurnEntry> {
+        if (earlier.isEmpty()) return newer
+        if (newer.isEmpty()) return earlier
+        val turns = earlier.associateByTo(linkedMapOf()) { it.turn.id }
+        for (entry in newer) {
+            val old = turns[entry.turn.id]
+            turns[entry.turn.id] = if (old == null) entry else {
+                val items = old.items.associateByTo(linkedMapOf()) { it.id }
+                for (item in entry.items) items[item.id] = item
+                entry.copy(items = items.values.toList())
+            }
+        }
+        return turns.values.toList()
+    }
+
+    fun prependHistory(current: SessionContent, cursor: SessionHistoryCursor, page: SessionContent): SessionContent {
+        if (current.olderCursor != cursor) return current
+        page.olderCursor?.let { next ->
+            require(next.generation == cursor.generation && next.beforeSeq < cursor.beforeSeq) { "Invalid history page cursor" }
+        }
+        return current.copy(turns = mergeTurnPages(page.turns, current.turns), olderCursor = page.olderCursor)
+    }
+
+    fun expandItem(current: SessionContent, turnId: String, preview: ConversationItem.Deferred, loaded: ConversationItem): SessionContent {
+        require(loaded.id == preview.id && loaded !is ConversationItem.Deferred)
+        val index = current.turns.indexOfFirst { it.turn.id == turnId }
+        val turn = current.turns.getOrNull(index) ?: return current
+        val itemIndex = turn.items.indexOfFirst { it == preview }
+        if (itemIndex < 0) return current
+        val items = turn.items.toMutableList().apply { this[itemIndex] = loaded }
+        return current.copy(turns = current.turns.toMutableList().apply { this[index] = turn.copy(items = items) })
     }
 
     fun applyItemDelta(

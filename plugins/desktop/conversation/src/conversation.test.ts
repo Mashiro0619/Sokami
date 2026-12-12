@@ -32,6 +32,7 @@ import { createItemsSource } from "./items-source.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { composerLayout, mainView } from "./main-view.ts";
 import { projectLocation, splitPath } from "./project-location.ts";
+import { cachedThumbnails } from "./thumbnails.ts";
 import { groupTurnItems } from "./trace-grouping.ts";
 import {
   findRevealTargetTurn,
@@ -1709,4 +1710,59 @@ test("in-place message editing maps turn/edit errors and handles success, busine
   const discRun = h.actions.edit(sessionId, turnId, itemId, "offline");
   h.take().reject(failure(CONNECTION_CLOSED));
   assert.equal(await discRun, "disconnected");
+});
+test("streaming text updates only the live item until a new block or completion changes grouping", () => {
+  const first = userItem("question");
+  const assistant = assistantItem({ blocks: [{ type: "text", text: "hello" }] });
+  const question = createStore<Item | undefined>(first);
+  const answer = createStore<Item | undefined>(assistant);
+  const sessionId = newId("ses");
+  let reads = 0;
+  const items = createItemsSource((_session, id) =>
+    id === first.id
+      ? {
+          getSnapshot: () => {
+            reads++;
+            return question.getSnapshot();
+          },
+          subscribe: question.subscribe,
+        }
+      : answer,
+  );
+  const source = items({ sessionId, ids: [first.id, assistant.id], structure: true });
+  const direct = items({ sessionId, ids: [assistant.id] });
+  let groups = 0;
+  let updates = 0;
+  const off = source.subscribe(() => {
+    groups++;
+  });
+  const offDirect = direct.subscribe(() => {
+    updates++;
+  });
+  reads = 0;
+  for (let i = 0; i < 50; i++) {
+    answer.set({ ...assistant, blocks: [{ type: "text", text: `hello${i}` }] });
+    source.getSnapshot();
+  }
+  assert.equal(reads, 0);
+  assert.equal(groups, 0);
+  assert.equal(updates, 50);
+  answer.set({ ...assistant, completedAt: 400 });
+  assert.equal(groups, 1);
+  off();
+  offDirect();
+});
+test("thumbnail reads coalesce, evict by byte budget, and never keep lightbox images", async () => {
+  let calls = 0;
+  const { load, clear } = cachedThumbnails(async () => String(++calls), 240 * 240 * 4 + 2);
+  const first = newId("res");
+  const second = newId("res");
+  assert.deepEqual(await Promise.all([load(first, 240), load(first, 240)]), ["1", "1"]);
+  assert.equal(await load(first, 240), "1");
+  assert.equal(await load(second, 240), "2");
+  assert.equal(await load(first, 240), "3");
+  assert.equal(await load(first), "4");
+  assert.equal(await load(first), "5");
+  clear();
+  assert.equal(await load(first, 240), "6");
 });

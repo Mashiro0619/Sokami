@@ -67,7 +67,7 @@ internal fun RemoteDesktopBackend.enqueueCacheEvent(
     }
 }
 
-private inline fun <T> RemoteDesktopBackend.cacheAccess(block: () -> T): T? =
+internal inline fun <T> RemoteDesktopBackend.cacheAccess(block: () -> T): T? =
     try {
         block()
     } catch (ce: CancellationException) {
@@ -265,6 +265,10 @@ internal suspend fun RemoteDesktopBackend.loadSessionDetail(
         activeSubSeq = seq
         bufferingSessionId = sessionId
         bufferOverflow = false
+        resyncPending = false
+        deltaFlushJob?.cancel()
+        deltaFlushJob = null
+        deltaCoalescer.clearAll()
         bufferedContentEvents.clear()
     }
     _state.update { it.copy(sessionLoadError = null) }
@@ -274,7 +278,7 @@ internal suspend fun RemoteDesktopBackend.loadSessionDetail(
         val inMemory = _state.value.takeIf { it.activeSessionId == sessionId }?.content
         val raw = offlineCache?.loadSessionContentRaw(sessionId)
         val diskSeq = offlineCache?.getCachedSeq(sessionId)
-        val fromCache = inMemory ?: offlineCache?.loadSessionContent(sessionId)
+        val fromCache = inMemory ?: cacheAccess { offlineCache?.loadSessionContent(sessionId) }
         Triple(fromCache, raw, diskSeq)
     }
     // Use the minimum of in-memory seq and persisted cache seq so `mergeSubscribePayload` never creates an
@@ -300,8 +304,15 @@ internal suspend fun RemoteDesktopBackend.loadSessionDetail(
                                 },
                             )
                             true to delta
-                        } catch (_: RemoteRpcException) {
-                            // Host DB may have been reset or rewound past `cachedSeq`; fall back to full sync!
+                        } catch (e: RemoteRpcException) {
+                            // A restored Host database can have a smaller last seq than our cached watermark.
+                            if (e.errorDataCode != STALE_HISTORY && e.code != -32602) throw e
+                            synchronized(syncLock) {
+                                if (activeSubSeq == seq) {
+                                    bufferedContentEvents.clear()
+                                    bufferOverflow = false
+                                }
+                            }
                             val full = sock.request(
                                 "session/subscribe",
                                 buildJsonObject { put("sessionId", sessionId) },
@@ -345,9 +356,10 @@ internal suspend fun RemoteDesktopBackend.loadSessionDetail(
                         bufferedContentEvents.clear()
                     }
                     staleSubscribe = true
-                } else if (bufferOverflow) {
+                } else if (bufferOverflow || !replayableBuffer(mergedBase.subscriptionCursor)) {
                     staleSubscribe = true
                     lostBuffer = true
+                    resyncPending = true
                 } else {
                     val buffered = bufferedContentEvents.toList()
                     bufferedContentEvents.clear()
@@ -363,11 +375,11 @@ internal suspend fun RemoteDesktopBackend.loadSessionDetail(
                         for ((evMethod, evParams) in buffered) {
                             merged = RemoteContentNotificationApplier.applyContentNotification(merged, evMethod, evParams)
                         }
-                        cur.copy(content = merged, isOfflineCache = false, sessionLoadError = null)
+                        cur.copy(content = merged.copy(subscriptionCursor = progress.cursor), isOfflineCache = false, sessionLoadError = null)
                     }
                     // Enqueue cache persistence while still holding syncLock so single-threaded cacheDispatcher
                     // writes this subscribe+buffered snapshot strictly before any subsequent live notification.
-                    if (offlineCache != null && (mergedBase.turns.isNotEmpty() || mergedBase.seq > 0L || buffered.isNotEmpty())) {
+                    if (offlineCache != null) {
                         val subscribeBaseRaw = if (usedAfterSeq) baseRaw else null
                         val epoch = cacheEpoch.get()
                         scope.launch(cacheDispatcher) {
@@ -464,7 +476,7 @@ internal suspend fun RemoteDesktopBackend.loadSessionDetail(
         }
         if (client === sock && subSeq.get() == seq && _state.value.activeSessionId == sessionId) {
             if (lostBuffer) {
-                check(retryOverflow) { "Session updates exceeded the buffer during resync. Reload this session." }
+                check(retryOverflow) { "Session updates could not be synchronized. Reload this session." }
                 return loadSessionDetail(sock, sessionId, forceFullSync = true, retryOverflow = false)
             }
             refreshSwarmInternal(sock, sessionId)
@@ -474,7 +486,14 @@ internal suspend fun RemoteDesktopBackend.loadSessionDetail(
         throw ce
     } catch (e: Exception) {
         if (client !== sock || subSeq.get() != seq || _state.value.activeSessionId != sessionId) return
-        _state.update { it.copy(sessionLoadError = SecretRedactor.redact(e.message ?: "Failed to load session")) }
+        synchronized(syncLock) {
+            if (activeSubSeq == seq) resyncPending = true
+        }
+        _state.update { cur ->
+            if (cur.activeSessionId == sessionId && subSeq.get() == seq) {
+                cur.copy(sessionLoadError = SecretRedactor.redact(e.message ?: "Failed to load session"))
+            } else cur
+        }
     } finally {
         synchronized(syncLock) {
             if (activeSubSeq == seq) {
@@ -483,6 +502,22 @@ internal suspend fun RemoteDesktopBackend.loadSessionDetail(
             }
         }
     }
+}
+
+/** Called under syncLock. Remove notifications already represented by the snapshot, including text deltas. */
+private fun RemoteDesktopBackend.replayableBuffer(snapshot: Long?): Boolean {
+    val incoming = SubscriptionProgress(snapshot)
+    val iterator = bufferedContentEvents.iterator()
+    while (iterator.hasNext()) {
+        val (method, params) = iterator.next()
+        when (incoming.accept(method, params)) {
+            true -> Unit
+            false -> iterator.remove()
+            null -> return false
+        }
+    }
+    progress = incoming
+    return true
 }
 
 internal fun RemoteDesktopBackend.launchContextUsageRefresh(sock: SokamiRemoteSocketClient, sessionId: String) {

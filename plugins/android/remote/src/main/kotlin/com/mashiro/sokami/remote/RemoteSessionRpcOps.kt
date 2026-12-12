@@ -68,7 +68,7 @@ internal suspend fun RemoteDesktopBackend.selectSessionImpl(sessionId: String) {
             if (subSeq.get() != selectSeq) return
         }
         val cachedOffline = if (!isConnected) {
-            withContext(cacheDispatcher) { offlineCache?.loadSessionContent(sessionId) }
+            withContext(cacheDispatcher) { cacheAccess { offlineCache?.loadSessionContent(sessionId) } }
         } else null
         if (subSeq.get() != selectSeq) return
         pendingSelectTarget = null
@@ -86,7 +86,7 @@ internal suspend fun RemoteDesktopBackend.selectSessionImpl(sessionId: String) {
             )
         }
         if (isConnected) {
-            loadSessionDetail(sock, sessionId)
+            loadSessionDetail(sock, sessionId, forceFullSync = prev == sessionId && curSnap.sessionLoadError != null)
         }
     } catch (ce: CancellationException) {
         // If we already unsubscribed `prev` while `_state` still points at `prev`, invalidate `content`

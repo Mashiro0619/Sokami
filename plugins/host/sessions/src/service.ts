@@ -25,7 +25,7 @@ import type { ModelConfigErrorCode, ModelProtocol, ReasoningLevel } from "@sokam
 import type { ProjectErrorCode } from "@sokami/host-projects/protocol";
 import type { PromptService } from "@sokami/host-prompts";
 import type { ResourceService } from "@sokami/host-resources";
-import type { ConnectionId, RpcService } from "@sokami/host-rpc";
+import type { ConnectionId, ConnectionOrigin, RpcService } from "@sokami/host-rpc";
 import type { SettingsService } from "@sokami/host-settings";
 import type { ToolService } from "@sokami/host-tools";
 import { RPC_CODE, RpcError } from "@sokami/rpc";
@@ -39,7 +39,6 @@ import { type ExportMarkdownOptions, exportSessionToMarkdown } from "./export-ma
 import {
   collectSupersededTurns,
   completedTurn,
-  foldContent,
   foldMarkers,
   projectActiveEvents,
   type SummaryState,
@@ -47,6 +46,7 @@ import {
   userMessageItem,
 } from "./fold-events.ts";
 import { findLatestBalancedPrefixSeq, planFork } from "./fork.ts";
+import { notifyHistoryItem } from "./history.ts";
 import {
   type CompactionEntry,
   type ContextInspection,
@@ -65,6 +65,7 @@ import {
   type SessionContent,
   SessionErrorCode,
   type SessionExecutorRef,
+  type SessionHistoryCursor,
   SessionSettingsKey,
   type SessionSummary,
   type SessionWorktreeInfo,
@@ -326,8 +327,11 @@ export class SessionService extends Service {
 
   /** Returns the full decoded event log for `sessionId` (used by search indexing, memory distillation and export). */
   getEvents(sessionId: SessionId): SessionEvent[] {
-    this.parts.store.requireSummary(sessionId);
-    return this.parts.store.events(sessionId);
+    const { store } = this.parts;
+    store.requireSummary(sessionId);
+    const raw = store.events(sessionId);
+    store.history.projectIfMissing(sessionId, raw);
+    return raw;
   }
 
   /** Resolve an indexed message without decoding a conversation's full event log. */
@@ -587,7 +591,7 @@ export class SessionService extends Service {
         },
       }),
     );
-    rpc.notifyTopic(sessionTopic(sessionId), "item/started", {
+    notifyHistoryItem(rpc, sessionTopic(sessionId), "item/started", {
       sessionId,
       seq: evt.seq,
       turnId,
@@ -635,7 +639,7 @@ export class SessionService extends Service {
         },
       }),
     );
-    rpc.notifyTopic(sessionTopic(sessionId), "item/completed", {
+    notifyHistoryItem(rpc, sessionTopic(sessionId), "item/completed", {
       sessionId,
       seq: evt.seq,
       turnId,
@@ -1258,37 +1262,40 @@ export class SessionService extends Service {
     }
   }
 
-  subscribe(connection: ConnectionId, sessionId: SessionId, afterSeq?: number): SessionContent {
+  subscribe(
+    connection: ConnectionId,
+    sessionId: SessionId,
+    afterSeq?: number,
+    origin: ConnectionOrigin = "local",
+  ): SessionContent {
     const { store, runner, rpc } = this.parts;
-    store.requireSummary(sessionId);
+    const summary = store.requireSummary(sessionId);
     if (afterSeq !== undefined && afterSeq > store.lastSeq(sessionId)) {
       throw invalid("afterSeq", "must not be greater than the session's seq");
     }
-    const rawEvents = store.events(sessionId);
-    if (afterSeq !== undefined && rawEvents.some((evt) => evt.type === "session.rewound" && evt.seq > afterSeq)) {
-      throw invalid("afterSeq", "session was rewound after afterSeq; full resync required");
-    }
-    const content = foldContent(sessionId, rawEvents, afterSeq, {
-      resolveModelName: (id) => this.parts.models.getModel(id)?.name,
-    });
     const running = runner.running(sessionId);
-    if (running !== undefined) {
-      for (const { turn, items } of content.turns) {
-        if (turn.id !== running.turnId) continue;
-        const live = new Map(running.items.map((item) => [item.id, item]));
-        for (const [index, item] of items.entries()) items[index] = live.get(item.id) ?? item;
-      }
-    }
-    const activeExternal = this.activeExternalTurns.get(sessionId);
-    if (activeExternal !== undefined) {
-      for (const { turn, items } of content.turns) {
-        if (turn.id !== activeExternal.turnId) continue;
-        const live = new Map(Array.from(activeExternal.liveItems.values(), (item) => [item.id, item]));
-        for (const [index, item] of items.entries()) items[index] = live.get(item.id) ?? item;
-      }
-    }
+    const external = this.activeExternalTurns.get(sessionId);
+    const live = running ? new Map(running.items.map((item) => [item.id, item])) : external?.liveItems;
+    const content = store.history.page(
+      sessionId,
+      origin,
+      afterSeq,
+      undefined,
+      summary.lastTurn?.status === "running" ? summary.lastTurn.id : undefined,
+      live,
+    );
     rpc.subscribe(connection, sessionTopic(sessionId));
     return content;
+  }
+
+  readPage(sessionId: SessionId, cursor: SessionHistoryCursor, origin: ConnectionOrigin): SessionContent {
+    this.parts.store.requireSummary(sessionId);
+    return this.parts.store.history.page(sessionId, origin, undefined, cursor);
+  }
+
+  readHistoryItem(params: Parameters<SessionStore["history"]["readItem"]>[0]) {
+    this.parts.store.requireSummary(params.sessionId);
+    return this.parts.store.history.readItem(params);
   }
 
   unsubscribe(connection: ConnectionId, sessionId: SessionId): void {
@@ -1813,13 +1820,13 @@ export class SessionService extends Service {
     const topic = sessionTopic(sessionId);
     const turn = startedTurn(written.result.startedEvt);
     rpc.notifyTopic(topic, "turn/started", { sessionId, seq: written.result.startedEvt.seq, turn });
-    rpc.notifyTopic(topic, "item/started", {
+    notifyHistoryItem(rpc, topic, "item/started", {
       sessionId,
       seq: written.result.userEvt.seq,
       turnId,
       item: userMessageItem(written.result.userEvt),
     });
-    rpc.notifyTopic(topic, "item/completed", {
+    notifyHistoryItem(rpc, topic, "item/completed", {
       sessionId,
       seq: written.result.userEvt.seq,
       turnId,
@@ -1925,7 +1932,7 @@ export class SessionService extends Service {
         ...(options?.handoffSummary === undefined ? {} : { handoffSummary: options.handoffSummary }),
       };
       liveItems.set(itemId, live);
-      rpc.notifyTopic(topic, "item/started", { sessionId, seq: evt.seq, turnId, item: live });
+      notifyHistoryItem(rpc, topic, "item/started", { sessionId, seq: evt.seq, turnId, item: live });
 
       const finish = (
         completeInput?: Parameters<TurnExecutorMessageHandle["complete"]>[0],
@@ -1970,7 +1977,7 @@ export class SessionService extends Service {
           ...(completeInput?.error === undefined ? {} : { error: completeInput.error }),
           ...(safeUsage === undefined ? {} : { usage: safeUsage }),
         };
-        rpc.notifyTopic(topic, "item/completed", { sessionId, seq: doneEvt.seq, turnId, item: completedItem });
+        notifyHistoryItem(rpc, topic, "item/completed", { sessionId, seq: doneEvt.seq, turnId, item: completedItem });
       };
       const autoClose = (finalStatus: Exclude<TurnStatus, "running">): void => {
         const outcome: "completed" | "interrupted" | "failed" =
@@ -2068,7 +2075,7 @@ export class SessionService extends Service {
         startedAt: evt.createdAt,
       };
       liveItems.set(itemId, live);
-      rpc.notifyTopic(topic, "item/started", { sessionId, seq: evt.seq, turnId, item: live });
+      notifyHistoryItem(rpc, topic, "item/started", { sessionId, seq: evt.seq, turnId, item: live });
 
       const finish = (
         completeInput: Parameters<TurnExecutorActivityHandle["complete"]>[0],
@@ -2119,7 +2126,7 @@ export class SessionService extends Service {
           completedAt: doneEvt.createdAt,
           durationMs,
         };
-        rpc.notifyTopic(topic, "item/completed", { sessionId, seq: doneEvt.seq, turnId, item: completedItem });
+        notifyHistoryItem(rpc, topic, "item/completed", { sessionId, seq: doneEvt.seq, turnId, item: completedItem });
       };
       const autoClose = (finalStatus: Exclude<TurnStatus, "running">): void => {
         finish(

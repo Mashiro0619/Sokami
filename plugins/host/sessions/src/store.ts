@@ -1,4 +1,4 @@
-// The four tables of `sessions`: event log, summaries, drafts, and pending Steer/Queue messages.
+// The tables of `sessions`: event log, summaries, drafts, and pending Steer/Queue messages.
 
 import {
   type ItemId,
@@ -24,7 +24,14 @@ import {
   sessionExecutorRefSchema,
   userAttachmentSchema,
 } from "./events.ts";
-import { applyToSummary, foldSummary, projectActiveEvents, type SummaryState } from "./fold-events.ts";
+import {
+  applyToSummary,
+  type FoldContentOptions,
+  foldSummary,
+  projectActiveEvents,
+  type SummaryState,
+} from "./fold-events.ts";
+import { createHistoryProjection } from "./history.ts";
 import {
   type DraftQuote,
   type DraftRecord,
@@ -53,6 +60,7 @@ export function queuedMessageMatchesVersion(a: QueuedMessage, b: QueuedMessage):
 
 /** Reads and writes of the plugin's tables. Every method is synchronous. */
 export interface SessionStore {
+  readonly history: ReturnType<typeof createHistoryProjection>;
   write<T>(sessionId: SessionId, now: number, fn: (append: Append) => T): { result: T; summary: SummaryState };
   /**
    * Atomically verifies `expected` still matches its queued row, deletes it, and commits the turn-start events in a
@@ -278,7 +286,7 @@ function toQueuedMessage(raw: Record<string, unknown>): QueuedMessage {
   };
 }
 
-export interface SessionStoreOptions {
+export interface SessionStoreOptions extends FoldContentOptions {
   onEventsCommitted?: (sessionId: SessionId, events: readonly SessionEvent[], summary: SummaryState) => void;
 }
 
@@ -393,8 +401,20 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
     return raw === undefined ? undefined : toSummary(raw);
   }
 
-  const events = (sessionId: SessionId): SessionEvent[] =>
-    selectEvents.all(sessionId).map((raw) => decode(sessionId, raw));
+  // Stream positional rows: a large rebuild must not retain a second copy of every JSON body.
+  selectEvents.setReturnArrays(true);
+  function events(sessionId: SessionId): SessionEvent[] {
+    const result: SessionEvent[] = [];
+    // node:sqlite's StatementSync declaration does not narrow the row shape after setReturnArrays.
+    for (const [seq, type, turn_id, created_at, body_json] of selectEvents.iterate(sessionId) as unknown as Iterable<
+      unknown[]
+    >) {
+      result.push(decodeEvent(sessionId, { seq, type, turn_id, created_at, body_json }));
+    }
+    return result;
+  }
+
+  const history = createHistoryProjection(storage, events, lastSeq, options);
 
   function appendAfter<T>(
     sessionId: SessionId,
@@ -446,6 +466,7 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
       JSON.stringify(state.tags),
       state.executor === null ? null : JSON.stringify(state.executor),
     );
+    history.commit(sessionId, after, committed);
     return { result, summary: state, committed };
   }
 
@@ -571,6 +592,7 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
       return { result: written.result, summary: written.summary };
     },
     events,
+    history,
     lastSeq,
     messageItemId(sessionId, turnId, seq) {
       const id = selectMessage.get(sessionId, seq, turnId)?.item_id;
@@ -606,6 +628,7 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
         deleteDraft.run("session", sessionId);
         deleteQueueBySession.run(sessionId);
       });
+      history.release(sessionId);
     },
     draft: readDraft,
     setDraft(kind, targetId, text, attachments, expectedRevision, attach, quotes = []) {

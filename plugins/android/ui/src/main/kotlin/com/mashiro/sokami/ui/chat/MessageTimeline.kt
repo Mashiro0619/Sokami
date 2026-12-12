@@ -63,7 +63,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -103,6 +102,9 @@ import com.mashiro.sokami.core.InterruptReason
 import com.mashiro.sokami.core.PermissionMode
 import com.mashiro.sokami.core.SensitiveMeta
 import com.mashiro.sokami.core.SessionMarker
+import com.mashiro.sokami.core.SessionHistoryCursor
+import com.mashiro.sokami.core.SessionHistoryReader
+import com.mashiro.sokami.core.SearchHit
 import com.mashiro.sokami.core.SessionTodoState
 import com.mashiro.sokami.core.TodoStatus
 import com.mashiro.sokami.core.ToolCallPhase
@@ -161,8 +163,11 @@ fun ExpressiveMessageTimeline(
     fileBatches: List<FileOpBatch>,
     markdownScale: Float,
     showSensitivePlaintext: Boolean,
-    scrollToTurnId: String?,
-    onScrolledToTurn: () -> Unit,
+    scrollToHit: SearchHit?,
+    onScrolledToHit: () -> Unit,
+    olderCursor: SessionHistoryCursor?,
+    historyReader: SessionHistoryReader?,
+    onHistoryUnavailable: () -> Unit,
     onDecryptSensitive: (String) -> String?,
     onUndoFileBatch: (String) -> Unit,
     onLoadRemoteImageDataUrl: suspend (String) -> Result<String>,
@@ -216,7 +221,7 @@ fun ExpressiveMessageTimeline(
     val orphanedMeta = remember(orphanedMarkers, orphanedCompactions) {
         mergeTurnMetaChronologically(orphanedMarkers, orphanedCompactions)
     }
-    val leadingItemCount = if (leadingMeta.isNotEmpty()) 1 else 0
+    val leadingItemCount = (if (leadingMeta.isNotEmpty()) 1 else 0) + (if (olderCursor != null) 1 else 0)
     val lastSegmentKeyByTurn = remember(segments) {
         segments.groupBy { it.turnId }.mapValues { (_, list) -> list.last().key }
     }
@@ -236,15 +241,7 @@ fun ExpressiveMessageTimeline(
     }
     var userPinnedAway by remember(sessionId) { mutableStateOf(false) }
     var programmaticScrollInFlight by remember(sessionId) { mutableStateOf(false) }
-    var lastTurnCount by remember(sessionId) { mutableIntStateOf(turns.size) }
-
-    LaunchedEffect(sessionId, turns.size) {
-        if (turns.size > lastTurnCount) {
-            // User started a new turn -> resume auto-following the bottom smoothly
-            userPinnedAway = false
-        }
-        lastTurnCount = turns.size
-    }
+    var readingOlder by remember(sessionId, olderCursor) { mutableStateOf(false) }
 
     // Read `listState.isScrollInProgress` strictly via `snapshotFlow` (never in composition),
     // and ignore programmatic Jump-to-Latest flights so tapping the pill never re-pins mid-animation!
@@ -261,7 +258,7 @@ fun ExpressiveMessageTimeline(
 
     // Cold-open scroll-to-bottom once LazyColumn completes its first layout pass for this session
     LaunchedEffect(sessionId) {
-        if (scrollToTurnId.isNullOrBlank()) {
+        if (scrollToHit == null) {
             val total = snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
             if (!userPinnedAway) {
                 listState.scrollToItem(total - 1)
@@ -286,7 +283,7 @@ fun ExpressiveMessageTimeline(
     val currentStreaming by rememberUpdatedState(lastTurnStreaming)
 
     LaunchedEffect(sessionId, segments.size, compactions.size, markers.size) {
-        if (!userPinnedAway && segments.isNotEmpty()) {
+        if (!userPinnedAway && scrollToHit == null && segments.isNotEmpty()) {
             val total = listState.layoutInfo.totalItemsCount
             if (total > 0) {
                 listState.scrollToItem(total - 1)
@@ -319,16 +316,24 @@ fun ExpressiveMessageTimeline(
         }
     }
 
-    // Deep-link search jump to specific turn
-    LaunchedEffect(scrollToTurnId, segments, leadingItemCount) {
-        if (!scrollToTurnId.isNullOrBlank()) {
-            val targetIdx = segments.indexOfFirst { it.turnId == scrollToTurnId }
-            if (targetIdx >= 0) {
-                userPinnedAway = true
-                listState.animateScrollToItem(leadingItemCount + targetIdx)
-            }
-            onScrolledToTurn()
+    // Fetch until the hit is available, including the case where one turn spans several pages.
+    // Never restart the scroll on token updates.
+    LaunchedEffect(sessionId, scrollToHit, olderCursor) {
+        val hit = scrollToHit?.takeIf { it.sessionId == sessionId } ?: return@LaunchedEffect
+        userPinnedAway = true
+        val targetIdx = segments.indexOfSearchHit(hit)
+        if (targetIdx < 0 && historyReader != null && olderCursor != null) {
+            readingOlder = true
+            val result = historyReader.readOlder(hit.sessionId, olderCursor)
+            readingOlder = false
+            if (result.isSuccess) return@LaunchedEffect
         }
+        if (targetIdx >= 0) {
+            listState.scrollToItem(leadingItemCount + targetIdx)
+        } else {
+            onHistoryUnavailable()
+        }
+        onScrolledToHit()
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -346,6 +351,32 @@ fun ExpressiveMessageTimeline(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (olderCursor != null && sessionId != null) {
+                    item(key = "history_older") {
+                        SokamiOutlinedButton(
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = historyReader != null && !readingOlder,
+                            onClick = {
+                                if (historyReader == null || readingOlder) return@SokamiOutlinedButton
+                                userPinnedAway = true
+                                readingOlder = true
+                                scope.launch {
+                                    try {
+                                        historyReader.readOlder(sessionId, olderCursor).onFailure { onHistoryUnavailable() }
+                                    } finally {
+                                        readingOlder = false
+                                    }
+                                }
+                            },
+                        ) {
+                            Text(stringResource(when {
+                                historyReader == null -> R.string.history_offline
+                                readingOlder -> R.string.history_loading
+                                else -> R.string.history_earlier
+                            }))
+                        }
+                    }
+                }
                 if (leadingMeta.isNotEmpty()) {
                     item(key = "timeline_leading_meta") {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -467,6 +498,30 @@ fun ExpressiveMessageTimeline(
                                         traceInspectorTarget = TraceInspectorTarget.SingleExecutorActivity(item.id)
                                     },
                                 )
+                                is ConversationItem.Deferred -> {
+                                    var loading by remember(item) { mutableStateOf(false) }
+                                    if (item.preview.isNotBlank()) Text(item.preview, maxLines = 6, overflow = TextOverflow.Ellipsis)
+                                    SokamiTonalButton(
+                                        enabled = historyReader != null && !loading,
+                                        onClick = {
+                                            if (sessionId == null || historyReader == null || loading) return@SokamiTonalButton
+                                            loading = true
+                                            scope.launch {
+                                                try {
+                                                    historyReader.readFullItem(sessionId, seg.turnId, item).onFailure { onHistoryUnavailable() }
+                                                } finally {
+                                                    loading = false
+                                                }
+                                            }
+                                        },
+                                    ) {
+                                        Text(when {
+                                            historyReader == null -> stringResource(R.string.history_offline)
+                                            loading -> stringResource(R.string.history_loading)
+                                            else -> stringResource(R.string.history_expand, item.bytes)
+                                        })
+                                    }
+                                }
                                 is ConversationItem.UnknownItem -> UnknownItemCard(item = item)
                             }
                         }

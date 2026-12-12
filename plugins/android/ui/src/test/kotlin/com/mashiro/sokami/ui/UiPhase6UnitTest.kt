@@ -11,6 +11,7 @@ import com.mashiro.sokami.core.ModelProviderConfig
 import com.mashiro.sokami.core.ProviderPresets
 import com.mashiro.sokami.core.ReasoningLevel
 import com.mashiro.sokami.core.SessionContent
+import com.mashiro.sokami.core.SearchHit
 import com.mashiro.sokami.core.SessionSummary
 import com.mashiro.sokami.core.ToolCallStatus
 import com.mashiro.sokami.core.Turn
@@ -23,6 +24,7 @@ import com.mashiro.sokami.ui.chat.extractHumanToolArgHint
 import com.mashiro.sokami.ui.chat.flattenTraceSteps
 import com.mashiro.sokami.ui.chat.groupTurnSegments
 import com.mashiro.sokami.ui.chat.groupTurnSegmentsIncremental
+import com.mashiro.sokami.ui.chat.indexOfSearchHit
 import androidx.compose.ui.unit.dp
 import com.mashiro.sokami.ui.markdown.computeMarkdownBlockGap
 import com.mashiro.sokami.ui.markdown.markdownHeadingLevel
@@ -222,6 +224,18 @@ class UiPhase6UnitTest {
         assertTrue(afterHeadingGap < bodyToBodyGap && bodyToBodyGap < beforeH3Gap && beforeH3Gap < beforeH2Gap)
         assertEquals(3.dp, computeMarkdownBlockGap("### Heading", "Compact text", compact = true))
         assertEquals(12.dp, computeMarkdownBlockGap("Paragraph", "---", compact = false))
+    }
+
+    @Test
+    fun searchWaitsForTheExactItemWhenOnlyTheEndOfATurnWasLoaded() {
+        val turn = Turn("turn", TurnStatus.COMPLETED, startedAt = 1)
+        val first = ConversationItem.UserMessage("first", 1, 1, "start")
+        val found = ConversationItem.UserMessage("hit", 2, 2, "find this")
+        val target = SearchHit("s", "name", "turn", "hit", "find this")
+        val incomplete = groupTurnSegments(listOf(TurnEntry(turn, listOf(first))))
+        assertEquals(-1, incomplete.indexOfSearchHit(target))
+        val complete = groupTurnSegments(listOf(TurnEntry(turn, listOf(first, found))))
+        assertEquals(1, complete.indexOfSearchHit(target))
     }
 
     @Test

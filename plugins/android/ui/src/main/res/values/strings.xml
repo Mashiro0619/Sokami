@@ -736,6 +736,11 @@
     <string name="models_err_save_failed">Failed to save model</string>
     <string name="models_err_fetch_failed">Failed to fetch models</string>
     <string name="drawer_search_hits_header">Matching messages</string>
+    <string name="history_earlier">Load earlier messages</string>
+    <string name="history_expand">Read full item (%1$d bytes)</string>
+    <string name="history_loading">Loading history…</string>
+    <string name="history_offline">Reconnect to load more</string>
+    <string name="history_read_failed">Could not load this part of the conversation. Check the connection and retry.</string>
     <string name="drawer_search_offline">Offline search covered titles and %1$d cached conversations. Some messages may be missing.</string>
     <string name="drawer_search_loading">Searching messages…</string>
     <string name="drawer_search_error">Message search failed.</string>

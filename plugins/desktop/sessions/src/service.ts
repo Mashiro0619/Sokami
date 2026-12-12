@@ -129,6 +129,18 @@ export class SessionsService extends Service implements SessionsClient {
     this.model.resubscribe(sessionId);
   }
 
+  readOlder(sessionId: SessionId): void {
+    this.model.readOlder(sessionId);
+  }
+
+  readItem(sessionId: SessionId, turnId: TurnId, itemId: ItemId): Promise<void> {
+    return this.model.readItem(sessionId, turnId, itemId);
+  }
+
+  followOwnTurn(sessionId: SessionId, turnId: TurnId): void {
+    this.model.followOwnTurn(sessionId, turnId);
+  }
+
   rename(id: SessionId, title: string): Promise<void> {
     return this.model.rename(id, title);
   }

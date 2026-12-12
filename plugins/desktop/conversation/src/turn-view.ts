@@ -70,10 +70,16 @@ export function lastReplyText(
   turns: readonly TurnView[],
   getItem: (id: TurnView["itemIds"][number]) => Item | undefined,
 ): string | null {
-  for (const turn of turns.toReversed()) {
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const turn = turns[i];
+    if (!turn) continue;
     if (turn.superseded) continue;
-    for (const itemId of turn.itemIds.toReversed()) {
-      const text = replyText([getItem(itemId)]);
+    for (let j = turn.itemIds.length - 1; j >= 0; j--) {
+      const itemId = turn.itemIds[j];
+      if (!itemId) continue;
+      const item = getItem(itemId);
+      if (item?.type === "assistantMessage" && item.deferred) return null;
+      const text = replyText([item]);
       if (text !== null) return text;
     }
   }

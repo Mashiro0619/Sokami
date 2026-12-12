@@ -916,10 +916,13 @@ function extractTodoItemsFromDetails(details: unknown): {
  *   non-retry turn starts after every previous item was already `completed`.
  * - Preserves unfinished checklists across turns so multi-turn tasks never lose remaining steps.
  */
-export function foldSessionTodos(events: readonly SessionEvent[]): SessionTodoState | undefined {
+export function foldSessionTodos(
+  events: readonly SessionEvent[],
+  initial?: SessionTodoState,
+): SessionTodoState | undefined {
   const active = projectActiveEvents(events);
   const superseded = collectSupersededTurns(active);
-  let state: SessionTodoState | undefined;
+  let state: SessionTodoState | undefined = initial;
 
   for (const event of active) {
     if (event.type === "plan.adopted" && event.body.clearContext) {

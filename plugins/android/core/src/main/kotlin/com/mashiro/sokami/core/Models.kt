@@ -280,6 +280,8 @@ data class SessionTodoState(
     val callId: String = "",
 )
 
+data class SessionHistoryCursor(val generation: Long, val beforeSeq: Long)
+
 data class SessionContent(
     val seq: Long,
     val turns: List<TurnEntry>,
@@ -288,6 +290,8 @@ data class SessionContent(
     val compactions: List<CompactionCheckpoint> = emptyList(),
     val markers: List<SessionMarker> = emptyList(),
     val stats: SessionStats? = null,
+    val olderCursor: SessionHistoryCursor? = null,
+    val subscriptionCursor: Long? = null,
 )
 
 data class ModelUsage(
@@ -659,6 +663,16 @@ sealed interface ConversationItem {
         override val startedAt: Long,
         val completedAt: Long? = null,
         val durationMs: Long? = null,
+    ) : ConversationItem
+
+    /** Immutable reference to an oversized remote item. The preview must never be submitted as the original. */
+    data class Deferred(
+        override val id: String,
+        override val startedAt: Long,
+        val type: String,
+        val preview: String,
+        val version: Long,
+        val bytes: Long,
     ) : ConversationItem
 
     /** Forward-compatible fallback card for unseen Host protocol item types. */

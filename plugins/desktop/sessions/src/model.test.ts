@@ -606,7 +606,7 @@ test("the subscription response rebuilds the view and fills the items", async ()
   assert.equal(h.model.getItem(h.sessionId, unknown), undefined);
 });
 
-test("a session opened before shows its cached view at once and replaces it when the answer comes", async () => {
+test("a session opened before shows its cached view immediately and refreshes changed turns", async () => {
   const cached = exchange("one", "1");
   const h = await opened({ seq: 6, turns: [cached] });
   const other = summary("other");
@@ -620,7 +620,7 @@ test("a session opened before shows its cached view at once and replaces it when
   assert.equal(shown?.status, "ready");
   assert.equal(shown?.seq, 6);
   assert.deepEqual(h.sent, [`session/unsubscribe ${other.id}`, `session/subscribe ${h.sessionId}`]);
-  assert.deepEqual(h.take("session/subscribe").params, { sessionId: h.sessionId });
+  assert.deepEqual(h.take("session/subscribe").params, { sessionId: h.sessionId, afterSeq: 6 });
 
   // What happened while it was not open is in the answer; an item that is gone leaves the table.
   h.model.open(other.id);
@@ -751,7 +751,8 @@ test("a reconnection reads the list, subscribes to the current session again and
   const again = h.model.connected();
   assert.deepEqual(h.sent, ["session/list", `session/subscribe ${other.id}`]);
   // What was on screen stays until the answer comes; content notifications wait for it.
-  assert.equal(h.model.currentSource.getSnapshot().view?.seq, 4);
+  const cached = h.model.currentSource.getSnapshot().view;
+  assert.equal(cached?.seq, 4);
   h.model.applyTurnStarted({ sessionId: other.id, seq: 5, turn: turn({ status: "running" }) });
   assert.equal(h.model.currentSource.getSnapshot().view?.turns.length, 1);
   await h.listed([h.session, other]);
@@ -762,7 +763,7 @@ test("a reconnection reads the list, subscribes to the current session again and
     status: "ready",
     error: null,
     seq: 9,
-    turns: [],
+    turns: cached?.turns,
     stats: null,
     forkedFrom: null,
   });
@@ -937,7 +938,7 @@ test("a retry marks the turn it retries as superseded, the same as a rebuild doe
   assert.equal(last?.retryOf, failed.turn.id);
 });
 
-test("content notifications are dropped for another session and before the subscription answers", async () => {
+test("other sessions and notifications already covered by a subscription snapshot are ignored", async () => {
   const h = await opened({ seq: 6, turns: [exchange("one", "1")] });
   const other = summary("other");
   h.model.applySessionUpdated({ session: other });
@@ -969,7 +970,8 @@ test("content notifications are dropped for another session and before the subsc
     itemId: newId("itm"),
     delta: { type: "text.delta", index: 0, text: "x" },
   });
-  assert.equal(h.model.currentSource.getSnapshot().view?.turns.length, 0);
+  assert.equal(h.model.currentSource.getSnapshot().view?.turns.length, 1);
+  assert.equal(h.model.getItem(h.sessionId, item.id), undefined);
 });
 
 test("a delta replaces only its item: the view, the turns and the other items keep their objects", async () => {
@@ -1364,3 +1366,108 @@ const _turnId: TurnId = newId("trn");
 const _itemId: ItemId = newId("itm");
 void _turnId;
 void _itemId;
+test("older pages merge split turns without replacing the active suffix or regressing live sequence", async () => {
+  const before = exchange("before", "A");
+  const span = exchange("split", "B", { retryOf: before.turn.id });
+  const [start, end] = span.items;
+  assert.ok(start && end);
+  const cursor = { generation: 2, beforeSeq: 7 };
+  const h = await opened({ seq: 12, turns: [{ turn: span.turn, items: [end] }], turnOffset: 1, olderCursor: cursor });
+  h.model.readOlder(h.sessionId);
+  h.model.readOlder(h.sessionId);
+  const page = h.take("session/readPage");
+  assert.deepEqual(page.params, { sessionId: h.sessionId, cursor });
+  assert.equal(h.pending.length, 0);
+  const active = turn({ status: "running" });
+  h.model.applyTurnStarted({ sessionId: h.sessionId, turn: active, seq: 23, subscriptionCursor: 1 });
+  page.resolve({ seq: 12, turns: [before, { turn: span.turn, items: [start, { ...end, startedAt: 123 }] }] });
+  await h.settle();
+  const view = h.model.currentSource.getSnapshot().view;
+  assert.equal(view?.seq, 23);
+  assert.equal(view?.olderCursor, undefined);
+  assert.equal(view?.turnOffset, undefined);
+  assert.deepEqual(
+    view?.turns.map((t) => [t.id, t.superseded]),
+    [
+      [before.turn.id, true],
+      [span.turn.id, false],
+      [active.id, false],
+    ],
+  );
+  assert.deepEqual(view?.turns[1]?.itemIds, [start.id, end.id]);
+  assert.equal(h.model.getItem(h.sessionId, end.id), end);
+});
+
+test("the same cursor retries after failure and stale history restarts only its subscription", async () => {
+  const cursor = { generation: 2, beforeSeq: 7 };
+  const h = await opened({ seq: 12, turns: [exchange("before", "A")], olderCursor: cursor });
+  h.model.readOlder(h.sessionId);
+  h.take("session/readPage").reject(failure("storage.busy"));
+  await h.settle();
+  assert.equal(h.model.currentSource.getSnapshot().view?.olderCursor, cursor);
+  assert.ok(h.model.currentSource.getSnapshot().view?.olderError);
+  h.model.readOlder(h.sessionId);
+  h.take("session/readPage").reject(failure("session.history_stale"));
+  await h.settle();
+  const full = h.take("session/subscribe");
+  assert.deepEqual(full.params, { sessionId: h.sessionId });
+  full.resolve({ seq: 19, turns: [] });
+  await h.settle();
+  assert.equal(h.model.currentSource.getSnapshot().view?.turns.length, 0);
+  h.model.resubscribe();
+  const delta = h.take("session/subscribe");
+  assert.deepEqual(delta.params, { sessionId: h.sessionId, afterSeq: 19 });
+  delta.reject(failure("session.history_stale"));
+  await h.settle();
+  assert.deepEqual(h.take("session/subscribe").params, { sessionId: h.sessionId });
+});
+
+test("subscriptions replay only newer cursors, skip duplicate deltas and restart on a real gap", async () => {
+  const h = await opened();
+  const started = turn({ status: "running" });
+  const item = assistantItem({ blocks: [{ type: "text", text: "A" }] });
+  const delta = (subscriptionCursor: number, text: string) =>
+    h.model.applyItemDelta({
+      sessionId: h.sessionId,
+      turnId: started.id,
+      itemId: item.id,
+      subscriptionCursor,
+      delta: { type: "text.delta", index: 0, text },
+    });
+  h.model.resubscribe();
+  delta(1, "A");
+  delta(2, "B");
+  await h.subscribed({ seq: 11, turns: [{ turn: started, items: [item] }], subscriptionCursor: 1 });
+  delta(2, "B");
+  delta(3, "C");
+  assert.deepEqual((h.model.getItem(h.sessionId, item.id) as AssistantMessageItem).blocks, [
+    { type: "text", text: "ABC" },
+  ]);
+  delta(5, "D");
+  assert.deepEqual(h.take("session/subscribe").params, { sessionId: h.sessionId });
+});
+
+test("deferred items publish only at the matching version after all chunks arrive", async () => {
+  const full = userItem("全文 😀");
+  const text = JSON.stringify(full);
+  const preview = { ...full, text: "全", deferred: { bytes: Buffer.byteLength(text), version: 9 } };
+  const owner = turn();
+  const h = await opened({ seq: 9, turns: [{ turn: owner, items: [preview] }] });
+  const reading = h.model.readItem(h.sessionId, owner.id, preview.id);
+  const first = h.take("session/readItem");
+  assert.deepEqual(first.params, {
+    sessionId: h.sessionId,
+    turnId: owner.id,
+    itemId: preview.id,
+    version: 9,
+    offset: 0,
+  });
+  first.resolve({ chunk: text.slice(0, 20), nextOffset: 20 });
+  await h.settle();
+  const second = h.take("session/readItem");
+  assert.equal(second.params.offset, 20);
+  assert.equal(h.model.getItem(h.sessionId, preview.id), preview);
+  second.resolve({ chunk: text.slice(20), nextOffset: null });
+  await reading;
+  assert.deepEqual(h.model.getItem(h.sessionId, full.id), full);
+});

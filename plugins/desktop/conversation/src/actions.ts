@@ -21,6 +21,7 @@ export interface ConversationActionsOptions {
   /** `ctx.host.request`. */
   request<M extends MethodName>(method: M, params: ParamsOf<M>): Promise<ResultOf<M>>;
   store: ConversationViewStore;
+  followOwnTurn?(sessionId: SessionId, turnId: TurnId): void;
   /** The snapshot of `ctx.sessions.currentSource`. */
   current(): CurrentState;
   /** Optional snapshot of `ctx.sessions.panesSource` so retries/forks in split & aside panes stay synced. */
@@ -124,6 +125,7 @@ export function createConversationActions(options: ConversationActionsOptions): 
       try {
         const started = await request("turn/retry", { sessionId, turnId });
         openBranch(sessionId, started.sessionId);
+        options.followOwnTurn?.(started.sessionId, started.turnId);
       } catch (error) {
         // The connection ended: the button comes back, disabled with the connection. Whether the retry was
         // accepted shows after the next subscription.
@@ -155,6 +157,7 @@ export function createConversationActions(options: ConversationActionsOptions): 
           input: { text, ...(attachments === undefined ? {} : { attachments: [...attachments] }) },
         });
         openBranch(sessionId, started.sessionId);
+        options.followOwnTurn?.(started.sessionId, started.turnId);
       } catch (error) {
         return isDisconnected(error) ? "disconnected" : editError(error);
       }

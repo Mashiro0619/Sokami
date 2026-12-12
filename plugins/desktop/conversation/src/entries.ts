@@ -65,6 +65,8 @@ export interface MainInjected {
   /** Reloads the session list after an error. */
   onReloadSessions(): void;
   /** Subscribes to the given (or active) session again. */
+  onReadOlder(sessionId: SessionId): void;
+  onReadItem(sessionId: SessionId, turnId: TurnId, itemId: ItemId): Promise<void>;
   onResubscribe(sessionId?: SessionId): void;
   onRetry(sessionId: SessionId, turnId: TurnId): void;
   /** Forks the session after the turn; the new session is opened once it is made. */

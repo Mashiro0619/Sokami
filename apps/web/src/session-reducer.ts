@@ -187,7 +187,7 @@ export function applySessionRewound(
   };
 }
 
-function reduceSingleItem(item: Item, delta: ItemDelta): Item {
+export function reduceSingleItem(item: Item, delta: ItemDelta): Item {
   if (item.type === "assistantMessage") {
     if (delta.type === "retrying") {
       return {

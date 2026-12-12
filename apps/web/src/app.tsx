@@ -18,7 +18,7 @@ import type {
   PlanDecision,
 } from "@sokami/host-permissions/protocol";
 import type { Project } from "@sokami/host-projects/protocol";
-import type { SessionContent, SessionSummary } from "@sokami/host-sessions/protocol";
+import type { SessionSummary } from "@sokami/host-sessions/protocol";
 import type { SwarmSnapshot, SwarmTaskStatus } from "@sokami/host-swarm/protocol";
 import {
   Languages,
@@ -39,8 +39,8 @@ import {
 } from "lucide-react";
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AuthScreen } from "./components/auth-screen.tsx";
+import { ChatHistory, type HistoryAnchor } from "./components/chat-history.tsx";
 import { ArtifactSandboxContext } from "./components/markdown-view.tsx";
-import { MessageItemView } from "./components/message-items.tsx";
 import { PromptsBar } from "./components/prompts-bar.tsx";
 import { SokamiLogo } from "./components/sokami-logo.tsx";
 import { SwarmView } from "./components/swarm-view.tsx";
@@ -54,13 +54,7 @@ import {
   normalizeServerUrl,
   SokamiRemoteClient,
 } from "./rpc-client.ts";
-import {
-  applyItemDelta,
-  applyItemUpsert,
-  applySessionRewound,
-  applyTurnCompleted,
-  applyTurnStarted,
-} from "./session-reducer.ts";
+import { SessionTimeline } from "./session-timeline.ts";
 
 interface StoredCreds {
   readonly serverOrigin: string;
@@ -218,8 +212,14 @@ export function App() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [providers, setProviders] = useState<ModelProvider[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<SessionId | null>(null);
-  const [content, setContent] = useState<SessionContent | null>(null);
-  const [sessionLoadError, setSessionLoadError] = useState<string | null>(null);
+  const [timeline] = useState(() => new SessionTimeline());
+  const {
+    content,
+    error: sessionLoadError,
+    loading: loadingHistory,
+  } = useSyncExternalStore(timeline.subscribe, timeline.getSnapshot);
+  const [historyAnchors] = useState(() => new Map<SessionId, HistoryAnchor>());
+  const [followRequest, requestFollow] = useState(0);
   const [permMode, setPermMode] = useState<PermissionMode | null>(null);
   const [defaultPermMode, setDefaultPermMode] = useState<PermissionMode>("workspace_auto");
   const [approvals, setApprovals] = useState<PendingApproval[]>([]);
@@ -257,9 +257,8 @@ export function App() {
   const connectSeqRef = useRef(0);
   const navSeqRef = useRef(0);
   const tRef = useRef<(key: WebMessageKey, params?: Record<string, string | number>) => string>(() => "");
-  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const scrollEndRef = useRef<HTMLDivElement | null>(null);
-  const nearBottomRef = useRef(true);
+  const auxiliary = useRef({ mode: 0, queue: 0, defaults: 0 });
+  const pendingChanges = useRef<(() => void)[] | null>(null);
   const subSeqRef = useRef(0);
   const swarmSeqRef = useRef(0);
   const locallyCreatedSessionIdRef = useRef<SessionId | null>(null);
@@ -300,8 +299,8 @@ export function App() {
     setProjects([]);
     setProviders([]);
     setActiveSessionId(null);
-    setContent(null);
-    setSessionLoadError(null);
+    timeline.clear();
+
     setPermMode(null);
     setDefaultPermMode("workspace_auto");
     setSwarm(null);
@@ -322,7 +321,9 @@ export function App() {
     setDeleteTarget(null);
     setDrawerOpen(false);
     setBannerError(null);
-  }, []);
+    historyAnchors.clear();
+    pendingChanges.current = null;
+  }, [timeline, historyAnchors]);
 
   useEffect(() => {
     document.documentElement.lang = locale;
@@ -408,44 +409,54 @@ export function App() {
     }
   }, []);
 
+  const refreshPending = useCallback((client: SokamiRemoteClient) => {
+    if (pendingChanges.current) return;
+    const changes: (() => void)[] = [];
+    pendingChanges.current = changes;
+    void client
+      .request("approval/listPending", {})
+      .then(
+        (pending) => {
+          if (clientRef.current !== client || pendingChanges.current !== changes) return;
+          setApprovals(pending.approvals);
+          setClarifications(pending.clarifications);
+          setPlans(pending.plans);
+          for (const update of changes) update();
+        },
+        (error) => {
+          if (pendingChanges.current === changes)
+            setBannerError(error instanceof Error ? error.message : String(error));
+        },
+      )
+      .finally(() => {
+        if (pendingChanges.current === changes) pendingChanges.current = null;
+      });
+  }, []);
+
   const loadSessionDetail = useCallback(
-    async (
-      client: SokamiRemoteClient,
-      sessionId: SessionId,
-      options?: { readonly throwOnError?: boolean },
-    ): Promise<void> => {
+    (client: SokamiRemoteClient, sessionId: SessionId) => {
       const seq = ++subSeqRef.current;
-      setSessionLoadError(null);
+      const current = () =>
+        clientRef.current === client && seq === subSeqRef.current && activeSessionRef.current === sessionId;
+      const failed = (error: unknown) => {
+        if (current()) setBannerError(error instanceof Error ? error.message : String(error));
+      };
+      const subscribed = timeline.open(client, sessionId);
+      const { mode, queue } = auxiliary.current;
       void drafts.refresh(sessionId);
-      const swarmPromise = refreshSwarm(client, sessionId);
-      try {
-        const [sub, modeRes, pendingRes, queueRes] = await Promise.all([
-          client.request("session/subscribe", { sessionId }),
-          client.request("permission/getMode", { sessionId }),
-          client.request("approval/listPending", {}),
-          client.request("turn/queueList", { sessionId }).catch(() => ({ messages: [] })),
-        ]);
-        if (clientRef.current !== client || seq !== subSeqRef.current || activeSessionRef.current !== sessionId) return;
-        setContent(sub);
-        setPermMode(modeRes.mode);
-        setApprovals(pendingRes.approvals);
-        setClarifications(pendingRes.clarifications);
-        setPlans(pendingRes.plans);
-        setQueuedCount(queueRes.messages.length);
-        await swarmPromise;
-      } catch (error) {
-        if (clientRef.current !== client || seq !== subSeqRef.current || activeSessionRef.current !== sessionId) {
-          if (options?.throwOnError === true) throw error;
-          return;
-        }
-        setSessionLoadError(error instanceof Error ? error.message : String(error));
-        if (options?.throwOnError === true) throw error;
-      }
+      void refreshSwarm(client, sessionId);
+      refreshPending(client);
+      void client.request("permission/getMode", { sessionId }).then((result) => {
+        if (current() && auxiliary.current.mode === mode) setPermMode(result.mode);
+      }, failed);
+      void client.request("turn/queueList", { sessionId }).then((result) => {
+        if (current() && auxiliary.current.queue === queue) setQueuedCount(result.messages.length);
+      }, failed);
+      return subscribed;
     },
-    [refreshSwarm, drafts],
+    [timeline, refreshSwarm, drafts, refreshPending],
   );
 
-  // NOTE: Intentionally omits `t` from deps so toggling `zh-CN` <-> `en-US` NEVER reconnects the WebSocket!
   useEffect(() => {
     if (creds === null) {
       clientRef.current?.dispose();
@@ -461,6 +472,9 @@ export function App() {
       if (disposed || clientRef.current !== client) return;
       setConnState(snap);
       if (snap.phase !== "connected") {
+        timeline.disconnect();
+        subSeqRef.current++;
+        pendingChanges.current = null;
         drafts.connect(null);
         stoppingRef.current = false;
         setStopping(false);
@@ -481,14 +495,24 @@ export function App() {
       const seq = ++connectSeqRef.current;
       const navSeq = navSeqRef.current;
       setBannerError(null);
+      refreshPending(client);
+      const defaults = auxiliary.current.defaults;
+      void client.request("permission/getMode", {}).then(
+        (result) => {
+          if (!disposed && seq === connectSeqRef.current && defaults === auxiliary.current.defaults)
+            setDefaultPermMode(result.mode);
+        },
+        (error) => {
+          if (!disposed && seq === connectSeqRef.current)
+            setBannerError(error instanceof Error ? error.message : String(error));
+        },
+      );
       void (async () => {
         try {
-          const [sesRes, prjRes, provRes, pendRes, defaultModeRes] = await Promise.all([
+          const [sesRes, prjRes, provRes] = await Promise.all([
             client.request("session/list", {}),
             client.request("project/list", {}),
             client.request("modelProvider/list", {}),
-            client.request("approval/listPending", {}),
-            client.request("permission/getMode", {}).catch(() => ({ mode: "workspace_auto" as PermissionMode })),
           ]);
           if (disposed || clientRef.current !== client || seq !== connectSeqRef.current) return;
           const sorted = sortSessions(sesRes.sessions);
@@ -513,10 +537,6 @@ export function App() {
           });
           setProjects(prjRes.projects);
           setProviders(provRes.providers);
-          setApprovals(pendRes.approvals);
-          setClarifications(pendRes.clarifications);
-          setPlans(pendRes.plans);
-          setDefaultPermMode(defaultModeRes.mode);
 
           // If the user explicitly navigated (e.g. clicked New Session or selected a session) while
           // the initial catalog sync was in flight, keep catalog data fresh without clobbering navigation.
@@ -538,14 +558,13 @@ export function App() {
             sendTokenRef.current += 1;
             sendingRef.current = false;
             setSending(false);
-            setContent(null);
+            timeline.reset();
             setPermMode(null);
             setSwarm(null);
             setSwarmState("idle");
             setQueuedCount(0);
             stoppingRef.current = false;
             setStopping(false);
-            setSessionLoadError(null);
           }
           if (targetId !== null) {
             await loadSessionDetail(client, targetId);
@@ -557,6 +576,10 @@ export function App() {
       })();
     });
 
+    const applyPending = (update: () => void) => {
+      pendingChanges.current?.push(update);
+      update();
+    };
     let swarmDebounce: ReturnType<typeof setTimeout> | undefined;
     const offs = [
       offStatus,
@@ -571,11 +594,15 @@ export function App() {
       }),
       client.onNotification("session/removed", ({ sessionId }) => {
         setSessions((prev) => prev.filter((s) => s.id !== sessionId));
-        setApprovals((prev) => prev.filter((a) => a.sessionId !== sessionId));
-        setClarifications((prev) => prev.filter((c) => c.sessionId !== sessionId));
-        setPlans((prev) => prev.filter((p) => p.sessionId !== sessionId));
+        applyPending(() => {
+          setApprovals((prev) => prev.filter((a) => a.sessionId !== sessionId));
+          setClarifications((prev) => prev.filter((c) => c.sessionId !== sessionId));
+          setPlans((prev) => prev.filter((p) => p.sessionId !== sessionId));
+        });
         setDeleteTarget((prev) => (prev?.id === sessionId ? null : prev));
         drafts.remove(sessionId);
+        timeline.remove(sessionId);
+        historyAnchors.delete(sessionId);
         if (activeSessionRef.current === sessionId) {
           navSeqRef.current += 1;
           sendSeqRef.current += 1;
@@ -588,7 +615,6 @@ export function App() {
           activeSessionRef.current = null;
           setActiveSessionId(null);
           setActiveTab("chat");
-          setContent(null);
           setPermMode(null);
           setSwarm(null);
           setSwarmState("idle");
@@ -596,7 +622,6 @@ export function App() {
           setSending(false);
           setStopping(false);
           setDraftPermMode(null);
-          setSessionLoadError(null);
         }
       }),
       client.onNotification("project/updated", ({ project }) => {
@@ -641,6 +666,7 @@ export function App() {
       }),
       client.onNotification("session/queueUpdated", ({ sessionId, messages }) => {
         if (sessionId !== activeSessionRef.current) return;
+        auxiliary.current.queue++;
         setQueuedCount(messages.length);
       }),
       client.onNotification("session/queueBlocked", ({ sessionId, text, reason }) => {
@@ -650,56 +676,51 @@ export function App() {
         if (sessionId !== activeSessionRef.current) return;
         setBannerError(tRef.current("chat.queueBlocked", { reason }));
       }),
-      client.onNotification("turn/started", ({ sessionId, seq, turn }) => {
-        if (sessionId !== activeSessionRef.current) return;
-        setContent((prev) => (prev === null ? prev : applyTurnStarted(prev, seq, turn)));
+      client.onNotification("turn/started", (data) => timeline.notify({ method: "turn/started", data })),
+      client.onNotification("turn/completed", (data) => {
+        if (data.sessionId === activeSessionRef.current) {
+          stoppingRef.current = false;
+          setStopping(false);
+        }
+        timeline.notify({ method: "turn/completed", data });
       }),
-      client.onNotification("turn/completed", ({ sessionId, seq, turn }) => {
-        if (sessionId !== activeSessionRef.current) return;
-        stoppingRef.current = false;
-        setStopping(false);
-        setContent((prev) => (prev === null ? prev : applyTurnCompleted(prev, seq, turn)));
-      }),
-      client.onNotification("item/started", ({ sessionId, seq, turnId, item }) => {
-        if (sessionId !== activeSessionRef.current) return;
-        setContent((prev) => (prev === null ? prev : applyItemUpsert(prev, seq, turnId, item)));
-      }),
-      client.onNotification("item/completed", ({ sessionId, seq, turnId, item }) => {
-        if (sessionId !== activeSessionRef.current) return;
-        setContent((prev) => (prev === null ? prev : applyItemUpsert(prev, seq, turnId, item)));
-      }),
-      client.onNotification("item/delta", ({ sessionId, turnId, itemId, delta }) => {
-        if (sessionId !== activeSessionRef.current) return;
-        setContent((prev) => (prev === null ? prev : applyItemDelta(prev, turnId, itemId, delta)));
-      }),
-      client.onNotification("session/rewound", ({ sessionId, seq, removedTurnIds, todos }) => {
-        if (sessionId !== activeSessionRef.current) return;
-        setContent((prev) => (prev === null ? prev : applySessionRewound(prev, seq, removedTurnIds, todos)));
+      client.onNotification("item/started", (data) => timeline.notify({ method: "item/started", data })),
+      client.onNotification("item/completed", (data) => timeline.notify({ method: "item/completed", data })),
+      client.onNotification("item/delta", (data) => timeline.notify({ method: "item/delta", data })),
+      client.onNotification("session/rewound", ({ sessionId }) => {
+        historyAnchors.delete(sessionId);
+        timeline.rewound(sessionId);
       }),
       client.onNotification("permission/modeChanged", ({ sessionId, mode }) => {
         if (sessionId === null) {
+          auxiliary.current.defaults++;
           setDefaultPermMode(mode);
         } else if (sessionId === activeSessionRef.current) {
+          auxiliary.current.mode++;
           setPermMode(mode);
         }
       }),
       client.onNotification("approval/requested", ({ approval }) => {
-        setApprovals((prev) => (prev.some((a) => a.id === approval.id) ? prev : [...prev, approval]));
+        applyPending(() =>
+          setApprovals((prev) => (prev.some((a) => a.id === approval.id) ? prev : [...prev, approval])),
+        );
       }),
       client.onNotification("approval/resolved", ({ approvalId }) => {
-        setApprovals((prev) => prev.filter((a) => a.id !== approvalId));
+        applyPending(() => setApprovals((prev) => prev.filter((a) => a.id !== approvalId)));
       }),
       client.onNotification("clarification/requested", ({ clarification }) => {
-        setClarifications((prev) => (prev.some((c) => c.id === clarification.id) ? prev : [...prev, clarification]));
+        applyPending(() =>
+          setClarifications((prev) => (prev.some((c) => c.id === clarification.id) ? prev : [...prev, clarification])),
+        );
       }),
       client.onNotification("clarification/resolved", ({ clarificationId }) => {
-        setClarifications((prev) => prev.filter((c) => c.id !== clarificationId));
+        applyPending(() => setClarifications((prev) => prev.filter((c) => c.id !== clarificationId)));
       }),
       client.onNotification("plan/proposed", ({ plan }) => {
-        setPlans((prev) => (prev.some((p) => p.id === plan.id) ? prev : [...prev, plan]));
+        applyPending(() => setPlans((prev) => (prev.some((p) => p.id === plan.id) ? prev : [...prev, plan])));
       }),
       client.onNotification("plan/resolved", ({ planId }) => {
-        setPlans((prev) => prev.filter((p) => p.id !== planId));
+        applyPending(() => setPlans((prev) => prev.filter((p) => p.id !== planId)));
       }),
       client.onNotification("swarm/updated", ({ swarmId, rootSessionId }) => {
         const cur = activeSessionRef.current;
@@ -737,16 +758,23 @@ export function App() {
       for (const off of offs) off();
       drafts.connect(null);
       client.dispose();
-      if (clientRef.current === client) clientRef.current = null;
+      if (clientRef.current === client) {
+        clientRef.current = null;
+        pendingChanges.current = null;
+        timeline.disconnect();
+      }
     };
-  }, [creds, drafts, loadSessionDetail, refreshSwarm, resetClientState, setComposerForPlace]);
-
-  // Follow streaming updates only when user is already near the bottom of the chat timeline.
-  useEffect(() => {
-    if (activeTab === "chat" && nearBottomRef.current && content !== null && content.turns.length > 0) {
-      scrollEndRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
-    }
-  }, [activeTab, content]);
+  }, [
+    creds,
+    drafts,
+    loadSessionDetail,
+    refreshSwarm,
+    resetClientState,
+    setComposerForPlace,
+    timeline,
+    historyAnchors,
+    refreshPending,
+  ]);
 
   const selectSession = async (sessionId: SessionId): Promise<void> => {
     setDrawerOpen(false);
@@ -768,15 +796,14 @@ export function App() {
     activeSessionRef.current = sessionId;
     setActiveSessionId(sessionId);
     setActiveTab("chat");
-    setContent(null);
+    timeline.reset();
     setPermMode(null);
     setSwarm(null);
     setSwarmState("idle");
     setQueuedCount(0);
-    setSessionLoadError(null);
+
     setSending(false);
     setStopping(false);
-    nearBottomRef.current = true;
     if (client?.getSnapshot().phase === "connected") {
       await loadSessionDetail(client, sessionId);
     }
@@ -813,12 +840,12 @@ export function App() {
     activeSessionRef.current = null;
     setActiveSessionId(null);
     setActiveTab("chat");
-    setContent(null);
+    timeline.reset();
     setPermMode(null);
     setSwarm(null);
     setSwarmState("idle");
     setQueuedCount(0);
-    setSessionLoadError(null);
+
     setSending(false);
     setStopping(false);
     setDraftPermMode(null);
@@ -860,9 +887,11 @@ export function App() {
   const activeIsSubagent = activeSession?.kind === "subagent" || activeSession?.parentSessionId !== undefined;
   const activeModel = allModels.find((m) => m.model.id === activeSession?.modelId)?.model ?? null;
   const draftModel = allModels.find((m) => m.model.id === newModelId)?.model ?? null;
-  const runningTurn = content?.turns.find((entry) => entry.turn.status === "running")?.turn ?? null;
+  const lastTurn = content?.turns.at(-1)?.turn;
+  const runningTurn = lastTurn?.status === "running" ? lastTurn : null;
   const composer = draft.text;
-  const draftBlocked = !!draft.conflict || (activeSessionId !== null && draft.revision === null);
+  const draftBlocked =
+    !!draft.conflict || (activeSessionId !== null && (draft.revision === null || !content || loadingHistory));
   const hasInput = composer.trim().length > 0 || draft.attachments.length > 0 || draft.quotes.length > 0;
   // Remote clients cannot run `full_access` on new draft sessions; clamp default display & creation to `workspace_auto`.
   const effectiveDraftPermMode: PermissionMode =
@@ -898,7 +927,7 @@ export function App() {
       sendingRef.current ||
       !connected ||
       captured.conflict ||
-      (targetInitial !== null && captured.revision === null)
+      (targetInitial !== null && (captured.revision === null || !content || loadingHistory))
     )
       return;
     const input = { text, ...(captured.attachments.length ? { attachments: captured.attachments } : {}) };
@@ -950,21 +979,6 @@ export function App() {
           return;
         }
 
-        const [sub, pendingRes] = await Promise.all([
-          client.request("session/subscribe", { sessionId: createdFreshSessionId }),
-          client.request("approval/listPending", {}),
-        ]);
-
-        if (
-          clientRef.current !== client ||
-          sendSeqRef.current !== sendSeq ||
-          !inNewDraftRef.current ||
-          activeSessionRef.current !== null
-        ) {
-          void client.request("session/unsubscribe", { sessionId: createdFreshSessionId }).catch(() => {});
-          return;
-        }
-
         // Prevent any in-flight reconnect auto-selection from overwriting our brand-new session.
         navSeqRef.current += 1;
         subSeqRef.current += 1;
@@ -973,18 +987,20 @@ export function App() {
         inNewDraftRef.current = false;
         activeSessionRef.current = targetSession;
         setActiveSessionId(targetSession);
-        setContent(sub);
-        void drafts.refresh(targetSession);
         setPermMode(modeRes.mode);
-        setApprovals(pendingRes.approvals);
-        setClarifications(pendingRes.clarifications);
-        setPlans(pendingRes.plans);
         setQueuedCount(0);
-        setSessionLoadError(null);
         setSessions((prev) => {
           const filtered = prev.filter((s) => s.id !== res.session.id);
           return sortSessions([res.session, ...filtered]);
         });
+        const ready = await loadSessionDetail(client, targetSession);
+        if (
+          !ready ||
+          clientRef.current !== client ||
+          sendSeqRef.current !== sendSeq ||
+          activeSessionRef.current !== targetSession
+        )
+          return;
       }
 
       if (capturedRunningTurn !== null && (mode === "steer" || mode === "queue")) {
@@ -1003,7 +1019,7 @@ export function App() {
         drafts.sent(sourcePlaceKey, captured);
       }
       if (clientRef.current === client && activeSessionRef.current === targetSession) {
-        nearBottomRef.current = true;
+        requestFollow((value) => value + 1);
       }
     } catch (error) {
       if (clientRef.current === client && sendTokenRef.current === sendToken) {
@@ -1580,71 +1596,57 @@ export function App() {
             />
           ) : (
             <>
-              <div
-                ref={scrollContainerRef}
-                onScroll={() => {
-                  const el = scrollContainerRef.current;
-                  if (el === null) return;
-                  nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
-                }}
-                className="min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-4"
-              >
-                <div className="mx-auto flex max-w-3xl flex-col gap-5">
-                  {activeSession === null ? (
-                    <div className="flex flex-col items-center justify-center gap-2.5 py-16 text-center">
-                      <SokamiLogo className="mb-1 h-7 w-auto text-fg/90" />
-                      <h2 className="text-base font-medium text-fg">{t("chat.emptyTitle")}</h2>
-                      <p className="max-w-sm text-xs text-muted">
-                        {allModels.length === 0 ? t("newSession.noModels") : t("chat.emptyDesc")}
-                      </p>
-                    </div>
-                  ) : sessionLoadError !== null && content === null ? (
-                    <div className="flex flex-col items-center gap-3 py-12 text-center text-xs">
-                      <p role="alert" className="max-w-md break-words text-danger">
-                        {t("chat.loadFailed", { message: sessionLoadError })}
-                      </p>
-                      <button
-                        type="button"
-                        disabled={!connected}
-                        onClick={() => {
-                          const client = clientRef.current;
-                          if (client !== null) void loadSessionDetail(client, activeSession.id);
-                        }}
-                        className="rounded-lg border border-border px-3 py-1.5 text-fg hover:bg-surface-2 disabled:opacity-40"
-                      >
-                        {t("chat.retry")}
-                      </button>
-                    </div>
-                  ) : content === null ? (
-                    <div className="flex justify-center py-12">
-                      <Loader2 className="size-5 animate-spin text-muted" />
-                    </div>
-                  ) : content.turns.length === 0 ? (
-                    <p className="py-12 text-center text-xs text-muted">{t("chat.noMessages")}</p>
-                  ) : (
-                    content.turns.map(({ turn, items }) => (
-                      <div key={turn.id} className="flex flex-col gap-3">
-                        {items.map((item) => (
-                          <MessageItemView key={item.id} item={item} t={t} />
-                        ))}
-                        {turn.status === "interrupted" ? (
-                          <div className="text-[11px] text-muted">
-                            {turn.interruptReason === "user" ? t("chat.turnStopped") : t("chat.turnInterrupted")}
-                          </div>
-                        ) : turn.status === "failed" && turn.error ? (
-                          <div className="break-words rounded-lg border border-danger/40 bg-danger-bg px-3 py-2 text-xs text-danger">
-                            {t("chat.turnFailed")}: {turn.error}
-                          </div>
-                        ) : null}
+              {activeSession && content && content.turns.length > 0 ? (
+                <ChatHistory
+                  key={`history:${activeSession.id}`}
+                  content={content}
+                  timeline={timeline}
+                  sessionId={activeSession.id}
+                  anchors={historyAnchors}
+                  followRequest={followRequest}
+                  t={t}
+                />
+              ) : (
+                <div className="min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-4">
+                  <div className="mx-auto flex max-w-3xl flex-col gap-5">
+                    {activeSession === null ? (
+                      <div className="flex flex-col items-center justify-center gap-2.5 py-16 text-center">
+                        <SokamiLogo className="mb-1 h-7 w-auto text-fg/90" />
+                        <h2 className="text-base font-medium text-fg">{t("chat.emptyTitle")}</h2>
+                        <p className="max-w-sm text-xs text-muted">
+                          {allModels.length === 0 ? t("newSession.noModels") : t("chat.emptyDesc")}
+                        </p>
                       </div>
-                    ))
-                  )}
-                  <div ref={scrollEndRef} />
+                    ) : sessionLoadError !== null && content === null ? (
+                      <div className="flex flex-col items-center gap-3 py-12 text-center text-xs">
+                        <p role="alert" className="max-w-md break-words text-danger">
+                          {t("chat.loadFailed", { message: sessionLoadError })}
+                        </p>
+                        <button
+                          type="button"
+                          disabled={!connected}
+                          onClick={() => {
+                            const client = clientRef.current;
+                            if (client !== null) void loadSessionDetail(client, activeSession.id);
+                          }}
+                          className="rounded-lg border border-border px-3 py-1.5 text-fg hover:bg-surface-2 disabled:opacity-40"
+                        >
+                          {t("chat.retry")}
+                        </button>
+                      </div>
+                    ) : content === null ? (
+                      <div className="flex justify-center py-12">
+                        <Loader2 className="size-5 animate-spin text-muted" />
+                      </div>
+                    ) : (
+                      <p className="py-12 text-center text-xs text-muted">{t("chat.noMessages")}</p>
+                    )}
+                  </div>
                 </div>
-              </div>
+              )}
 
               <PromptsBar
-                key={activeSessionId ?? "draft"}
+                key={`prompts:${activeSessionId ?? "draft"}`}
                 connected={connected}
                 approvals={sessionApprovals}
                 clarifications={sessionClarifications}
@@ -1655,7 +1657,12 @@ export function App() {
                 onRespondPlan={handleRespondPlan}
               />
 
-              <TodoStrip key={activeSessionId ?? "draft"} todos={content?.todos} running={runningTurn !== null} t={t} />
+              <TodoStrip
+                key={`todos:${activeSessionId ?? "draft"}`}
+                todos={content?.todos}
+                running={runningTurn !== null}
+                t={t}
+              />
 
               <div className="sw-safe-bottom bg-bg px-3 pt-1 sm:px-4">
                 <div className="mx-auto flex max-w-3xl flex-col gap-2 rounded-3xl bg-surface p-3 shadow-sm ring-1 ring-border transition-[box-shadow,ring-color] duration-150 focus-within:shadow-md focus-within:ring-muted/45">

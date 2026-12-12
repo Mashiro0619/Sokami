@@ -602,7 +602,7 @@ test("the plugin declares its name, its services and a strict configuration", ()
   assert.equal(sessions.Config.safeParse({ title: true }).success, false);
 });
 
-test("the twenty-six methods are registered; only delete, compact, setExecutor and interrupt are asynchronous", async (t) => {
+test("session, turn and draft methods are registered; only delete, compact, setExecutor and interrupt are asynchronous", async (t) => {
   const h = await mount(t);
   assert.deepEqual([...h.rpc.methods.keys()].filter((name) => /^(session|turn|draft)\//.test(name)).sort(), [
     "draft/get",
@@ -614,6 +614,8 @@ test("the twenty-six methods are registered; only delete, compact, setExecutor a
     "session/fork",
     "session/inspectContext",
     "session/list",
+    "session/readItem",
+    "session/readPage",
     "session/refreshPrompt",
     "session/rename",
     "session/rewind",
@@ -1928,6 +1930,88 @@ test("subscribing is refused for a missing session and a seq from the future, an
     { kind: "unsubscribe", connection: "con_1", topic },
     { kind: "unsubscribe", connection: "con_9", topic: `session:${unknown}` },
   ]);
+});
+
+test("keyset pages are stable across appends, invalidate on rewind and rebuild from the log", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const ids: TurnId[] = [];
+  for (let i = 0; i < 33; i++) {
+    const { stream, turnId } = h.send(sessionId, String(i));
+    ids.push(turnId);
+    stream.end(TEXT_OUTPUT(`response ${i}`));
+    await flush();
+  }
+  const first = h.call("session/subscribe", { sessionId }, "con_2", "remote");
+  assert.equal(first.turnOffset, 3);
+  assert.deepEqual(
+    first.turns.map((t) => t.turn.id),
+    ids.slice(3),
+  );
+  assert.ok(first.olderCursor);
+  const cursor = first.olderCursor;
+  const next = h.send(sessionId, "appended");
+  next.stream.end(TEXT_OUTPUT("appended"));
+  await flush();
+  const earlier = h.call("session/readPage", { sessionId, cursor });
+  assert.deepEqual(
+    earlier.turns.map((t) => t.turn.id),
+    ids.slice(0, 3),
+  );
+  assert.equal(earlier.olderCursor, undefined);
+  assert.throws(() => h.call("session/subscribe", { sessionId, afterSeq: 1 }), { code: "session.history_stale" });
+  const change = h.call("session/subscribe", { sessionId, afterSeq: first.seq });
+  assert.deepEqual(
+    change.turns.map((t) => t.turn.id),
+    [next.turnId],
+  );
+  h.exec("DELETE FROM sessions_history");
+  assert.deepEqual(h.call("session/readPage", { sessionId, cursor }), earlier);
+  h.call("session/rewind", { sessionId, throughTurnId: ids[1] });
+  assert.throws(() => h.call("session/readPage", { sessionId, cursor }), { code: "session.history_stale" });
+  assert.deepEqual(
+    h.call("session/subscribe", { sessionId }).turns.map((t) => t.turn.id),
+    ids.slice(0, 2),
+  );
+});
+
+test("large history items page by version without splitting emoji or returning foreign data", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const { stream, turnId } = h.send(sessionId, "long");
+  const text = "测😀试".repeat(21873);
+  stream.push({ type: "text.delta", index: 0, text });
+  await flush();
+  const live = h.call("session/subscribe", { sessionId }, "con_2", "remote");
+  assert.ok(Buffer.byteLength(JSON.stringify(live)) < 32768);
+  const initial = live.turns[0]?.items[1];
+  assert.ok(initial?.deferred);
+  const active = { sessionId, turnId, itemId: initial.id, version: initial.deferred.version, offset: 0 };
+  assert.ok(h.call("session/readItem", active).nextOffset);
+  stream.end(TEXT_OUTPUT(text));
+  await flush();
+  const response = h.call("session/subscribe", { sessionId }, "con_2", "remote");
+  const item = response.turns[0]?.items[1];
+  assert.ok(item?.deferred);
+  assert.deepEqual(h.last("item/completed").item, item);
+  assert.throws(() => h.call("session/readItem", active), { code: "session.history_stale" });
+  assert.ok(Buffer.byteLength(JSON.stringify(response)) < 32768);
+  const params = { sessionId, turnId, itemId: item.id, version: item.deferred.version, offset: 0 };
+  assert.throws(() => h.call("session/readItem", { ...params, version: params.version + 1 }), {
+    code: "session.history_stale",
+  });
+  assert.throws(() => h.call("session/readItem", { ...params, turnId: newId("trn") }), {
+    code: "session.history_stale",
+  });
+  let body = "";
+  for (;;) {
+    const { chunk, nextOffset } = h.call("session/readItem", params);
+    assert.equal(chunk, Buffer.from(chunk).toString());
+    body += chunk;
+    if (nextOffset === null) break;
+    assert.ok(nextOffset > params.offset);
+    params.offset = nextOffset;
+  }
+  assert.equal(Buffer.byteLength(body), item.deferred.bytes);
+  assert.equal(JSON.parse(body).blocks[0].text, text);
 });
 
 test("an event that cannot be read fails the read instead of being skipped", async (t) => {
@@ -3400,10 +3484,12 @@ test("session/rewind keeps throughTurnId, removes subsequent turns via session.r
   t4.stream.end(TEXT_OUTPUT("done"));
   await flush();
 
-  // P0-3: subscribe(afterSeq) across a subsequent `session.rewound` MUST reject with -32602 to force full resync!
+  // P0-3: subscribe(afterSeq) across a subsequent `session.rewound` must reject with a stale-history error to force full resync!
   const beforeRewindSeq = h.call("session/subscribe", { sessionId }).seq;
   h.call("session/rewind", { sessionId, throughTurnId: t1.turnId });
-  assert.throws(() => h.call("session/subscribe", { sessionId, afterSeq: beforeRewindSeq }), invalidParams("afterSeq"));
+  assert.throws(() => h.call("session/subscribe", { sessionId, afterSeq: beforeRewindSeq }), {
+    code: "session.history_stale",
+  });
   const fullAfterRewind = h.call("session/subscribe", { sessionId });
   assert.equal(fullAfterRewind.turns.length, 1);
 

@@ -29,6 +29,7 @@ import { worktreeOwnership } from "./migrations/0008-worktree-ownership.ts";
 import { draftRevision } from "./migrations/0009-draft-revision.ts";
 import { draftQuotes } from "./migrations/0010-draft-quotes.ts";
 import { recoveryIndex } from "./migrations/0011-recovery-index.ts";
+import { historyPages } from "./migrations/0012-history-pages.ts";
 import { SessionSettingsKey, type SessionSummary, type TurnStatus } from "./protocol.ts";
 import { recoverTurns } from "./recover-turns.ts";
 import { registerRpc } from "./rpc.ts";
@@ -132,8 +133,10 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     draftRevision,
     draftQuotes,
     recoveryIndex,
+    historyPages,
   ]);
   const store = createSessionStore(ctx.storage, {
+    resolveModelName: (id) => ctx.models.getModel(id)?.name,
     onEventsCommitted: (sessionId, committed, summary) => {
       const resolved = readSummary(summary, project);
       for (const event of committed) {

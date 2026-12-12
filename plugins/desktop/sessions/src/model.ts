@@ -21,6 +21,7 @@ import type {
 } from "@sokami/host-sessions/protocol";
 import { businessCode, CONNECTION_CLOSED, toRpcError } from "@sokami/rpc";
 import { createStore, type Source, type Store } from "@sokami/store";
+import { mergeChangedTurns, mergeMarkers, prependTurns, readDeferredItem } from "./history.ts";
 import type {
   CurrentState,
   ListState,
@@ -91,6 +92,9 @@ export interface SessionsModel {
   registerSubagentViewer(openSubagent: (sessionId: SessionId, rootSessionId: SessionId) => void): () => void;
   isSessionVisible(sessionId: SessionId): boolean;
   resubscribe(sessionId?: SessionId): void;
+  readOlder(sessionId: SessionId): void;
+  readItem(sessionId: SessionId, turnId: TurnId, itemId: ItemId): Promise<void>;
+  followOwnTurn(sessionId: SessionId, turnId: TurnId): void;
   rename(id: SessionId, title: string): Promise<void>;
   remove(id: SessionId): Promise<boolean>;
   updateMeta(id: SessionId, patch: SessionMetaPatch): Promise<void>;
@@ -324,6 +328,8 @@ interface LiveSubscription {
   refs: number;
   generation: number;
   live: boolean;
+  buffer: { seq: number; cursor: number | undefined; apply(): void }[] | null;
+  cursor: number;
 }
 
 /** Creates an empty model: the list is loading and nothing is open. */
@@ -470,7 +476,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     }
   }
 
-  function runSubscribeRequest(sessionId: SessionId, entry: LiveSubscription): void {
+  function runSubscribeRequest(sessionId: SessionId, entry: LiveSubscription, fresh = false): void {
     const generation = ++subSeq;
     entry.generation = generation;
     entry.live = false;
@@ -485,11 +491,19 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     evictOldViews();
     syncStores(panesStore.getSnapshot());
 
-    request("session/subscribe", { sessionId }).then(
+    const incremental = !fresh && cached?.status === "ready" && cached.seq > 0;
+    entry.buffer = [];
+    request("session/subscribe", { sessionId, ...(incremental ? { afterSeq: cached.seq } : {}) }).then(
       (content) => {
         if (liveSubs.get(sessionId) !== entry || entry.generation !== generation) return;
         const before = views.get(sessionId);
-        const turns = toTurnViews(content);
+        if (!entry.buffer || (incremental && content.seq < cached.seq)) {
+          runSubscribeRequest(sessionId, entry, true);
+          return;
+        }
+        const incoming = toTurnViews(content);
+        const current = incremental ? before : undefined;
+        const turns = current ? mergeChangedTurns(current.turns, incoming) : incoming;
         const kept = new Set<ItemId>();
         for (const { items: turnItems } of content.turns) {
           for (const item of turnItems) {
@@ -498,46 +512,136 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
           }
         }
         const stores = items.get(sessionId);
-        for (const turn of before?.turns ?? []) {
-          for (const itemId of turn.itemIds) {
-            if (kept.has(itemId)) continue;
-            stores?.get(itemId)?.set(undefined);
-            stores?.delete(itemId);
+        const changed = current ? new Set(incoming.map((turn) => turn.id)) : null;
+        if (!changed || changed.size > 0) {
+          for (const turn of before?.turns ?? []) {
+            if (changed && !changed.has(turn.id)) continue;
+            for (const id of turn.itemIds) {
+              if (kept.has(id)) continue;
+              stores?.get(id)?.set(undefined);
+              stores?.delete(id);
+            }
           }
         }
+        const olderCursor = current ? current.olderCursor : content.olderCursor;
+        const turnOffset = current ? current.turnOffset : content.turnOffset;
+        const buffered = entry.buffer;
+        entry.buffer = [];
         entry.live = true;
+        entry.cursor = content.subscriptionCursor ?? 0;
         setView({
           sessionId,
           status: "ready",
           error: null,
           seq: content.seq,
           turns,
+          ...(olderCursor ? { olderCursor } : {}),
+          ...(turnOffset ? { turnOffset } : {}),
+          ...(before?.ownTurnId ? { ownTurnId: before.ownTurnId } : {}),
           ...(content.compactions === undefined ? {} : { compactions: content.compactions }),
           ...(content.markers === undefined ? {} : { markers: content.markers }),
           ...(content.todos === undefined ? {} : { todos: content.todos }),
           stats: content.stats ?? null,
           forkedFrom: content.forkedFrom ?? null,
         });
+        for (const update of buffered) {
+          if (entry.generation !== generation) break;
+          if (update.cursor !== undefined ? update.cursor > entry.cursor : update.seq > content.seq) update.apply();
+        }
       },
       (thrown: unknown) => {
         if (liveSubs.get(sessionId) !== entry || entry.generation !== generation) return;
         const error = toRpcError(thrown);
         if (businessCode(error) === CONNECTION_CLOSED) return;
+        if (incremental && businessCode(error) === "session.history_stale") {
+          runSubscribeRequest(sessionId, entry, true);
+          return;
+        }
         const before = views.get(sessionId);
         setView({
-          sessionId,
+          ...shown,
+          ...before,
           status: "error",
           error,
-          seq: before?.seq ?? 0,
-          turns: before?.turns ?? [],
-          ...(before?.compactions === undefined ? {} : { compactions: before.compactions }),
-          ...(before?.markers === undefined ? {} : { markers: before.markers }),
-          ...(before?.todos === undefined ? {} : { todos: before.todos }),
-          stats: before?.stats ?? null,
-          forkedFrom: before?.forkedFrom ?? null,
         });
       },
     );
+  }
+
+  function readOlder(sessionId: SessionId): void {
+    const entry = liveSubs.get(sessionId);
+    const view = liveView(sessionId);
+    const cursor = view?.olderCursor;
+    if (!entry || !view || view.loadingOlder || !cursor) return;
+    const { generation } = entry;
+    const { olderError: _error, ...rest } = view;
+    setView({ ...rest, loadingOlder: true });
+    const current = () => {
+      const latest = liveView(sessionId);
+      return liveSubs.get(sessionId) === entry && entry.generation === generation && latest?.olderCursor === cursor
+        ? latest
+        : undefined;
+    };
+    request("session/readPage", { sessionId, cursor })
+      .then((page) => {
+        const live = current();
+        if (!live) return;
+        if (
+          page.olderCursor &&
+          (page.olderCursor.generation !== cursor.generation || page.olderCursor.beforeSeq >= cursor.beforeSeq)
+        )
+          throw new Error("Invalid history continuation");
+        const { olderCursor: _cursor, turnOffset: _offset, loadingOlder: _loading, ...base } = live;
+        for (const { items } of page.turns) {
+          for (const item of items) {
+            const stored = itemStore(sessionId, item.id);
+            if (stored.getSnapshot() === undefined) stored.set(item);
+          }
+        }
+        const compactions = mergeMarkers(page.compactions, live.compactions, (c) => c.id);
+        const markers = mergeMarkers(page.markers, live.markers, (m) => m.seq);
+        setView({
+          ...base,
+          turns: prependTurns(live.turns, toTurnViews(page)),
+          ...(page.olderCursor ? { olderCursor: page.olderCursor } : {}),
+          ...(page.turnOffset ? { turnOffset: page.turnOffset } : {}),
+          ...(compactions ? { compactions } : {}),
+          ...(markers ? { markers } : {}),
+        });
+      })
+      .catch((error: unknown) => {
+        const latest = current();
+        if (!latest) return;
+        if (businessCode(error) === "session.history_stale") {
+          runSubscribeRequest(sessionId, entry, true);
+        } else {
+          const { loadingOlder: _loading, ...base } = latest;
+          setView({ ...base, olderError: toRpcError(error) });
+        }
+      });
+  }
+
+  async function readItem(sessionId: SessionId, turnId: TurnId, itemId: ItemId): Promise<void> {
+    const entry = liveSubs.get(sessionId);
+    const store = items.get(sessionId)?.get(itemId);
+    const preview = store?.getSnapshot();
+    if (!entry?.live || !store || !preview?.deferred) return;
+    const { version } = preview.deferred;
+    const { generation } = entry;
+    const valid = () =>
+      liveSubs.get(sessionId) === entry && entry.generation === generation && store.getSnapshot() === preview;
+    try {
+      const full = await readDeferredItem(
+        preview,
+        (offset) => request("session/readItem", { sessionId, turnId, itemId, version, offset }),
+        valid,
+      );
+      if (full && valid()) store.set(full);
+    } catch (error) {
+      if (!valid()) return;
+      if (businessCode(error) === "session.history_stale") runSubscribeRequest(sessionId, entry, true);
+      throw error;
+    }
   }
 
   function acquireSub(sessionId: SessionId): void {
@@ -547,7 +651,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
       syncStores(panesStore.getSnapshot());
       return;
     }
-    const entry: LiveSubscription = { refs: 1, generation: 0, live: false };
+    const entry: LiveSubscription = { refs: 1, generation: 0, live: false, buffer: [], cursor: 0 };
     liveSubs.set(sessionId, entry);
     runSubscribeRequest(sessionId, entry);
   }
@@ -844,10 +948,39 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
   }
 
   function withTurn(view: SessionView, turnId: string, change: (turn: TurnView) => TurnView): readonly TurnView[] {
-    return view.turns.map((turn) => (turn.id === turnId ? change(turn) : turn));
+    const index = view.turns.findLastIndex((turn) => turn.id === turnId);
+    const current = view.turns[index];
+    if (!current) return view.turns;
+    const updated = change(current);
+    return updated === current ? view.turns : view.turns.with(index, updated);
   }
 
-  return {
+  function bufferUpdate(sessionId: SessionId, seq: number | undefined, apply: () => void, cursor?: number): boolean {
+    const sub = liveSubs.get(sessionId);
+    if (!sub) return false;
+    if (!sub.live) {
+      if (sub.buffer && sub.buffer.length < 512) {
+        if (cursor !== undefined || seq !== undefined) sub.buffer.push({ seq: seq ?? 0, cursor, apply });
+      } else sub.buffer = null;
+      return true;
+    }
+    if (cursor === undefined) return false;
+    if (cursor <= sub.cursor) return true;
+    if (cursor !== sub.cursor + 1) {
+      runSubscribeRequest(sessionId, sub, true);
+      return true;
+    }
+    sub.cursor = cursor;
+    return false;
+  }
+
+  const client: SessionsModel = {
+    readOlder,
+    readItem,
+    followOwnTurn(sessionId, turnId) {
+      const view = views.get(sessionId);
+      if (view && liveSubs.has(sessionId)) setView({ ...view, ownTurnId: turnId });
+    },
     listSource: list,
     listStateSource: listState,
     currentSource: currentStore,
@@ -1022,12 +1155,18 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
 
     applySessionRemoved: ({ sessionId }) => forget(sessionId),
 
-    applyTurnStarted({ sessionId, seq, turn }) {
+    applyTurnStarted(payload) {
+      const { sessionId, seq, turn } = payload;
+      if (bufferUpdate(sessionId, seq, () => client.applyTurnStarted(payload), payload.subscriptionCursor)) return;
       const view = liveView(sessionId);
       if (view === undefined) return;
-      const turns = view.turns.map((existing) =>
-        existing.id === turn.retryOf && !existing.superseded ? { ...existing, superseded: true } : existing,
-      );
+      if (view.turns.at(-1)?.id === turn.id) return;
+      const turns =
+        turn.retryOf === undefined
+          ? view.turns
+          : view.turns.map((existing) =>
+              existing.id === turn.retryOf && !existing.superseded ? { ...existing, superseded: true } : existing,
+            );
       const clearFinishedTodos =
         turn.retryOf === undefined &&
         view.todos !== undefined &&
@@ -1040,7 +1179,9 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
       }
     },
 
-    applyItemStarted({ sessionId, seq, turnId, item }) {
+    applyItemStarted(payload) {
+      const { sessionId, seq, turnId, item } = payload;
+      if (bufferUpdate(sessionId, seq, () => client.applyItemStarted(payload), payload.subscriptionCursor)) return;
       const view = liveView(sessionId);
       if (view === undefined) return;
       itemStore(sessionId, item.id).set(item);
@@ -1050,7 +1191,9 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
       setView({ ...view, seq, turns });
     },
 
-    applyItemDelta({ sessionId, itemId, delta }) {
+    applyItemDelta(payload) {
+      const { sessionId, itemId, delta } = payload;
+      if (bufferUpdate(sessionId, undefined, () => client.applyItemDelta(payload), payload.subscriptionCursor)) return;
       if (liveView(sessionId) === undefined) return;
       const store = items.get(sessionId)?.get(itemId);
       const item = store?.getSnapshot();
@@ -1058,7 +1201,9 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
       store.set(foldDelta(item, delta));
     },
 
-    applyItemCompleted({ sessionId, seq, turnId, item }) {
+    applyItemCompleted(payload) {
+      const { sessionId, seq, turnId, item } = payload;
+      if (bufferUpdate(sessionId, seq, () => client.applyItemCompleted(payload), payload.subscriptionCursor)) return;
       const view = liveView(sessionId);
       if (view === undefined) return;
       itemStore(sessionId, item.id).set(item);
@@ -1073,7 +1218,9 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
       }
     },
 
-    applyTurnCompleted({ sessionId, seq, turn }) {
+    applyTurnCompleted(payload) {
+      const { sessionId, seq, turn } = payload;
+      if (bufferUpdate(sessionId, seq, () => client.applyTurnCompleted(payload), payload.subscriptionCursor)) return;
       const view = liveView(sessionId);
       if (view === undefined) return;
       let completedLastItemId: ItemId | null = null;
@@ -1096,7 +1243,9 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
       setView({ ...view, seq, turns, ...(markers === undefined ? {} : { markers }) });
     },
 
-    applyCompactionUpdated({ sessionId, compaction }) {
+    applyCompactionUpdated(payload) {
+      const { sessionId, compaction } = payload;
+      if (bufferUpdate(sessionId, compaction.afterSeq, () => client.applyCompactionUpdated(payload))) return;
       const view = liveView(sessionId);
       if (view === undefined) return;
       const prev = view.compactions ?? [];
@@ -1105,7 +1254,9 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
       setView({ ...view, seq: Math.max(view.seq, compaction.afterSeq), compactions: next });
     },
 
-    applyMarkersUpdated({ sessionId, seq, markers }) {
+    applyMarkersUpdated(payload) {
+      const { sessionId, seq, markers } = payload;
+      if (bufferUpdate(sessionId, seq, () => client.applyMarkersUpdated(payload))) return;
       const view = liveView(sessionId);
       if (view === undefined) return;
       const { markers: _prev, ...rest } = view;
@@ -1116,13 +1267,17 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
       });
     },
 
-    applyStatsUpdated({ sessionId, stats }) {
+    applyStatsUpdated(payload) {
+      const { sessionId, stats } = payload;
+      if (bufferUpdate(sessionId, undefined, () => client.applyStatsUpdated(payload))) return;
       const view = liveView(sessionId);
       if (view === undefined) return;
       setView({ ...view, stats });
     },
 
-    applySessionRewound({ sessionId, seq, removedTurnIds, compactions, markers, inheritedTurns, todos }) {
+    applySessionRewound(payload) {
+      const { sessionId, seq, removedTurnIds, compactions, markers, inheritedTurns, todos } = payload;
+      if (bufferUpdate(sessionId, seq, () => client.applySessionRewound(payload))) return;
       const view = liveView(sessionId);
       if (view === undefined) return;
       const removed = new Set<TurnId>(removedTurnIds);
@@ -1158,6 +1313,9 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
         ...(markers !== undefined && markers.length > 0 ? { markers } : {}),
         ...(nextTodos !== undefined ? { todos: nextTodos } : {}),
       });
+      const entry = liveSubs.get(sessionId);
+      if (entry) runSubscribeRequest(sessionId, entry, true);
     },
   };
+  return client;
 }

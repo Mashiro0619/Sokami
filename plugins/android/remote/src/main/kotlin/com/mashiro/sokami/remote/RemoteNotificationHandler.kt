@@ -267,6 +267,23 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
                     bufferedContentEvents.add(method to params)
                     return
                 }
+                if (_state.value.activeSessionId == sid) {
+                    if (resyncPending) return
+                    when (progress.accept(method, params)) {
+                        true -> Unit
+                        false -> return
+                        null -> {
+                            resyncPending = true
+                            val selection = subSeq.get()
+                            scope.launch {
+                                if (client === sock && _state.value.activeSessionId == sid && subSeq.get() == selection) {
+                                    loadSessionDetail(sock, sid, forceFullSync = true)
+                                }
+                            }
+                            if (method != "session/rewound") return
+                        }
+                    }
+                }
                 if (method == "item/delta") {
                     val turnId = params["turnId"]?.jsonPrimitive?.contentOrNull
                     val itemId = params["itemId"]?.jsonPrimitive?.contentOrNull
@@ -287,7 +304,7 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
                                         if (cur.activeSessionId != activeSid || batch == null || content == null) cur
                                         else {
                                             val next = batch(content)
-                                            if (next === content) cur else cur.copy(content = next)
+                                            cur.copy(content = next.copy(subscriptionCursor = progress.cursor))
                                         }
                                     }
                                     deltaCoalescer.clearAll()
@@ -308,7 +325,7 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
                             cur.sessionChanges.filterNot { it.turnId in rewoundRemovedIds }
                         } else cur.sessionChanges
                         cur.copy(
-                            content = nextContent,
+                            content = nextContent.copy(subscriptionCursor = progress.cursor),
                             permissionMode = nextModeFromMarker ?: cur.permissionMode,
                             sessionChanges = nextChanges,
                         )

@@ -14,7 +14,7 @@
 | `session/list` | 取全部会话的摘要 | [会话摘要](#会话摘要) |
 | `session/create`、`session/rename`、`session/setModel` | 新建、改名、切换模型或思考强度 | [新建与修改](#新建与修改) |
 | `session/delete` | 删除会话 | [删除](#删除) |
-| `session/subscribe`、`session/unsubscribe` | 订阅一个会话的内容 | [订阅](#订阅) |
+| `session/subscribe`、`session/readPage`、`session/readItem`、`session/unsubscribe` | 订阅会话和回读历史 | [订阅](#订阅) |
 | `turn/start` | 发送一条消息 | [发送](#发送) |
 | `turn/interrupt` | 停止运行中的轮次 | [停止](#停止) |
 | `turn/edit` | 按消息 ID 从选中消息前分叉并重发 | [失败与重试](#失败与重试) |
@@ -505,6 +505,9 @@ Host 在收尾完成之前被结束（崩溃、被强行结束、超过平台的
 ```ts
 // 示意；精确类型在 @sokami/host-sessions/protocol
 interface SessionContent {
+  olderCursor?: {generation: number; beforeSeq: number};
+  turnOffset?: number;                              // 当前页第一轮前有多少轮，零时省略
+  subscriptionCursor?: number;                      // 仅订阅响应，作用域为这条连接上的这个会话
   seq: number;                                     // 内容对应到第几条事件：会话当前最后一条事件的序号
   turns: Array<{ turn: Turn; items: Item[] }>;     // 按轮次开始的先后；items 按产生的先后
   forkedFrom?: {                                   // 分叉出来的会话才有
@@ -517,12 +520,11 @@ interface SessionContent {
 ```
 
 - `forkedFrom` 取自最后一条 `session.forked`。`inheritedTurns` 把已被取代的轮次也算在内；带不带 `afterSeq` 它都在响应里，值相同。GUI 用它在复制来的轮次与新会话自己的轮次之间标出分界，并给出打开来源的入口；来源不在会话列表里时这个入口不可用。
-- 不带 `afterSeq`：`turns` 是会话的全部轮次，包括已被取代的，每个带着它的全部条目。GUI 用它替换本地的全部内容。
-- 带 `afterSeq`：`turns` 只有发生了变化的轮次，即有序号大于 `afterSeq` 的事件属于它的轮次，每个仍然带着它的全部条目。GUI 按轮次 ID 新增或整体替换，本地那个轮次原有的条目随之丢弃。
+- 首次只加载最近一页。增量返回变化的完整轮次。回读早期历史时，同一轮可能跨页，分叉分界用 `turnOffset` 和 `inheritedTurns` 共同定位。
 - 运行中的轮次总是在 `turns` 里，与 `afterSeq` 无关。它的最后一个条目是正在生成的助手消息：没有 `completedAt`，`blocks` 是到此刻为止收到的全部内容，其中已经收到 `block.end` 的块是完整的块。之后到达的 `item/delta` 接在它后面。
 - 中途订阅的 GUI 从块本身判断思考是否结束：还在生成的条目里，既没有 `durationMs` 也没有 `redacted` 的思考块还在接收。
 - 已被取代不在响应里标出，GUI 按[轮次](#轮次)的规则从 `retryOf` 算。增量订阅时被重试的旧轮次不在响应里，新轮次带着 `retryOf` 出现，结果相同。
-- 响应不分页，一次返回。
+- 会话事件和历史投影在同一事务内提交。首次读取旧会话按事件重建轮次及统计，按请求页补建已结束轮的条目。历史回退使旧游标失效。
 
 响应与随后的通知无缝衔接，靠三条保证：
 
@@ -530,7 +532,7 @@ interface SessionContent {
 - 事务的提交与通知的发出也在一个同步步骤里（上一节）。所以序号不大于响应的 `seq` 的事件，对应的通知在生成响应之前都已经发出；序号更大的，都还没发出。
 - 响应先于它之后产生的任何通知写到连接上。`vscode-jsonrpc` 在处理函数返回后的下一个微任务里写出响应，中间不经过事件循环的下一轮；所以处理函数和 `ctx.rpc` 包在它外面的那一层，在读出状态之后都不能等待任何尚未完成的操作。
 
-GUI 一侧因此只需要两条规则：从发出 `session/subscribe` 到收到响应之间到达的该会话的内容通知都早于响应，直接丢弃；收到响应后用它建立内容，之后的通知按到达顺序逐条折叠。结果不重不漏。
+客户端以 `subscriptionCursor` 为边界回放订阅期间的暂存通知。只用 `seq` 判断事件进度会漏掉同一事件发出的多条通知和流式增量。
 
 ### 多个窗口
 

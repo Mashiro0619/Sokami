@@ -357,7 +357,9 @@ export function groupTurnItems(
 
   for (const item of items) {
     if (item === undefined) continue;
-    if (!isInvisibleToolOnlyAssistant(item)) {
+    if (item.deferred) {
+      rawSegments.push({ kind: "single", item, renderMode: "all" });
+    } else if (!isInvisibleToolOnlyAssistant(item)) {
       const prev = rawSegments.at(-1);
       if (isCollabToolItem(item)) {
         if (prev?.kind === "collab") {
@@ -391,6 +393,7 @@ export function groupTurnItems(
   const leftover = inlineMarkers.filter((m) => !consumed.has(m.seq));
   if (leftover.length > 0) pushMarkers(leftover);
 
+  const lastWork = rawSegments.findLastIndex((seg) => seg.kind !== "markers");
   return rawSegments.map((raw, segIdx) => {
     if (raw.kind !== "trace") return raw;
 
@@ -442,7 +445,7 @@ export function groupTurnItems(
 
     const summary = computeTraceSummary(raw.items);
     // A trailing marker alone (without a subsequent reply or new trace segment) does not settle a running trace.
-    const hasFollowingWorkOrReply = rawSegments.slice(segIdx + 1).some((seg) => seg.kind !== "markers");
+    const hasFollowingWorkOrReply = segIdx < lastWork;
     const isSettled = hasFollowingWorkOrReply || turnStatus !== "running";
     // Avoid double-wrapping a single 1-line step or a single already-collapsed same-category tool group.
     const shouldAutoCollapse = isSettled && !summary.hasRunning && entries.length >= 2 && summary.totalSteps >= 2;

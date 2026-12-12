@@ -16,6 +16,7 @@ import {
 import { z } from "zod";
 import { draftQuotesSchema } from "./draft-quotes.ts";
 import { protocolSchema, reasoningSchema, sessionExecutorRefSchema, userAttachmentSchema } from "./events.ts";
+import { sessionTopic } from "./fold-events.ts";
 import { type DraftTarget, SessionLimits } from "./protocol.ts";
 import type { SessionService } from "./service.ts";
 
@@ -91,6 +92,25 @@ export const sessionDeleteSchema: z.ZodType<ParamsOf<"session/delete">> = z.stri
 export const sessionSubscribeSchema: z.ZodType<ParamsOf<"session/subscribe">> = z.strictObject({
   sessionId,
   afterSeq: z.number().int().min(0).exactOptional(),
+});
+
+const historyMethods = new Set([
+  "turn/started",
+  "item/started",
+  "item/delta",
+  "item/completed",
+  "turn/completed",
+] as const);
+const readPageSchema: z.ZodType<ParamsOf<"session/readPage">> = z.strictObject({
+  sessionId,
+  cursor: z.strictObject({ generation: z.number().int().nonnegative(), beforeSeq: z.number().int().positive() }),
+});
+const readItemSchema: z.ZodType<ParamsOf<"session/readItem">> = z.strictObject({
+  sessionId,
+  turnId,
+  itemId,
+  version: z.number().int().positive(),
+  offset: z.number().int().nonnegative(),
 });
 
 export const sessionUnsubscribeSchema: z.ZodType<ParamsOf<"session/unsubscribe">> = z.strictObject({ sessionId });
@@ -301,7 +321,22 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
   rpc.method("session/subscribe", {
     params: sessionSubscribeSchema,
     allowRemote: true,
-    handler: ({ sessionId: id, afterSeq }, call) => sessions.subscribe(call.connection, id, afterSeq),
+    handler: ({ sessionId: id, afterSeq }, call) => {
+      const content = sessions.subscribe(call.connection, id, afterSeq, call.origin);
+      const cursor = rpc.trackTopic?.(call.connection, sessionTopic(id), historyMethods);
+      if (cursor !== undefined) content.subscriptionCursor = cursor;
+      return content;
+    },
+  });
+  rpc.method("session/readPage", {
+    params: readPageSchema,
+    allowRemote: true,
+    handler: ({ sessionId: id, cursor }, call) => sessions.readPage(id, cursor, call.origin),
+  });
+  rpc.method("session/readItem", {
+    params: readItemSchema,
+    allowRemote: true,
+    handler: (params) => sessions.readHistoryItem(params),
   });
   rpc.method("session/unsubscribe", {
     params: sessionUnsubscribeSchema,
