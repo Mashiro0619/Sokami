@@ -2,14 +2,7 @@
 
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
-import {
-  Empty,
-  EmptyContent,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from "@sokami/ui-desktop/components/empty";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@sokami/ui-desktop/components/empty";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@sokami/ui-desktop/components/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button";
@@ -23,12 +16,15 @@ import {
   ExternalLink,
   FileCode2,
   FileText,
+  FolderOpen,
   FolderTree,
   GitBranch,
   GitCompareArrows,
   Globe,
   Layers,
   type LucideIcon,
+  Maximize2,
+  Minimize2,
   PanelRight,
   Plus,
   SquareTerminal,
@@ -70,6 +66,8 @@ interface PanelLauncherHomeProps {
   readonly onFocusTab: (kind: string, key: string) => void;
   readonly onLaunch: (kind: StoredPanelKindDefinition, scope: PanelScope) => void;
   readonly onOpenPreferredIde: (projectPath: string) => void;
+  readonly canChooseProject: boolean;
+  readonly onChooseProject: (scope: PanelScope) => void;
 }
 
 /** Shared launcher grid shown both on an empty panel and inside the built-in New Tab page. */
@@ -81,22 +79,28 @@ function PanelLauncherHome({
   onFocusTab,
   onLaunch,
   onOpenPreferredIde,
+  canChooseProject,
+  onChooseProject,
 }: PanelLauncherHomeProps) {
   const targetWorkspacePath = scope.workspacePath ?? scope.projectPath;
   const actionCount = enabledLaunchers.length + (targetWorkspacePath !== null ? 1 : 0);
+  const needsProject = scope.projectId === null;
 
   return (
-    <div className="flex size-full items-center justify-center overflow-y-auto p-6">
-      <Empty className="gap-5">
-        <EmptyHeader>
-          <EmptyMedia variant="icon">
-            <PanelRight className="size-4" />
-          </EmptyMedia>
-          <EmptyTitle>{t("panel.emptyTitle")}</EmptyTitle>
-          <EmptyDescription>
-            {scope.projectPath === null ? t("panel.emptyNoProject") : t("panel.emptyDescription")}
+    <div className="flex size-full flex-col overflow-y-auto p-4">
+      <Empty className="my-auto flex-none gap-4 p-0 md:p-0">
+        <EmptyHeader className="gap-1">
+          <EmptyTitle className="text-base">{t("panel.emptyTitle")}</EmptyTitle>
+          <EmptyDescription className="text-xs">
+            {needsProject ? t("panel.emptyNoProject") : t("panel.emptyDescription")}
           </EmptyDescription>
         </EmptyHeader>
+        {needsProject ? (
+          <Button size="sm" className="max-w-full" disabled={!canChooseProject} onClick={() => onChooseProject(scope)}>
+            <FolderOpen aria-hidden="true" />
+            <span className="truncate">{t("panel.chooseProject")}</span>
+          </Button>
+        ) : null}
         {actionCount > 0 ? (
           <EmptyContent
             className={cn(
@@ -112,7 +116,7 @@ function PanelLauncherHome({
                   key={def.launcher.id}
                   variant="secondary"
                   size="default"
-                  className="h-9 w-full justify-start gap-2 rounded-xl bg-secondary/85 px-3 font-normal text-foreground/90 hover:bg-accent/75 hover:text-foreground dark:bg-secondary/55 dark:hover:bg-secondary"
+                  className="h-9 w-full min-w-0 justify-start gap-2 rounded-lg px-3 text-sm font-normal"
                   onClick={() => {
                     if (isOpen) {
                       onFocusTab(def.kind, def.launcher.defaultKey);
@@ -134,7 +138,7 @@ function PanelLauncherHome({
                       variant="secondary"
                       size="default"
                       aria-label={t("panel.ide.openExternal")}
-                      className="h-9 w-full justify-start gap-2 rounded-xl bg-secondary/85 px-3 font-normal text-foreground/90 hover:bg-accent/75 hover:text-foreground dark:bg-secondary/55 dark:hover:bg-secondary"
+                      className="h-9 w-full min-w-0 justify-start gap-2 rounded-lg px-3 text-sm font-normal"
                       onClick={() => onOpenPreferredIde(targetWorkspacePath)}
                     />
                   }
@@ -158,6 +162,10 @@ function PanelLauncherHome({
 export function PanelShell({
   narrow,
   closeAside,
+  expanded,
+  onExpandedChange,
+  useAddProject,
+  onChooseProject,
   t,
   useAsideOpen,
   useScope,
@@ -173,8 +181,14 @@ export function PanelShell({
   onOpenPreferredIde,
 }: PanelShellProps) {
   const asideOpen = useAsideOpen();
+  const canChooseProject = useAddProject((command) => command.enabled);
   const scope = useScope();
   const tabs = useTabs();
+  const previousScope = useRef(scope.scopeId);
+  useLayoutEffect(() => {
+    if (expanded && (tabs.length === 0 || previousScope.current !== scope.scopeId)) onExpandedChange(false);
+    previousScope.current = scope.scopeId;
+  }, [scope.scopeId, expanded, tabs.length, onExpandedChange]);
   const activeTab = useActiveTab();
   const kinds = useKinds();
 
@@ -268,6 +282,19 @@ export function PanelShell({
   return (
     <Tabs
       value={activeId ?? ""}
+      onKeyDown={(event) => {
+        if (
+          !expanded ||
+          event.key !== "Escape" ||
+          event.nativeEvent.isComposing ||
+          event.defaultPrevented ||
+          !event.currentTarget.contains(event.target as Node)
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        onExpandedChange(false);
+      }}
       onValueChange={handleTabChange}
       className="flex size-full min-h-0 min-w-0 flex-col gap-0 overflow-hidden bg-background text-foreground"
     >
@@ -428,6 +455,18 @@ export function PanelShell({
           </div>
         )}
 
+        {tabs.length > 0 ? (
+          <IconActionButton
+            tooltip={t(expanded ? "panel.restoreSize" : "panel.expand")}
+            side="bottom"
+            data-panel-expand=""
+            aria-pressed={expanded}
+            className="shrink-0 text-muted-foreground hover:text-foreground"
+            onClick={() => onExpandedChange(!expanded)}
+          >
+            {expanded ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
+          </IconActionButton>
+        ) : null}
         {!narrow ? (
           <IconActionButton
             tooltip={t("panel.closePanel")}
@@ -452,6 +491,8 @@ export function PanelShell({
               onFocusTab={onFocusTab}
               onLaunch={onLaunch}
               onOpenPreferredIde={onOpenPreferredIde}
+              canChooseProject={canChooseProject}
+              onChooseProject={onChooseProject}
             />
           ) : null
         ) : (
@@ -472,6 +513,8 @@ export function PanelShell({
                       onFocusTab={onFocusTab}
                       onLaunch={onLaunch}
                       onOpenPreferredIde={onOpenPreferredIde}
+                      canChooseProject={canChooseProject}
+                      onChooseProject={onChooseProject}
                     />
                   ) : def === undefined ? (
                     <div className="flex size-full items-center justify-center overflow-y-auto p-6">

@@ -113,6 +113,11 @@ export function Workbench({
   const currentAsideMode = hasAside ? asideMode(asideOverlay, asideOpen, asideOverlayOpen) : "hidden";
   const asideDockedVisible = currentAsideMode === "docked";
   const asideSheetVisible = currentAsideMode === "overlay";
+  const [expanded, setExpanded] = useState(false);
+  useLayoutEffect(() => {
+    if (currentAsideMode === "hidden") setExpanded(false);
+  }, [currentAsideMode]);
+  const enlargedDock = expanded && asideDockedVisible;
   const bottomAvailable = hasBottom && terminalDock === "bottom";
   const bottomDockedAvailable = bottomAvailable && !bottomOverlay;
   const bottomVisible = bottomDockedAvailable && bottomOpen;
@@ -463,14 +468,16 @@ export function Workbench({
         onLayoutChanged={handleWorkspaceLayoutChanged}
       >
         <ResizablePanel id="center" minSize={MAIN_MIN_WIDTH} className="min-h-0 min-w-0 overflow-hidden">
-          {centerColumn}
+          <div className="size-full" inert={enlargedDock}>
+            {centerColumn}
+          </div>
         </ResizablePanel>
         {hasAside && !asideOverlay ? (
           <>
             <ResizableHandle
               collapsed={!asideDockedVisible}
-              disabled={!asideDockedVisible}
-              aria-hidden={!asideDockedVisible}
+              disabled={!asideDockedVisible || enlargedDock}
+              aria-hidden={!asideDockedVisible || enlargedDock}
               aria-label={t("shell.aside.resize")}
               aria-controls={ASIDE_ID}
               disableDoubleClick
@@ -497,9 +504,9 @@ export function Workbench({
                 id={ASIDE_ID}
                 aria-label={t("shell.aside.label")}
                 inert={!asideDockedVisible}
-                className="size-full overflow-hidden bg-background"
+                className={cn("size-full overflow-hidden bg-background", enlargedDock && "absolute inset-0 z-20")}
               >
-                {renderSlot("workbench.aside", { narrow: false, closeAside })}
+                {renderSlot("workbench.aside", { narrow: false, closeAside, expanded, onExpandedChange: setExpanded })}
               </aside>
             </ResizablePanel>
           </>
@@ -615,7 +622,12 @@ export function Workbench({
             side="right"
             keepMounted
             finalFocus={() => document.getElementById(ASIDE_TOGGLE_ID)}
-            className="w-[min(28rem,calc(100vw-4.5rem))] max-w-[calc(100vw-4.5rem)] gap-0 bg-background p-0 sm:max-w-[min(28rem,calc(100vw-4.5rem))]"
+            className={cn(
+              "gap-0 bg-background p-0",
+              expanded
+                ? "w-screen max-w-none sm:max-w-none"
+                : "w-[min(28rem,calc(100vw-4.5rem))] max-w-[calc(100vw-4.5rem)] sm:max-w-[min(28rem,calc(100vw-4.5rem))]",
+            )}
           >
             <SheetTitle className="sr-only">{t("shell.aside.label")}</SheetTitle>
             <SheetDescription className="sr-only">{t("shell.aside.label")}</SheetDescription>
@@ -625,7 +637,7 @@ export function Workbench({
               inert={!asideSheetVisible}
               className="size-full overflow-hidden bg-background"
             >
-              {renderSlot("workbench.aside", { narrow: true, closeAside })}
+              {renderSlot("workbench.aside", { narrow: true, closeAside, expanded, onExpandedChange: setExpanded })}
             </aside>
           </SheetContent>
         </Sheet>

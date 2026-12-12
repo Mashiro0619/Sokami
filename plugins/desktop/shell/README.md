@@ -300,7 +300,7 @@ v0.1 的标题栏里只有一个控件：`shell` 自己注册到 `shell.titlebar
 | `workbench.sidebar.bottom` | 有序列表 | `{ dismissSidebar: () => void }` | 无，不占高度 |
 | `workbench.main` | 单个 | `{ minPaneWidth: number; availableHeight: number; onMinHeightChange(height: number): void }` | 无，主区只有背景 |
 | `workbench.main.actions` | 有序列表 | `{ group?: "session" \| "window" }` | 无，不占宽度（由主区顶部右侧渲染；分屏下 `window` 固定锚定右上窗格，`session` 跟随当前激活窗格） |
-| `workbench.aside` | 单个 | `{ narrow: boolean; closeAside: () => void }` | 无，右侧可调宽工作台抽屉 |
+| `workbench.aside` | 单个 | `{ narrow: boolean; closeAside: () => void; expanded: boolean; onExpandedChange(expanded: boolean): void }` | 无，右侧可调宽工作台抽屉。临时放大时主区保持原尺寸与滚动位置，暂停接收焦点 |
 | `workbench.bottom` | 单个 | `{ closeBottom: () => void }` | 无，主区底部可调高终端抽屉 |
 
 - `narrow`：窗口此刻是否窄于 900px。`view`：当前的顶层视图。两者都是渲染时的值，变化时注册者随父组件重新渲染。

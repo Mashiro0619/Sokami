@@ -701,12 +701,33 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     });
   };
 
+  const addProject = ctx.commands.state("projects.add");
+  const chooseProject = async (scope: PanelScope): Promise<void> => {
+    try {
+      const result = await projects.pickAndAdd();
+      if (!result || !loaded || model.scopeSource.getSnapshot().scopeId !== scope.scopeId) return;
+      sessions.openNew(result.project.id);
+      // Store notifications are coalesced. Bind to the new project before opening its file tree.
+      syncScope();
+      const next = model.scopeSource.getSnapshot();
+      if (next.projectId !== result.project.id) return;
+      const files = model.kindsSource.getSnapshot().find((def) => def.kind === "files.tree");
+      if (files?.launcher && (files.launcher.enabled?.(next) ?? true)) launchPanelKind(files, next);
+    } catch (error) {
+      logger.warn("open workbench project failed", { error });
+      toast.error(
+        i18n.t("panel.chooseProjectFailed", { reason: error instanceof Error ? error.message : String(error) }),
+      );
+    }
+  };
+
   ctx.slots.register(
     {
       name: "workbench.aside",
       inject: (): PanelShellInjected => ({
         sources: {
           asideOpen: shell.asideOpen,
+          addProject,
           scope: model.scopeSource,
           tabs: model.tabsSource,
           activeTab: model.activeTabSource,
@@ -719,6 +740,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onUpdateTab: (kind, key, patch) => model.updateTab(kind, key, patch),
         onLaunch: launchWithFamilyReviewTarget,
         onOpenPreferredIde: (projectPath) => openProjectInIde(projectPath),
+        onChooseProject: (scope) => void chooseProject(scope),
       }),
     },
     PanelShell,

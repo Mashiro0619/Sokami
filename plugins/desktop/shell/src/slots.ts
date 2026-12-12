@@ -16,7 +16,15 @@ declare module "@sokami/desktop-slots" {
       props: { minPaneWidth: number; availableHeight: number; onMinHeightChange(height: number): void };
     };
     "workbench.main.actions": { kind: "list"; props: { group?: "session" | "window" } };
-    "workbench.aside": { kind: "single"; props: { narrow: boolean; closeAside: () => void } };
+    "workbench.aside": {
+      kind: "single";
+      props: {
+        narrow: boolean;
+        closeAside: () => void;
+        expanded: boolean;
+        onExpandedChange: (expanded: boolean) => void;
+      };
+    };
     "workbench.bottom": { kind: "single"; props: { closeBottom: () => void } };
     // biome-ignore lint/complexity/noBannedTypes: `{}` is "no props from the parent", as the slot contract writes it.
     "about.section": { kind: "list"; props: {} };

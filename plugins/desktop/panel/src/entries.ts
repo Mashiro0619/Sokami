@@ -1,6 +1,7 @@
 // Slot props for the components registered by `@sokami/desktop-panel`.
 
 import type { SessionId } from "@sokami/contracts";
+import type { CommandState } from "@sokami/desktop-commands";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { ExternalIde } from "@sokami/desktop-native";
 import type {} from "@sokami/desktop-settings";
@@ -17,6 +18,7 @@ type NoChildren = {};
 export interface PanelShellInjected {
   sources: {
     asideOpen: Source<boolean>;
+    addProject: Source<CommandState>;
     scope: Source<PanelScope>;
     tabs: Source<readonly PanelTab[]>;
     activeTab: Source<PanelTab | null>;
@@ -29,6 +31,7 @@ export interface PanelShellInjected {
   onUpdateTab(kind: string, key: string, patch: PanelTabPatch): void;
   onLaunch(kind: StoredPanelKindDefinition, scope: PanelScope): void;
   onOpenPreferredIde(projectPath: string): void;
+  onChooseProject(scope: PanelScope): void;
 }
 
 export interface OpenInIdeInjected {
