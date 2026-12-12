@@ -62,7 +62,7 @@ internal suspend fun RemoteDesktopBackend.writeSessionDraftImpl(
 ): SessionDraft {
     val socket = requireConnected()
     check(socket.serverOrigin == origin) { "Host changed before draft save" }
-    val staged = draft.attachments.map { socket.stageAttachment(sessionId, it) }
+    val staged = socket.stageAttachments(sessionId, draft.attachments)
     val response = try {
         socket.request("draft/set", buildJsonObject {
             put("target", target(sessionId))
@@ -77,34 +77,4 @@ internal suspend fun RemoteDesktopBackend.writeSessionDraftImpl(
         throw DraftConflict(current.decodeDraft(origin, sessionId))
     }
     return draft.copy(attachments = staged, revision = response.revision())
-}
-
-internal suspend fun SokamiRemoteSocketClient.stageAttachment(sessionId: String, attachment: ChatAttachment): ChatAttachment {
-    attachment.remote?.let { existing ->
-        check(existing.origin == serverOrigin && existing.sessionId == sessionId) { "Attachment belongs to another session" }
-        return attachment
-    }
-    val kind = if (attachment.isImage) "image" else "file"
-    val result = request(
-        "resource/stageUpload",
-        buildJsonObject {
-            put("sessionId", sessionId)
-            put("kind", kind)
-            put("filename", attachment.filename)
-            put("mimeType", attachment.mimeType)
-            put("dataBase64", attachment.base64Data)
-        },
-        timeoutMs = 60_000L,
-    )
-    val resource = result["resource"] as? JsonObject
-    val id = (resource?.get("id") as? JsonPrimitive)?.contentOrNull
-    check(!id.isNullOrBlank()) { "Host rejected attachment upload (${attachment.filename})" }
-    val reference = buildJsonObject {
-        put("resourceId", id)
-        put("kind", kind)
-        put("filename", attachment.filename)
-        put("mimeType", attachment.mimeType)
-        put("sizeBytes", resource?.get("sizeBytes")?.jsonPrimitive?.intOrNull ?: attachment.sizeBytes)
-    }
-    return attachment.copy(remote = RemoteAttachment(serverOrigin, sessionId, reference))
 }

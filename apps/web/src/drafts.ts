@@ -35,7 +35,7 @@ export function createWebDrafts(origin: string, storage: () => DraftStorage, war
   function replace(key: DraftKey, draft: WebDraft) {
     data.set(key, draft);
     try {
-      if (draft.dirty && (isSession(key) || draft.text)) {
+      if (draft.dirty && (isSession(key) || draft.text || draft.attachments.length || draft.quotes.length)) {
         storage().setItem(keyFor(key), JSON.stringify({ ...draft, conflict: undefined }));
       } else storage().removeItem(keyFor(key));
     } catch (error) {
@@ -162,6 +162,20 @@ export function createWebDrafts(origin: string, storage: () => DraftStorage, war
     removeQuote(key: DraftKey, id: string) {
       const previous = read(key);
       replace(key, { ...previous, quotes: previous.quotes.filter((q) => q.id !== id), dirty: true });
+      void save(key);
+    },
+    attach(key: DraftKey, attachment: UserAttachment) {
+      const previous = read(key);
+      replace(key, { ...previous, attachments: [...previous.attachments, attachment], dirty: true });
+      void save(key);
+    },
+    removeAttachment(key: DraftKey, id: UserAttachment["resourceId"]) {
+      const previous = read(key);
+      replace(key, {
+        ...previous,
+        attachments: previous.attachments.filter((item) => item.resourceId !== id),
+        dirty: true,
+      });
       void save(key);
     },
     resolve(key: DraftKey, choice: "local" | "remote") {

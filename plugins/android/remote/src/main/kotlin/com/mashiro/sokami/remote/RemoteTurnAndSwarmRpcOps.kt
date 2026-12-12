@@ -50,7 +50,7 @@ internal suspend fun RemoteDesktopBackend.sendMessageImpl(
     if (expectedSessionId != null && sid != expectedSessionId) {
         error("Active session changed before send completed")
     }
-    val stagedRefs = attachments.map { requireNotNull(sock.stageAttachment(sid, it).remote).reference }
+    val stagedRefs = sock.stageAttachments(sid, attachments).map { requireNotNull(it.remote).reference }
     // Re-check active session & running turn AFTER attachment uploads so stale pre-upload state never races.
     val postUploadSnap = _state.value
     if (expectedSessionId != null && postUploadSnap.activeSessionId != expectedSessionId) {

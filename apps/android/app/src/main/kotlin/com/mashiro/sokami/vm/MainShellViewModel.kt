@@ -30,6 +30,7 @@ import com.mashiro.sokami.ui.navigation.DraftQuotes
 import com.mashiro.sokami.ui.navigation.ShellUiEffect
 import com.mashiro.sokami.ui.navigation.SokamiRoute
 import com.mashiro.sokami.ui.chat.SessionViewports
+import com.mashiro.sokami.remote.RemoteUploadRejected
 import com.mashiro.sokami.ui.navigation.SokamiShellController
 import com.mashiro.sokami.ui.settings.SettingsSection
 import kotlinx.coroutines.CancellationException
@@ -38,6 +39,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineStart
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.TimeoutCancellationException
@@ -83,6 +86,7 @@ class MainShellViewModel(
         fun genericFailed(): String
         fun sendUnconfirmed(): String
         fun draftSyncFailed(): String
+        fun uploadRejected(filename: String, maxBytes: Int?): String
 
         object Default : ShellStrings {
             override fun attachImageFailed(): String = "Could not attach image"
@@ -93,6 +97,7 @@ class MainShellViewModel(
             override fun genericFailed(): String = "Operation failed"
             override fun sendUnconfirmed(): String = "Delivery is unconfirmed. Check the session before resending."
             override fun draftSyncFailed(): String = "Could not sync the draft. Check your connection and storage."
+            override fun uploadRejected(filename: String, maxBytes: Int?): String = "Attachment failed: $filename"
         }
     }
 
@@ -142,6 +147,7 @@ class MainShellViewModel(
 
     // Serialized draft state machine
     private val draftMutex = Mutex()
+    private val attachmentSaves = ConcurrentHashMap<ComposerTarget, Job>()
     private val drafts = ComposerDrafts(ComposerDraftStore(draftDirectory, ioDispatcher))
     private val _conflictingDrafts = MutableStateFlow<DraftVersions?>(null)
     override val conflictingDrafts: StateFlow<DraftVersions?> = _conflictingDrafts.asStateFlow()
@@ -416,22 +422,31 @@ class MainShellViewModel(
             null
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
-            _effects.tryEmit(ShellUiEffect.ToastMessage(stringProvider.draftSyncFailed()))
+        } catch (error: Exception) {
+            _effects.tryEmit(ShellUiEffect.ToastMessage(uploadFailure(error) ?: stringProvider.draftSyncFailed()))
             null
         }
+    }
+
+    private fun uploadFailure(error: Exception): String? {
+        val rejected = error as? RemoteUploadRejected ?: error.cause as? RemoteUploadRejected ?: return null
+        return stringProvider.uploadRejected(rejected.filename, rejected.maxBytes)
     }
 
     private fun persistAttachments(kind: BackendKind, sessionId: String?) {
         val target = lastDraftTarget?.takeIf { it.slot == (kind to sessionId) } ?: return
         val backend = lastDraftBackendRef ?: return
         val files = attachmentsFor(kind, sessionId)
-        appScope.launch {
+        val job = appScope.launch(start = CoroutineStart.LAZY) {
             draftMutex.withLock {
                 if (readyDraftTarget != target) return@withLock
                 editDraft(target, backend, drafts.local(target).text, files)
             }
         }
+        val previous = attachmentSaves.put(target, job)
+        job.invokeOnCompletion { attachmentSaves.remove(target, job) }
+        previous?.cancel()
+        job.start()
     }
 
     override fun dismissDraftConflict() {
@@ -691,7 +706,7 @@ class MainShellViewModel(
                 throw cancelled
             } catch (error: Exception) {
                 _effects.tryEmit(ShellUiEffect.RestoreComposerText(originKind, initialSessionId, text))
-                _effects.tryEmit(ShellUiEffect.ToastMessage(error.message ?: stringProvider.genericFailed()))
+                _effects.tryEmit(ShellUiEffect.ToastMessage(uploadFailure(error) ?: error.message ?: stringProvider.genericFailed()))
             } finally {
                 if (suppressNextDraftSaveFor == originTarget) suppressNextDraftSaveFor = null
             }
@@ -810,6 +825,9 @@ class MainShellViewModel(
                         override fun genericFailed(): String = app.getString(UiR.string.err_generic_failed)
                         override fun sendUnconfirmed(): String = app.getString(UiR.string.err_send_unconfirmed)
                         override fun draftSyncFailed(): String = app.getString(UiR.string.err_draft_sync_failed)
+                        override fun uploadRejected(filename: String, maxBytes: Int?): String =
+                            if (maxBytes != null) app.getString(UiR.string.err_upload_size, filename, maxBytes)
+                            else app.getString(UiR.string.err_upload_file, filename)
                     }
                     val decoder = object : MediaAttachmentDecoder {
                         override fun decodeImage(uri: Uri): ChatAttachment? =

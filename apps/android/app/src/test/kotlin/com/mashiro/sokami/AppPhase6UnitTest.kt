@@ -192,6 +192,42 @@ class AppPhase6UnitTest {
     )
 
     @Test
+    fun removingAnInFlightRemoteAttachmentCancelsItsTransferAndKeepsTheText() = runTest {
+        var cancelled = false
+        var started = false
+        var saved: SessionDraft? = null
+        val backend = object : FakeSessionBackend(BackendKind.REMOTE), RemoteSessionDrafts {
+            override suspend fun readSessionDraft(origin: String, sessionId: String) = SessionDraft("keep", revision = 4)
+            override suspend fun writeSessionDraft(origin: String, sessionId: String, draft: SessionDraft): SessionDraft {
+                if (draft.attachments.isNotEmpty()) {
+                    started = true
+                    try {
+                        kotlinx.coroutines.awaitCancellation()
+                    } finally {
+                        cancelled = true
+                    }
+                }
+                return draft.copy(revision = 5).also { saved = it }
+            }
+        }
+        backend.mutableState.value = backend.state.value.copy(
+            activeSessionId = "s",
+            connection = RemoteConnectionSnapshot(ConnectionPhase.CONNECTED, "https://draft.test"),
+        )
+        val vm = MainShellViewModel(backgroundScope, { BackendKind.REMOTE }, testDispatcher)
+        vm.transitionDraftTarget(BackendKind.REMOTE, "s", backend, "", {}) { _, _, _ -> }
+        runCurrent()
+        vm.addAttachments(BackendKind.REMOTE, "s", listOf(makeAttachment("pending")))
+        runCurrent()
+        assertTrue(started)
+        vm.removeAttachment(BackendKind.REMOTE, "s", "pending")
+        runCurrent()
+        assertTrue(cancelled)
+        assertEquals("keep", saved?.text)
+        assertEquals(0, saved?.attachments?.size)
+    }
+
+    @Test
     fun deviceDraftsSurviveRestartKeepProjectsSeparateAndPreserveOfflineConflicts() = runTest {
         val root = java.nio.file.Files.createTempDirectory("android-drafts").toFile()
         try {

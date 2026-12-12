@@ -239,11 +239,11 @@ export class SokamiRemoteClient {
     return () => this.notifListeners.delete(wrapped);
   }
 
-  async request<M extends MethodName>(method: M, params: ParamsOf<M>): Promise<ResultOf<M>> {
+  async request<M extends MethodName>(method: M, params: ParamsOf<M>, signal?: AbortSignal): Promise<ResultOf<M>> {
     if (this.conn === null || this.snapshot.phase !== "connected") {
       throw new Error("Not connected to Host");
     }
-    return (await this.conn.request(method, params)) as ResultOf<M>;
+    return (await this.conn.request(method, params, signal ? { signal } : undefined)) as ResultOf<M>;
   }
 
   start(): void {

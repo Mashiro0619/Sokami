@@ -23,13 +23,21 @@
 | `resource/getMeta` | `{ resourceId }` | `{ resource }` | 读取单条资源元信息（保留供远程客户端与程序化查询使用） |
 | `resource/readText` | `{ resourceId, offsetBytes?, maxBytes? }` | `{ text, totalBytes, truncated }` | 分片读取文本资源（UTF-8 安全截断），默认 64 KiB，单次上限 512 KiB |
 | `resource/readImageDataUrl` | `{ resourceId, maxDimension? }` | `{ dataUrl, width, height, mimeType }` | 返回图片 Data URL（支持按预览尺寸生成缓存变体；对远程客户端开放 `allowRemote: true` 并将 `maxDimension` 硬上限钳位在 `1600px`） |
-| `resource/stageUpload` | `{ dataBase64, kind, mimeType, filename?, sessionId?, meta? }` | `{ resource }` | 暂存粘贴/上传资源（上限 25 MiB） |
+| `resource/stageUpload` | `{ dataBase64, kind, mimeType, filename?, sessionId?, meta? }` | `{ resource }` | 本地上传或粘贴资源（上限 25 MiB） |
+| `resource/uploadLimits` | `{}` | `{ mimeTypes, maxBytes, maxFiles, maxTotalBytes, chunkBytes, filenameMaxLength }` | 远程单件 2.5 MiB，每次最多 20 件、共 50 MiB |
+| `resource/beginUpload` | `{ filename, mimeType, sizeBytes }` | `{ uploadId }` | 校验文件信息并为当前连接预留名额 |
+| `resource/uploadChunk` | `{ uploadId, offset, dataBase64 }` | `{ nextOffset, resource? }` | 偏移量按解码后的字节计算。完整收到文件后才返回资源 |
+| `resource/cancelUpload` | `{ uploadId }` | `{}` | 释放当前连接未提交的上传 |
 | `resource/stageFile` | `{ filePath, kind, sessionId? }` | `{ resource }` | 经路径守卫（拦截相对/UNC/设备/ADS/受保护路径与 Sokami 根目录）并按有界文件句柄复制暂存资源 |
 
 ## 错误码
 
+远程附件按 `uploadLimits` 逐片提交，当前每片 96 KiB，末片按剩余长度发送。每个连接最多保留 4 个上传，Host 同时最多 32 个。60 秒没有新片、连接断开或插件卸载时释放未提交的缓冲。上传完成后，草稿或消息提交时建立会话引用，未被引用的资源遵循现有孤儿回收规则。
+
 - `resource.not_found`：资源不存在
 - `resource.invalid_image`：图像数据损坏或非 PNG/JPEG/GIF/WebP
-- `resource.too_large`：超出大小上限（25 MiB）
+- `resource.too_large`：超出大小上限
+- `resource.upload_busy`：上传并发数已满
+- `resource.invalid_chunk`：上传偏移或片段内容无效
 - `resource.read_failed`：读取源文件或磁盘 Blob 失败
 - `resource.unsupported_format`：不支持的资源格式

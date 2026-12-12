@@ -26,6 +26,7 @@
     "@sokami/host-permissions": "workspace:*",
     "@sokami/host-projects": "workspace:*",
     "@sokami/host-remote": "workspace:*",
+    "@sokami/host-resources": "workspace:*",
     "@sokami/host-rpc": "workspace:*",
     "@sokami/host-sessions": "workspace:*",
     "@sokami/host-swarm": "workspace:*",

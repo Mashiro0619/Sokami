@@ -9,13 +9,15 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { Context, Service } from "@deepseek-ai/cordis";
 import { isSokamiError, newId } from "@sokami/contracts";
+import type { ConnectionId } from "@sokami/host-rpc";
 import * as storagePlugin from "@sokami/host-storage";
 import { guessMimeType, sniffImage } from "./image-meta.ts";
 import * as resourcesPlugin from "./index.ts";
-import { ResourceErrorCode } from "./protocol.ts";
+import { ResourceErrorCode, type ResourceMeta, type UploadLimits } from "./protocol.ts";
 import { createResourceStore } from "./store.ts";
 
 interface RpcMethodDef {
+  allowRemote?: boolean;
   params: { safeParse(raw: unknown): { success: boolean; data?: unknown } };
   handler(params: unknown, call: { connection: string; signal: AbortSignal }): unknown;
 }
@@ -105,12 +107,12 @@ async function setupEnv(options?: { resizer?: Parameters<typeof createResourceSt
     ctx: inner,
     rpc,
     store,
-    async callRpc(method: string, params: unknown): Promise<unknown> {
+    async callRpc(method: string, params: unknown, connection = "test"): Promise<unknown> {
       const def = methods.get(method);
       assert.ok(def !== undefined, `RPC method ${method} not registered`);
       const parsed = def.params.safeParse(params);
       assert.ok(parsed.success, `RPC params rejected for ${method}`);
-      return await def.handler(parsed.data, { connection: "test", signal: new AbortController().signal });
+      return await def.handler(parsed.data, { connection, signal: new AbortController().signal });
     },
     async cleanup() {
       await ctx.fiber.dispose();
@@ -118,6 +120,56 @@ async function setupEnv(options?: { resizer?: Parameters<typeof createResourceSt
     },
   };
 }
+
+test("remote uploads enforce the advertised byte limit, connection ownership, offsets and cleanup", async () => {
+  const env = await setupEnv();
+  try {
+    const limits = (await env.callRpc("resource/uploadLimits", {})) as UploadLimits;
+    assert.equal(limits.maxBytes, 2.5 * 1024 * 1024);
+    assert.equal(limits.chunkBytes % 3, 0);
+    assert.ok(!env.rpc.methods.get("resource/stageUpload")?.allowRemote);
+    const meta = { filename: "log.txt", sizeBytes: limits.maxBytes, mimeType: "text/plain" };
+    const begin = async () => (await env.callRpc("resource/beginUpload", meta)) as { uploadId: string };
+    const start = env.rpc.methods.get("resource/beginUpload");
+    assert.ok(start?.allowRemote);
+    assert.equal(start.params.safeParse({ ...meta, sizeBytes: meta.sizeBytes + 1 }).success, false);
+    await assert.rejects(env.callRpc("resource/beginUpload", { ...meta, mimeType: "application/zip" }));
+    const { uploadId } = await begin();
+    const original = Buffer.alloc(limits.maxBytes, 65);
+    const first = { uploadId, offset: 0, dataBase64: original.subarray(0, limits.chunkBytes).toString("base64") };
+    await assert.rejects(env.callRpc("resource/uploadChunk", first, "other"));
+    await assert.rejects(env.callRpc("resource/uploadChunk", { ...first, offset: 1 }));
+    await assert.rejects(env.callRpc("resource/uploadChunk", { ...first, dataBase64: "AA==" }));
+    let resource: ResourceMeta | undefined;
+    for (let offset = 0; offset < original.length; offset += limits.chunkBytes) {
+      const data = original.subarray(offset, offset + limits.chunkBytes);
+      const request = { uploadId, offset, dataBase64: data.toString("base64") };
+      assert.ok(Buffer.byteLength(JSON.stringify(request)) < 140 * 1024);
+      const reply = (await env.callRpc("resource/uploadChunk", request)) as {
+        nextOffset: number;
+        resource?: ResourceMeta;
+      };
+      assert.equal(reply.nextOffset, offset + data.length);
+      assert.equal(reply.resource !== undefined, reply.nextOffset === original.length);
+      resource = reply.resource;
+    }
+    assert.ok(resource);
+    assert.equal(resource.sessionId, null);
+    assert.deepEqual(await env.store.readBuffer(resource.id), original);
+    await assert.rejects(env.callRpc("resource/uploadChunk", first));
+    const pending = await begin();
+    await env.callRpc("resource/cancelUpload", pending);
+    await assert.rejects(env.callRpc("resource/uploadChunk", { ...first, ...pending }));
+    const abandoned = await begin();
+    for (let i = 0; i < 3; i++) await begin();
+    await assert.rejects(begin());
+    env.ctx.emit("rpc/disconnected", "test" as ConnectionId, "remote");
+    await assert.rejects(env.callRpc("resource/uploadChunk", { ...first, ...abandoned }));
+    await begin();
+  } finally {
+    await env.cleanup();
+  }
+});
 
 test("sniffImage parses PNG, GIF, JPEG and WebP dimensions and rejects garbage & decompression bombs", () => {
   assert.deepEqual(sniffImage(minimalPngHeader(1920, 1080)), { mimeType: "image/png", width: 1920, height: 1080 });

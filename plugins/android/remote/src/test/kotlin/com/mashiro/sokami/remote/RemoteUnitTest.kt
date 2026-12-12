@@ -552,7 +552,9 @@ class RemoteUnitTest {
                                     }
                                 }
                                 "turn/queueList" -> """{"messages":[]}"""
-                                "resource/stageUpload" -> """{"resource":{"id":"res_img_1","sizeBytes":3}}"""
+                                "resource/uploadLimits" -> """{"mimeTypes":["image/jpeg"],"maxBytes":100,"chunkBytes":3,"maxFiles":4,"maxTotalBytes":400,"filenameMaxLength":255}"""
+                                "resource/beginUpload" -> """{"uploadId":"upload1"}"""
+                                "resource/uploadChunk" -> """{"nextOffset":3,"resource":{"id":"res_img_1","kind":"image","sizeBytes":3}}"""
                                 "turn/start" -> """{"turnId":"t2"}"""
                                 "session/setModel" -> """{"ok":true}"""
                                 "session/fork" -> """{"session":{"id":"ses_forked","title":"Forked","modelId":"m1","createdAt":10,"lastActivityAt":10}}"""
@@ -601,8 +603,8 @@ class RemoteUnitTest {
                 isImage = true,
             )
             backend.sendMessage("check image", attachments = listOf(img)).getOrThrow()
-            val uploadCall = capturedMethods.firstOrNull { it.first == "resource/stageUpload" }
-            assertTrue("resource/stageUpload must send dataBase64 and kind", uploadCall?.second?.contains("\"dataBase64\":\"AQID\"") == true && uploadCall.second.contains("\"kind\":\"image\""))
+            val uploadCall = capturedMethods.firstOrNull { it.first == "resource/uploadChunk" }
+            assertTrue(uploadCall?.second?.contains("\"dataBase64\":\"AQID\"") == true && uploadCall.second.contains("\"offset\":0"))
             val startCall = capturedMethods.firstOrNull { it.first == "turn/start" }
             assertTrue("turn/start must attach resource.id", startCall?.second?.contains("res_img_1") == true)
 
@@ -793,7 +795,7 @@ class RemoteUnitTest {
             assertTrue(savedDraftParams.contains("\"side\":\"old\""))
             assertTrue(savedDraftParams.contains("\"inlineText\":\"abc\""))
             assertTrue(savedDraftParams.contains("\"filename\":null"))
-            assertFalse("Host references must not be uploaded again", "resource/stageUpload" in capturedMethods)
+            assertFalse("Host references must not be uploaded again", "resource/beginUpload" in capturedMethods)
             val conflict = runCatching { backend.writeSessionDraft(origin, "ses_1", draft.copy(text = "stale")) }.exceptionOrNull()
             assertEquals("changed elsewhere", (conflict as com.mashiro.sokami.core.DraftConflict).current.text)
             assertEquals("new review", conflict.current.quotes.single().markdown)

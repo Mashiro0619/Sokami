@@ -27,6 +27,7 @@ import {
   Menu,
   MessageSquare,
   Moon,
+  Paperclip,
   Plus,
   RefreshCw,
   Search,
@@ -55,6 +56,7 @@ import {
   SokamiRemoteClient,
 } from "./rpc-client.ts";
 import { SessionTimeline } from "./session-timeline.ts";
+import { createWebUploads } from "./uploads.ts";
 
 interface StoredCreds {
   readonly serverOrigin: string;
@@ -276,6 +278,11 @@ export function App() {
     [creds?.serverOrigin],
   );
   const currentPlaceKey: DraftKey = activeSessionId ?? `new:${newProjectId}`;
+  const filePicker = useRef<HTMLInputElement>(null);
+  const uploads = useMemo(() => createWebUploads(drafts), [drafts]);
+  const transfers = useSyncExternalStore(uploads.subscribe, uploads.snapshot).filter(
+    (item) => item.key === currentPlaceKey,
+  );
   const draft = useSyncExternalStore(drafts.subscribe, () => drafts.read(currentPlaceKey));
   const setComposerForPlace = useCallback(
     (place: DraftKey, next: string | ((prev: string) => string)): void => {
@@ -476,6 +483,7 @@ export function App() {
         subSeqRef.current++;
         pendingChanges.current = null;
         drafts.connect(null);
+        uploads.connect(null);
         stoppingRef.current = false;
         setStopping(false);
       }
@@ -492,6 +500,7 @@ export function App() {
     const offConnected = client.onConnected(() => {
       if (disposed || clientRef.current !== client) return;
       drafts.connect(client);
+      uploads.connect(client);
       const seq = ++connectSeqRef.current;
       const navSeq = navSeqRef.current;
       setBannerError(null);
@@ -600,6 +609,7 @@ export function App() {
           setPlans((prev) => prev.filter((p) => p.sessionId !== sessionId));
         });
         setDeleteTarget((prev) => (prev?.id === sessionId ? null : prev));
+        uploads.remove(sessionId);
         drafts.remove(sessionId);
         timeline.remove(sessionId);
         historyAnchors.delete(sessionId);
@@ -757,6 +767,7 @@ export function App() {
       if (swarmDebounce !== undefined) clearTimeout(swarmDebounce);
       for (const off of offs) off();
       drafts.connect(null);
+      uploads.connect(null);
       client.dispose();
       if (clientRef.current === client) {
         clientRef.current = null;
@@ -767,6 +778,7 @@ export function App() {
   }, [
     creds,
     drafts,
+    uploads,
     loadSessionDetail,
     refreshSwarm,
     resetClientState,
@@ -891,7 +903,9 @@ export function App() {
   const runningTurn = lastTurn?.status === "running" ? lastTurn : null;
   const composer = draft.text;
   const draftBlocked =
-    !!draft.conflict || (activeSessionId !== null && (draft.revision === null || !content || loadingHistory));
+    transfers.length > 0 ||
+    !!draft.conflict ||
+    (activeSessionId !== null && (draft.revision === null || !content || loadingHistory));
   const hasInput = composer.trim().length > 0 || draft.attachments.length > 0 || draft.quotes.length > 0;
   // Remote clients cannot run `full_access` on new draft sessions; clamp default display & creation to `workspace_auto`.
   const effectiveDraftPermMode: PermissionMode =
@@ -923,6 +937,7 @@ export function App() {
     const text = webDraftText(captured);
     if (
       client === null ||
+      uploads.snapshot().some((item) => item.key === sourcePlaceKey) ||
       (!text && !captured.attachments.length) ||
       sendingRef.current ||
       !connected ||
@@ -1717,11 +1732,56 @@ export function App() {
                       ))}
                     </div>
                   )}
-                  {draft.attachments.map((a) => (
-                    <div className="break-all text-xs" key={a.resourceId}>
-                      {a.filename ?? a.mimeType}
+                  {!!(draft.attachments.length || transfers.length) && (
+                    <div className="max-h-32 overflow-y-auto text-xs" aria-live="polite">
+                      {draft.attachments.map((a) => (
+                        <div className="flex items-center gap-2" key={a.resourceId}>
+                          <span className="min-w-0 flex-1 truncate">{a.filename ?? a.mimeType}</span>
+                          <button
+                            type="button"
+                            className="rounded p-2 text-muted hover:text-fg"
+                            disabled={sending}
+                            aria-label={t("upload.remove", { name: a.filename ?? a.mimeType })}
+                            onClick={() => drafts.removeAttachment(currentPlaceKey, a.resourceId)}
+                          >
+                            <X className="size-4" aria-hidden="true" />
+                          </button>
+                        </div>
+                      ))}
+                      {transfers.map((item) => (
+                        <div className="flex flex-wrap items-center gap-2" key={item.id}>
+                          <span className="min-w-12 flex-1 truncate">{item.file.name}</span>
+                          {item.problem ? (
+                            <>
+                              <span className="text-danger">{t(item.problem)}</span>
+                              <button
+                                type="button"
+                                className="rounded p-2"
+                                disabled={!connected || !!draft.conflict}
+                                onClick={() => void uploads.retry(item.id)}
+                              >
+                                {t("upload.retry")}
+                              </button>
+                            </>
+                          ) : (
+                            <span className="text-muted tabular-nums">
+                              {t("upload.progress", {
+                                percent: Math.floor((100 * item.uploaded) / Math.max(1, item.file.size)),
+                              })}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            className="rounded p-2 text-muted hover:text-fg"
+                            onClick={() => uploads.cancel(item.id)}
+                            aria-label={t("upload.remove", { name: item.file.name })}
+                          >
+                            <X className="size-4" aria-hidden="true" />
+                          </button>
+                        </div>
+                      ))}
                     </div>
-                  ))}
+                  )}
                   {activeSessionId && draft.revision === null && connected && (
                     <button type="button" onClick={() => void drafts.refresh(activeSessionId)}>
                       {t("draft.retry")}
@@ -1739,6 +1799,32 @@ export function App() {
                     className="max-h-40 w-full resize-none bg-transparent px-1 text-sm text-fg outline-none placeholder:text-muted"
                   />
                   <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    <input
+                      type="file"
+                      hidden
+                      multiple
+                      ref={filePicker}
+                      onChange={(event) => {
+                        const files = Array.from(event.currentTarget.files ?? []);
+                        event.currentTarget.value = "";
+                        if (!sendingRef.current && files.length) void uploads.add(currentPlaceKey, files);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="mr-auto rounded-full p-2 text-muted hover:bg-surface-2 hover:text-fg disabled:opacity-40"
+                      aria-label={t("upload.add")}
+                      title={t("upload.add")}
+                      disabled={
+                        !connected ||
+                        sending ||
+                        !!draft.conflict ||
+                        (activeSessionId !== null && draft.revision === null)
+                      }
+                      onClick={() => filePicker.current?.click()}
+                    >
+                      <Paperclip className="size-4" aria-hidden="true" />
+                    </button>
                     {queuedCount > 0 ? (
                       <span className="mr-auto rounded-full bg-surface-2 px-2.5 py-0.5 text-xs text-muted tabular-nums">
                         {t("chat.queuedCount", { count: queuedCount })}

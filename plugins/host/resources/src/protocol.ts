@@ -6,6 +6,16 @@ import type { JsonObject, ResourceId, SessionId } from "@sokami/contracts";
 /** Why a resource exists in the content-addressed store. */
 export type ResourceKind = "image" | "paste" | "file" | "tool_output" | "plan";
 
+/** The remote policy is returned by the Host. Clients do not maintain a separate MIME allowlist. */
+export interface UploadLimits {
+  mimeTypes: readonly string[];
+  maxBytes: number;
+  maxFiles: number;
+  maxTotalBytes: number;
+  chunkBytes: number;
+  filenameMaxLength: number;
+}
+
 /** Public metadata of a stored resource. Never carries raw blob bytes. */
 export interface ResourceMeta {
   id: ResourceId;
@@ -41,6 +51,16 @@ export interface ImageVariantResult {
 
 declare module "@sokami/contracts" {
   interface Methods {
+    "resource/uploadLimits": { params: Record<string, never>; result: UploadLimits };
+    "resource/beginUpload": {
+      params: { filename: string; mimeType: string; sizeBytes: number };
+      result: { uploadId: string };
+    };
+    "resource/uploadChunk": {
+      params: { uploadId: string; offset: number; dataBase64: string };
+      result: { nextOffset: number; resource?: ResourceMeta };
+    };
+    "resource/cancelUpload": { params: { uploadId: string }; result: Record<string, never> };
     "resource/getMeta": { params: { resourceId: ResourceId }; result: { resource: ResourceMeta } };
     "resource/readText": {
       params: { resourceId: ResourceId; offsetBytes?: number; maxBytes?: number };
@@ -79,6 +99,8 @@ export const ResourceErrorCode = {
   tooLarge: "resource.too_large",
   readFailed: "resource.read_failed",
   unsupportedFormat: "resource.unsupported_format",
+  uploadBusy: "resource.upload_busy",
+  invalidChunk: "resource.invalid_chunk",
 } as const;
 export type ResourceErrorCode = (typeof ResourceErrorCode)[keyof typeof ResourceErrorCode];
 

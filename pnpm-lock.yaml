@@ -367,6 +367,9 @@ importers:
       '@sokami/host-remote':
         specifier: workspace:*
         version: link:../../plugins/host/remote
+      '@sokami/host-resources':
+        specifier: workspace:*
+        version: link:../../plugins/host/resources
       '@sokami/host-rpc':
         specifier: workspace:*
         version: link:../../plugins/host/rpc

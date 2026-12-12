@@ -1,6 +1,7 @@
 package com.mashiro.sokami.remote
 
 import com.mashiro.sokami.core.PermissionMode
+import com.mashiro.sokami.core.ChatAttachment
 import com.mashiro.sokami.core.StopOutcome
 
 import kotlinx.coroutines.CoroutineScope
@@ -24,6 +25,39 @@ import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 
 class RemoteSyncUnitTest {
+    @Test
+    fun attachmentFramesAreBoundedAndFailedOrCancelledTransfersKeepTheInput() = runBlocking {
+        val requests = mutableListOf<String>()
+        val chunks = mutableListOf<String>()
+        var failAt = -1
+        val file = ChatAttachment("x", "notes.txt", "text/plain", "YWJjZGVmZw==", 7)
+        suspend fun upload(items: List<ChatAttachment>) = uploadAttachments("test", "session", items) { method, params ->
+            requests.add(method)
+            val reply = when (method) {
+                "resource/uploadLimits" -> """{"mimeTypes":["text/plain"],"maxBytes":7,"chunkBytes":3,"maxFiles":2,"maxTotalBytes":14,"filenameMaxLength":100}"""
+                "resource/beginUpload" -> """{"uploadId":"temp"}"""
+                "resource/uploadChunk" -> {
+                    val offset = params["offset"].toString().toInt()
+                    if (offset == failAt) throw kotlinx.coroutines.CancellationException("stopped")
+                    chunks.add(params.getValue("dataBase64").jsonPrimitive.content)
+                    if (offset == 6) """{"nextOffset":7,"resource":{"id":"res_file","sizeBytes":7,"kind":"file"}}"""
+                    else """{"nextOffset":${offset + 3}}"""
+                }
+                else -> "{}"
+            }
+            Json.parseToJsonElement(reply).jsonObject
+        }
+        assertEquals("res_file", upload(listOf(file)).single().remote!!.reference.getValue("resourceId").jsonPrimitive.content)
+        assertEquals(listOf("YWJj", "ZGVm", "Zw=="), chunks)
+        requests.clear()
+        assertEquals(true, runCatching { upload(listOf(file, file.copy(sizeBytes = 8))) }.isFailure)
+        assertEquals(listOf("resource/uploadLimits"), requests)
+        failAt = 3
+        assertEquals(true, runCatching { upload(listOf(file)) }.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        assertEquals("resource/cancelUpload", requests.last())
+        assertEquals("YWJjZGVmZw==", file.base64Data)
+    }
+
     @Test
     fun stopResultsRetainSuccessfulTargetsWhenPeersFailOrTimeout() = runBlocking {
         val targets = linkedMapOf("done" to "1", "late" to "2", "refused" to "3", "ended" to "4", "lost" to "5")

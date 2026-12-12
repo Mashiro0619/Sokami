@@ -4,6 +4,7 @@ import { newId } from "@sokami/contracts";
 import type { DraftRecord } from "@sokami/host-sessions/protocol";
 import { createWebDrafts, webDraftText } from "./drafts.ts";
 import type { SokamiRemoteClient } from "./rpc-client.ts";
+import { createWebUploads } from "./uploads.ts";
 
 function setup() {
   const map = new Map<string, string>();
@@ -22,6 +23,68 @@ function setup() {
     drafts.connect({ request } as Pick<SokamiRemoteClient, "request">);
   return { make, connect, errors };
 }
+
+test("file reservations stay on their own draft, block partial attachments and recover from a failed upload", async () => {
+  const { make } = setup();
+  const drafts = make();
+  const transfers = createWebUploads(drafts);
+  const file = new File(["abcdefg"], "hello.txt", { type: "text/plain" });
+  const chunks: string[] = [];
+  let invalidOffset = true;
+  let cancelled = 0;
+  const peer = {
+    async request(method: string, params: unknown) {
+      if (method === "resource/uploadLimits")
+        return {
+          mimeTypes: ["text/plain"],
+          maxBytes: 7,
+          maxTotalBytes: 14,
+          maxFiles: 2,
+          chunkBytes: 3,
+          filenameMaxLength: 20,
+        };
+      if (method === "resource/beginUpload") return { uploadId: "temp" };
+      if (method === "resource/cancelUpload") {
+        cancelled++;
+        return {};
+      }
+      const { dataBase64, offset } = params as { dataBase64: string; offset: number };
+      assert.equal(method, "resource/uploadChunk");
+      chunks.push(dataBase64);
+      if (invalidOffset) return { nextOffset: 1 };
+      const nextOffset = offset + atob(dataBase64).length;
+      if (nextOffset < 7) return { nextOffset };
+      return {
+        nextOffset,
+        resource: { id: newId("res"), kind: "file", sizeBytes: 7, filename: file.name, mimeType: file.type },
+      };
+    },
+  } as Pick<SokamiRemoteClient, "request">;
+  transfers.connect(peer);
+  const failed = transfers.add("new:a", [file]);
+  assert.equal(transfers.snapshot().length, 1);
+  drafts.edit("new:b", "other");
+  await failed;
+  assert.equal(cancelled, 1);
+  assert.equal(drafts.read("new:a").attachments.length, 0);
+  const job = transfers.snapshot()[0];
+  assert.equal(job?.problem, "upload.failed");
+  assert.ok(job);
+  invalidOffset = false;
+  chunks.length = 0;
+  await transfers.retry(job.id);
+  assert.deepEqual(chunks, ["YWJj", "ZGVm", "Zw=="]);
+  assert.equal(transfers.snapshot().length, 0);
+  assert.equal(make().read("new:a").attachments[0]?.filename, "hello.txt");
+  assert.equal(drafts.read("new:b").attachments.length, 0);
+  const inProgress = transfers.add("new:b", [file]);
+  transfers.remove("new:b");
+  await inProgress;
+  assert.equal(drafts.read("new:b").attachments.length, 0);
+  await transfers.add("new:b", [new File(["12345678"], "large.txt", { type: "text/plain" })]);
+  assert.equal(transfers.snapshot()[0]?.problem, "upload.limit");
+  assert.equal(drafts.read("new:b").text, "other");
+});
 
 test("unsent new drafts remain local to one project and one host", () => {
   const { make } = setup();
