@@ -5,12 +5,13 @@
 
 import { realpathSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
-import type { ResourceId } from "@sokami/contracts";
-import type { ModelMessage, ModelToolDefinition } from "@sokami/host-models/protocol";
+import type { ModelId, ResourceId } from "@sokami/contracts";
+import type { ModelService } from "@sokami/host-models";
+import type { ModelMessage, ModelToolDefinition, ModelToolTimelineEntry } from "@sokami/host-models/protocol";
 import {
   formatSystemReminder,
   formatUserTextWithAttachments,
-  historyMessages,
+  historyProjection,
   lastDeclaredTools,
   latestSystemSnapshot,
 } from "./build-request.ts";
@@ -46,6 +47,58 @@ export function* splitTextByTokens(text: string, limit: number): Generator<strin
     units += next;
   }
   if (start < text.length) yield text.slice(start);
+}
+
+export function nativeToolTimeline(
+  models: Pick<ModelService, "getModel" | "getProvider">,
+  modelId: ModelId,
+  protocol?: string | null,
+): boolean {
+  const m = models.getModel(modelId);
+  if (m === undefined) return false;
+  const p = models.getProvider(m.providerId);
+  const merged: Record<string, unknown> = { ...(p?.compat ?? {}), ...(m.compat ?? {}) };
+  if (merged.supportsMidConvoSystemMessages !== true) return false;
+  const proto = protocol ?? m.protocol ?? p?.protocol;
+  if (proto === "anthropic-messages") return merged.supportsMidConvoToolChanges === true;
+  if (proto === "openai-responses") return merged.supportsAdditionalTools === true;
+  if (proto === "openai-completions") return merged.supportsMidConvoToolAdditions === true;
+  return false;
+}
+
+/** Compute the input envelope from the projected request, including synthetic messages and tool changes. */
+export function estimateProjectedInput(
+  input: {
+    system: string;
+    messages: readonly ModelMessage[];
+    tools?: readonly ModelToolDefinition[];
+    toolTimeline?: readonly ModelToolTimelineEntry[];
+  },
+  nativeTimeline = false,
+) {
+  const timeline =
+    nativeTimeline && input.toolTimeline && input.toolTimeline.length >= 2 && input.toolTimeline[0]?.tools.length
+      ? input.toolTimeline
+      : undefined;
+  const definitions = timeline?.[0]?.tools ?? input.tools ?? [];
+  const countTools = (tools: readonly ModelToolDefinition[]) =>
+    tools.length ? estimateTextTokens(JSON.stringify(tools)) + tools.length * 8 : 0;
+  let tools = countTools(definitions);
+  if (timeline) {
+    let previous = new Map(definitions.map((t) => [t.name, JSON.stringify(t)]));
+    for (const entry of timeline.slice(1)) {
+      const next = new Map(entry.tools.map((t) => [t.name, JSON.stringify(t)]));
+      tools += countTools(entry.tools.filter((t) => next.get(t.name) !== previous.get(t.name)));
+      for (const name of previous.keys()) if (!next.has(name)) tools += estimateTextTokens(name) + 4;
+      previous = next;
+    }
+  }
+  return (
+    estimateTextTokens(input.system) +
+    4 +
+    tools +
+    input.messages.reduce((sum, message) => sum + estimateMessageTokens(message), 0)
+  );
 }
 
 /** Patch-based image token estimate (`min(2500, ceil(w/32) * ceil(h/32))`, fallback 1600 when dimensions unknown). */
@@ -224,6 +277,7 @@ export interface InspectContextInput {
   currentSystemPrompt: string;
   currentSystemRevision: string | null;
   currentTools: readonly ModelToolDefinition[];
+  nativeTimeline?: boolean;
   resolveBlobPath?: (resourceId: ResourceId) => string | undefined;
   /** Workspace root used to resolve relative rule file paths so desktop `showItemInFolder` receives absolute paths. */
   ruleBaseRoot?: string;
@@ -244,7 +298,12 @@ export function inspectSessionContext(input: InspectContextInput): ContextInspec
   const lockedSnapshot = latestSystemSnapshot(events);
   const effectiveSystem = lockedSnapshot?.content ?? currentSystemPrompt;
   const effectiveTools = lastDeclaredTools(events) ?? currentTools;
-  const messages = historyMessages(events, undefined, resolveBlobPath === undefined ? undefined : { resolveBlobPath });
+  const projected = historyProjection(
+    events,
+    undefined,
+    resolveBlobPath === undefined ? undefined : { resolveBlobPath },
+  );
+  const { messages } = projected;
 
   const boundarySeq = activeWindowBoundarySeq(events);
   const anchorFloorSeq = latestUsageAnchorFloorSeq(events);
@@ -258,6 +317,8 @@ export function inspectSessionContext(input: InspectContextInput): ContextInspec
   for (let i = events.length - 1; i >= 0; i--) {
     const evt = events[i];
     if (evt === undefined || evt.seq <= anchorFloorSeq) break;
+    // An old usage anchor cannot account for a replaced system prefix, provider or tool set.
+    if (evt.type === "system.snapshot" || evt.type === "tools.declared" || evt.type === "session.model_changed") break;
     if (evt.type === "assistant.message" && !superseded.has(evt.turnId) && evt.body.output.usage !== undefined) {
       const u = evt.body.output.usage;
       const inputSum = u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens;
@@ -290,6 +351,7 @@ export function inspectSessionContext(input: InspectContextInput): ContextInspec
   }
 
   let tailEstimatedTokens = 0;
+  let userImageTokens = 0;
   for (const evt of events) {
     if (evt.seq <= boundarySeq) continue;
     const isTail = hasAnchor && evt.seq > anchorSeq;
@@ -311,7 +373,9 @@ export function inspectSessionContext(input: InspectContextInput): ContextInspec
         for (const att of evt.body.attachments) {
           if (att.kind === "image") {
             buckets.attachments.imageCount += 1;
-            attTok += estimateImageTokens(att.width, att.height);
+            const cost = estimateImageTokens(att.width, att.height);
+            attTok += cost;
+            userImageTokens += cost;
           }
         }
         buckets.attachments.tokens += attTok;
@@ -402,7 +466,10 @@ export function inspectSessionContext(input: InspectContextInput): ContextInspec
     buckets.toolOutputs.tokens +
     buckets.attachments.tokens;
 
-  const totalTokens = hasAnchor ? anchorTotalTokens + tailEstimatedTokens : estimatedTotal;
+  const totalTokens = hasAnchor
+    ? anchorTotalTokens + tailEstimatedTokens
+    : estimateProjectedInput({ system: effectiveSystem, tools: effectiveTools, ...projected }, input.nativeTimeline) +
+      userImageTokens;
   const safeWindow = Math.max(1, contextWindow);
   const ratio = Math.min(1, totalTokens / safeWindow);
 

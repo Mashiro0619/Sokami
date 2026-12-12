@@ -706,6 +706,7 @@ type DraftTarget =
 - **Steer / Queue（`sessions_queued_message`）**：轮次运行期间可经 `turn/enqueue` 提交后续输入（默认 `steer` 在当前工具批次后立即注入并记录 `delivery: "steer"`；可选 `queue` 在本轮 `completed` 后依次自动启动并记录 `delivery: "queue"`），支持编辑、移除与置顶/提升模式（`turn/queueList` / `turn/queueUpdate` / `turn/queueRemove` / `turn/queuePromote`）。
 - **权限、Plan 与澄清问答**：由 Host [`permissions`](../../plugins/host/permissions/README.md) 统一守卫；权限切换与 `AGENTS.md` / `@session` 冻结快照写入 `context.message`；Plan 提案与采纳写入 `plan.proposed`、`plan.resolved`、`plan.adopted`（支持清空上下文执行）。
 - **提示词、上下文检查与压缩**：首步锁定 `system.snapshot` 保护前缀缓存，支持 `session/refreshPrompt` 显式刷新；`session/inspectContext` 以最新服务商 `usage` 为锚点加尾部估算返回 6 维度统计与实时重建预览；`session/compact`（及自动阈值/溢出 1 次紧急压缩）支持同模型 `prefix_replay` 与辅助模型 `serialized_transcript` 两条路径。序列化路径按消息分段处理，超长单条在完整字符处切分，并把前段摘要带入下一段。只有全部请求完整结束且摘要非空、不含工具调用才推进活动边界。中断、截断或失败时原始上下文保持有效。记录 `compaction.requested` / `compaction.completed`（含累计 `readFiles`/`modifiedFiles`），`session/fork` 在 `cut: "before"` 落于压缩点之前时以 `turn.not_forkable` 拒绝。
+- **最终输入预算**。主模型步骤在注入、历史投影和图片处理后按实际系统词、工具声明与有序消息复算输入。仅支持工具增量的协议计入历次声明变化。检查器在有效的服务端用量锚点上追加尾部估算，系统词、工具或模型变化会使旧锚点失效。输入估算达到上下文上限时走单次溢出压缩路径，保留用户原文。估计值不能替代供应商实际分词或账单。
 - **附件与 `@session` 引用**：`turn/start`、`user.message` 与 `sessions_draft` 支持 `attachments`（`image`/`paste`/`file`）；非视觉模型提交图片在写入事件前以 `turn.images_unsupported` 拒绝；图片按模型上限经 `ctx.resources` 懒缩放后送入模型；`@session` 引用在发送时将目标会话摘要冻结进 `context.message`；分叉会话时自动调用 `ctx.resources.cloneForSession` 共享资源引用计数。
 
 ## 与参考实现的对照

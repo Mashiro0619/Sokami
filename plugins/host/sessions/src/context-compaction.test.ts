@@ -23,7 +23,7 @@ import type {
 import * as promptsPlugin from "@sokami/host-prompts";
 import * as storagePlugin from "@sokami/host-storage";
 import { transcriptBatches } from "./compaction.ts";
-import { estimateTextTokens, inspectSessionContext } from "./context-inspector.ts";
+import { estimateProjectedInput, estimateTextTokens, inspectSessionContext } from "./context-inspector.ts";
 import * as sessionsPlugin from "./index.ts";
 import { TurnErrorCode } from "./protocol.ts";
 import { recoverTurns } from "./recover-turns.ts";
@@ -206,6 +206,37 @@ async function mountSuite(t: test.TestContext) {
 
   return { dir, ctx, rpc, models, waitCompleted };
 }
+
+test("the final projected budget counts injected context before any provider request", async (t) => {
+  const { ctx, models, waitCompleted } = await mountSuite(t);
+  const session = ctx.sessions.create({ projectId: null, modelId: models.mainModelId, reasoning: "off" });
+  ctx.sessions.registerContextSource({ id: "sized-input", collect: () => "大".repeat(21000) });
+  ctx.sessions.startTurn(session.id, { text: "keep my task" });
+  await waitCompleted(session.id);
+  const log = ctx.sessions.getEvents(session.id);
+  assert.ok(log.some((e) => e.type === "user.message" && e.body.text === "keep my task"));
+  assert.ok(log.some((e) => e.type === "assistant.message" && e.body.output.error?.code === "model.context_overflow"));
+  assert.ok(ctx.sessions.inspectContext(session.id).usage.totalTokens > 10000);
+  assert.equal(
+    models.requests.filter((r) => r.messages.some((m) => m.role === "user" && m.text === "keep my task")).length,
+    0,
+  );
+});
+
+test("only native tool timelines retain previous declarations and incremental changes", () => {
+  const old = { name: "old", parameters: {}, description: "x".repeat(8000) };
+  const next = { name: "current", parameters: {}, description: "ok" };
+  const input = {
+    system: "policy",
+    messages: [],
+    tools: [next],
+    toolTimeline: [
+      { beforeMessageIndex: 0, tools: [old] },
+      { beforeMessageIndex: 1, tools: [next] },
+    ],
+  };
+  assert.ok(estimateProjectedInput(input, true) > estimateProjectedInput(input) + 2000);
+});
 
 test("Context Inspector anchors to provider usage, detects promptOutdated, and refreshes system.snapshot", async (t) => {
   const { ctx, models, waitCompleted } = await mountSuite(t);

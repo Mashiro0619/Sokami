@@ -50,7 +50,13 @@ import {
 } from "./cache-diagnostics.ts";
 import { createCacheWarmer } from "./cache-warming.ts";
 import { type PrecomputedCompaction, precomputeWarmCompaction, runSessionCompaction } from "./compaction.ts";
-import { activeWindowBoundarySeq, extractLoadedRulePaths, inspectSessionContext } from "./context-inspector.ts";
+import {
+  activeWindowBoundarySeq,
+  estimateProjectedInput,
+  extractLoadedRulePaths,
+  inspectSessionContext,
+  nativeToolTimeline,
+} from "./context-inspector.ts";
 import type { EventOf, SessionEvent, StepSnapshot } from "./events.ts";
 import {
   collectSupersededTurns,
@@ -581,19 +587,6 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     return models.getProvider(m.providerId)?.cacheRetention ?? "short";
   };
 
-  const resolvesNativeToolTimeline = (request: ModelRequest): boolean => {
-    const m = models.getModel(request.modelId);
-    if (m === undefined) return false;
-    const p = models.getProvider(m.providerId);
-    const merged: Record<string, unknown> = { ...(p?.compat ?? {}), ...(m.compat ?? {}) };
-    if (merged.supportsMidConvoSystemMessages !== true) return false;
-    const proto = request.protocol ?? m.protocol ?? p?.protocol;
-    if (proto === "anthropic-messages") return merged.supportsMidConvoToolChanges === true;
-    if (proto === "openai-responses") return merged.supportsAdditionalTools === true;
-    if (proto === "openai-completions") return merged.supportsMidConvoToolAdditions === true;
-    return false;
-  };
-
   const cacheWarmer = createCacheWarmer({
     isEnabled: () => options.isCacheWarmingEnabled?.() === true,
     getCurrentCacheRetention: (_sid, req) => resolveEffectiveCacheRetention(req.modelId),
@@ -616,7 +609,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     entry.pendingFingerprint = fingerprintModelRequest(request, {
       cacheRetention: retention,
       timestamp: now(),
-      nativeToolTimeline: resolvesNativeToolTimeline(request),
+      nativeToolTimeline: nativeToolTimeline(models, request.modelId, request.protocol),
     });
     entry.stepCacheBreak = undefined;
   };
@@ -677,6 +670,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
               project: proj,
             }));
       const inspection = inspectSessionContext({
+        nativeTimeline: nativeToolTimeline(models, summary.modelId, summary.protocol),
         events,
         contextWindow: model.contextWindow,
         currentSystemPrompt: fallbackSys,
@@ -2034,6 +2028,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
             revision: null as string | null,
           };
     const inspection = inspectSessionContext({
+      nativeTimeline: nativeToolTimeline(models, summary.modelId, summary.protocol),
       events: store.events(sessionId),
       contextWindow,
       currentSystemPrompt: currentSystem.content,
@@ -2070,6 +2065,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
               project: proj,
             });
       const inspection = inspectSessionContext({
+        nativeTimeline: nativeToolTimeline(models, summary.modelId, summary.protocol),
         events: store.events(entry.sessionId),
         contextWindow,
         currentSystemPrompt: fallbackSys,
@@ -2373,6 +2369,40 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
         params.lockedParts,
         projected.toolTimeline,
       );
+      const window = models.getModel(request.modelId)?.contextWindow;
+      if (window !== undefined) {
+        let estimate = estimateProjectedInput(request, nativeToolTimeline(models, request.modelId, request.protocol));
+        if (estimate >= window) {
+          // The provider's last measured prefix supersedes a heuristic for that same prefix.
+          const { usage } = inspectSessionContext({
+            nativeTimeline: nativeToolTimeline(models, request.modelId, request.protocol),
+            events,
+            contextWindow: window,
+            currentSystemPrompt: request.system,
+            currentSystemRevision: null,
+            currentTools: request.tools ?? [],
+            ...(resolveBlobPath ? { resolveBlobPath } : {}),
+          });
+          if (usage.anchored) estimate = usage.totalTokens;
+        }
+        if (estimate >= window) {
+          // Reuse the single overflow recovery path. Never truncate the task, a tool/result pair or a signed block.
+          return (async function* (): AsyncIterable<ModelStreamEvent> {
+            yield {
+              type: "end",
+              output: {
+                outcome: "failed",
+                blocks: [],
+                error: {
+                  code: "model.context_overflow",
+                  message: "Input exceeds the model context window",
+                  rawMessage: `Projected input needs approximately ${estimate} tokens for a ${window}-token context. Request not sent.`,
+                },
+              },
+            };
+          })();
+        }
+      }
       recordDispatchedRequest(params.entry, request);
       return models.stream(request, params.stepSignal);
     };

@@ -32,7 +32,7 @@ import { RPC_CODE, RpcError } from "@sokami/rpc";
 import type { AutoTitle } from "./auto-title.ts";
 import { extractPortableTranscript, lastDeclaredTools, latestSystemSnapshot } from "./build-request.ts";
 import { runSessionCompaction } from "./compaction.ts";
-import { inspectSessionContext } from "./context-inspector.ts";
+import { inspectSessionContext, nativeToolTimeline } from "./context-inspector.ts";
 import type { EventOf, SessionEvent } from "./events.ts";
 import { ExecutionCoordinator, type ExecutionTarget, executionTree } from "./execution.ts";
 import type { TurnExecutor, TurnExecutorActivityHandle, TurnExecutorMessageHandle } from "./executor.ts";
@@ -1373,6 +1373,7 @@ export class SessionService extends Service {
     }
 
     const inspection = inspectSessionContext({
+      nativeTimeline: nativeToolTimeline(models, summary.modelId, summary.protocol),
       events,
       contextWindow,
       currentSystemPrompt,
