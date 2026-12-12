@@ -181,7 +181,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   ctx.rpc.method("changes/diff", {
     params: diffParamsSchema,
     allowRemote: true,
-    handler: ({ sessionId, turnId, path }) => service.diff(sessionId, turnId, path),
+    handler: ({ sessionId, turnId, path }, call) => service.diff(sessionId, turnId, path, call.signal),
   });
   const handleChangeAction =
     (run: typeof service.undo) =>

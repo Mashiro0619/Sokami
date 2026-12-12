@@ -2,7 +2,7 @@
 
 import type { SessionId } from "@sokami/contracts";
 import type { Translate } from "@sokami/desktop-i18n";
-import type { ChangedFile, FileDiff, TurnChanges, UnstoredReason } from "@sokami/host-changes/protocol";
+import type { ChangedFile, TurnChanges, UnstoredReason } from "@sokami/host-changes/protocol";
 import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
@@ -40,15 +40,10 @@ import {
   Trash2,
   Undo2,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useRef } from "react";
+import { memo } from "react";
+import type { DiffLoadState } from "../review-diffs.ts";
 import { type ReviewFileEntry, splitFilePath } from "../review-helpers.ts";
 import { formatLineRangeLabel, type InlineReviewComment } from "../store.ts";
-
-export type DiffLoadState =
-  | { readonly status: "idle" }
-  | { readonly status: "loading" }
-  | { readonly status: "ready"; readonly diff: FileDiff }
-  | { readonly status: "error"; readonly message: string };
 
 export function FileStatusBadge({ status }: { readonly status: ChangedFile["status"] }) {
   if (status === "added") return <FilePlus className="size-3.5 shrink-0 text-success" aria-hidden="true" />;
@@ -71,15 +66,12 @@ export interface ReviewFileCardProps {
   readonly actionDisabled: boolean;
   readonly busyMode: "undo" | "redo" | null;
   readonly disabledReason: string | null;
-  readonly scrollRoot: HTMLDivElement | null;
   readonly fileComments: readonly InlineReviewComment[];
   readonly selectedRange: DiffLineSelection | null;
   readonly draftComment: DiffLineSelection | null;
   readonly commentText: string;
   readonly t: Translate;
-  readonly registerRef: (key: string, node: HTMLElement | null) => void;
   readonly onToggleCollapse: (key: string) => void;
-  readonly onRequestLoad: (key: string) => void;
   readonly onRetry: (key: string) => void;
   readonly onUndoFile: (turn: TurnChanges, path: string) => void;
   readonly onRedoFile: (turn: TurnChanges, path: string) => void;
@@ -102,15 +94,12 @@ export const ReviewFileCard = memo(function ReviewFileCard({
   actionDisabled,
   busyMode,
   disabledReason,
-  scrollRoot,
   fileComments,
   selectedRange,
   draftComment,
   commentText,
   t,
-  registerRef,
   onToggleCollapse,
-  onRequestLoad,
   onRetry,
   onUndoFile,
   onRedoFile,
@@ -124,38 +113,7 @@ export const ReviewFileCard = memo(function ReviewFileCard({
   onRemoveComment,
 }: ReviewFileCardProps) {
   const { turn, file } = entry;
-  const sectionRef = useRef<HTMLElement | null>(null);
   const showLoadingSpinner = useLasting(diffState.status === "loading");
-
-  const setSectionNode = useCallback(
-    (node: HTMLElement | null) => {
-      sectionRef.current = node;
-      registerRef(entry.key, node);
-    },
-    [entry.key, registerRef],
-  );
-
-  // Lazy-load diffs beyond the initial eager batch once the real scroll root has mounted.
-  useEffect(() => {
-    if (collapsed || diffState.status !== "idle" || scrollRoot === null) return;
-    const node = sectionRef.current;
-    if (node === null) return;
-    if (typeof IntersectionObserver === "undefined") {
-      onRequestLoad(entry.key);
-      return;
-    }
-    const observer = new IntersectionObserver(
-      (records) => {
-        if (records.some((record) => record.isIntersecting)) {
-          onRequestLoad(entry.key);
-          observer.disconnect();
-        }
-      },
-      { root: scrollRoot, rootMargin: "600px 0px" },
-    );
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [collapsed, diffState.status, entry.key, onRequestLoad, scrollRoot]);
 
   const renderAfterLine = (target: DiffLineTarget) => {
     const matchingSaved = fileComments.filter((item) => item.side === target.side && item.endLine === target.line);
@@ -247,7 +205,6 @@ export const ReviewFileCard = memo(function ReviewFileCard({
 
   return (
     <section
-      ref={setSectionNode}
       data-slot="changes-file-section"
       data-file-path={file.path}
       data-turn-id={turn.turnId}

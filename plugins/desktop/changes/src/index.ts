@@ -117,9 +117,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   };
   host.onNotification("changes/restoreUpdated", ({ sessionId }) => loadRecoveries(sessionId));
 
+  // Pane notifications include streaming text. Only a new connection or an uncached session needs the full list.
+  const hydrated = new Set<SessionId>();
   const hydrateSession = (sessionId: SessionId): void => {
     if (disposed || host.connection.getSnapshot().state !== "connected") return;
     if (!restores.has(sessionId)) loadRecoveries(sessionId);
+    if (hydrated.has(sessionId)) return;
+    hydrated.add(sessionId);
     const seq = bumpSessionSeq(sessionId);
     void host
       .request("changes/listSession", { sessionId })
@@ -130,6 +134,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       })
       .catch((error: unknown) => {
         if (!disposed && sessionSeq.get(sessionId) === seq) {
+          hydrated.delete(sessionId);
           logger.warn("failed to load session changes", { sessionId, error });
         }
       });
@@ -245,6 +250,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.effect(() => sessions.panesSource.subscribe(hydrateActive));
   ctx.effect(() => panel.activeTabSource.subscribe(hydrateActive));
   host.onConnected(() => {
+    hydrated.clear();
     restores.clear();
     hydrateActive();
   });
@@ -293,6 +299,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       }
     }
     store.actions.removeTurns(sessionId, turnIds);
+    if (hydrated.has(sessionId) && !store.getSnapshot().bySession[sessionId]) {
+      hydrated.delete(sessionId);
+      hydrateSession(sessionId);
+    }
   });
 
   // Drop cached changes for removed sessions and remove any review quote chips staged in parent/other composers.
@@ -303,6 +313,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       (id) => {
         bumpSessionSeq(id);
         restores.delete(id);
+        hydrated.delete(id);
         for (const comment of store.getSnapshot().comments) {
           if (comment.sessionId === id) {
             composer.removeQuote(comment.id, {
@@ -525,7 +536,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   // Register `changes.review` tab kind in `ctx.panel`.
   const reviewActions: ReviewTabActions = {
-    loadDiff: (sessionId, turnId, path) => host.request("changes/diff", { sessionId, turnId, path }),
+    loadDiff: (sessionId, turnId, path, signal) =>
+      host.request("changes/diff", { sessionId, turnId, path }, { signal }),
     readFileLines: async (sessionId, relPath) => {
       const res = await host.request("workspace/readFile", { sessionId, relPath });
       return res.kind === "text" ? res.text.split(/\r?\n/) : null;

@@ -140,31 +140,6 @@ export function buildReviewEntries(
   };
 }
 
-/** Picks up to `limit` initial file keys to load eagerly, prioritizing `focusKey` first. */
-export function computeInitialEagerKeys(
-  entries: readonly ReviewFileEntry[],
-  focusKey: string | null,
-  limit = 12,
-): readonly string[] {
-  if (entries.length === 0 || limit <= 0) return [];
-  const out: string[] = [];
-  const seen = new Set<string>();
-
-  if (focusKey !== null && entries.some((entry) => entry.key === focusKey)) {
-    out.push(focusKey);
-    seen.add(focusKey);
-  }
-
-  for (const entry of entries) {
-    if (out.length >= limit) break;
-    if (seen.has(entry.key)) continue;
-    out.push(entry.key);
-    seen.add(entry.key);
-  }
-
-  return out;
-}
-
 /** True when every visible file entry is currently collapsed. */
 export function areAllFilesCollapsed(entries: readonly ReviewFileEntry[], collapsed: ReadonlySet<string>): boolean {
   return entries.length > 0 && entries.every((entry) => collapsed.has(entry.key));
@@ -174,33 +149,6 @@ export function areAllFilesCollapsed(entries: readonly ReviewFileEntry[], collap
 export function toggleCollapseAll(entries: readonly ReviewFileEntry[], collapsed: ReadonlySet<string>): Set<string> {
   if (areAllFilesCollapsed(entries, collapsed)) return new Set<string>();
   return new Set(entries.map((entry) => entry.key));
-}
-
-export interface FileSectionMeasurement {
-  readonly key: string;
-  /** Top edge relative to the scroll viewport top. */
-  readonly top: number;
-  /** Bottom edge relative to the scroll viewport top. */
-  readonly bottom: number;
-}
-
-/**
- * Picks which file section should be highlighted in the sidebar outline for the current scroll position.
- * Prefers the deepest section whose top has crossed the sticky header band while still intersecting the viewport.
- */
-export function pickVisibleFileKey(measurements: readonly FileSectionMeasurement[], anchorOffset = 40): string | null {
-  if (measurements.length === 0) return null;
-
-  let active: FileSectionMeasurement | null = null;
-  for (const item of measurements) {
-    if (item.top <= anchorOffset && item.bottom > 0) {
-      active = item;
-    }
-  }
-  if (active !== null) return active.key;
-
-  const firstVisible = measurements.find((item) => item.bottom > 0);
-  return firstVisible?.key ?? measurements.at(-1)?.key ?? null;
 }
 
 /** Places `priorityKey` first in loading order so deep-linked / clicked files never starve behind earlier cards. */
@@ -219,19 +167,4 @@ export function orderEntriesForLoading(
 /** Builds a non-colliding busy key distinguishing single-file undo/redo from whole-turn undo/redo. */
 export function formatBusyActionKey(turnId: TurnId, mode: "undo" | "redo", paths?: readonly string[]): string {
   return paths !== undefined && paths.length === 1 ? `${turnId}:${mode}:${paths[0]}` : `${turnId}:${mode}`;
-}
-
-/** True when at least one expanded card positioned above `targetKey` has not settled its diff yet. */
-export function hasPrecedingPendingDiff(
-  entries: readonly ReviewFileEntry[],
-  targetKey: string,
-  collapsedKeys: ReadonlySet<string>,
-  settledStatus: (key: string) => boolean,
-): boolean {
-  for (const entry of entries) {
-    if (entry.key === targetKey) return false;
-    if (collapsedKeys.has(entry.key)) continue;
-    if (!settledStatus(entry.key)) return true;
-  }
-  return false;
 }

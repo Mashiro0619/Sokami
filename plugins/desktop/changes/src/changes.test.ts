@@ -3,21 +3,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { newId, type SessionId, type TurnId } from "@sokami/contracts";
-import type { TurnChanges } from "@sokami/host-changes/protocol";
+import type { FileDiff, TurnChanges } from "@sokami/host-changes/protocol";
+import { type DiffRequest, ReviewDiffs } from "./review-diffs.ts";
 import {
   ALL_TURNS_VALUE,
   areAllFilesCollapsed,
   buildReviewEntries,
   clampFileListWidth,
-  computeInitialEagerKeys,
   computeResizedFileListWidth,
   FILE_LIST_WIDTH,
-  fileItemKey,
   formatBusyActionKey,
-  hasPrecedingPendingDiff,
   maxFileListWidthForContainer,
   orderEntriesForLoading,
-  pickVisibleFileKey,
   splitFilePath,
   toggleCollapseAll,
 } from "./review-helpers.ts";
@@ -207,7 +204,7 @@ test("buildReviewEntries resolves single-turn all-files and multi-turn all-turns
   );
 });
 
-test("eager key batching, collapse-all toggle, and scroll-spy visibility picker behave deterministically", () => {
+test("collapse-all toggles every file in the current scope", () => {
   const sessionId: SessionId = newId("ses");
   const t1: TurnId = newId("trn");
   const files = Array.from({ length: 15 }, (_, idx) => ({
@@ -227,52 +224,68 @@ test("eager key batching, collapse-all toggle, and scroll-spy visibility picker 
     deletions: 0,
   };
   const { entries } = buildReviewEntries([turn], t1);
-  const focusKey = fileItemKey(t1, "D:/repo/file-14.ts");
-  const eager = computeInitialEagerKeys(entries, focusKey, 4);
-  assert.equal(eager.length, 4);
-  assert.equal(eager[0], focusKey);
-  assert.equal(eager[1], fileItemKey(t1, "D:/repo/file-0.ts"));
-
   const collapsedAll = toggleCollapseAll(entries, new Set());
   assert.equal(areAllFilesCollapsed(entries, collapsedAll), true);
   assert.equal(collapsedAll.size, 15);
   const expandedAll = toggleCollapseAll(entries, collapsedAll);
   assert.equal(areAllFilesCollapsed(entries, expandedAll), false);
   assert.equal(expandedAll.size, 0);
-
-  assert.equal(
-    pickVisibleFileKey([
-      { key: "a", top: -220, bottom: -10 },
-      { key: "b", top: -5, bottom: 260 },
-      { key: "c", top: 272, bottom: 520 },
-    ]),
-    "b",
-  );
-  assert.equal(
-    pickVisibleFileKey([
-      { key: "a", top: 10, bottom: 180 },
-      { key: "b", top: 192, bottom: 400 },
-    ]),
-    "a",
-  );
-  assert.equal(pickVisibleFileKey([]), null);
-  assert.equal(
-    pickVisibleFileKey([
-      { key: "a", top: -400, bottom: -100 },
-      { key: "b", top: -90, bottom: -5 },
-    ]),
-    "b",
-  );
-  assert.equal(
-    pickVisibleFileKey([
-      { key: "a", top: 80, bottom: 160 },
-      { key: "b", top: 170, bottom: 300 },
-    ]),
-    "a",
-  );
 });
 
-test("review-helpers covers empty/single-turn fallback, priority loading order, busy keys, and preceding pending checks", () => {
+test("collapsing a loading diff cancels it, and an old reply cannot win after reopening", async () => {
+  const requests: Array<{ signal: AbortSignal; resolve: (result: FileDiff) => void }> = [];
+  const cache = new ReviewDiffs(
+    (_sid, _tid, _path, signal) => new Promise((resolve) => requests.push({ resolve, signal })),
+  );
+  const file: DiffRequest = { key: "one", sessionId: newId("ses"), turnId: newId("trn"), revision: 1, path: "one" };
+  cache.update([file]);
+  assert.equal(cache.source.getSnapshot().get("one")?.status, "loading");
+  cache.update([]);
+  assert.equal(requests[0]?.signal.aborted, true);
+  assert.equal(cache.source.getSnapshot().size, 0);
+  cache.update([file]);
+  requests[0]?.resolve({ kind: "binary", path: "one", display: "old", status: "modified" });
+  await Promise.resolve();
+  assert.equal(cache.source.getSnapshot().get("one")?.status, "loading");
+  requests[1]?.resolve({ kind: "binary", path: "one", display: "new", status: "modified" });
+  await Promise.resolve();
+  const result = cache.source.getSnapshot().get("one");
+  assert.equal(result?.status, "ready");
+  assert.equal(result.diff.display, "new");
+});
+
+test("file diff loading limits parallelism and evicts oversized offscreen content", async () => {
+  const requests = new Map<string, number>();
+  let running = 0,
+    peak = 0;
+  const cache = new ReviewDiffs(async (_sid, _tid, path) => {
+    running++;
+    peak = Math.max(peak, running);
+    requests.set(path, (requests.get(path) ?? 0) + 1);
+    await Promise.resolve();
+    running--;
+    return { kind: "binary", path, display: path, status: "modified" };
+  }, 512);
+  const sessionId = newId("ses"),
+    turnId = newId("trn");
+  const items = Array.from({ length: 12 }, (_, index) => ({
+    key: String(index),
+    path: String(index),
+    sessionId,
+    turnId,
+    revision: 1,
+  }));
+  cache.update(items);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(peak, 4);
+  assert.equal(requests.size, 12);
+  cache.update([]);
+  cache.update(items.slice(0, 1));
+  assert.equal(requests.get("0"), 2);
+  cache.reset();
+});
+
+test("review helpers cover turn fallback, priority loading order and busy keys", () => {
   const sessionId: SessionId = newId("ses");
   const t1: TurnId = newId("trn");
   const staleTurn: TurnId = newId("trn");
@@ -299,9 +312,6 @@ test("review-helpers covers empty/single-turn fallback, priority loading order, 
   const { entries } = buildReviewEntries([{ ...turn1, files }], t1);
   const [e0, e1, e2, e3] = entries;
   assert.ok(e0 && e1 && e2 && e3);
-  assert.deepEqual(computeInitialEagerKeys(entries, null, 0), []);
-  assert.deepEqual(computeInitialEagerKeys(entries, "missing", 2), [e0.key, e1.key]);
-
   const ordered = orderEntriesForLoading(entries, e3.key);
   assert.deepEqual(
     ordered.map((e) => e.file.display),
@@ -309,16 +319,6 @@ test("review-helpers covers empty/single-turn fallback, priority loading order, 
   );
 
   assert.notEqual(formatBusyActionKey(t1, "undo"), formatBusyActionKey(t1, "undo", ["D:/repo/f0.ts"]));
-
-  const settled = new Set([e0.key]);
-  assert.equal(
-    hasPrecedingPendingDiff(entries, e2.key, new Set([e1.key]), (k) => settled.has(k)),
-    false,
-  );
-  assert.equal(
-    hasPrecedingPendingDiff(entries, e2.key, new Set(), (k) => settled.has(k)),
-    true,
-  );
 });
 
 test("clampFileListWidth & maxFileListWidthForContainer bound sidebar width safely across panel widths", () => {

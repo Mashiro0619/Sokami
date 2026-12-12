@@ -1,5 +1,7 @@
 # @sokami/host-changes
 
+`changes/diff` 接收连接层的取消信号，在读取快照前后和计算差异前检查取消状态。已经进入同步计算的差异仍受计算超时约束。
+
 Host 插件 `changes` 负责每轮工作区改动的双轨追踪、按内容寻址的持久化快照、结构化差异计算，以及带冲突检测与覆盖前备份的可反悔撤销/恢复。
 
 - 包名 `@sokami/host-changes`，导出的 `name` 是 `"changes"`，提供服务 `ctx.changes`。

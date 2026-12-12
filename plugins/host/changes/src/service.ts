@@ -676,7 +676,8 @@ export class ChangesService extends Service {
     return this.deps.store.listSessionTurnChanges(sessionId);
   }
 
-  async diff(sessionId: SessionId, turnId: TurnId, path: string): Promise<FileDiff> {
+  async diff(sessionId: SessionId, turnId: TurnId, path: string, signal?: AbortSignal): Promise<FileDiff> {
+    signal?.throwIfAborted();
     this.requireSession(sessionId);
     const row = this.deps.store.getFileRow(sessionId, turnId, path);
     if (row === undefined) {
@@ -694,7 +695,9 @@ export class ChangesService extends Service {
     }
 
     const beforeBuf = row.beforeHash === null ? null : await this.deps.store.readBlob(sessionId, row.beforeHash);
+    signal?.throwIfAborted();
     const afterBuf = row.afterHash === null ? null : await this.deps.store.readBlob(sessionId, row.afterHash);
+    signal?.throwIfAborted();
     if ((row.beforeHash !== null && beforeBuf === null) || (row.afterHash !== null && afterBuf === null)) {
       return { kind: "unavailable", path: row.path, display: row.display, reason: "incomplete" };
     }
