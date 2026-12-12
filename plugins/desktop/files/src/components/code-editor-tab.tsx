@@ -206,6 +206,13 @@ export function CodeEditorTab({
     [store, deps, tabKey],
   );
 
+  // Recovery can attach a saved working copy to a tab that was already restored by the panel.
+  const hasDraft = tabKey in state.dirtyKeys;
+  useEffect(() => {
+    const restored = hasDraft ? deps.copies.get(tabKey) : undefined;
+    if (restored && restored !== copy) setLoaded({ status: "text", path: restored.path, copy: restored });
+  }, [hasDraft, copy, deps, tabKey]);
+
   // Read after a pending write. A notification can be our own write or a later external change.
   // biome-ignore lint/correctness/useExhaustiveDependencies: external revision and workspace changes invalidate the read.
   useEffect(() => {

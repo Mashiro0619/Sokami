@@ -26,6 +26,16 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"files"> = {
   "files.tree.copiedPath": "Copied path: {path}",
 
   "files.editor.closeUnavailable": "The window could not register unsaved files. Save them manually before closing.",
+  "files.recovery.title": "Unsaved code recovered",
+  "files.recovery.message":
+    "“{path}” has unsaved changes from a previous window. Restoring opens the local working copy.",
+  "files.recovery.failed": "Could not read or write recovery copies. Save your files manually.",
+  "files.recovery.unavailable":
+    "The original workspace changed or this file already has unsaved edits. Save a copy instead.",
+  "files.recovery.later": "Ask on next launch",
+  "files.recovery.restore": "Restore in editor",
+  "files.recovery.discard": "Discard copy",
+  "files.recovery.confirm": "Confirm discard",
   "files.editor.save": "Save",
   "files.editor.saving": "Saving…",
   "files.editor.saved": "Saved {path}",

@@ -2,7 +2,7 @@
 
 项目文件树（按需展开 + 快速筛选）与 CodeMirror 6 轻量代码编辑器，提供 `ctx.files`。
 
-- 依赖服务：`host`、`panel`、`composer`、`projects`、`native`、`commands`、`i18n`。
+- 依赖服务：`host`、`slots`、`panel`、`composer`、`projects`、`native`、`commands`、`i18n`。
 - 消费协议：[`@sokami/host-workspace`](../../host/workspace/README.md) 的 `workspace/list`、`workspace/readFile`、`workspace/writeFile`、`workspace/findFiles`、`workspace/watch`、`workspace/unwatch` 与 `workspace/changed` 通知（只 `import type` `./protocol`）。
 - 注册内容：
   - `ctx.panel` 标签类型 `"files.tree"`（图标 `FolderTree`，快速启动器 `order: 20`）：延迟展开目录树、ripgrep 文件名搜索、右键菜单与诊断角标。
@@ -12,3 +12,5 @@
 窗口按项目或会话与相对路径保存工作副本，记录读入时的规范绝对路径。编辑使用 CodeMirror `Text`，后台标签只保留编辑状态，切换项目或关闭面板不会丢失未保存内容。保存时固定当前修订，回包仅确认该修订。重新读取失败时保留原始内容和版本。冲突时可对照原始、磁盘和本地版本合并，覆盖前复核磁盘版本。文件被删除后可重新创建。另存副本只允许新文件，原标签仍保留未保存状态。
 
 关闭单个标签时由面板询问。关闭窗口、退出、安装更新和切换数据目录时，由主进程汇总相应窗口的未保存文件。移除项目或删除独立会话会跨窗口核对受影响的工作副本。保存失败、用户取消、确认期间继续编辑或窗口未回应时中止。隐藏到托盘仍保留编辑现场。
+
+本机工作副本存放在当前 Electron 数据目录下的 IndexedDB。首次编辑立即安排备份，连续输入按 350 ms 合并，切到后台时主动刷新。窗口通过 Web Locks 标记活跃副本。上次退出时留下的代码在下次启动时提供预览、恢复到编辑器、另存为新文件、稍后处理和确认放弃。恢复不写原文件，仍用原始磁盘版本校验保存。存储失败会提示手动保存。进程突然中断时，尚未提交到 IndexedDB 的最后一次修改可能无法恢复。

@@ -13,9 +13,11 @@ import type {} from "@sokami/host-workspace/protocol";
 import { watchRemoved } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
+import { type BackupRecord, DocumentBackups } from "./backups.ts";
 import type {} from "./commands.ts";
 import { CodeEditorTab, type CodeEditorTabDeps } from "./components/code-editor-tab.tsx";
 import { FileTreeTab, type FileTreeTabDeps } from "./components/file-tree-tab.tsx";
+import { RecoverEditor, type RecoveryAction } from "./components/recover-editor.tsx";
 import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { FilesService } from "./service.ts";
@@ -43,7 +45,7 @@ declare module "@deepseek-ai/cordis" {
 }
 
 export const name = "files";
-export const inject = ["host", "panel", "composer", "projects", "native", "commands", "i18n"];
+export const inject = ["host", "slots", "panel", "composer", "projects", "native", "commands", "i18n"];
 
 export const Config = z.strictObject({});
 
@@ -69,6 +71,21 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   i18n.register("en-US", enUS);
 
   const store = createFilesStore();
+  const backupFailure = (error: unknown) => {
+    logger.warn("local editor backup failed", { error });
+    toast.error(i18n.t("files.recovery.failed"), { id: "files.backup.failed" });
+  };
+  const backups = new DocumentBackups(backupFailure);
+  ctx.effect(() => {
+    const flush = () => {
+      if (document.visibilityState === "hidden") void backups.flush().catch(backupFailure);
+    };
+    document.addEventListener("visibilitychange", flush);
+    return () => {
+      document.removeEventListener("visibilitychange", flush);
+      backups.dispose();
+    };
+  });
   const writeFile = (request: DocumentWrite) => host.request("workspace/writeFile", request);
   const reportDirty = (dirty: boolean) =>
     native.window.updateDirtyDocuments(dirty).catch((error) => {
@@ -77,10 +94,18 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     });
   let wasDirty = false;
   const copies: WorkingCopies = new WorkingCopies((copy) => {
+    backups.changed(copy);
     const dirty = copy.dirty;
     if (wasDirty !== copies.dirty) {
       wasDirty = copies.dirty;
-      void reportDirty(wasDirty);
+      if (wasDirty) void reportDirty(true);
+      else
+        void backups
+          .flush()
+          .catch(backupFailure)
+          .then(() => {
+            if (!copies.dirty) return reportDirty(false);
+          });
     }
     if (dirty === copy.key in store.getSnapshot().dirtyKeys) return;
     store.actions.setDirty(copy.key, dirty);
@@ -103,7 +128,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           );
           return { id: request.id, ok: false, paths: [] };
         })
-        .then((reply) => native.window.replyDocumentClose(reply))
+        .then(async (reply) => {
+          if (request.action !== "inspect") await backups.flush().catch(backupFailure);
+          return native.window.replyDocumentClose(reply);
+        })
         .catch((error) => logger.warn("document close reply failed", { error }));
     });
     void reportDirty(copies.dirty);
@@ -252,6 +280,50 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     });
   };
 
+  let focusWorkspace: ((row: BackupRecord) => void) | undefined;
+  const resolveBackup = async (row: BackupRecord, action: RecoveryAction) => {
+    if (action === "restore") {
+      const { projectId, relPath, sessionId } = row;
+      const key = editorTabKey(projectId, relPath, sessionId);
+      const target = { projectId, relPath, ...(sessionId === undefined ? {} : { sessionId }) };
+      const disk = await host.request("workspace/readFile", target);
+      if (disk.kind !== "text" || disk.path !== row.path || copies.get(key))
+        throw new Error(i18n.t("files.recovery.unavailable"));
+      const copy = copies.open(key, target, {
+        ...disk,
+        text: row.saved,
+        hash: row.hash,
+        bom: row.bom,
+        lineEnding: row.lineEnding,
+      });
+      focusWorkspace?.(row);
+      openWorkspaceFile(projectId, relPath, sessionId ? { sessionId } : undefined);
+      copy.restore(row.content);
+      await backups.flush();
+    } else if (action === "export") {
+      const content =
+        (row.bom ? "\ufeff" : "") + (row.lineEnding === "crlf" ? row.content.replaceAll("\n", "\r\n") : row.content);
+      const file = await native.dialog.saveTextFile({
+        title: i18n.t("files.editor.saveAs"),
+        defaultPath: basenameOf(row.relPath),
+        content,
+        createOnly: true,
+      });
+      if (file === null) return;
+      toast(i18n.t("files.editor.saved", { path: file }));
+    }
+    await backups.complete(action !== "later");
+  };
+  ctx.slots.register(
+    {
+      name: "shell.overlay",
+      id: "files.recover",
+      order: 10,
+      inject: () => ({ sources: { backup: backups.recovery }, onResolve: resolveBackup }),
+    },
+    RecoverEditor,
+  );
+
   const openTree = (projectId?: ProjectId, focusSearch = false): void => {
     const scopeId = projectId ?? panel.scopeSource.getSnapshot().scopeId;
     panel.open({
@@ -304,6 +376,15 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     name: "files-sessions",
     inject: ["sessions"],
     apply(inner: Context) {
+      inner.effect(() => {
+        focusWorkspace = ({ projectId, sessionId }) => {
+          if (sessionId) inner.sessions.open(sessionId);
+          else if (panel.scopeSource.getSnapshot().projectId !== projectId) inner.sessions.openNew(projectId);
+        };
+        return () => {
+          focusWorkspace = undefined;
+        };
+      });
       inner.effect(() =>
         watchRemoved(
           inner.sessions.listSource,

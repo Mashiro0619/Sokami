@@ -34,6 +34,13 @@ export class WorkingCopy {
   saved: Text;
   doc: Text;
   revision = 0;
+  private recovered = false;
+  restore(content: string) {
+    this.doc = Text.of(content.split("\n"));
+    this.recovered = true;
+    this.revision++;
+    this.publish();
+  }
   saving: Promise<boolean> | null = null;
   conflict: SaveConflict | null = null;
   private readonly listeners = new Set<() => void>();
@@ -52,7 +59,7 @@ export class WorkingCopy {
   }
   get dirty(): boolean {
     // Undo while a save is pending can make the old base dirty again once the save completes.
-    return this.saving !== null || !this.doc.eq(this.saved);
+    return this.recovered || this.saving !== null || !this.doc.eq(this.saved);
   }
   subscribe = (notify: () => void) => {
     this.listeners.add(notify);
@@ -78,6 +85,7 @@ export class WorkingCopy {
   discard() {
     if (this.saving !== null) return false;
     this.doc = this.saved;
+    this.recovered = false;
     this.revision++;
     this.conflict = null;
     this.publish();
@@ -114,6 +122,7 @@ export class WorkingCopy {
         this.version = { kind: "file", hash: result.hash };
         this.format = format;
         this.saved = submitted;
+        this.recovered = false;
         return this.revision === revision;
       })
       .finally(() => {
