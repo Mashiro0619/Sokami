@@ -20,14 +20,32 @@ import type { ContextBucketBreakdown, ContextInspection, ContextUsageSummary } f
 
 /** Zero-dep heuristic token estimator calibrated for mixed ASCII + CJK text (`ceil(ascii/4 + nonAscii/1.5)`). */
 export function estimateTextTokens(text: string): number {
-  if (text.length === 0) return 0;
-  let ascii = 0;
-  let nonAscii = 0;
-  for (let i = 0; i < text.length; i++) {
-    if (text.charCodeAt(i) < 128) ascii += 1;
-    else nonAscii += 1;
+  let units = 0;
+  for (let i = 0; i < text.length; i++) units += tokenUnits(text.charCodeAt(i));
+  return Math.ceil(units / 12);
+}
+
+// Twelfths of a token per UTF-16 unit, shared by inspection and transcript segmentation.
+function tokenUnits(code: number): number {
+  return code < 128 ? 3 : 8;
+}
+
+export function* splitTextByTokens(text: string, limit: number): Generator<string> {
+  if (limit < 2) throw new RangeError("Token limit must fit at least one full character");
+  let start = 0;
+  let offset = 0;
+  let units = 0;
+  for (const character of text) {
+    const next = tokenUnits(character.charCodeAt(0)) * character.length;
+    if (units + next > limit * 12) {
+      yield text.slice(start, offset);
+      start = offset;
+      units = 0;
+    }
+    offset += character.length;
+    units += next;
   }
-  return Math.ceil(ascii / 4 + nonAscii / 1.5);
+  if (start < text.length) yield text.slice(start);
 }
 
 /** Patch-based image token estimate (`min(2500, ceil(w/32) * ceil(h/32))`, fallback 1600 when dimensions unknown). */

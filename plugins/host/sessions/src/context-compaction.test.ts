@@ -22,7 +22,8 @@ import type {
 } from "@sokami/host-models/protocol";
 import * as promptsPlugin from "@sokami/host-prompts";
 import * as storagePlugin from "@sokami/host-storage";
-import { inspectSessionContext } from "./context-inspector.ts";
+import { transcriptBatches } from "./compaction.ts";
+import { estimateTextTokens, inspectSessionContext } from "./context-inspector.ts";
 import * as sessionsPlugin from "./index.ts";
 import { TurnErrorCode } from "./protocol.ts";
 import { recoverTurns } from "./recover-turns.ts";
@@ -243,6 +244,49 @@ test("Context Inspector anchors to provider usage, detects promptOutdated, and r
   const insp3 = ctx.sessions.inspectContext(session.id);
   assert.equal(insp3.usage.promptOutdated, false);
   assert.ok(insp3.systemPromptPreview.includes("Always answer in bullet points."));
+});
+
+test("serialized compaction preserves complete oversized user messages across Unicode-safe batches", () => {
+  const text = `first\n${"x".repeat(7100)}${"🍏中文".repeat(1000)}\nlast correction`;
+  const parts = [...transcriptBatches([{ role: "user", text }], 160)];
+  assert.ok(parts.length > 2);
+  assert.equal(parts.join(""), `### USER\n${text}`);
+  for (const part of parts) {
+    assert.ok(estimateTextTokens(part) <= 160);
+    assert.equal(Buffer.from(part).toString(), part);
+  }
+});
+
+test("incomplete compaction never supersedes the original history", async (t) => {
+  const { ctx, models, waitCompleted } = await mountSuite(t);
+  const session = ctx.sessions.create({ projectId: null, modelId: models.mainModelId, reasoning: "off" });
+  models.enqueueOutput(() => ({ blocks: [{ type: "text", text: "original answer" }], outcome: "completed" }));
+  ctx.sessions.startTurn(session.id, { text: "original user constraint" });
+  await waitCompleted(session.id, 1);
+  models.enqueueOutput(() => ({ blocks: [{ type: "text", text: "partial" }], outcome: "truncated" }));
+  const truncated = await ctx.sessions.compact(session.id);
+  assert.equal(truncated.status, "failed");
+  assert.equal(truncated.summary, "");
+  models.enqueueOutput(() => ({
+    blocks: [
+      { type: "text", text: "tool preamble" },
+      { type: "toolCall", id: "c", name: "read", arguments: {} },
+    ],
+    outcome: "completed",
+  }));
+  const mixed = await ctx.sessions.compact(session.id);
+  assert.equal(mixed.status, "failed");
+  assert.equal(mixed.summary, "");
+  let replay = "";
+  models.enqueueOutput((req) => {
+    replay = JSON.stringify(req.messages);
+    return { blocks: [{ type: "text", text: "ok" }], outcome: "completed" };
+  });
+  ctx.sessions.startTurn(session.id, { text: "continue" });
+  await waitCompleted(session.id, 2);
+  assert.match(replay, /original user constraint/);
+  assert.match(replay, /original answer/);
+  assert.doesNotMatch(replay, /tool preamble|partial/);
 });
 
 test("Manual compaction runs prefix_replay, guards fork(before) with turn.not_forkable, and recovers dangling compaction", async (t) => {

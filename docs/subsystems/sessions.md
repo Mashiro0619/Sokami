@@ -573,7 +573,7 @@ GUI 一侧因此只需要两条规则：从发出 `session/subscribe` 到收到�
 - “至少有一个非空白的正文块”对所有 `outcome` 一视同仁。被停止或失败但已经说出一部分的回复会带入：模型看到一条没说完的回复，与用户看到的一致。只有思考、没有正文的回复不带入。
 - 助手消息以 `{ role: "assistant", output, source }` 交给模型层：`output` 是事件里保存的助手输出原样，`source` 是 `{ providerId, modelId }`，取自 `stepId` 与这条 `assistant.message` 相同的那条 `step.started` 的 `provider.id` 与 `model.modelId`。消息里的哪些内容进入报文（原生状态还是只有正文）由适配器按[历史与换模型](models.md#历史与换模型)决定，`sessions` 不裁剪。
 - 助手消息被跳过时，请求里会出现相邻的两条用户消息。`sessions` 不合并它们，也不插入说明。
-- v0.1 不做上下文压缩，也不在本地估算长度。输入超过模型容量时请求失败，分类码 `model.context_overflow`，界面提示换一个容量更大的模型或开新会话。
+- 输入超过模型容量时触发一次紧急压缩。无法生成有效摘要时保留原始上下文，用户可改用容量更大的模型或开新会话。
 
 ### 重建一次请求的输入
 
@@ -703,7 +703,7 @@ type DraftTarget =
 - **多步 Agent 循环与工具调度**：一个轮次可含多个步骤（每步记录自己的 `step.started`）；连续 `shared` 只读工具在有界并行池（上限 8）并发执行，`exclusive` 写入或命令工具作为独占栅栏串行执行；工具调用与结果分别记录为 `tool.call` 与 `tool.result` 事件，并预留 `tools.declared` 工具声明事件与重复调用提醒。含工具调用的轮次不走单步 `turn/retry`；启动时 `host_restarted` 补记按 4 种崩溃场景完整收口悬空步骤、工具调用与压缩。
 - **Steer / Queue（`sessions_queued_message`）**：轮次运行期间可经 `turn/enqueue` 提交后续输入（默认 `steer` 在当前工具批次后立即注入并记录 `delivery: "steer"`；可选 `queue` 在本轮 `completed` 后依次自动启动并记录 `delivery: "queue"`），支持编辑、移除与置顶/提升模式（`turn/queueList` / `turn/queueUpdate` / `turn/queueRemove` / `turn/queuePromote`）。
 - **权限、Plan 与澄清问答**：由 Host [`permissions`](../../plugins/host/permissions/README.md) 统一守卫；权限切换与 `AGENTS.md` / `@session` 冻结快照写入 `context.message`；Plan 提案与采纳写入 `plan.proposed`、`plan.resolved`、`plan.adopted`（支持清空上下文执行）。
-- **提示词、上下文检查与压缩**：首步锁定 `system.snapshot` 保护前缀缓存，支持 `session/refreshPrompt` 显式刷新；`session/inspectContext` 以最新服务商 `usage` 为锚点加尾部估算返回 6 维度统计与实时重建预览；`session/compact`（及自动阈值/溢出 1 次紧急压缩）支持同模型 `prefix_replay` 与辅助模型 `serialized_transcript` 两条路径，记录 `compaction.requested` / `compaction.completed`（含累计 `readFiles`/`modifiedFiles`），`session/fork` 在 `cut: "before"` 落于压缩点之前时以 `turn.not_forkable` 拒绝。
+- **提示词、上下文检查与压缩**：首步锁定 `system.snapshot` 保护前缀缓存，支持 `session/refreshPrompt` 显式刷新；`session/inspectContext` 以最新服务商 `usage` 为锚点加尾部估算返回 6 维度统计与实时重建预览；`session/compact`（及自动阈值/溢出 1 次紧急压缩）支持同模型 `prefix_replay` 与辅助模型 `serialized_transcript` 两条路径。序列化路径按消息分段处理，超长单条在完整字符处切分，并把前段摘要带入下一段。只有全部请求完整结束且摘要非空、不含工具调用才推进活动边界。中断、截断或失败时原始上下文保持有效。记录 `compaction.requested` / `compaction.completed`（含累计 `readFiles`/`modifiedFiles`），`session/fork` 在 `cut: "before"` 落于压缩点之前时以 `turn.not_forkable` 拒绝。
 - **附件与 `@session` 引用**：`turn/start`、`user.message` 与 `sessions_draft` 支持 `attachments`（`image`/`paste`/`file`）；非视觉模型提交图片在写入事件前以 `turn.images_unsupported` 拒绝；图片按模型上限经 `ctx.resources` 懒缩放后送入模型；`@session` 引用在发送时将目标会话摘要冻结进 `context.message`；分叉会话时自动调用 `ctx.resources.cloneForSession` 共享资源引用计数。
 
 ## 与参考实现的对照

@@ -34,6 +34,7 @@ import {
   estimateMessageTokens,
   estimateTextTokens,
   latestUsageAnchorFloorSeq,
+  splitTextByTokens,
 } from "./context-inspector.ts";
 import type { SessionEvent } from "./events.ts";
 import { foldSessionTodos, projectActiveEvents, sessionTopic } from "./fold-events.ts";
@@ -167,7 +168,7 @@ async function streamCompactionSummary(
           : {}),
         messages: params.messages,
         // Keep `toolChoice` omitted on attempt 1 so Anthropic's `messages` prompt cache stays warm;
-        // fall back to `toolChoice: "none"` only if the model unexpectedly responds solely with tool calls.
+        // fall back to `toolChoice: "none"` only if the response includes tool calls.
         ...(params.tools !== undefined
           ? forceNoTools
             ? { tools: params.tools, toolChoice: "none" as const }
@@ -196,14 +197,12 @@ async function streamCompactionSummary(
     params.allowNoToolFallback &&
     params.tools !== undefined &&
     !signal.aborted &&
-    extractSummaryText(output) === "" &&
-    output !== undefined &&
-    (output.outcome === "completed" || output.outcome === "truncated") &&
+    output?.outcome === "completed" &&
     output.blocks.some((b) => b.type === "toolCall");
   if (needsFallback) {
     const retryOutput = await invoke(true);
     totalUsage = mergeCompactionUsage(totalUsage, retryOutput?.usage);
-    if (retryOutput !== undefined) output = retryOutput;
+    output = retryOutput;
   }
   return { output, totalUsage };
 }
@@ -225,67 +224,42 @@ function notifyCompactionAndStats(
   }
 }
 
-/** Trims text from the end to fit within `maxTokens` using CJK-aware `estimateTextTokens`. */
-function trimPrefixToTokens(text: string, maxTokens: number): string {
-  if (maxTokens <= 0 || text === "") return "";
-  if (estimateTextTokens(text) <= maxTokens) return text;
-  let lo = 0;
-  let hi = text.length;
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2);
-    if (estimateTextTokens(text.slice(0, mid)) <= maxTokens) lo = mid;
-    else hi = mid - 1;
-  }
-  return text.slice(0, lo);
-}
-
-/** Trims text from the start (keeping newest suffix) to fit within `maxTokens` using CJK-aware `estimateTextTokens`. */
-function trimSuffixToTokens(text: string, maxTokens: number): string {
-  if (maxTokens <= 0 || text === "") return "";
-  if (estimateTextTokens(text) <= maxTokens) return text;
-  let lo = 0;
-  let hi = text.length;
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2);
-    if (estimateTextTokens(text.slice(text.length - mid)) <= maxTokens) lo = mid;
-    else hi = mid - 1;
-  }
-  return text.slice(text.length - lo);
-}
-
-/** Serializes model messages into a token-bounded plain-text transcript (safe for CJK + auxiliary/overflow models). */
-export function serializeMessagesForTranscript(messages: readonly ModelMessage[], maxTokens: number): string {
-  const chunks: string[] = [];
+/** Serialize complete messages. Only split inside a message if it exceeds one request. */
+export function* transcriptBatches(messages: readonly ModelMessage[], maxTokens: number): Generator<string> {
+  if (maxTokens < 2) throw new Error("No context space for a compaction transcript");
+  let batch = "";
+  let used = 0;
   for (const msg of messages) {
+    let text: string;
     if (msg.role === "user") {
-      const imgNote = msg.images !== undefined && msg.images.length > 0 ? `\n[${msg.images.length} image(s)]` : "";
-      chunks.push(`### USER\n${msg.text.slice(0, 6000)}${imgNote}`);
+      const images = msg.images?.length ? `\n[${msg.images.length} image(s)]` : "";
+      text = `### USER\n${msg.text}${images}`;
     } else if (msg.role === "assistant") {
-      const parts: string[] = [];
-      for (const b of msg.output.blocks) {
-        if (b.type === "text" && b.text.trim() !== "") parts.push(b.text.slice(0, 4000));
-        else if (b.type === "toolCall") {
-          parts.push(`[call ${b.name}(${JSON.stringify(b.arguments).slice(0, 500)})]`);
-        }
-      }
-      if (parts.length > 0) chunks.push(`### ASSISTANT\n${parts.join("\n")}`);
-    } else if (msg.role === "toolResult") {
-      const text = msg.content
-        .filter((p): p is Extract<typeof p, { type: "text" }> => p.type === "text")
-        .map((p) => p.text)
-        .join("\n");
-      const snippet = text.length > 1200 ? `${text.slice(0, 800)}\n... [truncated] ...\n${text.slice(-300)}` : text;
-      chunks.push(`### TOOL RESULT (${msg.toolName}${msg.isError ? " ERROR" : ""})\n${snippet}`);
+      const parts = msg.output.blocks.flatMap((block) => {
+        if (block.type === "text") return [block.text];
+        if (block.type === "toolCall") return [`[call ${block.name}(${JSON.stringify(block.arguments)})]`];
+        return [];
+      });
+      if (parts.length === 0) continue;
+      text = `### ASSISTANT\n${parts.join("\n")}`;
+    } else {
+      const body = msg.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+      text = `### TOOL RESULT (${msg.toolName}${msg.isError ? " ERROR" : ""})\n${body}`;
     }
+    const cost = estimateTextTokens(text);
+    if (batch && used + 1 + cost > maxTokens) {
+      yield batch;
+      batch = "";
+      used = 0;
+    }
+    if (cost > maxTokens) {
+      yield* splitTextByTokens(text, maxTokens);
+      continue;
+    }
+    used += (batch ? 1 : 0) + cost;
+    batch += (batch ? "\n\n" : "") + text;
   }
-
-  let joined = chunks.join("\n\n");
-  if (estimateTextTokens(joined) > maxTokens) {
-    const headTokens = Math.max(200, Math.floor(maxTokens * 0.25));
-    const tailTokens = Math.max(400, maxTokens - headTokens - 32);
-    joined = `${trimPrefixToTokens(joined, headTokens)}\n\n... [middle transcript omitted for budget] ...\n\n${trimSuffixToTokens(joined, tailTokens)}`;
-  }
-  return joined;
+  if (batch) yield batch;
 }
 
 export interface RunCompactionDeps {
@@ -340,7 +314,7 @@ const NO_TOOLS_COMPACTION_NOTICE =
   "Important: Do NOT invoke any tools. Reply directly with the Markdown checkpoint summary text only.";
 
 function extractSummaryText(output: AssistantOutput | undefined): string {
-  if (output === undefined || (output.outcome !== "completed" && output.outcome !== "truncated")) return "";
+  if (output?.outcome !== "completed" || output.blocks.some((block) => block.type === "toolCall")) return "";
   return output.blocks
     .filter((b): b is Extract<typeof b, { type: "text" }> => b.type === "text")
     .map((b) => b.text)
@@ -616,49 +590,12 @@ export async function runSessionCompaction(
 
   const controller = new AbortController();
   const onParentAbort = (): void => controller.abort();
-  input.signal?.addEventListener("abort", onParentAbort, { once: true });
+  if (input.signal?.aborted) controller.abort();
+  else input.signal?.addEventListener("abort", onParentAbort, { once: true });
 
   const fileListFooter = [formatFileListFooter(tracked), formatActiveTodosFooter(foldSessionTodos(eventsToSummarize))]
     .filter(Boolean)
     .join("\n\n");
-
-  let requestSystem: string;
-  let requestMessages: ModelMessage[];
-  let requestTools: ModelToolDefinition[] | undefined;
-  let requestToolTimeline: ModelToolTimelineEntry[] | undefined;
-
-  if (mode === "prefix_replay") {
-    // Reuse locked system prompt + exact last declared tools + incremental tool timeline + hydrated images so Prompt Cache hits!
-    const projected =
-      (await hydrateReplayProjection(
-        deps,
-        eventsToSummarize,
-        windowFloorSeq,
-        targetModel.input.includes("image"),
-        rawProjection,
-        controller.signal,
-      )) ?? rawProjection;
-    requestToolTimeline = projected.toolTimeline;
-    requestSystem = replaySystem;
-    if (replayTools.length > 0) requestTools = [...replayTools];
-    const replayPromptParts = [
-      promptUsed,
-      ...(requestTools !== undefined ? [NO_TOOLS_COMPACTION_NOTICE] : []),
-      ...(fileListFooter !== "" ? [fileListFooter] : []),
-    ];
-    requestMessages = [...projected.messages, { role: "user", text: replayPromptParts.join("\n\n") }];
-  } else {
-    // Token-bounded transcript (60% of target window, CJK-safe via `estimateTextTokens`) with zero tools!
-    const maxTranscriptTokens = Math.max(2_000, Math.floor(targetModel.contextWindow * 0.6));
-    const transcript = serializeMessagesForTranscript(rawHistory, maxTranscriptTokens);
-    requestSystem = promptUsed;
-    requestMessages = [
-      {
-        role: "user",
-        text: ["Conversation transcript to summarize:", transcript, fileListFooter].filter(Boolean).join("\n\n"),
-      },
-    ];
-  }
 
   const effectiveReasoning = resolveCompactionReasoning(
     input.compactionReasoning,
@@ -673,23 +610,87 @@ export async function runSessionCompaction(
   let totalUsage: ModelUsage | undefined;
   let caughtError: string | undefined;
   try {
-    ({ output, totalUsage } = await streamCompactionSummary(
-      models,
-      {
-        modelId: targetModel.id,
-        maxOutputTokens: targetModel.maxOutputTokens,
-        protocol,
-        system: requestSystem,
-        ...(mode === "prefix_replay" && locked?.parts !== undefined ? { systemParts: locked.parts } : {}),
-        messages: requestMessages,
-        ...(requestTools === undefined ? {} : { tools: requestTools }),
-        ...(requestToolTimeline === undefined ? {} : { toolTimeline: requestToolTimeline }),
-        ...(effectiveCacheKey === undefined ? {} : { cacheKey: effectiveCacheKey }),
-        reasoning: effectiveReasoning,
-        allowNoToolFallback: mode === "prefix_replay",
-      },
-      controller.signal,
-    ));
+    controller.signal.throwIfAborted();
+    if (mode === "prefix_replay") {
+      // Reuse locked system prompt + exact last declared tools + incremental tool timeline + hydrated images so Prompt Cache hits!
+      const projected =
+        (await hydrateReplayProjection(
+          deps,
+          eventsToSummarize,
+          windowFloorSeq,
+          targetModel.input.includes("image"),
+          rawProjection,
+          controller.signal,
+        )) ?? rawProjection;
+      const requestToolTimeline = projected.toolTimeline;
+      const requestTools = replayTools.length > 0 ? [...replayTools] : undefined;
+      const replayPromptParts = [
+        promptUsed,
+        ...(requestTools !== undefined ? [NO_TOOLS_COMPACTION_NOTICE] : []),
+        ...(fileListFooter !== "" ? [fileListFooter] : []),
+      ];
+
+      ({ output, totalUsage } = await streamCompactionSummary(
+        models,
+        {
+          modelId: targetModel.id,
+          maxOutputTokens: targetModel.maxOutputTokens,
+          protocol,
+          system: replaySystem,
+          ...(locked?.parts !== undefined ? { systemParts: locked.parts } : {}),
+          messages: [...projected.messages, { role: "user", text: replayPromptParts.join("\n\n") }],
+          ...(requestTools === undefined ? {} : { tools: requestTools }),
+          ...(requestToolTimeline === undefined ? {} : { toolTimeline: requestToolTimeline }),
+          ...(effectiveCacheKey === undefined ? {} : { cacheKey: effectiveCacheKey }),
+          reasoning: effectiveReasoning,
+          allowNoToolFallback: true,
+        },
+        controller.signal,
+      ));
+    } else {
+      const maxOutputTokens = Math.min(4096, targetModel.maxOutputTokens);
+      const window = targetModel.contextWindow;
+      const available =
+        window - maxOutputTokens - estimateTextTokens(promptUsed) - estimateTextTokens(fileListFooter) - 160;
+      const limit = Math.min(
+        Math.floor(window * 0.6),
+        available - Math.min(maxOutputTokens, Math.floor(available / 2)),
+      );
+      let previous = "";
+      for (const transcript of transcriptBatches(rawHistory, limit)) {
+        controller.signal.throwIfAborted();
+        const text = [
+          previous &&
+            "Update this running summary with the next transcript segment. Retain all active constraints and corrections:",
+          previous,
+          "Conversation transcript to summarize:",
+          transcript,
+          fileListFooter,
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+        if (estimateTextTokens(text) + estimateTextTokens(promptUsed) + maxOutputTokens + 64 > window) {
+          throw new Error("Compaction summary and transcript exceed the model context window");
+        }
+        const step = await streamCompactionSummary(
+          models,
+          {
+            modelId: targetModel.id,
+            maxOutputTokens,
+            protocol,
+            system: promptUsed,
+            messages: [{ role: "user", text }],
+            reasoning: effectiveReasoning,
+            allowNoToolFallback: false,
+          },
+          controller.signal,
+        );
+        output = step.output;
+        totalUsage = mergeCompactionUsage(totalUsage, step.totalUsage);
+        previous = extractSummaryText(output);
+        if (!previous) break;
+      }
+    }
   } catch (error) {
     caughtError = error instanceof Error ? error.message : String(error);
   } finally {
@@ -768,7 +769,7 @@ export async function runSessionCompaction(
     return supersededEntry;
   }
 
-  const summaryText = extractSummaryText(output);
+  const summaryText = caughtError === undefined && !controller.signal.aborted ? extractSummaryText(output) : "";
 
   const status: "completed" | "failed" | "interrupted" =
     input.signal?.aborted || output?.outcome === "interrupted"
@@ -778,7 +779,15 @@ export async function runSessionCompaction(
         : "failed";
   const errorMsg =
     status === "failed"
-      ? (caughtError ?? output?.error?.message ?? "Compaction model returned an empty summary")
+      ? (caughtError ??
+        output?.error?.message ??
+        (output === undefined
+          ? "Compaction ended without a final response"
+          : output.outcome === "truncated"
+            ? "Compaction summary was truncated"
+            : output.blocks.some((block) => block.type === "toolCall")
+              ? "Compaction returned a tool call"
+              : "Compaction model returned an empty summary"))
       : undefined;
   const tokensAfter = status === "completed" ? estimateTextTokens(summaryText) : undefined;
 
