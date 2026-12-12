@@ -2,8 +2,6 @@ package com.mashiro.sokami.core
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -549,14 +547,14 @@ class StreamableHttpMcpClient(
         return parsed
     }
 
-    /** Sends MCP `notifications/initialized` per Streamable HTTP 2025-03-26 spec (best-effort; ignores 202/204/405). */
+    /** Servers with no notification endpoint may return 405. Other HTTP failures surface to the caller. */
     private suspend fun sendInitializedNotification(
         url: String,
         authHeader: String?,
         customHeaders: Map<String, String>,
         sessionHeader: String?,
     ) {
-        val parsed = runCatching { validateMcpUrl(url) }.getOrNull() ?: return
+        val parsed = validateMcpUrl(url)
         val payload = buildJsonObject {
             put("jsonrpc", "2.0")
             put("method", "notifications/initialized")
@@ -570,11 +568,8 @@ class StreamableHttpMcpClient(
         applyCustomHeaders(rb, customHeaders)
         if (!sessionHeader.isNullOrBlank()) rb.header("Mcp-Session-Id", sessionHeader)
         val call = clientFor(parsed).newCall(rb.build())
-        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { if (it != null) call.cancel() }
-        try {
-            runCatching { call.execute().use { /* 202/204 expected */ } }
-        } finally {
-            cancelHandle?.dispose()
+        call.consumeResponse { response ->
+            check(response.isSuccessful || response.code == 405) { "MCP notification failed (HTTP ${response.code})" }
         }
     }
 
@@ -609,36 +604,31 @@ class StreamableHttpMcpClient(
             reqBuilder.header("Mcp-Session-Id", sessionHeader)
         }
         val call = clientFor(parsed).newCall(reqBuilder.build())
-        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { if (it != null) call.cancel() }
-        try {
-            call.execute().use { resp ->
-                if (resp.code in 300..399) {
-                    error("MCP redirects are blocked for credential safety (HTTP ${resp.code})")
-                }
-                if (!resp.isSuccessful) {
-                    val rawErr = readBoundedUtf8(resp.body?.byteStream(), 4096)
-                    throw McpHttpStatusException(
-                        resp.code,
-                        "MCP HTTP ${resp.code}: ${SecretRedactor.redact(rawErr, secrets).take(240)}",
-                    )
-                }
-                val newSessionId = resp.header("Mcp-Session-Id") ?: sessionHeader
-                val ctype = resp.header("Content-Type").orEmpty()
-                val bodyJson = if (ctype.contains("text/event-stream", ignoreCase = true)) {
-                    readMatchingSseJson(resp.body?.byteStream(), id, MAX_RESPONSE_BYTES)
-                } else {
-                    val raw = readBoundedUtf8(resp.body?.byteStream(), MAX_RESPONSE_BYTES)
-                    json.parseToJsonElement(raw).jsonObject
-                }
-                bodyJson["error"]?.let { errEl ->
-                    val msg = (errEl as? JsonObject)?.get("message")?.let { (it as? JsonPrimitive)?.contentOrNull } ?: errEl.toString()
-                    error("MCP error: ${SecretRedactor.redact(msg, secrets)}")
-                }
-                val result = bodyJson["result"] as? JsonObject ?: buildJsonObject {}
-                return RpcResponse(result = result, sessionId = newSessionId)
+        return call.consumeResponse { resp ->
+            if (resp.code in 300..399) {
+                error("MCP redirects are blocked for credential safety (HTTP ${resp.code})")
             }
-        } finally {
-            cancelHandle?.dispose()
+            if (!resp.isSuccessful) {
+                val rawErr = readBoundedUtf8(resp.body?.byteStream(), 4096)
+                throw McpHttpStatusException(
+                    resp.code,
+                    "MCP HTTP ${resp.code}: ${SecretRedactor.redact(rawErr, secrets).take(240)}",
+                )
+            }
+            val newSessionId = resp.header("Mcp-Session-Id") ?: sessionHeader
+            val ctype = resp.header("Content-Type").orEmpty()
+            val bodyJson = if (ctype.contains("text/event-stream", ignoreCase = true)) {
+                readMatchingSseJson(resp.body?.byteStream(), id, MAX_RESPONSE_BYTES)
+            } else {
+                val raw = readBoundedUtf8(resp.body?.byteStream(), MAX_RESPONSE_BYTES)
+                json.parseToJsonElement(raw).jsonObject
+            }
+            bodyJson["error"]?.let { errEl ->
+                val msg = (errEl as? JsonObject)?.get("message")?.let { (it as? JsonPrimitive)?.contentOrNull } ?: errEl.toString()
+                error("MCP error: ${SecretRedactor.redact(msg, secrets)}")
+            }
+            val result = bodyJson["result"] as? JsonObject ?: buildJsonObject {}
+            RpcResponse(result = result, sessionId = newSessionId)
         }
     }
 

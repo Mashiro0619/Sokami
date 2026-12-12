@@ -12,9 +12,9 @@ import com.mashiro.sokami.core.ReasoningLevel
 import com.mashiro.sokami.core.RetryNotice
 import com.mashiro.sokami.core.SecretRedactor
 import com.mashiro.sokami.core.UrlSecurity
+import com.mashiro.sokami.core.consumeResponse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -219,52 +219,45 @@ class MultiProtocolModelClient(
             val rb = Request.Builder().url(probeUrl).get()
             requestBuilder.applyAuthHeaders(rb, provider.protocol, provider.authMode, apiKey, provider.customHeaders)
             val call = clientFor(probeUrl).newCall(rb.build())
-            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { if (it != null) call.cancel() }
-            try {
-                call.execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        return@withContext Result.success(System.currentTimeMillis() - started)
+            val reachable = call.consumeResponse { resp ->
+                when {
+                    resp.isSuccessful -> true
+                    resp.code in 300..399 -> error("Redirects are blocked for credential safety (HTTP ${resp.code})")
+                    resp.code == 401 || resp.code == 403 -> error("HTTP ${resp.code}: unauthorized")
+                    (resp.code == 404 || resp.code == 405) && !sampleModelId.isNullOrBlank() -> false
+                    else -> {
+                        val raw = SecretRedactor.redact(readBounded(resp.body?.byteStream()), secrets).take(200)
+                        error("HTTP ${resp.code}: $raw")
                     }
-                    if (resp.code in 300..399) {
-                        error("Redirects are blocked for credential safety (HTTP ${resp.code})")
-                    }
-                    if (resp.code == 401 || resp.code == 403) {
-                        error("HTTP ${resp.code}: unauthorized")
-                    }
-                    if ((resp.code == 404 || resp.code == 405) && !sampleModelId.isNullOrBlank()) {
-                        val m = ModelConfig(
-                            id = "probe",
-                            providerId = provider.id,
-                            modelId = sampleModelId,
-                            name = sampleModelId,
-                            maxOutputTokens = 8,
-                        )
-                        val out = executeOnceSuspend(
-                            protocol = provider.protocol,
-                            baseUrl = provider.baseUrl,
-                            fullUrl = provider.fullUrl,
-                            req = LlmRequest(
-                                provider = provider,
-                                model = m,
-                                apiKey = apiKey,
-                                systemPrompt = "",
-                                messages = listOf(LlmMessage.User("ping")),
-                                maxOutputTokens = 8,
-                            ),
-                            secrets = secrets,
-                            emit = {},
-                        )
-                        if (out.outcome == "completed" || out.outcome == "truncated") {
-                            return@withContext Result.success(System.currentTimeMillis() - started)
-                        }
-                        error(out.error?.rawMessage ?: out.error?.message ?: "Probe failed")
-                    }
-                    val raw = SecretRedactor.redact(readBounded(resp.body?.byteStream()), secrets).take(200)
-                    error("HTTP ${resp.code}: $raw")
                 }
-            } finally {
-                cancelHandle?.dispose()
             }
+            if (reachable) return@withContext Result.success(System.currentTimeMillis() - started)
+            val m = ModelConfig(
+                id = "probe",
+                providerId = provider.id,
+                modelId = requireNotNull(sampleModelId),
+                name = sampleModelId,
+                maxOutputTokens = 8,
+            )
+            val out = executeOnceSuspend(
+                protocol = provider.protocol,
+                baseUrl = provider.baseUrl,
+                fullUrl = provider.fullUrl,
+                req = LlmRequest(
+                    provider = provider,
+                    model = m,
+                    apiKey = apiKey,
+                    systemPrompt = "",
+                    messages = listOf(LlmMessage.User("ping")),
+                    maxOutputTokens = 8,
+                ),
+                secrets = secrets,
+                emit = {},
+            )
+            if (out.outcome == "completed" || out.outcome == "truncated") {
+                return@withContext Result.success(System.currentTimeMillis() - started)
+            }
+            error(out.error?.rawMessage ?: out.error?.message ?: "Probe failed")
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
@@ -335,23 +328,18 @@ class MultiProtocolModelClient(
         val rb = Request.Builder().url(url).get()
         requestBuilder.applyAuthHeaders(rb, provider.protocol, provider.authMode, apiKey, provider.customHeaders)
         val call = clientFor(url).newCall(rb.build())
-        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { if (it != null) call.cancel() }
-        return try {
-            call.execute().use { resp ->
-                if (resp.code in 300..399) {
-                    return Result.failure(RuntimeException("Redirects are blocked for credential safety (HTTP ${resp.code})"))
-                }
-                if (!resp.isSuccessful) {
-                    val raw = SecretRedactor.redact(readBounded(resp.body?.byteStream(), 2048), secrets).take(200)
-                    return Result.failure(RuntimeException("HTTP ${resp.code}: $raw"))
-                }
-                val rawBody = readBounded(resp.body?.byteStream(), 512 * 1024)
-                val root = json.parseToJsonElement(rawBody) as? JsonObject
-                    ?: return Result.failure(RuntimeException("Unexpected model list JSON"))
-                Result.success(parseDiscoveredModels(root, provider.protocol))
+        return call.consumeResponse { resp ->
+            if (resp.code in 300..399) {
+                return@consumeResponse Result.failure(RuntimeException("Redirects are blocked for credential safety (HTTP ${resp.code})"))
             }
-        } finally {
-            cancelHandle?.dispose()
+            if (!resp.isSuccessful) {
+                val raw = SecretRedactor.redact(readBounded(resp.body?.byteStream(), 2048), secrets).take(200)
+                return@consumeResponse Result.failure(RuntimeException("HTTP ${resp.code}: $raw"))
+            }
+            val rawBody = readBounded(resp.body?.byteStream(), 512 * 1024)
+            val root = json.parseToJsonElement(rawBody) as? JsonObject
+                ?: return@consumeResponse Result.failure(RuntimeException("Unexpected model list JSON"))
+            Result.success(parseDiscoveredModels(root, provider.protocol))
         }
     }
 
@@ -575,15 +563,10 @@ class MultiProtocolModelClient(
             )
         }
         val call = clientFor(url).newCall(httpReq)
-        val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { if (it != null) call.cancel() }
-        return try {
-            withContext(Dispatchers.IO) { executeCall(call, protocol, secrets, emit) }
-        } finally {
-            handle?.dispose()
-        }
+        return executeCall(call, protocol, secrets, emit)
     }
 
-    private fun executeCall(
+    private suspend fun executeCall(
         call: okhttp3.Call,
         protocol: ModelProtocol,
         secrets: List<String>,
@@ -660,9 +643,9 @@ class MultiProtocolModelClient(
             return raw.copy(ttftMs = ttft, tokensPerSecond = tps)
         }
         return try {
-            call.execute().use { resp ->
+            call.consumeResponse { resp ->
                 if (resp.code in 300..399) {
-                    return LlmOutput(
+                    return@consumeResponse LlmOutput(
                         blocks = emptyList(),
                         outcome = "failed",
                         error = ModelError("model.invalid_request", "Provider redirects are blocked for credential safety (HTTP ${resp.code})"),
@@ -673,13 +656,13 @@ class MultiProtocolModelClient(
                     val raw = SecretRedactor.redact(readBounded(resp.body?.byteStream(), 4096), secrets).take(400)
                     val retryAfter = resp.header("Retry-After")?.trim()?.toLongOrNull()?.coerceIn(0L, 3600L)?.times(1000L)
                     val code = sseParsers.classifyHttpStatus(resp.code, raw)
-                    return LlmOutput(
+                    return@consumeResponse LlmOutput(
                         blocks = emptyList(),
                         outcome = "failed",
                         error = ModelError(code = code, message = sseParsers.messageFor(code), rawMessage = "${resp.code}: $raw", retryAfterMs = retryAfter),
                     )
                 }
-                val body = resp.body ?: return LlmOutput(
+                val body = resp.body ?: return@consumeResponse LlmOutput(
                     blocks = emptyList(),
                     outcome = "failed",
                     error = ModelError("model.empty_response", "Provider returned no content"),

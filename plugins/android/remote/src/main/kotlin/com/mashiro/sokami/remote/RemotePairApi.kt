@@ -2,10 +2,9 @@ package com.mashiro.sokami.remote
 
 import com.mashiro.sokami.core.SecretRedactor
 import com.mashiro.sokami.core.UrlSecurity
+import com.mashiro.sokami.core.consumeResponse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -21,7 +20,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
 import java.util.concurrent.TimeUnit
 
 data class PairSuccess(
@@ -78,18 +76,6 @@ class RemotePairApi(
         .callTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    private suspend inline fun <T> executeCancellable(req: Request, block: (Response) -> T): T {
-        val call = client.newCall(req)
-        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
-            if (cause != null) call.cancel()
-        }
-        return try {
-            call.execute().use(block)
-        } finally {
-            cancelHandle?.dispose()
-        }
-    }
-
     suspend fun checkHealth(rawOrigin: String): Result<Int> = withContext(Dispatchers.IO) {
         try {
             val origin = UrlSecurity.normalizeServerOrigin(rawOrigin)
@@ -99,7 +85,7 @@ class RemotePairApi(
                 .header("Cache-Control", "no-store")
                 .get()
                 .build()
-            executeCancellable(req) { resp ->
+            client.newCall(req).consumeResponse { resp ->
                 if (resp.code in 300..399) error("Unexpected redirect (HTTP ${resp.code})")
                 if (!resp.isSuccessful) error("HTTP ${resp.code}")
                 val body = json.parseToJsonElement(readBounded(resp.body?.byteStream())).jsonObject
@@ -121,7 +107,7 @@ class RemotePairApi(
                 .header("Cache-Control", "no-store")
                 .get()
                 .build()
-            executeCancellable(req) { resp ->
+            client.newCall(req).consumeResponse { resp ->
                 when (resp.code) {
                     200 -> AuthCheckResult(AuthCheckOutcome.OK)
                     in 300..399 -> AuthCheckResult(AuthCheckOutcome.NETWORK_ERROR)
@@ -162,7 +148,7 @@ class RemotePairApi(
                     .header("Cache-Control", "no-store")
                     .post(payload.toRequestBody(jsonMedia))
                     .build()
-                executeCancellable(req) { resp ->
+                client.newCall(req).consumeResponse { resp ->
                     val raw = readBounded(resp.body?.byteStream())
                     when (resp.code) {
                         in 300..399 -> PairOutcome.Err(PairErrorKind.NETWORK, "Unexpected redirect (HTTP ${resp.code})")
@@ -188,7 +174,7 @@ class RemotePairApi(
                             val token = (obj["token"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                             val deviceId = (obj["deviceId"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                             if (!UrlSecurity.isValidBearerToken(token) || deviceId.isEmpty()) {
-                                return@withContext PairOutcome.Err(PairErrorKind.NETWORK, "Malformed pair response")
+                                return@consumeResponse PairOutcome.Err(PairErrorKind.NETWORK, "Malformed pair response")
                             }
                             PairOutcome.Ok(
                                 PairSuccess(

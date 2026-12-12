@@ -2,9 +2,8 @@ package com.mashiro.sokami.localtools
 
 import com.mashiro.sokami.core.RiskLevel
 import com.mashiro.sokami.core.UrlSecurity
+import com.mashiro.sokami.core.consumeResponse
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -112,53 +111,49 @@ class SafeWebFetchTool(
                     .get()
                     .build()
                 val call = guardedClient.newCall(req)
-                val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { if (it != null) call.cancel() }
-                try {
-                    call.execute().use { resp ->
-                        if (resp.code in 300..399) {
-                            val loc = resp.header("Location")
-                                ?: return@withContext ToolExecutionResult("Redirect ${resp.code} without Location header", isError = true)
-                            if (hops >= maxRedirects) {
-                                return@withContext ToolExecutionResult("Too many redirects (>$maxRedirects)", isError = true)
-                            }
-                            val next = current.resolve(loc)
-                                ?: return@withContext ToolExecutionResult("Invalid redirect URL: $loc", isError = true)
-                            if (sawHttps && !next.isHttps) {
-                                return@withContext ToolExecutionResult("Blocked insecure HTTPS -> HTTP redirect downgrade", isError = true)
-                            }
-                            current = validateAndParse(next.toString())
-                            if (current.isHttps) sawHttps = true
-                            hops++
-                            return@use
+                val result = call.consumeResponse { resp ->
+                    if (resp.code in 300..399) {
+                        val loc = resp.header("Location")
+                            ?: return@consumeResponse ToolExecutionResult("Redirect ${resp.code} without Location header", isError = true)
+                        if (hops >= maxRedirects) {
+                            return@consumeResponse ToolExecutionResult("Too many redirects (>$maxRedirects)", isError = true)
                         }
-                        val bodyStream = resp.body?.byteStream()
-                            ?: return@withContext ToolExecutionResult("HTTP ${resp.code} (empty body)", isError = !resp.isSuccessful)
-                        val buf = ByteArray(maxBytes + 1)
-                        var off = 0
-                        while (off < buf.size) {
-                            val n = bodyStream.read(buf, off, buf.size - off)
-                            if (n <= 0) break
-                            off += n
+                        val next = current.resolve(loc)
+                            ?: return@consumeResponse ToolExecutionResult("Invalid redirect URL: $loc", isError = true)
+                        if (sawHttps && !next.isHttps) {
+                            return@consumeResponse ToolExecutionResult("Blocked insecure HTTPS -> HTTP redirect downgrade", isError = true)
                         }
-                        val truncated = off > maxBytes
-                        val len = minOf(off, maxBytes)
-                        val rawText = String(buf, 0, len, Charsets.UTF_8)
-                        val ctype = resp.header("Content-Type").orEmpty()
-                        val cleaned = if (ctype.contains("text/html", ignoreCase = true)) {
-                            htmlToReadableText(rawText)
-                        } else {
-                            rawText
-                        }
-                        val header = "URL: $current\nHTTP: ${resp.code}\nContent-Type: ${ctype.ifBlank { "unknown" }}\n\n"
-                        return@withContext ToolExecutionResult(
-                            text = header + cleaned.take(32_768),
-                            isError = !resp.isSuccessful,
-                            truncated = truncated || cleaned.length > 32_768,
-                        )
+                        current = validateAndParse(next.toString())
+                        if (current.isHttps) sawHttps = true
+                        hops++
+                        return@consumeResponse null
                     }
-                } finally {
-                    cancelHandle?.dispose()
+                    val bodyStream = resp.body?.byteStream()
+                        ?: return@consumeResponse ToolExecutionResult("HTTP ${resp.code} (empty body)", isError = !resp.isSuccessful)
+                    val buf = ByteArray(maxBytes + 1)
+                    var off = 0
+                    while (off < buf.size) {
+                        val n = bodyStream.read(buf, off, buf.size - off)
+                        if (n <= 0) break
+                        off += n
+                    }
+                    val truncated = off > maxBytes
+                    val len = minOf(off, maxBytes)
+                    val rawText = String(buf, 0, len, Charsets.UTF_8)
+                    val ctype = resp.header("Content-Type").orEmpty()
+                    val cleaned = if (ctype.contains("text/html", ignoreCase = true)) {
+                        htmlToReadableText(rawText)
+                    } else {
+                        rawText
+                    }
+                    val header = "URL: $current\nHTTP: ${resp.code}\nContent-Type: ${ctype.ifBlank { "unknown" }}\n\n"
+                    return@consumeResponse ToolExecutionResult(
+                        text = header + cleaned.take(32_768),
+                        isError = !resp.isSuccessful,
+                        truncated = truncated || cleaned.length > 32_768,
+                    )
                 }
+                if (result != null) return@withContext result
             }
             @Suppress("UNREACHABLE_CODE")
             ToolExecutionResult("Unexpected fetch exit", isError = true)
