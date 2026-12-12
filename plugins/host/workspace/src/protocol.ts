@@ -159,6 +159,7 @@ declare module "@sokami/contracts" {
       params: { projectId?: ProjectId | null; sessionId?: SessionId; query: string; limit?: number };
       result: WorkspaceFindFilesResult;
     };
+    /** Replaces all watches for this connection and workspace. Paths are ordered by priority. */
     "workspace/watch": {
       params: { projectId?: ProjectId | null; sessionId?: SessionId; relPaths: string[] };
       result: { watched: readonly string[] };
@@ -175,5 +176,6 @@ declare module "@sokami/contracts" {
 
   interface Notifications {
     "workspace/changed": WorkspaceChangedNotification;
+    "workspace/watchFailed": { projectId: ProjectId | null; sessionId?: SessionId; relPath: string };
   }
 }

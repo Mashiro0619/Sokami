@@ -18,6 +18,7 @@ import type {} from "./commands.ts";
 import { CodeEditorTab, type CodeEditorTabDeps } from "./components/code-editor-tab.tsx";
 import { FileTreeTab, type FileTreeTabDeps } from "./components/file-tree-tab.tsx";
 import { RecoverEditor, type RecoveryAction } from "./components/recover-editor.tsx";
+import { createDirectoryWatches } from "./directory-watches.ts";
 import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { FilesService } from "./service.ts";
@@ -166,84 +167,25 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     };
   });
   const dirtyCloseResolvers = new Map<string, (allow: boolean) => void>();
-  // Ref-counted shallow directory watches shared between `FileTreeTab` and open `CodeEditorTab`s.
-  const watchRefCounts = new Map<string, number>();
-  let watchConnGen = 0;
-
-  const normalizeWatchDir = (relPath: string): string => {
-    const clean = relPath.replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
-    return clean === "." ? "" : clean;
-  };
-
-  const acquireWatchDirs = async (
-    projectId: ProjectId | null,
-    relPaths: readonly string[],
-    sessionId?: SessionId,
-  ): Promise<void> => {
-    const gen = watchConnGen;
-    const scopeKey = workspaceScopeKey(projectId, sessionId);
-    const toWatch: string[] = [];
-    for (const raw of relPaths) {
-      const dir = normalizeWatchDir(raw);
-      const refKey = `${scopeKey}\0${dir}`;
-      const prev = watchRefCounts.get(refKey) ?? 0;
-      watchRefCounts.set(refKey, prev + 1);
-      if (prev === 0) toWatch.push(dir);
-    }
-    if (toWatch.length === 0) return;
-    try {
-      await host.request("workspace/watch", {
-        projectId,
-        ...(sessionId !== undefined ? { sessionId } : {}),
-        relPaths: toWatch,
-      });
-    } catch (error) {
-      if (gen === watchConnGen) {
-        for (const dir of toWatch) {
-          watchRefCounts.delete(`${scopeKey}\0${dir}`);
-        }
+  const directoryWatches = createDirectoryWatches(
+    async (projectId, sessionId, paths, previous) => {
+      const target = { projectId, ...(sessionId !== undefined ? { sessionId } : {}) };
+      if (!paths.length) {
+        if (previous.length) await host.request("workspace/unwatch", { ...target, relPaths: previous });
+        return [];
       }
-      logger.warn("workspace/watch failed", { projectId, sessionId, relPaths: toWatch, error });
-    }
-  };
-
-  const releaseWatchDirs = async (
-    projectId: ProjectId | null,
-    relPaths: readonly string[],
-    sessionId?: SessionId,
-  ): Promise<void> => {
-    const scopeKey = workspaceScopeKey(projectId, sessionId);
-    const toUnwatch: string[] = [];
-    for (const raw of relPaths) {
-      const dir = normalizeWatchDir(raw);
-      const refKey = `${scopeKey}\0${dir}`;
-      const prev = watchRefCounts.get(refKey) ?? 0;
-      if (prev <= 1) {
-        watchRefCounts.delete(refKey);
-        if (prev === 1) toUnwatch.push(dir);
-      } else {
-        watchRefCounts.set(refKey, prev - 1);
-      }
-    }
-    if (toUnwatch.length === 0) return;
-    try {
-      await host.request("workspace/unwatch", {
-        projectId,
-        ...(sessionId !== undefined ? { sessionId } : {}),
-        relPaths: toUnwatch,
-      });
-    } catch {
-      // Ignored on disconnect or project removal.
-    }
-  };
-
+      const result = await host.request("workspace/watch", { ...target, relPaths: paths });
+      return result.watched;
+    },
+    (error) => logger.warn("workspace/watch failed", { error }),
+  );
   ctx.effect(() =>
     host.connection.subscribe(() => {
-      if (host.connection.getSnapshot().state !== "connected") {
-        watchConnGen += 1;
-        watchRefCounts.clear();
-      }
+      if (host.connection.getSnapshot().state !== "connected") directoryWatches.disconnect();
     }),
+  );
+  host.onNotification("workspace/watchFailed", ({ projectId, sessionId, relPath }) =>
+    directoryWatches.failed(projectId, sessionId, relPath),
   );
 
   const resolveDirtyClose = (tabKey: string, allow: boolean): void => {
@@ -483,8 +425,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         query,
         limit: 80,
       }),
-    watchDirs: acquireWatchDirs,
-    unwatchDirs: releaseWatchDirs,
+    watchDirs: (projectId, paths, sessionId, report) =>
+      directoryWatches.subscribe(projectId, sessionId, { paths, report, editor: false }),
     openFile: (projectId, relPath, sessionId) =>
       openWorkspaceFile(projectId, relPath, sessionId !== undefined ? { sessionId } : undefined),
     quotePath: (relPath) => {
@@ -529,8 +471,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       });
       if (path !== null) toast(i18n.t("files.editor.saved", { path }));
     },
-    watchDir: (projectId, relDir, sessionId) => acquireWatchDirs(projectId, [relDir], sessionId),
-    unwatchDir: (projectId, relDir, sessionId) => releaseWatchDirs(projectId, [relDir], sessionId),
+    watchDir: (projectId, relDir, sessionId, report) =>
+      directoryWatches.subscribe(projectId, sessionId, { paths: [relDir], report, editor: true }),
     quoteSelection: (input) => {
       const quote = buildCodeSelectionQuote({
         id: `code-quote:${crypto.randomUUID()}`,

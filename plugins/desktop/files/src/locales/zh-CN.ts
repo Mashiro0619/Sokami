@@ -16,6 +16,8 @@ export const zhCN = {
   "files.tree.loading": "正在加载目录…",
   "files.tree.loadFailed": "无法读取目录",
   "files.tree.retry": "重试",
+  "files.tree.watchFailed": "{count} 个目录未能实时刷新",
+  "files.editor.watchFailed": "文件未开启实时监视。保存时仍会检查磁盘版本。",
   "files.tree.more": "继续加载（已显示 {count} / {total}）",
   "files.tree.truncated": "结果已截断，请输入更精确的文件名",
   "files.tree.menuOpen": "在编辑区打开",

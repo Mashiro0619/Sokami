@@ -95,6 +95,7 @@ const exportSessionParamsSchema: z.ZodType<ParamsOf<"workspace/exportSession">> 
 export function apply(ctx: Context, config: z.output<typeof Config>): void {
   const logger = ctx.logger;
   const watcher = createWatchManager({
+    onFailed: (payload) => ctx.rpc.notifyOrigin("local", "workspace/watchFailed", payload),
     onChanged: (payload) => {
       ctx.rpc.notifyOrigin("local", "workspace/changed", payload);
     },
@@ -153,7 +154,10 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   ctx.on("projects/relocated", (projectId) => service.dropProject(projectId));
 
   const claims = new DocumentClaims();
-  ctx.on("rpc/disconnected", (connection) => claims.disconnect(connection));
+  ctx.on("rpc/disconnected", (connection) => {
+    claims.disconnect(connection);
+    void watcher.disconnect(connection);
+  });
   ctx.on("git/prepareWorktreeRemoval", ({ contains, block, onCheck }) => {
     onCheck(() => {
       for (const reason of claims.blockers(contains)) block(reason);
@@ -207,12 +211,14 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   });
   ctx.rpc.method("workspace/watch", {
     params: watchParamsSchema,
-    handler: ({ projectId, sessionId, relPaths }) => ({ watched: service.watch(projectId, relPaths, sessionId) }),
+    handler: async ({ projectId, sessionId, relPaths }, call) => ({
+      watched: await service.watch(projectId, relPaths, sessionId, call.connection),
+    }),
   });
   ctx.rpc.method("workspace/unwatch", {
     params: watchParamsSchema,
-    handler: async ({ projectId, sessionId, relPaths }) => ({
-      watched: await service.unwatch(projectId, relPaths, sessionId),
+    handler: async ({ projectId, sessionId, relPaths }, call) => ({
+      watched: await service.unwatch(projectId, relPaths, sessionId, call.connection),
     }),
   });
   ctx.rpc.method("workspace/exportSession", {

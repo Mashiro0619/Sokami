@@ -70,8 +70,12 @@ export interface CodeEditorTabDeps {
   writeFile(request: DocumentWrite): Promise<WorkspaceWriteFileResult>;
   saveAs(copy: WorkingCopy): Promise<void>;
   notifyReadError(reason: string): void;
-  watchDir(projectId: ProjectId | null, relDir: string, sessionId?: SessionId): Promise<void>;
-  unwatchDir(projectId: ProjectId | null, relDir: string, sessionId?: SessionId): Promise<void>;
+  watchDir(
+    projectId: ProjectId | null,
+    relDir: string,
+    sessionId: SessionId | undefined,
+    report: (missed: number) => void,
+  ): () => void;
   quoteSelection(input: {
     absPath: string;
     relPath: string;
@@ -185,6 +189,8 @@ function CodeEditorTabView({
   const [reloadConfirmOpen, setReloadConfirmOpen] = useState(false);
   const dirtyCloseCancelRef = useRef<HTMLButtonElement>(null);
   const [cursor, setCursor] = useState({ line: 1, col: 1, hasSelection: false });
+  const [watchMissed, setWatchMissed] = useState(0);
+  const [retryWatch, setRetryWatch] = useState(0);
   const [reloadNonce, setReloadNonce] = useState(0);
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -298,11 +304,8 @@ function CodeEditorTabView({
   useEffect(() => {
     if (!active || !connected || !hasTarget) return;
     const dir = parentDirOf(relPath);
-    void deps.watchDir(projectId, dir, sessionId);
-    return () => {
-      void deps.unwatchDir(projectId, dir, sessionId);
-    };
-  }, [active, connected, hasTarget, projectId, sessionId, relPath, activeWorkspacePath, deps]);
+    return deps.watchDir(projectId, dir, sessionId, setWatchMissed);
+  }, [active, connected, hasTarget, projectId, sessionId, relPath, activeWorkspacePath, deps, retryWatch]);
 
   const incompatible = diskNotice === "binary" || diskNotice === "too_large" || diskNotice === "moved";
   const handleSave = useCallback(
@@ -564,6 +567,21 @@ function CodeEditorTabView({
       </div>
 
       {/* External disk update notice while local buffer is dirty */}
+      {connected && watchMissed > 0 && (
+        <div role="status" className="flex items-center gap-1 px-2 text-xs text-warning">
+          {t("files.editor.watchFailed")}
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() => {
+              setRetryWatch((n) => n + 1);
+              setCheckNonce((n) => n + 1);
+            }}
+          >
+            {t("files.tree.retry")}
+          </Button>
+        </div>
+      )}
       {diskNotice ? (
         <Alert variant="warning" className="rounded-none border-x-0 border-t-0 py-1.5">
           <AlertTriangle aria-hidden="true" />

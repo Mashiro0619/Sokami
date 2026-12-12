@@ -505,7 +505,8 @@ export class WorkspaceService extends Service {
     projectId: ProjectId | null | undefined,
     relPaths: readonly string[],
     sessionId?: SessionId,
-  ): readonly string[] {
+    owner?: string,
+  ): Promise<readonly string[]> {
     const { realRoot, effectiveProjectId, watchSessionId } = this.resolveWorkspaceRoot(projectId, sessionId, {
       allowCreate: true,
     });
@@ -516,22 +517,23 @@ export class WorkspaceService extends Service {
         targets.push({ relPath: resolved.relPath, absPath: resolved.realPath });
       }
     }
-    return this.deps.watcher.watch(effectiveProjectId, realRoot, targets, watchSessionId);
+    return this.deps.watcher.watch(effectiveProjectId, realRoot, targets, watchSessionId, owner);
   }
 
   unwatch(
     projectId: ProjectId | null | undefined,
     relPaths: readonly string[],
     sessionId?: SessionId,
+    owner?: string,
   ): Promise<readonly string[]> {
     const sessionWs = sessionId !== undefined ? this.deps.resolveSessionWorkspace?.(sessionId) : undefined;
     if (sessionId !== undefined && sessionWs === undefined) {
       // Session may already be deleted or unindexed; target its isolated watch scope directly so handles never leak.
-      return this.deps.watcher.unwatch(null, relPaths, sessionId);
+      return this.deps.watcher.unwatch(null, relPaths, sessionId, owner);
     }
     const watchSessionId = sessionWs?.isolated ? sessionId : undefined;
     const effectiveProjectId = sessionWs !== undefined ? sessionWs.projectId : (projectId ?? null);
-    return this.deps.watcher.unwatch(effectiveProjectId, relPaths, watchSessionId);
+    return this.deps.watcher.unwatch(effectiveProjectId, relPaths, watchSessionId, owner);
   }
 
   dropProject(projectId: ProjectId): Promise<void> {

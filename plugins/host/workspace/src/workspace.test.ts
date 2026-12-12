@@ -70,6 +70,37 @@ function makeHarness(maxReadBytes?: number) {
   };
 }
 
+test("shared directory watches survive a different window releasing, reconnecting and disconnecting", async () => {
+  const h = makeHarness();
+  const emitted: string[] = [];
+  const w = createWatchManager({
+    maxDirsPerProject: 2,
+    debounceMs: 10,
+    onChanged: (event) => emitted.push(...event.paths),
+    logWarn: () => {},
+  });
+  const paths = (...names: string[]) => names.map((relPath) => ({ relPath, absPath: join(h.projectDir, relPath) }));
+  const watch = (who: string, ...names: string[]) =>
+    w.watch(h.projectId, h.projectDir, paths(...names), undefined, who);
+  try {
+    mkdirSync(join(h.projectDir, "other"));
+    assert.deepEqual(await watch("a", "src", "other", ""), ["src", ""]);
+    assert.deepEqual(await watch("b", "src"), ["src"]);
+    assert.deepEqual(await w.unwatch(h.projectId, ["src"], undefined, "a"), [""]);
+    await w.disconnect("a");
+    writeFileSync(join(h.projectDir, "src", "kept.txt"), "retained");
+    for (let i = 0; i < 60 && !emitted.includes("src/kept.txt"); i++) await new Promise((r) => setTimeout(r, 25));
+    assert.ok(emitted.includes("src/kept.txt"));
+    assert.deepEqual(await watch("a", "other"), ["other"]);
+    await w.disconnect("b");
+    assert.deepEqual(await w.unwatch(h.projectId, [], undefined, "b"), []);
+    assert.deepEqual(await w.unwatch(h.projectId, [], undefined, "a"), ["other"]);
+  } finally {
+    await w.dispose();
+    await h.cleanup();
+  }
+});
+
 test("workspace/list pages all names without per-file stats and resets stale cursors", async () => {
   const h = makeHarness();
   try {
@@ -208,8 +239,7 @@ test("workspace/findFiles ranks basename matches first and shallow watcher emits
     const found = await h.service.findFiles(h.projectId, "router", 10);
     assert.equal(found.files[0]?.relPath, "src/router.ts");
 
-    h.service.watch(h.projectId, ["src"]);
-    await new Promise((r) => setTimeout(r, 150));
+    assert.deepEqual(await h.service.watch(h.projectId, ["src"]), ["src"]);
     writeFileSync(join(h.projectDir, "src", "new-file.ts"), "export const x = 1;\n");
 
     const deadline = Date.now() + 3000;
@@ -337,8 +367,7 @@ test("workspace/writeFile rejects existing files over maxReadBytes and watcher e
       logWarn: () => {},
     });
     try {
-      wm.watch(h.projectId, h.projectDir, [{ relPath: "", absPath: h.projectDir }]);
-      await new Promise((r) => setTimeout(r, 80));
+      await wm.watch(h.projectId, h.projectDir, [{ relPath: "", absPath: h.projectDir }]);
       writeFileSync(join(h.projectDir, "..notes.txt"), "double dot note\n", "utf8");
       for (let i = 0; i < 25 && !emitted.includes("..notes.txt"); i += 1) {
         await new Promise((r) => setTimeout(r, 50));

@@ -2,14 +2,20 @@
 
 import { dirname, isAbsolute, relative } from "node:path";
 import type { ProjectId, SessionId } from "@sokami/contracts";
-import chokidar, { type FSWatcher } from "chokidar";
+import chokidar from "chokidar";
 import { type WorkspaceChangedNotification, WorkspaceLimits } from "./protocol.ts";
 
 export interface WatchManagerOptions {
   readonly debounceMs?: number;
   readonly maxDirsPerProject?: number;
   onChanged(notification: WorkspaceChangedNotification): void;
+  onFailed?(notification: { projectId: ProjectId | null; sessionId?: SessionId; relPath: string }): void;
   logWarn(message: string, fields?: Record<string, unknown>): void;
+}
+
+interface DirectoryWatch {
+  readonly ready: Promise<boolean>;
+  close(): Promise<void>;
 }
 
 interface ProjectWatchState {
@@ -17,7 +23,8 @@ interface ProjectWatchState {
   readonly projectId: ProjectId | null;
   readonly sessionId?: SessionId;
   readonly root: string;
-  readonly watchers: Map<string, FSWatcher>;
+  readonly watchers: Map<string, DirectoryWatch>;
+  readonly requested: Map<string, Set<string>>;
   readonly pendingDirs: Set<string>;
   readonly pendingPaths: Set<string>;
   timer: ReturnType<typeof setTimeout> | null;
@@ -60,6 +67,7 @@ export function createWatchManager(options: WatchManagerOptions) {
         ...(sessionId !== undefined ? { sessionId } : {}),
         root,
         watchers: new Map(),
+        requested: new Map(),
         pendingDirs: new Set(),
         pendingPaths: new Set(),
         timer: null,
@@ -97,72 +105,123 @@ export function createWatchManager(options: WatchManagerOptions) {
     state.timer.unref?.();
   }
 
-  function watch(
+  // One physical watcher per directory. Replacing one connection's interest cannot evict another's.
+  function releaseUnused(state: ProjectWatchState): Promise<void> {
+    const retained = new Set<string>();
+    for (const requested of state.requested.values()) for (const path of requested) retained.add(path);
+    const closing: Promise<void>[] = [];
+    for (const [key, watch] of state.watchers) {
+      if (retained.has(key)) continue;
+      state.watchers.delete(key);
+      closing.push(watch.close());
+    }
+    if (state.requested.size === 0 && projects.get(state.scopeKey) === state) {
+      if (state.timer !== null) clearTimeout(state.timer);
+      projects.delete(state.scopeKey);
+    }
+    return Promise.all(closing).then(() => {});
+  }
+
+  function subscribe(state: ProjectWatchState, key: string, path: string): DirectoryWatch {
+    const watcher = chokidar.watch(path, { depth: 0, ignoreInitial: true, persistent: false, awaitWriteFinish: false });
+    const started = Promise.withResolvers<boolean>();
+    const subscription: DirectoryWatch = {
+      ready: started.promise,
+      async close() {
+        started.resolve(false);
+        try {
+          await watcher.close();
+        } catch (error) {
+          options.logWarn("workspace watcher close failed", { relPath: key, error });
+        }
+      },
+    };
+    const current = () => projects.get(state.scopeKey) === state && state.watchers.get(key) === subscription;
+    const onEvent = (filePath: string) => {
+      if (current()) scheduleEmit(state, key, filePath);
+    };
+    watcher
+      .on("add", onEvent)
+      .on("change", onEvent)
+      .on("unlink", onEvent)
+      .on("addDir", onEvent)
+      .on("unlinkDir", onEvent);
+    watcher.once("ready", () => started.resolve(current()));
+    watcher.on("error", (error: unknown) => {
+      if (!current()) return;
+      state.watchers.delete(key);
+      options.logWarn("workspace shallow watcher error", {
+        projectId: state.projectId,
+        sessionId: state.sessionId,
+        relPath: key,
+        error,
+      });
+      void subscription.close();
+      options.onFailed?.({
+        projectId: state.projectId,
+        ...(state.sessionId ? { sessionId: state.sessionId } : {}),
+        relPath: key,
+      });
+    });
+    return subscription;
+  }
+
+  async function watch(
     projectId: ProjectId | null,
     projectRoot: string,
     targets: readonly { relPath: string; absPath: string }[],
     sessionId?: SessionId,
-  ): string[] {
+    owner = "internal",
+  ): Promise<string[]> {
     const scopeKey = workspaceWatchScopeKey(projectId, sessionId);
     const state = getOrCreate(scopeKey, projectId, sessionId, projectRoot);
+    const wanted = new Map<string, string>();
     for (const target of targets) {
       const key = normalizeRelDir(target.relPath);
-      if (state.watchers.has(key)) continue;
-      if (state.watchers.size >= maxDirs) {
-        // Evict oldest watched directory (FIFO) to stay strictly bounded on Windows handles.
-        const oldest = state.watchers.keys().next().value;
-        if (oldest !== undefined) {
-          const oldWatcher = state.watchers.get(oldest);
-          state.watchers.delete(oldest);
-          void oldWatcher?.close().catch(() => {});
-        }
-      }
-      const watcher = chokidar.watch(target.absPath, {
-        depth: 0,
-        ignoreInitial: true,
-        persistent: false,
-        awaitWriteFinish: false,
-      });
-      const onEvent = (filePath: string): void => {
-        scheduleEmit(state, key, filePath);
-      };
-      watcher.on("add", onEvent);
-      watcher.on("change", onEvent);
-      watcher.on("unlink", onEvent);
-      watcher.on("addDir", onEvent);
-      watcher.on("unlinkDir", onEvent);
-      watcher.on("error", (error: unknown) => {
-        options.logWarn("workspace shallow watcher error", { projectId, sessionId, relPath: key, error });
-      });
-      state.watchers.set(key, watcher);
+      if (key === "" || wanted.size < maxDirs) wanted.set(key, target.absPath);
     }
-    return Array.from(state.watchers.keys());
+    if (wanted.size > maxDirs) {
+      const victim = [...wanted.keys()].reverse().find((key) => key !== "");
+      if (victim !== undefined) wanted.delete(victim);
+    }
+    const desired = new Set(wanted.keys());
+    if (desired.size) state.requested.set(owner, desired);
+    else state.requested.delete(owner);
+    const releasing = releaseUnused(state);
+    const accepted = await Promise.all(
+      Array.from(wanted, async ([key, path]) => {
+        let watch = state.watchers.get(key);
+        if (!watch) {
+          watch = subscribe(state, key, path);
+          state.watchers.set(key, watch);
+        }
+        return (await watch.ready) && state.watchers.get(key) === watch ? key : undefined;
+      }),
+    );
+    await releasing;
+    if (projects.get(scopeKey) !== state || state.requested.get(owner) !== desired) return [];
+    return accepted.filter((key): key is string => key !== undefined);
   }
 
   async function unwatch(
     projectId: ProjectId | null,
     relPaths: readonly string[],
     sessionId?: SessionId,
+    owner = "internal",
   ): Promise<string[]> {
-    const scopeKey = workspaceWatchScopeKey(projectId, sessionId);
-    const state = projects.get(scopeKey);
-    if (state === undefined) return [];
+    const state = projects.get(workspaceWatchScopeKey(projectId, sessionId));
+    const desired = state?.requested.get(owner);
+    if (!state || !desired) return [];
+    for (const raw of relPaths) desired.delete(normalizeRelDir(raw));
+    if (!desired.size) state.requested.delete(owner);
+    await releaseUnused(state);
+    return [...desired].filter((key) => state.watchers.has(key));
+  }
+
+  async function disconnect(owner: string) {
     const closing: Promise<void>[] = [];
-    for (const raw of relPaths) {
-      const key = normalizeRelDir(raw);
-      const watcher = state.watchers.get(key);
-      if (watcher !== undefined) {
-        state.watchers.delete(key);
-        closing.push(watcher.close().catch(() => {}));
-      }
-    }
+    for (const state of projects.values()) if (state.requested.delete(owner)) closing.push(releaseUnused(state));
     await Promise.all(closing);
-    if (state.watchers.size === 0) {
-      if (state.timer !== null) clearTimeout(state.timer);
-      projects.delete(scopeKey);
-      return [];
-    }
-    return Array.from(state.watchers.keys());
   }
 
   async function dropScope(scopeKey: string): Promise<void> {
@@ -189,7 +248,7 @@ export function createWatchManager(options: WatchManagerOptions) {
     await Promise.all(ids.map((id) => dropScope(id)));
   }
 
-  return { watch, unwatch, dropProject, dropSession, dispose };
+  return { watch, unwatch, disconnect, dropProject, dropSession, dispose };
 }
 
 export type WatchManager = ReturnType<typeof createWatchManager>;

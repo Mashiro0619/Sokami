@@ -103,8 +103,12 @@ export interface FileTreeTabDeps {
     query: string,
     sessionId?: SessionId,
   ): Promise<{ files: readonly WorkspaceFindFileMatch[]; truncated: boolean }>;
-  watchDirs(projectId: ProjectId | null, relPaths: string[], sessionId?: SessionId): Promise<void>;
-  unwatchDirs(projectId: ProjectId | null, relPaths: string[], sessionId?: SessionId): Promise<void>;
+  watchDirs(
+    projectId: ProjectId | null,
+    relPaths: string[],
+    sessionId: SessionId | undefined,
+    report: (missed: number) => void,
+  ): () => void;
   openFile(projectId: ProjectId | null, relPath: string, sessionId?: SessionId): void;
   quotePath(relPath: string): void;
   openInIde(absPath: string): void;
@@ -201,7 +205,7 @@ export function FileTreeTab({
   const treeRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchSeq = useRef(0);
-  const watchedRef = useRef<Set<string>>(new Set());
+  const [missedWatches, setMissedWatches] = useState(0);
   const activeWsKeyRef = useRef<string | null>(wsKey);
   activeWsKeyRef.current = wsKey;
   const dirLoadSeqRef = useRef<Map<string, number>>(new Map());
@@ -304,7 +308,6 @@ export function FileTreeTab({
   // Re-read previously loaded directories on reconnect, including changes missed offline.
   useEffect(() => {
     if (connected) return;
-    watchedRef.current.clear();
     loadedDirRevsRef.current.clear();
     lastReloadBasisRef.current = null;
   }, [connected]);
@@ -345,40 +348,11 @@ export function FileTreeTab({
     loadDirectory,
   ]);
 
-  // Maintain shallow chokidar watches strictly for currently visible (root + expanded) directories.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-watches when project relocation updates workspacePath.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: rebind on relocation and manual retry.
   useEffect(() => {
-    if (wsKey === null || !connected) return;
-    const desired = new Set<string>(["", ...visibleDirs]);
-    const toWatch: string[] = [];
-    const toUnwatch: string[] = [];
-    for (const rel of desired) {
-      if (!watchedRef.current.has(rel)) toWatch.push(rel);
-    }
-    for (const rel of watchedRef.current) {
-      if (!desired.has(rel)) toUnwatch.push(rel);
-    }
-    if (toWatch.length > 0) {
-      for (const rel of toWatch) watchedRef.current.add(rel);
-      void deps.watchDirs(projectId, toWatch, isolatedSessionId);
-    }
-    if (toUnwatch.length > 0) {
-      for (const rel of toUnwatch) watchedRef.current.delete(rel);
-      void deps.unwatchDirs(projectId, toUnwatch, isolatedSessionId);
-    }
-  }, [wsKey, scope.workspacePath, projectId, isolatedSessionId, connected, visibleDirs, deps]);
-
-  // Unwatch all dirs for this workspace when switching, relocating, or unmounting.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: tears down old watches when project relocation updates workspacePath.
-  useEffect(() => {
-    return () => {
-      if (wsKey !== null && watchedRef.current.size > 0) {
-        const list = Array.from(watchedRef.current);
-        watchedRef.current.clear();
-        void deps.unwatchDirs(projectId, list, isolatedSessionId);
-      }
-    };
-  }, [wsKey, scope.workspacePath, projectId, isolatedSessionId, deps]);
+    if (wsKey === null || !connected || !active) return;
+    return deps.watchDirs(projectId, ["", ...visibleDirs], isolatedSessionId, setMissedWatches);
+  }, [wsKey, scope.workspacePath, projectId, isolatedSessionId, connected, active, visibleDirs, deps, manualRefresh]);
 
   // Debounced ripgrep filename search when query is non-empty (refreshes on workspace changes and manual reload).
   // biome-ignore lint/correctness/useExhaustiveDependencies: treeRevision and manualRefresh intentionally re-run search.
@@ -749,6 +723,14 @@ export function FileTreeTab({
         </IconActionButton>
       </div>
 
+      {connected && missedWatches > 0 && (
+        <div role="status" className="flex items-center gap-1 px-2 text-xs text-warning">
+          <span>{t("files.tree.watchFailed", { count: missedWatches })}</span>
+          <Button size="xs" variant="ghost" onClick={() => setManualRefresh((v) => v + 1)}>
+            {t("files.tree.retry")}
+          </Button>
+        </div>
+      )}
       {/* Tree or Search Results */}
       <ScrollArea className="min-h-0 flex-1">
         <div className="p-1.5">
