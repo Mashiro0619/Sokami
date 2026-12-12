@@ -1,11 +1,12 @@
-import { type DiffColorTheme, type HighlightedSpan, highlightDiffLines } from "./diff-highlighter.ts";
-import type { SplitDiffRow, SupportedDiffLang, UnifiedDiffRow } from "./diff-rows.ts";
+// Worker entries must stay outside the renderer's eager shared-module registry.
+import { type DiffColorTheme, type HighlightedSpan, highlightDiffLines } from "../lib/diff-highlighter.ts";
+import type { SplitDiffRow, SupportedDiffLang, UnifiedDiffRow } from "../lib/diff-rows.ts";
 import {
   buildSplitIntraLineMap,
   buildUnifiedIntraLineMap,
   type IntraLineDiffResult,
   type IntraLineRange,
-} from "./diff-word.ts";
+} from "../lib/diff-word.ts";
 
 export interface DecorationsInput {
   theme: DiffColorTheme;

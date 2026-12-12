@@ -5,8 +5,7 @@ import { Button } from "@sokami/ui-desktop/components/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { useRootDark } from "@sokami/ui-desktop/hooks/use-root-dark";
 import { useVirtualRows } from "@sokami/ui-desktop/hooks/use-virtual-rows";
-import { decorationInput, requestDecorations } from "@sokami/ui-desktop/lib/diff-decorations";
-import type { Decorations } from "@sokami/ui-desktop/lib/diff-decorations-worker";
+import { type Decorations, decorationInput, requestDecorations } from "@sokami/ui-desktop/lib/diff-decorations";
 import type { DiffColorTheme, HighlightedSpan } from "@sokami/ui-desktop/lib/diff-highlighter";
 import {
   computeDiffGutterLayout,

@@ -1,4 +1,7 @@
-import type { Decorations, DecorationsInput } from "./diff-decorations-worker.ts";
+import type { Decorations, DecorationsInput } from "../workers/diff-decorations-worker.ts";
+
+export type { Decorations } from "../workers/diff-decorations-worker.ts";
+
 import type { DiffColorTheme } from "./diff-highlighter.ts";
 import type { SplitDiffRow, SupportedDiffLang, UnifiedDiffRow } from "./diff-rows.ts";
 import type { VisibleDiffGroup } from "./diff-window.ts";
@@ -75,7 +78,7 @@ function dispatch() {
   active = next;
   try {
     if (!worker) {
-      const current = new Worker(new URL("./diff-decorations-worker.ts", import.meta.url), {
+      const current = new Worker(new URL("../workers/diff-decorations-worker.ts", import.meta.url), {
         type: "module",
         name: "diff-decorations",
       });

@@ -42,6 +42,7 @@ packages/ui-desktop/
     hooks/use-lasting.ts     一件事持续够久了没有：等待超过 300ms 才显示进度
     hooks/use-mobile.ts      响应式视口断点（<768px）检测，供 Sidebar 使用
     hooks/use-root-dark.ts   读根元素有没有 .dark 类
+    workers/                 独立 Worker 入口，避开外部插件共享模块在渲染器中的预加载
     lib/
       code-fence.ts          围栏代码块元信息解析与行号策略
       diff-highlighter.ts    Shiki JS 引擎 Diff 行高亮
