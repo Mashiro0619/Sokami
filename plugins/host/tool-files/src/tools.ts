@@ -1,6 +1,7 @@
 // Built-in file & search tools: `read` (files + session-owned resources + images), `list`, `glob`, `grep`, `write`, `edit`.
 
-import type { Dirent } from "node:fs";
+import { createHash } from "node:crypto";
+import { createReadStream, type Dirent } from "node:fs";
 import { open, readdir, readFile, stat } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { isId, type JsonObject, type SessionId } from "@sokami/contracts";
@@ -191,7 +192,10 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
   const writeLocked = async (
     path: string,
     ctx: ToolExecutionContext,
-    apply: (target: Extract<ReturnType<typeof resolveTarget>, { ok: true }>) => Promise<ToolResult>,
+    apply: (
+      target: Extract<ReturnType<typeof resolveTarget>, { ok: true }>,
+      publish: (text: string, base?: Buffer) => Promise<void>,
+    ) => Promise<ToolResult>,
   ): Promise<ToolResult> => {
     const before = resolveTarget(path, ctx);
     if (!before.ok) return errResult(before.message);
@@ -201,7 +205,31 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
       if (!current.ok) return errResult(current.message);
       if (current.realPath !== before.realPath)
         return errResult(`Target "${path}" changed while waiting to write. Read it again.`);
-      return apply(current);
+      const hashOnDisk = async () => {
+        const hash = createHash("sha256");
+        for await (const data of createReadStream(current.realPath, { signal: ctx.signal })) hash.update(data);
+        return hash.digest("hex");
+      };
+      const conflict = new Error(`File "${path}" changed during the operation. Read it again before writing.`);
+      try {
+        return await apply(current, async (text, base) => {
+          const expected = current.exists ? (base ? sha256Hex(base) : await hashOnDisk()) : null;
+          await atomicWriteUtf8(current.realPath, text, {
+            createOnly: !current.exists,
+            beforePublish: async () => {
+              ctx.signal.throwIfAborted();
+              const latest = resolveTarget(path, ctx);
+              if (!latest.ok || latest.realPath !== current.realPath || latest.exists !== current.exists)
+                throw conflict;
+              if (latest.exists && (await hashOnDisk()) !== expected) throw conflict;
+              ctx.signal.throwIfAborted();
+            },
+          });
+        });
+      } catch (error) {
+        if (error === conflict) return errResult(conflict.message);
+        throw error;
+      }
     });
   };
 
@@ -687,13 +715,14 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
       const parsed = writeParamsSchema.safeParse(args);
       if (!parsed.success)
         return errResult(`Invalid arguments for write: ${parsed.error.issues[0]?.message ?? "invalid"}`);
-      return writeLocked(parsed.data.path, ctx, async (validated) => {
+      return writeLocked(parsed.data.path, ctx, async (validated, publish) => {
         if (validated.exists) {
           const info = await stat(validated.realPath);
           if (info.isDirectory()) return errResult(`Cannot overwrite directory "${parsed.data.path}".`);
+          if (!info.isFile()) return errResult(`Cannot overwrite non-regular file "${parsed.data.path}".`);
         }
 
-        await atomicWriteUtf8(validated.realPath, parsed.data.content);
+        await publish(parsed.data.content);
         const afterInfo = await stat(validated.realPath).catch(() => undefined);
         if (afterInfo !== undefined) {
           recordReadSnapshot(ctx.sessionId, validated.realPath, { mtimeMs: afterInfo.mtimeMs, size: afterInfo.size });
@@ -747,7 +776,7 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
       const parsed = editParamsSchema.safeParse(args);
       if (!parsed.success)
         return errResult(`Invalid arguments for edit: ${parsed.error.issues[0]?.message ?? "invalid"}`);
-      return writeLocked(parsed.data.path, ctx, async (validated) => {
+      return writeLocked(parsed.data.path, ctx, async (validated, publish) => {
         if (!validated.exists) return errResult(`File does not exist: ${parsed.data.path}`);
 
         const info = await stat(validated.realPath);
@@ -779,7 +808,7 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
         const applied = applyEditsToText(originalRaw, hunks, rel);
         if (!applied.ok) return errResult(applied.error);
 
-        await atomicWriteUtf8(validated.realPath, applied.updated);
+        await publish(applied.updated, rawBuf);
         const afterInfo = await stat(validated.realPath).catch(() => undefined);
         if (afterInfo !== undefined) {
           recordReadSnapshot(ctx.sessionId, validated.realPath, { mtimeMs: afterInfo.mtimeMs, size: afterInfo.size });

@@ -86,11 +86,17 @@ export async function runWithFileLocks<T>(paths: readonly string[], task: () => 
   }
 }
 
+export interface AtomicWriteOptions {
+  readonly createOnly?: boolean;
+  /** Revalidate path and contents after staging, immediately before each publish attempt. */
+  readonly beforePublish?: () => Promise<void>;
+}
+
 /** Replace only by rename. A locked file must stay intact, even if disk space runs out during a retry. */
 export async function atomicWriteBytes(
   targetPath: string,
   data: Uint8Array,
-  options?: { createOnly?: boolean },
+  options?: AtomicWriteOptions,
 ): Promise<void> {
   const dir = dirname(targetPath);
   await mkdir(dir, { recursive: true });
@@ -108,11 +114,14 @@ export async function atomicWriteBytes(
     if (mode !== undefined) await chmod(tempPath, mode);
     if (options?.createOnly) {
       // Link publishes the complete file without replacing a concurrently recreated path.
+      if (options.beforePublish) await options.beforePublish();
       await link(tempPath, targetPath);
       await unlink(tempPath);
       return;
     }
     for (let attempt = 1; ; attempt++) {
+      // Validation errors are final even if they happen to carry a retryable filesystem code.
+      if (options?.beforePublish) await options.beforePublish();
       try {
         await rename(tempPath, targetPath);
         return;
@@ -130,8 +139,12 @@ export async function atomicWriteBytes(
 }
 
 /** Atomically writes UTF-8 text using `atomicWriteBytes`. */
-export async function atomicWriteUtf8(targetPath: string, content: string): Promise<void> {
-  await atomicWriteBytes(targetPath, Buffer.from(content, "utf8"));
+export async function atomicWriteUtf8(
+  targetPath: string,
+  content: string,
+  options?: AtomicWriteOptions,
+): Promise<void> {
+  await atomicWriteBytes(targetPath, Buffer.from(content, "utf8"), options);
 }
 
 /** Synchronously writes UTF-8 text via a sibling temp file + rename, retrying transient Windows file locks. */

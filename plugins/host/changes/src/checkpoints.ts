@@ -159,10 +159,22 @@ export class Checkpoints {
     const { hash } = await this.current(sessionId, cwd, file);
     if (backwards && hash === to) return;
     if (hash !== from) throw changed(file.display);
-    beforeWrite?.();
-    if (hash === to) return;
-    if (data === null) await unlink(file.path);
-    else await atomicWriteBytes(file.path, data);
+    if (hash === to) {
+      beforeWrite?.();
+      return;
+    }
+    if (data === null) {
+      beforeWrite?.();
+      await unlink(file.path);
+    } else {
+      await atomicWriteBytes(file.path, data, {
+        createOnly: from === null,
+        beforePublish: async () => {
+          if ((await this.current(sessionId, cwd, file)).hash !== from) throw changed(file.display);
+          beforeWrite?.();
+        },
+      });
+    }
   }
 
   private async backup(sessionId: SessionId, cwd: string, plan: RestorePlan, chains: Chain[]) {

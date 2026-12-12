@@ -1,7 +1,17 @@
 // Tests for @sokami/text-io: binary detection, BOM/EOL formatting, SHA-256, and atomic file writes.
 
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -63,6 +73,42 @@ test("atomicWriteBytes and atomicWriteUtf8 create parent dirs, overwrite cleanly
     await atomicWriteBytes(target, raw);
     assert.deepEqual(new Uint8Array(readFileSync(target)), raw);
     assert.deepEqual(readdirSync(join(dir, "nested")), ["sample.txt"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("publish guards run after staging, clean up and never replace a concurrently created file", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sokami-publish-"));
+  const file = join(dir, "file");
+  try {
+    await assert.rejects(
+      atomicWriteUtf8(file, "draft", {
+        createOnly: true,
+        beforePublish: async () => {
+          writeFileSync(file, "new file");
+        },
+      }),
+      { code: "EEXIST" },
+    );
+    assert.equal(readFileSync(file, "utf8"), "new file");
+    let checks = 0;
+    await assert.rejects(
+      atomicWriteBytes(file, Buffer.from("draft"), {
+        beforePublish: async () => {
+          checks++;
+          const staged = readdirSync(dir).find((path) => path.startsWith(".sokami-tmp-"));
+          assert.ok(staged);
+          assert.equal(readFileSync(join(dir, staged), "utf8"), "draft");
+          writeFileSync(file, "external save");
+          throw Object.assign(new Error("conflict"), { code: "EBUSY" });
+        },
+      }),
+      /conflict/,
+    );
+    assert.equal(checks, 1);
+    assert.equal(readFileSync(file, "utf8"), "external save");
+    assert.deepEqual(readdirSync(dir), ["file"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

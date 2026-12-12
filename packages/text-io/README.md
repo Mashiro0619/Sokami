@@ -14,4 +14,4 @@
 - `pathKey(targetPath, platform?)` / `canonicalPathKey(targetPath)` / `isWithinPath(target, root, options?)`：跨平台路径比较与包含判断——Windows 下统一 `/`、解包 `\\?\` 与 `\\?\UNC\` 扩展长度前缀（保留 `Volume{...}` 与 `\\.\` 设备路径）、保留盘符根 `c:/`、拒判空串与裸 `//` 并转小写；POSIX 下保留文件名中的字面 `\` 并折叠纯斜杠根为 `/`；`canonicalPathKey` 对不存在目标向上追溯最近存在祖先做 `realpathSync.native`；`isWithinPath` 在非 `canonicalize` 模式下先 `normalize` 消解 `..`。
 - `slicePrefixSafe(text, maxLen)` / `sliceSuffixSafe(text, maxLen)`：不切裂 UTF-16 代理对的前/后缀安全截断（`Math.floor` 归整并对 `NaN` / `<= 0` 返回空串）。
 
-`atomicWriteBytes` 的 `createOnly` 模式用同目录临时文件和硬链接发布完整内容。目标已出现或文件系统不支持硬链接时返回失败，保留已有文件。
+`atomicWriteBytes` 和 `atomicWriteUtf8` 的 `createOnly` 模式用同目录临时文件和硬链接发布完整内容。目标已出现或文件系统不支持硬链接时返回失败，保留已有文件。`beforePublish` 在临时文件就绪后、每次发布前执行，包括 Windows 重试。调用方在这里校验目标路径和版本，校验失败即中止。进程内写锁无法约束外部编辑器，版本检查和系统重命名之间仍有竞争窗口。

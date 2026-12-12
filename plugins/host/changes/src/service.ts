@@ -992,53 +992,23 @@ export class ChangesService extends Service {
                 });
                 continue;
               }
-              let targetExists = false;
-              try {
-                const liveInfo = await lstat(row.path);
-                if (liveInfo.isSymbolicLink() || !liveInfo.isFile()) {
-                  results.push({
-                    path: row.path,
-                    display: row.display,
-                    outcome: "conflict",
-                    reason: liveInfo.isSymbolicLink() ? "path is a symbolic link" : "path is no longer a regular file",
-                  });
-                  continue;
-                }
-                targetExists = true;
-              } catch (error) {
-                if (!isMissingFsError(error)) {
-                  results.push({
-                    path: row.path,
-                    display: row.display,
-                    outcome: "conflict",
-                    reason: "unable to inspect target path",
-                  });
-                  continue;
-                }
-              }
-
-              if (this.deps.sessions.isRunning(sessionId)) {
-                throw new SokamiError(ChangesErrorCode.turnRunning, "cannot undo or redo while a turn is running", {
-                  details: { sessionId, turnId },
-                });
-              }
-
-              try {
+              const expectedHash = diskBuf === null ? null : sha256Hex(diskBuf);
+              const verifyBeforePublish = async () => {
+                const currentBoundary = await verifyUndoBoundary(row, recordedTurnCwd);
+                if (!currentBoundary.ok) throw new Error(currentBoundary.reason);
                 const disk = await readVersion(row.path, this.maxFileBytes);
-                if (disk.hash !== (diskBuf === null ? null : sha256Hex(diskBuf))) {
-                  results.push({
-                    path: row.path,
-                    display: row.display,
-                    outcome: "conflict",
-                    reason: "file changed before write",
-                  });
-                  continue;
-                }
+                if (disk.hash !== expectedHash) throw new Error("file changed before write");
                 if (recoveryId && hasConflict) this.deps.store.restore.markAttempt(recoveryId, row.path);
+              };
+              try {
                 if (targetBytes === null) {
-                  if (targetExists) await unlink(row.path);
+                  await verifyBeforePublish();
+                  if (diskBuf !== null) await unlink(row.path);
                 } else {
-                  await atomicWriteBytes(row.path, targetBytes);
+                  await atomicWriteBytes(row.path, targetBytes, {
+                    createOnly: diskBuf === null,
+                    beforePublish: verifyBeforePublish,
+                  });
                 }
               } catch (error) {
                 results.push({

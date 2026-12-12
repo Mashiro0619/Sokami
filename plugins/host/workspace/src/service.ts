@@ -493,15 +493,39 @@ export class WorkspaceService extends Service {
             },
           );
         }
-        await atomicWriteBytes(target.realPath, encodedBytes, { createOnly: options.version.kind === "missing" }).catch(
-          (error: unknown) => {
-            const reason = fileWriteIssue(error);
-            throw new SokamiError(WorkspaceErrorCode.ioFailed, `Failed to write "${relPath}"`, {
-              cause: error,
-              ...(reason ? { details: { reason } } : {}),
-            });
-          },
-        );
+        // Another editor may publish while the sibling temporary file is being written or
+        // while a Windows rename is blocked. A fresh pass returns the normal conflict payload.
+        const externalChange = new Error("File changed during save");
+        try {
+          await atomicWriteBytes(target.realPath, encodedBytes, {
+            createOnly: options.version.kind === "missing",
+            beforePublish: async () => {
+              const latest = this.resolveInsideProject(projectId, relPath, sessionId, { allowCreate: true });
+              if (toLockKey(toForwardSlashes(latest.realPath)) !== toLockKey(canonicalPath)) {
+                throw new SokamiError(WorkspaceErrorCode.targetChanged, "The workspace or file path has changed");
+              }
+              if (options.version.kind === "missing") {
+                if (latest.exists) throw externalChange;
+                return;
+              }
+              if (!latest.exists) throw externalChange;
+              const current = await readBoundedRegularFile(latest.realPath, relPath, this.maxReadBytes);
+              if (current.tooLarge || sha256Hex(current.bytes) !== options.version.hash) throw externalChange;
+            },
+          });
+        } catch (error) {
+          if (
+            error === externalChange ||
+            (options.version.kind === "missing" && (error as NodeJS.ErrnoException).code === "EEXIST")
+          )
+            return null;
+          if (error instanceof SokamiError) throw error;
+          const reason = fileWriteIssue(error);
+          throw new SokamiError(WorkspaceErrorCode.ioFailed, `Failed to write "${relPath}"`, {
+            cause: error,
+            ...(reason ? { details: { reason } } : {}),
+          });
+        }
         if (options.version.kind === "missing" || /(?:^|\/)(?:\.gitignore|\.ignore|\.rgignore)$/.test(target.relPath))
           this.index.invalidate({ root: target.realRoot });
         const afterInfo = await lstat(target.realPath).catch(() => null);
