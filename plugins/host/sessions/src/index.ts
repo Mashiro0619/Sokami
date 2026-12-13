@@ -397,6 +397,25 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     now: Date.now,
   });
   sessionsRef = sessions;
+  ctx.on("git/collectWorktreeUsage", (report) => {
+    const active = new Set(sessions.listRunningSessionIds());
+    const bindings = store.worktreeSummaries();
+    for (const id of active) {
+      const summary = store.summary(id);
+      if (summary && !summary.worktree) bindings.push(summary);
+    }
+    for (const binding of bindings) {
+      const id = binding.sessionId;
+      report(binding.worktree?.path ?? sessions.resolveCwd(id), {
+        kind: "session",
+        id,
+        title: binding.title,
+        running: active.has(id),
+        inherited: binding.worktree?.inherited === true,
+        ...(binding.parentSessionId ? { parent: binding.parentSessionId } : {}),
+      });
+    }
+  });
   ctx.on("git/prepareWorktreeRemoval", ({ projectId, path, ownerSessionId, block, onRelease }) => {
     onRelease(sessions.reserveWorktreeRemoval(projectId, path, ownerSessionId, block));
   });

@@ -58,6 +58,23 @@ describe("host-git managed worktrees", () => {
       assert.match(created.branch, /^sokami\/feature-x-/);
       assert.ok(existsSync(created.path));
 
+      const stopReporting = ctx.on("git/collectWorktreeUsage", (report) => {
+        report(join(created.path, "src"), { kind: "terminal", id: "pty", title: "shell" });
+        report(`${created.path}-sibling`, { kind: "editor", id: "hidden", path: "outside" });
+        report(repo, { kind: "project", id: projectId, title: "repo" });
+      });
+      const snapshot = await service.worktrees(projectId, true);
+      assert.deepEqual(
+        snapshot.find((tree) => tree.main)?.usage?.map((item) => item.id),
+        [projectId],
+      );
+      assert.deepEqual(
+        snapshot.find((tree) => !tree.main)?.usage?.map((item) => item.id),
+        ["pty"],
+      );
+      assert.ok((await service.worktrees(projectId)).every((tree) => tree.usage === undefined));
+      stopReporting();
+
       // Forced removal must never release a live workspace holder.
       const released: boolean[] = [];
       const off = ctx.on("git/prepareWorktreeRemoval", ({ contains, block, onRelease }) => {

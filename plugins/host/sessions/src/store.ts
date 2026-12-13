@@ -118,6 +118,7 @@ export interface SessionStore {
   summary(sessionId: SessionId): SummaryState | undefined;
   requireSummary(sessionId: SessionId): SummaryState;
   summaries(): SummaryState[];
+  worktreeSummaries(): SummaryState[];
   recoveryCandidates(): SummaryState[];
   recoveryEvents(sessionId: SessionId, turnId: TurnId | null): SessionEvent[];
   remove(sessionId: SessionId): void;
@@ -409,6 +410,9 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
   const deleteEvents = storage.prepare("DELETE FROM sessions_event WHERE session_id = ?");
   const selectSummary = storage.prepare(`SELECT ${SUMMARY_COLUMNS} FROM sessions_summary WHERE session_id = ?`);
   const selectSummaries = storage.prepare(`SELECT ${SUMMARY_COLUMNS} FROM sessions_summary`);
+  const selectWorktreeSummaries = storage.prepare(
+    `SELECT ${SUMMARY_COLUMNS} FROM sessions_summary WHERE worktree_id IS NOT NULL AND worktree_path IS NOT NULL ORDER BY worktree_id`,
+  );
   const recoveryCandidates = storage.prepare(`SELECT ${SUMMARY_COLUMNS} FROM sessions_summary WHERE session_id IN (
     SELECT session_id FROM sessions_summary WHERE last_turn_status = 'running'
     UNION SELECT session_id FROM sessions_queued_message WHERE paused = 0
@@ -753,6 +757,7 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
       return state;
     },
     summaries: () => selectSummaries.all().map(toSummary),
+    worktreeSummaries: () => selectWorktreeSummaries.all().map(toSummary),
     recoveryCandidates: () => recoveryCandidates.all().map(toSummary),
     recoveryEvents: (sessionId, turnId) =>
       recoveryEvents.all(sessionId, sessionId, turnId, sessionId).map((row) => decode(sessionId, row)),

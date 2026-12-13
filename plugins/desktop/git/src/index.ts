@@ -127,7 +127,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
             ...target,
           })
         ).output,
-      worktrees: async (projectId) => (await host.request("git/worktrees", { projectId })).worktrees,
+      worktrees: async (projectId, includeUsage) =>
+        (await host.request("git/worktrees", { projectId, includeUsage })).worktrees,
       createWorktree: (projectId, input) => host.request("git/createWorktree", { projectId, ...input }),
       removeWorktree: async (projectId, path, force) => {
         const result = await host.request("git/removeWorktree", {

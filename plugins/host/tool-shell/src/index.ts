@@ -68,6 +68,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     warn: (message, fields) => ctx.logger.warn(message, fields),
   });
 
+  ctx.on("git/collectWorktreeUsage", (report) => {
+    for (const job of jobs.active()) {
+      if (job.status === "running") report(job.cwd, { kind: "job", id: job.id, sessionId: job.sessionId });
+    }
+  });
   ctx.on("git/prepareWorktreeRemoval", ({ contains, block, onCheck }) => {
     onCheck(() => {
       for (const job of jobs.active()) {

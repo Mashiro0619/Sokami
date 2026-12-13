@@ -8,6 +8,7 @@ import type {} from "@sokami/host-projects";
 import type {} from "@sokami/host-rpc";
 import type {} from "@sokami/host-settings";
 import { z } from "zod";
+import type { WorktreeOccupant } from "./protocol.ts";
 import { GitService } from "./service.ts";
 
 export type { GitService } from "./service.ts";
@@ -17,6 +18,7 @@ declare module "@deepseek-ai/cordis" {
     git: GitService;
   }
   interface Events {
+    "git/collectWorktreeUsage"(report: (cwd: string, occupant: WorktreeOccupant) => void): void;
     /** Every registered occupant can veto removal, including forced cleanup. */
     "git/prepareWorktreeRemoval"(request: {
       readonly projectId: ProjectId;
@@ -111,6 +113,7 @@ const pushSchema: z.ZodType<ParamsOf<"git/push">> = z.strictObject({
 
 const worktreesOnlySchema: z.ZodType<ParamsOf<"git/worktrees">> = z.strictObject({
   projectId: projectIdSchema,
+  includeUsage: z.boolean().exactOptional(),
 });
 
 const createWorktreeSchema: z.ZodType<ParamsOf<"git/createWorktree">> = z.strictObject({
@@ -169,6 +172,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     },
   });
 
+  ctx.on("git/collectWorktreeUsage", (report) => {
+    for (const project of ctx.projects.list())
+      report(project.path, { kind: "project", id: project.id, title: project.name });
+  });
   ctx.on("git/prepareWorktreeRemoval", ({ contains, block }) => {
     for (const project of ctx.projects.list())
       if (contains(project.path)) block(`project ${project.name} (${project.id})`);
@@ -284,7 +291,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
   ctx.rpc.method("git/worktrees", {
     params: worktreesOnlySchema,
-    handler: async ({ projectId }) => ({ worktrees: await service.worktrees(projectId) }),
+    handler: async ({ projectId, includeUsage }) => ({ worktrees: await service.worktrees(projectId, includeUsage) }),
   });
   ctx.rpc.method("git/createWorktree", {
     params: createWorktreeSchema,

@@ -71,7 +71,14 @@ export interface GitBranchesResult {
   readonly branches: readonly GitBranchInfo[];
 }
 
+export type WorktreeOccupant =
+  | { kind: "project" | "terminal"; id: string; title: string }
+  | { kind: "job"; id: string; sessionId: SessionId }
+  | { kind: "editor" | "offline" | "recovery"; id: string; path: string }
+  | { kind: "session"; id: SessionId; title: string; running: boolean; inherited: boolean; parent?: SessionId };
+
 export interface GitWorktreeInfo {
+  readonly usage?: readonly WorktreeOccupant[];
   readonly path: string;
   readonly head: string;
   readonly branch: string | null;
@@ -185,7 +192,10 @@ declare module "@sokami/contracts" {
     "git/fetch": { params: { projectId: ProjectId; cwd?: string }; result: { output: string } };
     "git/pull": { params: { projectId: ProjectId; cwd?: string }; result: { output: string } };
     "git/push": { params: { projectId: ProjectId; setUpstream?: boolean; cwd?: string }; result: { output: string } };
-    "git/worktrees": { params: { projectId: ProjectId }; result: { worktrees: readonly GitWorktreeInfo[] } };
+    "git/worktrees": {
+      params: { projectId: ProjectId; includeUsage?: boolean };
+      result: { worktrees: readonly GitWorktreeInfo[] };
+    };
     "git/createWorktree": {
       params: {
         projectId: ProjectId;

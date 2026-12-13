@@ -1,5 +1,7 @@
 # @sokami/host-sessions
 
+`git/collectWorktreeUsage` 按工作树绑定和实际运行中的会话报告占用，保留借用关系和父会话标识。只查摘要与运行表，不回放历史。
+
 工作树绑定来自 `session.created` 与 `session.meta_updated`。迁移 `0008` 从会话事件复原摘要里的借用标识。缺少可核实记录或所有者冲突时只保留使用权。普通分叉默认借用来源当前绑定的工作树，即便所选历史轮次的目录不同。桌面还可传 `workspace: "project"` 或同项目已绑定工作树的会话 ID，远程分叉只能继承。文件不会随历史分叉复制。
 
 工作树清理期间禁止在该工作树发起轮次、绑定、分叉和删除。仅所有者可发起清理，借用会话可由本地请求携带 `worktree: null` 与匹配的 `expectedWorktreeId` 解除自身绑定。

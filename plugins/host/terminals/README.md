@@ -1,5 +1,7 @@
 # @sokami/host-terminals
 
+`git/collectWorktreeUsage` 按工作目录报告尚未退出的交互终端，查看占用不会关闭或锁定终端。
+
 工作树清理前，仍在其目录内运行的终端会报告占用。清理持锁期间暂停在该目录创建终端。
 
 内置交互式多标签 PTY 终端服务，基于 `node-pty@1.1.0`（Windows ConPTY DLL）与 `@xterm/headless` + `@xterm/addon-serialize` 快照重连。

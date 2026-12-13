@@ -1,5 +1,7 @@
 # @sokami/host-tool-shell
 
+`git/collectWorktreeUsage` 报告运行中的后台任务、所属会话和工作目录。
+
 处理 `git/prepareWorktreeRemoval` 时，工作目录位于目标树内的运行中后台任务会返回任务和会话标识，任务结束前禁止移除。
 
 后台命令通过 `registerExecutionProvider` 向 [Host 执行协调](../sessions/README.md#执行协调)登记。总览停止会等待对应命令退出，保留已结束任务的输出供查看。

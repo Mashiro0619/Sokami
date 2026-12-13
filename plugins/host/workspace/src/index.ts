@@ -168,6 +168,9 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     claims.disconnect(connection);
     void watcher.disconnect(connection);
   });
+  ctx.on("git/collectWorktreeUsage", (report) => {
+    for (const entry of claims.entries()) report(entry.path, entry);
+  });
   ctx.on("git/prepareWorktreeRemoval", ({ contains, block, onCheck }) => {
     onCheck(() => {
       for (const reason of claims.blockers(contains)) block(reason);

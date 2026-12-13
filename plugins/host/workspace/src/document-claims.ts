@@ -26,15 +26,22 @@ export class DocumentClaims {
     return false;
   }
 
+  *entries() {
+    for (const [id, window] of this.windows) {
+      const kind = window.recovery
+        ? ("recovery" as const)
+        : window.connection === null
+          ? ("offline" as const)
+          : ("editor" as const);
+      for (const path of window.paths) yield { kind, id, path };
+    }
+  }
+
   blockers(contains: (path: string) => boolean) {
     const found: string[] = [];
-    for (const window of this.windows.values()) {
-      const state = window.recovery
-        ? "pending recovery"
-        : window.connection === null
-          ? "offline editor"
-          : "unsaved editor";
-      for (const path of window.paths) if (contains(path)) found.push(`${state} (${path})`);
+    for (const { kind, path } of this.entries()) {
+      const state = kind === "recovery" ? "pending recovery" : kind === "offline" ? "offline editor" : "unsaved editor";
+      if (contains(path)) found.push(`${state} (${path})`);
     }
     return found;
   }

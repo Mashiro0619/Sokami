@@ -29,6 +29,7 @@ import {
   type ManagedWorktreeCreateResult,
   type ManagedWorktreeInspectResult,
   type ManagedWorktreeIntegrateResult,
+  type WorktreeOccupant,
   type WorktreeRemoval,
 } from "./protocol.ts";
 import { runGit } from "./runner.ts";
@@ -1027,13 +1028,45 @@ export class GitService extends Service {
     });
   }
 
-  async worktrees(projectId: ProjectId): Promise<GitWorktreeInfo[]> {
+  async worktrees(projectId: ProjectId, includeUsage = false): Promise<GitWorktreeInfo[]> {
     const root = await this.requireRepoRoot(projectId);
     const res = await runGit(["worktree", "list", "--porcelain"], { cwd: root, readOnly: true });
     if (res.code !== 0) {
       throw new SokamiError(GitErrorCode.commandFailed, cleanGitErr(res.stderr, "git worktree list failed"));
     }
-    return parseWorktreeListPorcelain(res.stdout);
+    const trees = parseWorktreeListPorcelain(res.stdout);
+    if (!includeUsage) return trees;
+    const reports = new Map<string, WorktreeOccupant[]>();
+    await this.ctx.parallel("git/collectWorktreeUsage", (path, occupant) => {
+      const entries = reports.get(path) ?? [];
+      entries.push(occupant);
+      reports.set(path, entries);
+    });
+    // Avoid blocking the Host on a realpathSync per open document. A pending
+    // recovery can refer to a file that no longer exists.
+    const paths = [...new Set([...trees.map((tree) => tree.path), ...reports.keys()])];
+    const keys = new Map<string, string>();
+    for (let i = 0; i < paths.length; i += 16) {
+      await Promise.all(
+        paths.slice(i, i + 16).map(async (path) => {
+          const actual = await realpath(path).catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+            return resolve(path);
+          });
+          const key = actual.replaceAll("\\", "/").replace(/\/+$/, "");
+          keys.set(path, process.platform === "win32" ? key.toLowerCase() : key);
+        }),
+      );
+    }
+    const roots = trees.map((tree) => ({ tree, key: keys.get(tree.path) ?? "", usage: [] as WorktreeOccupant[] }));
+    const longestFirst = [...roots].sort((a, b) => b.key.length - a.key.length);
+    for (const [path, entries] of reports) {
+      const key = keys.get(path);
+      if (key === undefined) continue;
+      const match = longestFirst.find((root) => key === root.key || key.startsWith(`${root.key}/`));
+      if (match) for (const item of entries) match.usage.push(item);
+    }
+    return roots.map(({ tree, usage }) => ({ ...tree, usage }));
   }
 
   async createWorktree(

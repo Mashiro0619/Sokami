@@ -16,6 +16,7 @@ import type { Source } from "@sokami/store";
 import { Badge } from "@sokami/ui-desktop/components/badge";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { ButtonGroup } from "@sokami/ui-desktop/components/button-group";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@sokami/ui-desktop/components/collapsible";
 import {
   Combobox,
   ComboboxContent,
@@ -120,7 +121,7 @@ export interface GitPanelActions {
   fetch(projectId: ProjectId): Promise<string>;
   pull(projectId: ProjectId): Promise<string>;
   push(projectId: ProjectId, setUpstream?: boolean): Promise<string>;
-  worktrees(projectId: ProjectId): Promise<readonly GitWorktreeInfo[]>;
+  worktrees(projectId: ProjectId, includeUsage: boolean): Promise<readonly GitWorktreeInfo[]>;
   createWorktree(
     projectId: ProjectId,
     input: { path: string; branch: string; createBranch?: boolean; registerAsProject?: boolean },
@@ -352,6 +353,39 @@ function GitChangedFiles({
   );
 }
 
+function WorktreeUsage({ usage, t }: { usage: GitWorktreeInfo["usage"]; t: Translate }) {
+  if (!usage) return <p className="text-muted-foreground">{t("git.usage.unknown")}</p>;
+  if (!usage.length) return <p className="text-muted-foreground">{t("git.usage.none")}</p>;
+  return (
+    <Collapsible>
+      <CollapsibleTrigger className="min-h-6 cursor-pointer text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+        {t("git.usage.show", { count: usage.length })}
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <ul className="max-h-56 divide-y overflow-y-auto">
+          {usage.map((item) => (
+            <li
+              className="py-1 wrap-anywhere"
+              key={JSON.stringify([item.kind, item.id, "path" in item ? item.path : null])}
+            >
+              <span className="font-medium">{t(`git.usage.${item.kind}`)}</span>
+              {"title" in item ? ` · ${item.title}` : null}
+              {item.kind === "session" && item.running ? ` · ${t("git.usage.running")}` : null}
+              {item.kind === "session" && item.inherited ? ` · ${t("git.usage.inherited")}` : null}
+              {"path" in item ? <div className="font-mono">{item.path}</div> : null}
+              <div className="select-text font-mono text-muted-foreground">
+                {item.id}
+                {item.kind === "job" ? ` · ${item.sessionId}` : null}
+                {item.kind === "session" && item.parent ? ` · ${t("git.usage.parent", { id: item.parent })}` : null}
+              </div>
+            </li>
+          ))}
+        </ul>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
 export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPanelTabProps) {
   const { connectionSource, refreshVersionsSource, t, actionsFor } = deps;
   const worktree = scope.workspacePath === scope.projectPath ? null : scope.workspacePath;
@@ -376,6 +410,7 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
   const [status, setStatus] = useState<GitStatusResult | null>(null);
   const [branchesData, setBranchesData] = useState<GitBranchesResult | null>(null);
   const [worktreesList, setWorktreesList] = useState<readonly GitWorktreeInfo[]>([]);
+  const [usageStatus, setUsageStatus] = useState<"loading" | "ready" | "unknown">("loading");
   const [selectedFile, setSelectedFile] = useState<SelectedGitFile | null>(null);
   const [diffResult, setDiffResult] = useState<GitDiffResult | null>(null);
   const [diffError, setDiffError] = useState<string | null>(null);
@@ -514,22 +549,28 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
       current = false;
     };
   }, [branchSignal, active, connected, projectId, repoRoot, actions, t]);
+  const includeUsage = subView === "worktrees";
   useEffect(() => {
     if (!connected || !active || !repoRoot || !projectId) return;
     void worktreeSignal;
     let current = true;
+    if (includeUsage) setUsageStatus("loading");
     void actions
-      .worktrees(projectId)
+      .worktrees(projectId, includeUsage)
       .then((data) => {
-        if (current) setWorktreesList(data);
+        if (!current) return;
+        setWorktreesList(data);
+        setUsageStatus(includeUsage ? "ready" : "unknown");
       })
       .catch((error) => {
-        if (current) toast.error(formatGitError(t, error));
+        if (!current) return;
+        setUsageStatus("unknown");
+        toast.error(formatGitError(t, error));
       });
     return () => {
       current = false;
     };
-  }, [worktreeSignal, active, connected, projectId, repoRoot, actions, t]);
+  }, [worktreeSignal, active, connected, projectId, repoRoot, actions, t, includeUsage]);
 
   // A switch invalidates pending reads, while updates to one target share a single trailing read.
   const diffTarget = useMemo(
@@ -1320,7 +1361,11 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
             </Button>
           </div>
 
-          {worktreesList.length === 0 ? (
+          {!connected || usageStatus !== "ready" ? (
+            <p role="status" className="text-xs text-muted-foreground">
+              {t(connected && usageStatus === "loading" ? "git.usage.loading" : "git.usage.unknown")}
+            </p>
+          ) : worktreesList.length === 0 ? (
             <Empty className="border-0 py-6">
               <EmptyHeader>
                 <EmptyDescription className="text-xs">{t("git.worktree.empty")}</EmptyDescription>
@@ -1343,6 +1388,7 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
                       {wt.locked ? <Badge variant="outline">{t("git.worktree.lockedBadge")}</Badge> : null}
                     </div>
                     <p className="truncate font-mono text-xs text-muted-foreground">{wt.path}</p>
+                    <WorktreeUsage usage={wt.usage} t={t} />
                   </div>
                   {!wt.main ? (
                     <Button

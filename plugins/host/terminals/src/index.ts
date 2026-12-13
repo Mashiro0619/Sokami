@@ -149,6 +149,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   ctx.effect(() => () => service.disposeAll());
 
+  ctx.on("git/collectWorktreeUsage", (report) => {
+    for (const terminal of service.list()) {
+      if (terminal.status !== "exited")
+        report(terminal.cwd, { kind: "terminal", id: terminal.id, title: terminal.title });
+    }
+  });
   ctx.on("git/prepareWorktreeRemoval", ({ contains, block, onRelease }) => {
     for (const terminal of service.list()) {
       if (terminal.status !== "exited" && contains(terminal.cwd)) block(`terminal ${terminal.id} (${terminal.title})`);
