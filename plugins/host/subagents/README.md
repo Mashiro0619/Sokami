@@ -16,6 +16,8 @@ Sokami 的异步并行子 Agent 编排引擎与托管 Worktree 隔离会话服�
 
 `subagents/stopAll` 按父会话收集普通子 Agent 及其后代，由 [Host 执行协调](../sessions/README.md#执行协调)停止这些会话拥有的任务。每项独立返回退出结果。父轮保留，Swarm 成员由团队入口或总览管理。
 
+子 Agent 的待投递结果属于接收它的父会话。总览「停止全部」或停止父会话的执行任务时，已排队和已进入父轮缓冲但尚未提交的唤醒按 `job` 暂停。回执原文和 `parent_interrupted` 标记一起保留，重启后仍需在子 Agent 面板显式重投。停止之后新到的结果和手动重投的结果不受原停止请求影响。
+
 ## 核心设计
 
 - **一等子会话模型**：每个子 Agent 都是一个完整的 Sokami 子会话（`kind: "subagent"`、`parentSessionId`、`agentRole`、`delegationDepth`），独立拥有模型、思考等级、权限上限与可选的托管 Git Worktree。

@@ -286,6 +286,10 @@ export class SubagentService extends Service {
     this.mailbox.hydratePersistedPending();
   }
 
+  pendingExecutions() {
+    return this.mailbox.pendingExecutions();
+  }
+
   private isSessionRunning(sessionId: SessionId): boolean {
     if (this.deps.sessions.isRunning !== undefined) {
       return this.deps.sessions.isRunning(sessionId);

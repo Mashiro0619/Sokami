@@ -2,6 +2,7 @@
 // or coalesces a bounded-debounce wakeup turn when parent is idle (skipping receipts already consumed by `wait_agents`).
 
 import type { SessionId, TurnId } from "@sokami/contracts";
+import type { ExecutionTarget } from "@sokami/host-sessions";
 import type { InterruptReason } from "@sokami/host-sessions/protocol";
 
 export interface SubagentCompletionReceipt {
@@ -144,6 +145,39 @@ export class SubagentMailbox {
     return `${childSessionId}:${turnId}`;
   }
 
+  /** A pending receipt can start a new parent turn even when neither session is currently running. */
+  pendingExecutions(): ExecutionTarget[] {
+    const targets: ExecutionTarget[] = [];
+    const add = (receipt: SubagentCompletionReceipt) => {
+      if (receipt.status === "interrupted" || !this.pending(receipt)) return;
+      const { parentSessionId, childSessionId, turnId } = receipt;
+      const key = this.receiptKey(childSessionId, turnId);
+      targets.push({
+        sessionId: parentSessionId,
+        kind: "job",
+        id: `subagent-wakeup/${key}`,
+        stop: async () => {
+          // A retry uses the same durable key but a fresh delivery object. Never cancel it on an old stop.
+          const list = this.pendingByParent.get(parentSessionId);
+          const index = list?.indexOf(receipt) ?? -1;
+          if (index < 0 && this.buffered.get(key) !== receipt) return false;
+          if (!this.pending(receipt)) return false;
+          this.park(receipt, "parent_interrupted");
+          if (this.buffered.get(key) === receipt) this.buffered.delete(key);
+          if (this.queued.get(childSessionId) === receipt) this.queued.delete(childSessionId);
+          if (list && index >= 0) {
+            list.splice(index, 1);
+            if (!list.length) this.clearParent(parentSessionId);
+          }
+          return true;
+        },
+      });
+    };
+    for (const list of this.pendingByParent.values()) for (const receipt of list) add(receipt);
+    for (const receipt of this.buffered.values()) add(receipt);
+    return targets;
+  }
+
   /** True if this child turn's completion receipt was already delivered into parent context. */
   wasDelivered(childSessionId: SessionId, turnId: TurnId): boolean {
     return (
@@ -189,7 +223,7 @@ export class SubagentMailbox {
     const key = this.receiptKey(r.childSessionId, r.turnId);
     if (this.buffered.has(key)) return true;
     const accepted = this.deps.deliverWhileRunning(r.parentSessionId, formatReceiptsForParent([r]), {
-      isPending: () => this.buffered.has(key) && this.pending(r),
+      isPending: () => this.buffered.get(key) === r && this.pending(r),
       onPersist: () => this.acknowledge(r),
     });
     if (accepted === "buffered") this.buffered.set(key, r);
@@ -250,6 +284,8 @@ export class SubagentMailbox {
   }
 
   enqueue(receipt: SubagentCompletionReceipt, defer = false, waiting = false): void {
+    const key = this.receiptKey(receipt.childSessionId, receipt.turnId);
+    if (this.failed.has(key) || this.buffered.has(key)) return;
     if (!this.pending(receipt) || !this.deps.parentExists(receipt.parentSessionId)) return;
     const running = this.deps.isParentRunning(receipt.parentSessionId);
     if (!running && receipt.status === "interrupted") return;

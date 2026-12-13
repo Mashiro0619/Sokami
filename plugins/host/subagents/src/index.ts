@@ -111,6 +111,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.on("host/ready", () => {
     service.replayPendingOutbox();
   });
+  ctx.effect(() => ctx.sessions.registerExecutionProvider(() => service.pendingExecutions()));
 
   ctx.tools.registerDynamicProvider((scope) => service.buildToolsForSession(scope));
   ctx.tools.addPreGuardHook(({ tool, ctx: execCtx }) => {

@@ -434,6 +434,64 @@ describe("host-subagents", () => {
     }
   });
 
+  it("only pauses captured wakeups, including during retry of the same receipt", async () => {
+    const parentSessionId = newId("ses"),
+      childSessionId = newId("ses");
+    const receipt = {
+      parentSessionId,
+      childSessionId,
+      turnId: newId("trn"),
+      role: "dev",
+      status: "completed" as const,
+      summaryText: "old content",
+      completedAt: 10,
+    };
+    const deliveries: string[] = [];
+    const callbacks: { isPending(): boolean; onPersist(): void }[] = [];
+    let running = false;
+    const mailbox = new SubagentMailbox({
+      isParentRunning: () => running,
+      parentExists: () => true,
+      coalesceMs: 5,
+      deliverIdleWakeup: (_id, text) => {
+        deliveries.push(text);
+        return true;
+      },
+      deliverWhileRunning: (_id, _text, delivery) => {
+        callbacks.push(delivery);
+        return "buffered";
+      },
+    });
+    try {
+      mailbox.enqueue(receipt, true);
+      const [pending] = mailbox.pendingExecutions();
+      assert.ok(pending && pending.sessionId === parentSessionId && pending.kind === "job");
+      mailbox.enqueue({ ...receipt, turnId: newId("trn"), summaryText: "fresh content" });
+      assert.equal(await pending.stop(), true);
+      mailbox.supersedeQueued(childSessionId);
+      mailbox.enqueue(receipt);
+      assert.equal(mailbox.pendingExecutions().length, 1);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal(deliveries.length, 1);
+      assert.match(deliveries[0] ?? "", /fresh content/);
+      assert.doesNotMatch(deliveries[0] ?? "", /old content/);
+      running = true;
+      assert.equal(mailbox.retry(childSessionId), 1);
+      assert.equal(await pending.stop(), false);
+      const [buffered] = mailbox.pendingExecutions();
+      assert.ok(buffered && callbacks[0]?.isPending());
+      assert.equal(await buffered.stop(), true);
+      assert.equal(mailbox.retry(childSessionId), 1);
+      assert.equal(await buffered.stop(), false);
+      assert.equal(callbacks[0]?.isPending(), false);
+      assert.equal(callbacks[1]?.isPending(), true);
+      callbacks[1]?.onPersist();
+      assert.equal(mailbox.pendingExecutions().length, 0);
+    } finally {
+      mailbox.dispose();
+    }
+  });
+
   it("keeps buffered receipts until durable acknowledgement and parks failed parent deliveries for retry", async () => {
     const parentSessionId = newId("ses"),
       childSessionId = newId("ses");
@@ -1299,6 +1357,13 @@ describe("host-subagents", () => {
       getRpc: () => undefined,
     });
 
+    // A paused receipt must survive restart without being automatically delivered alongside newer results.
+    const pausedId = newId("trn");
+    svc1.handleTurnCompleted(childSummary, "completed", pausedId, false);
+    const [target] = svc1.pendingExecutions();
+    assert.ok(target);
+    assert.equal(await target.stop(), true);
+    assert.equal(svc1.pendingExecutions().length, 0);
     // Enqueue completion receipt and dispose immediately BEFORE the 250ms coalesce window fires.
     svc1.handleTurnCompleted(childSummary, "completed", childTurnId, false);
     assert.equal(firstWakeups.length, 0);
@@ -1320,11 +1385,18 @@ describe("host-subagents", () => {
       await new Promise((r) => setTimeout(r, 80));
       assert.equal(replayedWakeups.length, 1);
       assert.match(replayedWakeups[0] ?? "", /Durable receipt payload/);
+      assert.ok(!replayedWakeups[0]?.includes(pausedId));
+      assert.equal(svc2.listSubagents(parentId)[0]?.deliveryFailure, "parent_interrupted");
 
       // Re-delivering the exact same turnId is deduplicated via persisted `delivered` state!
       svc2.handleTurnCompleted(childSummary, "completed", childTurnId, false);
       await new Promise((r) => setTimeout(r, 40));
       assert.equal(replayedWakeups.length, 1);
+      assert.equal(svc2.retryDelivery(childId), 1);
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(replayedWakeups.length, 2);
+      assert.ok(replayedWakeups[1]?.includes(pausedId));
+      assert.equal(svc2.retryDelivery(childId), 0);
     } finally {
       svc2.dispose();
     }
