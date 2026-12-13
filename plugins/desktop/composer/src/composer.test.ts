@@ -107,6 +107,11 @@ function setup() {
   const sent: { method: string; params: unknown }[] = [];
   const warnings: { message: string; fields: Record<string, unknown> }[] = [];
   const opened: SessionId[] = [];
+  const timed: [SessionId, TurnId][] = [];
+  const beginReply = mock.fn(() => ({
+    confirm: (sessionId: SessionId, turnId: TurnId) => timed.push([sessionId, turnId]),
+    cancel: () => {},
+  }));
   const store = createComposerViewStore();
   const env = {
     current: newState() as CurrentState,
@@ -137,6 +142,7 @@ function setup() {
   });
   let place: Target | null = null;
   const flow = createComposerFlow({
+    beginReply,
     request,
     store,
     drafts,
@@ -180,7 +186,24 @@ function setup() {
     assert.ok(env.current.current !== null);
     drafts.change(env.current.current, text, false);
   };
-  return { store, drafts, flow, env, pending, sent, warnings, opened, go, take, settle, enter, placeOf, type };
+  return {
+    store,
+    drafts,
+    flow,
+    env,
+    pending,
+    sent,
+    warnings,
+    opened,
+    go,
+    take,
+    settle,
+    enter,
+    placeOf,
+    type,
+    beginReply,
+    timed,
+  };
 }
 
 function input(change: Partial<SendStateInput> = {}): SendStateInput {
@@ -528,8 +551,10 @@ test("sending in a session: accepted, the text and the draft are cleared and the
   const start = h.take("turn/start");
   assert.deepEqual(withoutId(start.params), { sessionId, input: { text: "  the question" } });
   assert.equal(h.pending.length, 0, "the scheduled draft save was cancelled");
-  start.resolve({ turnId: newId("trn") });
+  const turnId = newId("trn");
+  start.resolve({ turnId });
   await sending;
+  assert.deepEqual(h.timed, [[sessionId, turnId]]);
 
   assert.equal(h.placeOf(target)?.text, "");
   assert.equal(h.placeOf(target)?.sending, false);
@@ -585,8 +610,10 @@ test("sending from a new-session place creates the session with the default sele
   });
   assert.equal(h.placeOf(origin)?.text, "first message");
   assert.equal(h.placeOf(origin)?.sending, true);
-  first.resolve({ session: { id: sessionId }, turnId: newId("trn") });
+  const turnId = newId("trn");
+  first.resolve({ session: { id: sessionId }, turnId });
   await sending;
+  assert.deepEqual(h.timed, [[sessionId, turnId]]);
   assert.deepEqual(h.opened, [sessionId]);
   assert.deepEqual(h.env.current.current, session);
   assert.equal(h.placeOf(origin)?.text, "");
@@ -629,6 +656,7 @@ test("a lost first reply is confirmed after reconnect without resending or clear
   const sessionId = newId("ses");
   check.resolve({ receipt: { operationId, sessionId, status: "succeeded", turnId: newId("trn") } });
   await reconnect;
+  assert.deepEqual(h.timed, [], "receipt recovery is not a new timed send");
   assert.equal(h.placeOf(target)?.text, "new draft");
   assert.equal(h.sent.filter((r) => r.method === "session/start").length, 1);
   assert.deepEqual(h.opened, [sessionId]);
@@ -649,6 +677,7 @@ test("a lost reply with no receipt retries the same operation", async () => {
   assert.deepEqual(retry.params, first.params);
   retry.resolve({ session: { id: newId("ses") }, turnId: newId("trn") });
   await sending;
+  assert.deepEqual(h.timed, [], "resubmitting a lost operation cannot establish a fresh click time");
 });
 
 /** Lets the debounced save of what was typed go out and be accepted. */
@@ -1185,6 +1214,7 @@ test("mid-turn send enqueues with Steer by default or Queue when toggled, and qu
 
   const sending = h.flow.send();
   const enq = h.take("turn/enqueue");
+  assert.equal(h.beginReply.mock.callCount(), 0);
   assert.deepEqual(withoutId(enq.params), { sessionId, text: "switch to plan B", mode: "steer" });
   const msgId = newId("que");
   enq.resolve({

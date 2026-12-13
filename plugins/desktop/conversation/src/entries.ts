@@ -11,6 +11,7 @@ import type {
   ListState,
   PaneId,
   PanesState,
+  ReplyObservation,
   WorkbenchViewMode,
 } from "@sokami/desktop-sessions";
 // Type only: brings in `workbench.main`.
@@ -150,6 +151,7 @@ export interface UserItemInjected {
 
 /** What the renderer of assistant messages is given. */
 export interface AssistantItemInjected {
+  observeReply(sessionId: SessionId, turnId: TurnId): ReplyObservation | undefined;
   sources: {
     connection: Source<ConnectionState>;
     /** The states of optional commands: what is not registered is not offered. */

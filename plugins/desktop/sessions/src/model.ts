@@ -23,6 +23,7 @@ import type {
 import { businessCode, CONNECTION_CLOSED, toRpcError } from "@sokami/rpc";
 import { createStore, type Source, type Store } from "@sokami/store";
 import { mergeChangedTurns, mergeMarkers, prependTurns, readDeferredItem } from "./history.ts";
+import { createReplyTiming } from "./reply-timing.ts";
 import type {
   CurrentState,
   HistoryAction,
@@ -64,6 +65,7 @@ export interface SessionsModelOptions {
   };
   /** Optional predicate returning true when the workbench (not Settings) is the active top-level view. */
   isInWorkbench?(): boolean;
+  canTimeReplies?(): boolean;
   /** Schedules the notification of item changes: once per frame in the application. */
   frame(flush: () => void): void;
   logWarn(message: string, fields: Record<string, unknown>): void;
@@ -71,6 +73,7 @@ export interface SessionsModelOptions {
 
 /** The model behind `ctx.sessions`, plus the entries the plugin wires notifications and other services to. */
 export interface SessionsModel {
+  readonly replyTiming: ReturnType<typeof createReplyTiming>;
   readonly listSource: Source<readonly SessionSummary[]>;
   readonly listStateSource: Source<ListState>;
   readonly currentSource: Source<CurrentState>;
@@ -577,6 +580,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
             ...(olderCursor ? { olderCursor } : {}),
             ...(turnOffset ? { turnOffset } : {}),
             ...(before?.ownTurnId ? { ownTurnId: before.ownTurnId } : {}),
+            ...(before?.windowFirstTextMs ? { windowFirstTextMs: before.windowFirstTextMs } : {}),
             ...(timeline.compactions === undefined ? {} : { compactions: timeline.compactions }),
             ...(timeline.markers === undefined ? {} : { markers: timeline.markers }),
             ...(content.todos === undefined ? {} : { todos: content.todos }),
@@ -1171,6 +1175,25 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
   }
 
   const client: SessionsModel = {
+    replyTiming: createReplyTiming(
+      (target) => {
+        if (options.canTimeReplies?.() === false || options.isInWorkbench?.() === false) return false;
+        if (viewModeStore.getSnapshot() !== "chat") return false;
+        const panes = panesStore.getSnapshot();
+        return [panes.primary, panes.secondary, panes.aside].some((pane) => sameTarget(pane?.target ?? null, target));
+      },
+      (sessionId, turnId, ms) => {
+        const view = views.get(sessionId);
+        if (!view || view.windowFirstTextMs?.has(turnId) || view.turns.at(-1)?.id !== turnId) return;
+        const times = new Map(view.windowFirstTextMs);
+        if (times.size >= 64) {
+          const oldest = times.keys().next().value;
+          if (oldest !== undefined) times.delete(oldest);
+        }
+        times.set(turnId, ms);
+        setView({ ...view, windowFirstTextMs: times });
+      },
+    ),
     readOlder,
     readWindow,
     readItem,

@@ -6,12 +6,13 @@ import { Message, MessageContent } from "@sokami/ui-desktop/components/message";
 import { Trace } from "@sokami/ui-desktop/components/trace";
 import { Details } from "@sokami/ui-desktop/composed/details";
 import { CircleAlert } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AssistantItemProps } from "../entries.ts";
 import { failureNotice } from "../errors.ts";
 import { firstVisibleTextIndex, isVisibleTextBlock, isVisibleThinkingBlock } from "../trace-grouping.ts";
 import { thinkingInProgress } from "../turn-view.ts";
 import { EMPTY_SESSION, thinkingKey } from "../view-store.ts";
+import { watchVisibleReply } from "../visible-reply.ts";
 import { Markdown } from "./markdown.tsx";
 import { ThinkingBlock } from "./thinking-block.tsx";
 import { useTurnCitations } from "./turn-sources.tsx";
@@ -52,6 +53,18 @@ export function AssistantMessage(props: AssistantItemProps) {
   const openThinking = useStore((state) => state.sessions[sessionId]?.thinking ?? EMPTY_SESSION.thinking);
   const closedThinking = useStore((state) => state.sessions[sessionId]?.thinkingClosed ?? EMPTY_SESSION.thinkingClosed);
   const detailsOpen = useStore((state) => state.sessions[sessionId]?.details[item.id]);
+  const content = useRef<HTMLDivElement>(null);
+  const hasBody =
+    turn.last &&
+    renderMode !== "leadingThinkingOnly" &&
+    item.type === "assistantMessage" &&
+    item.blocks.some((block) => block.type === "text" && block.text.trim().length > 0);
+  const observe = props.observeReply;
+  useLayoutEffect(() => {
+    if (!hasBody || !content.current) return;
+    const observation = observe(sessionId, turn.id);
+    if (observation) return watchVisibleReply(content.current, observation);
+  }, [observe, sessionId, turn.id, hasBody]);
   if (item.type !== "assistantMessage") return null;
   const notice = failureNotice(item);
   const firstTextIndex = firstVisibleTextIndex(item);
@@ -133,7 +146,7 @@ export function AssistantMessage(props: AssistantItemProps) {
         }
       }}
     >
-      <MessageContent className="gap-4">
+      <MessageContent ref={content} className="gap-4">
         {item.blocks.map((block, index) => {
           if (index < startIndex || block === undefined) return null;
           // Blocks only ever get appended: the index is the block's identity.
@@ -142,6 +155,7 @@ export function AssistantMessage(props: AssistantItemProps) {
           return (
             <Markdown
               key={thinkingKey(item.id, index)}
+              className="sokami-reply-text"
               text={block.text}
               // The caret follows the text that is arriving, and only while the connection can bring more.
               streaming={streaming && connected && index === item.blocks.length - 1}

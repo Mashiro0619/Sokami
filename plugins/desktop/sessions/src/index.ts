@@ -23,6 +23,7 @@ import { SessionsService } from "./service.ts";
 import { LAST_OPENED_KEY, lastOpenedSchema } from "./settings.ts";
 import { createSessionsViewStore } from "./view-store.ts";
 
+export type { ReplyObservation, ReplyWait } from "./reply-timing.ts";
 export type {
   CurrentState,
   ForkOrigin,
@@ -90,8 +91,21 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       saveLastOpened: (value) => settings.set(LAST_OPENED_KEY, value),
     },
     isInWorkbench: () => shell.view.getSnapshot() === "workbench",
+    canTimeReplies: () => connected() && document.visibilityState === "visible",
     frame: (flush) => void requestAnimationFrame(flush),
     logWarn: (message, fields) => logger.warn(message, fields),
+  });
+  ctx.effect(() => {
+    const { prune, clear } = model.replyTiming;
+    const off = [host.connection, shell.view, model.viewModeSource, model.panesSource].map((source) =>
+      source.subscribe(prune),
+    );
+    document.addEventListener("visibilitychange", prune);
+    return () => {
+      document.removeEventListener("visibilitychange", prune);
+      for (const unsubscribe of off) unsubscribe();
+      clear();
+    };
   });
   const store = createSessionsViewStore();
   const picker = createForkPicker();

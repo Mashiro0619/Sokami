@@ -171,6 +171,28 @@ async function opened(content: SessionContent = { seq: 1, turns: [] }, others: S
   return { ...h, session, sessionId: session.id };
 }
 
+test("reply times stay in the originating view, survive a refresh and evict older measurements", async () => {
+  const { model, sessionId, subscribed } = await opened();
+  const target = { kind: "session" as const, sessionId };
+  const times = () => model.currentSource.getSnapshot().view?.windowFirstTextMs;
+  const ids: TurnId[] = [];
+  for (let seq = 2; seq <= 67; seq++) {
+    const next = turn();
+    ids.push(next.id);
+    const wait = model.replyTiming.begin(target);
+    model.applyTurnStarted({ sessionId, seq, turn: next });
+    wait?.confirm(sessionId, next.id);
+    model.replyTiming.observe(sessionId, next.id)?.visible();
+  }
+  assert.deepEqual([...(times()?.keys() ?? [])], ids.slice(-64));
+  model.resubscribe();
+  await subscribed({ seq: 67, turns: [], timelineUnchanged: true });
+  assert.deepEqual([...(times()?.keys() ?? [])], ids.slice(-64));
+  model.openNew(null);
+  assert.equal(model.replyTiming.begin(target), undefined);
+  assert.equal(times(), undefined);
+});
+
 test("the list is read on connection and sorted by the most recent activity", async () => {
   const h = setup();
   assert.equal(h.model.listStateSource.getSnapshot().status, "loading");

@@ -15,6 +15,7 @@ import type {
 } from "@sokami/host-sessions/protocol";
 import type { RpcError } from "@sokami/rpc";
 import type { Source } from "@sokami/store";
+import type { ReplyObservation, ReplyWait } from "./reply-timing.ts";
 
 /** What is open: a session, or the "new session" place of a project or of no project. */
 export type Target = { kind: "session"; sessionId: SessionId } | { kind: "new"; projectId: ProjectId | null };
@@ -71,6 +72,8 @@ export interface SessionView {
   readonly olderError?: RpcError;
   /** Receipt of a turn started from this window only. */
   readonly ownTurnId?: TurnId;
+  /** Recent confirmed sends to first visible reply text, measured only in this window. */
+  readonly windowFirstTextMs?: ReadonlyMap<TurnId, number>;
   /** Compaction checkpoints in this session, when any exist. */
   readonly compactions?: readonly CompactionEntry[];
   /** Coalesced model/reasoning/protocol and permission-mode switch markers, when any exist. */
@@ -173,6 +176,10 @@ export interface SessionsClient {
   readWindow(sessionId: SessionId, target: HistoryAction): void;
   readItem(sessionId: SessionId, turnId: TurnId, itemId: ItemId): Promise<void>;
   followOwnTurn(sessionId: SessionId, turnId: TurnId): void;
+  readonly replyTiming: {
+    begin(target: Target): ReplyWait | undefined;
+    observe(sessionId: SessionId, turnId: TurnId): ReplyObservation | undefined;
+  };
 
   rename(id: SessionId, title: string): Promise<void>;
   remove(id: SessionId): Promise<boolean>;

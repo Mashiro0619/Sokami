@@ -88,6 +88,7 @@ export interface TraceReveal {
 }
 
 export interface TurnProps extends TurnContext {
+  windowFirstTextMs: number | undefined;
   turn: TurnView;
   /** The turn is the last of the session. */
   last: boolean;
@@ -436,10 +437,12 @@ export const Turn = memo(function Turn(props: TurnProps) {
   const footer = items.some((item) => item?.deferred !== undefined)
     ? { ...computedFooter, copy: false }
     : computedFooter;
-  const turnUsage = useMemo(
-    () => (turn.status === "running" || turn.partialStart || turn.partialEnd ? null : summarizeTurnUsage(items)),
-    [turn.status, turn.partialStart, turn.partialEnd, items],
-  );
+  const { windowFirstTextMs } = props;
+  const turnUsage = useMemo(() => {
+    if (turn.status === "running" || turn.partialStart || turn.partialEnd) return null;
+    const usage = summarizeTurnUsage(items);
+    return usage && windowFirstTextMs !== undefined ? { ...usage, windowFirstTextMs } : usage;
+  }, [turn.status, turn.partialStart, turn.partialEnd, items, windowFirstTextMs]);
   const mine = retry !== null && retry.turnId === turn.id ? retry : null;
   // The fork after this turn; the one before a message of it belongs to that message.
   const forked = fork !== null && fork.turnId === turn.id && fork.cut === "after" ? fork : null;
@@ -622,6 +625,7 @@ export const Turn = memo(function Turn(props: TurnProps) {
 });
 
 export interface ReplacedTurnsProps extends TurnContext {
+  windowTimes: ReadonlyMap<TurnId, number> | undefined;
   /** The retried turns one turn stands for, oldest first. */
   turns: readonly TurnView[];
   expandedReveal: TraceReveal | null;
@@ -635,7 +639,7 @@ export interface ReplacedTurnsProps extends TurnContext {
 
 /** The turns a retry replaced, as one row; expanded they show what they were, dimmed and without "retry". */
 export function ReplacedTurns(props: ReplacedTurnsProps) {
-  const { turns, expandedReveal, inlineByTurn, afterTurn, open, onOpenChange, ...context } = props;
+  const { turns, windowTimes, expandedReveal, inlineByTurn, afterTurn, open, onOpenChange, ...context } = props;
   const { t } = context;
   const place = useStayInPlace<HTMLButtonElement>(open);
   return (
@@ -666,6 +670,7 @@ export function ReplacedTurns(props: ReplacedTurnsProps) {
               <Turn
                 {...context}
                 turn={turn}
+                windowFirstTextMs={windowTimes?.get(turn.id)}
                 last={false}
                 {...(expandedReveal?.turnId === turn.id ? { traceReveal: expandedReveal } : {})}
                 {...(inlineMarkers === undefined ? {} : { inlineMarkers })}

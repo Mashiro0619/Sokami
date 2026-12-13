@@ -146,6 +146,10 @@ export class SessionsService extends Service implements SessionsClient {
     this.model.followOwnTurn(sessionId, turnId);
   }
 
+  get replyTiming(): SessionsClient["replyTiming"] {
+    return this.model.replyTiming;
+  }
+
   rename(id: SessionId, title: string): Promise<void> {
     return this.model.rename(id, title);
   }

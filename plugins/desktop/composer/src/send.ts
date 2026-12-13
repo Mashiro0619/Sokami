@@ -2,7 +2,7 @@
 
 import type { MethodName, ModelId, ParamsOf, QueuedMessageId, ResultOf, SessionId, TurnId } from "@sokami/contracts";
 import type { ModelsStatus, ResolvedSelection } from "@sokami/desktop-models";
-import type { CurrentState, PanesState, SessionView, Target } from "@sokami/desktop-sessions";
+import type { CurrentState, PanesState, ReplyWait, SessionView, Target } from "@sokami/desktop-sessions";
 import type {
   ModelProtocol as HostModelProtocol,
   ReasoningLevel as HostReasoningLevel,
@@ -14,12 +14,13 @@ import { INPUT_MAX_LENGTH } from "./entries.ts";
 import { isDisconnected, isNotRunning, isQueueNotFound, sendError, stopError } from "./errors.ts";
 import { canEnqueue, contentReady, runningTurn, type SendState, sendState, textToSend } from "./send-state.ts";
 import { composedLength, composeMessageWithQuotes, type FirstTurnModeReader } from "./types.ts";
-import { type ComposerViewStore, placeKey, samePlace, submittedInput } from "./view-store.ts";
+import { type ComposerViewStore, placeKey, type SubmittedInput, samePlace, submittedInput } from "./view-store.ts";
 
 export interface ComposerFlowOptions {
   /** `ctx.host.request`. */
   request<M extends MethodName>(method: M, params: ParamsOf<M>): Promise<ResultOf<M>>;
   store: ComposerViewStore;
+  beginReply?(target: Target): ReplyWait | undefined;
   followOwnTurn?(sessionId: SessionId, turnId: TurnId): void;
   drafts: Pick<Drafts, "enter" | "save" | "cancel">;
   /** The snapshot of `ctx.sessions.currentSource`. */
@@ -109,16 +110,15 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
 
   const { deliver, reconnect } = createDelivery(options);
 
-  async function submit(
-    target: Target,
-    queueMode?: HostQueueMode,
-    submitted = submittedInput(store.getSnapshot(), placeKey(target)),
-  ) {
+  async function submit(target: Target, queueMode?: HostQueueMode, queuedInput?: SubmittedInput) {
+    // A queue that drains while submitting can fall through to turn/start. It is still a queued action.
+    const wait = queueMode || queuedInput ? undefined : options.beginReply?.(target);
     const key = placeKey(target);
+    const submitted = queuedInput ?? submittedInput(store.getSnapshot(), key);
     const text = composeMessageWithQuotes(submitted.quotes, submitted.text);
     const message = { text, ...(submitted.attachments.length ? { attachments: [...submitted.attachments] } : {}) };
     const selection = target.kind === "new" ? options.defaultSelection() : null;
-    if (target.kind === "new" && selection === null) return;
+    if (target.kind === "new" && selection === null) return wait?.cancel();
     const override = target.kind === "new" ? options.firstTurnMode?.(target) : undefined;
     actions.setSending(key, true);
     actions.setError(key, null);
@@ -147,7 +147,9 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
           const { turnId } = await request("turn/start", { operationId, sessionId, input: message });
           return { sessionId, turnId };
         },
-        ({ sessionId, turnId }) => {
+        ({ sessionId, turnId }, fresh) => {
+          if (fresh && turnId) wait?.confirm(sessionId, turnId);
+          else wait?.cancel();
           actions.sent(key, submitted);
           drafts.save(target);
           override?.accepted();
@@ -159,6 +161,7 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
         },
       );
     } catch (error) {
+      wait?.cancel();
       if (queueMode && isNotRunning(error)) {
         await submit(target, undefined, submitted);
         return;

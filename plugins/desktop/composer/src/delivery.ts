@@ -11,7 +11,7 @@ interface Accepted {
   turnId?: TurnId;
 }
 type Submit = (operationId: string) => Promise<Accepted>;
-type Confirm = (result: Accepted) => void;
+type Confirm = (result: Accepted, fresh: boolean) => void;
 
 /** Persist only the random key, indexed by a digest of the target and frozen input, never a second draft. */
 async function persistentKey(payload: string) {
@@ -45,7 +45,7 @@ export function createDelivery({
         throw new SendUnconfirmed();
       if (receipt?.status === "succeeded") {
         forget(key, id);
-        confirm(receipt);
+        confirm(receipt, false);
         return;
       }
       if (receipt?.status === "failed" || receipt?.status === "interrupted") {
@@ -53,6 +53,7 @@ export function createDelivery({
         id = null;
       }
     }
+    const fresh = !id;
     id ??= crypto.randomUUID();
     operationStorage?.setItem(key, id);
     let accepted: Accepted;
@@ -64,7 +65,7 @@ export function createDelivery({
       throw error;
     }
     forget(key, id);
-    confirm(accepted);
+    confirm(accepted, fresh);
   }
 
   async function reconnect() {
@@ -73,7 +74,7 @@ export function createDelivery({
       if (!receipt || receipt.operationId !== entry.id || receipt.status === "pending" || uncertain.get(key) !== entry)
         continue;
       forget(key, entry.id);
-      if (receipt.status === "succeeded") entry.confirm(receipt);
+      if (receipt.status === "succeeded") entry.confirm(receipt, false);
     }
   }
   return { deliver, reconnect };

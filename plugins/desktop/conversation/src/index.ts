@@ -107,6 +107,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     },
   });
   const actions = createConversationActions({
+    beginReply: sessions.replyTiming.begin,
     followOwnTurn: (sessionId, turnId) => sessions.followOwnTurn(sessionId, turnId),
     request: (method, params) => host.request(method, params),
     store,
@@ -372,6 +373,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       key: "assistantMessage",
       store,
       inject: (): AssistantItemInjected => ({
+        observeReply: sessions.replyTiming.observe,
         sources: {
           connection: host.connection,
           modelSettingsCommand,

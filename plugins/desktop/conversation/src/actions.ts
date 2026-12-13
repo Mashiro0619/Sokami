@@ -2,7 +2,7 @@
 // the title bar, adding a project from the picker, and copying. No React, no Cordis.
 
 import type { MethodName, ParamsOf, ProjectId, ResultOf, SessionId, TurnId } from "@sokami/contracts";
-import type { CurrentState, PanesState } from "@sokami/desktop-sessions";
+import type { CurrentState, PanesState, ReplyWait, Target } from "@sokami/desktop-sessions";
 import type { ForkCut, Item, UserAttachment } from "@sokami/host-sessions/protocol";
 import { isWebUrl } from "@sokami/ui-desktop/lib/plain-links";
 import {
@@ -21,6 +21,7 @@ export interface ConversationActionsOptions {
   /** `ctx.host.request`. */
   request<M extends MethodName>(method: M, params: ParamsOf<M>): Promise<ResultOf<M>>;
   store: ConversationViewStore;
+  beginReply?(target: Target): ReplyWait | undefined;
   followOwnTurn?(sessionId: SessionId, turnId: TurnId): void;
   /** The snapshot of `ctx.sessions.currentSource`. */
   current(): CurrentState;
@@ -121,12 +122,15 @@ export function createConversationActions(options: ConversationActionsOptions): 
   return {
     async retry(sessionId, turnId) {
       if (store.getSnapshot().sessions[sessionId]?.retry?.phase === "pending") return;
+      const wait = options.beginReply?.({ kind: "session", sessionId });
       actions.setRetry(sessionId, { turnId, phase: "pending" });
       try {
         const started = await request("turn/retry", { sessionId, turnId });
+        wait?.confirm(started.sessionId, started.turnId);
         openBranch(sessionId, started.sessionId);
         options.followOwnTurn?.(started.sessionId, started.turnId);
       } catch (error) {
+        wait?.cancel();
         // The connection ended: the button comes back, disabled with the connection. Whether the retry was
         // accepted shows after the next subscription.
         if (isDisconnected(error)) actions.setRetry(sessionId, null);
@@ -149,6 +153,7 @@ export function createConversationActions(options: ConversationActionsOptions): 
     },
 
     async edit(sessionId, turnId, itemId, text, attachments) {
+      const wait = options.beginReply?.({ kind: "session", sessionId });
       try {
         const started = await request("turn/edit", {
           sessionId,
@@ -156,9 +161,11 @@ export function createConversationActions(options: ConversationActionsOptions): 
           itemId,
           input: { text, ...(attachments === undefined ? {} : { attachments: [...attachments] }) },
         });
+        wait?.confirm(started.sessionId, started.turnId);
         openBranch(sessionId, started.sessionId);
         options.followOwnTurn?.(started.sessionId, started.turnId);
       } catch (error) {
+        wait?.cancel();
         return isDisconnected(error) ? "disconnected" : editError(error);
       }
       return null;

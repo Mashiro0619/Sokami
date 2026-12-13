@@ -181,6 +181,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     },
   });
   const flow = createComposerFlow({
+    beginReply: sessions.replyTiming.begin,
     followOwnTurn: (sessionId, turnId) => sessions.followOwnTurn(sessionId, turnId),
     request: (method, params) => host.request(method, params),
     store,

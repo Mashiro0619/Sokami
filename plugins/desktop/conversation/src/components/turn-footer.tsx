@@ -221,6 +221,14 @@ function TurnUsagePopover({ usage, t }: { usage: TurnUsageSummary; t: Translate 
               </span>
             ) : null}
           </dd>
+          {usage.windowFirstTextMs !== undefined ? (
+            <>
+              <dt className="text-muted-foreground">{t("conversation.stats.windowFirstText")}</dt>
+              <dd className="text-right font-medium text-foreground tabular-nums">
+                {formatTelemetryDuration(usage.windowFirstTextMs, t)}
+              </dd>
+            </>
+          ) : null}
           {usage.ttftSteps > 0 ? (
             <>
               <dt className="text-muted-foreground">{t("conversation.stats.ttft")}</dt>

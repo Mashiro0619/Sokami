@@ -842,6 +842,7 @@ export function Transcript(props: TranscriptProps) {
                         <ReplacedTurns
                           {...turnContext}
                           turns={replaced}
+                          windowTimes={live.windowFirstTextMs}
                           expandedReveal={expandedReveal}
                           inlineByTurn={partitioned.inlineByTurn}
                           afterTurn={partitioned.afterReplacedTurn}
@@ -853,6 +854,7 @@ export function Transcript(props: TranscriptProps) {
                       <Turn
                         {...turnContext}
                         turn={turn}
+                        windowFirstTextMs={live.windowFirstTextMs?.get(turn.id)}
                         last={last && !live.reading}
                         {...(inlineMarkers === undefined ? {} : { inlineMarkers })}
                         {...(expandedReveal !== null && expandedReveal.turnId === turn.id

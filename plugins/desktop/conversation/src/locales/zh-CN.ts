@@ -271,6 +271,7 @@ export const zhCN = {
   "conversation.stats.llmTime": "模型用时",
   "conversation.stats.toolTime": "工具调用用时",
   "conversation.stats.ttft": "最终尝试平均 TTFT",
+  "conversation.stats.windowFirstText": "本窗口发送至首字可见",
   "conversation.stats.hostFirstText": "Host 接收到首字（平均）",
   "conversation.stats.preparation": "准备请求（累计）",
   "conversation.stats.requestTime": "服务耗时（含重试）",

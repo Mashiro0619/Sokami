@@ -282,6 +282,7 @@ export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"conversation
   "conversation.stats.llmTime": "Model time",
   "conversation.stats.toolTime": "Tool time",
   "conversation.stats.ttft": "Avg final-attempt TTFT",
+  "conversation.stats.windowFirstText": "Send to first visible text in this window",
   "conversation.stats.hostFirstText": "Avg Host receipt to first text",
   "conversation.stats.preparation": "Total preparation",
   "conversation.stats.requestTime": "Requests including retries",

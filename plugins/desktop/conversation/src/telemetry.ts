@@ -143,6 +143,7 @@ export function resolveEffectiveTps(
 
 /** Whole-turn aggregated usage and timing across all settled assistant steps inside one turn. */
 export interface TurnUsageSummary {
+  readonly windowFirstTextMs?: number;
   readonly steps: number;
   readonly models: readonly string[];
   readonly totalTokens: number;
