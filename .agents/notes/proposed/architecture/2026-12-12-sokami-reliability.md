@@ -982,6 +982,17 @@ Node ESM 不同模块 URL 具有独立缓存身份，参见 [Node.js ESM 文档]
 | [DSH Android](https://github.com/jackwener/DSH-Android/blob/cec84901471b524d9c391a958fae9d199f0925dd/app/src/main/java/io/github/jackwener/dsh/feature/conversation/Stream.kt#L137-L171) | 消息流与可见列表状态 |
 | [官方 Kotlin MCP Client](https://github.com/modelcontextprotocol/kotlin-sdk/blob/0.16.0/kotlin-sdk-client/src/commonMain/kotlin/io/modelcontextprotocol/kotlin/sdk/client/Client.kt#L563) | MCP 请求关联、工具发现和协议客户端 |
 
+### 分叉时的资源完整性
+
+原会话里能读的历史仍然可以分叉。读取缺失资源时保留消息、资源身份和不可用提示。重发需要重新提交的附件若读不到，在创建分支前指出具体附件。对仍存在的数据，子会话引用与历史在同一个事务内写入，避免来源删除后子会话失去正文。
+
+2026-12-13 按 Codex、DSH、Pi、其他项目的顺序复核本地检出。各实现的数据边界不同。
+
+- **Codex** 在[派生线程](https://github.com/openai/codex/blob/002f77520466e64bb3bf522eed542608409a394a/codex-rs/core/src/thread_manager.rs#L2096-L2137)时区分直接来源和历史谱系。[图片准备](https://github.com/openai/codex/blob/002f77520466e64bb3bf522eed542608409a394a/codex-rs/core/src/image_preparation.rs#L347-L409)对消息或工具图片的准备错误保留文字说明。借鉴保留可读部分的做法。这里处理的是模型输入，不能据此断言分叉时已复制全部文件。
+- **DSH** 在[生成分叉记录](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/core/session-data/src/data.ts#L317-L349)时核实边界，记录继承数量和直接来源，再[创建持久化会话](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/session/session-data-persisted/src/data.ts#L81-L87)。[本地附件读取](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/attachment/attachment-local/src/file-store.ts#L161-L183)区分文件缺失，[ACP 投递](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/acp/acp/src/content.ts#L217-L235)对不可用的必需图片报错。这支持在真正发送前拒绝不完整的输入。
+- **Pi** 将[图片字节](https://github.com/earendil-works/pi/blob/a7a798eb5b100d186f6c0789f7f06cd6c58cbf97/packages/ai/src/types.ts#L464-L468)直接放入消息，[分叉](https://github.com/earendil-works/pi/blob/a7a798eb5b100d186f6c0789f7f06cd6c58cbf97/packages/coding-agent/src/core/session-manager.ts#L1852-L1904)写入新会话头和已有记录。Sokami 有外置资源，只复制会话记录无法保证原件存活。
+- **OpenCode** 在[分叉投影](https://github.com/anomalyco/opencode/blob/7766dad7c7ed7a3732a285a111c72575de6d1ede/packages/core/src/session/projector.ts#L220-L332)登记子会话的媒体引用，[读取媒体](https://github.com/anomalyco/opencode/blob/7766dad7c7ed7a3732a285a111c72575de6d1ede/packages/core/src/session/blob.ts#L69-L95)时为缺失内容提供占位。**T3 Code** [接收待发送附件](https://github.com/pingdotgg/t3code/blob/da89351987ae1da2309b270e913d699550f3e9d1/apps/server/src/orchestration-v2/AttachmentClaims.ts#L61-L145)时先检查文件，报错点名附件，保留待重试来源。两者补充了外置存储的具体处理方式。
+
 ## 验收标准
 
 ## 性能基线

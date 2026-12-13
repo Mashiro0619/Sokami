@@ -228,7 +228,7 @@ docs/            文档，分层见 docs/AGENTS.md
 | 让几个插件共用运行时代码 | 放进 `packages/`；插件之间不互相 import 运行时代码。例如桌面各插件的客户端模型共用的可观察原语在 [`@sokami/store`](../packages/store/README.md) |
 | 换一个实现或停用一块功能 | 改组合里的条目，不改使用者 |
 
-找不到合适位置时，先看 DSH 的同名表格（本地参考 `.references/dsh/docs/architecture.zh.md`，见[参考项目](references.md)）和对应实现，再决定是加扩展点还是加插件。
+找不到合适位置时，按[参考优先级](references.md#优先级)查看相近能力的归属和调用方，再决定增加扩展点还是增加插件。DSH 对照表位于 `.references/dsh/docs/architecture.zh.md`。
 
 ### 工具与权限扩展
 

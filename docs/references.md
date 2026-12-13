@@ -18,19 +18,19 @@ Sokami 的很多做法与可复用底座来自对同类一流开源项目真实�
 
 ## 优先级
 
-通用 Harness 骨架排序：Codex 最高，其次 DSH 和 Pi；Eta、OpenCode、PI-Desktop 靠后。T3 Code、CC Switch、new-api、CLIProxyAPI 为 2026-11-24 加入的专题参考；`agent-desktop`、`agent-browser`、`cua` 等 17 个仓库为 2026-12-08 经全网 GitHub 高星扫榜新增的垂直领域标杆；`dsh-android`、`nav3-recipes`、`m3e-catalog` 等 9 个仓库为 2026-12-08/09 Android MD3E 1.6 与免 Root L2 系统能力专项扫榜新增，分别只在对应主题上读，不参与总排序。插件与扩展的问题以 DSH 为先，Sokami 的“万物皆插件”取自它。**排序表示查阅起点，不是盲信某一家**：重要机制必须横向交叉对照多家真实源码与踩坑记录，综合取最优解。
+查阅和取舍的优先级依次为 **Codex → DSH → Pi → 其他项目**。插件和扩展也按这个顺序。先判断前面的项目是否具备相同能力和约束，再用下表查找补充实现。出现分歧时说明差异和采用理由。协议兼容性和平台行为仍以实际接入的版本为准。
 
-| 主题 | 先看 | 再看 |
+| 主题 | 相关实现 | 补充对照 |
 |---|---|---|
-| 插件体系、扩展点、包的组织、桌面界面的分层 | DSH | Codex |
+| 插件体系、扩展点、包的组织、桌面界面的分层 | Codex | DSH |
 | 协议、会话、轮次、工具执行、上下文、子 Agent | Codex | DSH、Pi |
-| 模型层、Agent 循环的实现 | Pi | DSH 的 `llm-pi-ai` |
+| 模型层、Agent 循环的实现 | Codex、DSH 的 `llm-pi-ai` | Pi |
 | 文档与开发方法、测试策略 | DSH | Pi |
-| Electron 应用的构建与打包配置 | OpenCode、DSH | PI-Desktop |
+| Electron 应用的构建与打包配置 | DSH | OpenCode、PI-Desktop |
 | 产品规格的写法 | PI-Desktop | — |
 | Android 本机执行、免 Root 后台虚拟屏与系统能力（Shizuku AIDL / 无线 ADB SPAKE2 / OEM 保活） | DSH-Android、Droidance | Mika、Eta（仅读架构） |
 | Android Material 3 Expressive 1.6、Navigation 3 + Adaptive 双栏、Android 16 实况通知与移动端对话体验 | nav3-recipes、m3e-catalog、DSH-Android | zafiro、SpatialFlow、OneBox；Tomato / RikkaHub（仅读设计，严禁复码） |
-| 一个服务端、桌面与手机多种客户端；远程连接与重连；副作用在事件提交之后执行 | T3 Code | Codex |
+| 一个服务端、桌面与手机多种客户端；远程连接与重连；副作用在事件提交之后执行 | Codex | T3 Code |
 | 驱动外部 Agent（Codex、Claude、ACP 程序、Pi）：官方 ACP SDK、双代协商、重连、交接与注册表 | ACP TypeScript SDK、acpx | T3 Code、DSH 的 ACP 服务端、Pi 的 RPC 方式 |
 | 模型服务的预设、模型能力的补全、pi 的思考档位映射 | CC Switch | Pi |
 | 网关在几种模型协议之间怎样转换、会发出什么 | new-api | CLIProxyAPI |
@@ -49,13 +49,13 @@ Sokami 的很多做法与可复用底座来自对同类一流开源项目真实�
 
 | 项目 | 目录 | 上游 | 分支或标签 | 提交 | 提交日期 | 许可证 |
 |---|---|---|---|---|---|---|
-| Codex | `.references/codex` | [openai/codex](https://github.com/openai/codex) | `main` | `cc9222fb046b046abc02e57ef1d53540bee9c5fa` | 2026-12-13 | Apache-2.0 |
+| Codex | `.references/codex` | [openai/codex](https://github.com/openai/codex) | `main` | `002f77520466e64bb3bf522eed542608409a394a` | 2026-12-13 | Apache-2.0 |
 | DSH | `.references/dsh` | [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) | `master` | `bb6cdc38265d7e445b9ae6e18ff025cc918a9b87` | 2026-12-12 | MIT |
-| Pi | `.references/pi` | [earendil-works/pi](https://github.com/earendil-works/pi) | `main` | `90c03134a165b76223ac17848734022777f2aea9` | 2026-12-13 | MIT |
+| Pi | `.references/pi` | [earendil-works/pi](https://github.com/earendil-works/pi) | `main` | `a7a798eb5b100d186f6c0789f7f06cd6c58cbf97` | 2026-12-13 | MIT |
 | PI-Desktop | `.references/pi-desktop` | [vastsa/PI-Desktop](https://github.com/vastsa/PI-Desktop) | `main` | `3e3f4afd05f61f21cc491a53da6748f0cff7a5b9` | 2026-12-12 | LGPL-3.0 |
 | Eta | `.references/eta` | [Mangi-11/Eta](https://github.com/Mangi-11/Eta) | `main` | `0e8657e69e88df2730c8698c819a635d98fabd1c` | 2026-12-12 | GPL-3.0 |
-| OpenCode | `.references/opencode` | [anomalyco/opencode](https://github.com/anomalyco/opencode) | `dev` | `e388cf49f572225f81faa5831146d0657f06ef7c` | 2026-12-13 | MIT |
-| T3 Code | `.references/t3code` | [pingdotgg/t3code](https://github.com/pingdotgg/t3code) | `main` | `89870612ff04952c230126723b0f8679eba798a9` | 2026-12-12 | MIT |
+| OpenCode | `.references/opencode` | [anomalyco/opencode](https://github.com/anomalyco/opencode) | `dev` | `7766dad7c7ed7a3732a285a111c72575de6d1ede` | 2026-12-13 | MIT |
+| T3 Code | `.references/t3code` | [pingdotgg/t3code](https://github.com/pingdotgg/t3code) | `main` | `da89351987ae1da2309b270e913d699550f3e9d1` | 2026-12-12 | MIT |
 | CC Switch | `.references/cc-switch` | [farion1231/cc-switch](https://github.com/farion1231/cc-switch) | `main` | `8f0a0e4d067040fb55416babf117e2ee35e5d48c` | 2026-12-12 | MIT |
 | new-api | `.references/new-api` | [QuantumNous/new-api](https://github.com/QuantumNous/new-api) | `main` | `bc4b67acf39f49ddda6133d65a90c52cb93043f6` | 2026-12-12 | AGPL-3.0 |
 | CLIProxyAPI | `.references/CLIProxyAPI` | [router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) | `main` | `60c4f9a7395c20c140d244740a766158137efbae` | 2026-12-12 | MIT |
@@ -103,7 +103,7 @@ Sokami 的很多做法与可复用底座来自对同类一流开源项目真实�
 
 ### 插件、装配与桌面界面
 
-以 DSH 为先。
+Codex 的能力边界对照 [Codex 源码](#本地版本)，下表补充 Cordis 装配和桌面界面入口。
 
 | 想了解 | 入口 |
 |---|---|
@@ -293,6 +293,7 @@ Codex 仓库根 `docs/` 下的 `agents_md.md`、`execpolicy.md`、`sandbox.md` �
 
 | 来源 | 主题 | 写在哪 |
 |---|---|---|
+| Codex、DSH、Pi、OpenCode、T3 Code | 分叉、历史缺失资源与重发前检查 | [分叉时的资源完整性](../.agents/notes/proposed/architecture/2026-12-12-sokami-reliability.md#分叉时的资源完整性) |
 | DSH | Cordis 作为插件底座 | [插件底座采用 Cordis](../.agents/notes/implemented/architecture/2026-11-16-cordis-plugin-base.md) |
 | DSH、Codex | Host 插件与 GUI 插件分包；协议类型单独一个入口 | [Host 插件与 GUI 插件分包](../.agents/notes/implemented/architecture/2026-11-16-host-and-gui-plugins.md) |
 | DSH | 插槽模型、界面的三层、组件拿数据的通道 | [桌面 GUI：从 DSH 采用了什么](subsystems/desktop-gui.md#从-dsh-采用了什么) |
