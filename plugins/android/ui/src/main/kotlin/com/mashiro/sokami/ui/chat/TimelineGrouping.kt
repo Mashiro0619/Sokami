@@ -20,8 +20,8 @@ internal val lenientJson = Json { ignoreUnknownKeys = true }
 
 /** A retry can only be appended to the current last turn, so its predecessor is adjacent. */
 internal fun List<TurnEntry>.canReplayAt(index: Int): Boolean {
-    val turn = getOrNull(index)?.turn ?: return false
-    return turn.executorName == null && getOrNull(index + 1)?.turn?.retryOf != turn.id
+    val entry = getOrNull(index) ?: return false
+    return !entry.isPartial && entry.turn.executorName == null && getOrNull(index + 1)?.turn?.retryOf != entry.turn.id
 }
 
 // ---- Desktop-Parity Two-Level Trace Grouping (zero UI dependencies; unit-tested) ----
@@ -316,16 +316,18 @@ private fun summarizeTurnTelemetry(entry: TurnEntry): TurnTelemetrySummary? {
     )
 }
 
-internal fun List<TimelineSegment>.indexOfSearchHit(hit: SearchHit): Int {
+internal fun List<TimelineSegment>.indexOfSearchHit(hit: SearchHit): Int = indexOfHistoryItem(hit.turnId, hit.itemId)
+
+internal fun List<TimelineSegment>.indexOfHistoryItem(turnId: String?, itemId: String?): Int {
     val primary = indexOfFirst {
-        it.turnId == hit.turnId && (hit.itemId == null || it is TimelineSegment.SingleItem && it.item.id == hit.itemId)
+        it.turnId == turnId && (itemId == null || it is TimelineSegment.SingleItem && it.item.id == itemId)
     }
     if (primary >= 0) return primary
     return indexOfFirst { segment ->
-        segment.turnId == hit.turnId && segment is TimelineSegment.Trace && segment.entries.any { step ->
+        segment.turnId == turnId && segment is TimelineSegment.Trace && segment.entries.any { step ->
             when (step) {
-                is TraceEntry.Single -> step.item.id == hit.itemId
-                is TraceEntry.ToolGroup -> step.tools.any { it.id == hit.itemId }
+                is TraceEntry.Single -> step.item.id == itemId
+                is TraceEntry.ToolGroup -> step.tools.any { it.id == itemId }
             }
         }
     }
@@ -472,9 +474,9 @@ private fun groupSingleTurnSegments(entry: TurnEntry): List<TimelineSegment> {
         }
 
         val hasItemLevelError = entry.items.any { it is ConversationItem.AssistantMessage && it.error != null }
-        val showStatusNotice = entry.turn.status == TurnStatus.UNKNOWN || entry.turn.status == TurnStatus.INTERRUPTED ||
-            (entry.turn.status == TurnStatus.FAILED && !hasItemLevelError)
-        val telemetry = if (!hasItemLevelError) summarizeTurnTelemetry(entry) else null
+        val showStatusNotice = !entry.partialEnd && (entry.turn.status == TurnStatus.UNKNOWN || entry.turn.status == TurnStatus.INTERRUPTED ||
+            (entry.turn.status == TurnStatus.FAILED && !hasItemLevelError))
+        val telemetry = if (!entry.isPartial && !hasItemLevelError) summarizeTurnTelemetry(entry) else null
         if (showStatusNotice || telemetry != null) {
             out.add(TimelineSegment.TurnFooter(entry, showStatusNotice = showStatusNotice, telemetry = telemetry))
         }

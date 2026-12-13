@@ -383,7 +383,7 @@
     <string name="chat_edit_attachment_error">无法读取“%1$s”，请恢复原附件后重试。</string>
     <string name="chat_show_more">展开全文</string>
     <string name="chat_show_less">收起</string>
-    <string name="chat_scroll_bottom">回到底部</string>
+    <string name="chat_scroll_bottom">跳到最新</string>
     <string name="chat_scroll_new_turns">回到底部 · 新增 %1$d 轮</string>
     <string name="chat_fullscreen_editor">全屏编辑</string>
     <string name="chat_voice_input">语音输入</string>
@@ -776,6 +776,11 @@
     <string name="models_err_fetch_failed">获取模型列表失败</string>
     <string name="drawer_search_hits_header">匹配的消息</string>
     <string name="history_earlier">加载更早的消息</string>
+    <string name="history_later">加载后续消息</string>
+    <string name="history_turn_earlier">加载本轮前面的内容</string>
+    <string name="history_turn_later">加载本轮后续内容</string>
+    <string name="history_reading">正在阅读历史消息</string>
+    <string name="history_expired">该处历史内容已失效，已返回最新消息。</string>
     <string name="history_expand">读取完整内容（%1$d 字节）</string>
     <string name="history_loading">正在读取历史…</string>
     <string name="history_compaction_preview">压缩记录预览</string>

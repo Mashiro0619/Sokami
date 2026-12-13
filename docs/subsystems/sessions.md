@@ -14,7 +14,7 @@
 | `session/list` | 取全部会话的摘要 | [会话摘要](#会话摘要) |
 | `session/start`、`session/getSendReceipt`、`session/create`、`session/rename`、`session/setModel` | 新建、改名、切换模型或思考强度 | [新建与修改](#新建与修改) |
 | `session/prepareDelete`、`session/delete` | 核对独立工作区并删除会话 | [删除](#删除) |
-| `session/subscribe`、`session/readPage`、`session/readItem`、`session/readCompaction`、`session/unsubscribe` | 订阅会话和回读历史 | [订阅](#订阅) |
+| `session/subscribe`、`session/readPage`、`session/readWindow`、`session/readItem`、`session/readCompaction`、`session/unsubscribe` | 订阅会话和回读历史 | [订阅](#订阅) |
 | `turn/start` | 发送一条消息 | [发送](#发送) |
 | `turn/interrupt` | 停止运行中的轮次 | [停止](#停止) |
 | `turn/edit` | 按消息 ID 从选中消息前分叉并重发 | [失败与重试](#失败与重试) |

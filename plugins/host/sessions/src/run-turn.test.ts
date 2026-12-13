@@ -631,6 +631,7 @@ test("session, turn, receipt and draft methods are registered", async (t) => {
     "session/readCompaction",
     "session/readItem",
     "session/readPage",
+    "session/readWindow",
     "session/refreshPrompt",
     "session/rename",
     "session/rewind",
@@ -811,6 +812,95 @@ test("large timelines paginate by sequence and recover deferred summaries withou
   assert.throws(() => h.call("session/readCompaction", { sessionId, itemId: entry, version: seq - 1, offset: 0 }), {
     code: "session.history_stale",
   });
+});
+
+test("an old dense turn seeks by item and materializes tool results only for visited pages", async (t) => {
+  const h = await mount(t);
+  const log = createLog();
+  const { sessionId } = log;
+  const turn = addTurn(log, { text: "audit" });
+  const { stepId, turnId } = turn;
+  const ids = Array.from({ length: 300 }, (_, i) => ({
+    itemId: newId("itm"),
+    stepId,
+    callId: String(i),
+    toolName: i === 170 ? "todo_write" : "read",
+  }));
+  for (const data of ids) log.add({ type: "tool.call", turnId, body: { ...data, arguments: {}, cwd: "." } });
+  const target = ids[150];
+  assert.ok(target);
+  // Parallel completion order must not change the display order or resurface a neighboring result.
+  const large = `${"Z".repeat(1023)}🙂${"工具👍".repeat(4500)}`;
+  for (const data of [...ids].reverse()) {
+    log.add({
+      type: "tool.result",
+      turnId,
+      body: {
+        ...data,
+        durationMs: 2,
+        content: [{ type: "text", text: data === target ? large : data.callId + "x".repeat(5000) }],
+        isError: false,
+        outcome: "completed",
+      },
+    });
+  }
+  endTurn(log, turn, textOutput("ok"));
+  const store = createSessionStore(h.ctx.storage);
+  const insert = h.ctx.storage.prepare(
+    "INSERT INTO sessions_event(session_id,seq,type,turn_id,created_at,body_json) VALUES (?,?,?,?,?,?)",
+  );
+  h.ctx.storage.transaction(() => {
+    for (const e of log.events) insert.run(sessionId, e.seq, e.type, e.turnId, e.createdAt, JSON.stringify(e.body));
+  });
+  const entry = log.events.find((e) => e.type === "tool.result" && e.body.itemId === target.itemId);
+  assert.ok(entry);
+  assert.equal(store.messageItemId(sessionId, turnId, entry.seq), undefined);
+  assert.equal(store.messageItemId(sessionId, turnId, entry.seq, true), target.itemId);
+  const window = store.history.readWindow({ sessionId, generation: 0, turnId, itemId: target.itemId }, "remote");
+  const first = window.turns[0]?.items[0];
+  assert.ok(first?.type === "toolCall" && first.id === target.itemId && first.deferred);
+  const preview = first.content?.[0];
+  assert.ok(preview?.type === "text");
+  assert.equal(preview.text, "Z".repeat(1023));
+  assert.ok(window.newerCursor && window.olderCursor);
+  assert.equal(window.turns[0]?.partialStart, true);
+  assert.equal(window.turns[0]?.partialEnd, true);
+  const pending = () =>
+    Number(
+      h.ctx.storage
+        .prepare("SELECT count(*) AS n FROM sessions_history_item WHERE item_json='null' AND session_id=?")
+        .get(sessionId)?.n,
+    );
+  assert.ok(pending() > 200);
+  const text = store.history.readItem({
+    sessionId,
+    turnId,
+    itemId: target.itemId,
+    version: first.deferred.version,
+    offset: 0,
+  });
+  assert.equal(JSON.parse(text.chunk).content[0].text, large);
+  const tools = (page: typeof window) =>
+    page.turns.flatMap((t) => t.items.filter((item) => item.type === "toolCall").map((item) => item.id));
+  let seen = tools(window);
+  let cursor = window.olderCursor;
+  while (cursor) {
+    const prev = store.history.page(sessionId, "remote", undefined, cursor);
+    seen = [...tools(prev), ...seen];
+    if (!prev.olderCursor) break;
+    cursor = prev.olderCursor;
+  }
+  let current = window;
+  while (current.newerCursor) {
+    current = store.history.readWindow({ sessionId, newerCursor: current.newerCursor }, "remote");
+    assert.ok(Buffer.byteLength(JSON.stringify(current)) < 256 * 1024);
+    seen.push(...tools(current));
+  }
+  assert.deepEqual(
+    seen,
+    ids.map((x) => x.itemId),
+  );
+  assert.equal(pending(), 0);
 });
 
 test("a cold outline and full replay agree after a fork, retry, mid-turn permission switch and rewind", async (t) => {
@@ -2355,9 +2445,33 @@ test("keyset pages are stable across appends, invalidate on rewind and rebuild f
   );
   assert.ok(first.olderCursor);
   const cursor = first.olderCursor;
+  const firstTurns = h.call("session/readPage", { sessionId, cursor }).turns;
+  const item = firstTurns[1]?.items.at(-1);
+  const turnId = ids[1];
+  assert.ok(item && turnId);
+  const target = { sessionId, generation: cursor.generation, turnId, itemId: item.id };
+  const window = h.call("session/readWindow", target, "con_2", "remote");
+  assert.equal(window.turns[0]?.turn.id, turnId);
+  assert.equal(window.turns[0]?.items[0]?.id, item.id);
+  assert.equal(window.turnOffset, 1);
+  assert.equal(window.turns[0]?.partialStart, true);
+  assert.equal(window.turns[0]?.partialEnd, undefined);
+  assert.equal(window.turns.length, 30);
+  assert.ok(window.newerCursor && window.olderCursor);
+  const previous = h.call("session/readPage", { sessionId, cursor: window.olderCursor });
+  assert.deepEqual(previous.turns.at(-1)?.items, firstTurns[1]?.items.slice(0, -1));
+  assert.throws(() => h.call("session/readWindow", { ...target, itemId: newId("itm") }), {
+    code: "session.history_stale",
+  });
   const next = h.send(sessionId, "appended");
   next.stream.end(TEXT_OUTPUT("appended"));
   await flush();
+  const later = h.call("session/readWindow", { sessionId, newerCursor: window.newerCursor });
+  assert.equal(later.newerCursor, undefined);
+  assert.deepEqual(
+    later.turns.map((t) => t.turn.id),
+    [...ids.slice(31), next.turnId],
+  );
   const earlier = h.call("session/readPage", { sessionId, cursor });
   assert.deepEqual(
     earlier.turns.map((t) => t.turn.id),
@@ -2374,6 +2488,10 @@ test("keyset pages are stable across appends, invalidate on rewind and rebuild f
   assert.deepEqual(h.call("session/readPage", { sessionId, cursor }), earlier);
   h.call("session/rewind", { sessionId, throughTurnId: ids[1] });
   assert.throws(() => h.call("session/readPage", { sessionId, cursor }), { code: "session.history_stale" });
+  assert.throws(() => h.call("session/readWindow", target), { code: "session.history_stale" });
+  assert.throws(() => h.call("session/readWindow", { sessionId, newerCursor: window.newerCursor }), {
+    code: "session.history_stale",
+  });
   assert.deepEqual(
     h.call("session/subscribe", { sessionId }).turns.map((t) => t.turn.id),
     ids.slice(0, 2),

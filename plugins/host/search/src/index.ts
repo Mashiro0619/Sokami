@@ -69,7 +69,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
 
   const dbPath = join(ctx.platform.paths().data, "search-index.db");
-  let sessions: Pick<SessionService, "listSearchHeads" | "getSearchHead" | "readSearchPage" | "getSummary"> | undefined;
+  let sessions:
+    | Pick<SessionService, "listSearchHeads" | "getSearchHead" | "readSearchPage" | "getSummary" | "getMessageItemId">
+    | undefined;
   let credentials: Pick<CredentialsService, "get" | "set" | "delete"> | undefined;
 
   let resources: ResourceService | undefined;
@@ -162,7 +164,19 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   ctx.rpc.method("search/query", {
     params: querySchema,
-    handler: (params) => service.query(params),
+    handler: (params) => {
+      const result = service.query(params, true);
+      const source = sessions;
+      if (!source) return result;
+      return {
+        ...result,
+        hits: result.hits.map((hit) => {
+          if (!hit.turnId) return hit;
+          const itemId = source.getMessageItemId(hit.sessionId, hit.turnId, hit.seq, hit.kind === "tool_output");
+          return itemId ? { ...hit, itemId } : hit;
+        }),
+      };
+    },
   });
   ctx.rpc.method("search/queryMemories", {
     params: queryMemoriesSchema,

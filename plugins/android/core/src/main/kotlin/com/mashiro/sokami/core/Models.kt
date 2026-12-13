@@ -267,7 +267,11 @@ data class Turn(
 data class TurnEntry(
     val turn: Turn,
     val items: List<ConversationItem>,
-)
+    val partialStart: Boolean = false,
+    val partialEnd: Boolean = false,
+) {
+    val isPartial: Boolean get() = partialStart || partialEnd
+}
 
 enum class TodoStatus(val wireValue: String) {
     PENDING("pending"),
@@ -295,6 +299,14 @@ data class SessionTodoState(
 )
 
 data class SessionHistoryCursor(val generation: Long, val beforeSeq: Long)
+data class SessionNewerCursor(val generation: Long, val afterSeq: Long)
+
+/** Reads a separate history window without changing the subscribed tail or its offline checkpoint. */
+sealed interface HistoryPosition {
+    data class Target(val generation: Long, val turnId: String, val itemId: String?) : HistoryPosition
+    data class Earlier(val cursor: SessionHistoryCursor) : HistoryPosition
+    data class Later(val cursor: SessionNewerCursor) : HistoryPosition
+}
 
 data class SessionContent(
     val seq: Long,
@@ -306,6 +318,8 @@ data class SessionContent(
     val stats: SessionStats? = null,
     val olderCursor: SessionHistoryCursor? = null,
     val subscriptionCursor: Long? = null,
+    val newerCursor: SessionNewerCursor? = null,
+    val turnOffset: Int = 0,
 )
 
 data class ModelUsage(

@@ -26,6 +26,8 @@ import { createSessionsViewStore } from "./view-store.ts";
 export type {
   CurrentState,
   ForkOrigin,
+  HistoryAction,
+  HistoryTarget,
   ListState,
   ListStatus,
   PaneId,
@@ -77,7 +79,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const connected = (): boolean => host.connection.getSnapshot().state === "connected";
   const model = createSessionsModel({
     prepareRemoval: (id) => native?.window.prepareDocumentRemoval({ sessionId: id }) ?? Promise.resolve(true),
-    request: (method, params) => host.request(method, params),
+    request: (method, params, options) => host.request(method, params, options),
     projects: {
       status: () => projects.status,
       registered: (id) => projects.get(id) !== undefined,

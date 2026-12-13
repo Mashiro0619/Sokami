@@ -3,6 +3,8 @@ package com.mashiro.sokami.remote
 import com.mashiro.sokami.core.AssistantBlock
 import com.mashiro.sokami.core.ConversationItem
 import com.mashiro.sokami.core.HistoryEntryTooLarge
+import com.mashiro.sokami.core.HistoryPosition
+import com.mashiro.sokami.core.HistoryPositionExpired
 import com.mashiro.sokami.core.SessionHistoryCursor
 import com.mashiro.sokami.core.SessionReducer
 import kotlinx.coroutines.CoroutineScope
@@ -13,6 +15,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -41,6 +44,63 @@ class RemoteHistoryUnitTest {
         {"turn":{"id":"t","status":"running","startedAt":1},"items":[
         {"id":"a","type":"userMessage","text":"first"},{"id":"b","type":"userMessage","text":"stale"}]}]}"""
     private fun parse(raw: String) = Json.parseToJsonElement(raw).jsonObject
+
+    @Test
+    fun partialTurnEdgesSurviveLiveCompletionAndOfflineRestoreUntilAdjacentPagesMeet() {
+        fun fragment(id: String, flags: String) =
+            """{"seq":22,"olderCursor":{"generation":4,"beforeSeq":9},"newerCursor":{"generation":4,"afterSeq":13},
+            "turns":[{"turn":{"id":"t","status":"running","startedAt":1},"items":[{"id":"$id","type":"userMessage","text":"$id"}],$flags}]}"""
+        val middle = fragment("b", """"partialStart":true,"partialEnd":true""")
+        val prefix = JsonObject(parse(fragment("a", """"partialEnd":true""")) - "olderCursor")
+        val suffix = JsonObject(parse(fragment("c", """"partialStart":true""")) - "newerCursor")
+        val initial = RemoteProtocolCodec.parseSessionContent(parse(middle))
+        val earlier = RemoteProtocolCodec.parseSessionContent(prefix)
+        val later = RemoteProtocolCodec.parseSessionContent(suffix)
+        val next = checkNotNull(initial.newerCursor)
+        val ab = SessionReducer.prependHistory(initial, cursor, earlier)
+        assertTrue(ab.turns.single().partialEnd && !ab.turns.single().partialStart)
+        val bc = SessionReducer.appendHistory(initial, next, later)
+        assertTrue(bc.turns.single().partialStart && !bc.turns.single().partialEnd)
+        val all = SessionReducer.appendHistory(ab, next, later)
+        assertTrue(!all.turns.single().isPartial)
+        assertEquals(listOf("a", "b", "c"), all.turns.single().items.map { it.id })
+        assertEquals(all, SessionReducer.prependHistory(bc, cursor, earlier))
+
+        val liveTail = head.replace(""""turn":""", """"partialStart":true,"turn":""")
+        val finished = RemoteOfflineCacheCodec.applyLiveNotification(liveTail, "turn/completed", parse(
+            """{"seq":23,"turn":{"id":"t","status":"completed","startedAt":1}}""",
+        ))!!.second
+        val cached = RemoteProtocolCodec.parseSessionContent(parse(finished))
+        assertTrue(cached.turns.single().partialStart)
+        val disk = RemoteOfflineCacheCodec.prependPage(finished, cursor, prefix)!!.second
+        val complete = RemoteProtocolCodec.parseSessionContent(parse(disk))
+        assertTrue(!complete.turns.single().isPartial)
+        assertEquals(listOf("a", "b", "c"), complete.turns.single().items.map { it.id })
+        val delta = parse(disk)
+        assertEquals(complete.turns, SessionReducer.mergeDeltaContent(cached, complete).turns)
+        val reloaded = RemoteOfflineCacheCodec.mergeSubscribePayload(finished, delta).second
+        assertEquals(complete.turns, RemoteProtocolCodec.parseSessionContent(parse(reloaded)).turns)
+    }
+
+    @Test
+    fun newerWindowPagesMergeOnlyAtTheCurrentBoundaryAndRetainTheEarlierCursor() {
+        val initial = RemoteProtocolCodec.parseSessionContent(parse(
+            page.replace("\"seq\":21", """"seq":21,"turnOffset":31,"olderCursor":{"generation":4,"beforeSeq":9},"newerCursor":{"generation":4,"afterSeq":15}"""),
+        ))
+        val boundary = requireNotNull(initial.newerCursor)
+        val next = RemoteProtocolCodec.parseSessionContent(parse(head))
+        assertSame(initial, SessionReducer.appendHistory(initial, boundary.copy(afterSeq = 14), next))
+        assertTrue(runCatching { SessionReducer.appendHistory(initial, boundary, initial) }.isFailure)
+        assertTrue(runCatching { SessionReducer.appendHistory(initial, boundary, initial.copy(newerCursor = boundary.copy(generation = 5, afterSeq = 20))) }.isFailure)
+        val merged = SessionReducer.appendHistory(initial, boundary, next)
+        assertEquals(31, merged.turnOffset)
+        assertEquals(cursor, merged.olderCursor)
+        assertNull(merged.newerCursor)
+        assertNull(merged.subscriptionCursor)
+        assertEquals(listOf("t0", "t"), merged.turns.map { it.turn.id })
+        assertEquals(listOf("a", "b", "c"), merged.turns.last().items.map { it.id })
+        assertSame(next.turns.single().items.first(), merged.turns.last().items[1])
+    }
 
     @Test
     fun annotationOnlyPagesAndUnchangedTimelineMergeIdenticallyOnlineAndOffline() {
@@ -185,6 +245,17 @@ class RemoteHistoryUnitTest {
                         assertEquals("9", req["params"]!!.jsonObject["cursor"]!!.jsonObject["beforeSeq"].toString())
                         page
                     }
+                    "session/readWindow" -> {
+                        val params = req["params"]!!.jsonObject
+                        if ("newerCursor" in params) {
+                            assertEquals(parse("""{"sessionId":"s","newerCursor":{"generation":4,"afterSeq":8}}"""), params)
+                            head
+                        } else {
+                            assertEquals("4", params["generation"].toString())
+                            assertEquals("t", params["turnId"]?.jsonPrimitive?.content)
+                            page.replace("\"seq\":21", """"seq":21,"newerCursor":{"generation":4,"afterSeq":8}""")
+                        }
+                    }
                     "session/readItem" -> {
                         val offset = req["params"]!!.jsonObject["offset"].toString().toInt()
                         assertEquals("17", req["params"]!!.jsonObject["version"].toString())
@@ -219,6 +290,16 @@ class RemoteHistoryUnitTest {
             fun items() = backend.state.value.content!!.turns.last().items
             val reply = items().last() as ConversationItem.AssistantMessage
             assertEquals("snapshot-live", (reply.blocks.single() as AssistantBlock.Text).text)
+            val live = backend.state.value.content
+            val hit = HistoryPosition.Target(4, "t", "a")
+            val isolated = backend.readWindow("s", hit).getOrThrow()
+            assertEquals(listOf("a", "b"), isolated.turns.last().items.map { it.id })
+            val next = HistoryPosition.Later(requireNotNull(isolated.newerCursor))
+            assertEquals("t", backend.readWindow("s", next).getOrThrow().turns.single().turn.id)
+            assertTrue(backend.readWindow("s", hit.copy(itemId = "missing")).exceptionOrNull() is HistoryPositionExpired)
+            assertTrue(backend.readWindow("s", hit.copy(generation = 0)).exceptionOrNull() is HistoryPositionExpired)
+            assertSame(live, backend.state.value.content)
+            assertEquals(1, subscribes.get())
             backend.readOlder("s", cursor).getOrThrow()
             assertEquals(listOf("a", "b", "c"), items().map { it.id })
             val checkpoint = backend.state.value.content!!.compactions.single()
@@ -230,7 +311,7 @@ class RemoteHistoryUnitTest {
             socket.get().send(delta(4, "gap"))
             withTimeout(6_000) { while (backend.state.value.content?.olderCursor != cursor) delay(15) }
             assertEquals(2, subscribes.get())
-            backend.readFullItem("s", "t", items().first() as ConversationItem.Deferred).getOrThrow()
+            assertTrue(backend.readFullItem("s", "t", items().first() as ConversationItem.Deferred).exceptionOrNull() is HistoryPositionExpired)
             assertEquals(3, subscribes.get())
             assertTrue(items().first() is ConversationItem.Deferred)
             val stale = items().first() as ConversationItem.Deferred

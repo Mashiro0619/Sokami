@@ -61,8 +61,18 @@ test("older timeline-only pages keep the newest version of an overlapping checkp
 
 test("same-turn paging deduplicates overlap without rolling back newer state or sequence", () => {
   const first: Item = { id: newId("itm"), type: "userMessage", startedAt: 1, completedAt: 1, text: "hello" };
-  const page: SessionContent = { seq: 31, turns: [{ turn, items: [first, { ...tool, outputPreview: "old" }] }] };
-  const joined = prependPage({ ...live, olderCursor: cursor }, page);
+  const page: SessionContent = {
+    seq: 31,
+    turns: [{ turn, items: [first, { ...tool, outputPreview: "old" }], partialEnd: true }],
+  };
+  const tail: SessionContent = { ...live, turns: [{ turn, items: [tool], partialStart: true }], olderCursor: cursor };
+  const joined = prependPage(tail, page);
+  const middle = prependPage(tail, {
+    ...page,
+    turns: [{ turn, items: [first], partialStart: true, partialEnd: true }],
+  });
+  assert.equal(middle.turns[0]?.partialStart, true);
+  assert.equal(middle.turns[0]?.partialEnd, undefined);
   assert.deepEqual(joined, { ...live, turns: [{ turn, items: [first, tool] }] });
 });
 test("subscription replays only unseen changes; 1000 deltas notify the live item once and skip shell renders", async () => {
@@ -101,6 +111,20 @@ test("subscription replays only unseen changes; 1000 deltas notify the live item
   for (const frame of [...frames]) frame();
   assert.equal(store.live(final), final);
   assert.equal(store.getSnapshot().content?.seq, 34);
+});
+test("a complete changed turn replaces a split suffix in chronological order", async () => {
+  const store = new SessionTimeline();
+  const done = { ...turn, status: "completed" as const };
+  const user: Item = { id: newId("itm"), type: "userMessage", startedAt: 0, completedAt: 0, text: "request" };
+  const client = peer(async (_, params) =>
+    "afterSeq" in (params as object)
+      ? { seq: 22, turns: [{ turn: done, items: [user, tool] }] }
+      : { seq: 20, olderCursor: cursor, turns: [{ turn: done, items: [tool], partialStart: true }] },
+  );
+  await store.open(client, id);
+  store.disconnect();
+  await store.open(client, id);
+  assert.deepEqual(store.getSnapshot().content?.turns, [{ turn: done, items: [user, tool] }]);
 });
 test("incremental reconnect preserves paging; stale cursors and a missed structural event reload only this session", async () => {
   const history: SessionContent = {

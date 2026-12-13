@@ -193,6 +193,22 @@ test("the row of a thinking block: being received, ended without a duration, und
   });
 });
 
+test("a split turn cannot be copied or replayed as a complete reply until both edges are loaded", () => {
+  const reply = assistantItem({ blocks: [{ type: "text", text: "A" }], outcome: "completed" });
+  for (const edge of [{ partialStart: true }, { partialEnd: true }] as const) {
+    const turn = turnView({ ...edge, itemIds: [reply.id] });
+    const footer = turnFooter({ turn, items: [reply], last: false, connected: true, now: 0 });
+    assert.equal(footer.copy, false);
+    assert.equal(footer.info, null);
+    assert.equal(footer.retry, "hidden");
+    assert.equal(footer.fork, "hidden");
+    assert.equal(
+      lastReplyText([turn], () => reply),
+      null,
+    );
+  }
+});
+
 test("an ended turn: its line, copy, retry, fork and the model with the time taken", () => {
   const question = userItem("q");
   const answer = assistantItem({ blocks: [{ type: "text", text: "A" }], outcome: "completed", completedAt: 22_000 });

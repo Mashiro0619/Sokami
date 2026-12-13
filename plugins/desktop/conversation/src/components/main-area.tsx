@@ -110,6 +110,7 @@ function SessionView({
 
   return (
     <MessageScrollerProvider
+      autoScroll={!view?.reading}
       scrollEdgeThreshold={SCROLL_EDGE_THRESHOLD}
       defaultScrollPosition={savedScroll?.following === false ? "start" : "end"}
     >
@@ -141,13 +142,11 @@ function SessionView({
           <MessageScroller className="flex-1 overflow-x-hidden">
             <Transcript
               sessionId={sessionId}
-              turns={view.turns}
               history={view}
               onReadCompaction={main.onReadCompaction}
               onReadOlder={main.onReadOlder}
+              onReadWindow={main.onReadWindow}
               onReadItem={main.onReadItem}
-              {...(view.compactions === undefined ? {} : { compactions: view.compactions })}
-              {...(view.markers === undefined ? {} : { markers: view.markers })}
               connected={connected}
               showTraceIcons={showTraceIcons}
               thinkingDisplay={thinkingDisplay}

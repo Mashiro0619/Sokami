@@ -41,6 +41,9 @@ export function createTimeline(storage: StorageService) {
   const list = storage.prepare(
     "SELECT seq,item_id,entry_json FROM sessions_history_timeline WHERE session_id=? AND seq<? ORDER BY seq DESC",
   );
+  const upcoming = storage.prepare(
+    "SELECT seq,item_id,entry_json FROM sessions_history_timeline WHERE session_id=? AND seq>? ORDER BY seq",
+  );
   const sessionMarkers = storage.prepare(
     "SELECT entry_json FROM sessions_history_timeline WHERE session_id=? AND item_id IS NULL ORDER BY seq",
   );
@@ -92,8 +95,9 @@ export function createTimeline(storage: StorageService) {
     return changed;
   }
 
-  function* descending(id: SessionId, before: number) {
-    for (const row of list.iterate(id, before)) {
+  function* entries(id: SessionId, boundary: number, direction: "older" | "newer") {
+    const statement = direction === "older" ? list : upcoming;
+    for (const row of statement.iterate(id, boundary)) {
       const json = String(row.entry_json);
       yield { seq: Number(row.seq), json, checkpoint: row.item_id !== null, bytes: Buffer.byteLength(json) + 1 };
     }
@@ -109,5 +113,5 @@ export function createTimeline(storage: StorageService) {
       ? { chunk: codepoints.slice(0, size).join(""), nextOffset: offset + size }
       : { chunk: data, nextOffset: null };
   }
-  return { replace, settle, descending, readCompaction, markerNotification };
+  return { replace, settle, entries, readCompaction, markerNotification };
 }

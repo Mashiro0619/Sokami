@@ -33,6 +33,7 @@ import com.mashiro.sokami.ui.chat.checkpointRanges
 import com.mashiro.sokami.ui.chat.ReadingAnchor
 import com.mashiro.sokami.ui.chat.SessionViewports
 import com.mashiro.sokami.ui.chat.indexOfSearchHit
+import com.mashiro.sokami.ui.chat.anchorItemId
 import androidx.compose.ui.unit.dp
 import com.mashiro.sokami.ui.markdown.computeMarkdownBlockGap
 import com.mashiro.sokami.ui.markdown.MarkdownProjection
@@ -275,6 +276,9 @@ class UiPhase6UnitTest {
         assertEquals(-1, incomplete.indexOfSearchHit(target))
         val complete = groupTurnSegments(listOf(TurnEntry(turn, listOf(first, found))))
         assertEquals(1, complete.indexOfSearchHit(target))
+        val anchor = ReadingAnchor("turn", "previous_segment", 22, "newer", complete[1].anchorItemId())
+        assertEquals(-1, anchor.indexIn(incomplete))
+        assertEquals(1, anchor.indexIn(complete))
     }
 
     @Test
@@ -314,6 +318,22 @@ class UiPhase6UnitTest {
         assertEquals(0, before.turns.last().items.filterIsInstance<ConversationItem.AssistantMessage>().single().blocks.size)
         val block = (second.turns.last().items.single() as ConversationItem.AssistantMessage).blocks.single() as AssistantBlock.Text
         assertEquals("ab", block.text)
+    }
+
+    @Test
+    fun incompleteTurnDoesNotOfferReplayOrShowPartialTokenTotals() {
+        val answer = ConversationItem.AssistantMessage(
+            "a", "s", 2L, 3L, blocks = listOf(AssistantBlock.Text("result")), modelName = "test",
+        )
+        val entry = TurnEntry(Turn("t", TurnStatus.COMPLETED, startedAt = 1L), listOf(answer))
+        for (part in listOf(entry.copy(partialStart = true), entry.copy(partialEnd = true))) {
+            assertFalse(listOf(part).canReplayAt(0))
+            val segments = groupTurnSegments(listOf(part))
+            assertTrue(segments.any { it is TimelineSegment.SingleItem && it.item == answer })
+            assertTrue(segments.none { it is TimelineSegment.TurnFooter })
+        }
+        assertTrue(listOf(entry).canReplayAt(0))
+        assertTrue(groupTurnSegments(listOf(entry)).any { it is TimelineSegment.TurnFooter && it.telemetry != null })
     }
 
     @Test

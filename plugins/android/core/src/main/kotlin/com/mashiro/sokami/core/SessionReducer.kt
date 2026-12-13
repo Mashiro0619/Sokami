@@ -211,6 +211,7 @@ object SessionReducer {
             readOnlyUnreadable = base.readOnlyUnreadable || delta.readOnlyUnreadable,
             olderCursor = base.olderCursor,
             subscriptionCursor = delta.subscriptionCursor,
+            turnOffset = base.turnOffset,
         )
     }
 
@@ -221,10 +222,11 @@ object SessionReducer {
         val turns = earlier.associateByTo(linkedMapOf()) { it.turn.id }
         for (entry in newer) {
             val old = turns[entry.turn.id]
-            turns[entry.turn.id] = if (old == null) entry else {
+            // A complete subscription delta supersedes a partial snapshot, including the original item order.
+            turns[entry.turn.id] = if (old == null || (old.isPartial && !entry.isPartial)) entry else {
                 val items = old.items.associateByTo(linkedMapOf()) { it.id }
                 for (item in entry.items) items[item.id] = item
-                entry.copy(items = items.values.toList())
+                entry.copy(items = items.values.toList(), partialStart = old.partialStart)
             }
         }
         return turns.values.toList()
@@ -240,6 +242,22 @@ object SessionReducer {
             compactions = prependTimeline(page.compactions, current.compactions, { it.id }, { it.afterSeq ?: 0L }),
             markers = prependTimeline(page.markers, current.markers, { it.seq }, { it.seq }),
             olderCursor = page.olderCursor,
+            turnOffset = if (page.turns.isEmpty()) current.turnOffset else page.turnOffset,
+        )
+    }
+
+    /** Only adjacent pages belong together. An isolated search result must never bridge a gap to the live tail. */
+    fun appendHistory(current: SessionContent, cursor: SessionNewerCursor, page: SessionContent): SessionContent {
+        if (current.newerCursor != cursor) return current
+        page.newerCursor?.let { next ->
+            require(next.generation == cursor.generation && next.afterSeq > cursor.afterSeq) { "Invalid newer history cursor" }
+        }
+        return current.copy(
+            turns = mergeTurnPages(current.turns, page.turns),
+            compactions = prependTimeline(current.compactions, page.compactions, { it.id }, { it.afterSeq ?: 0L }),
+            markers = prependTimeline(current.markers, page.markers, { it.seq }, { it.seq }),
+            newerCursor = page.newerCursor,
+            seq = maxOf(current.seq, page.seq),
         )
     }
 

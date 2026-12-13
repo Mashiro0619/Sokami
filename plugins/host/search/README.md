@@ -4,6 +4,8 @@
 
 ## 职责
 
+- 本地 `search/query` 命中可定位的消息或工具输出时返回 `itemId`，用于在 `session/readWindow` 直接读取命中项。标题没有条目 ID，远程仍限制在消息和标题。
+
 - 已配对远程设备只能通过 `search/sessionMessages` 提交 1–200 字符的查询。最多返回 40 条当前未归档主会话的标题、用户消息或助手正文命中，只含会话、轮次、消息 ID 和短摘录。结果的 `indexing` 表示回填尚未完成，`hasMore` 表示超出显示上限。工具输出、记忆、检索配置和本地 `search/query` 不对远程开放。
 
 - 维护独立衍生数据库 `<dataDir>/search-index.db`（`application_id = 0x534B4D53`，`user_version = 8`，WAL 模式），不修改主库 `sokami.db`；版本 7 升级在事务内保留旧版索引独有的工具正文，失败时保留原库。损坏后重建只能恢复仍有事件或资源的内容。

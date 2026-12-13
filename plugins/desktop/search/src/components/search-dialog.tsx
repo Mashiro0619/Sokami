@@ -1,6 +1,6 @@
 // Full-text search modal mounted in `shell.overlay` (`Ctrl+Shift+F`).
 
-import type { ProjectId, SessionId, TurnId } from "@sokami/contracts";
+import type { ItemId, ProjectId, SessionId, TurnId } from "@sokami/contracts";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { SourceHook } from "@sokami/desktop-slots";
 import type { Project } from "@sokami/host-projects/protocol";
@@ -116,8 +116,8 @@ export interface SearchDialogProps {
     signal: AbortSignal,
   ): Promise<{ hits: SearchHit[]; totalMs: number; hasMore: boolean }>;
   onStatus(): Promise<SearchStatus>;
-  onOpenSession(sessionId: SessionId, turnId?: TurnId | null, expandTraces?: boolean): void;
-  onOpenInSplit(sessionId: SessionId, turnId?: TurnId | null, expandTraces?: boolean): void;
+  onOpenSession(sessionId: SessionId, turnId?: TurnId | null, expandTraces?: boolean, itemId?: ItemId): void;
+  onOpenInSplit(sessionId: SessionId, turnId?: TurnId | null, expandTraces?: boolean, itemId?: ItemId): void;
   onCopyExcerpt(text: string): Promise<boolean>;
 }
 
@@ -415,8 +415,8 @@ export function SearchDialog({
   const openHit = (hit: EnrichedSearchHit, inSplit = false): void => {
     if (trimmedQuery !== "") onRecordRecentQuery(trimmedQuery);
     const expandTraces = hit.kind === "tool_output";
-    if (inSplit) onOpenInSplit(hit.sessionId, hit.turnId, expandTraces);
-    else onOpenSession(hit.sessionId, hit.turnId, expandTraces);
+    if (inSplit) onOpenInSplit(hit.sessionId, hit.turnId, expandTraces, hit.itemId);
+    else onOpenSession(hit.sessionId, hit.turnId, expandTraces, hit.itemId);
     onClose();
   };
 

@@ -413,8 +413,8 @@ export class SessionService extends Service {
   }
 
   /** Resolve an indexed message without decoding a conversation's full event log. */
-  getMessageItemId(sessionId: SessionId, turnId: TurnId, seq: number): ItemId | undefined {
-    return this.parts.store.messageItemId(sessionId, turnId, seq);
+  getMessageItemId(sessionId: SessionId, turnId: TurnId, seq: number, toolResult = false): ItemId | undefined {
+    return this.parts.store.messageItemId(sessionId, turnId, seq, toolResult);
   }
 
   /** Resolves the effective working directory for `sessionId` (session worktree, project path, or scratch workspace). */
@@ -1453,6 +1453,11 @@ export class SessionService extends Service {
     );
     rpc.subscribe(connection, sessionTopic(sessionId));
     return content;
+  }
+
+  readWindow(params: import("@sokami/contracts").ParamsOf<"session/readWindow">, origin: ConnectionOrigin) {
+    this.parts.store.requireSummary(params.sessionId);
+    return this.parts.store.history.readWindow(params, origin);
   }
 
   readPage(sessionId: SessionId, cursor: SessionHistoryCursor, origin: ConnectionOrigin): SessionContent {

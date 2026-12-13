@@ -30,7 +30,14 @@ export function prependTurns(current: readonly TurnView[], older: TurnView[]): r
     lookup.delete(turn.id);
     const ids = new Set(turn.itemIds);
     const prefix = overlap.itemIds.filter((id) => !ids.has(id));
-    return prefix.length === 0 ? turn : { ...turn, itemIds: [...prefix, ...turn.itemIds] };
+    if (prefix.length === 0 && overlap.partialStart === turn.partialStart) return turn;
+    // The outer edges are authoritative even when a page contains only markers.
+    const { partialStart: _joined, ...suffix } = turn;
+    return {
+      ...suffix,
+      ...(overlap.partialStart && { partialStart: true as const }),
+      itemIds: [...prefix, ...turn.itemIds],
+    };
   });
   return [...lookup.values()]
     .map((turn) => (retried.has(turn.id) ? { ...turn, superseded: true } : turn))

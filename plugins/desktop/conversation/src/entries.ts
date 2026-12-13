@@ -5,7 +5,14 @@ import type { ItemId, ModelProviderId, ProjectId, ResourceId, SessionId, TurnId 
 import type { CommandState } from "@sokami/desktop-commands";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { ProjectsState } from "@sokami/desktop-projects";
-import type { CurrentState, ListState, PaneId, PanesState, WorkbenchViewMode } from "@sokami/desktop-sessions";
+import type {
+  CurrentState,
+  HistoryAction,
+  ListState,
+  PaneId,
+  PanesState,
+  WorkbenchViewMode,
+} from "@sokami/desktop-sessions";
 // Type only: brings in `workbench.main`.
 import type {} from "@sokami/desktop-shell";
 import type { SlotComponentProps } from "@sokami/desktop-slots";
@@ -73,6 +80,7 @@ export interface MainInjected {
   /** Subscribes to the given (or active) session again. */
   onReadCompaction: ReadCompaction;
   onReadOlder(sessionId: SessionId): void;
+  onReadWindow(sessionId: SessionId, target: HistoryAction): void;
   onReadItem(sessionId: SessionId, turnId: TurnId, itemId: ItemId): Promise<void>;
   onResubscribe(sessionId?: SessionId): void;
   onRetry(sessionId: SessionId, turnId: TurnId): void;

@@ -150,7 +150,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     title: "conversation.command.revealTurn",
     requiresArgs: true,
     allowCustomKeybinding: false,
-    run: ({ sessionId, turnId, expandTraces }) => store.actions.requestReveal(sessionId, turnId, expandTraces),
+    run: ({ sessionId, turnId, expandTraces, itemId }) =>
+      store.actions.requestReveal(sessionId, turnId, expandTraces, itemId),
   });
 
   const newCommand = ctx.commands.state("sessions.new");
@@ -302,6 +303,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onReloadSessions: () => void sessions.reload(),
         onReadCompaction: (params) => host.request("session/readCompaction", params),
         onReadOlder: (sessionId) => sessions.readOlder(sessionId),
+        onReadWindow: (sessionId, target) => sessions.readWindow(sessionId, target),
         onReadItem: (sessionId, turnId, itemId) => sessions.readItem(sessionId, turnId, itemId),
         onResubscribe: (sessionId) => sessions.resubscribe(sessionId),
         onRetry: (sessionId, turnId) => void actions.retry(sessionId, turnId),
@@ -472,6 +474,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         },
         onReadCompaction: (params) => host.request("session/readCompaction", params),
         onReadOlder: (sessionId) => sessions.readOlder(sessionId),
+        onReadWindow: (sessionId, target) => sessions.readWindow(sessionId, target),
         onReadItem: (sessionId, turnId, itemId) => sessions.readItem(sessionId, turnId, itemId),
         onResubscribe: (sessionId) => innerSessions.resubscribe(sessionId),
         onRetry: (sessionId, turnId) => void actions.retry(sessionId, turnId),

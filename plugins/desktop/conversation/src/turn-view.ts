@@ -74,6 +74,7 @@ export function lastReplyText(
     const turn = turns[i];
     if (!turn) continue;
     if (turn.superseded) continue;
+    if (turn.partialStart || turn.partialEnd) return null;
     for (let j = turn.itemIds.length - 1; j >= 0; j--) {
       const itemId = turn.itemIds[j];
       if (!itemId) continue;
@@ -115,7 +116,7 @@ export interface TurnFooter {
   readonly truncated: boolean;
   /** "Copy" is offered: the turn has reply text. */
   readonly copy: boolean;
-  /** "Retry": only on the last turn, once it has ended; disabled without a connection. */
+  /** Retrying an earlier turn forks. A partial turn must first be loaded in full. */
   readonly retry: "hidden" | "enabled" | "disabled";
   /** "Fork from here": on every turn that has ended, superseded ones included; disabled without a connection. */
   readonly fork: "hidden" | "enabled" | "disabled";
@@ -190,6 +191,9 @@ export function turnFooter(input: TurnFooterInput): TurnFooter {
         : turn.interruptReason === "user"
           ? { kind: "stopped" }
           : { kind: "interrupted" };
+  if (turn.partialStart || turn.partialEnd) {
+    return { line, truncated, copy: false, retry: "hidden", fork: "hidden", info: null };
+  }
   const retry = turn.superseded || turn.executor !== undefined ? "hidden" : input.connected ? "enabled" : "disabled";
   const info =
     turn.status === "completed" && item !== undefined && turn.completedAt !== undefined

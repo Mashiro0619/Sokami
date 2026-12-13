@@ -9,6 +9,7 @@ import type { ForkDecision } from "./fork-workspaces.ts";
 import type { SessionsModel } from "./model.ts";
 import type {
   CurrentState,
+  HistoryAction,
   ListState,
   ListStatus,
   PaneId,
@@ -131,6 +132,10 @@ export class SessionsService extends Service implements SessionsClient {
 
   readOlder(sessionId: SessionId): void {
     this.model.readOlder(sessionId);
+  }
+
+  readWindow(sessionId: SessionId, target: HistoryAction): void {
+    this.model.readWindow(sessionId, target);
   }
 
   readItem(sessionId: SessionId, turnId: TurnId, itemId: ItemId): Promise<void> {

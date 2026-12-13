@@ -216,6 +216,7 @@ interface SessionsClient {
   readonly view: SessionView | null;
   getItem(sessionId: SessionId, id: ItemId): Item | undefined; // Item 是协议里的条目；条目按会话分开存
   readOlder(sessionId: SessionId): void;                        // 读取当前游标的上一页
+  readWindow(sessionId: SessionId, target: HistoryAction): void; // 按轮次与可选条目定位、续读或返回最新
   readItem(sessionId: SessionId, turnId: TurnId, itemId: ItemId): Promise<void>;
   followOwnTurn(sessionId: SessionId, turnId: TurnId): void;   // 本窗口刚被接受的轮次
   resubscribe(sessionId?: SessionId): void;                                         // 订阅失败后的“重试”
@@ -311,6 +312,10 @@ interface TurnView {                  // 协议里的 Turn，加上界面算出�
 2. `readOlder` 使用 `olderCursor` 请求 `session/readPage`。同一游标只发起一次并发读取。跨页轮次按轮次和条目 ID 合并，保留最新通知已经更新的后半轮内容。失败保留原位置与重试入口。
 3. 超出单条预算时，条目的 `deferred` 标出内容版本和完整字节数。`readItem` 按 Host 返回的 `nextOffset` 请求 `session/readItem`。只有全部内容可解析、身份与版本仍匹配时才替换预览。
 4. 活动历史回退、续页或增量返回 `session.history_stale` 时，只对该会话重取首屏。过期请求在切换、重连或重新订阅后失效。订阅失败允许重试，连接关闭时保留已读内容，重新连接后更新列表和仍挂载的订阅，清除未挂载缓存。
+
+搜索和阅读位置恢复向 `readWindow` 传入 `{ turnId, itemId? }`。优先复用已加载范围，缺失时用历史代次和目标身份调用 `session/readWindow`，直接读取目标所在页。`view.reading` 独立保存这段连续历史和两端的游标。实时订阅仍维护最新轮次、执行状态和订阅进度。两段历史即使有重合也不跨缺口拼接。
+
+在历史视图中，`readOlder` 向前补页，`readWindow(sessionId, "newer")` 向后补页。`"latest"` 或本窗口获得发送回执时返回实时视图，取消未完成的定位并释放仅由历史视图引用的条目。
 
 ### 把通知折叠成界面状态
 

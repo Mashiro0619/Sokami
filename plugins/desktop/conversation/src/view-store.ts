@@ -54,6 +54,7 @@ export interface SessionViewState {
 export interface RevealTarget {
   readonly sessionId: SessionId;
   readonly turnId: TurnId;
+  readonly itemId?: ItemId;
   /** When true (e.g. search hit inside `tool_output`), auto-expand collapsed trace & tool groups in that turn. */
   readonly expandTraces?: boolean;
   /** Monotonic counter so repeatedly revealing the same turn still re-triggers scrolling & highlight. */
@@ -61,6 +62,7 @@ export interface RevealTarget {
 }
 
 export interface ConversationViewState {
+  readonly revealNonce: number;
   readonly sessions: Readonly<Partial<Record<SessionId, SessionViewState>>>;
   /** The error below the project picker of the new-session view, until its menu is opened again. */
   readonly addProjectError: ShownError | null;
@@ -120,7 +122,7 @@ function withSession(
 /** Creates the store the main area's registrations share. Every operation returns the same state when nothing changes. */
 export function createConversationViewStore() {
   return defineStore({
-    init: (): ConversationViewState => ({ sessions: {}, addProjectError: null, pendingReveal: null }),
+    init: (): ConversationViewState => ({ sessions: {}, addProjectError: null, pendingReveal: null, revealNonce: 0 }),
     actions: {
       setScroll: (state, sessionId: SessionId, scroll: ScrollState) =>
         withSession(state, sessionId, (session) =>
@@ -169,13 +171,15 @@ export function createConversationViewStore() {
         withSession(state, sessionId, (session) => (sameFork(session.fork, fork) ? session : { ...session, fork })),
       setAddProjectError: (state, error: ShownError | null) =>
         sameError(state.addProjectError, error) ? state : { ...state, addProjectError: error },
-      requestReveal: (state, sessionId: SessionId, turnId: TurnId, expandTraces?: boolean) => ({
+      requestReveal: (state, sessionId: SessionId, turnId: TurnId, expandTraces?: boolean, itemId?: ItemId) => ({
         ...state,
+        revealNonce: state.revealNonce + 1,
         pendingReveal: {
           sessionId,
           turnId,
+          ...(itemId ? { itemId } : {}),
           ...(expandTraces === true ? { expandTraces: true } : {}),
-          nonce: (state.pendingReveal?.nonce ?? 0) + 1,
+          nonce: state.revealNonce + 1,
         },
       }),
       clearReveal: (state, sessionId: SessionId, turnId: TurnId) =>

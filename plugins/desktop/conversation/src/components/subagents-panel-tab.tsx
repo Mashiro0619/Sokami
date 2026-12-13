@@ -7,7 +7,7 @@ import type { ItemId, SessionId, TurnId } from "@sokami/contracts";
 import type { ConnectionState } from "@sokami/desktop-connection";
 import type { Translate } from "@sokami/desktop-i18n";
 import type { PanelTabComponentProps, PanelUseSource } from "@sokami/desktop-panel";
-import type { PanesState, SessionView as SessionContent } from "@sokami/desktop-sessions";
+import type { HistoryAction, PanesState, SessionView as SessionContent } from "@sokami/desktop-sessions";
 import type { KeyedSourceHook, RenderSlot } from "@sokami/desktop-slots";
 import type { ModelProvider } from "@sokami/host-models/protocol";
 import type { ExecutionStopReceipt, SessionSummary } from "@sokami/host-sessions/protocol";
@@ -66,6 +66,7 @@ export interface SubagentsPanelTabDeps {
   onStopAll(parentSessionId: SessionId): Promise<ExecutionStopReceipt>;
   onReadCompaction: ReadCompaction;
   onReadOlder(sessionId: SessionId): void;
+  onReadWindow(sessionId: SessionId, target: HistoryAction): void;
   onReadItem(sessionId: SessionId, turnId: TurnId, itemId: ItemId): Promise<void>;
   onResubscribe(sessionId: SessionId): void;
   onRetry(sessionId: SessionId, turnId: TurnId): void;
@@ -233,6 +234,7 @@ function SubagentSessionDetail({
 
   return (
     <MessageScrollerProvider
+      autoScroll={!asideView?.reading}
       scrollEdgeThreshold={SCROLL_EDGE_THRESHOLD}
       defaultScrollPosition={savedScroll?.following === false ? "start" : "end"}
     >
@@ -289,13 +291,11 @@ function SubagentSessionDetail({
           <MessageScroller className="flex-1">
             <Transcript
               sessionId={sessionId}
-              turns={asideView.turns}
               history={asideView}
               onReadCompaction={deps.onReadCompaction}
               onReadOlder={deps.onReadOlder}
+              onReadWindow={deps.onReadWindow}
               onReadItem={deps.onReadItem}
-              {...(asideView.compactions === undefined ? {} : { compactions: asideView.compactions })}
-              {...(asideView.markers === undefined ? {} : { markers: asideView.markers })}
               connected={connected}
               showTraceIcons={showTraceIcons ?? false}
               thinkingDisplay={thinkingDisplay ?? "preview"}

@@ -38,6 +38,7 @@ import com.mashiro.sokami.core.SessionChangeFile
 import com.mashiro.sokami.core.SessionDiffHunk
 import com.mashiro.sokami.core.SessionContent
 import com.mashiro.sokami.core.SessionHistoryCursor
+import com.mashiro.sokami.core.SessionNewerCursor
 import com.mashiro.sokami.core.SessionContextUsage
 import com.mashiro.sokami.core.SessionMarker
 import com.mashiro.sokami.core.SessionReducer
@@ -209,7 +210,12 @@ object RemoteProtocolCodec {
             val entry = el as? JsonObject ?: return@mapNotNull null
             val turn = entry.obj("turn")?.let(::parseTurn) ?: return@mapNotNull null
             val items = entry.arr("items")?.mapNotNull { (it as? JsonObject)?.let(::parseItem) }.orEmpty()
-            TurnEntry(turn = turn, items = items)
+            TurnEntry(
+                turn = turn,
+                items = items,
+                partialStart = entry.bool("partialStart") == true,
+                partialEnd = entry.bool("partialEnd") == true,
+            )
         }.orEmpty()
         val todos = when {
             "todos" in obj -> parseSessionTodos(obj["todos"])
@@ -229,6 +235,13 @@ object RemoteProtocolCodec {
                 )
             },
             subscriptionCursor = obj.lng("subscriptionCursor"),
+            newerCursor = obj.obj("newerCursor")?.let {
+                SessionNewerCursor(
+                    generation = requireNotNull(it.lng("generation")).also { value -> require(value >= 0L) },
+                    afterSeq = requireNotNull(it.lng("afterSeq")).also { value -> require(value > 0L) },
+                )
+            },
+            turnOffset = obj.lng("turnOffset")?.also { require(it in 0L..Int.MAX_VALUE.toLong()) }?.toInt() ?: 0,
             todos = todos,
             compactions = compactions,
             markers = markers,

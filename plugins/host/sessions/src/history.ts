@@ -1,18 +1,28 @@
 // A rebuildable keyset projection. Events, the summary, and the history watermark commit together.
-import { type ParamsOf, type PayloadOf, type SessionId, SokamiError, type TurnId } from "@sokami/contracts";
+import { isId, type ParamsOf, type PayloadOf, type SessionId, SokamiError, type TurnId } from "@sokami/contracts";
 import type { ConnectionOrigin, RpcService } from "@sokami/host-rpc";
 import type { StorageService } from "@sokami/host-storage";
 import { decodeEvent, type SessionEvent } from "./events.ts";
 import {
+  completedToolCallItem,
   completedTurn,
   type FoldContentOptions,
   foldContent,
   foldSessionTodos,
   projectActiveEvents,
+  startedToolCallItem,
   startedTurn,
 } from "./fold-events.ts";
+import { outlineBody, outlineKinds } from "./migrations/0016-event-outline.ts";
 import { createOutlineReader } from "./outline.ts";
-import { type Item, type SessionContent, SessionErrorCode, type SessionHistoryCursor, type Turn } from "./protocol.ts";
+import {
+  type Item,
+  type SessionContent,
+  SessionErrorCode,
+  type SessionHistoryCursor,
+  type SessionWindow,
+  type Turn,
+} from "./protocol.ts";
 import { createEmptySessionStats, foldSessionStats, hasSessionStatsActivity } from "./stats.ts";
 
 import { createTimeline, type TimelineHead } from "./timeline.ts";
@@ -42,17 +52,21 @@ function stale(): never {
   throw new SokamiError(SessionErrorCode.historyStale, "Session history changed. Subscribe again.");
 }
 
+function excerpt(text: string, max = 1024) {
+  return text.slice(0, max).replace(/[\uD800-\uDBFF]$/, "");
+}
+
 function preview(item: Item, version: number, bytes: number): Item {
   const deferred = { version, bytes };
   switch (item.type) {
     case "userMessage": {
       const { attachments: _, ...rest } = item;
-      return { ...rest, text: item.text.slice(0, 1024), deferred };
+      return { ...rest, text: excerpt(item.text), deferred };
     }
     case "assistantMessage": {
       const { error: _, ...rest } = item;
       const block = item.blocks.find((b) => b.type === "text");
-      return { ...rest, blocks: block ? [{ type: "text", text: block.text.slice(0, 1024) }] : [], deferred };
+      return { ...rest, blocks: block ? [{ type: "text", text: excerpt(block.text) }] : [], deferred };
     }
     case "toolCall": {
       const { details: _, content, resourceIds: _ids, outputPreview: _output, ...rest } = item;
@@ -61,21 +75,21 @@ function preview(item: Item, version: number, bytes: number): Item {
         ...rest,
         arguments: {},
         truncated: true,
-        ...(part ? { content: [{ type: "text", text: part.text.slice(0, 1024) }] } : {}),
+        ...(part ? { content: [{ type: "text", text: excerpt(part.text) }] } : {}),
         deferred,
       };
     }
     case "planProposal": {
       const { feedback: _, ...rest } = item;
-      return { ...rest, title: item.title.slice(0, 256), markdown: item.markdown.slice(0, 1024), deferred };
+      return { ...rest, title: excerpt(item.title, 256), markdown: excerpt(item.markdown), deferred };
     }
     case "executorMessage": {
       const { thinking: _, error: _error, handoffSummary: _summary, ...rest } = item;
-      return { ...rest, text: item.text.slice(0, 1024), deferred };
+      return { ...rest, text: excerpt(item.text), deferred };
     }
     case "executorActivity": {
       const { diffs: _, detail: _detail, output: _output, ...rest } = item;
-      return { ...rest, title: item.title.slice(0, 1024), deferred };
+      return { ...rest, title: excerpt(item.title), deferred };
     }
   }
 }
@@ -155,6 +169,12 @@ export function createHistoryProjection(
   const olderTurns = storage.prepare(
     "SELECT * FROM sessions_history_turn WHERE session_id=? AND first_seq<? ORDER BY first_seq DESC LIMIT ?",
   );
+  const newerTurns = storage.prepare(
+    "SELECT * FROM sessions_history_turn WHERE session_id=? AND first_seq>? ORDER BY first_seq LIMIT ?",
+  );
+  const newerItems = storage.prepare(
+    "SELECT first_seq,last_seq,item_id,item_json FROM sessions_history_item WHERE session_id=? AND turn_id=? AND first_seq>? ORDER BY first_seq",
+  );
   const ownTurn = storage.prepare(
     "SELECT ordinal,first_seq,last_seq,turn_json FROM sessions_history_turn WHERE session_id=? AND turn_id=?",
   );
@@ -164,6 +184,19 @@ export function createHistoryProjection(
   const turnEvents = storage.prepare(
     "SELECT seq,type,turn_id,created_at,body_json FROM sessions_event WHERE session_id=? AND turn_id=? AND seq BETWEEN ? AND ? ORDER BY seq",
   );
+  const toolPositions = storage.prepare(`SELECT seq,type,${outlineBody} AS outline
+    FROM sessions_event INDEXED BY sessions_event_outline
+    WHERE session_id=? AND turn_id=? AND seq BETWEEN ? AND ? AND ${outlineKinds}
+    AND type IN ('tool.call','tool.result') ORDER BY seq`);
+  const nonToolEvents = storage.prepare(
+    "SELECT seq,type,turn_id,created_at,body_json FROM sessions_event WHERE session_id=? AND turn_id=? AND seq BETWEEN ? AND ? AND type NOT IN ('tool.call','tool.result') ORDER BY seq",
+  );
+  const cacheTool = storage.prepare(
+    "UPDATE sessions_history_item SET item_json=?,full_json=? WHERE session_id=? AND turn_id=? AND item_id=?",
+  );
+  const firstItem = storage.prepare(
+    "SELECT item_id FROM sessions_history_item WHERE session_id=? AND turn_id=? ORDER BY first_seq LIMIT 1",
+  );
   const lastItem = storage.prepare(
     "SELECT item_id FROM sessions_history_item WHERE session_id=? AND turn_id=? ORDER BY first_seq DESC LIMIT 1",
   );
@@ -171,7 +204,7 @@ export function createHistoryProjection(
     "SELECT * FROM sessions_history_turn WHERE session_id=? AND last_seq>? ORDER BY last_seq DESC LIMIT ?",
   );
   const items = storage.prepare(
-    "SELECT first_seq,item_id,item_json FROM sessions_history_item WHERE session_id=? AND turn_id=? AND first_seq<? ORDER BY first_seq DESC",
+    "SELECT first_seq,last_seq,item_id,item_json FROM sessions_history_item WHERE session_id=? AND turn_id=? AND first_seq<? ORDER BY first_seq DESC",
   );
   const chunk = storage.prepare(
     "SELECT substr(full_json,?,?) AS chunk FROM sessions_history_item WHERE session_id=? AND turn_id=? AND item_id=? AND last_seq=?",
@@ -240,7 +273,28 @@ export function createHistoryProjection(
 
   function materialize(id: SessionId, turnId: TurnId, first: number, last: number) {
     if (first === last || lastItem.get(id, turnId)) return;
-    const source = turnEvents
+    // Rebuilding a dense historical turn should never parse thousands of tool payloads
+    // merely to return a single page. Keep their start/end event keys in the projection.
+    const lazy = new Map<string, { start: number; end: number }>();
+    if (last - first >= 128) {
+      for (const row of toolPositions.iterate(id, turnId, first, last)) {
+        const seq = Number(row.seq);
+        let key: unknown = row.outline;
+        if (typeof key !== "string") {
+          const event = at(id, seq);
+          if (event.type !== "tool.result" && event.type !== "tool.call") throw new Error("Unexpected tool in history");
+          key = event.body.itemId;
+        } else if (row.type === "tool.result") key = JSON.parse(key)[0];
+        if (!isId("itm", key)) throw new Error(`Invalid tool identifier at ${seq}`);
+        if (row.type === "tool.call") lazy.set(key, { start: seq, end: seq });
+        else {
+          const position = lazy.get(key);
+          if (!position) throw new Error(`Missing tool call before ${seq}`);
+          position.end = seq;
+        }
+      }
+    }
+    const source = (lazy.size ? nonToolEvents : turnEvents)
       .all(id, turnId, first, last)
       .map(({ seq, type, turn_id, created_at, body_json }) =>
         decodeEvent(id, { seq, type, turn_id, created_at, body_json }),
@@ -254,12 +308,33 @@ export function createHistoryProjection(
     const turn = foldContent(id, source).turns[0];
     if (!turn) throw new Error(`Missing history turn ${turnId}`);
     storage.transaction(() => {
+      // JSON null is a private unmaterialized row, never a wire item.
+      for (const [key, p] of lazy) putItem.run(id, turnId, key, p.start, p.end, "null", null);
       for (const item of turn.items) {
         const p = positions.get(item.id);
         if (!p) throw new Error(`Missing item start ${item.id}`);
         saveItem(id, turnId, item, p.start, p.end);
       }
     });
+  }
+
+  function projectedItem(id: SessionId, turn: Turn, source: Record<string, unknown>): string {
+    if (source.item_json !== "null") return String(source.item_json);
+    const start = Number(source.first_seq),
+      end = Number(source.last_seq);
+    const call = at(id, start);
+    if (call.type !== "tool.call" || call.turnId !== turn.id || call.body.itemId !== source.item_id) stale();
+    let item = startedToolCallItem(call);
+    if (start !== end) {
+      const result = at(id, end);
+      if (result.type !== "tool.result" || result.turnId !== turn.id || result.body.itemId !== source.item_id) stale();
+      item = completedToolCallItem(item, result);
+    }
+    const json = JSON.stringify(item);
+    const bytes = Buffer.byteLength(json);
+    const payload = bytes > itemLimit ? JSON.stringify(preview(item, end, bytes)) : json;
+    cacheTool.run(payload, bytes > itemLimit ? json : null, id, turn.id, item.id);
+    return payload;
   }
 
   function at(id: SessionId, position: number): SessionEvent {
@@ -348,6 +423,16 @@ export function createHistoryProjection(
     return readHead(id, lastSeq(id)) ?? storage.transaction(() => rebuild(id));
   }
 
+  /** At most the outer two turns can straddle the page edges. Never scan all their items. */
+  function markEdges<T extends SessionContent>(id: SessionId, result: T): T {
+    const first = result.turns[0],
+      last = result.turns.at(-1);
+    if (first?.items.length && firstItem.get(id, first.turn.id)?.item_id !== first.items[0]?.id)
+      first.partialStart = true;
+    if (last && lastItem.get(id, last.turn.id)?.item_id !== last.items.at(-1)?.id) last.partialEnd = true;
+    return result;
+  }
+
   function page(
     id: SessionId,
     origin: ConnectionOrigin,
@@ -376,7 +461,7 @@ export function createHistoryProjection(
     const fill = () => {
       let boundary = before;
       let offset = 0;
-      const annotations = timeline.descending(id, before);
+      const annotations = timeline.entries(id, before, "older");
       let next = result.timelineUnchanged ? undefined : annotations.next().value;
       const stop = () => {
         if (delta || boundary === before) stale();
@@ -417,7 +502,7 @@ export function createHistoryProjection(
           for (const source of items.iterate(id, turn.id, before)) {
             if (!drain(Number(source.first_seq))) break;
             const active = turn.id === running ? live?.get(String(source.item_id)) : undefined;
-            const json = active ? snapshot(id, turn.id, active) : String(source.item_json);
+            const json = active ? snapshot(id, turn.id, active) : projectedItem(id, turn, source);
             const bytes = Buffer.byteLength(json) + 1;
             if (remaining < bytes) {
               stop();
@@ -443,11 +528,103 @@ export function createHistoryProjection(
       result.compactions?.reverse();
       result.turns.reverse();
       if (!delta && offset > 0) result.turnOffset = offset;
-      return result;
+      return delta ? result : markEdges(id, result);
     };
     // A page of legacy turns needs at most one write transaction, warm pages are read-only.
     const needsItems = rows.some((row) => row.first_seq !== row.last_seq && !lastItem.get(id, String(row.turn_id)));
     return needsItems ? storage.transaction(fill) : fill();
+  }
+
+  /** Seek by a validated projection identity. Do not move or resubscribe the live stream. */
+  function readWindow(params: ParamsOf<"session/readWindow">, origin: ConnectionOrigin): SessionWindow {
+    const id = params.sessionId;
+    const head = current(id);
+    const generation = "newerCursor" in params ? params.newerCursor.generation : params.generation;
+    if (generation !== head.generation) stale();
+    const { timelineSeq: _, ...header } = head.metadata;
+    const result: SessionWindow = { seq: head.seq, turns: [], ...header };
+    let after: number;
+    if ("newerCursor" in params) {
+      after = params.newerCursor.afterSeq;
+      if (after > head.seq) stale();
+    } else {
+      const anchor = ownTurn.get(id, params.turnId);
+      if (!anchor) stale();
+      after = Number(anchor.first_seq) - 1;
+      if (params.itemId) {
+        materialize(id, params.turnId, Number(anchor.first_seq), Number(anchor.last_seq));
+        const item = getItem.get(id, params.turnId, params.itemId);
+        if (!item) stale();
+        const start = Number(item.first_seq);
+        if (items.get(id, params.turnId, start)) after = start - 1;
+      }
+      const preceding = timeline.entries(id, after + 1, "older");
+      try {
+        if (Number(anchor.first_seq) <= after || Number(anchor.ordinal) > 0 || preceding.next().value)
+          result.olderCursor = { generation, beforeSeq: after + 1 };
+      } finally {
+        preceding.return(undefined);
+      }
+    }
+    let boundary = after;
+    let remaining = (origin === "remote" ? 256 : 512) * 1024 - 512 - Buffer.byteLength(JSON.stringify(result));
+    const stop = () => {
+      if (boundary === after) stale();
+      result.newerCursor = { generation, afterSeq: boundary };
+      return markEdges(id, result);
+    };
+    const rows = newerTurns.all(id, after, maxTurns + 1);
+    // A page may have ended partway through a tool-dense turn.
+    const partial = olderTurns.get(id, after + 1, 1);
+    if (partial && Number(partial.last_seq) > after) rows.unshift(partial);
+    const annotations = timeline.entries(id, after, "newer");
+    let next = annotations.next().value;
+    const drain = (before: number) => {
+      while (next && next.seq < before) {
+        if (remaining < next.bytes) return false;
+        remaining -= next.bytes;
+        if (next.checkpoint) {
+          result.compactions ??= [];
+          result.compactions.push(JSON.parse(next.json));
+        } else {
+          result.markers ??= [];
+          result.markers.push(JSON.parse(next.json));
+        }
+        boundary = next.seq;
+        next = annotations.next().value;
+      }
+      return true;
+    };
+    try {
+      for (const row of rows) {
+        const first = Number(row.first_seq);
+        if (!drain(first) || result.turns.length >= maxTurns) return stop();
+        const json = String(row.turn_json);
+        const turn: Turn = JSON.parse(json);
+        materialize(id, turn.id, first, Number(row.last_seq));
+        if (first <= after && !newerItems.get(id, turn.id, after)) continue;
+        const bytes = Buffer.byteLength(json) + 32;
+        if (remaining < bytes) return stop();
+        remaining -= bytes;
+        const selected: Item[] = [];
+        if (!result.turns.length && Number(row.ordinal) > 0) result.turnOffset = Number(row.ordinal);
+        result.turns.push({ turn, items: selected });
+        boundary = Math.max(boundary, first);
+        for (const item of newerItems.iterate(id, turn.id, after)) {
+          const seq = Number(item.first_seq);
+          const payload = projectedItem(id, turn, item);
+          const cost = Buffer.byteLength(payload) + 1;
+          if (!drain(seq) || remaining < cost) return stop();
+          remaining -= cost;
+          selected.push(JSON.parse(payload));
+          boundary = seq;
+        }
+      }
+      if (!drain(Infinity)) return stop();
+      return markEdges(id, result);
+    } finally {
+      annotations.return(undefined);
+    }
   }
 
   // SQLite substr counts Unicode code points, so a boundary cannot bisect an emoji.
@@ -508,6 +685,7 @@ export function createHistoryProjection(
     projectIfMissing,
     release,
     page,
+    readWindow,
     readItem,
     markerNotification: timeline.markerNotification,
     readCompaction(params: ParamsOf<"session/readCompaction">) {

@@ -778,6 +778,11 @@
     <string name="models_err_fetch_failed">Failed to fetch models</string>
     <string name="drawer_search_hits_header">Matching messages</string>
     <string name="history_earlier">Load earlier messages</string>
+    <string name="history_later">Load later messages</string>
+    <string name="history_turn_earlier">Load earlier items in this turn</string>
+    <string name="history_turn_later">Load later items in this turn</string>
+    <string name="history_reading">Reading history</string>
+    <string name="history_expired">This part of the conversation is no longer available. Showing the latest messages.</string>
     <string name="history_expand">Read full item (%1$d bytes)</string>
     <string name="history_loading">Loading history…</string>
     <string name="history_compaction_preview">Checkpoint preview</string>

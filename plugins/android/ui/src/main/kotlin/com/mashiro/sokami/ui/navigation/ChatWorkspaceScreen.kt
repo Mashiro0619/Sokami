@@ -568,11 +568,13 @@ private fun ChatBodySliceSlot(
                 ExpressiveMessageTimeline(
                     viewport = viewport,
                     backend = activeBackend.kind,
-                    turns = body.turns,
+                    liveTurns = body.turns,
                     sessionActions = body.activeSession?.actions.orEmpty(),
-                    olderCursor = body.olderCursor,
+                    liveOlderCursor = body.olderCursor,
+                    liveTurnOffset = body.turnOffset,
                     historyReader = (activeBackend as? SessionHistoryReader)?.takeIf { body.connection?.isConnected == true },
                     onHistoryUnavailable = { showChatSnack(context.getString(R.string.history_read_failed)) },
+                    onHistoryExpired = { showChatSnack(context.getString(R.string.history_expired)) },
                     todos = body.todos,
                     fileBatches = body.fileBatches,
                     markdownScale = prefs.markdownScale,
@@ -626,8 +628,8 @@ private fun ChatBodySliceSlot(
                             },
                         )
                     },
-                    compactions = body.compactions,
-                    markers = body.markers,
+                    liveCompactions = body.compactions,
+                    liveMarkers = body.markers,
                 )
             }
         }

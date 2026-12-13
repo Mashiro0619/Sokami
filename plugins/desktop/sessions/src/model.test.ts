@@ -1391,7 +1391,13 @@ test("older pages merge split turns without replacing the active suffix or regre
   const [start, end] = span.items;
   assert.ok(start && end);
   const cursor = { generation: 2, beforeSeq: 7 };
-  const h = await opened({ seq: 12, turns: [{ turn: span.turn, items: [end] }], turnOffset: 1, olderCursor: cursor });
+  const h = await opened({
+    seq: 12,
+    turns: [{ turn: span.turn, items: [end], partialStart: true }],
+    turnOffset: 1,
+    olderCursor: cursor,
+  });
+  assert.equal(h.model.currentSource.getSnapshot().view?.turns[0]?.partialStart, true);
   h.model.readOlder(h.sessionId);
   h.model.readOlder(h.sessionId);
   const page = h.take("session/readPage");
@@ -1414,7 +1420,126 @@ test("older pages merge split turns without replacing the active suffix or regre
     ],
   );
   assert.deepEqual(view?.turns[1]?.itemIds, [start.id, end.id]);
+  assert.equal(view?.turns[1]?.partialStart, undefined);
   assert.equal(h.model.getItem(h.sessionId, end.id), end);
+});
+
+test("a far search hit reads one detached window, pages both ways, and never replaces the streaming tail", async () => {
+  const tail = exchange("latest", "ok");
+  const target = exchange("match", "earlier");
+  const [first, second] = target.items;
+  assert.ok(first && second);
+  const olderCursor = { generation: 18, beforeSeq: 41000 };
+  const h = await opened({ seq: 43000, turns: [tail], turnOffset: 4270, olderCursor });
+  const { sessionId } = h;
+  const get = () => h.model.currentSource.getSnapshot().view;
+  h.model.readWindow(sessionId, { turnId: target.turn.id, itemId: first.id });
+  const query = h.take("session/readWindow");
+  assert.deepEqual(query.params, { sessionId, generation: 18, turnId: target.turn.id, itemId: first.id });
+  const active = turn({ status: "running" });
+  h.model.applyTurnStarted({ sessionId, seq: 43001, turn: active, subscriptionCursor: 1 });
+  const earlier = { generation: 18, beforeSeq: 120 };
+  const later = { generation: 18, afterSeq: 128 };
+  query.resolve({
+    seq: 43000,
+    turns: [{ turn: target.turn, items: [first], partialEnd: true }],
+    olderCursor: earlier,
+    newerCursor: later,
+    turnOffset: 9,
+  });
+  await h.settle();
+  assert.equal(h.pending.length, 0);
+  assert.equal(get()?.seq, 43001);
+  assert.deepEqual(
+    get()?.turns.map((t) => t.id),
+    [tail.turn.id, active.id],
+  );
+  assert.deepEqual(
+    get()?.reading?.turns.map((t) => t.id),
+    [target.turn.id],
+  );
+  assert.equal(get()?.reading?.turnOffset, 9);
+  assert.equal(get()?.reading?.turns[0]?.partialEnd, true);
+  const prefix = exchange("prefix", "answer"),
+    next = exchange("next", "answer");
+  h.model.readOlder(sessionId);
+  const page = h.take("session/readPage");
+  assert.deepEqual(page.params, { sessionId, cursor: earlier });
+  h.model.readWindow(sessionId, "newer");
+  const continuation = h.take("session/readWindow");
+  assert.deepEqual(continuation.params, { sessionId, newerCursor: later });
+  continuation.resolve({
+    seq: 43001,
+    turns: [{ turn: target.turn, items: [second], partialStart: true }, next],
+    turnOffset: 9,
+    newerCursor: { generation: 18, afterSeq: 153 },
+  });
+  page.resolve({ seq: 43000, turns: [prefix], turnOffset: 8 });
+  await h.settle();
+  assert.deepEqual(
+    get()?.reading?.turns.map((t) => t.id),
+    [prefix.turn.id, target.turn.id, next.turn.id],
+  );
+  assert.deepEqual(get()?.reading?.turns[1]?.itemIds, [first.id, second.id]);
+  assert.equal(get()?.reading?.turns[1]?.partialStart, undefined);
+  assert.equal(get()?.reading?.turns[1]?.partialEnd, undefined);
+  assert.equal(get()?.reading?.turnOffset, 8);
+  assert.equal(get()?.reading?.olderCursor, undefined);
+  assert.equal(get()?.reading?.newerCursor?.afterSeq, 153);
+  assert.equal(get()?.olderCursor, olderCursor);
+  assert.equal(get()?.turnOffset, 4270);
+  const liveItem = assistantItem();
+  h.model.applyItemStarted({ sessionId, turnId: active.id, item: liveItem, seq: 43002, subscriptionCursor: 2 });
+  assert.equal(h.model.getItem(sessionId, second.id), second);
+  h.model.readWindow(sessionId, "latest");
+  assert.equal(get()?.reading, undefined);
+  assert.equal(get()?.readingRequest, undefined);
+  assert.equal(get()?.seq, 43002);
+  assert.equal(get()?.turns.at(-1)?.itemIds[0], liveItem.id);
+  assert.equal(h.model.getItem(sessionId, liveItem.id), liveItem);
+  assert.equal(h.model.getItem(sessionId, second.id), undefined);
+  assert.equal(h.pending.length, 0);
+});
+
+test("a replaced target, cancellation, a stale generation and an own send leave no delayed seek behind", async () => {
+  const tail = exchange("tail", "answer");
+  const olderCursor = { generation: 2, beforeSeq: 12 };
+  const h = await opened({ seq: 180, turns: [tail], olderCursor });
+  const { sessionId } = h;
+  const get = () => h.model.currentSource.getSnapshot().view;
+  const first = exchange("first", "1"),
+    second = exchange("second", "2");
+  h.model.readWindow(sessionId, { turnId: first.turn.id });
+  const old = h.take("session/readWindow");
+  h.model.readWindow(sessionId, { turnId: second.turn.id });
+  h.take("session/readWindow").resolve({ seq: 180, turns: [second] });
+  old.resolve({ seq: 180, turns: [first] });
+  await h.settle();
+  assert.equal(get()?.reading?.turns[0]?.id, second.turn.id);
+  h.model.readWindow(sessionId, { turnId: first.turn.id });
+  const canceled = h.take("session/readWindow");
+  h.model.followOwnTurn(sessionId, tail.turn.id);
+  canceled.resolve({ seq: 180, turns: [first] });
+  await h.settle();
+  assert.equal(get()?.reading, undefined);
+  assert.equal(get()?.ownTurnId, tail.turn.id);
+  h.model.readWindow(sessionId, { turnId: first.turn.id });
+  h.take("session/readWindow").reject(failure("session.history_stale"));
+  await h.settle();
+  const resync = h.take("session/subscribe");
+  assert.deepEqual(resync.params, { sessionId });
+  resync.resolve({ seq: 181, turns: [tail], olderCursor: { ...olderCursor, generation: 3 } });
+  await h.settle();
+  assert.ok(get()?.readingRequest?.error);
+  assert.equal(get()?.seq, 181);
+  assert.equal(h.pending.length, 0);
+  h.model.readWindow(sessionId, { turnId: first.turn.id });
+  const retry = h.take("session/readWindow");
+  assert.deepEqual(retry.params, { sessionId, turnId: first.turn.id, generation: 3 });
+  retry.resolve({ seq: 181, turns: [first] });
+  await h.settle();
+  assert.equal(get()?.reading?.turns[0]?.id, first.turn.id);
+  assert.equal(get()?.readingRequest, undefined);
 });
 
 test("an unchanged subscription keeps the paged view and still resumes its own stream cursor", async () => {

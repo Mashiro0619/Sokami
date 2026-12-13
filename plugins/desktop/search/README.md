@@ -4,6 +4,8 @@
 
 变更查询词、筛选、范围或重新连接后，弹窗立即清除上次命中与预览，取消上一条请求。输入防抖期间和等待响应期间，Enter 与分屏快捷键只接受当前查询已经返回的结果。
 
+主窗格和分屏共用跳转逻辑。命中消息或工具输出时向 `conversation.revealTurn` 传入轮次 ID 和检索返回的条目 ID，工具命中同时展开轨迹。没有条目 ID 时定位到轮次，标题命中直接打开会话。历史定位和后续翻页由[对话插件](../conversation/README.md)处理。
+
 ## 职责
 
 - 提供服务 `ctx.search`（`open(initialQuery?)`、`close()`）并注册全局命令 `search.open`（默认快捷键 `Ctrl+Shift+F`）。

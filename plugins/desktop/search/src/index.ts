@@ -1,7 +1,7 @@
 // Desktop plugin `search`: full-text session search modal (`Ctrl+Shift+F`), sidebar button, settings section, and `ctx.search` service.
 
 import { type Context, Service } from "@deepseek-ai/cordis";
-import type { ProjectId, SessionId, TurnId } from "@sokami/contracts";
+import type { ItemId, ProjectId, SessionId, TurnId } from "@sokami/contracts";
 // Type only: brings in desktop services, commands, slots, and Host protocol declarations.
 import type {} from "@sokami/desktop-commands";
 import type {} from "@sokami/desktop-connection";
@@ -140,11 +140,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     turnId: TurnId | null | undefined,
     inSplit: boolean,
     expandTraces?: boolean,
+    itemId?: ItemId,
   ): void => {
     if (turnId !== null && turnId !== undefined) {
       void ctx.commands.run("conversation.revealTurn", {
         sessionId,
         turnId,
+        ...(itemId ? { itemId } : {}),
         ...(expandTraces === true ? { expandTraces: true } : {}),
       });
     }
@@ -234,10 +236,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           signal: AbortSignal,
         ) => host.request("search/query", params, { signal }),
         onStatus: async () => (await host.request("search/status", {})).status,
-        onOpenSession: (sessionId: SessionId, turnId?: TurnId | null, expandTraces?: boolean) =>
-          revealAndOpen(sessionId, turnId, false, expandTraces),
-        onOpenInSplit: (sessionId: SessionId, turnId?: TurnId | null, expandTraces?: boolean) =>
-          revealAndOpen(sessionId, turnId, true, expandTraces),
+        onOpenSession: (sessionId: SessionId, turnId?: TurnId | null, expandTraces?: boolean, itemId?: ItemId) =>
+          revealAndOpen(sessionId, turnId, false, expandTraces, itemId),
+        onOpenInSplit: (sessionId: SessionId, turnId?: TurnId | null, expandTraces?: boolean, itemId?: ItemId) =>
+          revealAndOpen(sessionId, turnId, true, expandTraces, itemId),
         onCopyExcerpt: copyExcerpt,
       }),
     },

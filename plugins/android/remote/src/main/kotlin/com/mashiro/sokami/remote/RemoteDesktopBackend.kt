@@ -32,6 +32,7 @@ import com.mashiro.sokami.core.SessionChangeDiff
 import com.mashiro.sokami.core.SessionChangeFile
 import com.mashiro.sokami.core.SessionContent
 import com.mashiro.sokami.core.SessionHistoryReader
+import com.mashiro.sokami.core.HistoryPosition
 import com.mashiro.sokami.core.SessionHistoryCursor
 import com.mashiro.sokami.core.SessionContextUsage
 import com.mashiro.sokami.core.SessionExporter
@@ -468,7 +469,8 @@ class RemoteDesktopBackend(
     override suspend fun selectSession(sessionId: String) = selectSessionImpl(sessionId)
     override suspend fun readOlder(sessionId: String, cursor: SessionHistoryCursor): Result<Unit> =
         readOlderImpl(sessionId, cursor)
-    override suspend fun readFullItem(sessionId: String, turnId: String, item: ConversationItem.Deferred): Result<Unit> =
+    override suspend fun readWindow(sessionId: String, position: HistoryPosition) = readWindowImpl(sessionId, position)
+    override suspend fun readFullItem(sessionId: String, turnId: String, item: ConversationItem.Deferred) =
         readFullItemImpl(sessionId, turnId, item)
     override suspend fun readCompaction(sessionId: String, preview: CompactionCheckpoint): Result<CompactionCheckpoint> =
         readCompactionImpl(sessionId, preview)

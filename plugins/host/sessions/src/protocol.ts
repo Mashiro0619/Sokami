@@ -554,6 +554,16 @@ export interface SessionHistoryCursor {
   beforeSeq: number;
 }
 
+/** Strictly newer history in a detached reading window, independent of the subscription cursor. */
+export interface SessionNewerCursor {
+  generation: number;
+  afterSeq: number;
+}
+
+export interface SessionWindow extends SessionContent {
+  newerCursor?: SessionNewerCursor;
+}
+
 export interface SessionContent {
   /** Incremental responses leave the previously loaded timeline intact when unchanged. */
   timelineUnchanged?: true;
@@ -563,7 +573,13 @@ export interface SessionContent {
   /** The `seq` of the session's last event: what the content corresponds to. */
   seq: number;
   /** Chronological. A page boundary can split a single dense turn. */
-  turns: { turn: Turn; items: Item[] }[];
+  turns: {
+    turn: Turn;
+    items: Item[];
+    /** The page omits earlier or later items in this same turn. Deltas always carry complete turns. */
+    partialStart?: true;
+    partialEnd?: true;
+  }[];
   /** Compaction checkpoints covered by this page, when any exist. */
   compactions?: CompactionEntry[];
   /** Coalesced model / reasoning / protocol and permission-mode switch markers in chronological order. */
@@ -769,6 +785,12 @@ declare module "@sokami/contracts" {
     };
     "session/subscribe": { params: { sessionId: SessionId; afterSeq?: number }; result: SessionContent };
     "session/readPage": { params: { sessionId: SessionId; cursor: SessionHistoryCursor }; result: SessionContent };
+    "session/readWindow": {
+      params:
+        | { sessionId: SessionId; generation: number; turnId: TurnId; itemId?: ItemId }
+        | { sessionId: SessionId; newerCursor: SessionNewerCursor };
+      result: SessionWindow;
+    };
     "session/readCompaction": {
       params: { sessionId: SessionId; itemId: ItemId; version: number; offset: number };
       result: { chunk: string; nextOffset: number | null };

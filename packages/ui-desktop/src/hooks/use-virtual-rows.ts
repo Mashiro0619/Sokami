@@ -21,6 +21,8 @@ export function useVirtualRows(options: {
   overscan?: number;
   pinnedIndices?: readonly number[];
   anchorEnd?: boolean;
+  /** Keep a prepended page anchored without following an explicit forward page. */
+  followOnAppend?: boolean;
   paddingStart?: number;
   paddingEnd?: number;
   gap?: number;
@@ -57,7 +59,7 @@ export function useVirtualRows(options: {
         }
       : {}),
     anchorTo: options.anchorEnd ? "end" : "start",
-    followOnAppend: options.anchorEnd ?? false,
+    followOnAppend: options.followOnAppend ?? options.anchorEnd ?? false,
     useAnimationFrameWithResizeObserver: options.deferMeasurements ?? options.anchorEnd ?? false,
     scrollEndThreshold: options.anchorEnd ? 24 : 1,
     paddingStart: options.paddingStart ?? 0,

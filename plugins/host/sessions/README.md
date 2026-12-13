@@ -36,11 +36,13 @@ Hook 拦截的 Steer 或排队消息保留原 ID、正文、附件及 `blockedRe
 
 ## 服务
 
-`getMessageItemId(sessionId, turnId, seq)` 只供 Host 内的会话检索定位消息。按会话和事件序号查主键，核对轮次，仅对用户消息和助手消息返回条目 ID，不加载完整历史。
+`getMessageItemId(sessionId, turnId, seq, toolResult = false)` 供 Host 检索定位，按会话、轮次、事件序号检查条目身份。默认只接受用户消息和助手消息，本地工具命中显式传 `true` 才查工具结果。最终定位还要通过当前投影核对代次和实际条目。
 
 Host 搜索用 `listSearchHeads()` 一次读取每条现存会话的末尾事件序号，用 `getSearchHead(sessionId)` 单独复核。会话已删除时后者报 `session.not_found`。这两个方法和 `readSearchPage(sessionId, afterSeq, throughSeq, limit, controlsOnly = false)` 都是只读调用，不补建历史投影，也不对外提供 RPC。
 
 检索页按原序号返回 `(afterSeq, throughSeq]` 内的用户消息、助手消息、工具结果及控制事件。控制事件包括回退、分叉和带 `retryOf` 的轮次开始。传 `controlsOnly = true` 时只返回这些控制事件。每页受事件数和正文 JSON 的 UTF-8 字节数（512 KiB）限制，首条超限时单独返回。序号允许跳跃，续读用本页最后一条的序号，空页才表示本次读取结束。搜索服务负责按控制事件过滤非活动历史。
+
+历史投影重建时，跨度至少 128 个事件的轮次先从结构索引配对工具调用和结果。条目表的 `item_json` 为 JSON `null` 时只记录了位置，页内首次访问才组装预览与分块读取正文。顺序取调用位置，结果按条目 ID 匹配。
 
 `ctx.sessions`，类 `SessionService`。v0.1 里调用它的只有本插件的 RPC 层（`src/rpc.ts`）：每个 RPC 方法的处理函数只做一件事，把校验过的参数交给下表里对应的服务方法；业务检查、写库、发通知都在服务方法里。
 
@@ -295,6 +297,7 @@ interface RunningTurn {
 | `session/prepareDelete` | 桌面 `sessions` / 远程 | `{ sessionId }` | `{ workspace: SessionDeletionPreview \| null }` | 见[删除](#删除) | 无 | 是 |
 | `session/delete` | 桌面 `sessions` / 远程 | `{ sessionId, workspace? }` | `{}` | 见[删除](#删除) | 停止通知、可选的本地目录保留通知，最后是 `session/removed` | 提交前 |
 | `session/subscribe` | 桌面及远程 | `{ sessionId, afterSeq? }` | `SessionContent`，含订阅水位、最近一页或有变化的轮次 | `session.not_found`、`session.history_stale`、越界 `-32602` | 无 | 否 |
+| `session/readWindow` | 桌面及远程 | `{ sessionId, generation, turnId, itemId? }` 或 `{ sessionId, newerCursor }` | 从目标起向后读一页，独立于实时订阅 | `session.not_found`、`session.history_stale` | 无 | 否 |
 | `session/readPage` | 桌面及远程 | `{ sessionId, cursor }` | 更早一页，可能与当前页共享一轮 | `session.not_found`、`session.history_stale` | 无 | 否 |
 | `session/readCompaction` | 桌面及远程 | `{ sessionId, itemId, version, offset }` | `{ chunk, nextOffset }`，按 [时间线规则](../../../docs/subsystems/sessions.md#订阅) 读取延后加载的摘要 | `session.not_found`、`session.history_stale` | 无 | 否 |
 | `session/readItem` | 桌面及远程 | `{ sessionId, turnId, itemId, version, offset }` | `{ chunk, nextOffset }` | `session.not_found`、`session.history_stale` | 无 | 否 |

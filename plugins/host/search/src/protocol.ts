@@ -23,6 +23,8 @@ export interface SearchHit {
   readonly sessionTitle: string;
   readonly seq: number;
   readonly turnId: TurnId | null;
+  /** Available on local search hits whose source item is still addressable. */
+  readonly itemId?: ItemId;
   readonly kind: SearchDocKind;
   readonly toolName?: string;
   /** Compact single-line excerpt with matched spans wrapped in `SEARCH_HIGHLIGHT_OPEN` / `SEARCH_HIGHLIGHT_CLOSE`. */

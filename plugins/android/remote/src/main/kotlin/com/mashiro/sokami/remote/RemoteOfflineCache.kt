@@ -55,6 +55,7 @@ object RemoteOfflineCacheCodec {
         val deltaTruncated = (delta["_cacheTruncated"] as? JsonPrimitive)?.contentOrNull == "true"
         val orderedTurns = LinkedHashMap<String, JsonObject>()
         var anonymousIdx = 0
+        fun JsonObject.isPartial() = this["partialStart"] == JsonPrimitive(true) || this["partialEnd"] == JsonPrimitive(true)
 
         fun addTurnsFrom(obj: JsonObject?) {
             val arr = obj?.get("turns") as? JsonArray ?: return
@@ -65,7 +66,7 @@ object RemoteOfflineCacheCodec {
                     ?.let { (it as? JsonPrimitive)?.contentOrNull }
                     ?: "__anon_${anonymousIdx++}"
                 val earlier = orderedTurns[turnId]
-                orderedTurns[turnId] = if (earlier == null) entry else {
+                orderedTurns[turnId] = if (earlier == null || (earlier.isPartial() && !entry.isPartial())) entry else {
                     val items = linkedMapOf<String, JsonObject>()
                     for (part in listOf(earlier, entry)) {
                         for (item in (part["items"] as? JsonArray).orEmpty()) {
@@ -74,7 +75,11 @@ object RemoteOfflineCacheCodec {
                             items[id] = row
                         }
                     }
-                    JsonObject(entry + ("items" to JsonArray(items.values.toList())))
+                    val joined = entry.toMutableMap()
+                    joined["items"] = JsonArray(items.values.toList())
+                    if (earlier["partialStart"] == JsonPrimitive(true)) joined["partialStart"] = JsonPrimitive(true)
+                    else joined.remove("partialStart")
+                    JsonObject(joined)
                 }
             }
         }
@@ -140,6 +145,10 @@ object RemoteOfflineCacheCodec {
         ) return null
         val merged = recent.toMutableMap()
         merged.remove("olderCursor")
+        if ((page["turns"] as? JsonArray)?.isNotEmpty() == true) {
+            merged.remove("turnOffset")
+            page["turnOffset"]?.let { merged["turnOffset"] = it }
+        }
         page["olderCursor"]?.let { merged["olderCursor"] = it }
         for (key in TIMELINE_KEYS) {
             val rows = page[key] as? JsonArray ?: continue
@@ -210,9 +219,10 @@ object RemoteOfflineCacheCodec {
                     val turn = params["turn"] as? JsonObject ?: return null
                     val id = turn.string("id") ?: return null
                     val previous = turns[id]
-                    turns[id] = buildJsonObject {
+                    turns[id] = if (previous != null) JsonObject(previous + ("turn" to turn))
+                    else buildJsonObject {
                         put("turn", turn)
-                        put("items", previous?.get("items") ?: JsonArray(emptyList()))
+                        put("items", JsonArray(emptyList()))
                     }
                     seq = candidate
                 }

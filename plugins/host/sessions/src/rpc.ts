@@ -440,6 +440,20 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
     allowRemote: true,
     handler: ({ sessionId: id, cursor }, call) => sessions.readPage(id, cursor, call.origin),
   });
+  rpc.method("session/readWindow", {
+    params: z.union([
+      z.strictObject({ sessionId, generation: z.number().int().nonnegative(), turnId, itemId: itemId.exactOptional() }),
+      z.strictObject({
+        sessionId,
+        newerCursor: z.strictObject({
+          generation: z.number().int().nonnegative(),
+          afterSeq: z.number().int().positive(),
+        }),
+      }),
+    ]),
+    allowRemote: true,
+    handler: (params, call) => sessions.readWindow(params, call.origin),
+  });
   rpc.method("session/readCompaction", {
     params: z.strictObject({
       sessionId,

@@ -27,7 +27,12 @@ function joinTurns(older: Entry[], newer: Entry[]) {
     }
     const items = new Map(first.items.map((item) => [item.id, item]));
     for (const item of entry.items) items.set(item.id, item);
-    byId.set(entry.turn.id, { ...entry, items: [...items.values()] });
+    byId.set(entry.turn.id, {
+      turn: entry.turn,
+      items: [...items.values()],
+      ...(first.partialStart ? { partialStart: true } : {}),
+      ...(entry.partialEnd ? { partialEnd: true } : {}),
+    });
   }
   return [...byId.values()];
 }
@@ -56,12 +61,16 @@ export function prependPage(current: SessionContent, page: SessionContent): Sess
 function mergeIncrement(current: SessionContent, delta: SessionContent): SessionContent {
   const { todos: _old, compactions, markers, ...rest } = current;
   const { timelineUnchanged, ...updated } = delta;
+  // A delta replaces complete turns. Combining its items as a newer page would
+  // put the missing beginning of a previously split turn after its suffix.
+  const replacements = delta.turns.length ? new Map(current.turns.map((entry) => [entry.turn.id, entry])) : null;
+  for (const entry of delta.turns) replacements?.set(entry.turn.id, entry);
   return {
     ...rest,
     ...(timelineUnchanged && compactions ? { compactions } : {}),
     ...(timelineUnchanged && markers ? { markers } : {}),
     ...updated,
-    turns: delta.turns.length ? joinTurns(current.turns, delta.turns) : current.turns,
+    turns: replacements ? [...replacements.values()] : current.turns,
   };
 }
 

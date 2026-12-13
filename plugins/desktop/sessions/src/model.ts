@@ -25,10 +25,12 @@ import { createStore, type Source, type Store } from "@sokami/store";
 import { mergeChangedTurns, mergeMarkers, prependTurns, readDeferredItem } from "./history.ts";
 import type {
   CurrentState,
+  HistoryAction,
   ListState,
   PaneId,
   PaneState,
   PanesState,
+  ReadingHistory,
   SessionMetaPatch,
   SessionView,
   Target,
@@ -42,7 +44,11 @@ export const VIEW_CACHE_SIZE = 8;
 export interface SessionsModelOptions {
   prepareRemoval?(id: SessionId): Promise<boolean>;
   /** `ctx.host.request`. */
-  request<M extends MethodName>(method: M, params: ParamsOf<M>): Promise<ResultOf<M>>;
+  request<M extends MethodName>(
+    method: M,
+    params: ParamsOf<M>,
+    options?: { signal?: AbortSignal },
+  ): Promise<ResultOf<M>>;
   projects: {
     /** `ctx.projects.status`. */
     status(): "loading" | "ready" | "error";
@@ -94,6 +100,7 @@ export interface SessionsModel {
   isSessionVisible(sessionId: SessionId): boolean;
   resubscribe(sessionId?: SessionId): void;
   readOlder(sessionId: SessionId): void;
+  readWindow(sessionId: SessionId, target: HistoryAction): void;
   readItem(sessionId: SessionId, turnId: TurnId, itemId: ItemId): Promise<void>;
   followOwnTurn(sessionId: SessionId, turnId: TurnId): void;
   rename(id: SessionId, title: string): Promise<void>;
@@ -246,10 +253,12 @@ function findRootAncestor(start: SessionSummary, all: readonly SessionSummary[])
 /** The turns of a subscription response as the view holds them. */
 export function toTurnViews(content: SessionContent): TurnView[] {
   const retried = new Set(content.turns.flatMap(({ turn }) => (turn.retryOf === undefined ? [] : [turn.retryOf])));
-  return content.turns.map(({ turn, items }) => ({
+  return content.turns.map(({ turn, items, partialStart, partialEnd }) => ({
     ...turn,
     superseded: retried.has(turn.id),
     itemIds: items.map((item) => item.id),
+    ...(partialStart && { partialStart }),
+    ...(partialEnd && { partialEnd }),
   }));
 }
 
@@ -337,6 +346,8 @@ export function foldDelta(item: Item, delta: PayloadOf<"item/delta">["delta"]): 
 }
 
 interface LiveSubscription {
+  reading?: AbortController;
+  pendingRead?: HistoryAction;
   refs: number;
   generation: number;
   live: boolean;
@@ -493,7 +504,8 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     entry.generation = generation;
     entry.live = false;
 
-    const cached = views.get(sessionId);
+    const previous = views.get(sessionId);
+    const cached = previous ? cancelReading(previous, entry, fresh) : undefined;
     views.delete(sessionId);
     const shown: SessionView =
       cached === undefined || cached.status !== "ready"
@@ -501,7 +513,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
         : cached;
     views.set(sessionId, shown);
     evictOldViews();
-    if (shown !== cached) syncStores(panesStore.getSnapshot());
+    if (shown !== previous) syncStores(panesStore.getSnapshot());
 
     const incremental = !fresh && cached?.status === "ready" && cached.seq > 0;
     entry.buffer = [];
@@ -558,6 +570,10 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
             error: null,
             seq: content.seq,
             turns,
+            ...(current?.reading ? { reading: current.reading } : {}),
+            ...(before?.readingRequest?.error && before.readingRequest.target !== "newer"
+              ? { readingRequest: before.readingRequest }
+              : {}),
             ...(olderCursor ? { olderCursor } : {}),
             ...(turnOffset ? { turnOffset } : {}),
             ...(before?.ownTurnId ? { ownTurnId: before.ownTurnId } : {}),
@@ -570,6 +586,11 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
         for (const update of buffered) {
           if (entry.generation !== generation) break;
           if (update.cursor !== undefined ? update.cursor > entry.cursor : update.seq > content.seq) update.apply();
+        }
+        if (entry.generation === generation && entry.pendingRead) {
+          const target = entry.pendingRead;
+          delete entry.pendingRead;
+          readWindow(sessionId, target);
         }
       },
       (thrown: unknown) => {
@@ -591,17 +612,170 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     );
   }
 
+  function discardReading(view: SessionView): SessionView {
+    if (!view.reading && !view.readingRequest) return view;
+    const { reading, readingRequest: _request, ...tail } = view;
+    if (reading) {
+      const retained = new Set(view.turns.flatMap((turn) => turn.itemIds));
+      const stores = items.get(view.sessionId);
+      for (const turn of reading.turns) {
+        for (const id of turn.itemIds) {
+          if (retained.has(id)) continue;
+          stores?.get(id)?.set(undefined);
+          stores?.delete(id);
+        }
+      }
+    }
+    return tail;
+  }
+
+  /** Never let a response from an older connection, anchor or discarded view change the visible range. */
+  function cancelReading(view: SessionView, entry: LiveSubscription, discard = false): SessionView {
+    entry.reading?.abort();
+    delete entry.reading;
+    const failed =
+      view.readingRequest?.error && view.readingRequest.target !== "newer" ? view.readingRequest : undefined;
+    if (discard) {
+      const tail = discardReading(view);
+      return failed ? { ...tail, readingRequest: failed } : tail;
+    }
+    if (!view.readingRequest && !view.reading?.loadingOlder) return view;
+    const { readingRequest: _pending, ...rest } = view;
+    if (!rest.reading?.loadingOlder) return rest;
+    const { loadingOlder: _loading, ...reading } = rest.reading;
+    return { ...rest, reading };
+  }
+
+  function cachePage(sessionId: SessionId, page: SessionContent) {
+    for (const { items: loaded } of page.turns) {
+      for (const item of loaded) {
+        const stored = itemStore(sessionId, item.id);
+        if (stored.getSnapshot() === undefined) stored.set(item);
+      }
+    }
+  }
+
+  function readWindow(sessionId: SessionId, target: HistoryAction): void {
+    const entry = liveSubs.get(sessionId);
+    const view = views.get(sessionId);
+    if (!entry || view?.status !== "ready") return;
+    delete entry.pendingRead;
+    if (
+      target !== "latest" &&
+      target !== "newer" &&
+      view.reading?.turns.some(
+        (turn) => turn.id === target.turnId && (!target.itemId || turn.itemIds.includes(target.itemId)),
+      )
+    ) {
+      if (view.readingRequest) setView(cancelReading(view, entry));
+      return;
+    }
+    if (
+      target === "latest" ||
+      (target !== "newer" &&
+        view.turns.some(
+          (turn) => turn.id === target.turnId && (!target.itemId || turn.itemIds.includes(target.itemId)),
+        ))
+    ) {
+      entry.reading?.abort();
+      delete entry.reading;
+      const tail = discardReading(view);
+      if (tail !== view) setView(tail);
+      return;
+    }
+    const newerCursor = target === "newer" ? view.reading?.newerCursor : undefined;
+    if (!entry.live) {
+      entry.pendingRead = target;
+      setView({ ...view, readingRequest: { target } });
+      return;
+    }
+    const generation = newerCursor?.generation ?? view.olderCursor?.generation;
+    if (generation === undefined) {
+      setView({
+        ...view,
+        readingRequest: { target, error: toRpcError(new Error("The item is no longer in the active history")) },
+      });
+      return;
+    }
+    let params: ParamsOf<"session/readWindow">;
+    if (target === "newer") {
+      if (!newerCursor) return;
+      params = { sessionId, newerCursor };
+    } else params = { sessionId, generation, ...target };
+    entry.reading?.abort();
+    const operation = new AbortController();
+    entry.reading = operation;
+    setView({ ...view, readingRequest: { target } });
+    const current = () =>
+      liveSubs.get(sessionId) === entry && entry.reading === operation ? liveView(sessionId) : undefined;
+    request("session/readWindow", params, { signal: operation.signal })
+      .then((page) => {
+        const latest = current();
+        if (!latest) return;
+        if (
+          (page.olderCursor && page.olderCursor.generation !== generation) ||
+          (page.newerCursor &&
+            (page.newerCursor.generation !== generation || page.newerCursor.afterSeq <= (newerCursor?.afterSeq ?? 0)))
+        )
+          throw new Error("Invalid history window cursor");
+        if (
+          target !== "newer" &&
+          !page.turns.some(
+            ({ turn, items }) =>
+              turn.id === target.turnId && (!target.itemId || items.some((i) => i.id === target.itemId)),
+          )
+        )
+          throw new Error("Missing history window target");
+        const previous = target === "newer" ? latest.reading : undefined;
+        const { readingRequest: _pending, ...base } = previous ? latest : discardReading(latest);
+        cachePage(sessionId, page);
+        const turns = toTurnViews(page);
+        const markers = mergeMarkers(previous?.markers, page.markers, (m) => m.seq);
+        const compactions = mergeMarkers(previous?.compactions, page.compactions, (c) => c.id);
+        const olderCursor = previous ? previous.olderCursor : page.olderCursor;
+        const turnOffset = previous ? previous.turnOffset : page.turnOffset;
+        const reading: ReadingHistory = {
+          turns: previous ? prependTurns(turns, [...previous.turns]) : turns,
+          ...(olderCursor ? { olderCursor } : {}),
+          ...(turnOffset ? { turnOffset } : {}),
+          ...(page.newerCursor ? { newerCursor: page.newerCursor } : {}),
+          ...(markers ? { markers } : {}),
+          ...(compactions ? { compactions } : {}),
+          ...(previous?.loadingOlder ? { loadingOlder: true } : {}),
+          ...(previous?.olderError ? { olderError: previous.olderError } : {}),
+        };
+        delete entry.reading;
+        setView({ ...base, reading });
+      })
+      .catch((error: unknown) => {
+        const latest = current();
+        if (!latest) return;
+        delete entry.reading;
+        setView({ ...latest, readingRequest: { target, error: toRpcError(error) } });
+        if (businessCode(error) === "session.history_stale") runSubscribeRequest(sessionId, entry, true);
+      });
+  }
+
   function readOlder(sessionId: SessionId): void {
     const entry = liveSubs.get(sessionId);
     const view = liveView(sessionId);
-    const cursor = view?.olderCursor;
-    if (!entry || !view || view.loadingOlder || !cursor) return;
+    const detached = !!view?.reading;
+    const range = view?.reading ?? view;
+    const cursor = range?.olderCursor;
+    if (!entry || !view || range?.loadingOlder || !cursor || entry.reading) return;
+    const update = (live: SessionView, change: (slice: ReadingHistory) => ReadingHistory) => {
+      if (detached && live.reading) setView({ ...live, reading: change(live.reading) });
+      else {
+        const { olderCursor: _cursor, turnOffset: _offset, loadingOlder: _loading, olderError: _error, ...tail } = live;
+        setView({ ...tail, ...change(live) });
+      }
+    };
     const { generation } = entry;
-    const { olderError: _error, ...rest } = view;
-    setView({ ...rest, loadingOlder: true });
+    update(view, ({ olderError: _error, ...rest }) => ({ ...rest, loadingOlder: true }));
     const current = () => {
       const latest = liveView(sessionId);
-      return liveSubs.get(sessionId) === entry && entry.generation === generation && latest?.olderCursor === cursor
+      const slice = detached ? latest?.reading : latest;
+      return liveSubs.get(sessionId) === entry && entry.generation === generation && slice?.olderCursor === cursor
         ? latest
         : undefined;
     };
@@ -614,22 +788,19 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
           (page.olderCursor.generation !== cursor.generation || page.olderCursor.beforeSeq >= cursor.beforeSeq)
         )
           throw new Error("Invalid history continuation");
-        const { olderCursor: _cursor, turnOffset: _offset, loadingOlder: _loading, ...base } = live;
-        for (const { items } of page.turns) {
-          for (const item of items) {
-            const stored = itemStore(sessionId, item.id);
-            if (stored.getSnapshot() === undefined) stored.set(item);
-          }
-        }
-        const compactions = mergeMarkers(page.compactions, live.compactions, (c) => c.id);
-        const markers = mergeMarkers(page.markers, live.markers, (m) => m.seq);
-        setView({
-          ...base,
-          turns: prependTurns(live.turns, toTurnViews(page)),
-          ...(page.olderCursor ? { olderCursor: page.olderCursor } : {}),
-          ...(page.turnOffset ? { turnOffset: page.turnOffset } : {}),
-          ...(compactions ? { compactions } : {}),
-          ...(markers ? { markers } : {}),
+        cachePage(sessionId, page);
+        update(live, (slice) => {
+          const { olderCursor: _cursor, turnOffset: _offset, loadingOlder: _loading, ...base } = slice;
+          const compactions = mergeMarkers(page.compactions, slice.compactions, (c) => c.id);
+          const markers = mergeMarkers(page.markers, slice.markers, (m) => m.seq);
+          return {
+            ...base,
+            turns: prependTurns(slice.turns, toTurnViews(page)),
+            ...(page.olderCursor ? { olderCursor: page.olderCursor } : {}),
+            ...(page.turnOffset ? { turnOffset: page.turnOffset } : {}),
+            ...(compactions ? { compactions } : {}),
+            ...(markers ? { markers } : {}),
+          };
         });
       })
       .catch((error: unknown) => {
@@ -638,8 +809,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
         if (businessCode(error) === "session.history_stale") {
           runSubscribeRequest(sessionId, entry, true);
         } else {
-          const { loadingOlder: _loading, ...base } = latest;
-          setView({ ...base, olderError: toRpcError(error) });
+          update(latest, ({ loadingOlder: _loading, ...base }) => ({ ...base, olderError: toRpcError(error) }));
         }
       });
   }
@@ -684,6 +854,8 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     if (existing === undefined) return;
     existing.refs -= 1;
     if (existing.refs > 0) return;
+    const held = views.get(sessionId);
+    if (held) views.set(sessionId, cancelReading(held, existing));
     liveSubs.delete(sessionId);
     existing.live = false;
     sendUnsubscribe(sessionId);
@@ -853,6 +1025,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     held.delete(id);
     setUnread(id, false);
     // Host dropped subscriptions with the session; remove local entry without sending unsubscribe.
+    liveSubs.get(id)?.reading?.abort();
     liveSubs.delete(id);
     dropView(id);
 
@@ -999,10 +1172,17 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
 
   const client: SessionsModel = {
     readOlder,
+    readWindow,
     readItem,
     followOwnTurn(sessionId, turnId) {
       const view = views.get(sessionId);
-      if (view && liveSubs.has(sessionId)) setView({ ...view, ownTurnId: turnId });
+      const sub = liveSubs.get(sessionId);
+      if (view && sub) {
+        delete sub.pendingRead;
+        sub.reading?.abort();
+        delete sub.reading;
+        setView({ ...discardReading(view), ownTurnId: turnId });
+      }
     },
     listSource: list,
     listStateSource: listState,
@@ -1160,6 +1340,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
 
     dispose() {
       for (const sid of [...liveSubs.keys()]) {
+        liveSubs.get(sid)?.reading?.abort();
         liveSubs.delete(sid);
         sendUnsubscribe(sid);
       }
@@ -1309,7 +1490,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
       if (bufferUpdate(sessionId, seq, () => client.applySessionRewound(payload))) return;
       const view = liveView(sessionId);
       if (view === undefined) return;
-      if (payload.resync || view.olderCursor) {
+      if (payload.resync || view.olderCursor || view.reading || view.readingRequest) {
         const entry = liveSubs.get(sessionId);
         if (entry) runSubscribeRequest(sessionId, entry, true);
         return;

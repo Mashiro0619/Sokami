@@ -10,6 +10,7 @@ import type {
   SessionStats,
   SessionSummary,
   SessionTodoState,
+  SessionWindow,
   Turn,
 } from "@sokami/host-sessions/protocol";
 import type { RpcError } from "@sokami/rpc";
@@ -27,19 +28,34 @@ export type WorkbenchViewMode = "chat" | "overview";
 /** Whether the list has been read. `ready` is never left again. */
 export type ListStatus = "loading" | "ready" | "error";
 
-/** A turn of the protocol plus the two things the interface works out. */
+/** A projected turn and the range of item IDs currently loaded in the interface. */
 export type TurnView = Turn & {
   /** Another turn's `retryOf` points at this one. */
   readonly superseded: boolean;
   /** The turn's items in the order they were produced. */
   readonly itemIds: readonly ItemId[];
+  readonly partialStart?: true;
+  readonly partialEnd?: true;
 };
 
 /** Where a forked session came from: the source session, the turn and the cut, and how many turns were copied. */
 export type ForkOrigin = NonNullable<SessionContent["forkedFrom"]>;
 
+export type HistoryTarget = { readonly turnId: TurnId; readonly itemId?: ItemId };
+export type HistoryAction = HistoryTarget | "newer" | "latest";
+
+/** A contiguous reading range. The subscribed tail retains its own cursors, items and execution state. */
+export type ReadingHistory = Pick<
+  SessionView,
+  "turns" | "turnOffset" | "olderCursor" | "loadingOlder" | "olderError" | "compactions" | "markers"
+> & {
+  readonly newerCursor?: NonNullable<SessionWindow["newerCursor"]>;
+};
+
 /** The content of an open session as the interface holds it. */
 export interface SessionView {
+  readonly reading?: ReadingHistory;
+  readonly readingRequest?: { readonly target: Exclude<HistoryAction, "latest">; readonly error?: RpcError };
   readonly sessionId: SessionId;
   /** `loading`: subscribed and nothing to show yet. `ready` also while a cached copy is being refreshed. */
   readonly status: "loading" | "ready" | "error";
@@ -154,6 +170,7 @@ export interface SessionsClient {
   /** Subscribes to the active pane's session (or given session) again, after a failure. */
   resubscribe(sessionId?: SessionId): void;
   readOlder(sessionId: SessionId): void;
+  readWindow(sessionId: SessionId, target: HistoryAction): void;
   readItem(sessionId: SessionId, turnId: TurnId, itemId: ItemId): Promise<void>;
   followOwnTurn(sessionId: SessionId, turnId: TurnId): void;
 

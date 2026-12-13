@@ -192,6 +192,7 @@ data class DeletionWorkspace(val version: String, val files: Long, val directori
 }
 
 class HistoryEntryTooLarge : IllegalStateException("History entry exceeds the Android memory limit")
+class HistoryPositionExpired : IllegalStateException("The requested position is no longer in the active history")
 
 class AttachmentUnavailable(val files: List<String>, itemId: String, cause: Throwable? = null) :
     IllegalStateException("Cannot restore attachments for message $itemId", cause)
@@ -199,7 +200,8 @@ class AttachmentUnavailable(val files: List<String>, itemId: String, cause: Thro
 /** Remote-only explicit paging and deferred reads. In-memory items stay scoped to one selected session. */
 interface SessionHistoryReader {
     suspend fun readOlder(sessionId: String, cursor: SessionHistoryCursor): Result<Unit>
-    suspend fun readFullItem(sessionId: String, turnId: String, item: ConversationItem.Deferred): Result<Unit>
+    suspend fun readWindow(sessionId: String, position: HistoryPosition): Result<SessionContent>
+    suspend fun readFullItem(sessionId: String, turnId: String, item: ConversationItem.Deferred): Result<ConversationItem>
     suspend fun readCompaction(sessionId: String, preview: CompactionCheckpoint): Result<CompactionCheckpoint>
 }
 

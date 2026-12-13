@@ -2,8 +2,8 @@ import type { ReadCompaction } from "../read-compaction.ts";
 // The transcript: the one scrolling region of a conversation, its turns, the boundary of a fork, the "to bottom"
 // button and the announcements.
 
-import type { TurnId } from "@sokami/contracts";
-import type { SessionView, TurnView } from "@sokami/desktop-sessions";
+import { isId, type TurnId } from "@sokami/contracts";
+import type { HistoryAction, SessionView } from "@sokami/desktop-sessions";
 import type { CompactionEntry, SessionMarker, TurnStatus } from "@sokami/host-sessions/protocol";
 import { Button } from "@sokami/ui-desktop/components/button";
 import { Empty, EmptyDescription, EmptyHeader } from "@sokami/ui-desktop/components/empty";
@@ -23,7 +23,7 @@ import { CompactionMarker } from "./compaction-marker.tsx";
 import { ForkBoundary } from "./fork-boundary.tsx";
 import { PinTurn } from "./row-pin.ts";
 import { SessionSwitchMarkerGroup } from "./session-switch-marker.tsx";
-import { ReplacedTurns, Turn, type TurnContext } from "./turn.tsx";
+import { ReplacedTurns, type TraceReveal, Turn, type TurnContext } from "./turn.tsx";
 
 /** How close to the end still counts as being there; the same number the scroller is given. */
 export const SCROLL_EDGE_THRESHOLD = 24;
@@ -36,11 +36,36 @@ function visibleReadingItem(row: HTMLElement, top: number) {
     const box = element.getBoundingClientRect();
     const key = element.dataset.readingItem;
     if (key && box.height > 0 && box.bottom > top) {
-      // In the gap before an item, keep the turn heading or marker visible instead.
-      return box.top <= top ? { key, offset: top - box.top } : undefined;
+      // The first row of a page can start partway through a turn. Preserve a
+      // visible item's top gap so a later seek starts from the same item.
+      if (box.top > top && row.getBoundingClientRect().top < top - 1) return undefined;
+      // An expanded trace wraps many tool rows. Prefer the actual tool at
+      // the top edge so that changes to its siblings do not shift the anchor.
+      let item = { key, offset: top - box.top };
+      for (const child of element.querySelectorAll<HTMLElement>("[data-reading-item]")) {
+        const bounds = child.getBoundingClientRect();
+        if (bounds.top > top) break;
+        if (child.dataset.readingItem && bounds.bottom > top && readingItemExposed(child, row)) {
+          item = { key: child.dataset.readingItem, offset: top - bounds.top };
+        }
+      }
+      const turn = element.closest<HTMLElement>("[data-reading-turn]")?.dataset.readingTurn;
+      return { turnId: isId("trn", turn) ? turn : undefined, item };
     }
   }
   return undefined;
+}
+
+// The child's box exists while the clipping panels around it still have zero height.
+function readingItemExposed(item: HTMLElement, row: HTMLElement) {
+  const box = item.getBoundingClientRect();
+  if (!box.height) return false;
+  for (let panel = item.parentElement; panel && panel !== row; panel = panel.parentElement) {
+    if (!panel.dataset.slot?.endsWith("collapsible-content")) continue;
+    const bounds = panel.getBoundingClientRect();
+    if (box.top < bounds.top - 1 || box.bottom > bounds.bottom + 1) return false;
+  }
+  return true;
 }
 
 const ANNOUNCEMENT = {
@@ -50,14 +75,10 @@ const ANNOUNCEMENT = {
 } as const satisfies Record<Exclude<TurnStatus, "running">, string>;
 
 export interface TranscriptProps extends TurnContext {
-  turns: readonly TurnView[];
   history: SessionView;
   onReadCompaction: ReadCompaction;
   onReadOlder(sessionId: SessionView["sessionId"]): void;
-  /** Compaction checkpoints rendered as collapsible timeline Markers. */
-  compactions?: readonly CompactionEntry[];
-  /** Model / reasoning / protocol and permission-mode switch markers in chronological order. */
-  markers?: readonly SessionMarker[];
+  onReadWindow(sessionId: SessionView["sessionId"], target: HistoryAction): void;
   /** The turns whose row of retried turns is expanded. */
   supersededOpen: readonly TurnId[];
   /** Where the session was scrolled to when it was left; `null` when it is opened for the first time. */
@@ -119,12 +140,10 @@ function interleaveBoundaryItems(
 /** Mounted for one session: leaving it and coming back is a new mount that starts from `savedScroll`. */
 export function Transcript(props: TranscriptProps) {
   const {
-    history,
+    history: live,
     onReadOlder,
+    onReadWindow,
     onReadCompaction,
-    turns,
-    compactions = NO_COMPACTIONS,
-    markers = NO_MARKERS,
     supersededOpen,
     savedScroll,
     origin,
@@ -137,15 +156,21 @@ export function Transcript(props: TranscriptProps) {
     ...context
   } = props;
   const { t } = context;
+  const history = live.reading ?? live;
+  const { turns, compactions = NO_COMPACTIONS, markers = NO_MARKERS } = history;
   const scroller = useMessageScroller();
   const viewport = useRef<HTMLDivElement>(null);
   // Where the user's scrolling left the view; `null` until anything scrolled.
   const position = useRef<ScrollState | null>(null);
   const [highlightedTurnId, setHighlightedTurnId] = useState<TurnId | null>(null);
-  const [expandedReveal, setExpandedReveal] = useState<{ turnId: TurnId; nonce: number } | null>(null);
+  const [expandedReveal, setExpandedReveal] = useState<TraceReveal | null>(() => {
+    const anchor = savedScroll?.anchor;
+    if (pendingReveal || savedScroll?.following || !anchor || !isId("itm", anchor.item?.key)) return null;
+    return { turnId: anchor.turnId, nonce: 0, itemId: anchor.item.key };
+  });
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const entries = useMemo(() => turnEntries(turns), [turns]);
-  const lastTurn = turns.at(-1);
+  const lastTurn = live.turns.at(-1);
   // The entry the boundary of a fork stands above; past the last one while the session has no turn of its own.
   const offset = history.turnOffset ?? 0;
   const boundary =
@@ -234,14 +259,19 @@ export function Transcript(props: TranscriptProps) {
       });
     };
   }, []);
+  const revealTurnId = pendingReveal?.turnId ?? null;
   const pinned = useMemo(
     () =>
-      pins.size === 0
+      pins.size === 0 && !revealTurnId
         ? []
         : entries.flatMap((entry, index) =>
-            pins.has(entry.turn.id) || entry.replaced.some((turn) => pins.has(turn.id)) ? [index] : [],
+            pins.has(entry.turn.id) ||
+            entry.turn.id === revealTurnId ||
+            entry.replaced.some((turn) => pins.has(turn.id) || turn.id === revealTurnId)
+              ? [index]
+              : [],
           ),
-    [pins, entries],
+    [pins, entries, revealTurnId],
   );
   const getScrollElement = useCallback(() => viewport.current, []);
   const getKey = useCallback((index: number) => entries[index]?.turn.id ?? String(index), [entries]);
@@ -267,6 +297,7 @@ export function Transcript(props: TranscriptProps) {
     getKey,
     rowHeight: estimate,
     anchorEnd: true,
+    followOnAppend: !live.reading,
     gap,
     overscan,
     pinnedIndices: pinned,
@@ -282,30 +313,48 @@ export function Transcript(props: TranscriptProps) {
   const sessionId = context.sessionId;
   const requestOlder = useCallback(() => onReadOlder(sessionId), [onReadOlder, sessionId]);
 
+  // A successful local send cancels both a queued search and a saved position, even
+  // when the send receipt arrives before the corresponding live turn.
+  const sent = useRef(live.ownTurnId);
+  const dismissedReveal = useRef<number | undefined>(undefined);
+  const dismissPosition = useCallback(() => {
+    cancelRestoration.current?.();
+    initialized.current = true;
+    firstScroll.current = null;
+    if (pendingReveal) {
+      dismissedReveal.current = pendingReveal.nonce;
+      onRevealConsumed?.(pendingReveal.turnId);
+    }
+  }, [pendingReveal, onRevealConsumed]);
+  useLayoutEffect(() => {
+    if (!live.ownTurnId || sent.current === live.ownTurnId) return;
+    sent.current = live.ownTurnId;
+    dismissPosition();
+  }, [live.ownTurnId, dismissPosition]);
+
   const initialEntry = firstScroll.current?.anchor;
   const restoring = initialEntry !== undefined && !initialized.current;
   const wantedTurn = pendingReveal?.turnId ?? (restoring ? initialEntry.turnId : null);
+  const key = restoring ? initialEntry.item?.key.replace(/^(?:trace|collab):/, "") : undefined;
+  const wantedItem = pendingReveal?.itemId ?? (!pendingReveal && isId("itm", key) ? key : undefined);
+  const missingTarget =
+    !!wantedTurn && !turns.some((turn) => turn.id === wantedTurn && (!wantedItem || turn.itemIds.includes(wantedItem)));
   useLayoutEffect(() => {
-    if (
-      !entries.length ||
-      !wantedTurn ||
-      history.olderError ||
-      history.loadingOlder ||
-      !history.olderCursor ||
-      !context.connected
-    )
-      return;
-    if (findRevealTargetTurn(entries, wantedTurn) !== null) return;
-
-    requestOlder();
+    if (!wantedTurn || !context.connected) return;
+    if (pendingReveal ? dismissedReveal.current === pendingReveal.nonce : initialized.current) return;
+    const pending = live.readingRequest?.target;
+    if (!missingTarget && (!pending || pending === "newer")) return;
+    if (pending && pending !== "newer" && pending.turnId === wantedTurn && pending.itemId === wantedItem) return;
+    onReadWindow(sessionId, { turnId: wantedTurn, ...(wantedItem ? { itemId: wantedItem } : {}) });
   }, [
     wantedTurn,
-    entries,
-    history.olderError,
-    history.loadingOlder,
-    history.olderCursor,
+    wantedItem,
+    missingTarget,
+    live.readingRequest,
     context.connected,
-    requestOlder,
+    onReadWindow,
+    sessionId,
+    pendingReveal,
   ]);
 
   useLayoutEffect(() => {
@@ -317,9 +366,13 @@ export function Transcript(props: TranscriptProps) {
     }
     if (saved && !saved.following) {
       const anchor = saved.anchor;
-      const index = anchor ? entries.findIndex((item) => item.turn.id === anchor.turnId) : -1;
-      if (anchor && index < 0 && history.olderCursor && !history.olderError) return;
-      if (anchor && index >= 0) {
+      const target = anchor && findRevealTargetTurn(entries, anchor.turnId);
+      const index = target ? entries.findIndex((item) => item.turn.id === target.entryTurnId) : -1;
+      if (anchor && (index < 0 || missingTarget)) return;
+      if (anchor && target && index >= 0) {
+        if (target.expandSuperseded && !supersededOpen.includes(target.entryTurnId)) {
+          onSupersededOpenChange(target.entryTurnId, true);
+        }
         const viewportElement = viewport.current;
         if (initial) rows.scrollToOffset(initial.offset, { behavior: "instant" });
         else rows.scrollToIndex(index, { align: "start", behavior: "instant" });
@@ -332,7 +385,7 @@ export function Transcript(props: TranscriptProps) {
         rows.shouldAdjustScrollPositionOnItemSizeChange = (row) => row.index < index;
         let frame = 0;
         let stable = 0;
-        let attempts = 0;
+        const deadline = performance.now() + 800;
         const cancel = () => {
           rows.shouldAdjustScrollPositionOnItemSizeChange = adjust;
           cancelAnimationFrame(frame);
@@ -342,14 +395,24 @@ export function Transcript(props: TranscriptProps) {
           cancelRestoration.current = null;
         };
         const align = () => {
-          if (!viewportElement.isConnected || ++attempts > 10) {
+          if (!viewportElement.isConnected) {
             cancel();
             return;
           }
-          const turn = viewportElement.querySelector<HTMLElement>(`[data-turn-id="${anchor.turnId}"]`);
+          const expired = performance.now() > deadline;
+          const turn = viewportElement.querySelector<HTMLElement>(`[data-turn-id="${target.entryTurnId}"]`);
           if (turn) {
             const item =
               anchor.item && turn.querySelector<HTMLElement>(`[data-reading-item="${CSS.escape(anchor.item.key)}"]`);
+            if (anchor.item && (!item || !readingItemExposed(item, turn))) {
+              if (expired) {
+                rows.scrollToIndex(index, { align: "start", behavior: "instant" });
+                cancel();
+                return;
+              }
+              frame = requestAnimationFrame(align);
+              return;
+            }
             const bounds = item?.getBoundingClientRect();
             const top = viewportElement.getBoundingClientRect().top;
             const correction =
@@ -358,7 +421,7 @@ export function Transcript(props: TranscriptProps) {
                 : turn.getBoundingClientRect().top - top + anchor.offset;
             if (Math.abs(correction) > 1) {
               stable = 0;
-              viewportElement.scrollTop += correction;
+              rows.scrollToOffset(viewportElement.scrollTop + correction, { behavior: "instant" });
             } else if (
               Math.abs((rows.getVirtualItems().find((row) => row.index === index)?.size ?? 0) - turn.offsetHeight) > 1
             ) {
@@ -371,7 +434,8 @@ export function Transcript(props: TranscriptProps) {
             // The viewport may finish its own initial layout after our first seek.
             rows.scrollToIndex(index, { align: "start", behavior: "instant" });
           }
-          frame = requestAnimationFrame(align);
+          if (expired) cancel();
+          else frame = requestAnimationFrame(align);
         };
         cancelRestoration.current = cancel;
         viewportElement.addEventListener("wheel", cancel, { passive: true });
@@ -385,14 +449,17 @@ export function Transcript(props: TranscriptProps) {
       } else rows.scrollToOffset(saved.top, { behavior: "instant" });
     } else rows.scrollToEnd({ behavior: "instant" });
     initialized.current = true;
-  }, [entries, history.olderCursor, history.olderError, pendingReveal, rows, initial]);
+  }, [entries, missingTarget, pendingReveal, rows, initial, supersededOpen, onSupersededOpenChange]);
   const leave = useRef(onLeave);
   leave.current = onLeave;
+  const detached = useRef(false);
+  detached.current = !!live.reading;
   useLayoutEffect(
     () => () => {
       cancelRestoration.current?.();
-      const saved = position.current;
       const viewportElement = viewport.current;
+      const saved =
+        detached.current && viewportElement ? { top: viewportElement.scrollTop, following: false } : position.current;
       if (!saved) return;
       if (saved.following || !viewportElement) {
         leave.current(saved);
@@ -402,10 +469,14 @@ export function Transcript(props: TranscriptProps) {
       for (const row of viewportElement.querySelectorAll<HTMLElement>("[data-turn-id]")) {
         const rect = row.getBoundingClientRect();
         if (rect.bottom < top || !row.dataset.turnId) continue;
-        const item = visibleReadingItem(row, top);
+        const visible = visibleReadingItem(row, top);
         leave.current({
           ...saved,
-          anchor: { turnId: row.dataset.turnId as TurnId, offset: top - rect.top, ...(item && { item }) },
+          anchor: {
+            turnId: visible?.turnId ?? (row.dataset.turnId as TurnId),
+            offset: top - rect.top,
+            ...(visible && { item: visible.item }),
+          },
           viewport: {
             width: viewportElement.clientWidth,
             height: viewportElement.clientHeight,
@@ -436,10 +507,17 @@ export function Transcript(props: TranscriptProps) {
   onRevealConsumedRef.current = onRevealConsumed;
 
   const revealNonce = pendingReveal?.nonce ?? null;
-  const revealTurnId = pendingReveal?.turnId ?? null;
+  const revealItemId = pendingReveal?.itemId;
   const revealExpandTraces = pendingReveal?.expandTraces === true;
   useEffect(() => {
-    if (revealTurnId === null || revealNonce === null || consumedRevealNonceRef.current === revealNonce) return;
+    if (
+      revealTurnId === null ||
+      revealNonce === null ||
+      dismissedReveal.current === revealNonce ||
+      consumedRevealNonceRef.current === revealNonce ||
+      missingTarget
+    )
+      return;
     const target = findRevealTargetTurn(entries, revealTurnId);
     if (target === null) {
       if (!history.olderCursor) onRevealConsumedRef.current?.(revealTurnId);
@@ -450,18 +528,42 @@ export function Transcript(props: TranscriptProps) {
       onSupersededOpenChangeRef.current(target.entryTurnId, true);
     }
     if (revealExpandTraces) {
-      setExpandedReveal({ turnId: target.entryTurnId, nonce: revealNonce });
+      setExpandedReveal({ turnId: revealTurnId, nonce: revealNonce, ...(revealItemId && { itemId: revealItemId }) });
     }
     const index = entries.findIndex((entry) => entry.turn.id === target.entryTurnId);
-    rows.scrollToIndex(index, { align: "center", behavior: "instant" });
+    cancelRestoration.current?.();
+    rows.scrollToIndex(index, { align: revealItemId ? "start" : "center", behavior: "instant" });
     let cancelled = false;
     let done = false;
+    let stable = 0;
+    const deadline = performance.now() + 800;
     let frame2 = 0;
     const frame1 = requestAnimationFrame(() => {
       const performScroll = (): void => {
-        if (cancelled) return;
+        if (cancelled || dismissedReveal.current === revealNonce) return;
+        const region = viewport.current;
+        const row = region?.querySelector<HTMLElement>(`[data-turn-id="${target.entryTurnId}"]`);
+        const item = revealItemId ? row?.querySelector<HTMLElement>(`[data-reading-item="${revealItemId}"]`) : null;
+        const exposed = !!row && (!revealItemId || (!!item && readingItemExposed(item, row)));
+        if (!exposed && performance.now() < deadline) {
+          frame2 = requestAnimationFrame(performScroll);
+          return;
+        }
+        if (region && exposed && item) {
+          const area = region.getBoundingClientRect(),
+            box = item.getBoundingClientRect();
+          // Cancel the virtualizer's row alignment, which would otherwise
+          // recenter a tall reply after its first measured frame.
+          const top = region.scrollTop + box.top - area.top - Math.max(0, (area.height - box.height) / 2);
+          const clamped = Math.max(0, Math.min(top, region.scrollHeight - region.clientHeight));
+          stable = Math.abs(clamped - region.scrollTop) <= 1 ? stable + 1 : 0;
+          if (!stable) rows.scrollToOffset(clamped, { behavior: "instant" });
+          if (stable < 2 && performance.now() < deadline) {
+            frame2 = requestAnimationFrame(performScroll);
+            return;
+          }
+        } else scroller.scrollToMessage(target.entryTurnId, { align: "center", behavior: "instant" });
         done = true;
-        scroller.scrollToMessage(target.entryTurnId, { align: "center", behavior: "instant" });
         setHighlightedTurnId(target.entryTurnId);
         if (highlightTimerRef.current !== null) clearTimeout(highlightTimerRef.current);
         highlightTimerRef.current = setTimeout(() => {
@@ -484,25 +586,105 @@ export function Transcript(props: TranscriptProps) {
       cancelAnimationFrame(frame1);
       if (frame2 !== 0) cancelAnimationFrame(frame2);
     };
-  }, [revealTurnId, revealNonce, revealExpandTraces, entries, scroller, history.olderCursor, rows]);
+  }, [
+    revealTurnId,
+    revealItemId,
+    missingTarget,
+    revealNonce,
+    revealExpandTraces,
+    entries,
+    scroller,
+    history.olderCursor,
+    rows,
+  ]);
 
   // Only this window's own successful send/retry can override a user's reading position.
   const lastTurnId = lastTurn?.id;
-  const own = useRef(history.ownTurnId === lastTurnId ? history.ownTurnId : undefined);
+  const own = useRef(live.ownTurnId === lastTurnId ? live.ownTurnId : undefined);
   const known = useRef(lastTurnId);
   useLayoutEffect(() => {
     const previous = known.current;
     known.current = lastTurnId;
     if (!lastTurnId) return;
-    if (history.ownTurnId === lastTurnId && own.current !== lastTurnId) {
+    if (live.ownTurnId === lastTurnId && own.current !== lastTurnId) {
       own.current = lastTurnId;
       setUnseen(0);
       rows.scrollToEnd({ behavior: "instant" });
-    } else if (previous !== lastTurnId && previous && position.current?.following === false) {
+    } else if (previous !== lastTurnId && previous && (live.reading || position.current?.following === false)) {
       setUnseen((count) => count + 1);
     }
-  }, [history.ownTurnId, lastTurnId, rows]);
+  }, [live.ownTurnId, live.reading, lastTurnId, rows]);
 
+  const jumpLatest = useRef(false);
+  useLayoutEffect(() => {
+    if (!jumpLatest.current || live.reading || live.readingRequest) return;
+    jumpLatest.current = false;
+    rows.scrollToEnd({ behavior: "instant" });
+    focusRegion();
+  }, [live.reading, live.readingRequest, rows, focusRegion]);
+  const returnToLatest = () => {
+    dismissPosition();
+    setUnseen(0);
+    jumpLatest.current = true;
+    onReadWindow(sessionId, "latest");
+  };
+  const request = live.readingRequest;
+  // Keep keyboard paging on the same control. On its final page the control
+  // disappears, so give the reading region focus without moving the viewport.
+  const pageButton = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if ((request && !request.error) || history.loadingOlder || !pageButton.current) return;
+    if (!pageButton.current.isConnected && document.activeElement === document.body) focusRegion();
+    pageButton.current = null;
+  }, [request, history.loadingOlder, focusRegion]);
+  const navigation =
+    live.reading || request ? (
+      <div
+        data-history-window=""
+        className="flex min-w-0 shrink-0 flex-wrap items-center gap-1 border-b px-2 py-1 text-xs"
+      >
+        <span
+          role="status"
+          className={cn("min-w-0 flex-1 text-muted-foreground", request?.error && "text-destructive")}
+        >
+          {t(
+            request?.error
+              ? "conversation.history.positionFailed"
+              : request
+                ? "conversation.history.reading"
+                : "conversation.history.readingPast",
+          )}
+        </span>
+        {request?.error ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={!context.connected}
+            onClick={(event) => {
+              pageButton.current = event.currentTarget;
+              onReadWindow(sessionId, request.target);
+            }}
+          >
+            {t("conversation.history.retry")}
+          </Button>
+        ) : live.reading?.newerCursor ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={!context.connected || !!request}
+            onClick={(event) => {
+              pageButton.current = event.currentTarget;
+              onReadWindow(sessionId, "newer");
+            }}
+          >
+            {t("conversation.history.newer")}
+          </Button>
+        ) : null}
+        <Button size="sm" variant="secondary" onClick={returnToLatest}>
+          {unseen > 0 ? t("conversation.history.newTurns", { count: unseen }) : t("conversation.history.latest")}
+        </Button>
+      </div>
+    ) : null;
   const olderControl = history.olderCursor ? (
     <div className="absolute inset-x-0 top-2 flex items-center justify-center gap-2">
       {history.olderError ? (
@@ -510,7 +692,15 @@ export function Transcript(props: TranscriptProps) {
           {t("conversation.history.pageFailed")}
         </span>
       ) : null}
-      <Button size="sm" variant="ghost" onClick={requestOlder} disabled={history.loadingOlder || !context.connected}>
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={(event) => {
+          pageButton.current = event.currentTarget;
+          requestOlder();
+        }}
+        disabled={history.loadingOlder || !context.connected || !!request}
+      >
         {t(history.loadingOlder ? "conversation.history.reading" : "conversation.history.older")}
       </Button>
     </div>
@@ -518,6 +708,7 @@ export function Transcript(props: TranscriptProps) {
   if (!turns.length && (history.olderCursor || compactions.length)) {
     return (
       <div className="relative flex min-h-0 flex-1 flex-col gap-2 overflow-auto px-4 pt-14">
+        {navigation}
         {olderControl}
         {compactions.map((entry) => (
           <CompactionMarker
@@ -533,6 +724,7 @@ export function Transcript(props: TranscriptProps) {
     );
   }
   if (turns.length === 0) {
+    if (navigation) return navigation;
     return (
       <div
         className={
@@ -553,6 +745,7 @@ export function Transcript(props: TranscriptProps) {
   }
   return (
     <>
+      {navigation}
       <MessageScrollerViewport
         ref={viewport}
         aria-label={t("conversation.transcript.label")}
@@ -565,7 +758,7 @@ export function Transcript(props: TranscriptProps) {
         onScroll={(event) => {
           const element = event.currentTarget;
           const fromEnd = element.scrollHeight - element.scrollTop - element.clientHeight;
-          const following = fromEnd <= SCROLL_EDGE_THRESHOLD;
+          const following = !live.reading && fromEnd <= SCROLL_EDGE_THRESHOLD;
           const top = element.scrollTop;
           const prev = position.current;
           const row = rows.getVirtualItemForOffset(top);
@@ -578,6 +771,8 @@ export function Transcript(props: TranscriptProps) {
           if (following) setUnseen(0);
           if (
             !cancelRestoration.current &&
+            !pendingReveal &&
+            !live.reading &&
             prev &&
             prev.top > top &&
             top <= 100 &&
@@ -642,6 +837,7 @@ export function Transcript(props: TranscriptProps) {
                         <ReplacedTurns
                           {...turnContext}
                           turns={replaced}
+                          expandedReveal={expandedReveal}
                           inlineByTurn={partitioned.inlineByTurn}
                           afterTurn={partitioned.afterReplacedTurn}
                           open={supersededOpen.includes(turn.id)}
@@ -652,10 +848,10 @@ export function Transcript(props: TranscriptProps) {
                       <Turn
                         {...turnContext}
                         turn={turn}
-                        last={last}
+                        last={last && !live.reading}
                         {...(inlineMarkers === undefined ? {} : { inlineMarkers })}
                         {...(expandedReveal !== null && expandedReveal.turnId === turn.id
-                          ? { expandTracesNonce: expandedReveal.nonce }
+                          ? { traceReveal: expandedReveal }
                           : {})}
                       />
                     </MessageScrollerItem>
@@ -681,17 +877,19 @@ export function Transcript(props: TranscriptProps) {
           </PinTurn.Provider>
         </MessageScrollerContent>
       </MessageScrollerViewport>
-      <MessageScrollerButton
-        label={t("conversation.transcript.toBottom")}
-        className="rounded-full bg-popover data-[direction=end]:bottom-3 dark:bg-popover"
-        onClick={(event) => {
-          // The scroller's own handler blurs the button and scrolls; done here instead, with the focus kept.
-          event.preventDefault();
-          rows.scrollToEnd({ behavior: "instant" });
-          focusRegion();
-        }}
-      />
-      {unseen > 0 ? (
+      {!navigation ? (
+        <MessageScrollerButton
+          label={t("conversation.transcript.toBottom")}
+          className="rounded-full bg-popover data-[direction=end]:bottom-3 dark:bg-popover"
+          onClick={(event) => {
+            // The scroller's own handler blurs the button and scrolls; done here instead, with the focus kept.
+            event.preventDefault();
+            rows.scrollToEnd({ behavior: "instant" });
+            focusRegion();
+          }}
+        />
+      ) : null}
+      {!navigation && unseen > 0 ? (
         <Button
           size="sm"
           variant="secondary"

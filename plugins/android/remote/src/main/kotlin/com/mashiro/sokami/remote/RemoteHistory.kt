@@ -3,6 +3,9 @@ package com.mashiro.sokami.remote
 import com.mashiro.sokami.core.CompactionCheckpoint
 import com.mashiro.sokami.core.ConversationItem
 import com.mashiro.sokami.core.HistoryEntryTooLarge
+import com.mashiro.sokami.core.HistoryPosition
+import com.mashiro.sokami.core.HistoryPositionExpired
+import com.mashiro.sokami.core.SessionContent
 import com.mashiro.sokami.core.SessionHistoryCursor
 import com.mashiro.sokami.core.SessionReducer
 import kotlinx.coroutines.Dispatchers
@@ -62,16 +65,65 @@ private suspend fun RemoteDesktopBackend.historyRead(
     }
 }
 
+private suspend fun SokamiRemoteSocketClient.readPage(sessionId: String, cursor: SessionHistoryCursor) =
+    request("session/readPage", buildJsonObject {
+        put("sessionId", sessionId)
+        put("cursor", buildJsonObject {
+            put("generation", cursor.generation)
+            put("beforeSeq", cursor.beforeSeq)
+        })
+    })
+
+/** Search and reading anchors never hydrate intervening pages or write a discontinuous cache. */
+internal suspend fun RemoteDesktopBackend.readWindowImpl(
+    sessionId: String,
+    position: HistoryPosition,
+): Result<SessionContent> {
+    var result: SessionContent? = null
+    return historyRead(sessionId) { sock, current ->
+        val generation = when (position) {
+            is HistoryPosition.Earlier -> position.cursor.generation
+            is HistoryPosition.Later -> position.cursor.generation
+            is HistoryPosition.Target -> position.generation
+        }
+        fun valid() = current() && state.value.content?.olderCursor?.generation == generation
+        if (!valid()) return@historyRead
+        val raw = when (position) {
+            is HistoryPosition.Earlier -> sock.readPage(sessionId, position.cursor)
+            is HistoryPosition.Later -> sock.request("session/readWindow", buildJsonObject {
+                put("sessionId", sessionId)
+                put("newerCursor", buildJsonObject {
+                    put("generation", generation)
+                    put("afterSeq", position.cursor.afterSeq)
+                })
+            })
+            is HistoryPosition.Target -> sock.request("session/readWindow", buildJsonObject {
+                put("sessionId", sessionId)
+                put("generation", generation)
+                put("turnId", position.turnId)
+                position.itemId?.let { put("itemId", it) }
+            })
+        }
+        if (!valid()) return@historyRead
+        val page = RemoteProtocolCodec.parseSessionContent(raw)
+        page.olderCursor?.let {
+            require(it.generation == generation && (position !is HistoryPosition.Earlier || it.beforeSeq < position.cursor.beforeSeq))
+        }
+        page.newerCursor?.let {
+            require(it.generation == generation && (position !is HistoryPosition.Later || it.afterSeq > position.cursor.afterSeq))
+        }
+        if (position is HistoryPosition.Target && page.turns.none { row ->
+                row.turn.id == position.turnId && (position.itemId == null || row.items.any { it.id == position.itemId })
+            }
+        ) return@historyRead
+        if (valid()) result = page
+    }.mapCatching { result ?: throw HistoryPositionExpired() }
+}
+
 internal suspend fun RemoteDesktopBackend.readOlderImpl(sessionId: String, cursor: SessionHistoryCursor): Result<Unit> =
     historyRead(sessionId) { sock, current ->
         if (state.value.content?.olderCursor != cursor) return@historyRead
-        val raw = sock.request("session/readPage", buildJsonObject {
-            put("sessionId", sessionId)
-            put("cursor", buildJsonObject {
-                put("generation", cursor.generation)
-                put("beforeSeq", cursor.beforeSeq)
-            })
-        })
+        val raw = sock.readPage(sessionId, cursor)
         if (!current()) return@historyRead
         val page = RemoteProtocolCodec.parseSessionContent(raw)
         _state.update { old ->
@@ -97,23 +149,28 @@ internal suspend fun RemoteDesktopBackend.readFullItemImpl(
     sessionId: String,
     turnId: String,
     item: ConversationItem.Deferred,
-): Result<Unit> = historyRead(sessionId) { sock, current ->
-    val raw = readHistoryJson(item.bytes, current, liveItem = true) { offset ->
-        sock.request("session/readItem", buildJsonObject {
-            put("sessionId", sessionId)
-            put("turnId", turnId)
-            put("itemId", item.id)
-            put("version", item.version)
-            put("offset", offset)
-        })
-    } ?: return@historyRead
-    require((raw["type"] as? JsonPrimitive)?.contentOrNull == item.type)
-    val loaded = RemoteProtocolCodec.parseItem(raw)
-    _state.update { old ->
-        val content = old.content
-        if (!current() || old.activeSessionId != sessionId || content == null) old
-        else old.copy(content = SessionReducer.expandItem(content, turnId, item, loaded))
-    }
+): Result<ConversationItem> {
+    var result: ConversationItem? = null
+    return historyRead(sessionId) { sock, current ->
+        val raw = readHistoryJson(item.bytes, current, liveItem = true) { offset ->
+            sock.request("session/readItem", buildJsonObject {
+                put("sessionId", sessionId)
+                put("turnId", turnId)
+                put("itemId", item.id)
+                put("version", item.version)
+                put("offset", offset)
+            })
+        } ?: return@historyRead
+        require((raw["type"] as? JsonPrimitive)?.contentOrNull == item.type)
+        val loaded = RemoteProtocolCodec.parseItem(raw)
+        require(loaded.id == item.id && loaded !is ConversationItem.Deferred)
+        _state.update { old ->
+            val content = old.content
+            if (!current() || old.activeSessionId != sessionId || content == null) old
+            else old.copy(content = SessionReducer.expandItem(content, turnId, item, loaded))
+        }
+        if (current()) result = loaded
+    }.mapCatching { result ?: throw HistoryPositionExpired() }
 }
 
 // Unlike an item preview, a compaction preview carries no byte count. Bound the assembled

@@ -99,6 +99,8 @@ import com.mashiro.sokami.core.AssistantBlock
 import com.mashiro.sokami.core.BackendKind
 import com.mashiro.sokami.core.CompactionCheckpoint
 import com.mashiro.sokami.core.HistoryEntryTooLarge
+import com.mashiro.sokami.core.HistoryPosition
+import com.mashiro.sokami.core.HistoryPositionExpired
 import com.mashiro.sokami.core.ConversationItem
 import com.mashiro.sokami.core.FileOpBatch
 import com.mashiro.sokami.core.InterruptReason
@@ -163,7 +165,7 @@ import java.util.Locale
 fun ExpressiveMessageTimeline(
     viewport: SessionViewport,
     backend: BackendKind,
-    turns: List<TurnEntry>,
+    liveTurns: List<TurnEntry>,
     sessionActions: Set<SessionAction>,
     todos: SessionTodoState?,
     fileBatches: List<FileOpBatch>,
@@ -171,9 +173,11 @@ fun ExpressiveMessageTimeline(
     showSensitivePlaintext: Boolean,
     scrollToHit: SearchHit?,
     onScrolledToHit: () -> Unit,
-    olderCursor: SessionHistoryCursor?,
+    liveOlderCursor: SessionHistoryCursor?,
+    liveTurnOffset: Int,
     historyReader: SessionHistoryReader?,
     onHistoryUnavailable: () -> Unit,
+    onHistoryExpired: () -> Unit,
     onDecryptSensitive: (String) -> String?,
     onUndoFileBatch: (String) -> Unit,
     onLoadRemoteImageDataUrl: suspend (String) -> Result<String>,
@@ -183,15 +187,22 @@ fun ExpressiveMessageTimeline(
     modifier: Modifier = Modifier,
     sessionId: String? = null,
     onRewindTurn: (suspend (turnId: String) -> Unit)? = null,
-    compactions: List<CompactionCheckpoint> = emptyList(),
-    markers: List<SessionMarker> = emptyList(),
+    liveCompactions: List<CompactionCheckpoint> = emptyList(),
+    liveMarkers: List<SessionMarker> = emptyList(),
 ) {
     val cs = MaterialTheme.colorScheme
     val haptics = LocalSokamiHaptics.current
     val reducedMotion = LocalReducedMotion.current
     val scope = rememberCoroutineScope()
     val sheetBodyMaxHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.56f).coerceIn(180.dp, 460.dp)
-    val listState = remember(sessionId) { LazyListState() }
+    val acceptedSends by viewport.confirmedSends.collectAsState()
+    val reading = remember(viewport, acceptedSends, liveOlderCursor?.generation) { HistoryWindow() }
+    val window = reading.page
+    val turns = window?.turns ?: liveTurns
+    val olderCursor = if (window != null) window.olderCursor else liveOlderCursor
+    val compactions = window?.compactions ?: liveCompactions
+    val markers = window?.markers ?: liveMarkers
+    val listState = remember(sessionId, reading.target) { LazyListState() }
     val projection = remember(sessionId) { TimelineProjection() }
     val timeline = remember(turns, projection) { projection.project(turns) }
     val segments = timeline.segments
@@ -205,7 +216,13 @@ fun ExpressiveMessageTimeline(
     var rewindCandidate by remember(sessionId) { mutableStateOf<Pair<String, Int>?>(null) }
     var isRewinding by remember(sessionId) { mutableStateOf(false) }
 
-    val isAnyTurnRunning = timeline.running
+    val isAnyTurnRunning = timeline.running || (window != null && liveTurns.lastOrNull()?.turn?.status == TurnStatus.RUNNING)
+    fun laterTurnCount(index: Int): Int = when {
+        index < 0 || turns[index].isPartial -> 0
+        window == null -> turns.lastIndex - index
+        liveTurns.isEmpty() -> 0
+        else -> (liveTurnOffset + liveTurns.lastIndex - window.turnOffset - index).coerceAtLeast(0)
+    }
     val turnIndexById = timeline.turnIndexById
 
     val compactionsAfterTurn = remember(compactions) {
@@ -237,7 +254,6 @@ fun ExpressiveMessageTimeline(
             lastVisible.index >= total - 1 && (lastVisible.offset + lastVisible.size) <= info.viewportEndOffset + 72
         }
     }
-    val acceptedSends by viewport.confirmedSends.collectAsState()
     val hit = scrollToHit?.takeIf { it.sessionId == sessionId }
     var restore by remember(viewport, acceptedSends) { mutableStateOf(viewport.anchor) }
     var userPinnedAway by remember(viewport) { mutableStateOf(restore != null || hit != null) }
@@ -258,7 +274,7 @@ fun ExpressiveMessageTimeline(
                 if (pendingPosition) return@collect
                 if (scrolling && !atBottom && !programmaticScrollInFlight) {
                     userPinnedAway = true
-                } else if (atBottom) {
+                } else if (atBottom && reading.page == null) {
                     userPinnedAway = false
                 }
             }
@@ -279,6 +295,7 @@ fun ExpressiveMessageTimeline(
                 segmentKey = segment.key,
                 offsetPx = if (row.index == index) listState.firstVisibleItemScrollOffset else 0,
                 readThroughTurn = readThrough,
+                itemId = segment.anchorItemId(),
             )
         }.collect { anchor ->
             if (anchor != null) viewport.anchor = anchor
@@ -293,15 +310,15 @@ fun ExpressiveMessageTimeline(
     }
 
     // Creation and confirmed sends by this window follow the latest item. Background work does not unpin a reader.
-    LaunchedEffect(viewport, acceptedSends) {
-        if (hit == null && restore == null) {
+    LaunchedEffect(viewport, acceptedSends, listState) {
+        if (hit == null && restore == null && window == null) {
             userPinnedAway = false
             val total = snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
             if (!userPinnedAway) listState.scrollToItem(total - 1)
         }
     }
 
-    // Manual navigation cancels a pending page walk before another page can reposition the reader.
+    // A manual scroll wins over an outstanding search or anchor request.
     val cancelPosition by rememberUpdatedState {
         restore = null
         if (hit != null) onScrolledToHit()
@@ -356,30 +373,52 @@ fun ExpressiveMessageTimeline(
         }
     }
 
-    // Search takes precedence over a saved position. A turn can span multiple pages.
-    LaunchedEffect(viewport, hit, olderCursor, historyReader, restore) {
+    fun returnToLatest() {
+        cancelPosition()
+        viewport.anchor = null
+        userPinnedAway = false
+        // Leaving a detached page creates a fresh list state. Cancelling a pending seek keeps the current list.
+        if (reading.page == null) {
+            val last = listState.layoutInfo.totalItemsCount - 1
+            if (last >= 0) scope.launch { listState.scrollToItem(last) }
+        }
+        reading.close()
+    }
+
+    fun historyFailure(error: Throwable) {
+        if (error is HistoryPositionExpired) {
+            returnToLatest()
+            onHistoryExpired()
+        } else {
+            onHistoryUnavailable()
+        }
+    }
+
+    // Resolve one bounded page. Neither a distant search nor an old anchor should walk every intervening turn.
+    LaunchedEffect(reading, hit, historyReader, restore, reading.target) {
         val saved = restore
         if (saved == null && hit == null) return@LaunchedEffect
         userPinnedAway = true
         val target = if (hit != null) segments.indexOfSearchHit(hit) else requireNotNull(saved).indexIn(segments)
-        if (target < 0 && olderCursor != null && sessionId != null) {
+        val turnId = hit?.turnId ?: saved?.turnId
+        if (target < 0 && liveOlderCursor != null && sessionId != null && turnId != null) {
             if (historyReader == null && hit == null) return@LaunchedEffect
-            if (historyReader != null) {
-                readingOlder = true
-                try {
-                    if (historyReader.readOlder(sessionId, olderCursor).isSuccess) return@LaunchedEffect
-                } finally {
-                    readingOlder = false
-                }
+            val position = HistoryPosition.Target(liveOlderCursor.generation, turnId, if (hit != null) hit.itemId else saved?.itemId)
+            if (historyReader != null && position != reading.target) {
+                val result = reading.read(historyReader, sessionId, position)
+                if (result.isSuccess) return@LaunchedEffect
+                val error = requireNotNull(result.exceptionOrNull())
+                if (error !is HistoryPositionExpired) cancelPosition()
+                historyFailure(error)
+                return@LaunchedEffect
             }
         }
         if (target >= 0) {
             listState.scrollToItem(leadingItemCount + target, if (hit == null) saved?.offsetPx ?: 0 else 0)
-            userPinnedAway = !isAtBottom
+            userPinnedAway = window != null || !isAtBottom
         } else {
-            onHistoryUnavailable()
-            userPinnedAway = false
-            listState.scrollToItem(listState.layoutInfo.totalItemsCount.coerceAtLeast(1) - 1)
+            historyFailure(HistoryPositionExpired())
+            return@LaunchedEffect
         }
         restore = null
         if (hit != null) onScrolledToHit()
@@ -387,6 +426,22 @@ fun ExpressiveMessageTimeline(
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
+            if (window != null || reading.pending is HistoryPosition.Target) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        stringResource(if (reading.pending is HistoryPosition.Target) R.string.history_loading else R.string.history_reading),
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SokamiTonalButton(onClick = { returnToLatest() }) {
+                        Text(stringResource(R.string.chat_scroll_bottom))
+                    }
+                }
+            }
             if (todos != null && todos.todos.isNotEmpty()) {
                 SessionTodoBanner(todos = todos, sessionId = sessionId)
             }
@@ -404,14 +459,15 @@ fun ExpressiveMessageTimeline(
                     item(key = "history_older") {
                         SokamiOutlinedButton(
                             modifier = Modifier.fillMaxWidth(),
-                            enabled = historyReader != null && !readingOlder,
+                            enabled = historyReader != null && !readingOlder && reading.pending == null,
                             onClick = {
                                 if (historyReader == null || readingOlder) return@SokamiOutlinedButton
                                 userPinnedAway = true
                                 readingOlder = true
                                 scope.launch {
                                     try {
-                                        historyReader.readOlder(sessionId, olderCursor).onFailure { onHistoryUnavailable() }
+                                        if (window == null) historyReader.readOlder(sessionId, olderCursor).onFailure(::historyFailure)
+                                        else reading.read(historyReader, sessionId, HistoryPosition.Earlier(olderCursor)).onFailure(::historyFailure)
                                     } finally {
                                         readingOlder = false
                                     }
@@ -421,6 +477,7 @@ fun ExpressiveMessageTimeline(
                             Text(stringResource(when {
                                 historyReader == null -> R.string.history_offline
                                 readingOlder -> R.string.history_loading
+                                turns.firstOrNull()?.partialStart == true -> R.string.history_turn_earlier
                                 else -> R.string.history_earlier
                             }))
                         }
@@ -465,7 +522,7 @@ fun ExpressiveMessageTimeline(
                                 is ConversationItem.UserMessage -> {
                                     val tIdx = turnIndexById[seg.turnId] ?: -1
                                     val canReplay = !isAnyTurnRunning && turns.canReplayAt(tIdx)
-                                    val laterTurns = if (tIdx >= 0) (turns.lastIndex - tIdx).coerceAtLeast(0) else 0
+                                    val laterTurns = laterTurnCount(tIdx)
                                     UserMessageCard(
                                         turnId = seg.turnId,
                                         item = item,
@@ -499,14 +556,14 @@ fun ExpressiveMessageTimeline(
                                 }
                                 is ConversationItem.AssistantMessage -> {
                                     val tIdx = turnIndexById[seg.turnId] ?: -1
-                                    val laterTurns = if (tIdx >= 0) (turns.lastIndex - tIdx).coerceAtLeast(0) else 0
+                                    val laterTurns = laterTurnCount(tIdx)
                                     AssistantMessageCard(
                                         turnId = seg.turnId,
                                         item = item,
                                         isStreaming = seg.turnRunning && item.completedAt == null,
                                         renderMode = seg.renderMode,
                                         markdownScale = markdownScale,
-                                        canFork = SessionAction.FORK in sessionActions,
+                                        canFork = SessionAction.FORK in sessionActions && turns.getOrNull(tIdx)?.isPartial == false,
                                         canRetry = SessionAction.RETRY in sessionActions && !isAnyTurnRunning && turns.canReplayAt(tIdx),
                                         canRewind = SessionAction.REWIND in sessionActions && onRewindTurn != null && !isAnyTurnRunning && laterTurns > 0,
                                         onInspectThinking = { blockIndex ->
@@ -564,7 +621,9 @@ fun ExpressiveMessageTimeline(
                                             loading = true
                                             scope.launch {
                                                 try {
-                                                    historyReader.readFullItem(sessionId, seg.turnId, item).onFailure { onHistoryUnavailable() }
+                                                    historyReader.readFullItem(sessionId, seg.turnId, item)
+                                                        .onSuccess { loaded -> reading.expand(seg.turnId, item, loaded) }
+                                                        .onFailure(::historyFailure)
                                                 } finally {
                                                     loading = false
                                                 }
@@ -615,6 +674,28 @@ fun ExpressiveMessageTimeline(
                         }
                     }
                 }
+                val later = window?.newerCursor
+                if (later != null && sessionId != null) {
+                    item(key = "history_newer") {
+                        SokamiOutlinedButton(
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = historyReader != null && reading.pending == null,
+                            onClick = {
+                                if (historyReader == null || reading.pending != null) return@SokamiOutlinedButton
+                                scope.launch {
+                                    reading.read(historyReader, sessionId, HistoryPosition.Later(later)).onFailure(::historyFailure)
+                                }
+                            },
+                        ) {
+                            Text(stringResource(when {
+                                historyReader == null -> R.string.history_offline
+                                reading.pending is HistoryPosition.Later -> R.string.history_loading
+                                turns.lastOrNull()?.partialEnd == true -> R.string.history_turn_later
+                                else -> R.string.history_later
+                            }))
+                        }
+                    }
+                }
                 // Trailing 1dp bottom sentinel so bottom auto-follow aligns cleanly
                 item(key = "timeline_bottom_anchor") {
                     Spacer(Modifier.height(1.dp))
@@ -624,7 +705,7 @@ fun ExpressiveMessageTimeline(
 
         // Jump-to-latest floating pill when scrolled up (with live streaming cue while generating)
         AnimatedVisibility(
-            visible = userPinnedAway && !isAtBottom && segments.isNotEmpty(),
+            visible = window == null && !pendingPosition && userPinnedAway && !isAtBottom && segments.isNotEmpty(),
             enter = fadeIn() + scaleIn(initialScale = 0.85f),
             exit = fadeOut() + scaleOut(targetScale = 0.85f),
             modifier = Modifier
