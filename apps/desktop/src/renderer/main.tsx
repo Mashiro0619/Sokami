@@ -40,6 +40,14 @@ declare global {
 }
 
 const bridge = window.sokami;
+// Hidden Chromium pages can queue scroll and animation events until the next paint.
+// Initialise before the first render, including when a hidden window reloads.
+function syncWindowVisibility(): void {
+  document.documentElement.toggleAttribute("data-window-hidden", document.hidden);
+}
+syncWindowVisibility();
+document.addEventListener("visibilitychange", syncWindowVisibility);
+
 // Before anything renders, so the first paint already has the theme, palette & locale chosen for this window.
 document.documentElement.classList.toggle("dark", bridge.boot.theme === "dark");
 {

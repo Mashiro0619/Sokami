@@ -10,8 +10,24 @@ import { Button } from "@sokami/ui-desktop/components/button";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { ArrowDownIcon } from "lucide-react";
 import type * as React from "react";
+import { useLayoutEffect, useState } from "react";
 
 function MessageScrollerProvider(props: React.ComponentProps<typeof MessageScrollerPrimitive.Provider>) {
+  // Defer only a new desktop scroller. Its provider must initialise together
+  // with the viewport, or the first resize can override a restored anchor.
+  const [deferred, setDeferred] = useState(
+    () => typeof document !== "undefined" && document.documentElement.hasAttribute("data-window-hidden"),
+  );
+  useLayoutEffect(() => {
+    if (!deferred) return;
+    const reveal = () => {
+      if (!document.hidden) setDeferred(false);
+    };
+    document.addEventListener("visibilitychange", reveal);
+    reveal();
+    return () => document.removeEventListener("visibilitychange", reveal);
+  }, [deferred]);
+  if (deferred) return null;
   return <MessageScrollerPrimitive.Provider {...props} />;
 }
 

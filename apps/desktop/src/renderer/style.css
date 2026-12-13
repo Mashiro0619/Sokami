@@ -1,3 +1,12 @@
 @import "tailwindcss";
 @import "@sokami/ui-desktop/theme.css";
 @source "../../../../plugins/desktop";
+
+/* A short duration still queues events when the compositor stops presenting frames. */
+html[data-window-hidden],
+html[data-window-hidden] *,
+html[data-window-hidden] *::before,
+html[data-window-hidden] *::after {
+  animation-name: none;
+  transition-property: none;
+}
