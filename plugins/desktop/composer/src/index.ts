@@ -40,6 +40,7 @@ import {
 } from "./settings.ts";
 import { scoreSlashMatch } from "./slash.ts";
 import { COMPOSER_CHILDREN } from "./slots.ts";
+import { createThumbnailQueue } from "./thumbnail-queue.ts";
 import {
   type ComposerQuote,
   type ComposerService as ComposerServiceContract,
@@ -141,7 +142,25 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const largePasteLines = settings.source(LARGE_PASTE_LINES_SETTING);
 
   const store = createComposerViewStore();
-  const loadingThumbs = new Set<ResourceId>();
+  const requestThumbnails = createThumbnailQueue(
+    async (resourceId, signal) =>
+      (await host.request("resource/readImageDataUrl", { resourceId, maxDimension: 160 }, { signal })).dataUrl,
+    store.actions.setThumbnail,
+    (error) => logger.warn("Failed to load draft thumbnail", { error }),
+  );
+  const syncThumbnails = () => {
+    const { attachmentsByPlace, thumbnails } = store.getSnapshot();
+    const { primary, secondary, aside } = sessions.panesSource.getSnapshot();
+    const ids = new Set<ResourceId>();
+    for (const pane of [primary, secondary, aside]) {
+      if (!pane?.target) continue;
+      for (const item of attachmentsByPlace[placeKey(pane.target)] ?? []) {
+        if (item.kind === "image" && thumbnails[item.resourceId] === undefined) ids.add(item.resourceId);
+      }
+    }
+    requestThumbnails(ids);
+  };
+  ctx.effect(() => () => requestThumbnails([]));
   let lastAttachments = store.getSnapshot().attachmentsByPlace;
   ctx.effect(() =>
     store.subscribe(() => {
@@ -149,24 +168,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       if (lastAttachments === current.attachmentsByPlace) return;
       lastAttachments = current.attachmentsByPlace;
       if (Object.keys(current.thumbnails).length) store.actions.trimThumbnails();
+      syncThumbnails();
     }),
   );
-
-  const hydrateThumbnail = (resourceId: ResourceId): void => {
-    if (store.getSnapshot().thumbnails[resourceId] !== undefined || loadingThumbs.has(resourceId)) return;
-    loadingThumbs.add(resourceId);
-    void host
-      .request("resource/readImageDataUrl", { resourceId, maxDimension: 160 })
-      .then((res) => {
-        store.actions.setThumbnail(resourceId, res.dataUrl);
-      })
-      .catch(() => {
-        // Ignored if resource vanished or connection closed.
-      })
-      .finally(() => {
-        loadingThumbs.delete(resourceId);
-      });
-  };
 
   const drafts = createDrafts({
     request: (method, params) => host.request(method, params),
@@ -174,11 +178,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     setTimeout: (callback, ms) => setTimeout(callback, ms),
     clearTimeout: (timer) => clearTimeout(timer),
     logWarn: (message, fields) => logger.warn(message, fields),
-    onDraftAttachmentsLoaded: (attachments) => {
-      for (const att of attachments) {
-        if (att.kind === "image") hydrateThumbnail(att.resourceId);
-      }
-    },
   });
   const flow = createComposerFlow({
     beginReply: sessions.replyTiming.begin,
@@ -337,7 +336,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         }
         store.actions.addAttachment(key, attachment);
         if (upload.quotes) store.actions.clearQuotes(key);
-        if (attachment.kind === "image") hydrateThumbnail(attachment.resourceId);
         drafts.save(target);
       } catch (error) {
         logger.warn("failed to prepare attachment", { name: upload.name, error });
@@ -561,9 +559,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     if (to !== null) {
       // Carry draft across "new" project switches only within the same pane when `from` is not mounted elsewhere.
       drafts.enter(to, from !== null && !fromStillMounted ? from : null);
-      for (const item of store.getSnapshot().attachmentsByPlace[placeKey(to)] ?? []) {
-        if (item.kind === "image") hydrateThumbnail(item.resourceId);
-      }
       if (to.kind === "session") void flow.refreshQueue(to.sessionId);
     }
   };
@@ -581,11 +576,13 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     syncPane(oldPrimary, nextPrimary, [nextSecondary, nextAside]);
     syncPane(oldSecondary, nextSecondary, [nextPrimary, nextAside]);
     syncPane(oldAside, nextAside, [nextPrimary, nextSecondary]);
+    syncThumbnails();
   };
   followPanes();
   ctx.effect(() => sessions.panesSource.subscribe(followPanes));
   // Connected, at first and again: unsaved drafts are sent, and every visible pane's draft & queue are synced.
   host.onConnected(() => {
+    syncThumbnails();
     void flow.reconnect().catch((error: unknown) => logger.warn("Send receipt refresh failed", { error }));
     const panes = sessions.panesSource.getSnapshot();
     const visible = [panes.primary.target, panes.secondary?.target ?? null, panes.aside?.target ?? null].filter(

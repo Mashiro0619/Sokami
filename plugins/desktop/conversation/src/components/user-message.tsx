@@ -629,7 +629,6 @@ export function UserMessage({
 function LightboxSlideImage({
   resourceId,
   label,
-  active,
   single = false,
   onReadImageDataUrl,
   failedLabel,
@@ -637,39 +636,35 @@ function LightboxSlideImage({
 }: {
   readonly resourceId: ResourceId;
   readonly label: string;
-  readonly active: boolean;
   readonly single?: boolean;
-  readonly onReadImageDataUrl: (resourceId: ResourceId, maxDimension?: number) => Promise<string | null>;
+  readonly onReadImageDataUrl: (
+    resourceId: ResourceId,
+    maxDimension?: number,
+    signal?: AbortSignal,
+  ) => Promise<string | null>;
   readonly failedLabel: string;
   readonly retryLabel: string;
 }) {
-  const [activated, setActivated] = useState(active);
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<{ status: "idle" | "loading" | "ready" | "error"; src: string | null }>({
-    status: active ? "loading" : "idle",
+    status: "loading",
     src: null,
   });
 
   useEffect(() => {
-    if (active && !activated) setActivated(true);
-  }, [active, activated]);
-
-  useEffect(() => {
-    if (!activated || attempt < 0) return;
-    let alive = true;
+    if (attempt < 0) return;
+    const controller = new AbortController();
     setState({ status: "loading", src: null });
-    void onReadImageDataUrl(resourceId)
+    void onReadImageDataUrl(resourceId, undefined, controller.signal)
       .then((url) => {
-        if (!alive) return;
+        if (controller.signal.aborted) return;
         setState(url !== null ? { status: "ready", src: url } : { status: "error", src: null });
       })
       .catch(() => {
-        if (alive) setState({ status: "error", src: null });
+        if (!controller.signal.aborted) setState({ status: "error", src: null });
       });
-    return () => {
-      alive = false;
-    };
-  }, [activated, attempt, onReadImageDataUrl, resourceId]);
+    return () => controller.abort();
+  }, [attempt, onReadImageDataUrl, resourceId]);
 
   if (state.status === "ready" && state.src !== null) {
     return (
@@ -696,7 +691,7 @@ function LightboxSlideImage({
   }
   return (
     <div className={single ? "flex size-32 items-center justify-center" : "flex min-h-40 items-center justify-center"}>
-      {activated ? <Spinner className="size-6" /> : null}
+      <Spinner className="size-6" />
     </div>
   );
 }
@@ -724,7 +719,11 @@ function ImageLightboxDialog({
   } | null;
   readonly images: readonly UserAttachment[];
   readonly unavailable: readonly ResourceId[] | undefined;
-  readonly onReadImageDataUrl: (resourceId: ResourceId, maxDimension?: number) => Promise<string | null>;
+  readonly onReadImageDataUrl: (
+    resourceId: ResourceId,
+    maxDimension?: number,
+    signal?: AbortSignal,
+  ) => Promise<string | null>;
   readonly onClose: () => void;
   readonly fallbackAlt: string;
   readonly closeLabel: string;
@@ -829,17 +828,16 @@ function ImageLightboxDialog({
             <CarouselContent>
               {images.map((att, index) => (
                 <CarouselItem key={att.resourceId} className="flex items-center justify-center">
-                  <LightboxSlideImage
-                    resourceId={att.resourceId}
-                    label={att.filename ?? fallbackAlt}
-                    active={
-                      index === currentIndex ||
-                      (!unavailable?.includes(att.resourceId) && Math.abs(index - currentIndex) === 1)
-                    }
-                    onReadImageDataUrl={onReadImageDataUrl}
-                    failedLabel={failedLabel}
-                    retryLabel={retryLabel(att.resourceId)}
-                  />
+                  {index === currentIndex ||
+                  (!unavailable?.includes(att.resourceId) && Math.abs(index - currentIndex) === 1) ? (
+                    <LightboxSlideImage
+                      resourceId={att.resourceId}
+                      label={att.filename ?? fallbackAlt}
+                      onReadImageDataUrl={onReadImageDataUrl}
+                      failedLabel={failedLabel}
+                      retryLabel={retryLabel(att.resourceId)}
+                    />
+                  ) : null}
                 </CarouselItem>
               ))}
             </CarouselContent>
@@ -851,7 +849,6 @@ function ImageLightboxDialog({
             key={`${activeLightbox.resourceId}:${activeLightbox.openSeq}`}
             resourceId={activeLightbox.resourceId}
             label={activeLightbox.label}
-            active
             single
             onReadImageDataUrl={onReadImageDataUrl}
             failedLabel={failedLabel}

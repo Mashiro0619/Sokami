@@ -19,6 +19,7 @@ export type ImageResizer = (
   source: Buffer,
   sourceMimeType: string,
   limits: ImageVariantLimits,
+  signal?: AbortSignal,
 ) => Promise<ResizedImageOutput>;
 
 const WORKER_TIMEOUT_MS = 15_000;
@@ -27,21 +28,31 @@ const MAX_CONCURRENT_WORKERS = 2;
 let activeWorkers = 0;
 const workerWaitQueue: (() => void)[] = [];
 
-async function acquireWorkerSlot(): Promise<void> {
+async function acquireWorkerSlot(signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
   if (activeWorkers < MAX_CONCURRENT_WORKERS) {
     activeWorkers += 1;
     return;
   }
-  await new Promise<void>((resolve) => {
-    workerWaitQueue.push(resolve);
+  await new Promise<void>((resolve, reject) => {
+    const start = () => {
+      signal?.removeEventListener("abort", cancel);
+      resolve();
+    };
+    const cancel = () => {
+      const index = workerWaitQueue.indexOf(start);
+      if (index >= 0) workerWaitQueue.splice(index, 1);
+      reject(signal?.reason);
+    };
+    signal?.addEventListener("abort", cancel, { once: true });
+    workerWaitQueue.push(start);
   });
-  activeWorkers += 1;
 }
 
 function releaseWorkerSlot(): void {
-  activeWorkers = Math.max(0, activeWorkers - 1);
   const next = workerWaitQueue.shift();
-  if (next !== undefined) next();
+  if (next) next();
+  else activeWorkers--;
 }
 
 /**
@@ -147,9 +158,11 @@ export async function resizeImageWithPhoton(
   source: Buffer,
   _sourceMimeType: string,
   limits: ImageVariantLimits,
+  signal?: AbortSignal,
 ): Promise<ResizedImageOutput> {
-  await acquireWorkerSlot();
+  await acquireWorkerSlot(signal);
   try {
+    signal?.throwIfAborted();
     const photonEntryPath = resolvePhotonEntryPath();
     return await new Promise<ResizedImageOutput>((resolve, reject) => {
       const worker = new Worker(WORKER_SCRIPT, {
@@ -171,9 +184,11 @@ export async function resizeImageWithPhoton(
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        worker.terminate().catch(() => {});
-        fn();
+        signal?.removeEventListener("abort", cancel);
+        void worker.terminate().then(fn, reject);
       };
+      const cancel = () => finish(() => reject(signal?.reason));
+      signal?.addEventListener("abort", cancel, { once: true });
       worker.once("message", (msg: WorkerResponse) => {
         if (
           msg.ok &&

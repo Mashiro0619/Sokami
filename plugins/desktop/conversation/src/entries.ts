@@ -144,7 +144,7 @@ export interface UserItemInjected {
    */
   onRewrite(sessionId: SessionId, turnId: TurnId): void;
   /** Reads a data URL for an attached image resource (optionally downscaled for thumbnails). */
-  onReadImageDataUrl(resourceId: ResourceId, maxDimension?: number): Promise<string | null>;
+  onReadImageDataUrl(resourceId: ResourceId, maxDimension?: number, signal?: AbortSignal): Promise<string | null>;
   /** Reads text preview for a large disk-backed paste attachment. */
   onReadResourceText: ReadTextPage<ResourceId>;
 }

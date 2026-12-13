@@ -416,6 +416,45 @@ test("readTextSlice avoids splitting UTF-8 characters and resource/* RPC validat
   }
 });
 
+test("only the last thumbnail reader cancels shared resizing and a new request can start immediately", async () => {
+  const started = Promise.withResolvers<AbortSignal>();
+  let calls = 0;
+  const env = await setupEnv({
+    resizer: async (_source, _mime, _limits, signal) => {
+      assert.ok(signal);
+      if (++calls === 1) {
+        started.resolve(signal);
+        return new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+      }
+      return { buffer: Buffer.from("ok"), mimeType: "image/jpeg", width: 160, height: 90 };
+    },
+  });
+  try {
+    const { id } = await env.store.createFromBuffer({
+      data: minimalPngHeader(3840, 2160),
+      kind: "image",
+      mimeType: "image/png",
+    });
+    assert.ok("readImageDataUrl" in env.store);
+    const a = new AbortController();
+    const b = new AbortController();
+    const first = env.store.readImageDataUrl(id, 160, a.signal);
+    const second = env.store.readImageDataUrl(id, 160, b.signal);
+    const signal = await started.promise;
+    a.abort();
+    await assert.rejects(first, { name: "AbortError" });
+    assert.equal(signal.aborted, false);
+    b.abort();
+    assert.equal(signal.aborted, true);
+    const next = env.store.readImageDataUrl(id, 160);
+    await assert.rejects(second, { name: "AbortError" });
+    assert.equal((await next).width, 160);
+    assert.equal(calls, 2);
+  } finally {
+    await env.cleanup();
+  }
+});
+
 test("image validation, lazy variant caching, strict maxBytes and gcOrphans cleanup", async () => {
   let resizeCalls = 0;
   const env = await setupEnv({

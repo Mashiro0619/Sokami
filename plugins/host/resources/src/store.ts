@@ -68,16 +68,17 @@ export interface ResourceStore {
   getBlobPath(id: ResourceId): string | undefined;
   isOwnedBySession(id: ResourceId, sessionId: SessionId): boolean;
   isBlobOwnedBySession(filePath: string, sessionId: SessionId): boolean;
-  readBuffer(id: ResourceId): Promise<Buffer>;
+  readBuffer(id: ResourceId, signal?: AbortSignal): Promise<Buffer>;
   readTextSlice(
     id: ResourceId,
     options?: { offsetBytes?: number; maxBytes?: number },
   ): Promise<{ text: string; totalBytes: number; truncated: boolean }>;
-  ensureImageVariant(id: ResourceId, limits: ImageVariantLimits): Promise<ImageVariantResult>;
+  ensureImageVariant(id: ResourceId, limits: ImageVariantLimits, signal?: AbortSignal): Promise<ImageVariantResult>;
   imageVariantBytes(id: ResourceId, limits: ImageVariantLimits): number | undefined;
   readImageDataUrl(
     id: ResourceId,
     maxDimension?: number,
+    signal?: AbortSignal,
   ): Promise<{ dataUrl: string; width: number | null; height: number | null; mimeType: string }>;
   /** Retain all existing metadata, including missing blobs. The result contains only available resources. */
   cloneForSession(ids: readonly ResourceId[], targetSessionId: SessionId): Map<ResourceId, ResourceMeta>;
@@ -301,7 +302,40 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
   /** Per-sha256 async mutex preventing create/unlink races on content-addressed disk blobs. */
   const shaLocks = new KeyedMutex();
   /** Single-flight deduplication for concurrent image variant resize requests. */
-  const inFlightVariants = new Map<string, Promise<ImageVariantResult>>();
+  interface Flight {
+    controller: AbortController;
+    work: Promise<ImageVariantResult>;
+    users: number;
+  }
+  const inFlightVariants = new Map<string, Flight>();
+  function joinVariant(flight: Flight, signal?: AbortSignal) {
+    flight.users++;
+    return new Promise<ImageVariantResult>((resolve, reject) => {
+      let finished = false;
+      const release = () => {
+        if (finished) return;
+        finished = true;
+        signal?.removeEventListener("abort", cancel);
+        flight.users--;
+      };
+      const cancel = () => {
+        release();
+        if (!flight.users) flight.controller.abort();
+        reject(signal?.reason);
+      };
+      signal?.addEventListener("abort", cancel, { once: true });
+      flight.work.then(
+        (value) => {
+          release();
+          resolve(value);
+        },
+        (error) => {
+          release();
+          reject(error);
+        },
+      );
+    });
+  }
 
   const withShaLock = <T>(sha: string, fn: () => Promise<T>): Promise<T> => shaLocks.run(sha, fn);
 
@@ -654,11 +688,12 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
       return row?.present === 1;
     },
 
-    async readBuffer(id) {
+    async readBuffer(id, signal) {
       const meta = requireMeta(id);
       try {
-        return await readFile(blobPath(meta.sha256));
+        return await readFile(blobPath(meta.sha256), { signal });
       } catch (error) {
+        signal?.throwIfAborted();
         throw new SokamiError(ResourceErrorCode.readFailed, "Resource blob could not be read", {
           details: { resourceId: id },
           cause: error,
@@ -713,7 +748,8 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
       return typeof cached?.size_bytes === "number" ? cached.size_bytes : undefined;
     },
 
-    async ensureImageVariant(id, limits) {
+    async ensureImageVariant(id, limits, signal) {
+      signal?.throwIfAborted();
       if (
         !Number.isFinite(limits.maxDimension) ||
         limits.maxDimension <= 0 ||
@@ -734,7 +770,7 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
         meta.sizeBytes <= limits.maxBytes &&
         MODEL_IMAGE_MIMES.has(meta.mimeType);
       if (fitsOriginal) {
-        const buffer = await this.readBuffer(id);
+        const buffer = await this.readBuffer(id, signal);
         return {
           buffer,
           mimeType: meta.mimeType,
@@ -748,7 +784,8 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
       const profileKey = `${limits.maxDimension}x${limits.maxBytes}`;
       const flightKey = `${meta.sha256}:${profileKey}`;
       const inflight = inFlightVariants.get(flightKey);
-      if (inflight !== undefined) return inflight;
+      if (inflight && !inflight.controller.signal.aborted) return joinVariant(inflight, signal);
+      const controller = new AbortController();
 
       const work = (async (): Promise<ImageVariantResult> => {
         const cached = stmtGetVariant.get(meta.sha256, profileKey) as
@@ -768,7 +805,7 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
           typeof cached.mime_type === "string"
         ) {
           try {
-            const buffer = await readFile(variantPath(cached.variant_sha256));
+            const buffer = await readFile(variantPath(cached.variant_sha256), { signal: controller.signal });
             return {
               buffer,
               mimeType: cached.mime_type,
@@ -783,8 +820,11 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
           }
         }
 
-        const original = await this.readBuffer(id);
-        const resized = await resizer(original, meta.mimeType, limits);
+        controller.signal.throwIfAborted();
+        const original = await this.readBuffer(id, controller.signal);
+        controller.signal.throwIfAborted();
+        const resized = await resizer(original, meta.mimeType, limits, controller.signal);
+        controller.signal.throwIfAborted();
         if (resized.buffer.byteLength > limits.maxBytes) {
           throw new SokamiError(ResourceErrorCode.tooLarge, "Resized image still exceeds maxBytes limit", {
             details: { sizeBytes: resized.buffer.byteLength, maxBytes: limits.maxBytes },
@@ -844,17 +884,16 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
           sizeBytes: resized.buffer.byteLength,
           resized: true,
         };
-      })();
-
-      inFlightVariants.set(flightKey, work);
-      try {
-        return await work;
-      } finally {
-        if (inFlightVariants.get(flightKey) === work) inFlightVariants.delete(flightKey);
-      }
+      })().finally(() => {
+        if (inFlightVariants.get(flightKey)?.work === work) inFlightVariants.delete(flightKey);
+      });
+      const flight: Flight = { controller, work, users: 0 };
+      inFlightVariants.set(flightKey, flight);
+      return joinVariant(flight, signal);
     },
 
-    async readImageDataUrl(id, maxDimension) {
+    async readImageDataUrl(id, maxDimension, signal) {
+      signal?.throwIfAborted();
       const meta = requireMeta(id);
       if (meta.kind !== "image") {
         throw new SokamiError(ResourceErrorCode.invalidImage, "Resource is not an image", {
@@ -862,10 +901,15 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
         });
       }
       if (maxDimension !== undefined && meta.width !== null && meta.height !== null) {
-        const variant = await this.ensureImageVariant(id, {
-          maxDimension,
-          maxBytes: 2 * 1024 * 1024,
-        });
+        const variant = await this.ensureImageVariant(
+          id,
+          {
+            maxDimension,
+            maxBytes: 2 * 1024 * 1024,
+          },
+          signal,
+        );
+        signal?.throwIfAborted();
         return {
           dataUrl: `data:${variant.mimeType};base64,${Buffer.from(variant.buffer).toString("base64")}`,
           width: variant.width,
@@ -873,7 +917,8 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
           mimeType: variant.mimeType,
         };
       }
-      const buffer = await this.readBuffer(id);
+      const buffer = await this.readBuffer(id, signal);
+      signal?.throwIfAborted();
       return {
         dataUrl: `data:${meta.mimeType};base64,${buffer.toString("base64")}`,
         width: meta.width,

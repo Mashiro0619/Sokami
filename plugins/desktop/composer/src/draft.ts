@@ -3,7 +3,6 @@
 
 import type { MethodName, ParamsOf, ResultOf, SessionId } from "@sokami/contracts";
 import type { Target } from "@sokami/desktop-sessions";
-import type { UserAttachment } from "@sokami/host-sessions/protocol";
 import { businessCode } from "@sokami/rpc";
 import { isDisconnected, isPlaceGone } from "./errors.ts";
 import { type ComposerViewStore, type PlaceKey, placeKey, sameAttachments, sameQuotes } from "./view-store.ts";
@@ -21,8 +20,6 @@ export interface DraftsOptions {
   setTimeout(callback: () => void, ms: number): Timer;
   clearTimeout(timer: Timer): void;
   logWarn(message: string, fields: Record<string, unknown>): void;
-  /** Optional hook invoked when draft attachments are restored from Host (e.g. to load image thumbnails). */
-  onDraftAttachmentsLoaded?(attachments: readonly UserAttachment[]): void;
 }
 
 export interface Drafts {
@@ -144,7 +141,6 @@ export function createDrafts(options: DraftsOptions): Drafts {
           return;
         }
         actions.reconcileDraft(key, record);
-        if (record.attachments?.length) options.onDraftAttachmentsLoaded?.(record.attachments);
         save(key);
       },
       (error: unknown) => {

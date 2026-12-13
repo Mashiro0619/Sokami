@@ -16,8 +16,35 @@ import { applyMentionReplacement, detectMentionAtCursor, formatPathMention, form
 import { createComposerFlow } from "./send.ts";
 import { canEnqueue, contentReady, runningTurn, type SendStateInput, sendState, textToSend } from "./send-state.ts";
 import { sendKeyLabel, shouldSendOnKeyDown } from "./settings.ts";
+import { createThumbnailQueue } from "./thumbnail-queue.ts";
 import { type ComposerQuote, composedLength, composeMessageWithQuotes } from "./types.ts";
 import { createComposerViewStore, placeKey, samePlace, submittedInput } from "./view-store.ts";
+
+test("draft changes discard queued thumbnails, share active ones and ignore late replies", async () => {
+  const requests: { id: string; signal: AbortSignal; finish: (url: string) => void }[] = [];
+  const loaded: string[] = [];
+  const queue = createThumbnailQueue(
+    (id, signal) => new Promise((finish) => requests.push({ id, signal, finish })),
+    (_, url) => loaded.push(url),
+    (error) => assert.fail(String(error)),
+  );
+  const ids = Array.from({ length: 20 }, () => newId("res"));
+  queue(ids);
+  assert.equal(requests.length, 2);
+  const fresh = newId("res");
+  assert.ok(ids[1]);
+  queue([ids[1], fresh]);
+  assert.equal(requests[0]?.signal.aborted, true);
+  assert.equal(requests[1]?.signal.aborted, false);
+  requests[0]?.finish("stale");
+  await new Promise((done) => setTimeout(done, 0));
+  assert.equal(requests[2]?.id, fresh);
+  requests[1]?.finish("shared");
+  requests[2]?.finish("fresh");
+  await new Promise((done) => setTimeout(done, 0));
+  assert.deepEqual(loaded, ["shared", "fresh"]);
+  assert.equal(requests.length, 3);
+});
 
 const MODEL_ID: ModelId = newId("mdl");
 const MODEL: Model = {

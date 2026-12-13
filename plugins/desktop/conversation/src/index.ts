@@ -79,12 +79,16 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const performanceUsage = settings.source(PERFORMANCE_USAGE_KEY);
 
   const store = createConversationViewStore();
-  const thumbnails = cachedThumbnails((resourceId, maxDimension) =>
+  const thumbnails = cachedThumbnails((resourceId, maxDimension, signal) =>
     host
-      .request("resource/readImageDataUrl", {
-        resourceId,
-        ...(maxDimension === undefined ? {} : { maxDimension }),
-      })
+      .request(
+        "resource/readImageDataUrl",
+        {
+          resourceId,
+          ...(maxDimension === undefined ? {} : { maxDimension }),
+        },
+        signal ? { signal } : undefined,
+      )
       .then(
         (result) => result.dataUrl,
         () => null,

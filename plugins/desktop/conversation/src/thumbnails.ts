@@ -1,14 +1,14 @@
 import type { ResourceId } from "@sokami/contracts";
 
-type Reader = (id: ResourceId, size?: number) => Promise<string | null>;
+type Reader = (id: ResourceId, size?: number, signal?: AbortSignal) => Promise<string | null>;
 
 /** Decoded RGBA upper estimate plus the retained data URL. Full lightbox images are never cached. */
 export function cachedThumbnails(read: Reader, budget = 128 * 1024 * 1024) {
   const stored = new Map<ResourceId, { url: string; bytes: number }>();
   const pending = new Map<ResourceId, Promise<string | null>>();
   let used = 0;
-  const load: Reader = (id, size) => {
-    if (size !== 240) return read(id, size);
+  const load: Reader = (id, size, signal) => {
+    if (size !== 240) return read(id, size, signal);
     const hit = stored.get(id);
     if (hit) {
       stored.delete(id);

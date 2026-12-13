@@ -90,7 +90,7 @@ export function registerRpc(ctx: Context, store: ResourceStore): void {
     allowRemote: true,
     handler: ({ resourceId: id, maxDimension }, call) => {
       const effectiveMax = call.origin === "remote" ? Math.min(maxDimension ?? 1024, 1600) : maxDimension;
-      return store.readImageDataUrl(id, effectiveMax);
+      return store.readImageDataUrl(id, effectiveMax, call.signal);
     },
   });
   ctx.rpc.method("resource/stageUpload", {
