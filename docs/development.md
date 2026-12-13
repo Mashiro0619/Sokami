@@ -88,7 +88,7 @@
 
 ## 命令
 
-根 `package.json` 的脚本是命令的权威来源，下表说明各自的用途。这些命令由 [v0.1 版本记录](versions/v0.1.0.md)的第一个工作项连同应用工程一起建立；仓库根没有 `package.json` 时，只有[链接检查](#链接检查)可用。
+根 `package.json` 定义仓库命令，下表说明各自的用途。
 
 | 命令 | 作用 |
 |---|---|
@@ -320,7 +320,7 @@ refactor(storage)!: 迁移文件改为按插件存放
 
 ### 打包时 node-pty 的原生重建失败
 
-v0.1 没有原生依赖，这一条在 v0.3 引入 node-pty 时才会遇到。
+桌面终端依赖 `node-pty` 的原生预编译文件。打包前核对目标平台和架构对应的预编译目录。
 
 - 现象：`pnpm package:win` 在 electron-builder 的依赖重建阶段失败，错误出在 node-pty 的 `winpty.gyp` 调用 `GetCommitHash.bat`。
 - 原因：electron-builder 默认按 Electron 的版本重新编译原生依赖。node-pty 1.1.0 自带 N-API 预编译产物，开发态和打包态都能直接加载，不需要重建；重建反而要求本机有完整的 C++ 工具链并触发它的构建脚本。
@@ -412,4 +412,4 @@ v0.1 没有原生依赖，这一条在 v0.3 引入 node-pty 时才会遇到。
 - 探针的 `win-unpacked` 是 368 MB，安装包 124.5 MB，几乎全是 Electron 本身：主程序 238 MB，`locales\` 49 MB。应用自己的 `resources\` 只有 10 MB。
 - node-pty（v0.3）装在 `node_modules` 里约 60 MB，带 10 个 `.pdb`；进到产物里的只有约 8.5 MB，探针的产物里一个 `.pdb` 也没有。这 8.5 MB 里其他平台与架构的预编译产物约 2.7 MB，可以用 electron-builder 的 `files` 规则剔除。
 - 打包产物在 `apps/desktop/release/`（被 `.gitignore` 排除）。检查时复制到 F 盘的独立目录再运行，不在仓库里运行。
-- v0.1.0 的产物（2026-11-24）：安装包 118 MB，`win-unpacked` 374 MB；`resources\` 里是 `app.asar`（17 MB）与 `elevate.exe`。
+- 核对目标平台的包体、原生组件和安装清单。当前本地构建见[验收记录](remediation-validation.md#当前可供复查的本地构建)。

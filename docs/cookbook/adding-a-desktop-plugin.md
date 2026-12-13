@@ -8,7 +8,7 @@
 
 在 `plugins/desktop/notes/README.md` 里按[桌面插件的章节顺序](../AGENTS.md#readme-的结构)写出规格。界面一节写全每个状态：空、加载、加载失败、首次使用、与 Host 的连接断开、窄窗，以及每个操作的结果和失败时的文案。
 
-- 在[桌面插件的清单](../../plugins/desktop/README.md)、[架构地图](../architecture.md)的插件表、[v0.1 的插槽表](../subsystems/desktop-gui.md#v01-的插槽)和[命令总表](../../plugins/desktop/commands/README.md)里各加上它的行。
+- 在[桌面插件的清单](../../plugins/desktop/README.md)、[架构地图](../architecture.md)的插件表、[工作台插槽表](../subsystems/desktop-gui.md#工作台插槽)和[命令总表](../../plugins/desktop/commands/README.md)里各加上它的行。
 - 用到的基础组件先在 [`@sokami/ui-desktop` 的组件目录](../../packages/ui-desktop/README.md#基础组件)里查；没有的按那里的步骤加进 UI 包，不在插件里直接用 `@base-ui/react`。
 
 检查：[链接检查](../development.md#链接检查)通过；界面一节的每个状态都写了显示什么。

@@ -103,7 +103,14 @@ interface Turn {
 
 ```ts
 // 示意；精确类型在 @sokami/host-sessions/protocol
-type Item = UserMessageItem | AssistantMessageItem;
+type Item = (
+  | UserMessageItem
+  | AssistantMessageItem
+  | ToolCallItem
+  | PlanProposalItem
+  | ExecutorMessageItem
+  | ExecutorActivityItem
+) & { deferred?: DeferredItem };
 
 interface UserMessageItem {
   type: "userMessage";

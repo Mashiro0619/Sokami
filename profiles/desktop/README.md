@@ -90,7 +90,7 @@
 | `plugin-manager` | [`@sokami/desktop-plugin-manager`](../../plugins/desktop/plugin-manager/README.md) | 「插件」设置页（安装、捆绑扩展、HMR 热重载、`allowBuilds` 审批与安全模式恢复） |
 | `remote` | [`@sokami/desktop-remote`](../../plugins/desktop/remote/README.md) | 「远程访问」设置页（服务开关、网络/TLS/Origin 配置、配对码倒计时与设备撤销） |
 
-由 [`apps/desktop`](../../apps/desktop/README.md) 的渲染入口固定挂载、不在这份清单里的两个：[`native`](../../plugins/desktop/native/README.md)（`ctx.native`）、[`connection`](../../plugins/desktop/connection/README.md)（`ctx.host`）。各插件之间的依赖关系见[桌面 GUI 插件](../../plugins/desktop/README.md)，各插槽由谁声明、谁注册见[桌面 GUI](../../docs/subsystems/desktop-gui.md#v01-的插槽)。
+由 [`apps/desktop`](../../apps/desktop/README.md) 的渲染入口固定挂载、不在这份清单里的两个：[`native`](../../plugins/desktop/native/README.md)（`ctx.native`）、[`connection`](../../plugins/desktop/connection/README.md)（`ctx.host`）。各插件之间的依赖关系见[桌面 GUI 插件](../../plugins/desktop/README.md)，各插槽由谁声明、谁注册见[桌面 GUI](../../docs/subsystems/desktop-gui.md#工作台插槽)。
 
 ## 停用一个条目会怎样
 

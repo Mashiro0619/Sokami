@@ -460,7 +460,7 @@ ctx.slots.register(sidebarSectionEntry(ctx, model, view), ProjectsSection);
 
 ## 插槽
 
-`slots` 声明 `root`：单个基数，父给的 props 是 `{}`。它是唯一不由某个注册项的 `children` 声明的插槽，由渲染器自己渲染。`slots` 不往任何插槽注册。全部插槽的表在[桌面 GUI](../../../docs/subsystems/desktop-gui.md#v01-的插槽)。
+`slots` 声明 `root`：单个基数，父给的 props 是 `{}`。它是唯一不由某个注册项的 `children` 声明的插槽，由渲染器自己渲染。`slots` 不往任何插槽注册。全部插槽的表在[桌面 GUI](../../../docs/subsystems/desktop-gui.md#工作台插槽)。
 
 ## 状态
 
@@ -502,7 +502,7 @@ export const Config = z.strictObject({
 
 ## 限制与后续
 
-- v0.1 没有采用的插槽机制（`chain` 与 `hoc` 基数、会话作用域、Component Factory、`priority` 遮蔽、全局 props 的扩展、运行时加载与热重载）列在[桌面 GUI](../../../docs/subsystems/desktop-gui.md#从-dsh-采用了什么)。
+- 内置桌面插件随应用装配。外部桌面模块由[插件管理器](../plugin-manager/README.md)加载和热重载，卸载时撤销注册。插槽基数和作用域的取舍见[桌面 GUI](../../../docs/subsystems/desktop-gui.md#从-dsh-采用了什么)。
 - 有序列表的条目作为相邻的兄弟节点渲染，声明者不能给每个条目单独加一层包装。
 - 注册项没有“是否显示”的条件字段。组件不想显示时自己返回 `null`；它仍然算在 `entries()` 里。
 - `inject` 每次注册只调用一次，不能按挂载的位置给出不同的值。

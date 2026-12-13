@@ -13,7 +13,7 @@
 ```ts
 import type { Source } from "@sokami/store";
 
-export type Locale = "zh-CN";
+export type Locale = "zh-CN" | "en-US";
 
 export interface Messages {}
 
@@ -40,6 +40,7 @@ export interface I18n {
   register(locale: Locale, dictionary: Dictionary): () => void;
   readonly t: Translate;
   readonly locale: Source<Locale>;
+  setLocale(locale: Locale): void;
   readonly formatRelativeTime: (timestamp: number, now?: number) => string;
   readonly formatDuration: (ms: number) => string;
 }
@@ -54,7 +55,7 @@ export interface I18n {
 
 `ctx.i18n.register(locale, dictionary)` 注册一个插件在一种语言下的词典，返回撤销函数。撤销同时挂在调用它的插件上（`return this.ctx.effect(() => 撤销)`），插件卸载时自动执行；重复调用没有效果。
 
-- `locale`：v0.1 只有 `"zh-CN"`。
+- `locale` 支持 `"zh-CN"` 和 `"en-US"`。
 - `dictionary`：键到词条的普通对象。词条是字符串，或者按复数类别给出几种形式的对象（见[复数](#复数)）。
 - 键是 `<插件>.<区域>.<含义>`，小驼峰。第一段必须等于调用 `register` 的插件名，后面至少还有一段。插件名是 `this.ctx.fiber.name`：`@deepseek-ai/cordis` 4.1.0 的类型声明把它定义为拥有调用方上下文的 fiber 的显示名；它等于插件导出的 `name`，这一点实际运行过（[生命周期](../../../docs/subsystems/plugins.md#生命周期)）。`i18n` 自己读它，不由调用方传入，所以一个插件没法往别人的名下注册。
 - 一个插件可以对同一种语言调用多次，只要键不重复。
@@ -142,14 +143,14 @@ export function apply(ctx: Context): void {
 
 | 情况 | 返回 | 日志 |
 |---|---|---|
-| 当前语言的词典里没有这个键 | 键本身 | `ctx.logger.warn("missing message", { key, locale })` |
+| 两种语言的词典里都没有这个键 | 键本身 | `ctx.logger.warn("missing message", { key, locale })` |
 | 字符串里有占位符而 `params` 里没有对应的参数 | 占位符原样留在文字里，例如 `移除“{name}”？` | `ctx.logger.warn("missing message parameter", { key, name })` |
 
-每个键的缺词只记一次，每个键的每个参数名的缺参数只记一次，直到 `i18n` 卸载。没有回退到别的语言的查找。
+当前语言缺词时尝试另一种语言，复数按命中词典的语言选择。两种语言都缺词时每个键只警告一次，缺参数按键和参数名分别去重。
 
 ### locale
 
-`ctx.i18n.locale` 是当前语言的源。v0.1 的快照恒为 `"zh-CN"`，没有改变它的方法，也不读系统语言。取词、复数和格式化都按它查，不写死 `"zh-CN"`；`slots` 的渲染器和 `commands` 的状态源已经订阅它，所以以后加上切换语言时这两处不用改。
+`ctx.i18n.locale` 提供当前语言。初始化时根元素的 `lang` 是 `en-US` 就使用英语，否则使用简体中文。调用 `ctx.i18n.setLocale(locale)` 时先更新 `<html lang>`，再通知订阅者。`slots` 和 `commands` 随之更新。
 
 ### 格式化
 
@@ -248,7 +249,7 @@ export const Config = z.strictObject({});
 
 - 注册：第一段不是本插件的键（包括 `others.x` 这种只是字母开头相同的）、第一段之后没有内容的键、重复的键；失败时整个词典都没有注册；撤销可以重复调用，撤销后可以重新注册，同一个插件的另一份词典不受影响。
 - 插值：字符串参数原样（里面的花括号不再被替换）、数字参数带千位分隔符、同一个占位符出现多次、多给的参数、形状不对的花括号原样保留。
-- 复数：`zh-CN` 下取 `other`；`count` 不是数字、没给 `count` 时取 `other` 并记一次缺参数。英文的 `one` 没有测：没有第二种语言，`select` 给不出 `one`。
+- 复数按命中语言和 `count` 选择类别。缺少有效 `count` 时取 `other` 并记录缺参数。
 - 缺词与缺参数：返回值，以及同一个键、同一个参数名只记一次。
 - `formatRelativeTime`：固定 `now`，五种情况，加上边界：`00:05`、昨天零点整、零点刚过时 40 秒前的时间是 `刚刚`、1 月 1 日的前一天是 `昨天`、再前一天带年份、`timestamp` 晚于 `now`。时间戳用本地时间的构造函数得到，所以测试不依赖机器的时区。
 - `formatDuration`（六种情况、负数、一小时以上不显示秒、`25 小时`）。
@@ -256,7 +257,6 @@ export const Config = z.strictObject({});
 
 ## 限制与后续
 
-- 只有简体中文。没有切换语言的方法，没有回退到别的语言的查找。
 - 词条的语法只有 `{name}` 占位符和按 `count` 选的复数形式。没有 ICU MessageFormat 的 `select`、序数和嵌套。
 - 参数的名字不做类型检查：占位符与 `params` 对不上要到运行时才由告警发现。
 - 文字里不能嵌入组件。一句话中间要放链接或按钮时，拆成几个键由组件拼。

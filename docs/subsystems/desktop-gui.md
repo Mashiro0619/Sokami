@@ -1,6 +1,6 @@
 # 桌面 GUI
 
-桌面界面是渲染进程里的一个 Cordis 上下文加一棵 React 树。本页说明它的组成：三层、插槽、组件拿数据的通道、store 与客户端模型、命令与快捷键、词典，以及 v0.1 的插槽表。模型取自 DSH 的 Web Client（`.references/dsh/docs/subsystems/web-client.zh.md`）与 Slots（`.references/dsh/docs/subsystems/slots.zh.md`，见[参考项目](../references.md)），只实现其中 v0.1 用得上的部分。
+桌面界面是渲染进程里的一个 Cordis 上下文加一棵 React 树。本页说明它的组成：三层、插槽、组件拿数据的通道、store 与客户端模型、命令与快捷键、词典以及工作台插槽表。模型取自 DSH 的 Web Client（`.references/dsh/docs/subsystems/web-client.zh.md`）与 Slots（`.references/dsh/docs/subsystems/slots.zh.md`，见[参考项目](../references.md)）。
 
 - 插件怎么划分、生命周期与服务见[插件体系](plugins.md)；与 Host 的连接见[通信协议](protocol.md)。
 - 各服务的精确接口在所属插件的 README：[slots](../../plugins/desktop/slots/README.md)、[commands](../../plugins/desktop/commands/README.md)、[i18n](../../plugins/desktop/i18n/README.md)、[connection](../../plugins/desktop/connection/README.md)。
@@ -32,7 +32,7 @@
 
 - 一个组件能渲染哪些插槽，写在它注册时的 `children` 里。声明同时是授权：组件只能渲染自己声明的插槽。
 - 每个插槽只有一个声明者。声明别人已经声明的插槽，`register` 抛错，这个插件加载失败。
-- `root` 是唯一内建的插槽，由 `slots` 的渲染器自己渲染；v0.1 往 `root` 注册的是 `shell`。其余每个插槽都由声明它的组件渲染。
+- `root` 是唯一内建的插槽，由 `slots` 的渲染器自己渲染；往 `root` 注册的是 `shell`。其余每个插槽都由声明它的组件渲染。
 - 注册是可撤销的副作用。插件卸载时，它注册的组件从界面上消失，它声明的插槽连同里面的内容一起消失；插件重新加载后恢复。
 - 往还没有声明者的插槽注册是允许的：条目处于等待，声明者出现后才渲染。桌面插件的启动顺序只由依赖决定，注册者可能先于声明者启动。装配[有了结果](plugins.md#装配的结果)之后，渲染入口让 `slots` 检查一次：仍然没有声明者的条目各记一条警告，写明插槽名和注册它的插件。
 - 没有注册者的插槽渲染为空，或渲染声明者给的后备内容。
@@ -52,7 +52,7 @@
 
 ### 命名
 
-`<拥有区域的域>.<位置>[.<子位置>]`，小驼峰，例如 `workbench.sidebar.section`、`composer.controls`、`settings.page`。域是声明者拥有的那块区域的名字，不一定等于插件名：`workbench.*` 由 `shell` 声明。新增插槽时，在声明者的 README 和[下面的表](#v01-的插槽)里各加一行。
+`<拥有区域的域>.<位置>[.<子位置>]`，小驼峰，例如 `workbench.sidebar.section`、`composer.controls`、`settings.page`。域是声明者拥有的那块区域的名字，不一定等于插件名：`workbench.*` 由 `shell` 声明。新增插槽时，在声明者的 README 和[下面的表](#工作台插槽)里各加一行。
 
 ### 类型
 
@@ -208,7 +208,7 @@ ctx.slots.register(
 - 让路：按键先归控件，再归命令。已经被控件处理的按键（事件的 `defaultPrevented` 为真）不再分发：就地重命名的输入框处理了 `Esc` 和 `Enter`，打开着的浮层处理了 `Esc`，它们就不会再触发命令。输入法正在组字时不分发任何键位。焦点在可编辑的控件里时，不带 `Ctrl`、`Alt` 的普通键（字符、方向键、`Enter`、`Delete`、`Backspace`、`Home`、`End`）留给控件；`Esc`、功能键和带修饰键的组合照常分发。模态对话框打开期间不分发任何键位。
 - 处理函数自己负责预期之内的失败并给出界面反馈。处理函数抛出的意外错误由 `commands` 记为 `error`。
 
-接口、冲突与让路的细则、v0.1 的全部命令与默认键位在 [`commands` 的 README](../../plugins/desktop/commands/README.md)。各命令的行为在注册它的插件的 README 里。
+接口、冲突与让路的细则、命令与默认键位在 [`commands` 的 README](../../plugins/desktop/commands/README.md)。各命令的行为在注册它的插件的 README 里。
 
 ## 词典
 
@@ -217,13 +217,13 @@ ctx.slots.register(
 - 每个桌面插件有自己的词典 `src/locales/zh-CN.ts`，在 `apply` 里经 `ctx.i18n` 注册。键是 `<插件>.<区域>.<含义>`，小驼峰，例如 `sessions.sidebar.newSession`；键的第一段是拥有它的插件：第一段不是注册者自己的插件名时，这个插件加载失败。
 - 取词：`t(key, params?)`。组件拿到的 `t` 是渲染器给的 prop；`apply` 里的代码（命令的处理函数、toast 的文字）用 `ctx.i18n.t`。
 - 插值写成 `{name}`。数量有关的词条按 `Intl.PluralRules` 的类别给出几种形式，由参数 `count` 选择。
-- 缺词时显示键本身，并记一条警告。键写错在类型检查时就报错：词典的键登记在类型上。
-- v0.1 只有简体中文。词典按语言分文件、取词按当前语言查，结构上不假设只有一种语言。
+- 当前语言缺词时查另一种语言。两种语言都未注册该键时显示键名并记录警告。
+- 支持简体中文和英语。切换后插槽与命令同步更新，具体行为见 [i18n](../../plugins/desktop/i18n/README.md#locale)。
 - 状态用词以[术语表](../glossary.md#状态用词)为准，文案的写法在[文案](../design/copy.md)。
 
 接口在 [`i18n` 的 README](../../plugins/desktop/i18n/README.md)。
 
-## v0.1 的插槽
+## 工作台插槽
 
 | 插槽 | 声明者 | 基数 | 内容 | 注册者 |
 |---|---|---|---|---|
@@ -264,13 +264,11 @@ ctx.slots.register(
 
 没有采用的，每项一行：
 
-- `chain`（注册者自己提名）与 `hoc`（层层包裹）两种基数：v0.1 没有需要它们的位置。
-- 会话作用域（`session`、`session-maybe`）与 `SessionProvider`：同一时刻只显示一个会话，位置经父给的 props 传下去。
+- `chain` 与 `hoc` 基数。插槽按单个、有序列表或按键选一声明。
+- 会话作用域与 `SessionProvider`。各分栏由父组件传入当前会话与焦点状态。
 - Component Factory 与局部插槽：没有需要在多处复用的装配。
 - `ctx.slots.inject()`（按声明的生命周期回调）：改为允许先注册、等声明者出现。
 - 插槽级的注入面（声明者给全部注册者同一种能力）：用父给的 props 表达。
 - `priority` 遮蔽与替换：单个插槽不允许第二个注册者，换实现改组合。
 - 全局标准 props 的扩展（`provideRoot`）：渲染器给的只有 `t` 和 `renderSlot`。
 - store 的浏览器本地持久化：要保留的界面状态写进 Host 的设置。
-- 运行时加载界面插件（Client Modules）与热重载：桌面插件随应用静态打包。
-- 多语言的注册与回退链：v0.1 只有一种语言。

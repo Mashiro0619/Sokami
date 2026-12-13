@@ -155,6 +155,8 @@ sessions      逐个消费流事件，最后一个事件带完整的助手输出
 | `retrying` | `attempt`、`maxAttempts`、`delayMs`、`error` | 尚未产出内容前的瞬时错误触发自动重试，告知第几次重试、等待毫秒数与上次错误；`sessions` 将其转成 `item/delta` 供界面倒计时显示，不落库 |
 | `text.delta` | `index`、`text` | 第 `index` 个块的一段增量，这个块是正文 |
 | `thinking.delta` | `index`、`text` | 第 `index` 个块的一段增量，这个块是思考 |
+| `toolcall.start` | `index`、`id`、`name` | 工具调用开始，参数尚未完整 |
+| `toolcall.delta` | `index`、`delta` | 工具参数增量，完成后由 `block.end` 给出结构化调用 |
 | `block.end` | `index`、`block` | 第 `index` 个块结束，`block` 是完整的块 |
 | `end` | `output` | 流结束，`output` 是完整的[助手输出](#助手输出)。恰好一条，是最后一条 |
 
@@ -207,7 +209,8 @@ sessions      逐个消费流事件，最后一个事件带完整的助手输出
 // 示意；精确类型在 @sokami/host-models/protocol
 type AssistantBlock =
   | { type: "text"; text: string }
-  | { type: "thinking"; text: string; redacted?: boolean; durationMs?: number };
+  | { type: "thinking"; text: string; redacted?: boolean; durationMs?: number }
+  | ToolCallBlock;
 
 type AssistantOutcome = "completed" | "truncated" | "interrupted" | "failed";
 
@@ -238,7 +241,7 @@ interface ModelTiming {
 内容块：
 
 - 内容块是 Sokami 自己的结构。界面渲染、导出、给别的适配器当历史，都只读 `blocks`。
-- v0.1 有两种块：正文（`text`）和思考（`thinking`）。块的顺序就是服务给出的顺序，思考通常在正文之前。
+- `AssistantBlock` 按服务给出的顺序记录正文 `text`、思考 `thinking` 和工具调用 `toolCall`。工具执行结果和外部执行器活动见[会话条目](sessions.md#条目)。
 - `redacted` 为真表示思考内容被服务端隐去：`text` 是空串，界面显示“思考内容已被隐藏”。
 - `durationMs` 是这个思考块从开始到结束的毫秒数，由适配器在块结束时写入。块没有正常结束（流被停止或失败）、或者是被隐去的思考块时没有这个字段。
 - 思考块的 `text` 可以是空串：有些服务只返回加密的思考内容，可读的部分为空。这样的块保留在 `blocks` 里，界面不显示它。
@@ -361,7 +364,7 @@ interface ModelUsage {
 - 用量随 `assistant.message` 保存在助手输出里。服务没有报告用量时省略 `usage`。
 - 被停止或失败的请求，`usage` 是到中断为止服务已经报告的数字，可能不完整；服务还没有报告任何用量时省略。
 - 自动标题的用量记在 `session.renamed` 事件里（[自动标题](sessions.md#自动标题)）。连接检查的用量不记录。
-- v0.1 只在消息的详情里显示 token 数，不估算费用，不做汇总。
+- 会话按请求类别汇总服务实际报告的用量，分开记录本分支用量与继承历史。上下文估算不计入实报用量。
 
 ## 用 pi-ai 实现
 
@@ -376,7 +379,7 @@ interface ModelUsage {
 | `text_delta` | `text.delta`，`index` 取 `contentIndex` |
 | `thinking_delta` | `thinking.delta`，`index` 取 `contentIndex` |
 | `text_end`、`thinking_end` | `block.end` |
-| `toolcall_start`、`toolcall_delta`、`toolcall_end` | v0.1 的请求不声明工具。出现时这次请求以 `failed`、`model.unknown` 结束 |
+| `toolcall_start`、`toolcall_delta`、`toolcall_end` | 分别产生 `toolcall.start`、`toolcall.delta` 和包含 `toolCall` 的 `block.end`。参数解析错误记录在 `argumentsError` |
 | `done` | `end` |
 | `error` | `end`，`outcome` 是 `interrupted` 或 `failed` |
 
@@ -422,11 +425,11 @@ interface ModelUsage {
 
 - 不内置预设 Key 或 OAuth 登录（桌面端添加模型服务时提供原厂接口地址与协议的一键填充预设）。
 - 不做模型的自动路由或失败回退：请求发给用户选的那个模型，失败就报告失败。
-- 不估算费用，不汇总用量。
+- 不用估算的 token 数填补服务未报告的用量。
 - 不保存 pi-ai 的消息对象，也不保存服务返回的原始报文。
 
-## 阶段 1 扩展（工具调用与图片输入）
+## 工具调用与图片输入
 
-- `ModelRequest` 支持可选 `tools: ModelToolDefinition[]`，`ModelMessage` 支持用户消息带 `images: ModelImagePart[]` 以及 `role: "toolResult"`（文本 + 图片内容段）；`AssistantBlock` 新增 `toolCall` 块，流事件新增 `toolCall.delta`。
+- `ModelRequest.tools` 声明可用工具。`ModelMessage` 可包含用户图片和 `role: "toolResult"` 的工具结果，工具结果支持文本和图片内容段。
 - 跨模型/跨协议历史回放时，`model-pi-ai` 经 `FOREIGN_ORIGIN` 哨兵剥离原厂不兼容思考签名，对 Gemini `thoughtSignature` 与 Anthropic `prefixFingerprint` 分别执行协议原生绑定校验。
 - 非视觉模型收到图片附件时由 Host `sessions` 在写入任何事件前以 `turn.images_unsupported` 拒绝；桌面输入区同步拦截并提示切换模型或移除图片。历史被压缩之后原生状态怎样处理，见[上下文与压缩](../../.agents/notes/proposed/feature/2026-11-16-context-and-compaction.md)。

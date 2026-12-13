@@ -109,7 +109,7 @@ declare module "@deepseek-ai/cordis" {
 - 菜单栏不显示。应用菜单只为保留编辑类快捷键而存在，见 [`apps/desktop`](../../../apps/desktop/README.md)。
 - 系统按钮区的底色与符号色不归 `shell`：桌面 `theme` 在主题变化时调用 `ctx.native.window.setTitleBarOverlay()`，底色取与标题栏背景相同的令牌。
 
-v0.1 的标题栏里只有一个控件：`shell` 自己注册到 `shell.titlebar.start` 的侧栏开关。
+`shell` 把侧栏开关注册到 `shell.titlebar.start`。终端和工作台开关注册在主区操作栏 `workbench.main.actions`，与窗口标题栏分开。
 
 | 项 | 规则 |
 |---|---|
@@ -153,7 +153,7 @@ v0.1 的标题栏里只有一个控件：`shell` 自己注册到 `shell.titlebar
 
 主区是工作台视图里侧栏右边的全部空间，背景 `--background`，由统一工作区容器承接上边 1px `--border`；侧栏停靠时补左边 1px `--border` 与左上角 `rounded-tl-xl` 圆角（透出外框 `--sidebar` 底色，调整手柄从圆角下方起算），侧栏收起或窄窗浮层时不加左边线与圆角。容器里主区是 `main`。
 
-- 里面只有 `workbench.main` 一个单个基数的插槽，注册者的组件占满主区。主区容器自己不滚动、没有内边距：滚动、内容列的宽度和留白都归注册者（v0.1 是 [`conversation`](../conversation/README.md)）。
+- 里面只有 `workbench.main` 一个单个基数的插槽，注册者的组件占满主区。主区容器自己不滚动、没有内边距：滚动、内容列的宽度和留白都归注册者（由 [`conversation`](../conversation/README.md) 提供）。
 - 工作台向主区提供 `minPaneWidth`。主区用 `onMinHeightChange` 上报标题、输入区、审批条与正文需要的高度。终端先缩至可用高度，再切换到浮层。窗口缩小或输入区变高时不会自动弹出终端。恢复空间后沿用原停靠偏好。
 - 侧栏以浮层显示并且打开着时，主区带 `inert`，上面盖着遮罩。
 
@@ -308,7 +308,7 @@ v0.1 的标题栏里只有一个控件：`shell` 自己注册到 `shell.titlebar
 - `narrow`：窗口此刻是否窄于 900px。`view`：当前的顶层视图。两者都是渲染时的值，变化时注册者随父组件重新渲染。
 - `dismissSidebar`：收回侧栏浮层，规则见[窄窗](#窄窗)。
 - 这十一个插槽都没有 `meta`。
-- v0.1 往这些插槽注册的插件见[插槽表](../../../docs/subsystems/desktop-gui.md#v01-的插槽)；各自的 `id` 与 `order` 写在注册者的 README。`workbench.sidebar.section` 里项目分组是 `order: 10`，“会话”分组是 `order: 20`。
+- 往这些插槽注册的插件见[插槽表](../../../docs/subsystems/desktop-gui.md#工作台插槽)；各自的 `id` 与 `order` 写在注册者的 README。`workbench.sidebar.section` 里项目分组是 `order: 10`，“会话”分组是 `order: 20`。
 
 类型登记在 `SlotMap`：
 
@@ -418,7 +418,7 @@ declare module "@sokami/contracts" {
 3. 保存。视图 store 的 `sidebarWidth` 或 `sidebarCollapsed` 变化后，对那个键调用一次 `ctx.settings.set()`；第 2 步自己引起的变化不写。
 
 - 运行期间以视图 store 为准，设置键只是给下次启动用的保存：界面先变，再写设置。
-- 初值到达之前 `ctx.settings` 给出的是 `undefined`（[读取](../settings/README.md#读取)），这段时间侧栏按默认值显示。保存的状态与默认值不同的用户（收起了侧栏，或改过宽度）因此在每次启动时看到侧栏先按默认值出现、随即换成保存的样子；这段时间是一次 `settings/get` 的往返。v0.1 接受这一点：主题为了不闪有主进程里的一份缓存（[`native.theme.remember`](../native/README.md)），侧栏没有，要消除它就得给侧栏状态也加一条同样的通道。
+- 初值到达之前 `ctx.settings` 给出的是 `undefined`（[读取](../settings/README.md#读取)），这段时间侧栏按默认值显示。保存的状态与默认值不同的用户（收起了侧栏，或改过宽度）因此在每次启动时看到侧栏先按默认值出现、随即换成保存的样子；这段时间是一次 `settings/get` 的往返。
 - `set()` 被拒绝时界面不回退，也不提示：原因是 `protocol.connection_closed` 的忽略，其余记一条 `warn`（`sidebar state not saved`，带键名与错误码）。被拒绝的那次写入不重试，下一次改动同一项时再写（[写入](../settings/README.md#写入)）。
 - 保存的值通不过 schema 时 `ctx.settings` 给出默认值，`shell` 不另外校验。
 - 不保存的：当前的顶层视图、浮层的开关、重启状态。重新启动应用或重新加载页面后它们回到初值。
@@ -452,14 +452,14 @@ declare module "@sokami/contracts" {
 - 标题栏里的控件不与系统按钮重叠，显示缩放 100%、150%、200% 各看一次；深色与浅色下系统按钮区与标题栏同色。
 - 窗口缩到 720 × 480：标题栏、侧栏浮层、主区、设置弹窗、关于页都不破裂。
 - 宽度跨过 900px：侧栏在停靠与浮层之间切换，滚动位置保留；回到宽窗后收起状态与之前相同。
-- 只用键盘：`Ctrl+B` 开合侧栏；手柄上用方向键调宽度；浮层里 `Esc` 收回，焦点回到侧栏开关；正在重命名时 `Esc` 只取消重命名（侧栏里有了可重命名的行之后看，v0.1.0 W05）。
+- 只用键盘：`Ctrl+B` 开合侧栏；手柄上用方向键调宽度；浮层里 `Esc` 收回，焦点回到侧栏开关；正在重命名时 `Esc` 只取消重命名。
 - 在任务管理器里结束 Host 进程：出现“后台进程已退出”；点“重新启动”后依次看到“正在重新启动…”“正在重新连接后台进程…”，然后提示条消失，侧栏与对话的数据重新读出（W04 时能看到的是提示条消失、设置页恢复可写；侧栏与对话在 W05、W07 再看）。
 - 同时发出 4 条 toast（临时让一个按钮连发 4 条，不提交）：最多显示 3 条，位置在顶部居中、标题栏下方。
 
 ## 限制与后续
 
 - 一个窗口。`ctx.shell`、视图 store、两个设置键都按一个窗口设计；多窗口时每个窗口的侧栏状态如何保存要重新决定。
-- `shell.titlebar.end` 在 v0.1 没有注册者；标题栏不显示标题文字。
+- 核对 `shell.titlebar.end` 为空时仍为系统按钮保留空间，主区操作不会覆盖窗口拖动区。
 - 侧栏只在左侧，以浮层显示时不能调整宽度。
 - 关于页不列第三方依赖及其许可证，也没有检查更新。对外分发安装包之前要补上第三方许可证的清单。
 - 与后台进程断开时不自动重启、不自动重新加载。
