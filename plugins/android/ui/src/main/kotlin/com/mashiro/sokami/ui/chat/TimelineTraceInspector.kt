@@ -418,7 +418,7 @@ private fun TraceOverviewSegmentedRow(
                 index = index,
                 count = count,
                 headline = "${exec.executorName} · ${exec.title}",
-                supporting = exec.status,
+                supporting = stringResource(executorStatusLabel(exec.status)),
                 supportingMaxLines = 1,
                 leadingIcon = if (step.isError) SokamiIcons.Warning else SokamiIcons.Terminal,
                 leadingBadgeShape = if (step.isError) SokamiShapes.DangerBadge else SokamiShapes.DeviceToolBadge,
@@ -465,7 +465,7 @@ private fun TraceStepDetailPage(
             else -> null
         }
         is TraceSheetStep.Tool -> toolStatusLabel(step.tool)
-        is TraceSheetStep.ExecutorActivity -> step.item.status
+        is TraceSheetStep.ExecutorActivity -> stringResource(executorStatusLabel(step.item.status))
     }
     val copyableText: String? = remember(step) {
         when (step) {

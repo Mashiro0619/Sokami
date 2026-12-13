@@ -155,6 +155,7 @@ internal fun UserMessageCard(
     showToolbar: Boolean,
     canRewind: Boolean,
     remoteBitmapCache: MutableMap<String, ImageBitmap>,
+    canLoadImages: Boolean,
     onLoadRemoteImage: suspend (String) -> Result<String>,
     onToggleToolbar: () -> Unit,
     onOpenLightbox: (ImageBitmap) -> Unit,
@@ -234,6 +235,7 @@ internal fun UserMessageCard(
                         resourceId = resId,
                         retryKey = retryAttempt,
                         maxDimPx = 256,
+                        canLoad = canLoadImages,
                         onLoadDataUrl = onLoadRemoteImage,
                     ).value
                     val cached = (thumbState as? ResourceImageLoadState.Ready)?.bitmap
@@ -251,6 +253,7 @@ internal fun UserMessageCard(
                                     .clickable {
                                         haptics.click()
                                         onOpenLightbox(cached)
+                                        if (!canLoadImages) return@clickable
                                         scope.launch {
                                             val full = AttachmentBitmapPool.getOrLoadDataUrl(
                                                 "full:$resId",
@@ -263,6 +266,7 @@ internal fun UserMessageCard(
                         }
                         manualCheck || thumbState is ResourceImageLoadState.Failed -> {
                             Surface(
+                                enabled = canLoadImages,
                                 onClick = {
                                     haptics.click()
                                     retryAttempt++
@@ -280,7 +284,11 @@ internal fun UserMessageCard(
                                     Icon(SokamiIcons.Refresh, contentDescription = null, tint = semantic.danger, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.height(4.dp))
                                     Text(
-                                        text = stringResource(if (manualCheck) R.string.fork_check_image else R.string.image_load_failed),
+                                        text = stringResource(when {
+                                            !canLoadImages -> R.string.image_offline
+                                            manualCheck -> R.string.fork_check_image
+                                            else -> R.string.image_load_failed
+                                        }),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = cs.onSurfaceVariant,
                                         textAlign = TextAlign.Center,

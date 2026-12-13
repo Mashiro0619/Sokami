@@ -102,17 +102,20 @@ internal fun rememberResourceThumbnailState(
     resourceId: String,
     retryKey: Int = 0,
     maxDimPx: Int = 256,
+    canLoad: Boolean = true,
     onLoadDataUrl: suspend (String) -> Result<String>,
 ): State<ResourceImageLoadState> {
     val cacheKey = "res:${resourceId}:${maxDimPx}"
     // A user-requested check must reach the Host, even if the source branch previously cached an image.
-    val refresh = retryKey > 0
+    val refresh = canLoad && retryKey > 0
     val cached = if (refresh) null else AttachmentBitmapPool.get(cacheKey)
     val initial: ResourceImageLoadState = cached?.let { ResourceImageLoadState.Ready(it) } ?: ResourceImageLoadState.Loading
-    return produceState(initialValue = initial, cacheKey, resourceId, retryKey) {
+    return produceState(initialValue = initial, cacheKey, canLoad, retryKey) {
         val hit = if (refresh) null else AttachmentBitmapPool.get(cacheKey)
         if (hit != null) {
             value = ResourceImageLoadState.Ready(hit)
+        } else if (!canLoad) {
+            value = ResourceImageLoadState.Failed
         } else {
             value = ResourceImageLoadState.Loading
             val loaded = AttachmentBitmapPool.getOrLoadDataUrl(cacheKey, maxDimPx, refresh) { onLoadDataUrl(resourceId) }

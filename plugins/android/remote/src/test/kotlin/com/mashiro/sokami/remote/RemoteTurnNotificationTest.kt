@@ -12,6 +12,29 @@ import org.junit.Test
 
 class RemoteTurnNotificationTest {
     @Test
+    fun imageAndReplayFailuresRemainLocalAndKeepTheExistingBanner() = runTest {
+        val credentials = object : RemoteCredentialStore {
+            override fun lastServerOrigin() = "http://127.0.0.1"
+            override fun load(): SavedRemoteCredentials? = null
+            override fun save(creds: SavedRemoteCredentials) = Unit
+            override fun clearTokenOnly() = Unit
+        }
+        val backend = RemoteDesktopBackend(
+            OkHttpClient(), credentials, backgroundScope, "test-build",
+            formatRpcError = { if (it == "turn.not_retryable") "Localized denial" else null },
+        )
+        backend._state.value = backend.state.value.copy(bannerError = "connection")
+        assertEquals(true, backend.loadRemoteImageDataUrl("offline", 256).isFailure)
+        assertEquals(true, backend.retryTurn("turn", "message").isFailure)
+        assertEquals(true, backend.editTurn("turn", "message", "edited").isFailure)
+        val denial = backend.runRpc<Unit>(showBanner = false) {
+            throw RemoteRpcException(-32000, "cannot retry a turn that executed tool calls", "turn.not_retryable")
+        }
+        assertEquals("Localized denial", denial.exceptionOrNull()?.message)
+        assertEquals("connection", backend.state.value.bannerError)
+    }
+
+    @Test
     fun accountSummaryAndBufferedTranscriptOnlyAnnounceEachTerminalTurnOnce() = runTest {
         val credentials = object : RemoteCredentialStore {
             override fun lastServerOrigin() = "http://127.0.0.1"

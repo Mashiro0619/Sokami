@@ -9,6 +9,7 @@ import com.mashiro.sokami.core.InterruptReason
 import com.mashiro.sokami.core.ModelConfig
 import com.mashiro.sokami.core.ModelProtocol
 import com.mashiro.sokami.core.ModelProviderConfig
+import com.mashiro.sokami.core.PlanProposalStatus
 import com.mashiro.sokami.core.ProviderPresets
 import com.mashiro.sokami.core.ReasoningLevel
 import com.mashiro.sokami.core.SessionContent
@@ -31,6 +32,10 @@ import com.mashiro.sokami.ui.chat.groupTurnSegments
 import com.mashiro.sokami.ui.chat.TimelineProjection
 import com.mashiro.sokami.ui.chat.canReplayAt
 import com.mashiro.sokami.ui.chat.interruptionLabel
+import com.mashiro.sokami.ui.chat.executorStatusLabel
+import com.mashiro.sokami.ui.chat.planStatusLabel
+import com.mashiro.sokami.ui.chat.reasoningLabel
+import com.mashiro.sokami.ui.chat.reasoningRows
 import com.mashiro.sokami.ui.chat.checkpointRanges
 import com.mashiro.sokami.ui.chat.ReadingAnchor
 import com.mashiro.sokami.ui.chat.SessionViewports
@@ -320,6 +325,28 @@ class UiPhase6UnitTest {
         assertEquals(0, before.turns.last().items.filterIsInstance<ConversationItem.AssistantMessage>().single().blocks.size)
         val block = (second.turns.last().items.single() as ConversationItem.AssistantMessage).blocks.single() as AssistantBlock.Text
         assertEquals("ab", block.text)
+    }
+
+    @Test
+    fun reasoningLevelsStaySelectableAcrossNarrowAndWideLayouts() {
+        val levels = ReasoningLevel.entries
+        assertEquals(levels.size, levels.map { it.reasoningLabel() }.distinct().size)
+        for (width in 1..5) {
+            val rows = reasoningRows(levels, width)
+            assertEquals(levels, rows.flatten())
+            assertTrue(rows.all { it.size in 1..width })
+            assertEquals(1, rows.count { ReasoningLevel.MAX in it })
+        }
+    }
+
+    @Test
+    fun planAndExecutorStatesUseSpecificLabelsAndNeutralUnknownStates() {
+        assertEquals(R.string.plan_status_keep, PlanProposalStatus.fromWire("approved_keep").planStatusLabel())
+        assertEquals(R.string.plan_status_clear, PlanProposalStatus.fromWire("approved_clear").planStatusLabel())
+        assertEquals(R.string.activity_status_unknown, PlanProposalStatus.fromWire("future").planStatusLabel())
+        assertEquals(R.string.tool_status_interrupted, executorStatusLabel("interrupted"))
+        assertEquals(R.string.tool_status_completed, executorStatusLabel("completed"))
+        assertEquals(R.string.activity_status_unknown, executorStatusLabel("future"))
     }
 
     @Test

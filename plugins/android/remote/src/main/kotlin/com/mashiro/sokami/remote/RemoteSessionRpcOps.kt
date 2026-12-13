@@ -382,7 +382,8 @@ internal fun RemoteRpcException.replayFailure(itemId: String): Exception {
     return AttachmentUnavailable(listOfNotNull(name?.takeIf { it.isNotBlank() }), itemId, this)
 }
 
-internal suspend fun RemoteDesktopBackend.replayMessage(turnId: String, itemId: String?, newText: String? = null): Result<Unit> = runRpc {
+// Retry already owns a snackbar, and editing owns an inline error. Neither should replace a connection banner.
+internal suspend fun RemoteDesktopBackend.replayMessage(turnId: String, itemId: String?, newText: String? = null): Result<Unit> = runRpc(showBanner = false) {
     val sock = requireConnected()
     val sid = _state.value.activeSessionId ?: error("No active session")
     val initialSelection = subSeq.get()
@@ -454,7 +455,7 @@ internal suspend fun RemoteDesktopBackend.promoteQueuedMessageImpl(messageId: St
     publishQueue(sock, sid, requireNotNull(res["messages"] as? JsonArray), selection, queueStart)
 }
 
-internal suspend fun RemoteDesktopBackend.loadRemoteImageDataUrlImpl(resourceId: String, maxDimension: Int): Result<String> = runRpc {
+internal suspend fun RemoteDesktopBackend.loadRemoteImageDataUrlImpl(resourceId: String, maxDimension: Int): Result<String> = runRpc(showBanner = false) {
     val sock = requireConnected()
     val res = sock.request(
         "resource/readImageDataUrl",

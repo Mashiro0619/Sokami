@@ -54,6 +54,7 @@ import com.mashiro.sokami.core.ModelProviderConfig
 import com.mashiro.sokami.core.ProviderPresets
 import com.mashiro.sokami.core.ReasoningLevel
 import com.mashiro.sokami.ui.R
+import com.mashiro.sokami.ui.chat.reasoningLabel
 import com.mashiro.sokami.ui.kit.SokamiCircularWavyProgress
 import com.mashiro.sokami.ui.kit.SokamiIcons
 import com.mashiro.sokami.ui.kit.SokamiModalBottomSheet
@@ -287,7 +288,7 @@ internal fun ModelEditorSheet(
                     selectableReasoning.forEach { lvl ->
                         val active = lvl in selectedReasoning
                         SelectablePill(
-                            label = lvl.wireValue.uppercase(),
+                            label = stringResource(lvl.reasoningLabel()),
                             selected = active,
                             onClick = {
                                 haptics.toggle(!active)

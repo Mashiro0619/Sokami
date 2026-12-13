@@ -159,7 +159,13 @@
     <string name="clarification_submit">Submit answers</string>
     <string name="clarification_skip_all">Skip all</string>
     <string name="clarification_required_err">Please answer all required questions.</string>
-    <string name="plan_title_prefix">Plan review</string>
+    <string name="plan_title">Plan · %1$s</string>
+    <string name="plan_status_pending">Awaiting review</string>
+    <string name="plan_status_keep">Approved · Context retained</string>
+    <string name="plan_status_clear">Approved · Context cleared</string>
+    <string name="plan_status_revised">Changes requested</string>
+    <string name="plan_status_cancelled">Cancelled</string>
+    <string name="activity_status_unknown">Status unknown</string>
     <string name="plan_approve_keep">Approve &amp; execute</string>
     <string name="plan_execution_mode">Run with %1$s</string>
     <string name="composer_external_readonly">An external executor runs this session. Use the desktop to send messages or stop tasks.</string>
@@ -219,6 +225,8 @@
     <string name="remote_err_workspace_in_use">This session has unsaved files or files awaiting recovery. Resolve them on desktop and try again.</string>
     <string name="remote_err_workspace_confirmation">This session contains files or folders. Open Sokami on desktop to decide how to keep or remove them.</string>
     <string name="remote_err_workspace_changed">The session workspace changed. Review its contents again before deleting.</string>
+    <string name="remote_turn_not_retryable">This turn cannot be retried. You can copy the original message and edit it before sending again.</string>
+    <string name="remote_turn_not_editable">This turn cannot be edited. Copy the message into a new draft to make changes.</string>
     <string name="remote_err_workspace_export_failed">The workspace export failed. Check the files on desktop before trying again.</string>
 
     <string name="models_add_provider">Add provider</string>
@@ -559,6 +567,13 @@
     <string name="models_max_output">Max output tokens</string>
     <string name="models_protocol_follow_provider">Follow provider</string>
     <string name="models_reasoning_levels">Reasoning effort levels</string>
+    <string name="reasoning_off">Off</string>
+    <string name="reasoning_minimal">Minimal</string>
+    <string name="reasoning_low">Low</string>
+    <string name="reasoning_medium">Medium</string>
+    <string name="reasoning_high">High</string>
+    <string name="reasoning_xhigh">Very high</string>
+    <string name="reasoning_max">Max</string>
     <string name="models_reasoning_none">Standard</string>
     <string name="models_model_url_override">Override Base URL (optional)</string>
     <string name="models_remote_title">Select models from %1$s</string>
@@ -849,6 +864,7 @@
     <string name="swarm_messages_empty">No messages on the board yet.</string>
     <string name="swarm_tasks_empty">No tasks yet. Tap + to add one.</string>
     <string name="image_load_failed">Failed to load · Tap to retry</string>
+    <string name="image_offline">Reconnect to view</string>
     <string name="context_inspector_prompt_outdated_short">Prompt config updated — refresh to apply to this session.</string>
     <string name="drawer_resize_handle">Drag to resize panes</string>
 </resources>

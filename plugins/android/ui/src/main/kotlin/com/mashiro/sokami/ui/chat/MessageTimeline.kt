@@ -531,6 +531,7 @@ fun ExpressiveMessageTimeline(
                                         canRetry = SessionAction.RETRY in sessionActions && canReplay,
                                         canRewind = SessionAction.REWIND in sessionActions && onRewindTurn != null && !isAnyTurnRunning && laterTurns > 0,
                                         remoteBitmapCache = remoteBitmapCache,
+                                        canLoadImages = backend != BackendKind.REMOTE || historyReader != null,
                                         onLoadRemoteImage = onLoadRemoteImageDataUrl,
                                         onToggleToolbar = {
                                             activeToolbarKey = if (activeToolbarKey == item.id) null else item.id

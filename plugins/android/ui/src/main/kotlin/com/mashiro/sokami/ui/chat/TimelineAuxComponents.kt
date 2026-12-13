@@ -112,6 +112,7 @@ import com.mashiro.sokami.core.ConversationItem
 import com.mashiro.sokami.core.FileOpBatch
 import com.mashiro.sokami.core.InterruptReason
 import com.mashiro.sokami.core.PermissionMode
+import com.mashiro.sokami.core.PlanProposalStatus
 import com.mashiro.sokami.core.SensitiveMeta
 import com.mashiro.sokami.core.SessionMarker
 import com.mashiro.sokami.core.SessionTodoState
@@ -277,6 +278,23 @@ internal fun ForkResourceNotice(item: ConversationItem) {
     )
 }
 
+internal fun PlanProposalStatus.planStatusLabel(): Int = when (this) {
+    PlanProposalStatus.PENDING -> R.string.plan_status_pending
+    PlanProposalStatus.APPROVED_KEEP -> R.string.plan_status_keep
+    PlanProposalStatus.APPROVED_CLEAR -> R.string.plan_status_clear
+    PlanProposalStatus.REVISED -> R.string.plan_status_revised
+    PlanProposalStatus.CANCELLED -> R.string.plan_status_cancelled
+    PlanProposalStatus.UNKNOWN -> R.string.activity_status_unknown
+}
+
+internal fun executorStatusLabel(status: String): Int = when (status.lowercase()) {
+    "running", "in_progress" -> R.string.tool_status_running
+    "completed" -> R.string.tool_status_completed
+    "error", "failed" -> R.string.tool_status_error
+    "interrupted" -> R.string.tool_status_interrupted
+    else -> R.string.activity_status_unknown
+}
+
 @Composable
 internal fun PlanProposalTimelineCard(item: ConversationItem.PlanProposal, markdownScale: Float) {
     val cs = MaterialTheme.colorScheme
@@ -288,9 +306,14 @@ internal fun PlanProposalTimelineCard(item: ConversationItem.PlanProposal, markd
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = "${stringResource(R.string.plan_title_prefix)}: ${item.title} (${item.status.wireValue})",
+                text = stringResource(R.string.plan_title, item.title),
                 style = MaterialTheme.typography.titleSmall,
                 color = cs.primary,
+            )
+            Text(
+                text = stringResource(item.status.planStatusLabel()),
+                style = MaterialTheme.typography.labelMedium,
+                color = cs.onSurfaceVariant,
             )
             SokamiMarkdown(text = item.markdown, compact = true, scale = markdownScale)
         }
@@ -322,7 +345,7 @@ internal fun ExecutorActivityPill(
 
     SokamiTracePill(
         title = "${item.executorName} · ${item.title}",
-        meta = item.status,
+        meta = stringResource(executorStatusLabel(item.status)),
         running = isRunning,
         isError = isError,
         leadingIcon = SokamiIcons.Terminal,

@@ -422,7 +422,7 @@ object RemoteProtocolCodec {
                 executorName = obj.obj("executor")?.str("name") ?: obj.obj("executor")?.str("kind") ?: "Agent",
                 kind = obj.str("kind") ?: "activity",
                 title = obj.str("title").orEmpty(),
-                status = obj.str("status") ?: "running",
+                status = obj.str("status") ?: "unknown",
                 detail = obj.str("detail"),
                 output = obj.str("output"),
                 diffs = parseDiffs(obj.arr("diffs")),

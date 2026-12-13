@@ -171,11 +171,12 @@ enum class PlanProposalStatus(val wireValue: String) {
     APPROVED_CLEAR("approved_clear"),
     REVISED("revised"),
     CANCELLED("cancelled"),
+    UNKNOWN("unknown"),
     ;
 
     companion object {
         fun fromWire(value: String?): PlanProposalStatus =
-            entries.firstOrNull { it.wireValue == value } ?: PENDING
+            entries.firstOrNull { it.wireValue == value } ?: UNKNOWN
     }
 }
 

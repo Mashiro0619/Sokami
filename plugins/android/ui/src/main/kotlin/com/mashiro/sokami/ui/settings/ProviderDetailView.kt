@@ -66,6 +66,7 @@ import com.mashiro.sokami.core.ModelProviderConfig
 import com.mashiro.sokami.core.ProviderPreset
 import com.mashiro.sokami.core.ProviderPresets
 import com.mashiro.sokami.ui.R
+import com.mashiro.sokami.ui.chat.reasoningLabel
 import com.mashiro.sokami.ui.kit.SokamiCircularWavyProgress
 import com.mashiro.sokami.ui.kit.SokamiExpressiveDialog
 import com.mashiro.sokami.ui.kit.SokamiIconButton
@@ -805,7 +806,7 @@ internal fun ProviderDetailView(
                                     val reasonText = if (m.reasoningLevels.isEmpty()) {
                                         stringResource(R.string.models_reasoning_none)
                                     } else {
-                                        m.reasoningLevels.joinToString("/") { it.wireValue.uppercase() }
+                                        m.reasoningLevels.joinToString(" / ") { context.getString(it.reasoningLabel()) }
                                     }
                                     val pingLine = when (ping) {
                                         is ModelPingResult.Ok -> "\n✓ ${context.getString(R.string.models_test_ok, ping.latencyMs)}"

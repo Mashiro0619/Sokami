@@ -94,6 +94,16 @@ import com.mashiro.sokami.ui.theme.LocalSokamiColors
 import com.mashiro.sokami.ui.theme.LocalSokamiHaptics
 import com.mashiro.sokami.ui.theme.tabularNums
 
+internal fun ReasoningLevel.reasoningLabel(): Int = when (this) {
+    ReasoningLevel.OFF -> R.string.reasoning_off
+    ReasoningLevel.MINIMAL -> R.string.reasoning_minimal
+    ReasoningLevel.LOW -> R.string.reasoning_low
+    ReasoningLevel.MEDIUM -> R.string.reasoning_medium
+    ReasoningLevel.HIGH -> R.string.reasoning_high
+    ReasoningLevel.XHIGH -> R.string.reasoning_xhigh
+    ReasoningLevel.MAX -> R.string.reasoning_max
+}
+
 /**
  * Flagship minimal MD3E 1.6 floating chat top bar:
  * - Clean borderless tactile Menu (left) & New Session compose (right) icon triggers
@@ -126,7 +136,7 @@ fun ChatExpressiveTopBar(
         append(modelDisplayName.ifBlank { stringResource(R.string.chat_model_picker_title) })
         if (modelDisplayName.isNotBlank() && reasoning != ReasoningLevel.OFF) {
             append(" · ")
-            append(reasoning.wireValue.uppercase())
+            append(stringResource(reasoning.reasoningLabel()))
         }
     }
     val diffCount = state.diffCount

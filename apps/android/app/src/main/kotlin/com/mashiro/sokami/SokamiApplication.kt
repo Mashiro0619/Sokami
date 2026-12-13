@@ -341,6 +341,8 @@ class AppContainer(private val appContext: Context) {
                     "session.workspace_confirmation_required" -> localizedContext().getString(UiR.string.remote_err_workspace_confirmation)
                     "session.workspace_changed" -> localizedContext().getString(UiR.string.remote_err_workspace_changed)
                     "session.workspace_export_failed" -> localizedContext().getString(UiR.string.remote_err_workspace_export_failed)
+                    "turn.not_retryable" -> localizedContext().getString(UiR.string.remote_turn_not_retryable)
+                    "turn.not_editable" -> localizedContext().getString(UiR.string.remote_turn_not_editable)
                     else -> null
                 }
             },

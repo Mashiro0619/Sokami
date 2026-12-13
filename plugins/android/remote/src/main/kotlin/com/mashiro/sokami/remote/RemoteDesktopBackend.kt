@@ -452,7 +452,7 @@ class RemoteDesktopBackend(
         return sock
     }
 
-    internal inline fun <T> runRpc(block: () -> T): Result<T> = try {
+    internal inline fun <T> runRpc(showBanner: Boolean = true, block: () -> T): Result<T> = try {
         Result.success(block())
     } catch (ce: CancellationException) {
         throw ce
@@ -463,7 +463,7 @@ class RemoteDesktopBackend(
     } catch (e: Exception) {
         val msg = (e as? RemoteRpcException)?.errorDataCode?.let(formatRpcError)
             ?: SecretRedactor.redact(e.message ?: "Request failed")
-        _state.update { it.copy(bannerError = msg) }
+        if (showBanner) _state.update { it.copy(bannerError = msg) }
         Result.failure(RuntimeException(msg, e))
     }
 

@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -112,6 +113,15 @@ import com.mashiro.sokami.ui.theme.SokamiMotion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
+
+internal fun reasoningRows(levels: List<ReasoningLevel>, columns: Int): List<List<ReasoningLevel>> {
+    val rows = (levels.size + columns - 1) / columns
+    return List(rows) { row ->
+        val start = (levels.size * row + rows - 1) / rows
+        val end = (levels.size * (row + 1) + rows - 1) / rows
+        levels.subList(start, end)
+    }
+}
 
 /**
  * Interactive Model & Reasoning Level bottom sheet:
@@ -232,27 +242,29 @@ fun ModelAndBackendSheet(
 
             // Reasoning level selector shown strictly for models that declare reasoning support
             if (modelReasoningChoices.isNotEmpty()) {
-                val visibleChoices = modelReasoningChoices.take(5)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = stringResource(R.string.new_session_reasoning),
                         style = MaterialTheme.typography.labelLarge,
                         color = cs.primary,
                     )
-                    SokamiConnectedButtonGroup(
-                        options = visibleChoices.map { lvl ->
-                            SokamiSegmentOption(lvl, lvl.wireValue.uppercase())
-                        },
-                        selected = chosenReasoning.takeIf { it in visibleChoices } ?: visibleChoices.first(),
-                        onSelect = { next ->
-                            chosenReasoning = next
-                            if (selectedModel != null) {
-                                onSelectModel(selectedModel, next)
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val columns = (maxWidth.value / (88f * LocalDensity.current.fontScale)).toInt().coerceIn(1, 5)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            for (row in reasoningRows(modelReasoningChoices, columns)) {
+                                SokamiConnectedButtonGroup(
+                                    options = row.map { lvl -> SokamiSegmentOption(lvl, stringResource(lvl.reasoningLabel())) },
+                                    selected = chosenReasoning,
+                                    onSelect = { next ->
+                                        chosenReasoning = next
+                                        if (selectedModel != null) onSelectModel(selectedModel, next)
+                                    },
+                                    onCardSurface = false,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
                             }
-                        },
-                        onCardSurface = false,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                        }
+                    }
                 }
             }
 
@@ -872,7 +884,7 @@ fun ExpressivePlanReviewCard(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = "${stringResource(R.string.plan_title_prefix)}: ${plan.title}",
+                text = stringResource(R.string.plan_title, plan.title),
                 style = MaterialTheme.typography.titleMedium,
                 color = cs.primary,
             )
