@@ -55,12 +55,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -417,6 +422,8 @@ fun ExpressiveApprovalCard(
     val haptics = LocalSokamiHaptics.current
     val reducedMotion = LocalReducedMotion.current
     val isHighRisk = approval.riskLevel == RiskLevel.HIGH || approval.riskLevel == RiskLevel.CRITICAL
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(approval.id) { keyboard?.hide() }
     var armedChoice by remember(approval.id) { mutableStateOf<String?>(null) }
     LaunchedEffect(armedChoice) {
         if (armedChoice != null) {
@@ -654,23 +661,43 @@ fun ExpressiveApprovalCard(
     }
 }
 
-/** Keep decisions reachable when a long review or the keyboard compresses the card. */
+/** Keep a visible scroll thumb even when the IME leaves room for only one decision. */
+@Composable
+private fun Modifier.approvalScroll(): Modifier {
+    val scroll = rememberScrollState()
+    val thumb = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+    return drawWithContent {
+        drawContent()
+        val range = scroll.maxValue
+        if (range > 0 && size.height > 0) {
+            val width = 3.dp.toPx()
+            val length = (size.height * size.height / (size.height + range))
+                .coerceAtLeast(20.dp.toPx()).coerceAtMost(size.height)
+            val y = (size.height - length) * scroll.value / range
+            drawRoundRect(thumb, Offset(size.width - width, y), Size(width, length), CornerRadius(width))
+        }
+    }.verticalScroll(scroll).padding(end = 6.dp)
+}
+
 @Composable
 private fun ApprovalCardLayout(details: @Composable () -> Unit, actions: @Composable () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val actionLimit = maxHeight * 0.48f
+        // Two independent, very short viewports can cut off both the reason and the primary action.
+        val compact = maxHeight < 360.dp
+        val actionLimit = maxHeight * 0.52f
+        val body = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
         Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = if (compact) body.approvalScroll() else body,
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Column(
-                modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                modifier = if (compact) Modifier else Modifier.weight(1f, fill = false).approvalScroll(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 details()
             }
             Column(
-                modifier = Modifier.fillMaxWidth().heightIn(max = actionLimit).verticalScroll(rememberScrollState()),
+                modifier = if (compact) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().heightIn(max = actionLimit).approvalScroll(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 actions()
