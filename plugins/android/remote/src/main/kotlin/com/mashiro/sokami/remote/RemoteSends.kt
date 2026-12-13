@@ -18,6 +18,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -30,6 +31,23 @@ import java.util.UUID
 
 private typealias Request = suspend (String, JsonObject) -> JsonObject
 internal data class AcceptedSend(val sessionId: String, val summary: JsonObject? = null)
+
+private fun JsonObject.identity(field: String): String =
+    (get(field) as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+        ?: throw SendUnconfirmed()
+
+private fun confirmed(response: JsonObject, target: RemoteSendTarget, queued: Boolean): AcceptedSend {
+    if (queued) {
+        val message = response["message"] as? JsonObject ?: throw SendUnconfirmed()
+        message.identity("id")
+        if (message.identity("sessionId") != target.sessionId) throw SendUnconfirmed()
+        return AcceptedSend(requireNotNull(target.sessionId))
+    }
+    response.identity("turnId")
+    target.sessionId?.let { return AcceptedSend(it) }
+    val summary = response["session"] as? JsonObject ?: throw SendUnconfirmed()
+    return AcceptedSend(summary.identity("id"), summary)
+}
 
 /** Keep hashes and upload handles only. Text and binary content remain in the original device draft. */
 internal class RemoteSends(
@@ -105,11 +123,20 @@ internal class RemoteSends(
             val value = response["receipt"]
             if (value is JsonNull) return null
             val record = value as? JsonObject ?: throw SendUnconfirmed()
-            if (record["operationId"]?.jsonPrimitive?.contentOrNull != pending.operationId) throw SendUnconfirmed()
-            if (target.sessionId != null && record["sessionId"]?.jsonPrimitive?.contentOrNull != target.sessionId) throw SendUnconfirmed()
-            when (record["status"]?.jsonPrimitive?.contentOrNull) {
+            if (record.identity("operationId") != pending.operationId) throw SendUnconfirmed()
+            val sid = record.identity("sessionId")
+            if (target.sessionId != null && sid != target.sessionId) throw SendUnconfirmed()
+            when (record.identity("status")) {
                 "pending" -> continue
-                "succeeded", "failed", "interrupted" -> return record
+                "succeeded" -> {
+                    // A first send always starts a turn. Later sends may have been queued
+                    // even if the session is idle when this device reconnects.
+                    val queued = "messageId" in record
+                    if (queued == ("turnId" in record) || (queued && target.sessionId == null)) throw SendUnconfirmed()
+                    record.identity(if (queued) "messageId" else "turnId")
+                    return record
+                }
+                "failed", "interrupted" -> return record
                 else -> throw SendUnconfirmed()
             }
         }
@@ -118,7 +145,7 @@ internal class RemoteSends(
 
     private fun accepted(receipt: JsonObject?): AcceptedSend? {
         if (receipt?.get("status")?.jsonPrimitive?.contentOrNull != "succeeded") return null
-        return AcceptedSend(receipt["sessionId"]?.jsonPrimitive?.contentOrNull ?: throw SendUnconfirmed())
+        return AcceptedSend(receipt.identity("sessionId"))
     }
 
     suspend fun recover(target: RemoteSendTarget, draft: SessionDraft, rpc: Request): Boolean = withContext(Dispatchers.IO) {
@@ -153,12 +180,25 @@ internal class RemoteSends(
                 }
             }
             val attachments = draft.attachments
+            val attachmentScope = target.sessionId ?: "new:${target.projectId.orEmpty()}"
             val refs = if (pending == null) {
-                stage(attachments).map { requireNotNull(it.remote).reference }
+                val staged = stage(attachments)
+                check(staged.size == attachments.size) { "Incomplete attachment upload" }
+                staged.mapIndexed { index, file ->
+                    val remote = requireNotNull(file.remote)
+                    check(file.id == attachments[index].id && remote.origin == target.origin && remote.sessionId == attachmentScope) {
+                        "Attachment changed during upload"
+                    }
+                    remote.reference
+                }
             } else {
                 require(pending.uploads.size == attachments.size)
                 pending.uploads.zip(attachments).map { (saved, file) ->
-                    file.remote?.reference ?: buildJsonObject {
+                    file.remote?.let { remote ->
+                        check(remote.origin == target.origin && remote.sessionId == attachmentScope &&
+                            remote.reference["resourceId"] == saved["resourceId"]) { "Attachment changed before retry" }
+                        remote.reference
+                    } ?: buildJsonObject {
                         put("resourceId", saved.getValue("resourceId"))
                         put("kind", saved.getValue("kind"))
                         put("filename", file.filename)
@@ -194,11 +234,12 @@ internal class RemoteSends(
             val row = pending ?: Pending(UUID.randomUUID().toString(), refs.map { ref ->
                 JsonObject(ref.filterKeys { it == "resourceId" || it == "kind" || it == "mimeType" })
             }).also { write(key, it) }
-            val response = try {
-                rpc(method, buildJsonObject {
+            try {
+                val response = rpc(method, buildJsonObject {
                     put("operationId", row.operationId)
                     params.forEach { (name, value) -> put(name, value) }
                 })
+                confirmed(response, target, method == "turn/enqueue")
             } catch (error: Exception) {
                 if (error is CancellationException && error !is TimeoutCancellationException) throw error
                 val record = try {
@@ -208,7 +249,8 @@ internal class RemoteSends(
                     throw SendUnconfirmed()
                 }
                 accepted(record)?.let { return@withLock it }
-                if (record == null && error is RemoteRpcException && error.errorDataCode == "session.operation_conflict") {
+                // A rejection of this retry does not prove that a prior in-flight send failed.
+                if (record == null && (pending != null || error is RemoteRpcException && error.errorDataCode == "session.operation_conflict")) {
                     throw SendUnconfirmed()
                 }
                 if (record != null || error is RemoteRpcException && error.code != null) {
@@ -217,9 +259,6 @@ internal class RemoteSends(
                 }
                 throw SendUnconfirmed()
             }
-            if (first == null) return@withLock AcceptedSend(requireNotNull(target.sessionId))
-            val summary = response["session"] as? JsonObject ?: throw SendUnconfirmed()
-            AcceptedSend(summary["id"]?.jsonPrimitive?.contentOrNull ?: throw SendUnconfirmed(), summary)
         }
     }
 }
