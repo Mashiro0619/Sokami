@@ -456,7 +456,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     },
     onCloseTeam: async (swarmId) => {
       try {
-        await host.request("swarm/close", { swarmId, stopRunning: true });
+        await host.request("swarm/close", { swarmId });
         if (!alive) return;
         await refresh({ silent: true });
         if (!alive) return;

@@ -153,8 +153,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
   ctx.rpc.method("subagents/stopAll", {
     params: stopAllSchema,
-    handler: ({ parentSessionId }) =>
-      service.stopAllSubagents(parentSessionId, (scope) => ctx.sessions.stopExecutionSet(scope)),
+    handler: ({ parentSessionId }) => service.stopAllSubagents(parentSessionId),
   });
   ctx.rpc.method("subagents/createWorktreeSession", {
     params: createWtSessionSchema,

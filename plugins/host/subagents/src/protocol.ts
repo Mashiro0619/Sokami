@@ -42,6 +42,7 @@ export type SubagentSettingsKey = (typeof SubagentSettingsKey)[keyof typeof Suba
 
 export const SubagentErrorCode = {
   notFound: "subagents.not_found",
+  stopUnconfirmed: "subagents.stop_unconfirmed",
   maxDepthReached: "subagents.max_depth_reached",
   maxConcurrentReached: "subagents.max_concurrent_reached",
   invalidParent: "subagents.invalid_parent",

@@ -253,7 +253,7 @@ declare module "@sokami/contracts" {
       result: { readonly deleted: boolean };
     };
     "swarm/close": {
-      params: { readonly swarmId: SwarmId; readonly stopRunning?: boolean };
+      params: { readonly swarmId: SwarmId };
       result: { readonly team: SwarmTeam };
     };
   }

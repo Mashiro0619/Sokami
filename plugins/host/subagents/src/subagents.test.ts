@@ -4,12 +4,16 @@ import { describe, it } from "node:test";
 import { Context } from "@deepseek-ai/cordis";
 import { type ModelId, newId, type SessionId } from "@sokami/contracts";
 import type { PermissionMode } from "@sokami/host-permissions/protocol";
-import type { SessionSummary } from "@sokami/host-sessions/protocol";
+import type { ExecutionStopReceipt, SessionSummary } from "@sokami/host-sessions/protocol";
 import type { Migration } from "@sokami/host-storage";
 import * as toolsPlugin from "@sokami/host-tools";
 import { SubagentMailbox } from "./mailbox.ts";
 import { SubagentSettingsKey } from "./protocol.ts";
 import { clampChildPermissionMode, SubagentService } from "./service.ts";
+
+async function settledStop(): Promise<ExecutionStopReceipt> {
+  return { operationId: "test", status: "settled", results: [] };
+}
 
 describe("host-subagents", () => {
   it("enforces monotonic permission mode clamping (child can never exceed parent)", () => {
@@ -119,6 +123,7 @@ describe("host-subagents", () => {
         enqueueTurn: () => {
           throw new Error("unused");
         },
+        stopExecutionSet: settledStop,
         stopTurn: async (id) => {
           stoppedIds.push(id);
         },
@@ -489,6 +494,7 @@ describe("host-subagents", () => {
     const repliesMap = new Map<SessionId, string>();
     const contextMessages: Array<{ sessionId: SessionId; source: string; text: string }> = [];
     const enqueued: Array<{ sessionId: SessionId; text: string; mode?: string }> = [];
+    let stopReceipt = await settledStop();
 
     sessionsMap.set(parentId, {
       id: parentId,
@@ -572,6 +578,7 @@ describe("host-subagents", () => {
           enqueued.push({ sessionId: id, text: input.text, ...(input.mode === undefined ? {} : { mode: input.mode }) });
           return { id: "q1" } as never;
         },
+        stopExecutionSet: async () => stopReceipt,
         stopTurn: async () => {},
         delete: async (id) => {
           sessionsMap.delete(id);
@@ -679,6 +686,7 @@ describe("host-subagents", () => {
       // 5. When the still-running child later finishes, mailbox still delivers its receipt because steered wait didn't consume it!
       const childCur = sessionsMap.get(childId);
       assert.ok(childCur !== undefined);
+      await assert.rejects(service.stopSubagent(childId), { code: "subagents.stop_unconfirmed" });
       repliesMap.set(childId, "Feature done.");
       const doneTurnId = newId("trn", 599);
       const doneSummary: SessionSummary = { ...childCur, lastTurn: { id: doneTurnId, status: "completed" } };
@@ -687,6 +695,15 @@ describe("host-subagents", () => {
       assert.equal(contextMessages.length, 1);
       assert.match(contextMessages[0]?.text ?? "", /Feature done/);
 
+      stopReceipt = { operationId: "test", status: "stopping", results: [] };
+      await assert.rejects(service.stopSubagent(childId), { code: "subagents.stop_unconfirmed" });
+      stopReceipt = {
+        operationId: "test",
+        status: "settled",
+        results: [{ sessionId: childId, kind: "job", id: "shell", state: "failed" }],
+      };
+      await assert.rejects(service.stopSubagent(childId), { code: "subagents.stop_unconfirmed" });
+      stopReceipt = await settledStop();
       const stopRes = await ctx.tools.execute("stop_agent", { agentSessionId: childId }, baseCtx);
       assert.equal(stopRes.isError, false);
       assert.equal(stopRes.details?.agentSessionId, childId);
@@ -779,6 +796,7 @@ describe("host-subagents", () => {
         enqueueTurn: () => {
           throw new Error("unused");
         },
+        stopExecutionSet: settledStop,
         stopTurn: async () => {},
         delete: async (id) => {
           sessionsMap.delete(id);
@@ -996,6 +1014,7 @@ describe("host-subagents", () => {
         enqueueTurn: () => {
           throw new Error("unused");
         },
+        stopExecutionSet: settledStop,
         stopTurn: async () => {},
         delete: async () => {},
         appendContextMessage: () => {},
@@ -1124,6 +1143,7 @@ describe("host-subagents", () => {
         enqueueTurn: () => {
           throw new Error("unused");
         },
+        stopExecutionSet: settledStop,
         stopTurn: async () => {},
         delete: async () => {},
         appendContextMessage: () => {},
@@ -1261,6 +1281,7 @@ describe("host-subagents", () => {
       enqueueTurn: () => {
         throw new Error("unused");
       },
+      stopExecutionSet: settledStop,
       stopTurn: async () => {},
       delete: async () => {},
       appendContextMessage: () => {},

@@ -99,6 +99,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.on("host/ready", () => {
     service.replayPendingOutbox();
   });
+  ctx.effect(() => ctx.sessions.registerExecutionProvider(() => service.pendingExecutions()));
   ctx.effect(() => () => service.dispose());
 
   ctx.plugin({
@@ -387,15 +388,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
 
   ctx.rpc.method("swarm/close", {
-    params: z.strictObject({
-      swarmId: swarmIdSchema,
-      stopRunning: z.boolean().exactOptional(),
-    }),
+    params: z.strictObject({ swarmId: swarmIdSchema }),
     handler: async (params) => ({
-      team: await service.closeSwarm(params.swarmId, {
-        callerName: "user",
-        ...(params.stopRunning !== undefined ? { stopRunning: params.stopRunning } : {}),
-      }),
+      team: await service.closeSwarm(params.swarmId, { callerName: "user" }),
     }),
   });
 }

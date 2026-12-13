@@ -109,6 +109,7 @@ export interface SubagentServiceDeps {
     | "startTurn"
     | "enqueueTurn"
     | "stopTurn"
+    | "stopExecutionSet"
     | "delete"
     | "appendContextMessage"
   > &
@@ -464,18 +465,25 @@ export class SubagentService extends Service {
     if (summary === undefined || summary.kind !== "subagent" || isSwarmOwnedSubagent(summary)) {
       throw new SokamiError(SubagentErrorCode.notFound, `Subagent session "${sessionId}" not found`);
     }
-    await this.deps.sessions.stopTurn(sessionId);
+    const receipt = await this.deps.sessions.stopExecutionSet(new Set([sessionId]));
+    if (
+      receipt.status !== "settled" ||
+      receipt.results.some((r) => r.state === "failed" || r.state === "unconfirmed") ||
+      this.isSessionRunning(sessionId) ||
+      this.deps.sessions.getSummary(sessionId)?.lastTurn?.status === "running"
+    ) {
+      throw new SokamiError(SubagentErrorCode.stopUnconfirmed, "Subagent exit not confirmed", {
+        details: { sessionId, operationId: receipt.operationId },
+      });
+    }
     if (summary.parentSessionId !== undefined) {
       this.deps.getRpc()?.notifyOrigin("local", "subagents/updated", { parentSessionId: summary.parentSessionId });
     }
   }
 
-  async stopAllSubagents(
-    parentSessionId: SessionId,
-    stop: (scope: ReadonlySet<SessionId>) => ReturnType<SessionService["stopExecutionSet"]>,
-  ) {
+  async stopAllSubagents(parentSessionId: SessionId) {
     const active = this.collectDescendantSubagents(parentSessionId);
-    const receipt = await stop(new Set(active.map((s) => s.id)));
+    const receipt = await this.deps.sessions.stopExecutionSet(new Set(active.map((s) => s.id)));
     const affectedParents = new Set<SessionId>([parentSessionId]);
     for (const s of active) {
       if (s.parentSessionId !== undefined) affectedParents.add(s.parentSessionId);
@@ -1290,7 +1298,7 @@ export class SubagentService extends Service {
       },
       {
         name: "stop_agent",
-        description: "Gracefully interrupt a running subagent's current turn.",
+        description: "Stop a subagent's current turn, compaction and background jobs, then confirm their exit.",
         parameters: {
           type: "object",
           additionalProperties: false,

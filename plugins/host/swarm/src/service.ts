@@ -23,8 +23,8 @@ import type { PermissionService } from "@sokami/host-permissions";
 import type { PermissionMode } from "@sokami/host-permissions/protocol";
 import type { HostActivitySummary } from "@sokami/host-platform/protocol";
 import type { RpcService } from "@sokami/host-rpc";
-import type { SessionService } from "@sokami/host-sessions";
-import type { SessionSummary, SessionWorktreeInfo } from "@sokami/host-sessions/protocol";
+import type { ExecutionTarget, SessionService } from "@sokami/host-sessions";
+import type { ExecutionStopReceipt, SessionSummary, SessionWorktreeInfo } from "@sokami/host-sessions/protocol";
 import type { SettingsService } from "@sokami/host-settings";
 import type { StorageService } from "@sokami/host-storage";
 import type { ToolDefinition, ToolResult, ToolScopeContext } from "@sokami/host-tools";
@@ -96,7 +96,14 @@ export interface SwarmServiceDeps {
   readonly storage: Pick<StorageService, "migrate" | "prepare" | "transaction">;
   readonly sessions: Pick<
     SessionService,
-    "getSummary" | "create" | "rename" | "setModel" | "stopTurn" | "appendContextMessage" | "startTurn"
+    | "getSummary"
+    | "create"
+    | "rename"
+    | "setModel"
+    | "stopTurn"
+    | "stopExecutionSet"
+    | "appendContextMessage"
+    | "startTurn"
   > &
     Partial<
       Pick<
@@ -1458,16 +1465,24 @@ export class SwarmService extends Service {
     return this.toMember(this.stmtGetMember.get(input.swarmId, targetName) as unknown as MemberRow);
   }
 
-  private async stopAndConfirm(sessionId: SessionId) {
-    const running = () =>
-      this.isSessionRunning(sessionId) || this.deps.sessions.getSummary(sessionId)?.lastTurn?.status === "running";
-    if (!running()) return;
-    await this.deps.sessions.stopTurn(sessionId);
-    if (running())
-      throw new SokamiError(SwarmErrorCode.memberBusy, "Worker exit not confirmed", { details: { sessionId } });
+  private exitConfirmed(sessionId: SessionId, receipt: ExecutionStopReceipt) {
+    return (
+      receipt.status === "settled" &&
+      !receipt.results.some((r) => r.sessionId === sessionId && (r.state === "failed" || r.state === "unconfirmed")) &&
+      !this.isSessionRunning(sessionId) &&
+      this.deps.sessions.getSummary(sessionId)?.lastTurn?.status !== "running"
+    );
   }
 
-  /** Stops a member's currently running turn without killing it (it stays revivable by `@mention`). */
+  private async stopAndConfirm(sessionId: SessionId) {
+    const receipt = await this.deps.sessions.stopExecutionSet(new Set([sessionId]));
+    if (!this.exitConfirmed(sessionId, receipt))
+      throw new SokamiError(SwarmErrorCode.memberBusy, "Member exit not confirmed", {
+        details: { sessionId, operationId: receipt.operationId },
+      });
+  }
+
+  /** Stop only the captured executions. A later mention can wake this member again. */
   async stopMember(input: {
     readonly swarmId: SwarmId;
     readonly name: string;
@@ -1490,13 +1505,7 @@ export class SwarmService extends Service {
     }
     if (row.state === "killed") return this.toMember(row);
     const sessionId = row.session_id as SessionId;
-    this.enterKill(sessionId);
-    try {
-      this.clearPendingDelivery(sessionId);
-      await this.stopAndConfirm(sessionId);
-    } finally {
-      this.leaveKill(sessionId);
-    }
+    await this.stopAndConfirm(sessionId);
     if (this.disposed) return this.toMember(row);
     const liveRow = this.stmtGetMember.get(input.swarmId, targetName) as unknown as MemberRow | undefined;
     if (liveRow === undefined) {
@@ -1635,11 +1644,8 @@ export class SwarmService extends Service {
     }
   }
 
-  /** Closes the swarm team atomically FIRST, clears pending wakeups, then stops running workers concurrently. */
-  async closeSwarm(
-    swarmId: SwarmId,
-    options: { readonly stopRunning?: boolean; readonly callerName: string },
-  ): Promise<SwarmTeam> {
+  /** Close only after worker exits are confirmed. The coordinator keeps its own session and jobs. */
+  async closeSwarm(swarmId: SwarmId, options: { readonly callerName: string }): Promise<SwarmTeam> {
     if (options.callerName !== "user" && options.callerName !== "coordinator") {
       throw new SokamiError(SwarmErrorCode.forbidden, "Only the coordinator or user can close the swarm.");
     }
@@ -1651,23 +1657,19 @@ export class SwarmService extends Service {
     if (this.closingTeams.has(swarmId))
       throw new SokamiError(SwarmErrorCode.memberBusy, "Swarm shutdown is already in progress");
     const members = this.stmtListMembers.all(swarmId) as unknown as MemberRow[];
-    const targets = members.filter((m) => options.stopRunning !== false && m.role === "worker" && m.state !== "killed");
+    const targets = members.filter((m) => m.role === "worker" && m.state !== "killed");
     this.closingTeams.add(swarmId);
     for (const m of members) this.enterKill(m.session_id as SessionId);
     try {
-      for (const m of members) this.clearPendingDelivery(m.session_id as SessionId);
-      const results = await Promise.allSettled(targets.map((m) => this.stopAndConfirm(m.session_id as SessionId)));
+      // Cancel only the coordinator's team wakeup. Include worker wakeups in the same stop as their jobs.
+      this.clearPendingDelivery(teamRow.root_session_id as SessionId);
+      const receipt = await this.deps.sessions.stopExecutionSet(new Set(targets.map((m) => m.session_id as SessionId)));
       if (this.disposed) throw new SokamiError(SwarmErrorCode.memberBusy, "Swarm service stopped before confirmation");
       const failed: string[] = [];
       const time = this.now();
       this.deps.storage.transaction(() => {
-        for (const [index, m] of targets.entries()) {
-          const sid = m.session_id as SessionId;
-          if (
-            results[index]?.status !== "fulfilled" ||
-            this.isSessionRunning(sid) ||
-            this.deps.sessions.getSummary(sid)?.lastTurn?.status === "running"
-          ) {
+        for (const m of targets) {
+          if (!this.exitConfirmed(m.session_id as SessionId, receipt)) {
             failed.push(m.name);
             continue;
           }
@@ -1678,7 +1680,7 @@ export class SwarmService extends Service {
       this.emitUpdated(swarmId, teamRow.root_session_id as SessionId);
       if (failed.length)
         throw new SokamiError(SwarmErrorCode.memberBusy, `Worker exit not confirmed: ${failed.join(", ")}`, {
-          details: { swarmId, failed },
+          details: { swarmId, failed, operationId: receipt.operationId },
         });
       return this.toTeam(this.requireTeam(swarmId));
     } finally {
@@ -1948,21 +1950,82 @@ export class SwarmService extends Service {
     return { message: inserted, woken };
   }
 
+  /** Capture the high-water mark, never the mutable length of a coalescing batch. */
+  pendingExecutions(): ExecutionTarget[] {
+    const targets: ExecutionTarget[] = [];
+    for (const [sessionId, pending] of this.pendingDeliveries) {
+      const through = pending.messages.at(-1)?.seq;
+      if (through === undefined) continue;
+      const { swarmId, memberName } = pending;
+      targets.push({
+        sessionId,
+        kind: "job",
+        id: `swarm-wakeup/${swarmId}/${sessionId}/${through}`,
+        stop: async () => {
+          const current = this.pendingDeliveries.get(sessionId);
+          if (!current || current.swarmId !== swarmId || current.memberName !== memberName) return false;
+          const remaining = current.messages.filter((message) => message.seq > through);
+          if (remaining.length === current.messages.length) return false;
+          this.advanceOutbox(sessionId, current, remaining, true);
+          this.emitUpdated(swarmId, this.requireTeam(swarmId).root_session_id as SessionId);
+          return true;
+        },
+      });
+    }
+    return targets;
+  }
+
+  /** Both delivery and cancellation consume a prefix. Commit it before releasing the in-memory job. */
+  private advanceOutbox(
+    sessionId: SessionId,
+    pending: PendingDelivery,
+    remaining: SwarmMessage[],
+    stopped: boolean,
+  ): void {
+    const { swarmId, memberName } = pending;
+    const from = remaining[0]?.seq;
+    const to = remaining.at(-1)?.seq;
+    const now = this.now();
+    this.deps.storage.transaction(() => {
+      this.stmtDeleteOutbox.run(sessionId);
+      if (from !== undefined && to !== undefined) {
+        this.stmtUpsertOutbox.run(sessionId, swarmId, memberName, from - 1, from, to, null, 0, now);
+      }
+      if (stopped && !this.isKilling(sessionId)) this.stmtUpdateMemberState.run("stopped", now, swarmId, memberName);
+    });
+    if (remaining.length === 0) {
+      this.forgetPendingDelivery(sessionId);
+      return;
+    }
+    this.pendingDeliveries.set(sessionId, {
+      swarmId,
+      memberName,
+      messages: remaining,
+      firstQueuedAt: now,
+      compactionSince: null,
+      retries: 0,
+    });
+    this.scheduleDeliveryFlush(sessionId, this.coalesceMs);
+  }
+
   private clearPendingDelivery(sessionId: SessionId): void {
+    this.stmtDeleteOutbox.run(sessionId);
+    this.forgetPendingDelivery(sessionId);
+  }
+
+  private forgetPendingDelivery(sessionId: SessionId): void {
     const timer = this.deliveryTimers.get(sessionId);
     if (timer !== undefined) {
       clearTimeout(timer);
       this.deliveryTimers.delete(sessionId);
     }
-    this.stmtDeleteOutbox.run(sessionId);
     const deleted = this.pendingDeliveries.delete(sessionId);
     if (deleted) this.notifyActivity();
   }
 
   private dropDeliveryWithNotice(sessionId: SessionId, pending: PendingDelivery, reason: string): void {
-    this.stmtDeleteOutbox.run(sessionId);
-    this.pendingDeliveries.delete(sessionId);
-    this.notifyActivity();
+    if (this.pendingDeliveries.get(sessionId) !== pending) return;
+    this.clearPendingDelivery(sessionId);
     if (this.disposed) return;
     try {
       const tRow = this.stmtGetTeamById.get(pending.swarmId) as unknown as TeamRow | undefined;
@@ -2055,26 +2118,21 @@ export class SwarmService extends Service {
     const prev = this.deliveryTimers.get(sessionId);
     if (prev !== undefined) clearTimeout(prev);
     const timer = setTimeout(() => {
+      if (this.deliveryTimers.get(sessionId) !== timer) return;
       this.deliveryTimers.delete(sessionId);
+      const pending = this.pendingDeliveries.get(sessionId);
       try {
         this.flushDelivery(sessionId);
       } catch (error) {
         this.ctx.logger.warn("swarm delivery flush crashed unexpectedly", { sessionId, error });
-        this.stmtDeleteOutbox.run(sessionId);
-        if (this.pendingDeliveries.delete(sessionId)) this.notifyActivity();
+        if (this.pendingDeliveries.get(sessionId) === pending) this.clearPendingDelivery(sessionId);
       }
     }, delayMs);
     timer.unref?.();
     this.deliveryTimers.set(sessionId, timer);
   }
 
-  private takeBoundedBatch(
-    messages: SwarmMessage[],
-    introHeader?: string,
-  ): {
-    readonly batch: SwarmMessage[];
-    readonly overflow: SwarmMessage[];
-  } {
+  private takeBoundedBatch(messages: SwarmMessage[], introHeader?: string): SwarmMessage[] {
     const baseLen = (introHeader?.length ?? 0) + 512;
     let total = baseLen;
     const batch: SwarmMessage[] = [];
@@ -2083,12 +2141,12 @@ export class SwarmService extends Service {
       if (m === undefined) continue;
       const itemLen = m.body.length + 64;
       if (batch.length > 0 && total + itemLen > MAX_DELIVERY_CHARS) {
-        return { batch, overflow: messages.slice(i) };
+        break;
       }
       batch.push(m);
       total += itemLen;
     }
-    return { batch, overflow: [] };
+    return batch;
   }
 
   private flushDelivery(sessionId: SessionId): void {
@@ -2117,42 +2175,12 @@ export class SwarmService extends Service {
       return;
     }
 
-    const { batch, overflow } = this.takeBoundedBatch(pending.messages, pending.introHeader);
+    const batch = this.takeBoundedBatch(pending.messages, pending.introHeader);
     const text = this.formatDeliveryBlock(pending.swarmId, pending.memberName, batch, pending.introHeader);
 
     const finalizeDelivered = (): void => {
-      if (overflow.length > 0) {
-        const nowTs = this.now();
-        this.pendingDeliveries.set(sessionId, {
-          swarmId: pending.swarmId,
-          memberName: pending.memberName,
-          messages: overflow,
-          firstQueuedAt: nowTs,
-          compactionSince: null,
-          retries: 0,
-        });
-        const fromSeq = overflow[0]?.seq ?? 0;
-        const toSeq = overflow[overflow.length - 1]?.seq ?? fromSeq;
-        this.deps.storage.transaction(() => {
-          this.stmtDeleteOutbox.run(sessionId);
-          this.stmtUpsertOutbox.run(
-            sessionId,
-            pending.swarmId,
-            pending.memberName,
-            Math.max(0, fromSeq - 1),
-            fromSeq,
-            toSeq,
-            null,
-            0,
-            nowTs,
-          );
-        });
-        this.scheduleDeliveryFlush(sessionId, this.coalesceMs);
-      } else {
-        this.stmtDeleteOutbox.run(sessionId);
-        this.pendingDeliveries.delete(sessionId);
-        this.notifyActivity();
-      }
+      if (this.pendingDeliveries.get(sessionId) !== pending) return;
+      this.advanceOutbox(sessionId, pending, pending.messages.slice(batch.length), false);
     };
 
     if (this.isSessionRunning(sessionId)) {
@@ -2229,6 +2257,7 @@ export class SwarmService extends Service {
       }
     }
 
+    if (this.pendingDeliveries.get(sessionId) !== pending) return;
     pending.retries += 1;
     if (pending.retries >= MAX_DELIVERY_RETRIES) {
       this.ctx.logger.warn("dropping swarm wakeup after max retries", {
@@ -2726,6 +2755,7 @@ export class SwarmService extends Service {
       const members = (this.stmtListMembers.all(swarmId) as unknown as MemberRow[]).map((r) => this.toMember(r));
       const livingWorkers = members.filter((m) => m.role === "worker" && m.state !== "killed");
       if (livingWorkers.length === 0) continue;
+      if (members.some((m) => m.role === "coordinator" && m.state === "stopped")) continue;
 
       // Never auto-wake if any member OR nested child subagent is awaiting manual user approval/clarification/plan.
       const memberSessionSet = new Set<SessionId>(members.map((m) => m.sessionId));
@@ -2858,7 +2888,8 @@ export class SwarmService extends Service {
       description:
         "Manage a persistent multi-agent Swarm team sharing a message board and task board. " +
         "Actions: `title`, `status`, `models`, `add` (supports `workspace: 'inherit'|'share'|'branch'|'worktree'`, `fork`, `n`, `tasks` sharding), " +
-        "`model` (live-switch an idle member's model keeping its history; requires `name`), `stop` (requires `name`, cannot self-stop), `integrate` (coordinator merges/squashes a worker's worktree branch before kill), `kill`, `close`.",
+        "`model` (live-switch an idle member's model keeping its history; requires `name`), `stop` (stop another member's turn, jobs and queued wakeups by `name`; later mentions can wake them), " +
+        "`integrate` (coordinator merges/squashes a worker's worktree branch before kill), `kill`, `close` (stop workers and their jobs, cancel team wakeups, keep the coordinator session).",
       parameters: {
         type: "object",
         required: ["action"],
@@ -3112,7 +3143,7 @@ export class SwarmService extends Service {
           }
           const caller = resolveCaller(execCtx.sessionId, false, true);
           if (caller === null) return toolErr("No active Swarm team for this session.");
-          await this.closeSwarm(caller.team.id, { callerName: caller.member.name, stopRunning: true });
+          await this.closeSwarm(caller.team.id, { callerName: caller.member.name });
           return { content: [{ type: "text", text: `Closed Swarm "${caller.team.title}".` }], isError: false };
         } catch (err) {
           return toolErr(err instanceof Error ? err.message : String(err));

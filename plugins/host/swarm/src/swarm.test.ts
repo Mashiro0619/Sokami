@@ -45,7 +45,7 @@ function makeHarness(
     startTime?: number;
     rootWorktreePath?: string;
     failWorktreeAtCall?: number;
-    stop?: (id: SessionId) => "fail" | "pending" | "exit";
+    stop?: (id: SessionId) => "fail" | "pending" | "jobFailed" | "exit";
     settings?: Record<string, unknown>;
   } = {},
 ) {
@@ -181,12 +181,21 @@ function makeHarness(
         sessionsMap.set(id, next);
         return next;
       },
-      stopTurn: (id: SessionId) => {
-        const status = options.stop?.(id);
-        if (status === "fail") throw new Error("stop rejected");
-        if (status === "pending") return Promise.resolve();
+      stopTurn: async (id: SessionId) => {
         running.delete(id);
-        return Promise.resolve();
+      },
+      stopExecutionSet: async (scope: ReadonlySet<SessionId>) => {
+        const results = [];
+        for (const id of scope) {
+          const status = options.stop?.(id);
+          if (status === "fail") results.push({ sessionId: id, kind: "turn", id: "turn", state: "failed" });
+          else if (status !== "pending") running.delete(id);
+          if (status === "jobFailed") results.push({ sessionId: id, kind: "job", id: "shell", state: "failed" });
+        }
+        for (const target of service.pendingExecutions()) {
+          if (scope.has(target.sessionId)) await target.stop();
+        }
+        return { operationId: "test", status: "settled", results };
       },
       appendContextMessage: (id: SessionId, item: { text: string }) => {
         wakeups.push({ sessionId: id, text: item.text, mode: "live" });
@@ -511,6 +520,104 @@ describe("@sokami/host-swarm service", () => {
     }
   });
 
+  it("stops pending-only wakeups before the interrupted turn flush without erasing board messages or later mentions", async () => {
+    const h = makeHarness();
+    try {
+      const swarmId = h.service.ensureTeam(h.rootId, "Stop").team.id;
+      const post = (body: string) => h.service.postMessage({ swarmId, senderName: "user", senderKind: "user", body });
+      const old = post("@coordinator old");
+      const [job] = h.service.pendingExecutions();
+      assert.ok(job && job.sessionId === h.rootId && job.kind === "job");
+      assert.equal(h.running.size, 0);
+      h.service.handleTurnCompleted(h.rootId, "interrupted");
+      assert.equal(await job.stop(), true);
+      assert.equal(h.service.pendingExecutions().length, 0);
+      assert.equal(h.storage.prepare("SELECT * FROM swarm_delivery_outbox").all().length, 0);
+      assert.ok(h.service.buildSnapshot(swarmId).messages.some((m) => m.id === old.message.id));
+      await new Promise((r) => setTimeout(r, 35));
+      assert.equal(h.wakeups.length, 0);
+      post("@coordinator new");
+      assert.equal(await job.stop(), false);
+      await new Promise((r) => setTimeout(r, 35));
+      assert.equal(h.wakeups.length, 1);
+      assert.match(h.wakeups[0]?.text ?? "", /@coordinator new/);
+      assert.doesNotMatch(h.wakeups[0]?.text ?? "", /@coordinator old/);
+    } finally {
+      h.close();
+    }
+  });
+
+  it("allows a new mention during stop confirmation and skips watchdog nudges until explicitly woken", async () => {
+    const h = makeHarness();
+    try {
+      const swarmId = h.service.ensureTeam(h.rootId, "Stop").team.id;
+      const [worker] = await h.service.addMembers({
+        swarmId,
+        addedBy: "coordinator",
+        callerSessionId: h.rootId,
+        name: "builder",
+        brief: "Build",
+      });
+      assert.ok(worker);
+      h.service.createTask({ swarmId, title: "Open task", createdBy: "coordinator" });
+      const post = (body: string) => h.service.postMessage({ swarmId, senderName: "user", senderKind: "user", body });
+      post("@coordinator pause");
+      const stop = () => h.service.stopMember({ swarmId, callerName: "user", name: "coordinator" });
+      await stop();
+      await new Promise((r) => setTimeout(r, 35));
+      h.running.delete(worker.sessionId);
+      h.service.handleTurnCompleted(worker.sessionId, "completed");
+      h.advance(200_000);
+      assert.equal(h.service.runWatchdogTick(), 0);
+      post("@coordinator cancel");
+      const stopping = stop();
+      assert.deepEqual(post("@coordinator resume").woken, ["coordinator"]);
+      await stopping;
+      await new Promise((r) => setTimeout(r, 35));
+      const deliveries = h.wakeups.filter((w) => w.sessionId === h.rootId);
+      assert.equal(deliveries.length, 1);
+      assert.match(deliveries[0]?.text ?? "", /@coordinator resume/);
+      assert.doesNotMatch(deliveries[0]?.text ?? "", /@coordinator (pause|cancel)/);
+    } finally {
+      h.close();
+    }
+  });
+
+  it("checks idle worker jobs before closing and leaves the coordinator running", async () => {
+    let jobFailed = true;
+    const stopped: SessionId[] = [];
+    const h = makeHarness({
+      stop: (id) => {
+        stopped.push(id);
+        return jobFailed ? "jobFailed" : "exit";
+      },
+    });
+    try {
+      const swarmId = h.service.ensureTeam(h.rootId, "Stop").team.id;
+      const [worker] = await h.service.addMembers({
+        swarmId,
+        addedBy: "coordinator",
+        callerSessionId: h.rootId,
+        name: "builder",
+        brief: "Build",
+      });
+      assert.ok(worker);
+      h.service.postMessage({ swarmId, senderName: "user", senderKind: "user", body: "@coordinator update" });
+      h.running.add(h.rootId);
+      await assert.rejects(h.service.closeSwarm(swarmId, { callerName: "user" }), { code: "swarm.member_busy" });
+      assert.equal(h.service.buildSnapshot(swarmId).team.status, "active");
+      assert.equal(h.service.pendingExecutions().length, 0);
+      jobFailed = false;
+      assert.equal((await h.service.closeSwarm(swarmId, { callerName: "user" })).status, "closed");
+      assert.deepEqual(stopped, [worker.sessionId, worker.sessionId]);
+      assert.ok(h.running.has(h.rootId));
+      await new Promise((r) => setTimeout(r, 35));
+      assert.equal(h.wakeups.length, 0);
+    } finally {
+      h.close();
+    }
+  });
+
   it("keeps the team retryable when a worker rejects stopping or still runs after its reply", async () => {
     const pending = new Set<SessionId>();
     const failed = new Set<SessionId>();
@@ -533,7 +640,9 @@ describe("@sokami/host-swarm service", () => {
       await assert.rejects(h.service.stopMember({ swarmId, name: a.name, callerName: "user" }), {
         code: "swarm.member_busy",
       });
-      await assert.rejects(h.service.killMember({ swarmId, name: b.name, callerName: "user" }), /stop rejected/);
+      await assert.rejects(h.service.killMember({ swarmId, name: b.name, callerName: "user" }), {
+        code: "swarm.member_busy",
+      });
       await assert.rejects(h.service.closeSwarm(swarmId, { callerName: "user" }), { code: "swarm.member_busy" });
       const partial = h.service.buildSnapshot(swarmId);
       assert.equal(partial.team.status, "active");
@@ -732,6 +841,9 @@ describe("@sokami/host-swarm service", () => {
       });
       assert.ok(worker !== undefined);
 
+      // A stop captured before the new post must not consume it, even if both share one outbox row.
+      const [initial] = h.service.pendingExecutions();
+      assert.ok(initial);
       // Idempotent `requestId` prevents duplicate posts.
       const first = h.service.postMessage({
         swarmId: snap.team.id,
@@ -755,6 +867,8 @@ describe("@sokami/host-swarm service", () => {
       assert.equal(dup.message.channel, "build");
       assert.equal(dup.message.threadId, "thr-1");
       assert.deepEqual(dup.woken, []);
+      assert.equal(await initial.stop(), true);
+      assert.equal(await initial.stop(), false);
 
       // Simulate crash/restart BEFORE the coalesced timer fires by disposing immediately (leaving SQLite outbox row intact!).
       const outboxBefore = h.storage.prepare("SELECT * FROM swarm_delivery_outbox").all() as unknown as Array<{
@@ -783,6 +897,7 @@ describe("@sokami/host-swarm service", () => {
             throw new Error("unused");
           },
           stopTurn: async () => {},
+          stopExecutionSet: async () => ({ operationId: "test", status: "settled", results: [] }),
           appendContextMessage: () => {},
           startTurn: (id, input) => {
             replayedWakeups.push({ sessionId: id, text: input.text });
@@ -818,6 +933,7 @@ describe("@sokami/host-swarm service", () => {
       try {
         await new Promise((r) => setTimeout(r, 80));
         assert.ok(replayedWakeups.some((w) => w.sessionId === worker.sessionId && w.text.includes("check channel")));
+        assert.ok(replayedWakeups.every((w) => !w.text.includes("Build module")));
         const outboxAfter = h.storage.prepare("SELECT * FROM swarm_delivery_outbox").all();
         assert.equal(outboxAfter.length, 0);
 
