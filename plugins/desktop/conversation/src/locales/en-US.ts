@@ -118,6 +118,8 @@ export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"conversation
   "conversation.user.editSteerHint":
     "Fork before this follow-up, keeping earlier results. Later steps run again in the same workspace.",
   "conversation.user.attachmentPaste": { one: "Large paste ({count} line)", other: "Large paste ({count} lines)" },
+  "conversation.user.recheck": "Recheck",
+  "conversation.user.recheckAttachment": "Recheck {name}",
   "conversation.user.attachmentRemove": "Remove attachment",
   "conversation.user.pasteLoading": "Loading pasted content…",
   "conversation.user.pasteLoadFailed": "Could not read pasted content.",
@@ -127,7 +129,7 @@ export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"conversation
   "conversation.user.lightboxClose": "Close image preview",
   "conversation.user.lightboxPrev": "Previous image",
   "conversation.user.lightboxNext": "Next image",
-  "conversation.user.lightboxFailed": "Could not load full image (cleaned up or disconnected).",
+  "conversation.user.lightboxFailed": "Could not load the full image.",
   "conversation.tools.groupReadOnly": { one: "{count} read-only step", other: "{count} read-only steps" },
   "conversation.tools.groupReadFiles": "Files read ({files})",
   "conversation.tools.groupMixed": "Files read ({files}) · Searches ({searches})",

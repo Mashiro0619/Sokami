@@ -63,13 +63,13 @@ const FOLDED_HEIGHT = 312;
 
 function UserImageThumbnail({
   attachment,
-  unavailableAtFork,
+  recheckLabel,
   onReadImageDataUrl,
   onOpenLightbox,
   altFallback,
 }: {
   attachment: UserAttachment;
-  unavailableAtFork: boolean;
+  recheckLabel: string | undefined;
   onReadImageDataUrl(resourceId: ResourceId, maxDimension?: number): Promise<string | null>;
   onOpenLightbox(resourceId: ResourceId, label: string): void;
   altFallback: string;
@@ -78,7 +78,7 @@ function UserImageThumbnail({
   const target = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const node = target.current;
-    if (!node || unavailableAtFork) return;
+    if (!node || recheckLabel !== undefined) return;
     let active = true;
     const release = whenNearViewport(node, () => {
       void onReadImageDataUrl(attachment.resourceId, 240).then((url) => {
@@ -89,7 +89,7 @@ function UserImageThumbnail({
       active = false;
       release();
     };
-  }, [attachment.resourceId, onReadImageDataUrl, unavailableAtFork]);
+  }, [attachment.resourceId, onReadImageDataUrl, recheckLabel]);
 
   const label = attachment.filename ?? altFallback;
   return (
@@ -97,8 +97,86 @@ function UserImageThumbnail({
       <AttachmentMedia variant={src !== null ? "image" : "icon"}>
         {src !== null ? <img src={src} alt={label} /> : <ImageIcon />}
       </AttachmentMedia>
-      <AttachmentTrigger aria-label={label} onClick={() => onOpenLightbox(attachment.resourceId, label)} />
+      {recheckLabel !== undefined ? <span className="text-center text-xs">{recheckLabel}</span> : null}
+      <AttachmentTrigger
+        aria-label={recheckLabel ? `${recheckLabel} ${label}` : label}
+        onClick={() => onOpenLightbox(attachment.resourceId, label)}
+      />
     </Attachment>
+  );
+}
+
+function PastePreview({
+  attachment,
+  t,
+  onReadResourceText,
+  onCopy,
+  retryLabel,
+  onRetry,
+}: Pick<UserItemProps, "t" | "onReadResourceText" | "onCopy"> & {
+  attachment: UserAttachment;
+  retryLabel: string;
+  onRetry(): void;
+}) {
+  const [copyingPaste, setCopyingPaste] = useState(false);
+  const preview = useTextPreview(attachment, onReadResourceText, 32 * 1024);
+  const copyPaste = async (): Promise<boolean> => {
+    if (copyingPaste || typeof preview !== "object") return false;
+    if (preview.shownBytes === preview.totalBytes) return onCopy(preview.text);
+    setCopyingPaste(true);
+    try {
+      const full = await readTextPages(attachment, onReadResourceText);
+      if (!full) {
+        toast.error(t("conversation.user.pasteLoadFailed"));
+        return false;
+      }
+      return await onCopy(full.text);
+    } finally {
+      setCopyingPaste(false);
+    }
+  };
+
+  return (
+    <CodeBlock size="sm" variant={preview === "error" ? "destructive" : "default"} className="max-w-lg text-left">
+      {typeof preview === "object" ? (
+        <>
+          {preview.text !== "" ? (
+            <CodeBlockActions>
+              <CodeBlockCopyButton
+                value={preview.text}
+                disabled={copyingPaste}
+                disabledLabel={t("conversation.user.pasteLoading")}
+                copyLabel={t("conversation.user.copyPaste")}
+                copiedLabel={t("conversation.status.copied")}
+                onCopyText={copyPaste}
+              />
+            </CodeBlockActions>
+          ) : null}
+          <CodeBlockContent wrap className="max-h-56">
+            {preview.text}
+          </CodeBlockContent>
+          {preview.shownBytes < preview.totalBytes ? (
+            <CodeBlockFooter className="border-t border-border/60 text-xs text-muted-foreground">
+              {t("conversation.user.pasteTruncated", { shown: preview.shownBytes, total: preview.totalBytes })}
+            </CodeBlockFooter>
+          ) : null}
+        </>
+      ) : preview === "error" ? (
+        <div className="flex flex-wrap items-center gap-2 px-2.5 py-2 text-xs">
+          <span role="alert" className="text-destructive">
+            {t("conversation.user.pasteLoadFailed")}
+          </span>
+          <Button type="button" variant="outline" size="xs" onClick={onRetry}>
+            {retryLabel}
+          </Button>
+        </div>
+      ) : (
+        <div className="flex items-center gap-1.5 px-2.5 py-2 text-xs text-muted-foreground">
+          <Spinner className="size-3.5" />
+          <span>{t("conversation.user.pasteLoading")}</span>
+        </div>
+      )}
+    </CodeBlock>
   );
 }
 
@@ -145,7 +223,7 @@ export function UserMessage({
   useTurnPin(turn.id, editing || lightbox !== null || editSubmitting);
   const lightboxSeqRef = useRef(0);
   const [expandedPasteId, setExpandedPasteId] = useState<ResourceId | null>(null);
-  const [copyingPaste, setCopyingPaste] = useState(false);
+  const [pasteAttempt, setPasteAttempt] = useState(0);
   const text = useRef<HTMLDivElement>(null);
   const editTextarea = useRef<HTMLTextAreaElement>(null);
   const place = useStayInPlace<HTMLButtonElement>(open);
@@ -172,7 +250,6 @@ export function UserMessage({
     expandedPasteId === null
       ? undefined
       : attachments.find((a) => a.resourceId === expandedPasteId && a.kind === "paste");
-  const preview = useTextPreview(expandedPaste, onReadResourceText, 32 * 1024);
   if (item.type !== "userMessage") return null;
   const editLabel = t("conversation.user.edit");
   const rewriteLabel = t("conversation.user.rewrite");
@@ -224,22 +301,6 @@ export function UserMessage({
     }
   };
 
-  const copyPaste = async (): Promise<boolean> => {
-    if (!expandedPaste || copyingPaste || typeof preview !== "object") return false;
-    if (preview.shownBytes === preview.totalBytes) return onCopy(preview.text);
-    setCopyingPaste(true);
-    try {
-      const full = await readTextPages(expandedPaste, onReadResourceText);
-      if (!full) {
-        toast.error(t("conversation.user.pasteLoadFailed"));
-        return false;
-      }
-      return await onCopy(full.text);
-    } finally {
-      setCopyingPaste(false);
-    }
-  };
-
   const contextMenuContent = (
     <ContextMenuContent className="w-auto min-w-44">
       {selection === "" ? null : (
@@ -277,6 +338,13 @@ export function UserMessage({
   );
 
   const unavailable = item.missingResourceIds;
+  const recheck = t("conversation.user.recheck");
+  const pasteLabel = (att: UserAttachment) => {
+    const name = t("conversation.user.attachmentPaste", { count: att.lineCount ?? 0 });
+    return unavailable?.includes(att.resourceId) && expandedPasteId !== att.resourceId
+      ? t("conversation.user.recheckAttachment", { name })
+      : name;
+  };
   const attachmentStrip =
     attachments.length > 0 && !editing ? (
       <div className="mb-1.5 flex max-w-[85%] flex-col items-end gap-2">
@@ -286,7 +354,7 @@ export function UserMessage({
               <UserImageThumbnail
                 key={att.resourceId}
                 attachment={att}
-                unavailableAtFork={unavailable?.includes(att.resourceId) ?? false}
+                recheckLabel={unavailable?.includes(att.resourceId) ? recheck : undefined}
                 onReadImageDataUrl={onReadImageDataUrl}
                 altFallback={t("conversation.user.imageAlt")}
                 onOpenLightbox={(resourceId, label) => {
@@ -300,13 +368,11 @@ export function UserMessage({
                   <ClipboardPaste />
                 </AttachmentMedia>
                 <AttachmentContent>
-                  <AttachmentTitle>
-                    {t("conversation.user.attachmentPaste", { count: att.lineCount ?? 0 })}
-                  </AttachmentTitle>
+                  <AttachmentTitle>{pasteLabel(att)}</AttachmentTitle>
                 </AttachmentContent>
                 <AttachmentTrigger
                   aria-expanded={expandedPasteId === att.resourceId}
-                  aria-label={t("conversation.user.attachmentPaste", { count: att.lineCount ?? 0 })}
+                  aria-label={pasteLabel(att)}
                   onClick={() => setExpandedPasteId(expandedPasteId === att.resourceId ? null : att.resourceId)}
                 />
               </Attachment>
@@ -330,44 +396,17 @@ export function UserMessage({
           </span>
         ) : null}
         {expandedPaste ? (
-          <CodeBlock
-            size="sm"
-            key={expandedPaste.resourceId}
-            variant={preview === "error" ? "destructive" : "default"}
-            className="max-w-lg text-left"
-          >
-            {typeof preview === "object" ? (
-              <>
-                {preview.text !== "" ? (
-                  <CodeBlockActions>
-                    <CodeBlockCopyButton
-                      value={preview.text}
-                      disabled={copyingPaste}
-                      disabledLabel={t("conversation.user.pasteLoading")}
-                      copyLabel={t("conversation.user.copyPaste")}
-                      copiedLabel={t("conversation.status.copied")}
-                      onCopyText={copyPaste}
-                    />
-                  </CodeBlockActions>
-                ) : null}
-                <CodeBlockContent wrap className="max-h-56">
-                  {preview.text}
-                </CodeBlockContent>
-                {preview.shownBytes < preview.totalBytes ? (
-                  <CodeBlockFooter className="border-t border-border/60 text-xs text-muted-foreground">
-                    {t("conversation.user.pasteTruncated", { shown: preview.shownBytes, total: preview.totalBytes })}
-                  </CodeBlockFooter>
-                ) : null}
-              </>
-            ) : preview === "error" ? (
-              <p className="px-2.5 py-2 text-xs text-destructive">{t("conversation.user.pasteLoadFailed")}</p>
-            ) : (
-              <div className="flex items-center gap-1.5 px-2.5 py-2 text-xs text-muted-foreground">
-                <Spinner className="size-3.5" />
-                <span>{t("conversation.user.pasteLoading")}</span>
-              </div>
-            )}
-          </CodeBlock>
+          <PastePreview
+            key={`${expandedPaste.resourceId}:${pasteAttempt}`}
+            attachment={expandedPaste}
+            t={t}
+            onReadResourceText={onReadResourceText}
+            onCopy={onCopy}
+            retryLabel={
+              unavailable?.includes(expandedPaste.resourceId) ? recheck : t("conversation.transcript.retryLoad")
+            }
+            onRetry={() => setPasteAttempt((attempt) => attempt + 1)}
+          />
         ) : null}
       </div>
     ) : null;
@@ -523,6 +562,7 @@ export function UserMessage({
         <ImageLightboxDialog
           lightbox={lightbox}
           images={attachments.filter((att) => att.kind === "image")}
+          unavailable={unavailable}
           onReadImageDataUrl={onReadImageDataUrl}
           onClose={() => setLightbox(null)}
           fallbackAlt={t("conversation.user.imageAlt")}
@@ -530,7 +570,7 @@ export function UserMessage({
           prevLabel={t("conversation.user.lightboxPrev")}
           nextLabel={t("conversation.user.lightboxNext")}
           failedLabel={t("conversation.user.lightboxFailed")}
-          retryLabel={t("conversation.transcript.retryLoad")}
+          retryLabel={(id) => (unavailable?.includes(id) ? recheck : t("conversation.transcript.retryLoad"))}
         />
 
         {rewrite.error === null ? null : (
@@ -667,6 +707,7 @@ const LIGHTBOX_INTERACTIVE_SELECTOR =
 function ImageLightboxDialog({
   lightbox,
   images,
+  unavailable,
   onReadImageDataUrl,
   onClose,
   fallbackAlt,
@@ -682,6 +723,7 @@ function ImageLightboxDialog({
     readonly openSeq: number;
   } | null;
   readonly images: readonly UserAttachment[];
+  readonly unavailable: readonly ResourceId[] | undefined;
   readonly onReadImageDataUrl: (resourceId: ResourceId, maxDimension?: number) => Promise<string | null>;
   readonly onClose: () => void;
   readonly fallbackAlt: string;
@@ -689,7 +731,7 @@ function ImageLightboxDialog({
   readonly prevLabel: string;
   readonly nextLabel: string;
   readonly failedLabel: string;
-  readonly retryLabel: string;
+  readonly retryLabel: (resourceId: ResourceId) => string;
 }) {
   // Retain last open snapshot during the Dialog exit transition so closing never flashes a spinner.
   const [snapshot, setSnapshot] = useState(lightbox);
@@ -790,10 +832,13 @@ function ImageLightboxDialog({
                   <LightboxSlideImage
                     resourceId={att.resourceId}
                     label={att.filename ?? fallbackAlt}
-                    active={Math.abs(index - currentIndex) <= 1}
+                    active={
+                      index === currentIndex ||
+                      (!unavailable?.includes(att.resourceId) && Math.abs(index - currentIndex) === 1)
+                    }
                     onReadImageDataUrl={onReadImageDataUrl}
                     failedLabel={failedLabel}
-                    retryLabel={retryLabel}
+                    retryLabel={retryLabel(att.resourceId)}
                   />
                 </CarouselItem>
               ))}
@@ -810,7 +855,7 @@ function ImageLightboxDialog({
             single
             onReadImageDataUrl={onReadImageDataUrl}
             failedLabel={failedLabel}
-            retryLabel={retryLabel}
+            retryLabel={retryLabel(activeLightbox.resourceId)}
           />
         ) : null}
       </DialogContent>
