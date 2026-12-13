@@ -217,6 +217,8 @@ export interface ToolCallItem {
   isError?: boolean;
   truncated?: boolean;
   resourceIds?: ResourceId[];
+  /** Exact archived output reference when the tool result recorded one. Other resources may be unrelated attachments. */
+  outputResourceId?: ResourceId;
   /** Historical snapshot of unavailable resources when this branch was created. */
   missingResourceIds?: ResourceId[];
   details?: JsonObject;

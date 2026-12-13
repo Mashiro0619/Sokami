@@ -158,6 +158,42 @@ test("the summary cannot start twice or without session.created", () => {
   assert.throws(() => foldSummary(log.sessionId, []), /no events/);
 });
 
+test("only the recorded archive reference identifies tool output, regardless of attachment order", () => {
+  const log = createLog();
+  const turn = addTurn(log, { text: "inspect" });
+  const output = newId("res");
+  const resourceIds = [newId("res"), output, newId("res")];
+  for (const callId of ["indexed", "legacy"]) {
+    const call = { itemId: newId("itm"), stepId: turn.stepId, callId, toolName: "grep" };
+    log.add({ type: "tool.call", turnId: turn.turnId, body: { ...call, arguments: {}, cwd: "." } });
+    log.add({
+      type: "tool.result",
+      turnId: turn.turnId,
+      body: {
+        ...call,
+        outcome: "completed",
+        isError: false,
+        durationMs: 2,
+        truncated: true,
+        content: [{ type: "text", text: "preview" }],
+        resourceIds,
+        missingResourceIds: [output],
+        ...(callId === "indexed"
+          ? { outputRef: { resourceId: output, handleId: `out_${"a".repeat(32)}`, sha256: "b".repeat(64) } }
+          : {}),
+      },
+    });
+  }
+  endTurn(log, turn, textOutput("ok"));
+  const calls = foldContent(log.sessionId, log.events).turns[0]?.items.filter((item) => item.type === "toolCall");
+  assert.deepEqual(
+    calls?.map((item) => item.outputResourceId),
+    [output, undefined],
+  );
+  assert.deepEqual(calls?.[0]?.missingResourceIds, [output]);
+  assert.deepEqual(calls?.[1]?.resourceIds, resourceIds);
+});
+
 test("a finished turn folds into the turn, the user message and the assistant message", () => {
   const log = createLog();
   const turn = addTurn(log, {

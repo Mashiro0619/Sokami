@@ -26,6 +26,8 @@ Hook 拦截的 Steer 或排队消息保留原 ID、正文、附件及 `blockedRe
 
 工具输出的 `tool.result.body.outputRef` 记录资源 ID、检索句柄和内容 SHA-256。资源同时列入 `resourceIds` 供分叉登记引用。事件内的模型预览保持原样，重建检索不会改写模型历史。
 
+`ToolCallItem.outputResourceId` 只投影事件显式记录的 `outputRef.resourceId`。旧投影和未建索引的输出可能只有 `resourceIds`，其中可含图片或计划附件。本机按需调用 [`resource/readToolOutput`](../resources/README.md#rpc-方法) 核对正文归属，保留既有分页缓存。
+
 普通分叉、从历史消息编辑或重试产生的分叉、子 Agent 分叉都只继承活动前缀。附件、工具输出和计划文档的资源关联与复制的事件、摘要及草稿在同一事务提交，关联写入失败会整体回滚，提交后才通知客户端。重发前先核对选中消息的附件可读，缺失时保留原会话，不创建空分支。
 
 分叉时找不到历史资源的元数据或原文件，仍保留消息和附件信息。只有受影响的 `user.message`、`tool.result`、`plan.proposed` 副本及相应的 `UserMessageItem`、`ToolCallItem`、`PlanProposalItem` 带 `missingResourceIds`。它记录分叉当时缺少的资源 ID，普通分页不再探测磁盘。模型保留文字、内联粘贴及工具预览，并在回放时注明相应的缺失。历史事件不随文件恢复而改写，再次分叉会重新核对。

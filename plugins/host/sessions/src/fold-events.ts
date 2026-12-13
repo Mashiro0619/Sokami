@@ -338,6 +338,7 @@ export function completedToolCallItem(item: ToolCallItem, event: EventOf<"tool.r
     durationMs: event.body.durationMs,
     ...(event.body.truncated === undefined ? {} : { truncated: event.body.truncated }),
     ...(event.body.resourceIds === undefined ? {} : { resourceIds: event.body.resourceIds }),
+    ...(event.body.outputRef && { outputResourceId: event.body.outputRef.resourceId }),
     ...(event.body.missingResourceIds && { missingResourceIds: event.body.missingResourceIds }),
     ...(event.body.details === undefined ? {} : { details: event.body.details }),
   };

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { newId } from "@sokami/contracts";
+import type { Translate } from "@sokami/desktop-i18n";
 import type { ToolCallItem } from "@sokami/host-sessions/protocol";
+import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import {
   extractGuardianReview,
@@ -34,6 +36,27 @@ function makeToolItem(toolName: string, change: Partial<ToolCallItem> = {}): Too
     ...change,
   };
 }
+
+it("inflects grep matches and distinct files independently, including zero and the single-file case", () => {
+  const en: Translate = (key, params) => {
+    const message = enUS[key as keyof typeof enUS];
+    assert.ok(message);
+    const raw = typeof message === "string" ? message : params?.count === 1 ? message.one : message.other;
+    assert.ok(raw);
+    return raw.replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name]));
+  };
+  const grep = (matchCount: number, fileCount: number) =>
+    makeToolItem("grep", { details: { pattern: "x", matchCount, fileCount } });
+  assert.equal(summarizeToolCall(grep(0, 0), en), "Search “x” · 0 hits (0 files)");
+  assert.equal(summarizeToolCall(grep(1, 1), en), "Search “x” · 1 hit (1 file)");
+  assert.equal(summarizeToolCall(grep(160, 1), en), "Search “x” · 160 hits (1 file)");
+  assert.equal(summarizeToolCall(grep(3, 2), en), "Search “x” · 3 hits (2 files)");
+  assert.equal(summarizeToolCall(grep(1, 1), t), "检索 “x” · 1 处命中（1 个文件）");
+  assert.equal(
+    summarizeToolCall(makeToolItem("read", { details: { path: "x", offset: 7, endLine: 7 } }), en),
+    "Read x · line 7",
+  );
+});
 
 describe("desktop-tools subagent summaries & wait_agents parsing", () => {
   it("formats human-readable Codex-style Chinese summaries for all subagent collaboration tools", () => {

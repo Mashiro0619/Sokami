@@ -3,7 +3,7 @@
 
 import type { Context } from "@deepseek-ai/cordis";
 import type { ItemId, SessionId } from "@sokami/contracts";
-// Type only: brings in `commands`, `composer`, `files`, `projects`, `sessions`, `conversation.item`, `composer.notice`, `resource/readText`, `shell/*`.
+// Type only: brings in `commands`, `composer`, `files`, `projects`, `sessions`, `conversation.item`, `composer.notice`, `resource/readToolOutput`, `shell/*`.
 import type {} from "@sokami/desktop-commands";
 import type {} from "@sokami/desktop-composer";
 import type {} from "@sokami/desktop-conversation";
@@ -230,10 +230,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           });
           return res.killed;
         },
-        onReadResourceText: async (resourceId) => {
-          const res = await host.request("resource/readText", { resourceId, maxBytes: 512 * 1024 });
-          return { text: res.text, truncated: res.truncated };
-        },
+        onReadToolOutput: (sessionId, resourceIds) =>
+          host.request("resource/readToolOutput", { sessionId, resourceIds, maxBytes: 512 * 1024 }),
         onOpenSession: (sessionId) => {
           void ctx.commands.run("sessions.open", { sessionId });
         },

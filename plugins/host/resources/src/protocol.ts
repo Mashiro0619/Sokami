@@ -49,6 +49,9 @@ export interface ImageVariantResult {
   resized: boolean;
 }
 
+type TextRange = { offsetBytes?: number; maxBytes?: number };
+type TextSlice = { text: string; totalBytes: number; truncated: boolean };
+
 declare module "@sokami/contracts" {
   interface Methods {
     "resource/uploadLimits": { params: Record<string, never>; result: UploadLimits };
@@ -63,8 +66,13 @@ declare module "@sokami/contracts" {
     "resource/cancelUpload": { params: { uploadId: string }; result: Record<string, never> };
     "resource/getMeta": { params: { resourceId: ResourceId }; result: { resource: ResourceMeta } };
     "resource/readText": {
-      params: { resourceId: ResourceId; offsetBytes?: number; maxBytes?: number };
-      result: { text: string; totalBytes: number; truncated: boolean };
+      params: { resourceId: ResourceId } & TextRange;
+      result: TextSlice;
+    };
+    /** Desktop only. Older tool results can carry other attachments alongside the saved output. */
+    "resource/readToolOutput": {
+      params: { sessionId: SessionId; resourceIds: ResourceId[] } & TextRange;
+      result: TextSlice;
     };
     "resource/readImageDataUrl": {
       params: { resourceId: ResourceId; maxDimension?: number };

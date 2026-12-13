@@ -86,6 +86,7 @@ declare module "@sokami/contracts" {
 | `modelProvider/`、`model/` | `model_provider.*`、`model.*` | [`models`](../../plugins/host/models/README.md) |
 | `session/`、`turn/`、`item/`、`draft/` | `session.*`、`turn.*`、`draft.*` | [`sessions`](../../plugins/host/sessions/README.md) |
 | `changes/` | `changes.*` | [`changes`](../../plugins/host/changes/README.md) |
+| `resource/`（工具输出读取 `resource/readToolOutput` 仅限本机桌面） | `resource.*` | [`resources`](../../plugins/host/resources/README.md) |
 | `workspace/` | `workspace.*` | [`workspace`](../../plugins/host/workspace/README.md) |
 | `terminal/` | `terminal.*` | [`terminals`](../../plugins/host/terminals/README.md) |
 | `git/` | `git.*` | [`git`](../../plugins/host/git/README.md) |

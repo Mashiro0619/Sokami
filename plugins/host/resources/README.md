@@ -26,8 +26,9 @@
 
 | 方法 | 参数 | 返回 | 说明 |
 |---|---|---|---|
-| `resource/getMeta` | `{ resourceId }` | `{ resource }` | 读取单条资源元信息（保留供远程客户端与程序化查询使用） |
+| `resource/getMeta` | `{ resourceId }` | `{ resource }` | 本机读取单条资源元信息 |
 | `resource/readText` | `{ resourceId, offsetBytes?, maxBytes? }` | `{ text, totalBytes, truncated }` | 分片读取文本资源（UTF-8 安全截断），默认 64 KiB，单次上限 512 KiB |
+| `resource/readToolOutput` | `{ sessionId, resourceIds, offsetBytes?, maxBytes? }` | 同 `resource/readText` | 仅本机。最多 64 个候选 ID，去重后必须只有一个 `tool_output` 且当前会话持有引用。读取范围与文本分片相同。 |
 | `resource/readImageDataUrl` | `{ resourceId, maxDimension? }` | `{ dataUrl, width, height, mimeType }` | 返回图片 Data URL（支持按预览尺寸生成缓存变体；对远程客户端开放 `allowRemote: true` 并将 `maxDimension` 硬上限钳位在 `1600px`） |
 | `resource/stageUpload` | `{ dataBase64, kind, mimeType, filename?, meta? }` | `{ resource }` | 本地上传或粘贴资源（上限 25 MiB） |
 | `resource/uploadLimits` | `{}` | `{ mimeTypes, maxBytes, maxFiles, maxTotalBytes, chunkBytes, filenameMaxLength }` | 远程单件 2.5 MiB，每次最多 20 件、共 50 MiB |

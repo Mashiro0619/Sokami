@@ -135,6 +135,7 @@ export function summarizeToolCall(item: ToolCallItem, t: Translate): string {
       const offset = num(details?.offset) ?? num(args.offset);
       const end = num(details?.endLine);
       if (offset !== undefined && end !== undefined) {
+        if (offset === end) return t("tools.summary.readLine", { path, offset });
         return t("tools.summary.readRange", { path, offset, end });
       }
       return t("tools.summary.read", { path });
@@ -152,7 +153,11 @@ export function summarizeToolCall(item: ToolCallItem, t: Translate): string {
       const matches = num(details?.matchCount);
       const files = num(details?.fileCount);
       if (matches !== undefined && files !== undefined) {
-        return t("tools.summary.grepHits", { pattern, matches, files });
+        return t("tools.summary.grepHits", {
+          pattern,
+          count: matches,
+          files: t("tools.summary.grepFiles", { count: files }),
+        });
       }
       return t("tools.summary.grep", { pattern });
     }

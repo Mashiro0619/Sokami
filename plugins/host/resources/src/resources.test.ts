@@ -267,6 +267,69 @@ test("content-addressed dedup, shared-ID session fork refs, ownership checks and
   }
 });
 
+test("desktop output reads require a unique owned output and can retry after the original blob is restored", async () => {
+  const env = await setupEnv();
+  try {
+    const source = newId("ses");
+    const fork = newId("ses");
+    const other = newId("ses");
+    const save = (sessionId: typeof source, text: string, kind: "file" | "tool_output" = "tool_output") =>
+      env.store.createFromBuffer({
+        data: Buffer.from(text),
+        kind,
+        mimeType: "text/plain",
+        filename: "grep-c1.txt",
+        sessionId,
+      });
+    const output = await save(source, "OK📄!");
+    const file = await save(source, "unrelated attachment", "file");
+    const foreign = await save(other, "different session");
+    const another = await save(source, "different call");
+    const method = env.rpc.methods.get("resource/readToolOutput");
+    assert.ok(method && !method.allowRemote);
+    const params = { sessionId: source, resourceIds: [file.id, output.id, output.id] };
+    for (const invalid of [
+      { maxBytes: 524289 },
+      { offsetBytes: -1 },
+      { resourceIds: [] },
+      { resourceIds: Array(65).fill(output.id) },
+    ]) {
+      assert.equal(method.params.safeParse({ ...params, ...invalid }).success, false);
+    }
+    const read = (resourceIds: typeof params.resourceIds, sessionId = source) =>
+      env.callRpc("resource/readToolOutput", { sessionId, resourceIds });
+    const missing = (error: unknown) => isSokamiError(error) && error.code === ResourceErrorCode.notFound;
+    await assert.rejects(read([file.id]), missing);
+    await assert.rejects(read([foreign.id]), missing);
+    await assert.rejects(read([output.id, another.id]), missing);
+    await assert.rejects(read([output.id], fork), missing);
+    assert.deepEqual(await env.callRpc("resource/readToolOutput", { ...params, maxBytes: 4 }), {
+      text: "OK",
+      totalBytes: 7,
+      truncated: true,
+    });
+    assert.deepEqual(await env.callRpc("resource/readToolOutput", { ...params, offsetBytes: 2 }), {
+      text: "📄!",
+      totalBytes: 7,
+      truncated: false,
+    });
+    env.store.cloneForSession([output.id], fork);
+    await env.store.deleteForSession(source);
+    const path = env.store.getBlobPath(output.id);
+    assert.ok(path);
+    await rm(path);
+    await assert.rejects(
+      read([output.id], fork),
+      (error: unknown) => isSokamiError(error) && error.code === ResourceErrorCode.readFailed,
+    );
+    await writeFile(path, "OK📄!");
+    assert.deepEqual(await read([output.id], fork), { text: "OK📄!", totalBytes: 7, truncated: false });
+    await assert.rejects(read([output.id], source), missing);
+  } finally {
+    await env.cleanup();
+  }
+});
+
 test("readTextSlice avoids splitting UTF-8 characters and resource/* RPC validates base64 & file boundaries", async () => {
   const env = await setupEnv();
   try {

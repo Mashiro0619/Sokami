@@ -90,7 +90,7 @@ export interface ToolItemInjected {
   onReadJobOutput(jobId: BackgroundJobId): Promise<ResultOf<"shell/readJobOutput">>;
   onPromoteCall(callId: string, sessionId?: SessionId): Promise<boolean>;
   onKillCall(callId: string, sessionId?: SessionId): Promise<boolean>;
-  onReadResourceText(resourceId: ResourceId): Promise<{ text: string; truncated: boolean }>;
+  onReadToolOutput(sessionId: SessionId, resourceIds: ResourceId[]): Promise<ResultOf<"resource/readToolOutput">>;
   onOpenSession(sessionId: SessionId): void;
   onCopy(text: string): Promise<boolean>;
 }
@@ -224,7 +224,10 @@ export function ToolCallCard(props: ToolItemProps) {
     truncated?: boolean;
     retainedBytes?: number;
   } | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionErrorKey, setActionError] = useState<
+    "tools.action.loadFailed" | "tools.action.killFailed" | "tools.action.moveToBackgroundFailed" | null
+  >(null);
+  const actionError = actionErrorKey === null ? null : t(actionErrorKey);
   const [sheetMode, setSheetMode] = useState<"diff" | "output" | null>(null);
   const [sheetSnapshotMode, setSheetSnapshotMode] = useState<"diff" | "output" | null>(null);
   const [showAllDiagnostics, setShowAllDiagnostics] = useState(false);
@@ -325,7 +328,8 @@ export function ToolCallCard(props: ToolItemProps) {
     toolItem.toolName === "edit" || toolItem.toolName === "write" ? extractInlineDiagnostics(toolItem.details) : [];
   const diff =
     typeof toolItem.details?.diff === "string" && toolItem.details.diff !== "" ? toolItem.details.diff : null;
-  const offloadResourceId = toolItem.truncated === true ? toolItem.resourceIds?.[0] : undefined;
+  const outputIds = toolItem.outputResourceId ? [toolItem.outputResourceId] : toolItem.resourceIds;
+  const recheckOutput = outputIds?.some((id) => toolItem.missingResourceIds?.includes(id));
   const liveTail = bgJobId !== null && liveJob !== undefined && liveJob.outputTail !== "" ? liveJob.outputTail : null;
   const outputText = fullText?.text ?? liveTail ?? extractToolText(toolItem, t);
 
@@ -427,7 +431,7 @@ export function ToolCallCard(props: ToolItemProps) {
       const ok = await props.onKillJob(bgJobId);
       if (ok) setKilledLocal(true);
     } catch {
-      setActionError(t("tools.action.killFailed"));
+      setActionError("tools.action.killFailed");
     } finally {
       setKilling(false);
     }
@@ -442,9 +446,9 @@ export function ToolCallCard(props: ToolItemProps) {
     setActionError(null);
     try {
       const ok = await props.onPromoteCall(toolItem.callId, props.sessionId);
-      if (!ok) setActionError(t("tools.action.moveToBackgroundFailed"));
+      if (!ok) setActionError("tools.action.moveToBackgroundFailed");
     } catch {
-      setActionError(t("tools.action.moveToBackgroundFailed"));
+      setActionError("tools.action.moveToBackgroundFailed");
     } finally {
       setPromoting(false);
     }
@@ -456,9 +460,9 @@ export function ToolCallCard(props: ToolItemProps) {
     setActionError(null);
     try {
       const ok = await props.onKillCall(toolItem.callId, props.sessionId);
-      if (!ok) setActionError(t("tools.action.killFailed"));
+      if (!ok) setActionError("tools.action.killFailed");
     } catch {
-      setActionError(t("tools.action.killFailed"));
+      setActionError("tools.action.killFailed");
     } finally {
       setKilling(false);
     }
@@ -476,17 +480,18 @@ export function ToolCallCard(props: ToolItemProps) {
   const jobRange =
     retained !== undefined && total > 0 ? (
       <span className="text-xs text-muted-foreground">
-        {t("tools.action.jobBytes", { shown: fullText?.retainedBytes ?? tailByteLen, retained, total })}
+        {t("tools.action.jobBytes", { shown: fullText?.retainedBytes ?? tailByteLen, retained, count: total })}
         {retained < total ? ` · ${t("tools.action.jobTruncated")}` : null}
       </span>
     ) : null;
   const canLoadFull =
-    jobHasMoreOutput || (liveJob === undefined && offloadResourceId !== undefined && fullText === null);
+    jobHasMoreOutput ||
+    (liveJob === undefined && toolItem.truncated === true && !!outputIds?.length && fullText === null);
   const loadLabel = loadingFull
     ? t("tools.action.loading")
     : jobHasMoreOutput
       ? t("tools.action.loadRetained")
-      : t("tools.action.loadFull");
+      : t(recheckOutput ? "tools.action.recheck" : "tools.action.loadFull");
 
   const handleLoadFull = async (): Promise<boolean> => {
     if (!canLoadFull || loadingFull) return false;
@@ -498,8 +503,8 @@ export function ToolCallCard(props: ToolItemProps) {
         setFullText({ text: output, outputBytes: info.outputBytes, retainedBytes: info.retainedBytes });
         return true;
       }
-      if (offloadResourceId !== undefined) {
-        const res = await props.onReadResourceText(offloadResourceId);
+      if (outputIds?.length) {
+        const res = await props.onReadToolOutput(props.sessionId, outputIds);
         setFullText({
           text: res.text,
           outputBytes: new TextEncoder().encode(res.text).byteLength,
@@ -509,7 +514,7 @@ export function ToolCallCard(props: ToolItemProps) {
       }
       return false;
     } catch {
-      setActionError(t("tools.action.loadFailed"));
+      setActionError("tools.action.loadFailed");
       return false;
     } finally {
       setLoadingFull(false);
@@ -517,7 +522,7 @@ export function ToolCallCard(props: ToolItemProps) {
   };
 
   const copyPayload = fullText?.text ?? diff ?? outputText;
-  const hasFooter = canLoadFull || actionError !== null || jobRange !== null;
+  const hasFooter = canLoadFull || actionError !== null || jobRange !== null || fullText?.truncated === true;
 
   const statusIcon: ReactNode = isAwaitingApproval ? (
     <ShieldAlert className="text-warning" />
@@ -830,7 +835,13 @@ export function ToolCallCard(props: ToolItemProps) {
         {(() => {
           const footerContent = hasFooter ? (
             <>
-              {actionError !== null ? <RowError className="mt-0">{actionError}</RowError> : (jobRange ?? <span />)}
+              {actionError !== null ? (
+                <RowError className="mt-0">{actionError}</RowError>
+              ) : fullText?.truncated ? (
+                <span className="text-xs text-muted-foreground">{t("tools.sheet.truncated")}</span>
+              ) : (
+                (jobRange ?? <span />)
+              )}
               {canLoadFull ? (
                 <Button
                   type="button"
@@ -935,19 +946,10 @@ export function ToolCallCard(props: ToolItemProps) {
               <SheetTitle className="truncate font-mono text-sm">{summary}</SheetTitle>
               <div className="flex flex-wrap items-center gap-2">
                 <SheetDescription className="text-xs tabular-nums">
-                  {(() => {
-                    const numLocale =
-                      typeof document !== "undefined" && document.documentElement.lang !== ""
-                        ? document.documentElement.lang
-                        : undefined;
-                    const chars = rawSheetText.length.toLocaleString(numLocale);
-                    return sheetLines.length === 1
-                      ? t("tools.sheet.metaOneLine", { chars })
-                      : t("tools.sheet.meta", {
-                          lines: sheetLines.length.toLocaleString(numLocale),
-                          chars,
-                        });
-                  })()}
+                  {t("tools.sheet.meta", {
+                    count: sheetLines.length,
+                    chars: t("tools.sheet.chars", { count: rawSheetText.length }),
+                  })}
                 </SheetDescription>
                 {activeSheetMode === "output" && canLoadFull ? (
                   <Button

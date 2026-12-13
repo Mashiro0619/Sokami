@@ -1,7 +1,7 @@
 // The `resource/*` RPC methods: Zod parameter schemas and handlers.
 
 import type { Context } from "@deepseek-ai/cordis";
-import { isId, type JsonObject, type ParamsOf, type ResourceId, SokamiError } from "@sokami/contracts";
+import { isId, type JsonObject, type ParamsOf, type ResourceId, type SessionId, SokamiError } from "@sokami/contracts";
 import { z } from "zod";
 import { ResourceErrorCode, ResourceLimits } from "./protocol.ts";
 import type { ResourceStore } from "./store.ts";
@@ -25,10 +25,18 @@ export const resourceGetMetaSchema: z.ZodType<ParamsOf<"resource/getMeta">> = z.
   resourceId,
 });
 
-export const resourceReadTextSchema: z.ZodType<ParamsOf<"resource/readText">> = z.strictObject({
-  resourceId,
+const textRange = {
   offsetBytes: z.number().int().min(0).exactOptional(),
   maxBytes: z.number().int().min(1).max(ResourceLimits.maxPreviewBytes).exactOptional(),
+};
+export const resourceReadTextSchema: z.ZodType<ParamsOf<"resource/readText">> = z.strictObject({
+  resourceId,
+  ...textRange,
+});
+const readToolOutputSchema: z.ZodType<ParamsOf<"resource/readToolOutput">> = z.strictObject({
+  sessionId: z.custom<SessionId>((value) => isId("ses", value)),
+  resourceIds: z.array(resourceId).min(1).max(64),
+  ...textRange,
 });
 
 export const resourceReadImageDataUrlSchema: z.ZodType<ParamsOf<"resource/readImageDataUrl">> = z.strictObject({
@@ -64,11 +72,18 @@ export function registerRpc(ctx: Context, store: ResourceStore): void {
   });
   ctx.rpc.method("resource/readText", {
     params: resourceReadTextSchema,
-    handler: ({ resourceId: id, offsetBytes, maxBytes }) =>
-      store.readTextSlice(id, {
-        ...(offsetBytes === undefined ? {} : { offsetBytes }),
-        ...(maxBytes === undefined ? {} : { maxBytes }),
-      }),
+    handler: ({ resourceId: id, ...range }) => store.readTextSlice(id, range),
+  });
+  ctx.rpc.method("resource/readToolOutput", {
+    params: readToolOutputSchema,
+    handler: ({ sessionId, resourceIds, ...range }) => {
+      const outputs = [...new Set(resourceIds)].filter((id) => store.get(id)?.kind === "tool_output");
+      const id = outputs[0];
+      if (outputs.length !== 1 || !id || !store.isOwnedBySession(id, sessionId)) {
+        throw new SokamiError(ResourceErrorCode.notFound, "No unique tool output for this session");
+      }
+      return store.readTextSlice(id, range);
+    },
   });
   ctx.rpc.method("resource/readImageDataUrl", {
     params: resourceReadImageDataUrlSchema,
