@@ -10,7 +10,7 @@ import type { SessionService } from "@sokami/host-sessions";
 import type { ToolExecutionContext, ToolTargetDescriptor } from "@sokami/host-tools";
 import { runWithFileLocks, sha256Hex } from "@sokami/text-io";
 import { type BeforeImage, BeforeImages, readSnapshotBytes } from "./before-images.ts";
-import { Checkpoints, publishChange, readVersion } from "./checkpoints.ts";
+import { Checkpoints, publishChange, readVersion, rejectedBeforePublish } from "./checkpoints.ts";
 import { ChangesDiffQueue } from "./diff-queue.ts";
 import {
   finishGitTurnSnapshot,
@@ -1052,6 +1052,8 @@ export class ChangesService extends Service {
                   recoveryId,
                 );
               } catch (error) {
+                if (recoveryId && rejectedBeforePublish(error))
+                  this.deps.store.restore.discardAttempt(recoveryId, row.path);
                 results.push({
                   path: row.path,
                   display: row.display,

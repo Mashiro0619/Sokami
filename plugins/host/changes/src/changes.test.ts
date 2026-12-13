@@ -19,10 +19,11 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, parse, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { Context } from "@deepseek-ai/cordis";
 import { newId, type SessionId, type StepId, type TurnId } from "@sokami/contracts";
 import { sha256Hex } from "@sokami/text-io";
@@ -39,6 +40,8 @@ import { createChangesStore } from "./store.ts";
 
 function makeHarness(opts?: { maxFileBytes?: number; maxSessionBytes?: number }) {
   const root = mkdtempSync(join(tmpdir(), "sokami-changes-test-"));
+  // Electron's synchronous recursive removal fails on Git's read-only object files.
+  after(() => rm(root, { recursive: true, force: true }));
   const db = new DatabaseSync(":memory:");
   db.exec(initial.sql);
   db.exec(checkpointJournal.sql);
@@ -116,7 +119,6 @@ function makeHarness(opts?: { maxFileBytes?: number; maxSessionBytes?: number })
     },
     cleanup: () => {
       db.close();
-      rmSync(root, { recursive: true, force: true });
     },
   };
 }
@@ -2080,6 +2082,75 @@ test("explicit recovery fills a crash gap only with journaled bytes and never ov
     unlinkSync(path);
     await h.service.recoverPreviousFiles(sid, id);
     assert.equal(readFileSync(path, "utf8"), "manual");
+    assert.deepEqual(h.service.getRestoreStatus(sid), []);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("uncertain single-turn publication retains only the affected recovery entry", () => {
+  const h = makeHarness();
+  try {
+    const sid = newId("ses");
+    const files = ["written", "interrupted", "conflict", "untouched"].map((path) => ({
+      path,
+      display: path,
+      previousHash: sha256Hex("manual"),
+      targetHash: sha256Hex("agent"),
+    }));
+    const journal = h.store.restore;
+    const id = journal.begin(sid, newId("trn"), h.root, files, Date.now());
+    for (const file of files.slice(0, 3)) journal.markAttempt(id, file.path);
+    journal.discardAttempt(id, "conflict");
+    journal.commitAction(id, [{ path: "written", retainBackup: false }]);
+    const record = journal.read(sid, id);
+    assert.equal(record?.state, "interrupted");
+    assert.deepEqual(
+      record?.files.map((file) => file.path),
+      ["interrupted"],
+    );
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("checkpoint compensation must not delete a competing creation even if it equals the snapshot", async () => {
+  const h = makeHarness();
+  try {
+    const sid = newId("ses");
+    const turnId = newId("trn");
+    const anchor = newId("trn");
+    h.addSession(sid);
+    const cwd = join(h.root, "workspace");
+    mkdirSync(cwd);
+    h.rewind.cwd = cwd;
+    h.rewind.turnIds = [turnId];
+    const ctx = makeExecCtx(sid, turnId, cwd);
+    const file = join(cwd, "manual.txt");
+    writeFileSync(file, "before");
+    h.service.onTurnStarted(ctx);
+    await h.service.onBeforeToolExecute({
+      toolName: "edit",
+      category: "write",
+      target: { kind: "write_file", paths: [file], summary: "edit" },
+      ctx,
+    });
+    writeFileSync(file, "agent");
+    h.service.onToolWritten(ctx, "edit", file, sha256Hex("before"), sha256Hex("agent"));
+    await h.service.onTurnFinishing(ctx);
+    unlinkSync(file);
+    const plan = await h.service.prepareRestore(sid, anchor);
+    assert.equal(plan.files[0]?.state, "conflict");
+    const mark = h.store.restore.markAttempt;
+    h.store.restore.markAttempt = (id, path) => {
+      mark(id, path);
+      writeFileSync(file, "before", { flag: "wx" });
+    };
+    await assert.rejects(h.service.restoreCheckpoint(sid, anchor, plan.revision, true), {
+      code: ChangesErrorCode.changed,
+    });
+    assert.equal(h.rewind.commits, 0);
+    assert.equal(readFileSync(file, "utf8"), "before");
     assert.deepEqual(h.service.getRestoreStatus(sid), []);
   } finally {
     h.cleanup();

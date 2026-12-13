@@ -400,11 +400,7 @@ export function createChangesStore(options: ChangesStoreOptions) {
           const result = updateFileStateStmt.run(item.state, item.overrideHash, now, sessionId, turnId, item.path);
           if (result.changes !== 1) throw new Error("The change entry was removed before the backup could be linked");
         }
-        if (recoveryId)
-          restore.commitAction(
-            recoveryId,
-            new Set(updates.filter((item) => item.retainBackup).map((item) => item.path)),
-          );
+        if (recoveryId) restore.commitAction(recoveryId, updates);
         if (!updates.length) return;
         const seqRow = maxActionSeqStmt.get(sessionId) as { max_seq?: number } | undefined;
         const nextSeq = Number(seqRow?.max_seq ?? 0) + 1;

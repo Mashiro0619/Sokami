@@ -123,6 +123,14 @@ interface Chain {
   cwdMatches: boolean;
 }
 
+/** Known rejections happen before publication or after the original has been handed back. */
+export function rejectedBeforePublish(error: unknown): boolean {
+  if (error instanceof SokamiError) {
+    return error.code === ChangesErrorCode.changed || error.code === ChangesErrorCode.restoreFailed;
+  }
+  return (error as NodeJS.ErrnoException)?.code === "EEXIST";
+}
+
 function changed(path?: string) {
   return new SokamiError(ChangesErrorCode.changed, "the workspace, history or files changed during restore", {
     details: { path: path ?? null },
@@ -317,9 +325,12 @@ export class Checkpoints {
             if (error instanceof SokamiError) throw error;
             throw new SokamiError(ChangesErrorCode.backupFailed, "could not commit recovery backups", { cause: error });
           }
+          const published = new Set<string>();
           try {
-            for (const file of files)
+            for (const file of files) {
               await this.write(sessionId, cwd, file, false, id, () => store.restore.markAttempt(id, file.path));
+              published.add(file.path);
+            }
             for (const file of files) {
               if ((await this.current(sessionId, cwd, file)).hash !== file.targetHash) throw changed(file.display);
             }
@@ -330,7 +341,14 @@ export class Checkpoints {
             if (record?.state !== "available") {
               let incomplete = record === undefined;
               for (const file of record?.files.reverse() ?? []) {
+                // An intent is durable before publication. A competing writer can install
+                // the same bytes as our snapshot. Hash equality does not prove ownership.
                 try {
+                  if (!published.has(file.path)) {
+                    if (rejectedBeforePublish(error)) store.restore.discardAttempt(id, file.path);
+                    else incomplete = true;
+                    continue;
+                  }
                   await this.write(sessionId, cwd, file, true, id);
                 } catch (failure) {
                   incomplete = true;
@@ -352,6 +370,7 @@ export class Checkpoints {
               store.restore.finish(id);
               await store.gcUnreferencedBlobs(sessionId);
               if (error instanceof SokamiError) throw error;
+              if ((error as NodeJS.ErrnoException)?.code === "EEXIST") throw changed();
               throw new SokamiError(ChangesErrorCode.restoreFailed, "restore aborted and file writes compensated", {
                 cause: error,
               });

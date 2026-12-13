@@ -67,10 +67,15 @@ export function createRestoreStore(storage: Pick<StorageService, "prepare" | "tr
     },
     /** Called in the same transaction as the changes_file updates. Undo transfers ownership
      * to override_hash, whereas redo has no next redo slot and keeps its own recovery. */
-    commitAction(id: string, retain: ReadonlySet<string>) {
+    commitAction(id: string, updates: readonly { path: string; retainBackup: boolean }[]) {
       removeUnattempted.run(id);
-      for (const file of attemptedFiles(id)) if (!retain.has(file.path)) removeFile.run(id, file.path);
-      if (attemptedFiles(id).length > 0) update.run("available", id);
+      const completed = new Map(updates.map((item) => [item.path, item.retainBackup]));
+      let interrupted = false;
+      for (const file of attemptedFiles(id)) {
+        if (!completed.has(file.path)) interrupted = true;
+        else if (!completed.get(file.path)) removeFile.run(id, file.path);
+      }
+      if (attemptedFiles(id).length > 0) update.run(interrupted ? "interrupted" : "available", id);
       else {
         removeFiles.run(id);
         remove.run(id);
@@ -81,6 +86,9 @@ export function createRestoreStore(storage: Pick<StorageService, "prepare" | "tr
       const id = insert(sessionId, anchorId, cwd, files, now);
       for (const file of files) attempt.run(id, file.path);
       update.run("available", id);
+    },
+    discardAttempt(id: string, path: string) {
+      removeFile.run(id, path);
     },
     markAttempt(id: string, path: string) {
       attempt.run(id, path);
