@@ -63,6 +63,8 @@ data class MessageSearchUiState(
  * (screen rotation, folding) never cancel sends or corrupt drafts.
  */
 interface SokamiShellController {
+    val preparingAttachments: StateFlow<Int>
+    fun pasteImage(uri: android.net.Uri)
     val sessionViewports: SessionViewports
     val conflictingDrafts: StateFlow<DraftVersions?>
     val draftQuotes: StateFlow<DraftQuotes?>
@@ -122,5 +124,5 @@ interface SokamiShellController {
         effectiveModel: ModelConfig?,
         baseAttachments: List<ChatAttachment>,
         onConsumeAttachments: (BackendKind, String?, List<String>) -> Unit,
-    )
+    ): Boolean
 }

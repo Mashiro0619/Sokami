@@ -16,6 +16,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
+@Serializable
 internal data class ComposerTarget(
     val kind: BackendKind,
     val sessionId: String?,
@@ -136,6 +137,29 @@ internal class ComposerDrafts(private val storage: ComposerDraftStore) {
     }
 
     suspend fun local(target: ComposerTarget): SessionDraft = cached(target)?.value ?: SessionDraft()
+
+    /** A picker can outlive its draft. Keep the result with that draft and sync on its next open. */
+    suspend fun appendInactive(
+        target: ComposerTarget,
+        files: List<ChatAttachment>,
+        limit: Int,
+        readLocalText: suspend (String?) -> String,
+    ): Int {
+        val stored = cached(target)
+        // A legacy text-only local draft need not have a device manifest yet.
+        val previous = stored?.value ?: if (target.kind == BackendKind.LOCAL) {
+            SessionDraft(text = readLocalText(target.sessionId))
+        } else SessionDraft()
+        val additions = files.take((limit - previous.attachments.size).coerceAtLeast(0))
+        if (additions.isNotEmpty()) {
+            val draft = previous.copy(attachments = previous.attachments + additions)
+            val dirty = stored?.dirty == true || (target.origin != null && target.sessionId != null)
+            val next = StoredDraft(draft, dirty)
+            storage.write(target, next)
+            if (active?.first == target) active = target to next
+        }
+        return additions.size
+    }
 
     suspend fun save(
         target: ComposerTarget,

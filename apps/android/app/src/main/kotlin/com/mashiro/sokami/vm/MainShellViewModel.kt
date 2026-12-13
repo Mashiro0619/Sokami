@@ -54,6 +54,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -78,11 +79,12 @@ class MainShellViewModel(
     private val stringProvider: ShellStrings = ShellStrings.Default,
     private val mediaDecoder: MediaAttachmentDecoder? = null,
     draftDirectory: java.io.File? = null,
+    private val readLocalText: suspend (String?) -> String = { "" },
 ) : ViewModel(), SokamiShellController {
     override val sessionViewports = SessionViewports()
 
     interface ShellStrings {
-        fun attachImageFailed(): String
+        fun importFailed(positions: String): String
         fun attachLimitReached(maxCount: Int): String
         fun atMentionAttachFailed(path: String, reason: String): String
         fun atMentionBinaryUnsupported(path: String): String
@@ -93,7 +95,7 @@ class MainShellViewModel(
         fun uploadRejected(filename: String, maxBytes: Int?): String
 
         object Default : ShellStrings {
-            override fun attachImageFailed(): String = "Could not attach image"
+            override fun importFailed(positions: String): String = "Could not read attachment(s) $positions"
             override fun attachLimitReached(maxCount: Int): String = "Up to $maxCount attachments per message"
             override fun atMentionAttachFailed(path: String, reason: String): String = "Could not attach @$path: $reason"
             override fun atMentionBinaryUnsupported(path: String): String = "Binary file @$path is not supported"
@@ -110,8 +112,9 @@ class MainShellViewModel(
         fun decodeDocument(uri: Uri, mimeHint: String?): ChatAttachment?
     }
 
-    private val _sharedText = MutableStateFlow<String?>(null)
-    val sharedText: StateFlow<String?> = _sharedText.asStateFlow()
+    private val pendingShares = mutableMapOf<ComposerTarget, String>()
+    private val _shareRevision = MutableStateFlow(0L)
+    val shareRevision = _shareRevision.asStateFlow()
 
     private val _incomingRoute = MutableStateFlow<SokamiRoute?>(null)
     val incomingRoute: StateFlow<SokamiRoute?> = _incomingRoute.asStateFlow()
@@ -130,6 +133,10 @@ class MainShellViewModel(
 
     private val _attachmentsBySession = MutableStateFlow<Map<Pair<BackendKind, String?>, List<ChatAttachment>>>(emptyMap())
     val attachmentsBySession: StateFlow<Map<Pair<BackendKind, String?>, List<ChatAttachment>>> = _attachmentsBySession.asStateFlow()
+    private val preparing = mutableMapOf<ComposerTarget, Int>()
+    private val initialDraftSelected = CompletableDeferred<Unit>()
+    private val _preparingAttachments = MutableStateFlow(0)
+    override val preparingAttachments = _preparingAttachments.asStateFlow()
 
     private val _messageSearch = MutableStateFlow(MessageSearchUiState())
     override val messageSearch: StateFlow<MessageSearchUiState> = _messageSearch.asStateFlow()
@@ -165,13 +172,13 @@ class MainShellViewModel(
 
     // ---- Activity / Intent / Media State ----
 
-    fun postSharedText(text: String) {
-        if (text.isNotBlank()) _sharedText.value = text
+    internal fun postSharedText(target: ComposerTarget, text: String) {
+        if (text.isBlank()) return
+        pendingShares[target] = pendingShares[target]?.let { "$it\n$text" } ?: text
+        _shareRevision.value++
     }
 
-    fun consumeSharedText() {
-        _sharedText.value = null
-    }
+    internal fun consumeSharedText(target: ComposerTarget): String? = pendingShares.remove(target)
 
     fun requestRoute(route: SokamiRoute) {
         _incomingRoute.value = route
@@ -209,14 +216,13 @@ class MainShellViewModel(
     fun addAttachments(kind: BackendKind, sessionId: String?, additions: List<ChatAttachment>) {
         if (additions.isEmpty()) return
         val key = kind to sessionId
+        val reserved = lastDraftTarget?.takeIf { it.slot == key }?.let { preparing[it] } ?: 0
         var dropped = false
         _attachmentsBySession.update { map ->
             val current = map[key].orEmpty()
-            val combined = current + additions
-            if (combined.size > MAX_ATTACHMENTS) {
-                dropped = true
-            }
-            map + (key to combined.take(MAX_ATTACHMENTS))
+            val accepted = additions.take((MAX_ATTACHMENTS - current.size - reserved).coerceAtLeast(0))
+            dropped = accepted.size < additions.size
+            if (accepted.isEmpty()) map else map + (key to current + accepted)
         }
         if (dropped) {
             _effects.tryEmit(ShellUiEffect.ToastMessage(stringProvider.attachLimitReached(MAX_ATTACHMENTS)))
@@ -250,48 +256,100 @@ class MainShellViewModel(
         _attachmentsBySession.update { it - key }
     }
 
-    fun ingestGalleryUris(kind: BackendKind, sessionId: String?, uris: List<Uri>) {
-        val decoder = mediaDecoder ?: return
-        if (uris.isEmpty()) return
-        appScope.launch(ioDispatcher) {
-            val remaining = (MAX_ATTACHMENTS - attachmentsFor(kind, sessionId).size).coerceAtLeast(0)
-            if (remaining == 0) {
-                _effects.tryEmit(ShellUiEffect.ToastMessage(stringProvider.attachLimitReached(MAX_ATTACHMENTS)))
-                return@launch
-            }
-            val selected = uris.take(remaining)
-            val decoded = selected.mapNotNull { decoder.decodeImage(it) }
-            if (decoded.isNotEmpty()) addAttachments(kind, sessionId, decoded)
-            if (decoded.size < selected.size) {
-                _effects.tryEmit(ShellUiEffect.ToastMessage(stringProvider.attachImageFailed()))
-            }
-            if (uris.size > remaining) _effects.tryEmit(ShellUiEffect.ToastMessage(stringProvider.attachLimitReached(MAX_ATTACHMENTS)))
+    override fun pasteImage(uri: Uri) {
+        val target = lastDraftTarget
+        if (target == null) {
+            _effects.tryEmit(ShellUiEffect.ToastMessage(stringProvider.draftSyncFailed()))
+            return
+        }
+        ingestMedia(target, listOf(uri), images = true)
+    }
+
+    internal fun ingestMedia(
+        target: ComposerTarget,
+        uris: List<Uri>,
+        images: Boolean = false,
+        mimeHint: String? = null,
+        onStored: () -> Unit = {},
+    ) {
+        stageAttachments(target, uris.size, onStored) { index ->
+            if (images) mediaDecoder?.decodeImage(uris[index])
+            else mediaDecoder?.decodeDocument(uris[index], mimeHint)
         }
     }
 
-    fun ingestCameraPhoto(kind: BackendKind, sessionId: String?, uri: Uri, cleanup: () -> Unit) {
-        appScope.launch(ioDispatcher) {
-            val att = try {
-                mediaDecoder?.decodeImage(uri)
+    private fun reportImport(message: String) {
+        // A cold ACTION_SEND may fail before setContent installs the first collector.
+        viewModelScope.launch {
+            _effects.subscriptionCount.first { it > 0 }
+            _effects.emit(ShellUiEffect.ToastMessage(message))
+        }
+    }
+
+    /** Reserve slots before decoding. Only release a camera source once the draft owns a copy. */
+    internal fun stageAttachments(
+        target: ComposerTarget,
+        count: Int,
+        onStored: () -> Unit = {},
+        decode: suspend (Int) -> ChatAttachment?,
+    ) {
+        val used = if (lastDraftTarget == target) attachmentsFor(target.kind, target.sessionId).size else 0
+        val pending = preparing[target] ?: 0
+        val reserved = count.coerceAtMost((MAX_ATTACHMENTS - used - pending).coerceAtLeast(0))
+        if (reserved == 0) {
+            if (count > 0) reportImport(stringProvider.attachLimitReached(MAX_ATTACHMENTS))
+            return
+        }
+        preparing[target] = pending + reserved
+        if (target == lastDraftTarget) _preparingAttachments.value = pending + reserved
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val notices = mutableListOf<String>()
+            var limited = reserved < count
+            try {
+                val decoded = withContext(ioDispatcher) {
+                    (0 until reserved).map { index ->
+                        try {
+                            decode(index)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                }
+                val files = decoded.filterNotNull()
+                if (files.size != reserved) {
+                    val failed = decoded.indices.filter { decoded[it] == null }.joinToString { (it + 1).toString() }
+                    notices.add(stringProvider.importFailed(failed))
+                }
+                if (files.isEmpty()) return@launch
+                // ACTION_SEND can decode before the first composition has even requested its draft.
+                initialDraftSelected.await()
+                draftMutex.withLock {
+                    if (lastDraftTarget == target) {
+                        val current = attachmentsFor(target.kind, target.sessionId)
+                        val accepted = files.take((MAX_ATTACHMENTS - current.size).coerceAtLeast(0))
+                        if (accepted.size < files.size) limited = true
+                        if (accepted.isNotEmpty()) {
+                            applyAttachments(target, current + accepted)
+                            persistAttachments(target.kind, target.sessionId, onStored)
+                        }
+                    } else {
+                        val accepted = drafts.appendInactive(target, files, MAX_ATTACHMENTS, readLocalText)
+                        if (accepted < files.size) limited = true
+                        if (accepted > 0) onStored()
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                notices.add(stringProvider.draftSyncFailed())
             } finally {
-                cleanup()
-            }
-            if (att != null) {
-                addAttachments(kind, sessionId, listOf(att))
-            } else {
-                _effects.tryEmit(ShellUiEffect.ToastMessage(stringProvider.attachImageFailed()))
-            }
-        }
-    }
-
-    fun ingestDocumentUri(kind: BackendKind, sessionId: String?, uri: Uri, mimeHint: String? = null) {
-        val decoder = mediaDecoder ?: return
-        appScope.launch(ioDispatcher) {
-            val att = decoder.decodeDocument(uri, mimeHint)
-            if (att != null) {
-                addAttachments(kind, sessionId, listOf(att))
-            } else {
-                _effects.tryEmit(ShellUiEffect.ToastMessage(stringProvider.attachImageFailed()))
+                val remaining = preparing.getValue(target) - reserved
+                if (remaining == 0) preparing.remove(target) else preparing[target] = remaining
+                if (lastDraftTarget == target) _preparingAttachments.value = remaining
+                if (limited) notices.add(stringProvider.attachLimitReached(MAX_ATTACHMENTS))
+                if (notices.isNotEmpty()) reportImport(notices.joinToString("\n"))
             }
         }
     }
@@ -370,7 +428,7 @@ class MainShellViewModel(
 
     // ---- Serialized Draft State Machine ----
 
-    private fun composerTarget(kind: BackendKind, sessionId: String?, backend: SessionBackend) = ComposerTarget(
+    internal fun composerTarget(kind: BackendKind, sessionId: String?, backend: SessionBackend) = ComposerTarget(
         kind, sessionId,
         origin = backend.state.value.connection?.serverOrigin.takeIf { kind == BackendKind.REMOTE },
         projectId = if (sessionId == null) _pendingNewSessionByBackend.value[kind]?.projectId else null,
@@ -439,14 +497,14 @@ class MainShellViewModel(
         return stringProvider.uploadRejected(rejected.filename, rejected.maxBytes)
     }
 
-    private fun persistAttachments(kind: BackendKind, sessionId: String?) {
+    private fun persistAttachments(kind: BackendKind, sessionId: String?, onStored: () -> Unit = {}) {
         val target = lastDraftTarget?.takeIf { it.slot == (kind to sessionId) } ?: return
         val backend = lastDraftBackendRef ?: return
         val files = attachmentsFor(kind, sessionId)
         val job = appScope.launch(start = CoroutineStart.LAZY) {
             draftMutex.withLock {
                 if (readyDraftTarget != target) return@withLock
-                editDraft(target, backend, drafts.local(target).text, files)
+                if (editDraft(target, backend, drafts.local(target).text, files) != null) onStored()
             }
         }
         val previous = attachmentSaves.put(target, job)
@@ -499,6 +557,7 @@ class MainShellViewModel(
         val suppressed = prevTarget != null && prevTarget == suppressNextDraftSaveFor
         if (!switching && suppressed) return
         lastDraftTarget = currentTarget
+        _preparingAttachments.value = preparing[currentTarget] ?: 0
         lastDraftBackendRef = nextBackend
         readyDraftTarget = null
         val gen = draftGeneration.incrementAndGet()
@@ -568,6 +627,7 @@ class MainShellViewModel(
                 onDraftLoaded(nextKind, nextSessionId, loaded.text)
             }
         }
+        initialDraftSelected.complete(Unit)
     }
 
     override fun saveCurrentDraft(
@@ -609,6 +669,7 @@ class MainShellViewModel(
             if (currentBackendKindProvider() == originKind) {
                 _draftQuotes.value = null
                 lastDraftTarget = null
+                _preparingAttachments.value = 0
                 readyDraftTarget = null
                 draftGeneration.incrementAndGet()
                 onClearComposerAndAttachments()
@@ -661,10 +722,11 @@ class MainShellViewModel(
         effectiveModel: ModelConfig?,
         baseAttachments: List<ChatAttachment>,
         onConsumeAttachments: (BackendKind, String?, List<String>) -> Unit,
-    ) {
+    ): Boolean {
         val mutex = sendMutexes.getValue(originKind)
         val initialSessionId = backend.state.value.activeSessionId
         val originTarget = composerTarget(originKind, initialSessionId, backend)
+        if (originTarget in preparing || (lastDraftTarget != null && lastDraftTarget != originTarget)) return false
         val pendingSnapshot = _pendingNewSessionByBackend.value[originKind] ?: PendingNewSessionDraft()
         val baseAtts = baseAttachments.toList()
         val visibleQuotes = _draftQuotes.value?.takeIf { it.sessionId == originTarget.sessionId && it.origin == originTarget.origin }?.items.orEmpty()
@@ -760,6 +822,7 @@ class MainShellViewModel(
                 if (suppressNextDraftSaveFor == originTarget) suppressNextDraftSaveFor = null
             }
         }
+        return true
     }
 
     private suspend fun appendLocalAtMentionAttachments(
@@ -862,7 +925,7 @@ class MainShellViewModel(
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
                     val app = appContext.applicationContext
                     val strings = object : ShellStrings {
-                        override fun attachImageFailed(): String = app.getString(UiR.string.attach_image_failed)
+                        override fun importFailed(positions: String): String = app.getString(UiR.string.attach_import_failed, positions)
                         override fun attachLimitReached(maxCount: Int): String =
                             app.getString(UiR.string.attach_limit_reached_fmt, maxCount)
                         override fun atMentionAttachFailed(path: String, reason: String): String =
@@ -897,6 +960,7 @@ class MainShellViewModel(
                         stringProvider = strings,
                         mediaDecoder = decoder,
                         draftDirectory = java.io.File(app.noBackupFilesDir, "composer-drafts"),
+                        readLocalText = { container.localBackend.getDraft(it) },
                     ) as T
                 }
             }

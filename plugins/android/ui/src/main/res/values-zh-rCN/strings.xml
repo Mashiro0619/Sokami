@@ -745,7 +745,8 @@
     <string name="at_mention_binary_unsupported_fmt">@%1$s 为二进制文件，暂不支持直接作为文本附加。</string>
     <string name="empty_remote_connecting_title">正在连接电脑端…</string>
     <string name="empty_remote_connecting_body">正在与已配对的 Sokami 桌面端建立加密连接。</string>
-    <string name="chat_paste_image_failed">无法从剪贴板粘贴图片。</string>
+    <string name="attach_preparing">正在处理 %1$d 个附件…</string>
+    <string name="attach_import_failed">无法读取本次选择的第 %1$s 个附件，请检查读取权限、文件格式和 2 MiB 大小限制。</string>
     <string name="chat_code_wrap_toggle">切换自动换行</string>
     <string name="chat_code_collapse_toggle">折叠或展开代码</string>
     <string name="chat_action_more">更多操作</string>

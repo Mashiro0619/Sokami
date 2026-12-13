@@ -27,6 +27,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.mashiro.sokami.core.AppLocaleMode
 import com.mashiro.sokami.core.BackendKind
+import com.mashiro.sokami.vm.ComposerTarget
+import kotlinx.serialization.json.Json
 import com.mashiro.sokami.core.RemoteConnectionSnapshot
 import com.mashiro.sokami.core.SensitiveMeta
 import com.mashiro.sokami.core.ThemeMode
@@ -44,6 +46,7 @@ import com.mashiro.sokami.ui.theme.SokamiStartupThemePrefs
 import com.mashiro.sokami.ui.theme.SokamiTheme
 import com.mashiro.sokami.vm.MainShellViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -75,13 +78,22 @@ class MainActivity : ComponentActivity() {
         return kind to sid
     }
 
-    private val pickImageLauncher = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+    private fun mediaTarget(): ComposerTarget {
         val (kind, sid) = activeSessionKey()
-        shellViewModel.ingestGalleryUris(kind, sid, uris)
+        val backend = if (kind == BackendKind.LOCAL) container.localBackend else container.remoteBackend
+        return shellViewModel.composerTarget(kind, sid, backend)
+    }
+
+    private var galleryTarget: ComposerTarget? = null
+    private var documentTarget: ComposerTarget? = null
+    private val pickImageLauncher = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        val target = galleryTarget ?: return@registerForActivityResult
+        galleryTarget = null
+        shellViewModel.ingestMedia(target, uris, images = true)
     }
 
     private var pendingPhoto: File? = null
-    private var photoTarget: Pair<BackendKind, String?>? = null
+    private var photoTarget: ComposerTarget? = null
 
     private fun cameraUri(photo: File) = FileProvider.getUriForFile(this, "$packageName.camera", photo)
 
@@ -91,8 +103,8 @@ class MainActivity : ComponentActivity() {
         pendingPhoto = null
         photoTarget = null
         if (saved && target != null) {
-            shellViewModel.ingestCameraPhoto(target.first, target.second, cameraUri(photo)) { photo.delete() }
-        } else {
+            shellViewModel.ingestMedia(target, listOf(cameraUri(photo)), images = true) { photo.delete() }
+        } else if (!saved) {
             photo.delete()
         }
     }
@@ -117,16 +129,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private val pickDocumentLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri == null) return@registerForActivityResult
-        val (kind, sid) = activeSessionKey()
-        shellViewModel.ingestDocumentUri(kind, sid, uri)
+        val target = documentTarget ?: return@registerForActivityResult
+        documentTarget = null
+        if (uri != null) shellViewModel.ingestMedia(target, listOf(uri))
     }
 
     private val voiceRecognizerLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         shellViewModel.setVoiceListening(false)
         val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
         if (!spoken.isNullOrEmpty()) {
-            shellViewModel.postSharedText(spoken)
+            shellViewModel.postSharedText(mediaTarget(), spoken)
         }
     }
 
@@ -219,19 +231,21 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        photoTarget?.let { (kind, sessionId) ->
-            outState.putString("photoBackend", kind.name)
-            outState.putString("photoSession", sessionId)
+        galleryTarget?.let { outState.putString("galleryTarget", Json.encodeToString(it)) }
+        documentTarget?.let { outState.putString("documentTarget", Json.encodeToString(it)) }
+        photoTarget?.let {
+            outState.putString("photoTarget", Json.encodeToString(it))
             outState.putString("photoName", pendingPhoto?.name)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        savedInstanceState?.getString("photoBackend")?.let { backend ->
-            photoTarget = BackendKind.valueOf(backend) to savedInstanceState.getString("photoSession")
-            pendingPhoto = savedInstanceState.getString("photoName")?.let { File(File(cacheDir, "camera"), it) }
-        }
+        galleryTarget = savedInstanceState?.getString("galleryTarget")?.let { Json.decodeFromString<ComposerTarget>(it) }
+        documentTarget = savedInstanceState?.getString("documentTarget")?.let { Json.decodeFromString<ComposerTarget>(it) }
+        photoTarget = savedInstanceState?.getString("photoTarget")?.let { Json.decodeFromString<ComposerTarget>(it) }
+        pendingPhoto = savedInstanceState?.getString("photoName")?.takeIf { it.startsWith("capture-") && it == File(it).name }
+            ?.let { File(File(cacheDir, "camera"), it) }
         container = (application as SokamiApplication).container
         val startup = SokamiStartupThemePrefs.readSync(this)
         val systemDarkInitial = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
@@ -244,7 +258,7 @@ class MainActivity : ComponentActivity() {
         applyEdgeToEdge(initialDark)
         reconcilePlatformLocale()
         if (savedInstanceState == null) {
-            handleIncomingIntent(intent)
+            handleIncomingIntent(intent, initialLaunch = true)
         }
 
         val runtimeFlows = buildRuntimeFlows()
@@ -252,7 +266,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             // Root collects ONLY theme/backend prefs and lightweight Activity signals — ZERO streaming transcript recompositions!
             val prefs by container.preferences.collectAsStateWithLifecycle()
-            val incomingShare by shellViewModel.sharedText.collectAsStateWithLifecycle()
+            val shareRevision by shellViewModel.shareRevision.collectAsStateWithLifecycle()
             val incomingRoute by shellViewModel.incomingRoute.collectAsStateWithLifecycle()
             val incomingNewChat by shellViewModel.pendingNewChat.collectAsStateWithLifecycle()
             val isVoiceListening by shellViewModel.isVoiceListening.collectAsStateWithLifecycle()
@@ -317,22 +331,30 @@ class MainActivity : ComponentActivity() {
                     defaultDeviceName = container.defaultDeviceName,
                     wirelessAdbScanning = wirelessAdbScanning,
                     vdPreviewFramePng = null,
-                    incomingShareText = incomingShare,
+                    shareRevision = shareRevision,
                     incomingRouteRequest = incomingRoute,
                     incomingNewChatRequest = incomingNewChat,
                     isVoiceListening = isVoiceListening,
                     shellBlurActive = shellBlurDepth > 0,
                     settingsCallbacks = settingsCallbacks,
-                    onConsumeIncomingShare = { shellViewModel.consumeSharedText() },
+                    onConsumeIncomingShare = { kind, sid, origin, project ->
+                        shellViewModel.consumeSharedText(ComposerTarget(kind, sid, origin, project))
+                    },
                     onConsumeIncomingRoute = { shellViewModel.consumeIncomingRoute() },
                     onConsumeIncomingNewChat = { shellViewModel.consumePendingNewChat() },
                     onSwitchBackend = { next -> container.updatePreferences(prefs.copy(activeBackend = next)) },
-                    onPickImageGallery = { pickImageLauncher.launch("image/*") },
+                    onPickImageGallery = {
+                        galleryTarget = mediaTarget()
+                        pickImageLauncher.launch("image/*")
+                    },
                     onPickPhotoCamera = {
-                        photoTarget = activeSessionKey()
+                        photoTarget = mediaTarget()
                         cameraPermission.launch(Manifest.permission.CAMERA)
                     },
-                    onPickDocument = { pickDocumentLauncher.launch("*/*") },
+                    onPickDocument = {
+                        documentTarget = mediaTarget()
+                        pickDocumentLauncher.launch("*/*")
+                    },
                     onAddPastedAttachment = { att ->
                         val (k, sid) = activeSessionKey()
                         shellViewModel.addAttachments(k, sid, listOf(att))
@@ -451,27 +473,35 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun handleIncomingIntent(intent: Intent?) {
+    private fun handleIncomingIntent(intent: Intent?, initialLaunch: Boolean = false) {
         if (intent == null) return
-        val (kind, sid) = activeSessionKey()
+        if (initialLaunch && (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE ||
+                intent.action == Intent.ACTION_PROCESS_TEXT)
+        ) {
+            // There is no visible recipient on a cold start. Pin the new draft before session hydration can
+            // auto-select a recent conversation and silently route the share to that remote draft.
+            val backend = if (container.preferences.value.activeBackend == BackendKind.LOCAL) container.localBackend else container.remoteBackend
+            container.appScope.launch(start = CoroutineStart.UNDISPATCHED) { backend.clearActiveSession() }
+        }
         when (intent.action) {
             Intent.ACTION_PROCESS_TEXT -> {
                 val text = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()?.trim()
-                if (!text.isNullOrEmpty()) shellViewModel.postSharedText(text)
+                if (!text.isNullOrEmpty()) shellViewModel.postSharedText(mediaTarget(), text)
                 intent.action = Intent.ACTION_MAIN
             }
             Intent.ACTION_SEND -> {
+                val target = mediaTarget()
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
-                if (!text.isNullOrEmpty()) shellViewModel.postSharedText(text)
+                if (!text.isNullOrEmpty()) shellViewModel.postSharedText(target, text)
                 val streamUri = intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                if (streamUri != null) shellViewModel.ingestDocumentUri(kind, sid, streamUri, intent.type)
+                if (streamUri != null) shellViewModel.ingestMedia(target, listOf(streamUri), mimeHint = intent.type)
                 intent.action = Intent.ACTION_MAIN
             }
             Intent.ACTION_SEND_MULTIPLE -> {
+                val target = mediaTarget()
+                intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.let { shellViewModel.postSharedText(target, it) }
                 val uris = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
-                uris.take(MainShellViewModel.MAX_ATTACHMENTS).forEach {
-                    shellViewModel.ingestDocumentUri(kind, sid, it, intent.type)
-                }
+                shellViewModel.ingestMedia(target, uris, mimeHint = intent.type)
                 intent.action = Intent.ACTION_MAIN
             }
             ACTION_SHORTCUT_SCAN_QR -> {

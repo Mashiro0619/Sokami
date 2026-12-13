@@ -99,13 +99,13 @@ fun SokamiAppShell(
     defaultDeviceName: String,
     wirelessAdbScanning: Boolean,
     vdPreviewFramePng: ByteArray?,
-    incomingShareText: String?,
+    shareRevision: Long,
     incomingRouteRequest: SokamiRoute?,
     incomingNewChatRequest: Boolean = false,
     isVoiceListening: Boolean,
     shellBlurActive: Boolean,
     settingsCallbacks: ExpressiveSettingsCallbacks,
-    onConsumeIncomingShare: () -> Unit,
+    onConsumeIncomingShare: (BackendKind, String?, String?, String?) -> String?,
     onConsumeIncomingRoute: () -> Unit,
     onConsumeIncomingNewChat: () -> Unit = {},
     onSwitchBackend: (BackendKind) -> Unit,
@@ -232,17 +232,17 @@ fun SokamiAppShell(
         }
     }
 
-    LaunchedEffect(incomingShareText) {
-        val shared = incomingShareText
-        if (!shared.isNullOrBlank()) {
-            val cur = composerTextState.text.toString()
-            composerTextState.setTextAndPlaceCursorAtEnd(if (cur.isBlank()) shared else "$cur\n$shared")
-            onConsumeIncomingShare()
-        }
+    val project = pendingNewSession.projectId.takeIf { activeSessionId == null }
+    var draftLoaded by remember(activeBackend, activeSessionId, selection.origin, project) { mutableStateOf(false) }
+    LaunchedEffect(shareRevision, draftLoaded, activeBackend, activeSessionId, selection.origin, project) {
+        if (!draftLoaded) return@LaunchedEffect
+        val shared = onConsumeIncomingShare(activeBackend.kind, activeSessionId, selection.origin, project)
+            ?: return@LaunchedEffect
+        val cur = composerTextState.text.toString()
+        composerTextState.setTextAndPlaceCursorAtEnd(if (cur.isBlank()) shared else "$cur\n$shared")
     }
 
     var scrollToHit by remember(activeBackend, selection.origin) { mutableStateOf<SearchHit?>(null) }
-    val project = pendingNewSession.projectId.takeIf { activeSessionId == null }
     LaunchedEffect(activeBackend, activeSessionId, selection.origin, selection.connected, selection.draftUpdate, project) {
         val targetKind = activeBackend.kind
         val targetSid = activeSessionId
@@ -259,8 +259,8 @@ fun SokamiAppShell(
                 composerTextState.clearText()
             },
             onDraftLoaded = { loadedKind, loadedSid, draft ->
-                if (currentBackendKind == loadedKind &&
-                    currentActiveSessionId == loadedSid &&
+                draftLoaded = currentBackendKind == loadedKind && currentActiveSessionId == loadedSid
+                if (draftLoaded &&
                     (composerTextState.text.isEmpty() ||
                         (refreshingSession && !cleared && composerTextState.text.toString() == before)) &&
                     composerTextState.text.toString() != draft

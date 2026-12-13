@@ -128,7 +128,7 @@ internal fun ChatWorkspaceScreen(
     onOpenRemoteProjectPicker: () -> Unit,
     onOpenContextInspector: () -> Unit,
     onReconnectRemote: () -> Unit,
-    onSend: (text: String, queueMode: QueueMode?) -> Unit,
+    onSend: (text: String, queueMode: QueueMode?) -> Boolean,
     onSlashCommand: (BuiltinSlashCommand, String) -> Unit,
     onRequestWorkspaceFiles: (String?, Boolean) -> Unit,
     onPickImageGallery: () -> Unit,
@@ -193,6 +193,7 @@ internal fun ChatWorkspaceScreen(
 
                     ChatComposerSliceSlot(
                         backendKind = prefs.activeBackend,
+                        projectId = pendingNewSession.projectId,
                         activeBackend = activeBackend,
                         runtimeFlows = runtimeFlows,
                         shellController = shellController,
@@ -764,12 +765,13 @@ private fun ChatOverlaysSliceSlot(
 @Composable
 private fun ChatComposerSliceSlot(
     backendKind: BackendKind,
+    projectId: String?,
     activeBackend: SessionBackend,
     runtimeFlows: SokamiRuntimeFlows,
     shellController: SokamiShellController,
     composerTextState: TextFieldState,
     isVoiceListening: Boolean,
-    onSend: (text: String, queueMode: QueueMode?) -> Unit,
+    onSend: (text: String, queueMode: QueueMode?) -> Boolean,
     onSlashCommand: (BuiltinSlashCommand, String) -> Unit,
     onRequestWorkspaceFiles: (String?, Boolean) -> Unit,
     onPickImageGallery: () -> Unit,
@@ -788,6 +790,8 @@ private fun ChatComposerSliceSlot(
     val skills by runtimeFlows.skills.collectAsStateWithLifecycle()
     val workspaceFilesCache by shellController.workspaceFilesCache.collectAsStateWithLifecycle()
     val attachmentsMap by runtimeFlows.attachmentsBySession.collectAsStateWithLifecycle()
+    val preparing by shellController.preparingAttachments.collectAsStateWithLifecycle()
+    val origin by activeBackend.collectUiSlice { it.connection?.serverOrigin }
     val pendingAttachments = attachmentsMap[backendKind to comp.activeSessionId].orEmpty()
     val quotes by shellController.draftQuotes.collectAsStateWithLifecycle()
     val currentQuotes = quotes?.takeIf {
@@ -832,7 +836,7 @@ private fun ChatComposerSliceSlot(
             skills = skills,
             workspaceFiles = workspaceFilesCache,
             isLocalBackend = backendKind == BackendKind.LOCAL,
-            draftSessionKey = "$backendKind:${comp.activeSessionId}",
+            draftSessionKey = "$backendKind:$origin:${comp.activeSessionId}:${projectId.takeIf { comp.activeSessionId == null }}",
             isVoiceListening = isVoiceListening,
             onSend = onSend,
             onSlashCommand = onSlashCommand,
@@ -841,6 +845,8 @@ private fun ChatComposerSliceSlot(
             onAttachImageFromGallery = onPickImageGallery,
             onAttachPhotoFromCamera = onPickPhotoCamera,
             onAttachDocument = onPickDocument,
+            onPasteImage = shellController::pasteImage,
+            preparingAttachments = preparing,
             onAddPastedAttachment = onAddPastedAttachment,
             onRemoveAttachment = onRemoveAttachment,
             onChangePermissionMode = onChangePermissionMode,

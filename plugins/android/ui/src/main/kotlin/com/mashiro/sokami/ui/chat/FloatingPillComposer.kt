@@ -2,8 +2,7 @@ package com.mashiro.sokami.ui.chat
 
 import android.app.Activity
 import android.content.ClipDescription
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.net.Uri
 import android.util.Base64
 import android.view.WindowManager
 import android.widget.Toast
@@ -135,7 +134,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.util.UUID
 
 /** Built-in slash commands supported directly in Sokami Android's composer. */
@@ -234,7 +232,7 @@ fun FloatingPillComposer(
     isLocalBackend: Boolean = true,
     draftSessionKey: String = "",
     isVoiceListening: Boolean,
-    onSend: (text: String, queueMode: QueueMode?) -> Unit,
+    onSend: (text: String, queueMode: QueueMode?) -> Boolean,
     onSlashCommand: (BuiltinSlashCommand, String) -> Unit = { _, _ -> },
     onRequestWorkspaceFiles: (String?, Boolean) -> Unit = { _, _ -> },
     onStop: () -> Unit,
@@ -242,6 +240,8 @@ fun FloatingPillComposer(
     onAttachPhotoFromCamera: () -> Unit,
     onAttachDocument: () -> Unit,
     onAddPastedAttachment: (ChatAttachment) -> Unit,
+    onPasteImage: (Uri) -> Unit,
+    preparingAttachments: Int,
     onRemoveAttachment: (String) -> Unit,
     onChangePermissionMode: (PermissionMode) -> Unit,
     onOpenContextInspector: () -> Unit,
@@ -290,7 +290,7 @@ fun FloatingPillComposer(
     val currentText = textState.text.toString()
     val cursorPos = textState.selection.start.coerceIn(0, currentText.length)
     val hasSendable = currentText.isNotBlank() || attachments.isNotEmpty() || quotes.isNotEmpty()
-    val canSend = !readOnly && hasSendable && permissionMode != null
+    val canSend = !readOnly && preparingAttachments == 0 && hasSendable && permissionMode != null
     val slashQuery = if (!readOnly && currentText.startsWith("/") && !currentText.contains('\n') && !currentText.contains(' ') && currentText.length <= 32) {
         currentText.removePrefix("/").trim()
     } else {
@@ -323,69 +323,22 @@ fun FloatingPillComposer(
         ?: WorkspaceMentions(query = atMentionQuery, loading = true)
 
     fun dispatchSendOrCommand(payload: String, queueMode: QueueMode?) {
+        if (!canSend) return
         val slash = parseBuiltinSlashCommand(payload)
         if (slash != null && attachments.isEmpty() && quotes.isEmpty()) {
+            textState.clearText()
             onSlashCommand(slash.first, slash.second)
-            return
+        } else if (onSend(payload, queueMode)) {
+            textState.clearText()
         }
-        onSend(payload, queueMode)
     }
 
-    // ContentReceiver: offloads clipboard image reading/downsampling to Dispatchers.IO + folds >2KB pasted text into .txt chips
+    // Hand the URI to the draft owner immediately, before any asynchronous decoding or navigation.
     val pasteModifier = Modifier.contentReceiver { transferable ->
         if (transferable.hasMediaType(MediaType.Image)) {
             transferable.consume { item ->
                 val uri = item.uri ?: return@consume false
-                scope.launch {
-                    val att = withContext(Dispatchers.IO) {
-                        runCatching {
-                            val mime = context.contentResolver.getType(uri) ?: "image/png"
-                            val limit = 2 * 1024 * 1024
-                            val rawBytes = context.contentResolver.openInputStream(uri)?.use {
-                                it.readNBytes(limit + 1)
-                            } ?: return@runCatching null
-                            if (rawBytes.isEmpty()) return@runCatching null
-                            val (finalBytes, finalMime, ext) = if (rawBytes.size > 1_500_000) {
-                                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                                context.contentResolver.openInputStream(uri)?.use {
-                                    BitmapFactory.decodeStream(it, null, bounds)
-                                }
-                                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
-                                var sample = 1
-                                val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
-                                while (maxSide / (sample * 2) >= 1600) sample *= 2
-                                val bmp = context.contentResolver.openInputStream(uri)?.use {
-                                    BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
-                                } ?: return@runCatching null
-                                try {
-                                    val baos = ByteArrayOutputStream()
-                                    if (!bmp.compress(Bitmap.CompressFormat.JPEG, 86, baos)) return@runCatching null
-                                    Triple(baos.toByteArray(), "image/jpeg", "jpg")
-                                } finally {
-                                    bmp.recycle()
-                                }
-                            } else {
-                                Triple(rawBytes, mime, mime.substringAfter('/', "png"))
-                            }
-                            if (finalBytes.isEmpty() || finalBytes.size > limit) return@runCatching null
-                            ChatAttachment(
-                                id = "clip_${UUID.randomUUID().toString().take(8)}",
-                                filename = "pasted.$ext",
-                                mimeType = finalMime,
-                                base64Data = Base64.encodeToString(finalBytes, Base64.NO_WRAP),
-                                sizeBytes = finalBytes.size,
-                                isImage = true,
-                            )
-                        }.getOrNull()
-                    }
-                    if (att != null) {
-                        haptics.confirm()
-                        currentOnAddPastedAttachment(att)
-                    } else {
-                        haptics.reject()
-                        Toast.makeText(context, context.getString(R.string.chat_paste_image_failed), Toast.LENGTH_SHORT).show()
-                    }
-                }
+                onPasteImage(uri)
                 true
             }
         } else if (transferable.clipEntry.clipData.description.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN)) {
@@ -440,6 +393,16 @@ fun FloatingPillComposer(
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        if (preparingAttachments > 0) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SokamiCircularWavyProgress(size = 16.dp)
+                Text(stringResource(R.string.attach_preparing, preparingAttachments), style = MaterialTheme.typography.labelLarge)
+            }
+        }
         // Read-only warning banner
         AnimatedVisibility(
             visible = readOnly && !readOnlyMessage.isNullOrBlank(),
@@ -1189,7 +1152,6 @@ fun FloatingPillComposer(
                                             val payload = textState.text.toString().trim()
                                             if (!readOnly && (payload.isNotEmpty() || attachments.isNotEmpty() || quotes.isNotEmpty())) {
                                                 lastSendClickAt = System.currentTimeMillis()
-                                                textState.clearText()
                                                 dispatchSendOrCommand(payload, QueueMode.STEER)
                                             }
                                         },
@@ -1201,7 +1163,6 @@ fun FloatingPillComposer(
                                             val payload = textState.text.toString().trim()
                                             if (!readOnly && (payload.isNotEmpty() || attachments.isNotEmpty() || quotes.isNotEmpty())) {
                                                 lastSendClickAt = System.currentTimeMillis()
-                                                textState.clearText()
                                                 dispatchSendOrCommand(payload, QueueMode.QUEUE)
                                             }
                                         },
@@ -1219,7 +1180,6 @@ fun FloatingPillComposer(
                                     onPrimaryClick = {
                                         lastSendClickAt = System.currentTimeMillis()
                                         val payload = textState.text.toString().trim()
-                                        textState.clearText()
                                         dispatchSendOrCommand(payload, QueueMode.STEER)
                                     },
                                     menuActions = menuActions,
@@ -1267,7 +1227,6 @@ fun FloatingPillComposer(
                                             lastSendClickAt = System.currentTimeMillis()
                                             haptics.confirm()
                                             val payload = textState.text.toString().trim()
-                                            textState.clearText()
                                             dispatchSendOrCommand(payload, null)
                                         }
                                     },
@@ -1325,7 +1284,6 @@ fun FloatingPillComposer(
                             showFullscreenEditor = false
                             lastSendClickAt = System.currentTimeMillis()
                             val payload = textState.text.toString().trim()
-                            textState.clearText()
                             dispatchSendOrCommand(payload, if (isRunning) QueueMode.STEER else null)
                         },
                     ) {

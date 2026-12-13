@@ -747,7 +747,8 @@
     <string name="at_mention_binary_unsupported_fmt">@%1$s is a binary file and cannot be attached as text.</string>
     <string name="empty_remote_connecting_title">Connecting to desktop…</string>
     <string name="empty_remote_connecting_body">Establishing an encrypted channel with your paired Sokami desktop host.</string>
-    <string name="chat_paste_image_failed">Could not paste image from clipboard.</string>
+    <string name="attach_preparing">Preparing attachments (%1$d)…</string>
+    <string name="attach_import_failed">Could not read the following attachments by selection number (%1$s). Check access, format and the 2 MiB size limit.</string>
     <string name="chat_code_wrap_toggle">Toggle word wrap</string>
     <string name="chat_code_collapse_toggle">Collapse or expand code</string>
     <string name="chat_action_more">More actions</string>

@@ -205,6 +205,182 @@ class AppPhase6UnitTest {
     }
 
     @Test
+    fun lateAttachmentDoesNotDisplaceAnActiveDraftLoadedFromTheLocalBackend() = runTest {
+        val drafts = ComposerDrafts(ComposerDraftStore(null, testDispatcher))
+        val backend = FakeSessionBackend().apply { this.drafts["current"] = "preserve active draft" }
+        val current = ComposerTarget(BackendKind.LOCAL, "current", null, null)
+        assertEquals("preserve active draft", drafts.open(current, backend).text)
+        val previous = current.copy(sessionId = "previous")
+        assertEquals(1, drafts.appendInactive(previous, listOf(makeAttachment("late")), 4, backend::getDraft))
+        assertEquals("preserve active draft", drafts.local(current).text)
+        assertEquals("late", drafts.local(previous).attachments.single().id)
+    }
+
+    @Test
+    fun lateAttachmentPreservesInactiveTextEvenWhenThereWasNoManifest() = runTest {
+        val kind = BackendKind.LOCAL
+        val backend = FakeSessionBackend()
+        backend.drafts["A"] = "legacy A"
+        val vm = MainShellViewModel(backgroundScope, { kind }, testDispatcher, readLocalText = backend::getDraft)
+        var text = ""
+        fun select(id: String) {
+            vm.transitionDraftTarget(kind, id, backend, text, { text = "" }) { _, _, loaded -> text = loaded }
+            runCurrent()
+        }
+        select("A")
+        assertEquals("legacy A", text)
+        val a = vm.composerTarget(kind, "A", backend)
+        vm.stageAttachments(a, 1) {
+            delay(100)
+            makeAttachment("delayed")
+        }
+        select("B")
+        advanceTimeBy(101)
+        runCurrent()
+        select("A")
+        assertEquals("legacy A", text)
+        assertEquals("delayed", vm.attachmentsFor(kind, "A").single().id)
+    }
+
+    @Test
+    fun coldImportReportsFailuresAndCapacityOnceToTheFirstCollector() = runTest {
+        val vm = MainShellViewModel(backgroundScope, { BackendKind.LOCAL }, testDispatcher)
+        val target = ComposerTarget(BackendKind.LOCAL, null, null, null)
+        vm.stageAttachments(target, 5) { null }
+        runCurrent()
+        val effects = mutableListOf<ShellUiEffect>()
+        val collector = backgroundScope.launch { vm.effects.collect { effects.add(it) } }
+        runCurrent()
+        val message = (effects.single() as ShellUiEffect.ToastMessage).message
+        assertTrue(message.contains("1, 2, 3, 4"))
+        assertTrue(message.contains("Up to 4"))
+        collector.cancel()
+        runCurrent()
+        backgroundScope.launch { vm.effects.collect { effects.add(it) } }
+        runCurrent()
+        assertEquals(1, effects.size)
+    }
+
+    @Test
+    fun cancelledOrUnpersistedCameraResultKeepsTheSourceAndReleasesItsSlot() = runTest {
+        val kind = BackendKind.LOCAL
+        val backend = FakeSessionBackend()
+        val vm = MainShellViewModel(backgroundScope, { kind }, testDispatcher)
+        val target = vm.composerTarget(kind, "s", backend)
+        vm.transitionDraftTarget(kind, "s", backend, "", {}) { _, _, _ -> }
+        runCurrent()
+        var released = 0
+        vm.stageAttachments(target, 1, { released++ }) { throw kotlinx.coroutines.CancellationException("cancel") }
+        vm.stageAttachments(target, 1, { released++ }) { null }
+        runCurrent()
+        assertEquals(0, released)
+        assertEquals(0, vm.preparingAttachments.value)
+        vm.stageAttachments(target, 1, { released++ }) { makeAttachment("ok") }
+        runCurrent()
+        assertEquals(1, released)
+        assertEquals("ok", vm.attachmentsFor(kind, "s").single().id)
+    }
+
+    @Test
+    fun coldShareWaitsForTheSelectedDraftBeforeMergingAttachments() = runTest {
+        val kind = BackendKind.LOCAL
+        val backend = FakeSessionBackend()
+        backend.drafts["s"] = "Existing text"
+        backend.draftLoadDelaysMs["s"] = 200L
+        val vm = MainShellViewModel(backgroundScope, { kind }, testDispatcher)
+        val target = vm.composerTarget(kind, "s", backend)
+        vm.stageAttachments(target, 1) { makeAttachment("from-share") }
+        runCurrent()
+        assertTrue(vm.attachmentsFor(kind, "s").isEmpty())
+        var restored = ""
+        vm.transitionDraftTarget(kind, "s", backend, "", {}) { _, _, text -> restored = text }
+        runCurrent()
+        assertEquals(1, vm.preparingAttachments.value)
+        advanceTimeBy(201)
+        runCurrent()
+        assertEquals("Existing text", restored)
+        assertEquals("Existing text", backend.drafts["s"])
+        assertEquals(listOf("from-share"), vm.attachmentsFor(kind, "s").map { it.id })
+        assertEquals(0, vm.preparingAttachments.value)
+    }
+
+    @Test
+    fun slowMediaStaysInItsOriginalDraftAcrossProjectAndHostSwitches() = runTest {
+        val kind = BackendKind.REMOTE
+        val backend = object : FakeSessionBackend(kind), RemoteSessionDrafts {
+            override suspend fun readSessionDraft(origin: String, sessionId: String) = error("New drafts remain on device")
+            override suspend fun writeSessionDraft(origin: String, sessionId: String, draft: SessionDraft) = error("Unexpected upload")
+        }
+        val vm = MainShellViewModel(backgroundScope, { kind }, testDispatcher)
+        var draft = ""
+        fun select(origin: String, project: String) {
+            backend.mutableState.value = backend.state.value.copy(connection = RemoteConnectionSnapshot(ConnectionPhase.CONNECTED, origin))
+            vm.updatePendingNewSession(kind) { it.copy(projectId = project) }
+            vm.transitionDraftTarget(kind, null, backend, draft, { draft = "" }) { _, _, text -> draft = text }
+            runCurrent()
+        }
+        select("https://first.test", "a")
+        draft = "draft A"
+        val original = vm.composerTarget(kind, null, backend)
+        var cleaned = false
+        vm.stageAttachments(original, 1, { cleaned = true }) {
+            delay(500)
+            makeAttachment("slow")
+        }
+        assertEquals(1, vm.preparingAttachments.value)
+        assertFalse(vm.sendOrCreateAndSend(kind, backend, draft, null, null, emptyList()) { _, _, _ -> error("blocked") })
+        select("https://first.test", "b")
+        assertEquals(0, vm.preparingAttachments.value)
+        draft = "draft B"
+        select("https://second.test", "a")
+        vm.addAttachments(kind, null, listOf(makeAttachment("other")))
+        advanceTimeBy(501)
+        runCurrent()
+        assertTrue(cleaned)
+        assertEquals(listOf("other"), vm.attachmentsFor(kind, null).map { it.id })
+        select("https://first.test", "b")
+        assertEquals("draft B", draft)
+        assertTrue(vm.attachmentsFor(kind, null).isEmpty())
+        select("https://first.test", "a")
+        assertEquals("draft A", draft)
+        assertEquals(listOf("slow"), vm.attachmentsFor(kind, null).map { it.id })
+        assertEquals(0, vm.preparingAttachments.value)
+        assertEquals(0, backend.createdCounter)
+    }
+
+    @Test
+    fun mediaReservationsBoundOverlappingSelectionsAndReleaseFailedAndRejectedSlots() = runTest {
+        val kind = BackendKind.LOCAL
+        val backend = FakeSessionBackend()
+        val vm = MainShellViewModel(backgroundScope, { kind }, testDispatcher)
+        vm.transitionDraftTarget(kind, null, backend, "", {}) { _, _, _ -> }
+        runCurrent()
+        val target = vm.composerTarget(kind, null, backend)
+        val cleanups = mutableListOf<String>()
+        vm.stageAttachments(target, 3, { cleanups += "slow" }) {
+            delay(100)
+            if (it == 1) throw java.io.IOException("stream closed")
+            makeAttachment("slow-$it")
+        }
+        vm.stageAttachments(target, 2, { cleanups += "fast" }) {
+            assertEquals(0, it)
+            makeAttachment("fast")
+        }
+        vm.stageAttachments(target, 1, { cleanups += "rejected" }) { error("No capacity") }
+        assertEquals(4, vm.preparingAttachments.value)
+        vm.addAttachments(kind, null, listOf(makeAttachment("overflow")))
+        runCurrent()
+        assertEquals(3, vm.preparingAttachments.value)
+        assertEquals(listOf("fast"), vm.attachmentsFor(kind, null).map { it.id })
+        advanceTimeBy(301)
+        runCurrent()
+        assertEquals(0, vm.preparingAttachments.value)
+        assertEquals(listOf("fast", "slow"), cleanups)
+        vm.addAttachments(kind, null, listOf(makeAttachment("retry")))
+        assertEquals(listOf("fast", "slow-0", "slow-2", "retry"), vm.attachmentsFor(kind, null).map { it.id })
+    }
+
+    @Test
     fun removingAnInFlightRemoteAttachmentCancelsItsTransferAndKeepsTheText() = runTest {
         var cancelled = false
         var started = false
@@ -591,10 +767,15 @@ class AppPhase6UnitTest {
             currentBackendKindProvider = { BackendKind.LOCAL },
             ioDispatcher = testDispatcher,
         )
-        vm.postSharedText("Shared link")
-        assertEquals("Shared link", vm.sharedText.value)
-        vm.consumeSharedText()
-        assertNull(vm.sharedText.value)
+        val target = ComposerTarget(BackendKind.REMOTE, null, "https://first.test", "A")
+        vm.postSharedText(target, "Shared link")
+        vm.postSharedText(target, "Second link")
+        assertEquals(2L, vm.shareRevision.value)
+        assertNull(vm.consumeSharedText(target.copy(projectId = "B")))
+        assertNull(vm.consumeSharedText(target.copy(origin = "https://second.test")))
+        assertNull(vm.consumeSharedText(target.copy(sessionId = "another")))
+        assertEquals("Shared link\nSecond link", vm.consumeSharedText(target))
+        assertNull(vm.consumeSharedText(target))
 
         vm.requestRoute(SokamiRoute.QrScanner)
         assertEquals(SokamiRoute.QrScanner, vm.incomingRoute.value)
