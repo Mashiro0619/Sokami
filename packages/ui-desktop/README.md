@@ -1,5 +1,7 @@
 # @sokami/ui-desktop
 
+`TraceCollapsibleTrigger` 的整行都可点击，最小高度为 24px。
+
 `@sokami/ui-desktop` 是桌面的视觉系统：主题样式表（明暗两套语义令牌）、`cn()`、基础组件、几个组合组件和 `toast`。它是库，不是插件：没有 `apply`，不进组合，不接触 `ctx`。
 
 - 使用者：`apps/desktop` 的渲染入口（引入样式表、画启动视图）和全部桌面 GUI 插件。插件怎样使用它见[桌面插件规则](../../plugins/desktop/AGENTS.md)与[代码规范的样式一节](../../docs/conventions.md#样式)。

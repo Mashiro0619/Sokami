@@ -337,6 +337,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         dismissSidebar: model.dismissSidebar,
         closeAside: model.closeAside,
         closeBottom: model.closeBottom,
+        focusChat: () => {
+          void ctx.commands.run("composer.focus").then((result) => {
+            if (result !== "done") document.getElementById(BOTTOM_TOGGLE_ID)?.focus({ preventScroll: true });
+          });
+        },
       }),
     },
     Workbench,

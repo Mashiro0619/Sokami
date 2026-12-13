@@ -80,6 +80,7 @@ export interface WorkbenchInjected {
   dismissSidebar(): void;
   closeAside(): void;
   closeBottom(): void;
+  focusChat(): void;
 }
 
 export interface SidebarToggleInjected {

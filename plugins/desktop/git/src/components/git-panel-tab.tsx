@@ -870,7 +870,7 @@ export function GitPanelTab({ scope, active, updateTab, useSource, deps }: GitPa
           }}
           className="gap-0"
         >
-          <TabsList size="sm">
+          <TabsList>
             {(
               [
                 { id: "changes", label: t("git.tab.changes"), count: totalChanges },

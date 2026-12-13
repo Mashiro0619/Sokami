@@ -58,6 +58,7 @@ export function Workbench({
   dismissSidebar,
   closeAside,
   closeBottom,
+  focusChat,
   renderSlot,
 }: WorkbenchProps) {
   const savedWidth = useStore((state) => state.sidebarWidth);
@@ -69,6 +70,10 @@ export function Workbench({
   const savedBottomHeight = useStore((state) => state.bottomHeight);
   const bottomOpen = useStore((state) => state.bottomOpen);
   const bottomOverlayOpen = useStore((state) => state.bottomOverlayOpen);
+  const returnToChat = useRef(false);
+  useLayoutEffect(() => {
+    if (bottomOverlayOpen) returnToChat.current = false;
+  }, [bottomOverlayOpen]);
   const [mainMinHeight, setMainMinHeight] = useState(360);
   const terminalDock = useStore((state) => state.terminalDock);
 
@@ -606,11 +611,24 @@ export function Workbench({
           <SheetContent
             side="bottom"
             keepMounted
-            finalFocus={() => document.getElementById(BOTTOM_TOGGLE_ID)}
+            inert={!bottomOverlayOpen}
+            finalFocus={() => {
+              if (!returnToChat.current) return document.getElementById(BOTTOM_TOGGLE_ID);
+              returnToChat.current = false;
+              focusChat();
+              return false;
+            }}
             className="h-[min(72dvh,28rem)] gap-0 bg-background p-0"
           >
             <div className="flex h-9 shrink-0 items-center gap-2 border-b px-2">
-              <Button variant="ghost" size="sm" onClick={closeBottom}>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  returnToChat.current = true;
+                  closeBottom();
+                }}
+              >
                 <ArrowLeft aria-hidden="true" />
                 {t("shell.bottom.backToChat")}
               </Button>
