@@ -76,6 +76,7 @@ export const zhCN = {
   "newSession.model": "模型",
   "chat.sendUnconfirmed": "尚未确认发送结果，草稿已保留。重试时会先核对原提交。",
   "chat.sendInterrupted": "上次发送失败或中断，草稿已保留。",
+  "chat.previousDraftAccepted": "上一版消息已发送，当前草稿已保留。再次发送前请核对会话记录。",
   "chat.resourceNotFound": "找不到资源“{name}”。请检查文件或重新添加附件。",
   "chat.resourceReadFailed": "无法读取资源“{name}”。请检查文件后重试。",
   "chat.unnamedResource": "未命名资源",
@@ -375,6 +376,8 @@ export const enUS: Record<WebMessageKey, string> = {
   "chat.sendUnconfirmed":
     "Delivery is unconfirmed. Your draft is saved. Retrying checks the original submission first.",
   "chat.sendInterrupted": "The last send failed or was interrupted. Your draft is saved.",
+  "chat.previousDraftAccepted":
+    "The previous version was sent. Your current draft is intact. Check the conversation before sending again.",
   "chat.resourceNotFound": "Resource “{name}” was not found. Check the file or attach it again.",
   "chat.resourceReadFailed": "Could not read resource “{name}”. Check the file and try again.",
   "chat.unnamedResource": "Unnamed resource",

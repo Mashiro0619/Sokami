@@ -12,6 +12,7 @@ import type {
   ProjectId,
   QueuedMessageId,
   ResourceId,
+  SendReceipt,
   SessionId,
   StepId,
   TurnId,
@@ -29,13 +30,7 @@ import type {
   ReasoningLevel,
 } from "@sokami/host-models/protocol";
 
-export interface SendReceipt {
-  operationId: string;
-  sessionId: SessionId;
-  status: "pending" | "succeeded" | "failed" | "interrupted";
-  turnId?: TurnId;
-  messageId?: QueuedMessageId;
-}
+export type { SendReceipt } from "@sokami/contracts";
 
 /** How a turn ended, or that it has not. */
 export type TurnStatus = "running" | "completed" | "interrupted" | "failed";

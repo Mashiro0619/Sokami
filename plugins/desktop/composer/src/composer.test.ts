@@ -458,7 +458,7 @@ test("dual-pane flow resolves inactive pane view and targets send/enqueue/stop e
   const enq = flow.enqueue("steer", targetPrimary);
   assert.equal(pending[0]?.method, "turn/enqueue");
   assert.deepEqual(withoutId(pending[0]?.params), { sessionId: sesPrimary, text: "steer primary", mode: "steer" });
-  pending.shift()?.resolve({});
+  pending.shift()?.resolve({ message: { id: newId("que"), sessionId: sesPrimary } });
   await enq;
 });
 
@@ -687,6 +687,87 @@ test("a lost first reply is confirmed after reconnect without resending or clear
   assert.equal(h.placeOf(target)?.text, "new draft");
   assert.equal(h.sent.filter((r) => r.method === "session/start").length, 1);
   assert.deepEqual(h.opened, [sessionId]);
+});
+
+test("an incomplete reply or a foreign receipt never consumes a desktop draft", async () => {
+  const h = setup();
+  const sessionId = newId("ses");
+  const target = { kind: "session" as const, sessionId };
+  await h.enter(sessionState(sessionId), "recover");
+  const sending = h.flow.send();
+  const start = h.take("turn/start");
+  const { operationId } = start.params as { operationId: string };
+  start.resolve({});
+  await sending;
+  assert.equal(h.placeOf(target)?.text, "recover");
+  assert.equal(h.placeOf(target)?.error?.message, "composer.error.unconfirmed");
+  for (const fields of [
+    {},
+    { turnId: newId("trn"), messageId: newId("que") },
+    { sessionId: newId("ses"), turnId: newId("trn") },
+  ]) {
+    const check = h.flow.reconnect();
+    h.take("session/getSendReceipt").resolve({ receipt: { operationId, sessionId, status: "succeeded", ...fields } });
+    await check;
+    assert.equal(h.placeOf(target)?.text, "recover");
+  }
+  const confirmed = h.flow.reconnect();
+  h.take("session/getSendReceipt").resolve({
+    receipt: { operationId, sessionId, status: "succeeded", turnId: newId("trn") },
+  });
+  await confirmed;
+  assert.equal(h.placeOf(target)?.text, "");
+  assert.equal(h.sent.filter((r) => r.method === "turn/start").length, 1);
+});
+
+test("a rejected retry cannot split a pending queue operation into a new turn", async () => {
+  const h = setup();
+  const sessionId = newId("ses");
+  const target = { kind: "session" as const, sessionId };
+  await h.enter(sessionState(sessionId, [turn("running")]), "keep");
+  const first = h.flow.send();
+  const queued = h.take("turn/enqueue");
+  const { operationId } = queued.params as { operationId: string };
+  queued.reject(disconnected());
+  await first;
+  const retry = h.flow.send();
+  h.take("session/getSendReceipt").resolve({ receipt: null });
+  await h.settle();
+  const second = h.take("turn/enqueue");
+  assert.deepEqual(second.params, queued.params);
+  second.reject(failure("turn.not_running"));
+  await h.settle();
+  assert.equal(h.sent.filter((r) => r.method === "turn/start").length, 0);
+  await retry;
+  assert.equal(h.placeOf(target)?.text, "keep");
+  const confirmed = h.flow.reconnect();
+  h.take("session/getSendReceipt").resolve({
+    receipt: { operationId, sessionId, status: "succeeded", messageId: newId("que") },
+  });
+  await confirmed;
+  assert.equal(h.placeOf(target)?.text, "");
+});
+
+test("manual retry and reconnect resolving the same first send only open one session", async () => {
+  const h = setup();
+  await h.enter(newState(), "lost");
+  const sending = h.flow.send();
+  const first = h.take("session/start");
+  const { operationId } = first.params as { operationId: string };
+  first.reject(disconnected());
+  await sending;
+  const reconnect = h.flow.reconnect();
+  const refreshing = h.take("session/getSendReceipt");
+  const retry = h.flow.send();
+  const checking = h.take("session/getSendReceipt");
+  const sessionId = newId("ses");
+  const receipt = { operationId, sessionId, status: "succeeded", turnId: newId("trn") };
+  refreshing.resolve({ receipt });
+  await reconnect;
+  checking.resolve({ receipt });
+  await retry;
+  assert.deepEqual(h.opened, [sessionId]);
+  assert.equal(h.sent.filter((r) => r.method === "session/start").length, 1);
 });
 
 test("a lost reply with no receipt retries the same operation", async () => {

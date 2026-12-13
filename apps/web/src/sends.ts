@@ -1,7 +1,7 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
-import type { ParamsOf, SessionId } from "@sokami/contracts";
-import type { SendReceipt, SessionSummary } from "@sokami/host-sessions/protocol";
+import { isId, isSendReceiptFor, type ParamsOf, type SendReceipt, type SessionId } from "@sokami/contracts";
+import type { SessionSummary } from "@sokami/host-sessions/protocol";
 import { businessCode, CONNECTION_CLOSED, isRpcError, REQUEST_CANCELLED } from "@sokami/rpc";
 import type { DraftKey, WebDraft } from "./drafts.ts";
 import type { createTranslator } from "./i18n.ts";
@@ -19,10 +19,12 @@ interface PendingSend {
 }
 export class SendUnconfirmed extends Error {}
 export class SendInterrupted extends Error {}
+export class PreviousDraftAccepted extends Error {}
 
 export function sendErrorText(error: unknown, t: ReturnType<typeof createTranslator>): string {
   if (error instanceof SendUnconfirmed) return t("chat.sendUnconfirmed");
   if (error instanceof SendInterrupted) return t("chat.sendInterrupted");
+  if (error instanceof PreviousDraftAccepted) return t("chat.previousDraftAccepted");
   const data = isRpcError(error) ? error.data : undefined;
   if (data?.code === "resource.not_found" || data?.code === "resource.read_failed") {
     const { filename, resourceId } = data.details ?? {};
@@ -73,14 +75,19 @@ async function bounded<T>(ms: number, request: (signal: AbortSignal) => Promise<
     clearTimeout(timer);
   }
 }
-async function checkReceipt(peer: Peer, id: string, wait: (ms: number) => Promise<void>): Promise<SendReceipt | null> {
+async function checkReceipt(
+  peer: Peer,
+  key: DraftKey,
+  id: string,
+  wait: (ms: number) => Promise<void>,
+): Promise<SendReceipt | null> {
   for (const ms of [0, 120, 350, 850]) {
     if (ms) await wait(ms);
-    const { receipt } = await bounded(3000, (signal) =>
-      peer.request("session/getSendReceipt", { operationId: id }, signal),
-    );
+    const receipt = (
+      await bounded(3000, (signal) => peer.request("session/getSendReceipt", { operationId: id }, signal))
+    )?.receipt;
     if (receipt === null) return null;
-    if (receipt.operationId !== id) throw new SendUnconfirmed();
+    if (!isSendReceiptFor(receipt, id, key.startsWith("new:") ? null : key)) throw new SendUnconfirmed();
     if (receipt.status !== "pending") return receipt;
   }
   throw new SendUnconfirmed();
@@ -94,15 +101,21 @@ async function dispatch(
 ): Promise<AcceptedSend> {
   switch (command.method) {
     case "session/start": {
-      const { session } = await peer.request(command.method, { ...command.params, operationId }, signal);
-      return { sessionId: session.id, session };
+      const result = await peer.request(command.method, { ...command.params, operationId }, signal);
+      if (!isId("ses", result?.session?.id) || !isId("trn", result.turnId)) throw new SendUnconfirmed();
+      return { sessionId: result.session.id, session: result.session };
     }
-    case "turn/start":
-      await peer.request(command.method, { ...command.params, operationId }, signal);
+    case "turn/start": {
+      const result = await peer.request(command.method, { ...command.params, operationId }, signal);
+      if (!isId("trn", result?.turnId)) throw new SendUnconfirmed();
       return { sessionId: command.params.sessionId };
-    case "turn/enqueue":
-      await peer.request(command.method, { ...command.params, operationId }, signal);
+    }
+    case "turn/enqueue": {
+      const result = await peer.request(command.method, { ...command.params, operationId }, signal);
+      if (result?.message?.sessionId !== command.params.sessionId || !isId("que", result.message.id))
+        throw new SendUnconfirmed();
       return { sessionId: command.params.sessionId };
+    }
   }
 }
 
@@ -133,10 +146,15 @@ export function createWebSends(
   const finish = (
     key: DraftKey,
     row: PendingSend,
+    revision: WebDraft["revision"],
     accepted: AcceptedSend,
     confirm: (accepted: AcceptedSend) => void,
   ) => {
     if (!key.startsWith("new:") && key !== accepted.sessionId) throw new SendUnconfirmed();
+    if (row.revision !== revision) {
+      forget(key, row.operationId);
+      throw new PreviousDraftAccepted();
+    }
     confirm(accepted);
     forget(key, row.operationId);
     return accepted;
@@ -147,10 +165,10 @@ export function createWebSends(
       if (!records.length) return;
       const source = sourceOf(draft);
       for (const row of records) {
-        const receipt = await checkReceipt(peer, row.operationId, wait);
+        const receipt = await checkReceipt(peer, key, row.operationId, wait);
         if (receipt === null) continue;
-        if (receipt.status === "succeeded" && row.source === source && row.revision === draft.revision) {
-          finish(key, row, receipt, confirm);
+        if (receipt.status === "succeeded" && row.source === source) {
+          finish(key, row, draft.revision, receipt, confirm);
         } else {
           forget(key, row.operationId);
           if (row.source === source && receipt.status !== "succeeded") throw new SendInterrupted();
@@ -167,18 +185,15 @@ export function createWebSends(
       const source = sourceOf(draft);
       let row = read(key).find((r) => r.source === source);
       if (row) {
-        const receipt = await checkReceipt(peer, row.operationId, wait);
-        if (receipt?.status === "succeeded") {
-          if (row.revision === draft.revision) return finish(key, row, receipt, confirm);
-          forget(key, row.operationId);
-          throw new SendUnconfirmed();
-        }
+        const receipt = await checkReceipt(peer, key, row.operationId, wait);
+        if (receipt?.status === "succeeded") return finish(key, row, draft.revision, receipt, confirm);
         // A null receipt can race an earlier request. Keep its id even if queue state or settings changed.
         if (receipt !== null) {
           forget(key, row.operationId);
           row = undefined;
         }
       }
+      const retrying = row !== undefined;
       if (!row) {
         row = { operationId: operationId(), source, revision: draft.revision };
         storage().setItem(keyFor(key), JSON.stringify([...read(key), row]));
@@ -191,19 +206,19 @@ export function createWebSends(
         const code = businessCode(error);
         let receipt: SendReceipt | null;
         try {
-          receipt = await checkReceipt(peer, row.operationId, wait);
+          receipt = await checkReceipt(peer, key, row.operationId, wait);
         } catch {
           throw new SendUnconfirmed();
         }
-        if (receipt?.status === "succeeded") return finish(key, row, receipt, confirm);
-        if (receipt === null && code === "session.operation_conflict") throw new SendUnconfirmed();
+        if (receipt?.status === "succeeded") return finish(key, row, draft.revision, receipt, confirm);
+        if (receipt === null && (retrying || code === "session.operation_conflict")) throw new SendUnconfirmed();
         if (receipt !== null || (isRpcError(error) && code !== CONNECTION_CLOSED && code !== REQUEST_CANCELLED)) {
           forget(key, row.operationId);
           throw error;
         }
         throw new SendUnconfirmed();
       }
-      return finish(key, row, result, confirm);
+      return finish(key, row, draft.revision, result, confirm);
     },
   };
 }

@@ -84,7 +84,7 @@ import {
   normalizeServerUrl,
   SokamiRemoteClient,
 } from "./rpc-client.ts";
-import { createWebSends, type SendCommand, SendInterrupted, sendErrorText } from "./sends.ts";
+import { createWebSends, PreviousDraftAccepted, type SendCommand, SendInterrupted, sendErrorText } from "./sends.ts";
 import { SessionTimeline } from "./session-timeline.ts";
 import { createWebUploads } from "./uploads.ts";
 
@@ -894,7 +894,9 @@ export function App() {
       .catch((error: unknown) => {
         if (cancelled || clientRef.current !== peer) return;
         setBannerError(
-          tRef.current(error instanceof SendInterrupted ? "chat.sendInterrupted" : "chat.sendUnconfirmed"),
+          error instanceof PreviousDraftAccepted || error instanceof SendInterrupted
+            ? sendErrorText(error, tRef.current)
+            : tRef.current("chat.sendUnconfirmed"),
         );
       });
     return () => {

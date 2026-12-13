@@ -1,4 +1,4 @@
-import type { SessionId, TurnId } from "@sokami/contracts";
+import { isSendReceiptFor, type SessionId, type TurnId } from "@sokami/contracts";
 import { businessCode } from "@sokami/rpc";
 import { isDisconnected } from "./errors.ts";
 import type { ComposerFlowOptions } from "./send.ts";
@@ -22,8 +22,10 @@ async function persistentKey(payload: string) {
 export function createDelivery({
   request,
   operationStorage,
-}: Pick<ComposerFlowOptions, "request" | "operationStorage">) {
-  const uncertain = new Map<string, { id: string; confirm: Confirm }>();
+  store,
+}: Pick<ComposerFlowOptions, "request" | "operationStorage" | "store">) {
+  const uncertain = new Map<string, { id: string; place: PlaceKey; confirm: Confirm }>();
+  const targetOf = (place: PlaceKey) => (place.startsWith("session:") ? place.slice("session:".length) : null);
 
   const forget = (key: string, id: string) => {
     if (uncertain.get(key)?.id === id) uncertain.delete(key);
@@ -35,13 +37,8 @@ export function createDelivery({
     const key = operationStorage ? await persistentKey(payload) : payload;
     let id = uncertain.get(key)?.id ?? operationStorage?.getItem(key);
     if (id) {
-      const { receipt } = await request("session/getSendReceipt", { operationId: id });
-      if (
-        receipt &&
-        (receipt.operationId !== id ||
-          receipt.status === "pending" ||
-          (place.startsWith("session:") && place !== `session:${receipt.sessionId}`))
-      )
+      const receipt = (await request("session/getSendReceipt", { operationId: id }))?.receipt;
+      if (receipt !== null && (!isSendReceiptFor(receipt, id, targetOf(place)) || receipt.status === "pending"))
         throw new SendUnconfirmed();
       if (receipt?.status === "succeeded") {
         forget(key, id);
@@ -60,8 +57,12 @@ export function createDelivery({
     try {
       accepted = await send(id);
     } catch (error) {
-      if (isDisconnected(error) || businessCode(error) === undefined) uncertain.set(key, { id, confirm });
-      else if (businessCode(error) !== "session.operation_conflict") forget(key, id);
+      // A rejected retry cannot disprove acceptance of an earlier request which still has no receipt.
+      const code = businessCode(error);
+      if (!fresh || isDisconnected(error) || code === undefined || code === "session.operation_conflict") {
+        uncertain.set(key, { id, place, confirm });
+        if (!fresh) throw new SendUnconfirmed();
+      } else forget(key, id);
       throw error;
     }
     forget(key, id);
@@ -70,8 +71,13 @@ export function createDelivery({
 
   async function reconnect() {
     for (const [key, entry] of uncertain) {
-      const { receipt } = await request("session/getSendReceipt", { operationId: entry.id });
-      if (!receipt || receipt.operationId !== entry.id || receipt.status === "pending" || uncertain.get(key) !== entry)
+      const receipt = (await request("session/getSendReceipt", { operationId: entry.id }))?.receipt;
+      if (
+        !isSendReceiptFor(receipt, entry.id, targetOf(entry.place)) ||
+        receipt.status === "pending" ||
+        uncertain.get(key) !== entry ||
+        store.getSnapshot().places[entry.place]?.sending
+      )
         continue;
       forget(key, entry.id);
       if (receipt.status === "succeeded") entry.confirm(receipt, false);

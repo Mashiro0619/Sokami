@@ -626,6 +626,8 @@ interface SessionContent {
 
 `turn/start` 和 `turn/enqueue` 可带同一形式的操作 ID。带 ID 时，队列项或轮次与成功回执同时提交。并发同 ID、同参数的提交共用执行结果。回执只存来源、请求摘要、会话及已受理的轮次或队列身份和必要排序信息。删除会话后保留去重记录，迟到的重试不能复活会话。不同来源或负载重用同一 ID 返回 `session.operation_conflict`，失败或中断的 ID 返回 `session.operation_incomplete`。客户端用 `session/getSendReceipt` 查询本地或远程对应来源，未知和 pending 均不能作为删除会话的依据。
 
+桌面、Web 和 Android 远程端只在会话、操作 ID 与受理结果匹配时确认发送。首发必须取得轮次 ID。已有会话的成功回执须恰好包含轮次 ID 或排队消息 ID 之一，以原操作实际结果为准。回包缺少身份、回执指向其他会话或状态未知时保留原稿和原操作 ID。原操作仍查不到回执时，即使重试被拒绝，也不能据此改用新 ID 或将排队请求改发成新轮次。
+
 ### 空会话
 
 `session/create` 的参数是 `projectId`（可为 `null`）、`modelId`、`reasoning`，返回 `{ session }`。

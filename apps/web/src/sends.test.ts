@@ -5,7 +5,7 @@ import { RpcError } from "@sokami/rpc";
 import type { WebDraft } from "./drafts.ts";
 import { createTranslator } from "./i18n.ts";
 import type { SokamiRemoteClient } from "./rpc-client.ts";
-import { createWebSends, type SendCommand, SendUnconfirmed, sendErrorText } from "./sends.ts";
+import { createWebSends, PreviousDraftAccepted, type SendCommand, SendUnconfirmed, sendErrorText } from "./sends.ts";
 
 function setup() {
   const db = new Map<string, string>();
@@ -35,7 +35,16 @@ function setup() {
       request: async (method: string, p: { operationId: string }) => {
         assert.match(p.operationId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
         if (method === "session/getSendReceipt")
-          return { receipt: status ? { sessionId, status, operationId: p.operationId, turnId: newId("trn") } : null };
+          return {
+            receipt: status
+              ? {
+                  sessionId,
+                  status,
+                  operationId: p.operationId,
+                  ...(status === "succeeded" && { turnId: newId("trn") }),
+                }
+              : null,
+          };
         sent.push(p.operationId);
         throw error;
       },
@@ -73,7 +82,7 @@ test("queued and existing sends retain unconfirmed commands, isolate targets and
   await assert.rejects(journal().send(peer("interrupted"), sessionId, stored, command, assert.fail));
   await assert.rejects(
     journal().send(
-      peer(null, new RpcError(-32000, "blocked", { code: "permission.forbidden" })),
+      peer("failed", new RpcError(-32000, "blocked", { code: "permission.forbidden" })),
       sessionId,
       stored,
       command,
@@ -120,6 +129,72 @@ test("resource rejections identify the file or resource without confirming the d
   assert.equal(sendErrorText(new Error("other"), zh), "other");
 });
 
+test("Web waits for a matching turn or queue identity before clearing a draft", async () => {
+  const { journal, db, sessionId, draft, peer, start } = setup();
+  const command: SendCommand = { method: "turn/enqueue", params: { sessionId, mode: "steer", text: draft.text } };
+  for (const [key, send, bad] of [
+    ["new:", start, { session: { id: sessionId } }],
+    [sessionId, command, { message: { id: newId("que"), sessionId: newId("ses") } }],
+    [sessionId, { method: "turn/start", params: { sessionId, input: { text: draft.text } } }, {}],
+  ] as const) {
+    let confirmations = 0;
+    const confirm = () => {
+      confirmations++;
+    };
+    const broken = {
+      request: async (method: string, params: { operationId: string }) =>
+        method === "session/getSendReceipt"
+          ? { receipt: { operationId: params.operationId, sessionId, status: "succeeded" } }
+          : bad,
+    } as Pick<SokamiRemoteClient, "request">;
+    await assert.rejects(journal().send(broken, key, draft, send, confirm), SendUnconfirmed);
+    assert.equal(confirmations, 0);
+    assert.equal(db.size, 1);
+    await journal().recover(peer("succeeded"), key, draft, confirm);
+    assert.equal(confirmations, 1);
+    assert.equal(db.size, 0);
+  }
+});
+
+test("a retry rejected without a receipt does not forget the original Web operation", async () => {
+  const { journal, draft, start, peer, sent, db } = setup();
+  await assert.rejects(journal().send(peer(), "new:", draft, start, assert.fail), SendUnconfirmed);
+  const blocked = new RpcError(-32000, "blocked", { code: "permission.forbidden" });
+  await assert.rejects(journal().send(peer(null, blocked), "new:", draft, start, assert.fail), SendUnconfirmed);
+  assert.equal(sent[0], sent[1]);
+  assert.equal(db.size, 1);
+  let delivered = 0;
+  await journal().recover(peer("succeeded"), "new:", draft, () => {
+    delivered++;
+  });
+  assert.equal(delivered, 1);
+  assert.equal(db.size, 0);
+});
+
+test("a late retry success cannot consume another device's newer revision with the same text", async () => {
+  const { journal, peer, sessionId, draft, db } = setup();
+  const command: SendCommand = { method: "turn/start", params: { sessionId, input: { text: draft.text } } };
+  await assert.rejects(
+    journal().send(peer(), sessionId, { ...draft, revision: 4 }, command, assert.fail),
+    SendUnconfirmed,
+  );
+  const late = {
+    request: async (method: string) =>
+      method === "session/getSendReceipt" ? { receipt: null } : { turnId: newId("trn") },
+  } as Pick<SokamiRemoteClient, "request">;
+  let cleared = false;
+  await assert.rejects(
+    journal().send(late, sessionId, { ...draft, revision: 5 }, command, () => {
+      cleared = true;
+    }),
+    PreviousDraftAccepted,
+  );
+  assert.match(sendErrorText(new PreviousDraftAccepted(), createTranslator("zh-CN")), /上一版消息已发送/);
+  assert.match(sendErrorText(new PreviousDraftAccepted(), createTranslator("en-US")), /previous version was sent/);
+  assert.equal(cleared, false);
+  assert.equal(db.size, 0);
+});
+
 test("a successful receipt on timeout confirms the message only once", async () => {
   const { journal, sent, sessionId, draft, peer, db } = setup();
   let delivered = 0;
@@ -147,7 +222,7 @@ test("a silent live socket times out, then a successful receipt confirms without
   const peer = {
     request: async (method: string, p: { operationId: string }) => {
       if (method === "session/getSendReceipt")
-        return { receipt: { operationId: p.operationId, status: "succeeded", sessionId } };
+        return { receipt: { operationId: p.operationId, status: "succeeded", sessionId, turnId: newId("trn") } };
       count++;
       return new Promise(() => {});
     },

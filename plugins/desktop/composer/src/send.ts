@@ -1,6 +1,15 @@
 // Sending, stopping, mid-turn Steer/Queue management, and moving between places. No React, no Cordis.
 
-import type { MethodName, ModelId, ParamsOf, QueuedMessageId, ResultOf, SessionId, TurnId } from "@sokami/contracts";
+import {
+  isId,
+  type MethodName,
+  type ModelId,
+  type ParamsOf,
+  type QueuedMessageId,
+  type ResultOf,
+  type SessionId,
+  type TurnId,
+} from "@sokami/contracts";
 import type { ModelsStatus, ResolvedSelection } from "@sokami/desktop-models";
 import type { CurrentState, PanesState, ReplyWait, SessionView, Target } from "@sokami/desktop-sessions";
 import type {
@@ -130,22 +139,26 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
         async (operationId) => {
           if (target.kind === "new") {
             if (!selection) throw new Error("Missing model selection");
-            const { session, turnId } = await request("session/start", {
+            const result = await request("session/start", {
               operationId,
               projectId: target.projectId,
               ...selection,
               ...(override && { mode: override.mode }),
               input: message,
             });
-            return { sessionId: session.id, turnId };
+            if (!isId("ses", result?.session?.id) || !isId("trn", result.turnId)) throw new SendUnconfirmed();
+            return { sessionId: result.session.id, turnId: result.turnId };
           }
           const { sessionId } = target;
           if (queueMode) {
-            await request("turn/enqueue", { operationId, sessionId, ...message, mode: queueMode });
+            const queued = await request("turn/enqueue", { operationId, sessionId, ...message, mode: queueMode });
+            if (queued?.message?.sessionId !== sessionId || !isId("que", queued.message.id))
+              throw new SendUnconfirmed();
             return { sessionId };
           }
-          const { turnId } = await request("turn/start", { operationId, sessionId, input: message });
-          return { sessionId, turnId };
+          const started = await request("turn/start", { operationId, sessionId, input: message });
+          if (!isId("trn", started?.turnId)) throw new SendUnconfirmed();
+          return { sessionId, turnId: started.turnId };
         },
         ({ sessionId, turnId }, fresh) => {
           if (fresh && turnId) wait?.confirm(sessionId, turnId);
