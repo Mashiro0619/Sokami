@@ -683,6 +683,10 @@ test("end-to-end bundled plugin load via @sokami/host-plugin-manager: compile ho
   });
   assert.ok(agent.id.startsWith("agt_"));
 
+  const invalid = await callRpc<{ ok: boolean; reason?: string }>("ext/acp/check", {});
+  assert.equal(invalid.ok, false);
+  assert.equal(invalid.reason, "missingTarget");
+
   // Handshake check succeeds.
   const check = await callRpc<{ ok: boolean; dialect?: string; agentName?: string }>("ext/acp/check", { id: agent.id });
   assert.equal(check.ok, true);

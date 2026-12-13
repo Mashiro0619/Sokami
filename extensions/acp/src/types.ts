@@ -48,6 +48,7 @@ export interface AcpCheckResult {
   agentVersion?: string;
   supportsResume?: boolean;
   supportsLoad?: boolean;
+  reason?: "missingTarget" | "unloading";
   error?: string;
   durationMs: number;
 }

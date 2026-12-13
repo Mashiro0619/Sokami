@@ -26,6 +26,8 @@
 
 ## 适配器安装与验证
 
+`ext/acp/check` 缺少命令和 Agent ID 时返回 `reason: "missingTarget"`，卸载中返回 `reason: "unloading"`。桌面根据原因显示本地化提示。适配器的握手错误保留原始诊断。运行中的 Agent 拒绝删除并返回 `acp.agent_busy`。
+
 `ext/acp/installAdapter` 为 Codex 或 Claude Agent 创建安装任务，返回 `installId`。每种预设同时只安装一次。取消和超时请求会终止包管理器进程树，收到进程退出后更新状态。插件卸载时等待活动安装结束。
 
 `ext/acp/installProgress` 按安装 ID 与预设发送进度。运行阶段区分启动、包管理器原始输出和入口检查。失败原因区分缺少包管理器、启动错误、超时、异常退出和入口无效。界面按当前语言显示状态及错误，并保留最近 60 条进度记录。

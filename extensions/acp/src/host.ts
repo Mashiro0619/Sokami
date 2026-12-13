@@ -733,7 +733,7 @@ export function apply(ctx: AcpHostContext): void {
     async runTurn(runCtx) {
       const agent = requireAgent(runCtx.executor.id);
       if (!agent.enabled) {
-        return { status: "failed", error: `外部 Agent「${agent.name}」已停用。` };
+        return { status: "failed", error: `ACP agent "${agent.name}" is disabled.` };
       }
       // Clear any previous failure notice for this session once a new turn begins.
       if (lastFailures.delete(runCtx.sessionId)) {
@@ -1296,7 +1296,7 @@ export function apply(ctx: AcpHostContext): void {
     handler: async (params: z.output<typeof agentIdSchema>) => {
       const target = requireAgent(params.id);
       if (hasBusyPoolForAgent(params.id)) {
-        throw new SokamiError(AcpErrorCode.busy, `外部 Agent「${target.name}」正在执行回合，请先停止后再删除。`, {
+        throw new SokamiError(AcpErrorCode.busy, `Stop the active turn before deleting ACP agent "${target.name}".`, {
           details: { id: params.id },
         });
       }
@@ -1333,13 +1333,13 @@ export function apply(ctx: AcpHostContext): void {
         args = params.args ?? [];
         env = params.env ?? {};
       } else {
-        return { ok: false, error: "缺少可执行命令或 Agent ID。", durationMs: 0 };
+        return { ok: false, reason: "missingTarget", error: "Expected a command or an agent ID.", durationMs: 0 };
       }
       const cwd = params.cwd ?? ctx.platform.paths().data;
       let client: AcpClient | null = null;
       try {
         if (disposed) {
-          return { ok: false, error: "ACP 插件正在卸载。", durationMs: 0 };
+          return { ok: false, reason: "unloading", error: "The ACP plugin is unloading.", durationMs: 0 };
         }
         client = AcpClient.spawn({ command, args, cwd, env, logger: ctx.logger });
         probeClients.add(client);

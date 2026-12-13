@@ -178,6 +178,9 @@ const ZH_CN: Record<string, string> = {
   "ext.acp.settings.testFail": "握手失败：{error}",
   "ext.acp.settings.testFailBadge": "失败",
   "ext.acp.settings.unknownError": "未知错误",
+  "ext.acp.settings.missingTarget": "请填写可执行命令或选择一个 Agent。",
+  "ext.acp.settings.unloading": "ACP 插件正在卸载。",
+  "ext.acp.settings.agentBusy": "请先停止正在执行的轮次，再删除「{name}」。",
   "ext.acp.settings.edit": "编辑",
   "ext.acp.settings.editAgent": "编辑 {name}",
   "ext.acp.settings.delete": "删除",
@@ -303,6 +306,9 @@ const EN_US: Record<string, string> = {
   "ext.acp.settings.testFail": "Handshake failed: {error}",
   "ext.acp.settings.testFailBadge": "Failed",
   "ext.acp.settings.unknownError": "Unknown error",
+  "ext.acp.settings.missingTarget": "Enter a command or select an agent.",
+  "ext.acp.settings.unloading": "The ACP plugin is unloading.",
+  "ext.acp.settings.agentBusy": "Stop the active turn before deleting “{name}”.",
   "ext.acp.settings.edit": "Edit",
   "ext.acp.settings.editAgent": "Edit {name}",
   "ext.acp.settings.delete": "Delete",
@@ -407,9 +413,19 @@ function installFailureText(error: AcpInstallFailure, t: TranslateFn) {
   }
 }
 
-function installRequestFailed(error: unknown, t: TranslateFn) {
+function checkFailureText(result: AcpCheckResult, t: TranslateFn) {
+  if (result.reason === "missingTarget") return t("ext.acp.settings.missingTarget");
+  if (result.reason === "unloading") return t("ext.acp.settings.unloading");
+  return result.error ?? t("ext.acp.settings.unknownError");
+}
+
+function rpcCode(error: unknown) {
   const data = error && typeof error === "object" && "data" in error ? error.data : null;
-  const code = data && typeof data === "object" && "code" in data ? data.code : null;
+  return data && typeof data === "object" && "code" in data ? data.code : null;
+}
+
+function installRequestFailed(error: unknown, t: TranslateFn) {
+  const code = rpcCode(error);
   if (code === "acp.install_running") toast.error(t("ext.acp.settings.inProgress"));
   else if (code === "acp.install_not_found") toast.error(t("ext.acp.settings.notRunning"));
   else toast.error(t("ext.acp.settings.actionFailed", { error: errorMessageOf(error) }));
@@ -767,7 +783,7 @@ function AcpSettingsPage(props: SettingsPageProps) {
           }),
         );
       } else {
-        toast.error(t("ext.acp.settings.testFail", { error: res.error ?? t("ext.acp.settings.unknownError") }));
+        toast.error(t("ext.acp.settings.testFail", { error: checkFailureText(res, t) }));
       }
     } catch (err) {
       toast.error(t("ext.acp.settings.testFail", { error: errorMessageOf(err) }));
@@ -1024,8 +1040,8 @@ function AcpSettingsPage(props: SettingsPageProps) {
                 }
                 description={<span className="font-mono break-all">{[agent.command, ...agent.args].join(" ")}</span>}
                 below={
-                  check !== undefined && !check.ok && check.error !== undefined ? (
-                    <p className="text-xs text-destructive">{check.error}</p>
+                  check !== undefined && !check.ok ? (
+                    <p className="text-xs text-destructive">{checkFailureText(check, t)}</p>
                   ) : undefined
                 }
               >
@@ -1190,7 +1206,8 @@ function AcpSettingsPage(props: SettingsPageProps) {
             setDeleting(null);
             toast.success(t("ext.acp.settings.deleted", { name: targetName }));
           } catch (err) {
-            toast.error(t("ext.acp.settings.actionFailed", { error: errorMessageOf(err) }));
+            if (rpcCode(err) === "acp.agent_busy") toast.error(t("ext.acp.settings.agentBusy", { name: targetName }));
+            else toast.error(t("ext.acp.settings.actionFailed", { error: errorMessageOf(err) }));
             throw err;
           }
         }}
