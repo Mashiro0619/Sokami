@@ -45,48 +45,48 @@ Sokami 的很多做法与可复用底座来自对同类一流开源项目真实�
 
 ## 本地版本
 
-2026-12-13 04:22（北京时间）开始逐仓查询默认分支。40 份本地检出均已对齐各自查询时的上游提交，其中 11 份原地快进，Kotlin SDK 从发布标签切换到 `main`，28 份已对齐。04:38 实测更新命令时，T3 Code 又有新提交，本地已再次快进。日期取 Git 提交者日期。Codex、Eta、PI-Desktop 保留了本地 `LICENSE` 修改，表中许可核自 `HEAD:LICENSE`。
+2026-12-13 14:28 至 14:35（北京时间）复核全部本地参考仓。14 份原地快进，26 份无需更新。40 份检出的 HEAD 均与各自查询时的上游默认分支及本地跟踪引用一致。日期取 Git 提交者日期。Codex、Eta、PI-Desktop 的本地 `LICENSE` 修改按文件哈希确认未变，表中许可核自 `HEAD:LICENSE`。
 
 | 项目 | 目录 | 上游 | 分支或标签 | 提交 | 提交日期 | 许可证 |
 |---|---|---|---|---|---|---|
-| Codex | `.references/codex` | [openai/codex](https://github.com/openai/codex) | `main` | `d2843febf99d23ee3974a2bad7e995a72ba6c4cb` | 2026-12-12 | Apache-2.0 |
+| Codex | `.references/codex` | [openai/codex](https://github.com/openai/codex) | `main` | `cc9222fb046b046abc02e57ef1d53540bee9c5fa` | 2026-12-13 | Apache-2.0 |
 | DSH | `.references/dsh` | [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) | `master` | `bb6cdc38265d7e445b9ae6e18ff025cc918a9b87` | 2026-12-12 | MIT |
-| Pi | `.references/pi` | [earendil-works/pi](https://github.com/earendil-works/pi) | `main` | `41ab8bc45d3700272bdb6a3956929c763484edc8` | 2026-12-12 | MIT |
+| Pi | `.references/pi` | [earendil-works/pi](https://github.com/earendil-works/pi) | `main` | `90c03134a165b76223ac17848734022777f2aea9` | 2026-12-13 | MIT |
 | PI-Desktop | `.references/pi-desktop` | [vastsa/PI-Desktop](https://github.com/vastsa/PI-Desktop) | `main` | `3e3f4afd05f61f21cc491a53da6748f0cff7a5b9` | 2026-12-12 | LGPL-3.0 |
 | Eta | `.references/eta` | [Mangi-11/Eta](https://github.com/Mangi-11/Eta) | `main` | `0e8657e69e88df2730c8698c819a635d98fabd1c` | 2026-12-12 | GPL-3.0 |
-| OpenCode | `.references/opencode` | [anomalyco/opencode](https://github.com/anomalyco/opencode) | `dev` | `6aa57b16132d4d6b8c84574f18212973234b0171` | 2026-12-12 | MIT |
-| T3 Code | `.references/t3code` | [pingdotgg/t3code](https://github.com/pingdotgg/t3code) | `main` | `96f5c6575732f9ccfff4a897409a9eae4e64bedc` | 2026-12-12 | MIT |
+| OpenCode | `.references/opencode` | [anomalyco/opencode](https://github.com/anomalyco/opencode) | `dev` | `e388cf49f572225f81faa5831146d0657f06ef7c` | 2026-12-13 | MIT |
+| T3 Code | `.references/t3code` | [pingdotgg/t3code](https://github.com/pingdotgg/t3code) | `main` | `89870612ff04952c230126723b0f8679eba798a9` | 2026-12-12 | MIT |
 | CC Switch | `.references/cc-switch` | [farion1231/cc-switch](https://github.com/farion1231/cc-switch) | `main` | `8f0a0e4d067040fb55416babf117e2ee35e5d48c` | 2026-12-12 | MIT |
 | new-api | `.references/new-api` | [QuantumNous/new-api](https://github.com/QuantumNous/new-api) | `main` | `bc4b67acf39f49ddda6133d65a90c52cb93043f6` | 2026-12-12 | AGPL-3.0 |
 | CLIProxyAPI | `.references/CLIProxyAPI` | [router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) | `main` | `60c4f9a7395c20c140d244740a766158137efbae` | 2026-12-12 | MIT |
-| agent-desktop | `.references/agent-desktop` | [vercel-labs/agent-desktop](https://github.com/vercel-labs/agent-desktop) | `main` | `2edc6b7430818cf006ff9f6cd1de726034be9e58` | 2026-12-12 | Apache-2.0 |
-| cua (`cua-driver`) | `.references/cua` | [trycua/cua](https://github.com/trycua/cua) | `main` | `4c39ae238c804ebc5bbca50c5c24c48ab2716226` | 2026-12-12 | MIT（可选 `cua-perception` 含 AGPL-3.0） |
+| agent-desktop | `.references/agent-desktop` | [vercel-labs/agent-desktop](https://github.com/vercel-labs/agent-desktop) | `main` | `e0f9adf237f3027f9799e4cc00e83e481758c799` | 2026-12-12 | Apache-2.0 |
+| cua (`cua-driver`) | `.references/cua` | [trycua/cua](https://github.com/trycua/cua) | `main` | `a9238b84ca42e86c2f5416d0655562b545931bf3` | 2026-12-13 | MIT（可选 `cua-perception` 含 AGPL-3.0） |
 | dsh-windows-mcp | `.references/dsh-windows-mcp` | [helloHub1212/dsh-windows-mcp](https://github.com/helloHub1212/dsh-windows-mcp) | `main` | `fb261c137cb26ac78b31edb2b8e9daa29572e52e` | 2026-12-12 | MIT |
 | pi-computer-use | `.references/pi-computer-use` | [injaneity/pi-computer-use](https://github.com/injaneity/pi-computer-use) | `main` | `67e9e2f77643f84605b738a3198048a88e92190e` | 2026-10-16 | MIT |
 | agent-browser | `.references/agent-browser` | [vercel-labs/agent-browser](https://github.com/vercel-labs/agent-browser) | `main` | `8e9f220d597179f9176e1b0c99f569fd2ef40f8e` | 2026-12-11 | Apache-2.0 |
 | chrome-devtools-mcp | `.references/chrome-devtools-mcp` | [ChromeDevTools/chrome-devtools-mcp](https://github.com/ChromeDevTools/chrome-devtools-mcp) | `main` | `09ccf1c00bcbe3fa8d4d89fd1313c6cca69bc0e9` | 2026-12-11 | Apache-2.0 |
 | playwright-mcp | `.references/playwright-mcp` | [microsoft/playwright-mcp](https://github.com/microsoft/playwright-mcp) | `main` | `0b105c561e9838fb4532d98804ac7da85c4bf345` | 2026-12-11 | Apache-2.0 |
-| ACP TypeScript SDK | `.references/acp-typescript-sdk` | [agentclientprotocol/typescript-sdk](https://github.com/agentclientprotocol/typescript-sdk) | `main` | `757d4abe4a7486dd60302bbd148b746ab0c99644` | 2026-12-11 | Apache-2.0 |
-| acpx | `.references/acpx` | [openclaw/acpx](https://github.com/openclaw/acpx) | `main` | `9b7f8e2073d786582cfb528d8f78b1c53ded3573` | 2026-12-13 | MIT |
-| Context Mode | `.references/context-mode` | [mksglu/context-mode](https://github.com/mksglu/context-mode) | `main` | `a3e28011410e9b0885ad3662040bea7bf68a433d` | 2026-12-12 | Elastic-2.0 |
+| ACP TypeScript SDK | `.references/acp-typescript-sdk` | [agentclientprotocol/typescript-sdk](https://github.com/agentclientprotocol/typescript-sdk) | `main` | `5c9bcafe3dae0f9671c12ece9d928506e15b02dc` | 2026-12-12 | Apache-2.0 |
+| acpx | `.references/acpx` | [openclaw/acpx](https://github.com/openclaw/acpx) | `main` | `1c48b4b4c766a14e8c021183b4e9b79fad280c36` | 2026-12-13 | MIT |
+| Context Mode | `.references/context-mode` | [mksglu/context-mode](https://github.com/mksglu/context-mode) | `main` | `0e40a7b2404ddffebf8b69dd822a904fc3d37aa4` | 2026-12-13 | Elastic-2.0 |
 | QMD | `.references/qmd` | [tobi/qmd](https://github.com/tobi/qmd) | `main` | `335195b753096a232a6a0171ec9c1e11f0d51719` | 2026-12-05 | MIT |
 | Skills CLI | `.references/skills` | [vercel-labs/skills](https://github.com/vercel-labs/skills) | `main` | `d6a9216cb6f70efaec9906aa923dd4a3d4b1f5a3` | 2026-12-11 | MIT |
 | Sandbox Runtime | `.references/sandbox-runtime` | [anthropics/sandbox-runtime](https://github.com/anthropics/sandbox-runtime) | `main` | `0bbebed0aa9a8e628dc4df8bc30293550a1988eb` | 2026-11-12 | Apache-2.0 |
-| Worktrunk | `.references/worktrunk` | [max-sixty/worktrunk](https://github.com/max-sixty/worktrunk) | `main` | `4b4a7daa5d9485dc74f9d52435d6ee3ed16695e6` | 2026-12-12 | MIT OR Apache-2.0 |
+| Worktrunk | `.references/worktrunk` | [max-sixty/worktrunk](https://github.com/max-sixty/worktrunk) | `main` | `4c03ba16bb58aaf186458c4990903a7c975c0592` | 2026-12-12 | MIT OR Apache-2.0 |
 | json-render | `.references/json-render` | [vercel-labs/json-render](https://github.com/vercel-labs/json-render) | `main` | `bcf640a72b9bec62d43d340de8c38b4c1dddcb3e` | 2026-12-11 | Apache-2.0 |
 | LobsterAI | `.references/LobsterAI` | [netease-youdao/LobsterAI](https://github.com/netease-youdao/LobsterAI) | `main` | `129c2f0e83e9bdc46fb06c1f61e492a113a9c9d8` | 2026-12-12 | MIT（注：`SKILLs/` 下含专有协议，严禁复用） |
 | Droidance | `.references/Droidance` | [ybblab/Droidance](https://github.com/ybblab/Droidance) | `main` | `1c1fbc1b480498794517e247f4811840ed2097eb` | 2026-12-11 | Apache-2.0 |
-| DSH-Android | `.references/dsh-android` | [jackwener/DSH-Android](https://github.com/jackwener/DSH-Android) | `main` | `f38c8bce69e40daa2f542c515b56769ec447498d` | 2026-12-01 | Apache-2.0 |
+| DSH-Android | `.references/dsh-android` | [jackwener/DSH-Android](https://github.com/jackwener/DSH-Android) | `main` | `cec84901471b524d9c391a958fae9d199f0925dd` | 2026-12-13 | Apache-2.0 |
 | nav3-recipes | `.references/nav3-recipes` | [android/nav3-recipes](https://github.com/android/nav3-recipes) | `main` | `9b33a807c6b8b7ab6107dc985a40cb44ed3b0834` | 2026-12-10 | Apache-2.0 |
 | m3e-catalog | `.references/m3e-catalog` | [meticha/material-3-expressive-catalog](https://github.com/meticha/material-3-expressive-catalog) | `main` | `d62dfcca3b833e7a0e658c3c2283865b663cf133` | 2026-10-14 | Apache-2.0 |
 | zafiro | `.references/zafiro` | [niki914/zafiro](https://github.com/niki914/zafiro) | `main` | `4363f092edad38b74552158375b908609b150f62` | 2026-12-12 | MIT |
 | SpatialFlow | `.references/SpatialFlow` | [MythicalSHUB/SpatialFlow](https://github.com/MythicalSHUB/SpatialFlow) | `master` | `95106e56c1a31213be45a48eb820ff6f6fe4aa6b` | 2026-12-01 | Apache-2.0 |
-| Mika | `.references/Mika` | [wangzan101/Mika](https://github.com/wangzan101/Mika) | `main` | `57dbaaa654ca2d4cf2fb73b024101dc9ee3c5907` | 2026-12-12 | Apache-2.0 |
-| OneBox | `.references/OneBox` | [wangzhishou/OneBox](https://github.com/wangzhishou/OneBox) | `main` | `941deb411730835f0c263ade1b81da616f03a3a0` | 2026-12-11 | Apache-2.0 |
+| Mika | `.references/Mika` | [wangzan101/Mika](https://github.com/wangzan101/Mika) | `main` | `5e59d28732914bfdd0b0ceb4e105c9a541022af1` | 2026-12-12 | Apache-2.0 |
+| OneBox | `.references/OneBox` | [wangzhishou/OneBox](https://github.com/wangzhishou/OneBox) | `main` | `84228de39365dea899022fde2703c2181f1181aa` | 2026-12-13 | Apache-2.0 |
 | Tomato | `.references/tomato-md3e` | [nsh07/Tomato](https://github.com/nsh07/Tomato) | `dev` | `30d4172b63505d3feb98da5dbc8568abbacd3ea9` | 2026-12-08 | GPL-3.0 |
 | RikkaHub | `.references/rikkahub` | [rikkahub/rikkahub](https://github.com/rikkahub/rikkahub) | `master` | `077924ae2cb4057fb8821e741bf5beb6970af5de` | 2026-12-12 | AGPL-3.0 |
 | TanStack Virtual | `.references/virtual` | [TanStack/virtual](https://github.com/TanStack/virtual) | `main` | `9019fbfea5c32d3e678b596d133b6d8e37ea0b2f` | 2026-12-12 | MIT |
-| VS Code | `.references/vscode` | [microsoft/vscode](https://github.com/microsoft/vscode) | `main` | `07f8a514cd947d774e8c77664fd2a223d5407878` | 2026-12-12 | MIT |
+| VS Code | `.references/vscode` | [microsoft/vscode](https://github.com/microsoft/vscode) | `main` | `95eb928f220c6d1a7cec3ebb0d1a942f67ec1597` | 2026-12-12 | MIT |
 | Now in Android | `.references/nowinandroid` | [android/nowinandroid](https://github.com/android/nowinandroid) | `main` | `2982e63cb691ad49cd009aab43dc206fee6699c2` | 2026-10-20 | Apache-2.0 |
 | Kotlin MCP SDK | `.references/kotlin-sdk` | [modelcontextprotocol/kotlin-sdk](https://github.com/modelcontextprotocol/kotlin-sdk) | `main` | `59fa923f3c7dc77f1e7162a370fe4fe8f59562aa` | 2026-12-11 | Apache-2.0 与历史 MIT |
 
