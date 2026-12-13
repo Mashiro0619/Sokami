@@ -44,6 +44,18 @@ export function createWatchManager(options: WatchManagerOptions) {
   const debounceMs = options.debounceMs ?? 120;
   const maxDirs = options.maxDirsPerProject ?? WorkspaceLimits.maxWatchedDirsPerProject;
   const projects = new Map<string, ProjectWatchState>();
+  // An owner can disconnect and recreate the scope before the previous Chokidar handles have closed.
+  const closing = new Map<string, Set<Promise<void>>>();
+
+  function closeWatch(scopeKey: string, watch: DirectoryWatch) {
+    const pending = closing.get(scopeKey) ?? new Set<Promise<void>>();
+    closing.set(scopeKey, pending);
+    const done = watch.close().finally(() => {
+      pending.delete(done);
+      if (!pending.size) closing.delete(scopeKey);
+    });
+    pending.add(done);
+  }
 
   function getOrCreate(
     scopeKey: string,
@@ -55,9 +67,7 @@ export function createWatchManager(options: WatchManagerOptions) {
     if (state !== undefined && state.root !== root) {
       // Project or worktree was relocated: tear down watchers attached to the previous root cleanly.
       if (state.timer !== null) clearTimeout(state.timer);
-      for (const oldWatcher of state.watchers.values()) {
-        void oldWatcher.close().catch(() => {});
-      }
+      for (const oldWatcher of state.watchers.values()) closeWatch(scopeKey, oldWatcher);
       projects.delete(scopeKey);
       state = undefined;
     }
@@ -143,20 +153,18 @@ export function createWatchManager(options: WatchManagerOptions) {
   }
 
   // One physical subscription per admitted directory, shared by all interested windows.
-  function releaseUnused(state: ProjectWatchState): Promise<void> {
+  function releaseUnused(state: ProjectWatchState): void {
     const retained = new Set<string>();
     for (const requested of state.requested.values()) for (const path of requested) retained.add(path);
-    const closing: Promise<void>[] = [];
     for (const [key, watch] of state.watchers) {
       if (retained.has(key)) continue;
       state.watchers.delete(key);
-      closing.push(watch.close());
+      closeWatch(state.scopeKey, watch);
     }
     if (state.requested.size === 0 && projects.get(state.scopeKey) === state) {
       if (state.timer !== null) clearTimeout(state.timer);
       projects.delete(state.scopeKey);
     }
-    return Promise.all(closing).then(() => {});
   }
 
   function subscribe(state: ProjectWatchState, key: string, path: string): DirectoryWatch {
@@ -197,7 +205,7 @@ export function createWatchManager(options: WatchManagerOptions) {
         relPath: key,
         error,
       });
-      void subscription.close();
+      closeWatch(state.scopeKey, subscription);
       options.onFailed?.({
         projectId: state.projectId,
         ...(state.sessionId ? { sessionId: state.sessionId } : {}),
@@ -229,7 +237,9 @@ export function createWatchManager(options: WatchManagerOptions) {
     if (desired.size) state.requested.set(owner, desired);
     else state.requested.delete(owner);
     shareBudget(state);
-    const releasing = releaseUnused(state);
+    releaseUnused(state);
+    while (closing.has(scopeKey)) await Promise.all(closing.get(scopeKey) ?? []);
+    if (projects.get(scopeKey) !== state || state.requested.get(owner) !== desired) return [];
     const accepted = await Promise.all(
       Array.from(wanted, async ([key, path]) => {
         if (!desired.has(key)) return undefined;
@@ -241,7 +251,6 @@ export function createWatchManager(options: WatchManagerOptions) {
         return (await watch.ready) && state.watchers.get(key) === watch ? key : undefined;
       }),
     );
-    await releasing;
     if (projects.get(scopeKey) !== state || state.requested.get(owner) !== desired) return [];
     return accepted.filter((key): key is string => key !== undefined && desired.has(key) && state.watchers.has(key));
   }
@@ -257,22 +266,29 @@ export function createWatchManager(options: WatchManagerOptions) {
     if (!state || !desired) return [];
     for (const raw of relPaths) desired.delete(normalizeRelDir(raw));
     if (!desired.size) state.requested.delete(owner);
-    await releaseUnused(state);
+    releaseUnused(state);
+    await Promise.all(closing.get(state.scopeKey) ?? []);
     return [...desired].filter((key) => state.watchers.has(key));
   }
 
   async function disconnect(owner: string) {
-    const closing: Promise<void>[] = [];
-    for (const state of projects.values()) if (state.requested.delete(owner)) closing.push(releaseUnused(state));
-    await Promise.all(closing);
+    const pending: Promise<void>[] = [];
+    for (const state of projects.values()) {
+      if (!state.requested.delete(owner)) continue;
+      releaseUnused(state);
+      pending.push(...(closing.get(state.scopeKey) ?? []));
+    }
+    await Promise.all(pending);
   }
 
   async function dropScope(scopeKey: string): Promise<void> {
     const state = projects.get(scopeKey);
-    if (state === undefined) return;
-    projects.delete(scopeKey);
-    if (state.timer !== null) clearTimeout(state.timer);
-    await Promise.all(Array.from(state.watchers.values()).map((watcher) => watcher.close().catch(() => {})));
+    if (state) {
+      projects.delete(scopeKey);
+      if (state.timer !== null) clearTimeout(state.timer);
+      for (const watcher of state.watchers.values()) closeWatch(scopeKey, watcher);
+    }
+    await Promise.all(closing.get(scopeKey) ?? []);
   }
 
   async function dropProject(projectId: ProjectId): Promise<void> {
@@ -287,8 +303,8 @@ export function createWatchManager(options: WatchManagerOptions) {
   }
 
   async function dispose(): Promise<void> {
-    const ids = Array.from(projects.keys());
-    await Promise.all(ids.map((id) => dropScope(id)));
+    const ids = new Set([...projects.keys(), ...closing.keys()]);
+    await Promise.all(Array.from(ids, dropScope));
   }
 
   return { watch, unwatch, disconnect, dropProject, dropSession, dispose };

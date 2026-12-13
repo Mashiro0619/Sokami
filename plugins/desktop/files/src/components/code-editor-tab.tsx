@@ -236,7 +236,7 @@ function CodeEditorTabView({
   // Read after a pending write. A notification can be our own write or a later external change.
   // biome-ignore lint/correctness/useExhaustiveDependencies: external revision and workspace changes invalidate the read.
   useEffect(() => {
-    if (!active || !connected || !hasTarget) return;
+    if (!active || connection.state !== "connected" || !hasTarget) return;
     let cancelled = false;
     const discard = lastReload.current !== reloadNonce;
     lastReload.current = reloadNonce;
@@ -293,7 +293,7 @@ function CodeEditorTabView({
     };
   }, [
     active,
-    connected,
+    connection,
     hasTarget,
     projectId,
     sessionId,
@@ -310,10 +310,10 @@ function CodeEditorTabView({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-watch when the workspace root changes.
   useEffect(() => {
-    if (!active || !connected || !hasTarget) return;
+    if (!active || connection.state !== "connected" || !hasTarget) return;
     const dir = parentDirOf(relPath);
     return deps.watchDir(projectId, dir, sessionId, setWatchMissed);
-  }, [active, connected, hasTarget, projectId, sessionId, relPath, activeWorkspacePath, deps, retryWatch]);
+  }, [active, connection, hasTarget, projectId, sessionId, relPath, activeWorkspacePath, deps, retryWatch]);
 
   const incompatible = diskNotice === "binary" || diskNotice === "too_large" || diskNotice === "moved";
   const handleSave = useCallback(

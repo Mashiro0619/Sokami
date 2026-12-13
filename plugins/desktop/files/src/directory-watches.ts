@@ -1,18 +1,48 @@
 import type { ProjectId, SessionId } from "@sokami/contracts";
+import type { WorkspaceWatchResult } from "@sokami/host-workspace/protocol";
 import { workspaceScopeKey } from "./types.ts";
 
 interface Interest {
   readonly paths: readonly string[];
   readonly editor: boolean;
-  readonly report: (missed: number) => void;
+  readonly report: (missed: number, versions: WorkspaceWatchResult["versions"]) => void;
 }
 
 interface Group {
   readonly interests: Set<Interest>;
   accepted: Set<string>;
+  readonly revoked: Set<string>;
   lastSent: string[];
   scheduled: boolean;
   generation: number;
+}
+
+// Lists and watch acknowledgements run concurrently. Whichever finishes second
+// checks the pair. A correction is a new request and cannot replay the same acknowledgement.
+export function createDirectoryReads() {
+  type Read = { listed?: string | null; watched?: string | null };
+  const reads = new Map<string, Read>();
+  return {
+    clear: () => reads.clear(),
+    forget: (path: string) => reads.delete(path),
+    start(path: string) {
+      const read: Read = {};
+      reads.set(path, read);
+      return (version: string | null) => {
+        if (reads.get(path) !== read) return "stale";
+        read.listed = version;
+        if (read.watched !== undefined && read.watched !== version) return "retry";
+        return version === null ? "error" : "ready";
+      };
+    },
+    pending: (path: string) => reads.get(path)?.listed === undefined,
+    needsRefresh(path: string, version: string | null) {
+      const read = reads.get(path);
+      if (!read) return false;
+      read.watched = version;
+      return read.listed !== undefined && read.listed !== version;
+    },
+  };
 }
 
 export function createDirectoryWatches(
@@ -21,13 +51,13 @@ export function createDirectoryWatches(
     sessionId: SessionId | undefined,
     paths: string[],
     previous: string[],
-  ) => Promise<readonly string[]>,
+  ) => Promise<WorkspaceWatchResult>,
   warn: (error: unknown) => void,
 ) {
   const groups = new Map<string, Group>();
-  function report(group: Group) {
+  function report(group: Group, versions: WorkspaceWatchResult["versions"] = {}) {
     for (const interest of group.interests) {
-      interest.report(interest.paths.filter((path) => !group.accepted.has(path)).length);
+      interest.report(interest.paths.filter((path) => !group.accepted.has(path)).length, versions);
     }
   }
   function subscribe(projectId: ProjectId | null, sessionId: SessionId | undefined, interest: Interest) {
@@ -35,6 +65,7 @@ export function createDirectoryWatches(
     const group: Group = groups.get(key) ?? {
       interests: new Set(),
       accepted: new Set(),
+      revoked: new Set(),
       lastSent: [],
       scheduled: false,
       generation: 0,
@@ -55,16 +86,19 @@ export function createDirectoryWatches(
         const previous = group.lastSent;
         group.lastSent = paths;
         if (!paths.length) groups.delete(key);
+        group.revoked.clear();
+        let versions: WorkspaceWatchResult["versions"] = {};
         try {
-          const watched = await sync(projectId, sessionId, paths, previous);
+          const reply = await sync(projectId, sessionId, paths, previous);
           if (groups.get(key) !== group || group.generation !== generation) return;
-          group.accepted = new Set(watched);
+          group.accepted = new Set(reply.watched.filter((path) => !group.revoked.has(path)));
+          versions = Object.fromEntries(Object.entries(reply.versions).filter(([path]) => group.accepted.has(path)));
         } catch (error) {
           if (groups.get(key) !== group || group.generation !== generation) return;
           group.accepted.clear();
           warn(error);
         }
-        report(group);
+        report(group, versions);
       });
     }
     group.interests.add(interest);
@@ -78,7 +112,9 @@ export function createDirectoryWatches(
     subscribe,
     failed(projectId: ProjectId | null, sessionId: SessionId | undefined, path: string) {
       const group = groups.get(workspaceScopeKey(projectId, sessionId));
-      if (group?.accepted.delete(path)) report(group);
+      if (!group) return;
+      if (group.lastSent.includes(path)) group.revoked.add(path);
+      if (group.accepted.delete(path)) report(group);
     },
     disconnect() {
       groups.clear();

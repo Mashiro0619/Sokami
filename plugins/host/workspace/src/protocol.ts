@@ -21,7 +21,14 @@ export interface DirectoryCursor {
   readonly offset: number;
 }
 
+export interface WorkspaceWatchResult {
+  readonly watched: readonly string[];
+  /** Directory identities after Chokidar becomes ready. A null value requires a fresh read. */
+  readonly versions: Readonly<Record<string, string | null>>;
+}
+
 export interface WorkspaceListResult {
+  readonly directoryVersion: string;
   readonly entries: readonly WorkspaceEntry[];
   readonly offset: number;
   readonly total: number;
@@ -177,7 +184,7 @@ declare module "@sokami/contracts" {
     /** Replaces all watches for this connection and workspace. Paths are ordered by priority. */
     "workspace/watch": {
       params: { projectId?: ProjectId | null; sessionId?: SessionId; relPaths: string[] };
-      result: { watched: readonly string[] };
+      result: WorkspaceWatchResult;
     };
     "workspace/unwatch": {
       params: { projectId?: ProjectId | null; sessionId?: SessionId; relPaths: string[] };

@@ -201,10 +201,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       const target = { projectId, ...(sessionId !== undefined ? { sessionId } : {}) };
       if (!paths.length) {
         if (previous.length) await host.request("workspace/unwatch", { ...target, relPaths: previous });
-        return [];
+        return { watched: [], versions: {} };
       }
-      const result = await host.request("workspace/watch", { ...target, relPaths: paths });
-      return result.watched;
+      return host.request("workspace/watch", { ...target, relPaths: paths });
     },
     (error) => logger.warn("workspace/watch failed", { error }),
   );

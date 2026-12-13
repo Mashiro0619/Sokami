@@ -18,6 +18,7 @@ import { test } from "node:test";
 import { Context } from "@deepseek-ai/cordis";
 import { newId, type ProjectId, type SessionId } from "@sokami/contracts";
 import type { ConnectionId } from "@sokami/host-rpc";
+import chokidar from "chokidar";
 import { isPathWithinRoot, validateAndResolvePath } from "../../tools/src/path-guard.ts";
 import { DocumentClaims } from "./document-claims.ts";
 import { publishWorkspace } from "./export-workspace.ts";
@@ -119,6 +120,48 @@ test("windows share a directory budget, evictions are reported and released slot
   }
 });
 
+test("a new connection cannot spend a directory slot while the old subscription is still closing", async (t) => {
+  const h = makeHarness();
+  const closing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const opened: string[] = [];
+  const watch = chokidar.watch;
+  t.mock.method(chokidar, "watch", (...args: Parameters<typeof watch>) => {
+    const handle = watch(...args);
+    opened.push(String(args[0]));
+    if (opened.length === 1) {
+      const close = handle.close.bind(handle);
+      t.mock.method(handle, "close", async () => {
+        closing.resolve();
+        await release.promise;
+        return close();
+      });
+    }
+    return handle;
+  });
+  const w = createWatchManager({ maxDirsPerProject: 1, onChanged: () => {}, logWarn: () => {} });
+  const request = (owner: string, relPath: string) =>
+    w.watch(h.projectId, h.projectDir, [{ relPath, absPath: join(h.projectDir, relPath) }], undefined, owner);
+  try {
+    assert.deepEqual(await request("first", "src"), ["src"]);
+    const disconnected = w.disconnect("first");
+    await closing.promise;
+    const second = request("next", "");
+    const latest = request("next", "src");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(opened.length, 1);
+    release.resolve();
+    await disconnected;
+    assert.deepEqual(await second, []);
+    assert.deepEqual(await latest, ["src"]);
+    assert.equal(opened.length, 2);
+  } finally {
+    release.resolve();
+    await w.dispose();
+    await h.cleanup();
+  }
+});
+
 test("shared directory watches survive a different window releasing, reconnecting and disconnecting", async () => {
   const h = makeHarness();
   const emitted: string[] = [];
@@ -146,6 +189,28 @@ test("shared directory watches survive a different window releasing, reconnectin
     assert.deepEqual(await w.unwatch(h.projectId, [], undefined, "a"), ["other"]);
   } finally {
     await w.dispose();
+    await h.cleanup();
+  }
+});
+
+test("watch confirms the current directory revision after an unobserved edit, including single-page lists", async () => {
+  const h = makeHarness();
+  try {
+    const before = await h.service.list(h.projectId, "src");
+    assert.equal(before.next, null);
+    const first = await h.service.watch(h.projectId, ["src"], undefined, "first");
+    assert.equal(first.versions.src, before.directoryVersion);
+    await h.service.unwatch(h.projectId, ["src"], undefined, "first");
+    writeFileSync(join(h.projectDir, "src", "offline.ts"), "new");
+    const second = await h.service.watch(h.projectId, ["src"], undefined, "second");
+    const after = await h.service.list(h.projectId, "src", true);
+    assert.notEqual(second.versions.src, before.directoryVersion);
+    assert.equal(second.versions.src, after.directoryVersion);
+    assert.deepEqual(
+      after.entries.map((entry) => entry.name),
+      ["offline.ts"],
+    );
+  } finally {
     await h.cleanup();
   }
 });
@@ -288,7 +353,7 @@ test("workspace/findFiles ranks basename matches first and shallow watcher emits
     const found = await h.service.findFiles(h.projectId, "router", 10);
     assert.equal(found.files[0]?.relPath, "src/router.ts");
 
-    assert.deepEqual(await h.service.watch(h.projectId, ["src"]), ["src"]);
+    assert.deepEqual((await h.service.watch(h.projectId, ["src"])).watched, ["src"]);
     writeFileSync(join(h.projectDir, "src", "new-file.ts"), "export const x = 1;\n");
 
     const deadline = Date.now() + 3000;

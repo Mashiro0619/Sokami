@@ -225,9 +225,8 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   });
   ctx.rpc.method("workspace/watch", {
     params: watchParamsSchema,
-    handler: async ({ projectId, sessionId, relPaths }, call) => ({
-      watched: await service.watch(projectId, relPaths, sessionId, call.connection),
-    }),
+    handler: ({ projectId, sessionId, relPaths }, call) =>
+      service.watch(projectId, relPaths, sessionId, call.connection),
   });
   ctx.rpc.method("workspace/unwatch", {
     params: watchParamsSchema,

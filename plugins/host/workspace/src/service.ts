@@ -28,6 +28,7 @@ import {
   WorkspaceLimits,
   type WorkspaceListResult,
   type WorkspaceReadFileResult,
+  type WorkspaceWatchResult,
   type WorkspaceWriteFileResult,
   type WorkspaceWriteIssue,
 } from "./protocol.ts";
@@ -45,6 +46,13 @@ function fileWriteIssue(error: unknown): WorkspaceWriteIssue | undefined {
       return "blocked";
   }
 }
+
+async function directoryVersion(path: string): Promise<string | null> {
+  const info = await stat(path, { bigint: true }).catch(() => null);
+  if (!info?.isDirectory()) return null;
+  return sha256Hex(Buffer.from([path, info.dev, info.ino, info.mtimeNs, info.ctimeNs].join("\0")));
+}
+
 const READ_CHUNK_BYTES = 64 * 1024;
 
 type BoundedReadResult =
@@ -295,14 +303,12 @@ export class WorkspaceService extends Service {
     if (!target.exists) {
       throw new SokamiError(WorkspaceErrorCode.notFound, `Directory "${target.relPath || "."}" does not exist`);
     }
-    const dirInfo = await stat(target.realPath, { bigint: true }).catch(() => null);
-    if (dirInfo === null || !dirInfo.isDirectory()) {
+    const stamp = await directoryVersion(target.realPath);
+    if (stamp === null) {
       throw new SokamiError(WorkspaceErrorCode.notDirectory, `"${target.relPath || "."}" is not a directory`);
     }
 
-    const version = sha256Hex(
-      Buffer.from([target.realPath, showHidden, dirInfo.dev, dirInfo.ino, dirInfo.mtimeNs, dirInfo.ctimeNs].join("\0")),
-    );
+    const version = sha256Hex(Buffer.from([stamp, showHidden].join("\0")));
     let entries = cursor?.version === version ? this.listings.get(version) : undefined;
     if (!entries) {
       const dirents = await readdir(target.realPath, { withFileTypes: true }).catch((error: unknown) => {
@@ -336,6 +342,7 @@ export class WorkspaceService extends Service {
     const offset = cursor?.version === version && cursor.offset < total ? cursor.offset : 0;
     const end = offset + WorkspaceLimits.maxListEntries;
     return {
+      directoryVersion: stamp,
       entries: entries.slice(offset, end).map(({ name, kind }) => ({
         name,
         kind,
@@ -618,12 +625,12 @@ export class WorkspaceService extends Service {
     return this.index.dispose();
   }
 
-  watch(
+  async watch(
     projectId: ProjectId | null | undefined,
     relPaths: readonly string[],
     sessionId?: SessionId,
     owner?: string,
-  ): Promise<readonly string[]> {
+  ): Promise<WorkspaceWatchResult> {
     const { realRoot, effectiveProjectId, watchSessionId } = this.resolveWorkspaceRoot(projectId, sessionId, {
       allowCreate: true,
     });
@@ -634,7 +641,17 @@ export class WorkspaceService extends Service {
         targets.push({ relPath: resolved.relPath, absPath: resolved.realPath });
       }
     }
-    return this.deps.watcher.watch(effectiveProjectId, realRoot, targets, watchSessionId, owner);
+    const watched = await this.deps.watcher.watch(effectiveProjectId, realRoot, targets, watchSessionId, owner);
+    // The initial listing can race Chokidar's ignoreInitial scan. Sample after it is ready.
+    const accepted = new Set(watched);
+    const versions = Object.fromEntries(
+      await Promise.all(
+        targets
+          .filter(({ relPath }) => accepted.has(relPath))
+          .map(async ({ relPath, absPath }) => [relPath, await directoryVersion(absPath)] as const),
+      ),
+    );
+    return { watched, versions };
   }
 
   unwatch(
