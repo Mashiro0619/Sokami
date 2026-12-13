@@ -1522,27 +1522,37 @@ export class SearchIndexDb {
 
   /** Prunes indexed memories in `(scope, projectId)` whose slugs no longer exist on disk. */
   pruneMemoryScope(scope: "global" | "project", projectId: ProjectId | null, activeSlugs: ReadonlySet<string>): number {
-    const effectiveProject = scope === "project" ? projectId : null;
-    const rows = (
-      scope === "global"
-        ? this.db.prepare("SELECT mem_id, slug FROM search_memories_raw WHERE scope = 'global'").all()
-        : this.db
-            .prepare("SELECT mem_id, slug FROM search_memories_raw WHERE scope = 'project' AND project_id IS ?")
-            .all(effectiveProject)
-    ) as Array<{ mem_id: number; slug: string }>;
-    const stale = rows.filter((r) => !activeSlugs.has(r.slug));
-    if (stale.length === 0) return 0;
-    this.runInTx(() => {
-      const delFts = this.db.prepare("DELETE FROM search_memories_fts WHERE rowid = ?");
-      const delEmb = this.db.prepare("DELETE FROM search_memory_embeddings WHERE mem_id = ?");
-      const delRaw = this.db.prepare("DELETE FROM search_memories_raw WHERE mem_id = ?");
-      for (const r of stale) {
-        delFts.run(r.mem_id);
-        delEmb.run(r.mem_id);
-        delRaw.run(r.mem_id);
+    let removed = 0;
+    for (const batch of this.pruneMemoryPages(scope, projectId, activeSlugs)) removed += batch;
+    return removed;
+  }
+
+  /** Each yield releases the transaction and all read cursors before the next Host tick. */
+  *pruneMemoryPages(scope: "global" | "project", projectId: ProjectId | null, activeSlugs: ReadonlySet<string>) {
+    const page = this.db.prepare(
+      "SELECT mem_id, slug FROM search_memories_raw WHERE scope = ? AND project_id IS ? AND mem_id > ? ORDER BY mem_id LIMIT 128",
+    );
+    const delFts = this.db.prepare("DELETE FROM search_memories_fts WHERE rowid = ?");
+    const delEmb = this.db.prepare("DELETE FROM search_memory_embeddings WHERE mem_id = ?");
+    const delRaw = this.db.prepare("DELETE FROM search_memories_raw WHERE mem_id = ?");
+    let cursor = 0;
+    while (true) {
+      const rows = page.all(scope, scope === "global" ? null : projectId, cursor) as { mem_id: number; slug: string }[];
+      const last = rows.at(-1);
+      if (!last) return;
+      cursor = last.mem_id;
+      const stale = rows.filter((row) => !activeSlugs.has(row.slug));
+      if (stale.length) {
+        this.runInTx(() => {
+          for (const row of stale) {
+            delFts.run(row.mem_id);
+            delEmb.run(row.mem_id);
+            delRaw.run(row.mem_id);
+          }
+        });
       }
-    });
-    return stale.length;
+      yield stale.length;
+    }
   }
 
   upsertMemoryEmbedding(memId: number, vectorSpace: string, contentHash: string, vector: Float32Array): void {

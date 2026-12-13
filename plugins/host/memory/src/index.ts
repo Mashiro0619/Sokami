@@ -100,10 +100,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   let dataDir: string | undefined;
   let sessions: Pick<SessionService, "getSummary" | "getEvents" | "recordAuxiliaryUsage"> | undefined;
   let models: Pick<ModelService, "stream" | "getModel"> | undefined;
-  let search:
-    | (Pick<SearchService, "syncMemoryDocument" | "removeMemoryDocument" | "queryMemories"> &
-        Partial<Pick<SearchService, "pruneMemoryScope" | "onIndexRecreated">>)
-    | undefined;
+  let search: SearchService | undefined;
 
   const service = new MemoryService(ctx, {
     storage: ctx.storage,
@@ -116,15 +113,23 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     warn: (message, fields) => ctx.logger.warn(message, fields),
   });
 
+  const scheduleBackfill = () => {
+    if (!dataDir || !search) return;
+    void service.syncAllScopesToSearch().catch((error) => {
+      if (!(error instanceof Error && error.name === "AbortError")) {
+        ctx.logger.warn("memory backfill failed; scoped queries will retry", { error: String(error) });
+      }
+    });
+  };
+
   ctx.plugin({
     name: "memory",
     inject: ["platform"],
     apply(inner: Context) {
       dataDir = inner.platform.paths().data;
-      if (search !== undefined) {
-        service.syncAllScopesToSearch();
-      }
+      scheduleBackfill();
       inner.effect(() => () => {
+        service.resetSearchSync();
         dataDir = undefined;
       });
     },
@@ -144,14 +149,19 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     inject: ["search"],
     apply(inner: Context) {
       search = inner.search;
-      if (dataDir !== undefined) {
-        service.syncAllScopesToSearch();
-      }
-      const unsubRecreate = inner.search.onIndexRecreated?.(() => {
-        service.syncAllScopesToSearch();
+      const detachRefresh = inner.search.registerMemoryRefresh(async (scope, project, signal) => {
+        if (scope !== "project") await service.syncScopeToSearch("global", null, signal);
+        if (scope !== "global" && project !== null) await service.syncScopeToSearch("project", project, signal);
       });
+      const unsubRecreate = inner.search.onIndexRecreated(() => {
+        service.resetSearchSync();
+        scheduleBackfill();
+      });
+      scheduleBackfill();
       inner.effect(() => () => {
-        unsubRecreate?.();
+        detachRefresh();
+        unsubRecreate();
+        service.resetSearchSync();
         search = undefined;
       });
     },
@@ -227,8 +237,11 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   ctx.rpc.method("memory/list", {
     params: listSchema,
-    handler: ({ scope, projectId, ensureDir }) =>
-      service.list(scope, projectId ?? null, ensureDir === undefined ? undefined : { ensureDir }),
+    handler: ({ scope, projectId, ensureDir }, call) =>
+      service.list(scope, projectId ?? null, {
+        ...(ensureDir === undefined ? {} : { ensureDir }),
+        signal: call.signal,
+      }),
   });
   ctx.rpc.method("memory/read", {
     params: readSchema,

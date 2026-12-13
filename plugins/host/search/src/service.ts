@@ -19,6 +19,7 @@ import type { SessionSummary } from "@sokami/host-sessions/protocol";
 import type { SettingsService } from "@sokami/host-settings";
 import type { DynamicToolProvider, ToolDefinition } from "@sokami/host-tools";
 import { z } from "zod";
+
 import { SearchCheckpoint } from "./checkpoint.ts";
 import {
   computeVectorSpaceFingerprint,
@@ -44,6 +45,11 @@ import {
 } from "./protocol.ts";
 import { capToolOutputForIndex, formatSnippetForModel } from "./text.ts";
 
+type MemoryRefresh = (
+  scope: "global" | "project" | "all",
+  projectId: ProjectId | null,
+  signal?: AbortSignal,
+) => Promise<void>;
 const PAGE_SIZE = 64;
 const CONTROL_SCAN_SPAN = 4096;
 type SearchSessions = Pick<SessionService, "listSearchHeads" | "getSearchHead" | "readSearchPage" | "getSummary">;
@@ -217,6 +223,8 @@ export class SearchService extends Service {
   >();
   private readonly postCompactionPromptBudget = new Map<SessionId, number>();
   private readonly recreateListeners = new Set<() => void>();
+  private memoryRefresh: MemoryRefresh | undefined;
+  private memoryGeneration = 0;
 
   constructor(ctx: Context, deps: SearchServiceDeps) {
     super(ctx, "search");
@@ -231,6 +239,20 @@ export class SearchService extends Service {
       this.recreateListeners.add(listener);
       return () => {
         this.recreateListeners.delete(listener);
+      };
+    });
+  }
+
+  /** The memory plugin owns the Markdown source. Both tool and RPC queries need its current scope. */
+  registerMemoryRefresh(refresh: MemoryRefresh): () => void {
+    return this.ctx.effect(() => {
+      this.memoryRefresh = refresh;
+      this.memoryGeneration++;
+      return () => {
+        if (this.memoryRefresh === refresh) {
+          this.memoryRefresh = undefined;
+          this.memoryGeneration++;
+        }
       };
     });
   }
@@ -661,6 +683,7 @@ export class SearchService extends Service {
             this.hidden.clear();
             this.checkpoint.stop();
             this.db.recreateFresh();
+            this.memoryGeneration++;
             if (this.indexing) this.checkpoint.start();
             for (const listener of [...this.recreateListeners]) {
               try {
@@ -918,15 +941,17 @@ export class SearchService extends Service {
     };
   }
 
-  syncMemoryDocument(doc: IndexedMemoryInput): void {
-    if (this.disposed) return;
+  syncMemoryDocument(doc: IndexedMemoryInput): boolean {
+    if (this.disposed) return false;
     try {
       this.db.upsertMemoryDocument(doc);
+      return true;
     } catch (error) {
       this.deps.warn("failed to index memory document", {
         slug: doc.slug,
         error: error instanceof Error ? error.message : String(error),
       });
+      return false;
     }
   }
 
@@ -942,18 +967,26 @@ export class SearchService extends Service {
     }
   }
 
-  pruneMemoryScope(scope: "global" | "project", projectId: ProjectId | null, activeSlugs: ReadonlySet<string>): number {
-    if (this.disposed) return 0;
-    try {
-      return this.db.pruneMemoryScope(scope, projectId, activeSlugs);
-    } catch (error) {
-      this.deps.warn("failed to prune stale memory documents from search index", {
-        scope,
-        projectId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return 0;
+  async pruneMemoryScope(
+    scope: "global" | "project",
+    projectId: ProjectId | null,
+    activeSlugs: ReadonlySet<string>,
+    signal?: AbortSignal,
+  ): Promise<number> {
+    const generation = this.memoryGeneration;
+    const check = () => {
+      signal?.throwIfAborted();
+      if (this.disposed || this.memoryGeneration !== generation)
+        throw new SokamiError("search.unavailable", "Memory index changed");
+    };
+    check();
+    let removed = 0;
+    for (const count of this.db.pruneMemoryPages(scope, projectId, activeSlugs)) {
+      removed += count;
+      await yieldToHost();
+      check();
     }
+    return removed;
   }
 
   /** Hybrid memory search (SQLite FTS5 BM25 + optional remote `/v1/embeddings` cosine weighted RRF). */
@@ -969,10 +1002,19 @@ export class SearchService extends Service {
       return { hits: [], totalMs: 0 };
     }
 
+    const generation = this.memoryGeneration;
+    const check = () => {
+      options.signal?.throwIfAborted();
+      if (this.disposed || this.memoryGeneration !== generation)
+        throw new SokamiError("search.unavailable", "Memory index changed");
+    };
+    check();
+    await this.memoryRefresh?.(options.scope ?? "all", options.projectId ?? null, options.signal);
+    check();
     let queryVector: Float32Array | undefined;
     let vectorSpace: string | undefined;
     const embConfig = await this.getEmbeddingConfig();
-    if (this.disposed) return { hits: [], totalMs: 0 };
+    check();
     if (embConfig !== null) {
       vectorSpace = computeVectorSpaceFingerprint(embConfig);
       try {
@@ -984,7 +1026,7 @@ export class SearchService extends Service {
             missing.map((m) => m.text),
             options.signal,
           );
-          if (this.disposed) return { hits: [], totalMs: 0 };
+          check();
           for (let i = 0; i < missing.length; i += 1) {
             const item = missing[i];
             const vec = vecs[i];
@@ -994,17 +1036,17 @@ export class SearchService extends Service {
           }
         }
         const [qVec] = await fetchOpenAiEmbeddings(embConfig, [options.query.trim()], options.signal);
-        if (this.disposed) return { hits: [], totalMs: 0 };
+        check();
         queryVector = qVec;
       } catch (error) {
-        if (this.disposed) return { hits: [], totalMs: 0 };
+        check();
         this.deps.warn("remote memory embedding query fell back to FTS5", {
           error: error instanceof Error ? error.message : String(error),
         });
       }
     }
 
-    if (this.disposed) return { hits: [], totalMs: 0 };
+    check();
     const hits = this.db.queryMemories({
       query: options.query,
       ...(options.scope !== undefined ? { scope: options.scope } : {}),

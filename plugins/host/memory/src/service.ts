@@ -1,7 +1,6 @@
 // MemoryService (`ctx.memory`): transparent Markdown CRUD, anti-resurrection tombstones, context source, tools, and opt-in distillation.
 
-import { existsSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
 import { type Context, Service } from "@deepseek-ai/cordis";
 import {
   isId,
@@ -37,6 +36,7 @@ import {
   normalizeMemorySlug,
   readMemoryDocument,
   resolveMemoryRootDir,
+  scanMemoryFiles,
   slicePrefixSafe,
   syncMemoryIndexFile,
   writeMemoryDocument,
@@ -50,6 +50,7 @@ import {
   type MemoryTombstone,
   type MemoryType,
 } from "./protocol.ts";
+import { MemorySearchSync } from "./search-sync.ts";
 
 const DISTILL_IDLE_DELAY_MS = 5 * 60_000;
 const DISTILL_MIN_USER_TURNS = 4;
@@ -107,8 +108,7 @@ export interface MemoryServiceDeps {
   getSettings: () => Pick<SettingsService, "get"> | undefined;
   getRpc: () => Pick<RpcService, "notifyOrigin"> | undefined;
   getSearch?: () =>
-    | (Pick<SearchService, "syncMemoryDocument" | "removeMemoryDocument" | "queryMemories"> &
-        Partial<Pick<SearchService, "pruneMemoryScope">>)
+    | Pick<SearchService, "syncMemoryDocument" | "removeMemoryDocument" | "queryMemories" | "pruneMemoryScope">
     | undefined;
   warn: (message: string, fields: Record<string, unknown>) => void;
 }
@@ -187,6 +187,8 @@ export class MemoryService extends Service {
   private readonly deps: MemoryServiceDeps;
   private readonly summaries: MemorySummaryCache = new Map();
   private readonly contextIndexes = new MemoryIndexViews();
+  private readonly memorySync: MemorySearchSync;
+  private mutationVersion = 0;
   private readonly idleTimers = new Map<SessionId, ReturnType<typeof setTimeout>>();
   private readonly inFlightDistill = new Map<
     SessionId,
@@ -209,6 +211,7 @@ export class MemoryService extends Service {
   constructor(ctx: Context, deps: MemoryServiceDeps) {
     super(ctx, "memory");
     this.deps = deps;
+    this.memorySync = new MemorySearchSync(deps);
 
     this.stmtInsertTombstone = deps.storage.prepare(
       "INSERT INTO memory_tombstone (id, scope, project_id, slug, title, content_hash, summary, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -289,54 +292,44 @@ export class MemoryService extends Service {
     return out;
   }
 
-  list(
+  async list(
     scope: MemoryScope,
     projectId: ProjectId | null = null,
-    options?: { ensureDir?: boolean },
-  ): { rootDir: string; indexMarkdown: string; items: MemorySummary[] } {
+    options?: { ensureDir?: boolean; signal?: AbortSignal },
+  ): Promise<{ rootDir: string; indexMarkdown: string; items: MemorySummary[] }> {
     const dataDir = this.requireDataDir();
-    const effectiveProject = scope === "project" ? projectId : null;
-    const rootDir = resolveMemoryRootDir(dataDir, scope, effectiveProject);
-    if (options?.ensureDir === true) {
-      ensureSafeRoot(rootDir, dataDir);
-    }
+    const project = scope === "project" ? projectId : null;
+    const rootDir = resolveMemoryRootDir(dataDir, scope, project);
+    const signal = options?.signal ? AbortSignal.any([this.memorySync.signal, options.signal]) : this.memorySync.signal;
+    signal.throwIfAborted();
+    if (options?.ensureDir) ensureSafeRoot(rootDir, dataDir);
     this.contextIndexes.forget(rootDir);
-    return this.readScope(rootDir, dataDir, scope, effectiveProject, false);
+    const version = this.mutationVersion;
+    const scan = await scanMemoryFiles(rootDir, scope, project, dataDir, this.summaries, { signal });
+    signal.throwIfAborted();
+    // Do not overwrite the index written by a concurrent save or delete with the older listing.
+    if (version !== this.mutationVersion) throw new Error("Memory changed while listing. Refresh the list.");
+    return this.finishList(rootDir, dataDir, scope, project, scan);
   }
 
-  private readScope(
+  private finishList(
     rootDir: string,
     dataDir: string,
     scope: MemoryScope,
     effectiveProject: ProjectId | null,
-    forContext: boolean,
+    { items, indexMarkdown: rawIndex, activeSlugs }: ReturnType<typeof listMemoryFiles>,
   ) {
-    const {
-      items,
-      indexMarkdown: rawIndex,
-      activeSlugs,
-    } = listMemoryFiles(
-      rootDir,
-      scope,
-      effectiveProject,
-      dataDir,
-      this.summaries,
-      forContext ? MAX_INDEX_LINES : Infinity,
-    );
-    let indexMarkdown = rawIndex;
+    let indexMarkdown = "";
     if (existsSync(rootDir) && (items.length > 0 || rawIndex !== "")) {
-      const expected = formatMemoryIndexLines(items, scope, activeSlugs.size);
-      if (forContext) indexMarkdown = expected;
-      if (rawIndex.trim() !== expected.trim()) {
+      indexMarkdown = formatMemoryIndexLines(items, scope, activeSlugs.size);
+      if (rawIndex.trim() !== indexMarkdown.trim()) {
         try {
-          indexMarkdown = syncMemoryIndexFile(rootDir, scope, effectiveProject, dataDir, items, activeSlugs.size);
+          syncMemoryIndexFile(rootDir, scope, effectiveProject, dataDir, items, activeSlugs.size);
         } catch {
           // A stale disk index must not reintroduce deleted memories into the context.
-          indexMarkdown = expected;
         }
       }
     }
-    this.deps.getSearch?.()?.pruneMemoryScope?.(scope, effectiveProject, activeSlugs);
     return { rootDir, indexMarkdown, items };
   }
 
@@ -381,71 +374,24 @@ export class MemoryService extends Service {
     if (options?.clearMatchingTombstone === true) {
       this.stmtDeleteTombstoneByKey.run(input.scope, effectiveProject, doc.slug);
     }
-    this.syncDocumentToSearch(doc);
+    this.mutationVersion++;
+    this.memorySync.changed(rootDir, doc);
     this.deps.getRpc()?.notifyOrigin("local", "memory/updated", { scope: input.scope, projectId: effectiveProject });
     return doc;
   }
 
-  private syncDocumentToSearch(doc: MemoryDocument): void {
-    const search = this.deps.getSearch?.();
-    if (search === undefined) return;
-    search.syncMemoryDocument({
-      scope: doc.scope,
-      projectId: doc.projectId,
-      slug: doc.slug,
-      name: doc.name,
-      description: doc.description,
-      type: doc.type,
-      body: doc.body,
-      contentHash: computeMemoryContentHash(doc.name, doc.body),
-      updatedAt: doc.updatedAt,
-    });
+  syncScopeToSearch(scope: MemoryScope, projectId: ProjectId | null = null, signal?: AbortSignal): Promise<number> {
+    return this.memorySync.scope(scope, projectId, signal);
   }
 
-  /** Syncs all Markdown memory files for a scope/project into `ctx.search` (`search-index.db`) and prunes deleted files. */
-  syncScopeToSearch(scope: MemoryScope, projectId: ProjectId | null = null): number {
-    const search = this.deps.getSearch?.();
-    const dataDir = this.deps.getDataDir();
-    if (search === undefined || dataDir === undefined || dataDir === "") return 0;
-    const effectiveProject = scope === "project" ? projectId : null;
-    const listed = this.list(scope, effectiveProject);
-    let synced = 0;
-    const activeSlugs = new Set<string>();
-    for (const item of listed.items) {
-      activeSlugs.add(item.slug);
-      try {
-        const doc = this.read(scope, item.slug, effectiveProject);
-        this.syncDocumentToSearch(doc);
-        synced += 1;
-      } catch {
-        // Ignore unreadable single file during best-effort index sync.
-      }
-    }
-    search.pruneMemoryScope?.(scope, effectiveProject, activeSlugs);
-    return synced;
+  syncAllScopesToSearch(): Promise<number> {
+    return this.memorySync.all();
   }
 
-  /** Syncs global memories AND all on-disk project memory directories into `ctx.search`. */
-  syncAllScopesToSearch(): number {
-    const search = this.deps.getSearch?.();
-    const dataDir = this.deps.getDataDir();
-    if (search === undefined || dataDir === undefined || dataDir === "") return 0;
-    let synced = this.syncScopeToSearch("global", null);
-    const projectsDir = join(dataDir, "projects");
-    if (existsSync(projectsDir)) {
-      try {
-        for (const entry of readdirSync(projectsDir, { withFileTypes: true })) {
-          if (!entry.isDirectory() || !isId("prj", entry.name)) continue;
-          const memDir = join(projectsDir, entry.name, "memory");
-          if (existsSync(memDir)) {
-            synced += this.syncScopeToSearch("project", entry.name);
-          }
-        }
-      } catch {
-        // Ignore unreadable projects directory during best-effort startup sync.
-      }
-    }
-    return synced;
+  resetSearchSync() {
+    this.memorySync.reset();
+    this.contextIndexes.clear();
+    this.summaries.clear();
   }
 
   /** Deletes a memory file AND persists a deduplicated anti-resurrection tombstone. */
@@ -477,7 +423,8 @@ export class MemoryService extends Service {
       summaryText,
       tombstone.deletedAt,
     );
-    this.deps.getSearch?.()?.removeMemoryDocument(scope, effectiveProject, deleted.slug);
+    this.mutationVersion++;
+    this.memorySync.changed(rootDir, deleted, true);
     this.deps.getRpc()?.notifyOrigin("local", "memory/updated", { scope, projectId: effectiveProject });
     return tombstone;
   }
@@ -603,7 +550,13 @@ export class MemoryService extends Service {
     const appendScope = (scope: MemoryScope, pid: ProjectId | null): void => {
       const root = resolveMemoryRootDir(dataDir, scope, pid);
       const rawIndex = this.contextIndexes.getOrLoad(root, dataDir, this.summaries, () =>
-        this.readScope(root, dataDir, scope, pid, true),
+        this.finishList(
+          root,
+          dataDir,
+          scope,
+          pid,
+          listMemoryFiles(root, scope, pid, dataDir, this.summaries, MAX_INDEX_LINES),
+        ),
       );
       if (rawIndex.trim() !== "") {
         sections.push(clampMemoryIndexForContext(rawIndex));
@@ -951,13 +904,14 @@ export class MemoryService extends Service {
           const scopeErr = missingProjectScope(reqScope, execCtx.projectId);
           if (scopeErr !== undefined) return scopeErr;
           const out: MemorySummary[] = [];
-          if (reqScope === "global" || reqScope === "all") out.push(...this.list("global", null).items);
+          if (reqScope === "global" || reqScope === "all")
+            out.push(...(await this.list("global", null, { signal: execCtx.signal })).items);
           if (
             (reqScope === "project" || reqScope === "all") &&
             execCtx.projectId !== undefined &&
             execCtx.projectId !== null
           ) {
-            out.push(...this.list("project", execCtx.projectId).items);
+            out.push(...(await this.list("project", execCtx.projectId, { signal: execCtx.signal })).items);
           }
           const text =
             out.length === 0
@@ -995,10 +949,7 @@ export class MemoryService extends Service {
           const limit = parsed.data.limit ?? 10;
           const search = this.deps.getSearch?.();
           if (search !== undefined) {
-            if (reqScope === "global" || reqScope === "all") this.syncScopeToSearch("global", null);
-            if ((reqScope === "project" || reqScope === "all") && execCtx.projectId != null) {
-              this.syncScopeToSearch("project", execCtx.projectId);
-            }
+            // The search service refreshes the exact query scope for the RPC and this tool alike.
             const { hits, totalMs } = await search.queryMemories({
               query: parsed.data.query,
               scope: reqScope,
@@ -1031,18 +982,20 @@ export class MemoryService extends Service {
             scopes.push({ s: "project", p: execCtx.projectId });
           }
           const matched: string[] = [];
+          const dataDir = this.requireDataDir();
+          const signal = AbortSignal.any([this.memorySync.signal, execCtx.signal]);
           for (const { s, p } of scopes) {
-            for (const item of this.list(s, p).items) {
-              try {
-                const doc = this.read(s, item.slug, p);
+            if (matched.length >= limit) break;
+            await scanMemoryFiles(resolveMemoryRootDir(dataDir, s, p), s, p, dataDir, undefined, {
+              signal,
+              visit: (doc) => {
+                if (matched.length >= limit) return;
                 const hay = `${doc.name}\n${doc.description}\n${doc.body}`.toLowerCase();
                 if (hay.includes(needle)) {
                   matched.push(`- [${doc.scope}] \`${doc.slug}\` (${doc.type}) — **${doc.name}**: ${doc.description}`);
                 }
-              } catch {
-                // Skip unreadable file.
-              }
-            }
+              },
+            });
           }
           return {
             content: [
@@ -1219,6 +1172,7 @@ export class MemoryService extends Service {
   }
 
   dispose(): void {
+    this.memorySync.reset(true);
     this.contextIndexes.clear();
     this.summaries.clear();
     this.clearAllIdleTimers();

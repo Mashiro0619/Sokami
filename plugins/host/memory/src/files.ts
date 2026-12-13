@@ -14,7 +14,9 @@ import {
   unlinkSync,
   watch,
 } from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
 import { basename, join, parse, relative, resolve } from "node:path";
+import { setImmediate as yieldToHost } from "node:timers/promises";
 import { type ProjectId, SokamiError } from "@sokami/contracts";
 import {
   isWithinPath as isWithinDir,
@@ -213,7 +215,7 @@ export function ensureSafeRoot(rootDir: string, dataDir?: string): string {
   return resolveSafeRoot(rootDir, true, dataDir);
 }
 
-function resolveExistingSafeRoot(rootDir: string, dataDir?: string): string | null {
+export function resolveExistingSafeRoot(rootDir: string, dataDir?: string): string | null {
   return resolveSafeRoot(rootDir, false, dataDir);
 }
 
@@ -319,7 +321,19 @@ function stampOf(file: BigIntStats): string {
   return `${file.dev}:${file.ino}:${file.size}:${file.mtimeNs}:${file.ctimeNs}`;
 }
 
-/** A context refresh needs only the newest index rows. Explicit list and search still visit every topic. */
+export function memoryFileStamp(path: string) {
+  const st = lstatSync(path, { bigint: true });
+  if (!st.isFile()) throw new SokamiError(MemoryErrorCode.unsafePath, "Memory is no longer a regular file");
+  return stampOf(st);
+}
+
+interface ScanOptions {
+  readonly signal: AbortSignal;
+  readonly skip?: (slug: string, stamp: string) => boolean;
+  readonly visit?: (doc: MemoryDocument, stamp: string) => void;
+}
+
+/** Context rendering is synchronous. Large, explicit reads use the same scanner with asynchronous file I/O. */
 export function listMemoryFiles(
   rootDir: string,
   scope: MemoryScope,
@@ -328,42 +342,108 @@ export function listMemoryFiles(
   cache?: MemorySummaryCache,
   limit = Infinity,
 ): { items: MemorySummary[]; indexMarkdown: string; activeSlugs: Set<string> } {
+  const scan = scanTopics(rootDir, scope, projectId, dataDir, cache, limit);
+  for (let step = scan.next(); ; step = scan.next()) {
+    if (step.done) return step.value;
+  }
+}
+
+export async function scanMemoryFiles(
+  rootDir: string,
+  scope: MemoryScope,
+  projectId: ProjectId | null,
+  dataDir: string,
+  cache: MemorySummaryCache | undefined,
+  options: ScanOptions,
+) {
+  const { signal } = options;
+  signal.throwIfAborted();
+  const realRoot = resolveExistingSafeRoot(rootDir, dataDir);
+  const names = realRoot ? await readdir(realRoot) : [];
+  signal.throwIfAborted();
+  if (resolveExistingSafeRoot(rootDir, dataDir) !== realRoot) throw new Error("Memory root changed during scan");
+  const scan = scanTopics(rootDir, scope, projectId, dataDir, cache, Infinity, { ...options, names });
+  let step = scan.next();
+  while (!step.done) {
+    const file = step.value;
+    let raw: string | undefined;
+    if (file === undefined) await yieldToHost();
+    else {
+      try {
+        raw = await readFile(file, { encoding: "utf8", signal });
+      } catch (error) {
+        if (options.visit) throw error;
+      }
+    }
+    signal.throwIfAborted();
+    step = scan.next(raw);
+  }
+  if (resolveExistingSafeRoot(rootDir, dataDir) !== realRoot) throw new Error("Memory root changed during scan");
+  return step.value;
+}
+
+// Yield a filename for an asynchronous read, or nothing to release a batch of metadata-only work.
+function* scanTopics(
+  rootDir: string,
+  scope: MemoryScope,
+  projectId: ProjectId | null,
+  dataDir: string | undefined,
+  cache: MemorySummaryCache | undefined,
+  limit: number,
+  options?: ScanOptions & { names: string[] },
+): Generator<
+  string | undefined,
+  { items: MemorySummary[]; indexMarkdown: string; activeSlugs: Set<string> },
+  string | undefined
+> {
   const activeSlugs = new Set<string>();
   let rootReal: string | null;
   try {
     rootReal = resolveExistingSafeRoot(rootDir, dataDir);
-  } catch {
+  } catch (error) {
+    if (options) throw error;
     return { items: [], indexMarkdown: "", activeSlugs };
   }
   if (rootReal === null) return { items: [], indexMarkdown: "", activeSlugs };
 
-  const entries = readdirSync(rootReal, { withFileTypes: true });
+  const entries = options?.names ?? readdirSync(rootReal);
   const items: MemorySummary[] = [];
   const topics: Array<{ slug: string; filePath: string; stamp: string; updatedAt: number }> = [];
 
-  for (const entry of entries) {
-    if (!entry.name.toLowerCase().endsWith(".md")) continue;
-    if (entry.name.toLowerCase() === MEMORY_INDEX_FILENAME.toLowerCase()) continue;
-    const stem = entry.name.slice(0, -3);
+  let deadline = performance.now() + 4;
+  for (const name of entries) {
+    if (options && performance.now() >= deadline) {
+      yield;
+      deadline = performance.now() + 4;
+    }
+    if (!name.toLowerCase().endsWith(".md")) continue;
+    if (name.toLowerCase() === MEMORY_INDEX_FILENAME.toLowerCase()) continue;
+    const stem = name.slice(0, -3);
     const slug = stem.toLowerCase();
     // Skip non-conforming filenames (spaces, uppercase-only on case-sensitive FS, CJK stems, DOS names) cleanly.
     if (stem !== slug || slug === "memory" || !SLUG_RE.test(slug) || WINDOWS_RESERVED_SLUG_RE.test(slug)) continue;
     if (activeSlugs.has(slug)) continue;
 
-    const filePath = join(rootReal, entry.name);
+    const filePath = join(rootReal, name);
     try {
       const lst = lstatSync(filePath, { bigint: true });
       if (lst.isSymbolicLink() || !lst.isFile()) continue;
       activeSlugs.add(slug);
       topics.push({ slug, filePath, stamp: stampOf(lst), updatedAt: Math.round(Number(lst.mtimeNs) / 1_000_000) });
-    } catch {
+    } catch (error) {
+      if (options?.visit) throw error;
       // A concurrent delete or an inaccessible file is not a usable topic.
     }
   }
 
-  topics.sort((a, b) => b.updatedAt - a.updatedAt || a.slug.localeCompare(b.slug));
+  if (!options?.skip) topics.sort((a, b) => b.updatedAt - a.updatedAt || a.slug.localeCompare(b.slug));
   for (const { slug, filePath, stamp, updatedAt } of topics) {
     if (items.length >= limit) break;
+    if (options && performance.now() >= deadline) {
+      yield;
+      deadline = performance.now() + 4;
+    }
+    if (options?.skip?.(slug, stamp)) continue;
     try {
       const cached = cache?.get(filePath);
       if (cached?.stamp === stamp) {
@@ -372,10 +452,17 @@ export function listMemoryFiles(
       }
       const real = realpathSync.native(filePath);
       if (!isWithinDir(real, rootReal)) {
+        if (options?.visit) throw new SokamiError(MemoryErrorCode.unsafePath, "Memory file escaped its root");
         activeSlugs.delete(slug);
         continue;
       }
-      const raw = readFileSync(real, "utf8");
+      const raw = options ? yield real : readFileSync(real, "utf8");
+      if (raw === undefined || (options && memoryFileStamp(filePath) !== stamp))
+        throw new Error("Memory file changed during scan");
+      if (options?.visit) {
+        options.visit({ scope, projectId, slug, filePath: real, updatedAt, ...parseTopicMarkdown(raw, slug) }, stamp);
+        continue;
+      }
       const digest = cache ? createHash("sha256").update(raw).digest("hex") : "";
       if (cached?.digest === digest) {
         const summary = { ...cached.summary, updatedAt };
@@ -406,13 +493,15 @@ export function listMemoryFiles(
         }
         cache.set(filePath, { stamp, digest, summary });
       }
-    } catch {
+    } catch (error) {
+      if (options?.visit) throw error;
       // A transient read error must not prune a topic that is still present.
       // Both capped and full scans count regular topic files for the overflow line.
       cache?.delete(filePath);
     }
   }
 
+  if (options?.visit) return { items, indexMarkdown: "", activeSlugs };
   const indexPath = join(rootReal, MEMORY_INDEX_FILENAME);
   let indexMarkdown = "";
   try {

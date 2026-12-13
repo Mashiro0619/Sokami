@@ -40,6 +40,47 @@ function createInMemoryStorage(): { storage: StorageService; close: () => void }
 }
 
 describe("host-memory", () => {
+  it("joins concurrent scope reads, retries failed publications and invalidates a detached index", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "sokami-memory-sync-"));
+    const root = join(dataDir, "memory");
+    const { storage, close } = createInMemoryStorage();
+    const published: string[] = [];
+    const service = new MemoryService(new Context(), {
+      storage,
+      getDataDir: () => dataDir,
+      getSessions: () => undefined,
+      getModels: () => undefined,
+      getSettings: () => undefined,
+      getRpc: () => undefined,
+      getSearch: () => ({
+        syncMemoryDocument: (doc) => published.push(doc.body) > 1,
+        removeMemoryDocument: () => {},
+        pruneMemoryScope: async () => 0,
+        queryMemories: async () => ({ hits: [], totalMs: 0 }),
+      }),
+      warn: () => {},
+    });
+    try {
+      mkdirSync(root);
+      writeFileSync(join(root, "note.md"), "old");
+      await assert.rejects(service.syncScopeToSearch("global"), /Could not index/);
+      const sync = () => service.syncScopeToSearch("global");
+      await Promise.all([sync(), sync()]);
+      await sync();
+      assert.deepEqual(published, ["old", "old"]);
+      writeFileSync(join(root, "note.md"), "new text");
+      const pending = sync();
+      service.resetSearchSync();
+      await assert.rejects(pending, { name: "AbortError" });
+      await sync();
+      assert.deepEqual(published, ["old", "old", "new text"]);
+    } finally {
+      service.dispose();
+      close();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
   it("reads only the bounded index prefix, refreshes external changes, and never drops the searchable tail", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "sokami-index-test-"));
     const root = join(dataDir, "memory");
@@ -66,7 +107,7 @@ describe("host-memory", () => {
       assert.equal(cache.size, MAX_INDEX_LINES);
       assert.equal(page.activeSlugs.size, count);
       assert.ok(page.activeSlugs.has("topic-0"));
-      const full = service.list("global").items;
+      const full = (await service.list("global")).items;
       assert.equal(full.length, count);
       const index = formatMemoryIndexLines(full, "global");
       assert.equal(formatMemoryIndexLines(page.items, "global", count), index);
@@ -85,7 +126,7 @@ describe("host-memory", () => {
       assert.match(service.renderIndexForContext(null) ?? "", /New front/);
       rmSync(topic(0));
       assert.doesNotMatch(service.renderIndexForContext(null) ?? "", /New front/);
-      assert.equal(service.list("global").items.length, count - 1);
+      assert.equal((await service.list("global")).items.length, count - 1);
       assert.ok(service.renderIndexForContext(null));
       rmSync(root, { recursive: true, force: true });
       assert.equal(service.renderIndexForContext(null), null);
@@ -192,13 +233,13 @@ describe("host-memory", () => {
       // 2. Delete creates tombstone and removes from MEMORY.md!
       const tomb = service.delete("global", "tabs-pref", null);
       assert.equal(tomb.slug, "tabs-pref");
-      assert.equal(service.list("global", null).items.length, 0);
+      assert.equal((await service.list("global", null)).items.length, 0);
 
       // 3. Distillation MUST block resurrection of `tabs-pref` while allowing `pnpm-pref`!
       const distillRes = await service.distillSession(sessionId);
       assert.equal(distillRes.skippedTombstoneCount, 1);
       assert.equal(distillRes.savedCount, 1);
-      const slugsAfter = service.list("global", null).items.map((m) => m.slug);
+      const slugsAfter = (await service.list("global", null)).items.map((m) => m.slug);
       assert.deepEqual(slugsAfter, ["pnpm-pref"]);
 
       // 4. Clearing tombstone allows recreation!
@@ -210,7 +251,7 @@ describe("host-memory", () => {
       try {
         symlinkSync(join(outside, "secret.md"), join(dataDir, "memory", "evil.md"), "file");
         assert.equal(
-          service.list("global", null).items.some((m) => m.slug === "evil"),
+          (await service.list("global", null)).items.some((m) => m.slug === "evil"),
           false,
         );
         assert.throws(() => service.read("global", "evil", null), /symbolic link/);
@@ -354,7 +395,7 @@ describe("host-memory", () => {
         body: "User prefers tabs over spaces.",
       });
       assert.throws(() => service.delete("project", "tabs-pref", null), /requires a valid projectId/);
-      assert.equal(service.list("global", null).items.length, 1);
+      assert.equal((await service.list("global", null)).items.length, 1);
 
       // Delete project memory & test cross-scope + reworded tombstone blocking.
       service.write({
@@ -386,7 +427,7 @@ describe("host-memory", () => {
       assert.equal(res.skippedTombstoneCount, 1);
       assert.equal(res.savedCount, 1);
       assert.deepEqual(
-        service.list("project", projectId).items.map((i) => i.slug),
+        (await service.list("project", projectId)).items.map((i) => i.slug),
         ["strict-ts"],
       );
 
@@ -471,10 +512,10 @@ describe("host-memory", () => {
       turn.push({ seq: 4, type: "turn.completed", turnId: "t", body: {} });
       assert.equal(service.renderIndexForContext(null, turn), ctxStr);
 
-      const first = service.list("global", null).items.find((item) => item.slug === "bom-note");
+      const first = (await service.list("global", null)).items.find((item) => item.slug === "bom-note");
       assert.ok(first);
       assert.equal(
-        service.list("global", null).items.find((item) => item.slug === "bom-note"),
+        (await service.list("global", null)).items.find((item) => item.slug === "bom-note"),
         first,
       );
       writeFileSync(first.filePath, "---\nname: Edited Note\ntype: reference\n---\nUpdated.", "utf8");
@@ -487,7 +528,7 @@ describe("host-memory", () => {
 
       // 9. `ensureDir: true` creates missing memory root and `list` keeps MEMORY.md rebuilt in sync.
       const freshProjectId = newId("prj", Date.now() + 99);
-      const ensured = service.list("project", freshProjectId, { ensureDir: true });
+      const ensured = await service.list("project", freshProjectId, { ensureDir: true });
       assert.equal(existsSync(ensured.rootDir), true);
 
       // 10. `renderIndexForContext` emits clearing notice when all memories were deleted after prior injection.
