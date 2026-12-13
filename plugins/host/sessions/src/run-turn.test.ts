@@ -979,6 +979,14 @@ test("a cold outline and full replay agree after a fork, retry, mid-turn permiss
   h.exec("DELETE FROM sessions_history");
   store.history.projectIfMissing(log.sessionId, store.events(log.sessionId));
   assert.deepEqual(store.history.page(log.sessionId, "remote"), first);
+
+  // The second normal turn repeats the first one's body, but its envelope must still be checked.
+  const second = log.events.filter((event) => event.type === "turn.started")[1];
+  assert.ok(second);
+  h.ctx.storage
+    .prepare("UPDATE sessions_event SET turn_id='invalid' WHERE session_id=? AND seq=?")
+    .run(log.sessionId, second.seq);
+  assert.throws(() => store.history.page(log.sessionId, "remote"), new RegExp(`invalid event at seq ${second.seq}$`));
 });
 
 test("the params schemas hold the documented limits", async (t) => {

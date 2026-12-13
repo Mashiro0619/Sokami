@@ -16,11 +16,17 @@ export function createOutlineReader(storage: StorageService) {
     const tasks: SessionEvent[] = [];
     const structure: SessionEvent[] = [];
     const withSteps = new Set<TurnId>();
+    // Most closed turns repeat the same two boundary bodies. Reuse validation only
+    // for byte-identical JSON of the same type within this scan, never its envelope.
+    type Boundary = Extract<SessionEvent, { type: "turn.started" | "turn.completed" }>;
+    const boundaries = new Map<Boundary["type"], { json: string; event: Boundary }>();
+    let turnId: TurnId | undefined;
     let running = false;
     for (const [seq, type, turn, createdAt, body] of select.iterate(id) as unknown as Iterable<unknown[]>) {
       if (typeof seq !== "number" || typeof createdAt !== "number") throw new Error("Malformed outline row");
-      if (typeof body === "string" && isId("trn", turn)) {
-        const data = { seq, turnId: turn, createdAt };
+      if (turn !== turnId) turnId = isId("trn", turn) ? turn : undefined;
+      if (typeof body === "string" && turnId !== undefined) {
+        const data = { seq, turnId, createdAt };
         switch (type) {
           case "user.message":
           case "plan.proposed":
@@ -39,7 +45,7 @@ export function createOutlineReader(storage: StorageService) {
             continue;
           }
           case "assistant.message": {
-            withSteps.add(turn);
+            withSteps.add(turnId);
             const [itemId, tokens, time] = JSON.parse(body);
             if (!isId("itm", itemId)) throw new Error(`Invalid assistant item at ${seq}`);
             measurements.push({
@@ -72,10 +78,19 @@ export function createOutlineReader(storage: StorageService) {
           }
         }
       }
-      const event =
-        body === null
-          ? at(id, seq)
-          : decodeEvent(id, { seq, type, turn_id: turn, created_at: createdAt, body_json: body });
+      const cached = type === "turn.started" || type === "turn.completed" ? boundaries.get(type) : undefined;
+      let event: SessionEvent;
+      if (cached && cached.json === body && turnId !== undefined) {
+        event = { ...cached.event, seq, turnId, createdAt };
+      } else {
+        event =
+          body === null
+            ? at(id, seq)
+            : decodeEvent(id, { seq, type, turn_id: turn, created_at: createdAt, body_json: body });
+        if (typeof body === "string" && (event.type === "turn.started" || event.type === "turn.completed")) {
+          boundaries.set(event.type, { json: body, event });
+        }
+      }
       if (event.type === "turn.started") running = true;
       if (event.type === "turn.completed" || event.type === "session.rewound") running = false;
       measurements.push(event);

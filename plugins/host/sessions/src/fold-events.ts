@@ -409,6 +409,7 @@ export function foldMarkers(
   events: readonly OutlineEvent[],
   resolveModelName?: (modelId: ModelId) => string | undefined,
 ): SessionMarker[] {
+  if (!events.some((e) => e.type === "session.model_changed" || e.type === "permission.mode_changed")) return [];
   const activeEvents = projectActiveEvents(events);
   // Pre-pass: gather recorded model display names from step snapshots and model-change snapshots so even legacy
   // events without `modelName` render human-readable names when the model was used anywhere in the session.
