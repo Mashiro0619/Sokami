@@ -18,23 +18,7 @@ import type { ToolService } from "@sokami/host-tools";
 import { z } from "zod";
 import { createAutoTitle } from "./auto-title.ts";
 import type { SessionEvent } from "./events.ts";
-import { initial } from "./migrations/0001-initial.ts";
-import { sessionProtocol } from "./migrations/0002-session-protocol.ts";
-import { queuedMessages } from "./migrations/0003-queued-messages.ts";
-import { draftAttachments } from "./migrations/0004-draft-attachments.ts";
-import { stage3SessionMeta } from "./migrations/0005-stage3-session-meta.ts";
-import { queuePaused } from "./migrations/0006-queue-paused.ts";
-import { sessionExecutor } from "./migrations/0007-session-executor.ts";
-import { worktreeOwnership } from "./migrations/0008-worktree-ownership.ts";
-import { draftRevision } from "./migrations/0009-draft-revision.ts";
-import { draftQuotes } from "./migrations/0010-draft-quotes.ts";
-import { recoveryIndex } from "./migrations/0011-recovery-index.ts";
-import { historyPages } from "./migrations/0012-history-pages.ts";
-import { queueBlocked } from "./migrations/0013-queue-blocked.ts";
-import { sendReceipts } from "./migrations/0014-send-receipts.ts";
-import { historyTimeline } from "./migrations/0015-history-timeline.ts";
-import { eventOutline } from "./migrations/0016-event-outline.ts";
-import { executionStop } from "./migrations/0017-execution-stop.ts";
+import { SESSION_MIGRATIONS } from "./migrations.ts";
 import { SessionSettingsKey, type SessionSummary, type TurnStatus } from "./protocol.ts";
 import { recoverTurns } from "./recover-turns.ts";
 import { registerRpc } from "./rpc.ts";
@@ -128,25 +112,7 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   const projects = ctx.projects;
   const project: ProjectLookup = (id) => projects.get(id);
 
-  ctx.storage.migrate("sessions", [
-    initial,
-    sessionProtocol,
-    queuedMessages,
-    draftAttachments,
-    stage3SessionMeta,
-    queuePaused,
-    sessionExecutor,
-    worktreeOwnership,
-    draftRevision,
-    draftQuotes,
-    recoveryIndex,
-    historyPages,
-    queueBlocked,
-    sendReceipts,
-    historyTimeline,
-    eventOutline,
-    executionStop,
-  ]);
+  ctx.storage.migrate("sessions", SESSION_MIGRATIONS);
   const store = createSessionStore(ctx.storage, {
     resolveModelName: (id) => ctx.models.getModel(id)?.name,
     onEventsCommitted: (sessionId, committed, summary) => {

@@ -345,12 +345,19 @@ describe("@sokami/ext-schedules", () => {
     const env = createTestHostContext(db);
     let confirmed = false;
     let stops = 0;
+    env.ctx.sessions.getSummary = (id) => ({
+      id,
+      lastTurn: { id: env.startedTurns[0]?.turnId ?? "", status: "running" },
+    });
     env.ctx.sessions.isRunning = () => !confirmed;
     env.ctx.sessions.stopExecutions = async (request) => {
       assert.equal(request.includeDescendants, true);
+      assert.equal(request.reason, "schedule_timeout");
+      assert.equal(request.expectedTurnId, env.startedTurns[0]?.turnId);
       stops++;
       return {
         operationId: "stop",
+        status: confirmed ? "settled" : "stopping",
         results: [
           { id: "job", sessionId: request.sessionId, kind: "job", state: confirmed ? "stopped" : "unconfirmed" },
         ],
@@ -366,6 +373,7 @@ describe("@sokami/ext-schedules", () => {
       const result = await pending;
       assert.equal(result.status, "unconfirmed");
       assert.equal(result.finishedAt, null);
+      assert.equal(db.prepare("SELECT stop_cause FROM ext_schedules__run").get()?.stop_cause, "schedule_timeout");
       assert.equal(stops, 1);
       await assert.rejects(runtime.executeJobById(job.id), /already running/);
       runtime.dispose();
@@ -380,6 +388,70 @@ describe("@sokami/ext-schedules", () => {
       const row = db.prepare("SELECT status,finished_at FROM ext_schedules__run").get();
       assert.equal(row?.status, "failed");
       assert.ok(row?.finished_at);
+    } finally {
+      runtime.dispose();
+      db.close();
+    }
+  });
+
+  it("does not relabel a legacy stop or interrupt a newer human turn when recovering a timeout", async () => {
+    const db = new DatabaseSync(":memory:");
+    const env = createTestHostContext(db);
+    env.ctx.storage.migrate("ext.schedules", SCHEDULES_MIGRATIONS.slice(0, 2));
+    db.exec(`
+      INSERT INTO ext_schedules__job(id,name,cron,prompt,updated_at) VALUES ('job','Test','@hourly','test',1);
+      INSERT INTO ext_schedules__run(id,job_id,generation,session_id,turn_id,started_at,status,stop_requested,summary)
+        VALUES('run','job',1,'ses','scheduled',1,'unconfirmed',1,'Timed out after 123ms.');
+    `);
+    let current = "scheduled";
+    env.ctx.sessions.getSummary = (id) => ({ id, lastTurn: { id: current, status: "running" } });
+    env.ctx.sessions.isRunning = () => true;
+    const stops: Array<string | undefined> = [];
+    env.ctx.sessions.stopExecutions = async (request) => {
+      stops.push(request.reason);
+      return { operationId: "stop", status: "stopping", results: [] };
+    };
+    const runtime = mountSchedulesRuntime(env.ctx);
+    try {
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(stops, [undefined]);
+      assert.equal(db.prepare("SELECT stop_cause FROM ext_schedules__run").get()?.stop_cause, null);
+      db.exec("UPDATE ext_schedules__run SET stop_requested=0,status='running'");
+      runtime.tick();
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(stops, [undefined, "schedule_timeout"]);
+      current = "human";
+      runtime.tick();
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(stops, [undefined, "schedule_timeout"]);
+      assert.equal(db.prepare("SELECT finished_at FROM ext_schedules__run").get()?.finished_at, null);
+    } finally {
+      runtime.dispose();
+      db.close();
+    }
+  });
+
+  it("keeps the actual outcome if a turn completes while the timeout is being delivered", async () => {
+    const db = new DatabaseSync(":memory:");
+    const env = createTestHostContext(db);
+    let done = false;
+    env.ctx.sessions.getSummary = (id) => ({
+      id,
+      lastTurn: { id: env.startedTurns[0]?.turnId ?? "", status: done ? "completed" : "running" },
+    });
+    env.ctx.sessions.isRunning = () => !done;
+    env.ctx.sessions.stopExecutions = async () => {
+      done = true;
+      return { operationId: "stop", status: "settled", results: [] };
+    };
+    const runtime = mountSchedulesRuntime(env.ctx, { turnTimeoutMs: 15 });
+    try {
+      const save = env.rpcMethods.get("ext/schedules/upsert");
+      assert.ok(save);
+      const { job } = save({ name: "race", prompt: "review", cron: "@hourly" }) as { job: ScheduleJobRecord };
+      const pending = runtime.executeJobById(job.id);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      assert.equal((await pending).status, "completed");
     } finally {
       runtime.dispose();
       db.close();

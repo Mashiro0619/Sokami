@@ -148,6 +148,7 @@ export const zhCN = {
   "conversation.status.disconnected": "与后台进程的连接已断开。",
   "conversation.status.stopped": "已停止",
   "conversation.status.interrupted": "已中断：应用在回复过程中关闭。",
+  "conversation.status.scheduleTimeout": "定时任务超时，本轮已中断。",
   "conversation.status.truncated": "回复达到了输出上限，内容不完整。",
   "conversation.status.copy": "复制",
   "conversation.status.copied": "已复制",

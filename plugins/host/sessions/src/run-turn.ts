@@ -82,6 +82,7 @@ import { notifyHistoryItem } from "./history.ts";
 import {
   type AssistantMessageItem,
   type CacheBreakDiagnostic,
+  type InterruptReason,
   type ItemDelta,
   type QueuedMessage,
   QueueErrorCode,
@@ -278,7 +279,7 @@ export interface TurnRunner {
     onCommit?: () => void,
   ): { removedTurnIds: TurnId[]; seq: number };
   interrupt(sessionId: SessionId, turnId: TurnId): Promise<void>;
-  stop(sessionId: SessionId): Promise<void>;
+  stop(sessionId: SessionId, reason?: "user" | "schedule_timeout"): Promise<void>;
   has(sessionId: SessionId): boolean;
   /** Returns IDs of all sessions with an active native turn (O(active turns), no SQLite scan). */
   runningIds(): readonly SessionId[];
@@ -395,7 +396,7 @@ interface RunningTurn {
   steerPreempted: boolean;
   /** Per-step cooperative yield signal fired when a user `steer` message enters the queue mid-turn. */
   steerController: AbortController;
-  interruptReason?: "user" | "host_shutdown";
+  interruptReason?: Exclude<InterruptReason, "host_restarted">;
   /** Pending terminal commit when a save failed and needs a retry on interrupt/shutdown. */
   pendingSave?: (() => void) | undefined;
   /** Ensures `onTurnFinishing` runs at most once even if `save()` is retried. */
@@ -3039,7 +3040,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     }
   }
 
-  async function end(entry: RunningTurn, reason: "user" | "host_shutdown"): Promise<void> {
+  async function end(entry: RunningTurn, reason: Exclude<InterruptReason, "host_restarted">): Promise<void> {
     if (entry.pendingSave !== undefined) {
       entry.pendingSave();
       return;
@@ -3074,9 +3075,9 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       }
       await end(entry, "user");
     },
-    async stop(sessionId) {
+    async stop(sessionId, reason = "user") {
       const entry = turns.get(sessionId);
-      if (entry !== undefined) await end(entry, "user");
+      if (entry !== undefined) await end(entry, reason);
     },
     has: (sessionId) => turns.has(sessionId),
     runningIds: () => [...turns.keys()],

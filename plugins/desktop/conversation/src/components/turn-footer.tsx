@@ -335,7 +335,9 @@ export function TurnFooter({
             ? t("conversation.status.stopped")
             : line.kind === "interrupted"
               ? t("conversation.status.interrupted")
-              : null;
+              : line.kind === "scheduleTimeout"
+                ? t("conversation.status.scheduleTimeout")
+                : null;
   const spinnerLine = line.kind === "waiting" || line.kind === "retrying";
   const row = text !== null || actions || info !== null || showTurnUsage;
 

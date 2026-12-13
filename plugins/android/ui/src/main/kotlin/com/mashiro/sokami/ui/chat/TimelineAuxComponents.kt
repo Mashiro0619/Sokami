@@ -326,6 +326,16 @@ internal fun UnknownItemCard(item: ConversationItem.UnknownItem) {
     }
 }
 
+/** The transcript and system notification must agree on who stopped the turn. */
+fun InterruptReason?.interruptionLabel(backend: BackendKind): Int = when (this) {
+    InterruptReason.USER -> R.string.turn_interrupted_user
+    InterruptReason.HOST_RESTARTED ->
+        if (backend == BackendKind.LOCAL) R.string.turn_interrupted_app_restarted else R.string.turn_interrupted_remote_restarted
+    InterruptReason.HOST_SHUTDOWN -> R.string.turn_interrupted_host
+    InterruptReason.SCHEDULE_TIMEOUT -> R.string.turn_interrupted_schedule_timeout
+    null -> R.string.notif_turn_interrupted
+}
+
 /** Unified whole-turn footer: status notice (if failed/interrupted) + aggregated subtle performance/token telemetry. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -345,11 +355,7 @@ internal fun TurnFooterView(
             val text = when {
                 entry.turn.status == TurnStatus.UNKNOWN -> stringResource(R.string.turn_status_unconfirmed)
                 entry.turn.status == TurnStatus.FAILED -> entry.turn.error ?: stringResource(R.string.err_generic_failed)
-                entry.turn.interruptReason == InterruptReason.HOST_RESTARTED -> stringResource(
-                    if (backend == BackendKind.LOCAL) R.string.turn_interrupted_app_restarted else R.string.turn_interrupted_remote_restarted,
-                )
-                entry.turn.interruptReason == InterruptReason.HOST_SHUTDOWN -> stringResource(R.string.turn_interrupted_host)
-                else -> stringResource(R.string.turn_interrupted_user)
+                else -> stringResource(entry.turn.interruptReason.interruptionLabel(backend))
             }
             Text(
                 text = text,

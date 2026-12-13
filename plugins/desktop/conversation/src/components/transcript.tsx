@@ -237,12 +237,17 @@ export function Transcript(props: TranscriptProps) {
     // Only a turn seen running and now ended: a session opened with its turns already over says nothing.
     const wasRunning = lastTurn !== undefined && seen.id === lastTurn.id && seen.status === "running";
     const status = lastTurn?.status;
-    // A turn the user did not stop was cut off: by the Host going away, as its status line says.
-    const cutOff = status === "interrupted" && lastTurn?.interruptReason !== "user";
+    const reason = lastTurn?.interruptReason;
     setAnnouncement(
       !wasRunning || status === undefined || status === "running"
         ? ""
-        : t(cutOff ? "conversation.status.announceInterrupted" : ANNOUNCEMENT[status]),
+        : status !== "interrupted" || reason === "user"
+          ? t(ANNOUNCEMENT[status])
+          : t(
+              reason === "schedule_timeout"
+                ? "conversation.status.scheduleTimeout"
+                : "conversation.status.announceInterrupted",
+            ),
     );
   }
 

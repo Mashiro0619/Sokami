@@ -18,6 +18,7 @@ import { draftQuotesSchema } from "./draft-quotes.ts";
 import {
   decodeEvent,
   type EventOf,
+  interruptReasonSchema,
   type NewEvent,
   protocolSchema,
   reasoningSchema,
@@ -188,7 +189,7 @@ const summaryRow = z.object({
   last_activity_at: z.number(),
   last_turn_id: z.custom<TurnId>((value) => isId("trn", value)).nullable(),
   last_turn_status: z.enum(["running", "completed", "interrupted", "failed"]).nullable(),
-  last_turn_interrupt_reason: z.enum(["user", "host_shutdown", "host_restarted"]).nullable(),
+  last_turn_interrupt_reason: interruptReasonSchema.nullable(),
   parent_session_id: z.custom<SessionId>((value) => isId("ses", value)).nullable(),
   kind: z.enum(["root", "subagent"]),
   agent_role: z.string().nullable(),

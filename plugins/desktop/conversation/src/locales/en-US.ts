@@ -153,6 +153,7 @@ export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"conversation
   "conversation.status.disconnected": "Disconnected from Host.",
   "conversation.status.stopped": "Stopped",
   "conversation.status.interrupted": "Interrupted: application closed mid-reply.",
+  "conversation.status.scheduleTimeout": "The scheduled task timed out and interrupted this turn.",
   "conversation.status.truncated": "Response hit the output token limit and was truncated.",
   "conversation.status.copy": "Copy",
   "conversation.status.copied": "Copied",

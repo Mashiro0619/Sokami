@@ -1,5 +1,7 @@
 package com.mashiro.sokami.remote
 
+import com.mashiro.sokami.core.InterruptReason
+import com.mashiro.sokami.core.LastTurnSummary
 import com.mashiro.sokami.core.TurnStatus
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -18,9 +20,9 @@ class RemoteTurnNotificationTest {
             override fun clearTokenOnly() = Unit
         }
         val http = OkHttpClient()
-        val statuses = mutableListOf<TurnStatus>()
+        val exits = mutableListOf<LastTurnSummary>()
         val backend = RemoteDesktopBackend(http, credentials, backgroundScope, "test-build",
-            onTurnCompleted = { _, _, status -> statuses.add(status) },
+            onTurnCompleted = { _, _, turn -> exits.add(turn) },
         )
         val socket = SokamiRemoteSocketClient(
             appVersion = "test-build", serverOrigin = credentials.lastServerOrigin(), token = "", deviceName = "test",
@@ -28,12 +30,12 @@ class RemoteTurnNotificationTest {
             onConnected = {}, onNotification = { _, _ -> },
         )
         backend.client = socket
-        fun summary(id: String, status: String) {
-            val json = """{"session":{"id":"s","title":"Report","lastTurn":{"id":"$id","status":"$status"}}}"""
+        fun summary(id: String, status: String, reason: String? = null) {
+            val json = """{"session":{"id":"s","title":"Report","lastTurn":{"id":"$id","status":"$status","interruptReason":${Json.encodeToString(reason)}}}}"""
             backend.handleNotification(socket, "session/updated", Json.parseToJsonElement(json).jsonObject)
         }
-        fun exit(id: String, status: String) {
-            val json = """{"sessionId":"s","seq":10,"turn":{"id":"$id","status":"$status"}}"""
+        fun exit(id: String, status: String, reason: String? = null) {
+            val json = """{"sessionId":"s","seq":10,"turn":{"id":"$id","status":"$status","interruptReason":${Json.encodeToString(reason)}}}"""
             backend.handleNotification(socket, "turn/completed", Json.parseToJsonElement(json).jsonObject)
         }
         summary("past", "completed")
@@ -42,12 +44,21 @@ class RemoteTurnNotificationTest {
         exit("new1", "failed")
         backend.bufferingSessionId = "s"
         summary("new2", "running")
-        exit("new2", "interrupted")
-        summary("new2", "interrupted")
+        exit("new2", "interrupted", "schedule_timeout")
+        summary("new2", "interrupted", "schedule_timeout")
         exit("new3", "completed")
         exit("new4", "future_status")
         exit("new5", "running")
-        assertEquals(listOf(TurnStatus.FAILED, TurnStatus.INTERRUPTED, TurnStatus.COMPLETED, TurnStatus.UNKNOWN), statuses)
+        summary("new6", "running")
+        summary("new6", "interrupted", "schedule_timeout")
+        exit("new6", "interrupted", "schedule_timeout")
+        assertEquals(listOf(
+            LastTurnSummary("new1", TurnStatus.FAILED),
+            LastTurnSummary("new2", TurnStatus.INTERRUPTED, InterruptReason.SCHEDULE_TIMEOUT),
+            LastTurnSummary("new3", TurnStatus.COMPLETED),
+            LastTurnSummary("new4", TurnStatus.UNKNOWN),
+            LastTurnSummary("new6", TurnStatus.INTERRUPTED, InterruptReason.SCHEDULE_TIMEOUT),
+        ), exits)
         socket.dispose()
     }
 }

@@ -118,6 +118,7 @@
     <string name="turn_interrupted_remote_restarted">Interrupted by Host restart</string>
     <string name="turn_interrupted_app_restarted">Interrupted by app restart</string>
     <string name="turn_interrupted_host">Interrupted by Host shutdown</string>
+    <string name="turn_interrupted_schedule_timeout">Scheduled task timed out and stopped</string>
     <string name="tool_phase_approval">Awaiting approval</string>
     <string name="tool_phase_guardian">Guardian reviewing</string>
     <string name="tool_status_running">Running</string>

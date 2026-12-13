@@ -2419,7 +2419,7 @@ export class SessionService extends Service {
           });
           status = result.status;
           if (status === "interrupted") {
-            interruptReason = result.interruptReason ?? record.interruptReason ?? "user";
+            interruptReason = record.interruptReason ?? result.interruptReason ?? "user";
           } else if (status === "failed" && result.error !== undefined) {
             errorMessage = result.error;
           }
@@ -3162,22 +3162,49 @@ export class SessionService extends Service {
   getStopReceipt(id: string) {
     return this.executions.receipt(id);
   }
-  async stopExecutions(request: ExecutionStopRequest) {
-    const key = request.scope === "all" ? "all" : JSON.stringify([request.sessionId, request.includeDescendants]);
+  /** Only trusted Host callers may supply a cause or turn precondition. The RPC schema excludes both. */
+  async stopExecutions(
+    request: ExecutionStopRequest & { reason?: "schedule_timeout"; expectedTurnId?: TurnId | null },
+  ) {
+    const scheduled = request.scope === "session" && request.reason === "schedule_timeout";
+    const key =
+      request.scope === "all"
+        ? "all"
+        : JSON.stringify([
+            request.sessionId,
+            request.includeDescendants,
+            ...(scheduled || request.expectedTurnId !== undefined
+              ? [{ reason: request.reason, expectedTurnId: request.expectedTurnId }]
+              : []),
+          ]);
     const command = { id: request.operationId ?? randomUUID(), scope: key };
     const existing = this.executions.receipt(command.id, key);
     if (existing) return existing;
     let scope: Set<SessionId> | undefined;
     if (request.scope === "session") {
-      this.parts.store.requireSummary(request.sessionId);
+      const { lastTurn } = this.parts.store.requireSummary(request.sessionId);
+      // A later turn can already be starting in a hook while lastTurn still names the old, settled turn.
+      if (
+        request.expectedTurnId !== undefined &&
+        ((lastTurn?.id ?? null) !== request.expectedTurnId ||
+          (lastTurn && lastTurn.status !== "running" && this.isRunning(request.sessionId)))
+      ) {
+        throw new SokamiError(TurnErrorCode.notRunning, "The scheduled turn is no longer current", {
+          details: { sessionId: request.sessionId, turnId: request.expectedTurnId },
+        });
+      }
       scope = request.includeDescendants
         ? executionTree(request.sessionId, this.parts.store.summaries())
         : new Set([request.sessionId]);
     }
-    return this.stopExecutionSet(scope, command);
+    return this.stopExecutionSet(scope, command, scheduled ? "schedule_timeout" : "user");
   }
 
-  stopExecutionSet(scope?: ReadonlySet<SessionId>, command?: { id: string; scope: string }) {
+  stopExecutionSet(
+    scope?: ReadonlySet<SessionId>,
+    command?: { id: string; scope: string },
+    reason: "user" | "schedule_timeout" = "user",
+  ) {
     const targets: ExecutionTarget[] = [];
     for (const sessionId of this.listRunningSessionIds()) {
       if (scope && !scope.has(sessionId)) continue;
@@ -3189,7 +3216,7 @@ export class SessionService extends Service {
         id,
         stop: async () => {
           if (!this.isRunning(sessionId)) return false;
-          await this.stopTurn(sessionId);
+          await this.stopTurn(sessionId, reason);
           if (this.isRunning(sessionId) || this.parts.store.summary(sessionId)?.lastTurn?.status === "running") {
             throw new SokamiError(SessionErrorCode.stopUnconfirmed, "Turn has not settled", { details: { sessionId } });
           }
@@ -3214,7 +3241,7 @@ export class SessionService extends Service {
   }
 
   /** Stops the currently running or starting (UserPromptSubmit hook) turn on `sessionId`, if any. */
-  async stopTurn(sessionId: SessionId): Promise<void> {
+  async stopTurn(sessionId: SessionId, reason: "user" | "schedule_timeout" = "user"): Promise<void> {
     this.abortStartingTurn(sessionId);
     const starting = [...this.abortedStartingTurns].filter((item) => item.sessionId === sessionId);
     for (const entry of starting) entry.stopping = true;
@@ -3226,12 +3253,12 @@ export class SessionService extends Service {
     }
     const activeExternal = this.activeExternalTurns.get(sessionId);
     if (activeExternal !== undefined) {
-      activeExternal.interruptReason ??= "user";
+      activeExternal.interruptReason ??= reason;
       activeExternal.controller.abort();
       if (activeExternal.pendingSave) activeExternal.pendingSave();
       else await activeExternal.promise;
     }
-    await this.parts.runner.stop(sessionId);
+    await this.parts.runner.stop(sessionId, reason);
     await Promise.all(starting.map((item) => item.promise));
   }
 

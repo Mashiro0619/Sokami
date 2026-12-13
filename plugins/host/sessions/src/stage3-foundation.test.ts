@@ -14,23 +14,7 @@ import type { ModelStreamEvent } from "@sokami/host-models/protocol";
 import * as storagePlugin from "@sokami/host-storage";
 import { exportSessionToMarkdown } from "./export-markdown.ts";
 import { foldSummary } from "./fold-events.ts";
-import { initial } from "./migrations/0001-initial.ts";
-import { sessionProtocol } from "./migrations/0002-session-protocol.ts";
-import { queuedMessages } from "./migrations/0003-queued-messages.ts";
-import { draftAttachments } from "./migrations/0004-draft-attachments.ts";
-import { stage3SessionMeta } from "./migrations/0005-stage3-session-meta.ts";
-import { queuePaused } from "./migrations/0006-queue-paused.ts";
-import { sessionExecutor } from "./migrations/0007-session-executor.ts";
-import { worktreeOwnership } from "./migrations/0008-worktree-ownership.ts";
-import { draftRevision } from "./migrations/0009-draft-revision.ts";
-import { draftQuotes } from "./migrations/0010-draft-quotes.ts";
-import { recoveryIndex } from "./migrations/0011-recovery-index.ts";
-import { historyPages } from "./migrations/0012-history-pages.ts";
-import { queueBlocked } from "./migrations/0013-queue-blocked.ts";
-import { sendReceipts } from "./migrations/0014-send-receipts.ts";
-import { historyTimeline } from "./migrations/0015-history-timeline.ts";
-import { eventOutline } from "./migrations/0016-event-outline.ts";
-import { executionStop } from "./migrations/0017-execution-stop.ts";
+import { SESSION_MIGRATIONS } from "./migrations.ts";
 import { sessionCreateSchema } from "./rpc.ts";
 import { createTurnRunner } from "./run-turn.ts";
 import { SessionService } from "./service.ts";
@@ -41,16 +25,7 @@ import { addTurn, createLog, endTurn, MODEL_ID, PROVIDER_ID, textOutput } from "
 test("worktree ownership migration recovers known borrowers and refuses uncertain or duplicate owners", () => {
   const db = new DatabaseSync(":memory:");
   try {
-    for (const migration of [
-      initial,
-      sessionProtocol,
-      queuedMessages,
-      draftAttachments,
-      stage3SessionMeta,
-      queuePaused,
-      sessionExecutor,
-    ])
-      db.exec(migration.sql);
+    for (const migration of SESSION_MIGRATIONS.slice(0, 7)) db.exec(migration.sql);
     const id = newId("wkt");
     const tree = { id, path: "F:/test-tree", branch: "sokami/feature", baseBranch: "main" };
     const add = db.prepare(
@@ -65,19 +40,11 @@ test("worktree ownership migration recovers known borrowers and refuses uncertai
       if (key !== "missing")
         event.run(key, JSON.stringify({ worktree: key === "borrower" ? { ...binding, inherited: true } : binding }));
     }
-    db.exec(worktreeOwnership.sql);
-    db.exec(draftRevision.sql);
+    for (const migration of SESSION_MIGRATIONS.slice(7, 9)) db.exec(migration.sql);
     db.exec(
       "INSERT INTO sessions_draft(kind,target_id,text,attachments_json,revision) VALUES('session','owner','pending','[]',5)",
     );
-    db.exec(draftQuotes.sql);
-    db.exec(recoveryIndex.sql);
-    db.exec(historyPages.sql);
-    db.exec(queueBlocked.sql);
-    db.exec(sendReceipts.sql);
-    db.exec(historyTimeline.sql);
-    db.exec(eventOutline.sql);
-    db.exec(executionStop.sql);
+    for (const migration of SESSION_MIGRATIONS.slice(9)) db.exec(migration.sql);
     const draft = db.prepare("SELECT * FROM sessions_draft WHERE target_id='owner'").get();
     assert.equal(draft?.revision, 5);
     assert.equal(draft?.text, "pending");
@@ -90,6 +57,53 @@ test("worktree ownership migration recovers known borrowers and refuses uncertai
       ambiguous1: 1,
       ambiguous2: 1,
     });
+  } finally {
+    db.close();
+  }
+});
+
+test("migration 18 preserves existing summaries, indexes and cleanup triggers, including after rollback", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    for (const migration of SESSION_MIGRATIONS.slice(0, 17)) db.exec(migration.sql);
+    const insert = db.prepare(`INSERT INTO sessions_summary
+      (session_id,title,model_id,reasoning,created_at,last_activity_at,last_turn_interrupt_reason)
+      VALUES(?,'Title','model','off',1,2,?)`);
+    for (const [i, value] of [null, "user", "host_shutdown", "host_restarted"].entries()) insert.run(String(i), value);
+    db.exec(`
+      INSERT INTO sessions_pending_compaction VALUES ('1','item',1);
+      INSERT INTO sessions_history VALUES ('1',1,0,1,'{}');
+      INSERT INTO sessions_history_timeline VALUES ('1',1,NULL,NULL,'{}',NULL);
+    `);
+    const linkedRows = () =>
+      ["sessions_pending_compaction", "sessions_history", "sessions_history_timeline"].map(
+        (table) => db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE session_id='1'`).get()?.n,
+      );
+    const rows = () => db.prepare("SELECT * FROM sessions_summary ORDER BY session_id").all();
+    const schema = () =>
+      db
+        .prepare(
+          "SELECT type,name,sql FROM sqlite_schema WHERE tbl_name='sessions_summary' AND type IN ('index','trigger') ORDER BY name",
+        )
+        .all();
+    const before = rows();
+    const definitions = schema();
+    assert.equal(definitions.filter((row) => row.type === "trigger").length, 3);
+    const migration = SESSION_MIGRATIONS[17];
+    for (const end of ["ROLLBACK", "COMMIT"]) {
+      assert.throws(() => insert.run("new", "schedule_timeout"), /CHECK/);
+      db.exec("BEGIN IMMEDIATE");
+      db.exec(migration.sql);
+      db.exec(end);
+      assert.deepEqual(rows(), before);
+      assert.deepEqual(schema(), definitions);
+      assert.deepEqual(linkedRows(), [1, 1, 1]);
+    }
+    db.exec("DELETE FROM sessions_summary WHERE session_id='1'");
+    assert.deepEqual(linkedRows(), [0, 0, 0]);
+    insert.run("new", "schedule_timeout");
+    assert.throws(() => insert.run("invalid", "typo"), /CHECK/);
+    assert.equal(db.prepare("PRAGMA integrity_check").get()?.integrity_check, "ok");
   } finally {
     db.close();
   }
@@ -336,25 +350,7 @@ test("TurnRunner + SessionService enforce post-step subagent delivery, StopGate 
     },
   });
   const storageFork = await ctx.plugin(storagePlugin);
-  ctx.storage.migrate("sessions", [
-    initial,
-    sessionProtocol,
-    queuedMessages,
-    draftAttachments,
-    stage3SessionMeta,
-    queuePaused,
-    sessionExecutor,
-    worktreeOwnership,
-    draftRevision,
-    draftQuotes,
-    recoveryIndex,
-    historyPages,
-    queueBlocked,
-    sendReceipts,
-    historyTimeline,
-    eventOutline,
-    executionStop,
-  ]);
+  ctx.storage.migrate("sessions", SESSION_MIGRATIONS);
   const store = createSessionStore(ctx.storage);
 
   let stepCount = 0;
@@ -547,25 +543,7 @@ test("SessionService drains steer enqueued during onTurnFinishing, allows enqueu
     },
   });
   const storageFork = await ctx.plugin(storagePlugin);
-  ctx.storage.migrate("sessions", [
-    initial,
-    sessionProtocol,
-    queuedMessages,
-    draftAttachments,
-    stage3SessionMeta,
-    queuePaused,
-    sessionExecutor,
-    worktreeOwnership,
-    draftRevision,
-    draftQuotes,
-    recoveryIndex,
-    historyPages,
-    queueBlocked,
-    sendReceipts,
-    historyTimeline,
-    eventOutline,
-    executionStop,
-  ]);
+  ctx.storage.migrate("sessions", SESSION_MIGRATIONS);
   const store = createSessionStore(ctx.storage);
 
   const startedUserTexts: string[] = [];
@@ -767,25 +745,7 @@ test("auto-started steer keeps Step 1 tools enabled, blocked steer does not drop
     },
   });
   const storageFork = await ctx.plugin(storagePlugin);
-  ctx.storage.migrate("sessions", [
-    initial,
-    sessionProtocol,
-    queuedMessages,
-    draftAttachments,
-    stage3SessionMeta,
-    queuePaused,
-    sessionExecutor,
-    worktreeOwnership,
-    draftRevision,
-    draftQuotes,
-    recoveryIndex,
-    historyPages,
-    queueBlocked,
-    sendReceipts,
-    historyTimeline,
-    eventOutline,
-    executionStop,
-  ]);
+  ctx.storage.migrate("sessions", SESSION_MIGRATIONS);
   const store = createSessionStore(ctx.storage);
 
   let toolExecuted = 0;

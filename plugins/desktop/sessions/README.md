@@ -251,7 +251,7 @@ interface SessionView {
 interface TurnView {                  // 协议里的 Turn，加上界面算出来的两项
   id: TurnId;
   status: "running" | "completed" | "interrupted" | "failed";
-  interruptReason?: "user" | "host_shutdown" | "host_restarted";
+  interruptReason?: "user" | "host_shutdown" | "host_restarted" | "schedule_timeout";
   retryOf?: TurnId;
   startedAt: number;
   completedAt?: number;

@@ -108,6 +108,7 @@ export type StatusLine =
   | { readonly kind: "stopped" }
   /** Interrupted by the Host going away. */
   | { readonly kind: "interrupted" }
+  | { readonly kind: "scheduleTimeout" }
   | { readonly kind: "failed" };
 
 export interface TurnFooter {
@@ -190,7 +191,9 @@ export function turnFooter(input: TurnFooterInput): TurnFooter {
         ? { kind: "failed" }
         : turn.interruptReason === "user"
           ? { kind: "stopped" }
-          : { kind: "interrupted" };
+          : turn.interruptReason === "schedule_timeout"
+            ? { kind: "scheduleTimeout" }
+            : { kind: "interrupted" };
   if (turn.partialStart || turn.partialEnd) {
     return { line, truncated, copy: false, retry: "hidden", fork: "hidden", info: null };
   }

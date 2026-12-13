@@ -12,8 +12,10 @@ import android.util.Log
 import com.mashiro.sokami.core.AppLocaleMode
 import com.mashiro.sokami.core.AppPreferences
 import com.mashiro.sokami.core.BackendKind
+import com.mashiro.sokami.core.InterruptReason
 import com.mashiro.sokami.core.StopResult
 import com.mashiro.sokami.ui.chat.labelResource
+import com.mashiro.sokami.ui.chat.interruptionLabel
 import com.mashiro.sokami.core.CapabilityInfo
 import com.mashiro.sokami.core.KeystoreSecretStore
 import com.mashiro.sokami.core.SecretRedactor
@@ -211,13 +213,19 @@ class AppContainer(private val appContext: Context) {
         }
     }
 
-    private fun notifyTurnExit(backend: BackendKind, sessionId: String, title: String, status: TurnStatus) {
+    private fun notifyTurnExit(
+        backend: BackendKind,
+        sessionId: String,
+        title: String,
+        status: TurnStatus,
+        reason: InterruptReason? = null,
+    ) {
         if (isUiInForeground) return
         val ctx = localizedContext()
         val heading = when (status) {
             TurnStatus.RUNNING -> return
             TurnStatus.COMPLETED -> UiR.string.notif_turn_done_title
-            TurnStatus.INTERRUPTED -> UiR.string.notif_turn_interrupted
+            TurnStatus.INTERRUPTED -> reason.interruptionLabel(backend)
             TurnStatus.FAILED -> UiR.string.notif_turn_failed
             TurnStatus.UNKNOWN -> UiR.string.turn_status_unconfirmed
         }
@@ -337,8 +345,8 @@ class AppContainer(private val appContext: Context) {
                 }
             },
             onRunningCountChanged = { count, _ -> leaseCoordinator.updateRemoteCount(count) },
-            onTurnCompleted = { sessionId, title, status ->
-                notifyTurnExit(BackendKind.REMOTE, sessionId, title, status)
+            onTurnCompleted = { sessionId, title, turn ->
+                notifyTurnExit(BackendKind.REMOTE, sessionId, title, turn.status, turn.interruptReason)
             },
             onAttentionNeeded = { title, body, sessionId ->
                 if (!isUiInForeground) {

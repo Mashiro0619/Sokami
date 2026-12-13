@@ -5,6 +5,7 @@ import com.mashiro.sokami.core.AuthMode
 import com.mashiro.sokami.core.BackendKind
 import com.mashiro.sokami.core.BackendUiState
 import com.mashiro.sokami.core.ConversationItem
+import com.mashiro.sokami.core.InterruptReason
 import com.mashiro.sokami.core.ModelConfig
 import com.mashiro.sokami.core.ModelProtocol
 import com.mashiro.sokami.core.ModelProviderConfig
@@ -29,6 +30,7 @@ import com.mashiro.sokami.ui.chat.flattenTraceSteps
 import com.mashiro.sokami.ui.chat.groupTurnSegments
 import com.mashiro.sokami.ui.chat.TimelineProjection
 import com.mashiro.sokami.ui.chat.canReplayAt
+import com.mashiro.sokami.ui.chat.interruptionLabel
 import com.mashiro.sokami.ui.chat.checkpointRanges
 import com.mashiro.sokami.ui.chat.ReadingAnchor
 import com.mashiro.sokami.ui.chat.SessionViewports
@@ -318,6 +320,15 @@ class UiPhase6UnitTest {
         assertEquals(0, before.turns.last().items.filterIsInstance<ConversationItem.AssistantMessage>().single().blocks.size)
         val block = (second.turns.last().items.single() as ConversationItem.AssistantMessage).blocks.single() as AssistantBlock.Text
         assertEquals("ab", block.text)
+    }
+
+    @Test
+    fun interruptedTurnsOnlyAttributeAnExplicitUserStopToTheUser() {
+        assertEquals(R.string.turn_interrupted_schedule_timeout, InterruptReason.SCHEDULE_TIMEOUT.interruptionLabel(BackendKind.REMOTE))
+        assertEquals(R.string.turn_interrupted_user, InterruptReason.USER.interruptionLabel(BackendKind.REMOTE))
+        assertEquals(R.string.notif_turn_interrupted, InterruptReason.fromWire("future").interruptionLabel(BackendKind.REMOTE))
+        assertEquals(R.string.turn_interrupted_app_restarted, InterruptReason.HOST_RESTARTED.interruptionLabel(BackendKind.LOCAL))
+        assertEquals(R.string.turn_interrupted_remote_restarted, InterruptReason.HOST_RESTARTED.interruptionLabel(BackendKind.REMOTE))
     }
 
     @Test

@@ -118,6 +118,7 @@
     <string name="turn_interrupted_remote_restarted">Host 重启导致中断</string>
     <string name="turn_interrupted_app_restarted">应用重启导致中断</string>
     <string name="turn_interrupted_host">Host 关闭导致中断</string>
+    <string name="turn_interrupted_schedule_timeout">定时任务超时，已停止执行</string>
     <string name="tool_phase_approval">等待审批</string>
     <string name="tool_phase_guardian">自动审查中</string>
     <string name="tool_status_running">运行中</string>

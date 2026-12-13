@@ -457,7 +457,12 @@ const json = z.custom<JsonValue>((value) => value !== undefined);
 const jsonObject = z.custom<JsonObject>(
   (value) => typeof value === "object" && value !== null && !Array.isArray(value),
 );
-const interruptReason = z.enum(["user", "host_shutdown", "host_restarted"]);
+export const interruptReasonSchema = oneOf<InterruptReason>({
+  user: true,
+  host_shutdown: true,
+  host_restarted: true,
+  schedule_timeout: true,
+});
 
 export const usage = z.looseObject({
   inputTokens: z.number(),
@@ -962,7 +967,7 @@ const eventSchema: z.ZodType<NewEvent> = z.discriminatedUnion("type", [
     body: z
       .strictObject({
         status: z.enum(["completed", "interrupted", "failed"]),
-        interruptReason: interruptReason.exactOptional(),
+        interruptReason: interruptReasonSchema.exactOptional(),
         error: z.string().exactOptional(),
       })
       .refine((body) => (body.status === "interrupted") === (body.interruptReason !== undefined)),

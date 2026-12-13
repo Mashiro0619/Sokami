@@ -16,6 +16,8 @@
 
 ## 执行协调
 
+定时任务用 [Host SDK](../../../packages/plugin-sdk/README.md) 的 `expectedTurnId` 限定停止范围，超时导致的轮次中断记录为 `schedule_timeout`。普通 `execution/stop` RPC 不接受自定义来源或轮次前置条件。原生和外部执行器均保留 Host 首次接受的中断来源，已完成的轮次不改写。迁移 18 只扩展会话摘要的中断原因约束，保留历史事件和原有中断来源。
+
 Hook 拦截的 Steer 或排队消息保留原 ID、正文、附件及 `blockedReason`，标为 `paused`。只有显式重发才解除暂停。客户端收到 `session/queueBlocked` 时只提示，不自动改写草稿。桌面可用 `turn/queueRestoreDraft` 把暂停项移到空草稿，队列版本与草稿修订必须都匹配，写入草稿和删除队列项在同一事务。
 
 草稿和队列的附件引用来自已提交的 `attachments_json`。资源回收时统一读取当前集合，包含暂停项和分叉带入的草稿。草稿写入和入队前检查附件存在，只有实际发送的用户消息才在对应事务内取得资源所有权。旧版已关联为会话资源且无法证明只属于草稿的条目随原会话保留。
@@ -147,7 +149,7 @@ interface RunningTurn {
   turnId: TurnId;
   item: AssistantMessageItem;                    // 正在生成的助手消息：blocks 随流事件增长
   controller: AbortController;                   // signal 交给 ctx.models.stream()
-  interruptReason?: "user" | "host_shutdown";    // 第一次被要求停止时记下，之后不改
+  interruptReason?: "user" | "host_shutdown" | "schedule_timeout"; // 首次停止时记下
   output?: AssistantOutput;                      // 流已经给出 end、结束事务还没成功时留着
   ended: Promise<void>;                          // 轮次结束、落库、通知发出之后兑现
 }

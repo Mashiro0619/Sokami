@@ -1785,6 +1785,65 @@ test("stopping aborts the request, waits for its end and records the user as the
   assert.equal(h.summaryRow(sessionId)?.last_turn_interrupt_reason, null);
 });
 
+test("only Host can attribute a schedule timeout, and a stale request cannot stop a later human turn", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const { turnId, stream } = h.send(sessionId, "scheduled");
+  const request = { scope: "session", sessionId, includeDescendants: true } as const;
+  const timeout = { ...request, reason: "schedule_timeout", expectedTurnId: turnId } as const;
+  assert.equal(h.accepts("execution/stop", { ...request, reason: "schedule_timeout" }), false);
+  assert.equal(h.accepts("execution/stop", { ...request, expectedTurnId: turnId }), false);
+  const stopping = h.ctx.sessions.stopExecutions(timeout);
+  const lateUser = h.callAsync("turn/interrupt", { sessionId, turnId });
+  assert.equal(stream.aborts, 1);
+  stream.end({ blocks: [], outcome: "interrupted" });
+  assert.equal((await stopping).results[0]?.state, "stopped");
+  await lateUser;
+  assert.deepEqual(h.events(sessionId).at(-1)?.body, { status: "interrupted", interruptReason: "schedule_timeout" });
+  assert.equal(h.last("turn/completed").turn.interruptReason, "schedule_timeout");
+  assert.equal(h.summaryRow(sessionId)?.last_turn_interrupt_reason, "schedule_timeout");
+  assert.equal(h.ctx.sessions.getSummary(sessionId)?.lastTurn?.interruptReason, "schedule_timeout");
+  assert.equal(h.call("session/subscribe", { sessionId }).turns.at(-1)?.turn.interruptReason, "schedule_timeout");
+  const next = h.send(sessionId, "human");
+  await assert.rejects(h.ctx.sessions.stopExecutions(timeout), { code: "turn.not_running" });
+  await assert.rejects(h.ctx.sessions.stopExecutions({ ...timeout, expectedTurnId: null }), {
+    code: "turn.not_running",
+  });
+  assert.equal(next.stream.signal.aborted, false);
+  const manual = h.callAsync("turn/interrupt", { sessionId, turnId: next.turnId });
+  const lateTimeout = h.ctx.sessions.stopExecutions({ ...timeout, expectedTurnId: next.turnId });
+  next.stream.end({ blocks: [], outcome: "interrupted" });
+  await Promise.all([manual, lateTimeout]);
+  assert.equal(h.ctx.sessions.getSummary(sessionId)?.lastTurn?.interruptReason, "user");
+});
+
+test("a timeout for the last settled turn cannot abort the next user's pending submit hook", async (t) => {
+  const { h, sessionId } = await withSession(t);
+  const first = h.send(sessionId, "scheduled");
+  first.stream.end(TEXT_OUTPUT("finished"));
+  await flush();
+  const gate = Promise.withResolvers<void>();
+  const sessions = h.ctx.sessions;
+  const remove = sessions.addBeforeUserMessageHook(async () => {
+    await gate.promise;
+    return { block: true, reason: "review" };
+  });
+  const starting = sessions.startTurnAsync(sessionId, { text: "human" });
+  const stopped = sessions.stopExecutions({
+    scope: "session",
+    sessionId,
+    expectedTurnId: first.turnId,
+    reason: "schedule_timeout",
+    includeDescendants: true,
+  });
+  gate.resolve();
+  await Promise.all([
+    assert.rejects(stopped, { code: "turn.not_running" }),
+    assert.rejects(starting, { code: "turn.blocked_by_hook" }),
+  ]);
+  remove();
+  assert.equal(sessions.getSummary(sessionId)?.lastTurn?.status, "completed");
+});
+
 test("two stops wait for the same end and abort once", async (t) => {
   const { h, sessionId } = await withSession(t);
   const { turnId, stream } = h.send(sessionId, "hello");

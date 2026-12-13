@@ -118,6 +118,10 @@ export const SCHEDULES_MIGRATIONS = [
       CREATE INDEX idx_ext_schedules_delivery_job ON ext_schedules__run(job_id, delivery_status);
     `,
   },
+  {
+    version: 3,
+    sql: `ALTER TABLE ext_schedules__run ADD COLUMN stop_cause TEXT CHECK (stop_cause = 'schedule_timeout');`,
+  },
 ];
 
 interface JobRow {
@@ -153,6 +157,7 @@ interface RunRow {
   status: RunStatus;
   summary: string;
   stop_requested: number;
+  stop_cause: "schedule_timeout" | null;
   delivery_status: DeliveryStatus;
   delivery_attempts: number;
   delivery_error: string | null;
@@ -289,7 +294,7 @@ export function mountSchedulesRuntime(ctx: SokamiHostContext, options: Schedules
   const stmtAttachSession = prepare("UPDATE ext_schedules__run SET session_id=? WHERE id=?");
   const stmtAttachTurn = prepare("UPDATE ext_schedules__run SET turn_id=? WHERE id=?");
   const stmtUnconfirmed = prepare(
-    "UPDATE ext_schedules__run SET status='unconfirmed', stop_requested=1, summary=? WHERE id=?",
+    "UPDATE ext_schedules__run SET status='unconfirmed', stop_requested=1, stop_cause=?, summary=? WHERE id=?",
   );
   const stmtFinish = prepare(
     `UPDATE ext_schedules__run SET finished_at=?, status=?, summary=?, delivery_status=?, next_delivery_at=? WHERE id=? AND finished_at IS NULL`,
@@ -363,38 +368,67 @@ export function mountSchedulesRuntime(ctx: SokamiHostContext, options: Schedules
     finish(id, result.status === "completed" ? "completed" : "failed", text);
   };
 
-  const requestStop = async (run: RunRow, reason: string) => {
+  const requestStop = async (run: RunRow, message: string, cause: RunRow["stop_cause"] = run.stop_cause) => {
     const sessionId = run.session_id;
     if (!sessionId) {
-      finish(run.id, "failed", reason);
+      finish(run.id, "failed", message);
       return;
     }
-    transaction(() => {
-      stmtUnconfirmed.run(summaryText(reason), run.id);
-      stmtStatus.run("unconfirmed", run.job_id);
-    });
-    notify();
     const session = ctx.sessions.getSummary(sessionId);
     const last = session?.lastTurn;
     if (!session) {
       finish(run.id, "unconfirmed", "Scheduled session no longer exists.");
       return;
     }
-    // A later human turn must never be stopped as a side effect of the scheduled one.
-    if (last && run.turn_id && run.turn_id !== last.id) {
-      if (!ctx.sessions.isRunning?.(sessionId))
-        finish(run.id, "unconfirmed", "A later turn replaced the scheduled turn.");
+    if (last && last.id === run.turn_id && !run.stop_requested && last.status !== "running") {
+      finishTurn(run.id, sessionId, { turnId: last.id, status: last.status });
+      return;
+    }
+    transaction(() => {
+      stmtUnconfirmed.run(cause, summaryText(message), run.id);
+      stmtStatus.run("unconfirmed", run.job_id);
+    });
+    notify();
+    // Only the original caller owns a pending startup. After reload it could be a human's new submit hook.
+    const running = ctx.sessions.isRunning?.(sessionId);
+    if (
+      (last?.id ?? null) !== run.turn_id ||
+      (!run.turn_id && (run.stop_requested || cause === null)) ||
+      (last && last.status !== "running" && running)
+    ) {
+      if (!running) finish(run.id, "unconfirmed", "The scheduled turn is no longer identifiable.");
       return;
     }
     if (!ctx.sessions.stopExecutions) return;
-    const receipt = await ctx.sessions.stopExecutions({ scope: "session", sessionId, includeDescendants: true });
+    const receipt = await ctx.sessions.stopExecutions({
+      scope: "session",
+      sessionId,
+      expectedTurnId: run.turn_id,
+      includeDescendants: true,
+      ...(cause && { reason: cause }),
+    });
     if (disposed) return;
     if (
+      receipt.status !== "settled" ||
       receipt.results.some(({ state }) => state === "failed" || state === "unconfirmed") ||
       ctx.sessions.isRunning?.(sessionId)
     )
       return;
-    finish(run.id, "failed", reason);
+    // A completion or manual interruption can win the race against the timeout.
+    const actual = ctx.sessions.getSummary(sessionId)?.lastTurn;
+    if (
+      cause &&
+      actual &&
+      actual.id === run.turn_id &&
+      actual.status !== "running" &&
+      actual.interruptReason !== cause
+    ) {
+      if (actual.interruptReason === "host_restarted")
+        finish(run.id, "unconfirmed", "Host restarted during execution. The slot will not be replayed.");
+      else finishTurn(run.id, sessionId, { turnId: actual.id, status: actual.status });
+      return;
+    }
+    finish(run.id, "failed", message);
   };
 
   const timeout = options.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS;
@@ -428,7 +462,7 @@ export function mountSchedulesRuntime(ctx: SokamiHostContext, options: Schedules
       const result = typeof started === "string" ? await completed.promise : started;
       if (disposed) return;
       if (result.status === "timeout") {
-        await requestStop(readRun(runId), `Scheduled agent turn timed out after ${timeout}ms.`);
+        await requestStop(readRun(runId), `Scheduled agent turn timed out after ${timeout}ms.`, "schedule_timeout");
       } else {
         finishTurn(runId, sessionId, result);
       }
@@ -465,7 +499,7 @@ export function mountSchedulesRuntime(ctx: SokamiHostContext, options: Schedules
         return;
       }
       if (now() < run.started_at + timeout) return;
-      await requestStop(readRun(run.id), "Scheduled agent turn timed out during recovery.");
+      await requestStop(readRun(run.id), "Scheduled agent turn timed out during recovery.", "schedule_timeout");
       return;
     }
     if (sessionId && ctx.sessions.isRunning?.(sessionId)) return;

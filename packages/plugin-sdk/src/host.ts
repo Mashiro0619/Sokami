@@ -221,7 +221,7 @@ export interface SokamiHostSessionSummary {
   readonly lastTurn?: {
     readonly id: string;
     readonly status: "running" | "completed" | "interrupted" | "failed";
-    readonly interruptReason?: "user" | "host_shutdown" | "host_restarted";
+    readonly interruptReason?: "user" | "host_shutdown" | "host_restarted" | "schedule_timeout";
   } | null;
   readonly id: string;
   readonly projectId?: string | null;
@@ -260,8 +260,16 @@ export interface SokamiSessions {
   hasBeforeUserMessageHooks?(): boolean;
   isRunning?(sessionId: string): boolean;
   /** Stop and wait for the actual session execution tree. Inspect each target before releasing a lock. */
-  stopExecutions?(request: { scope: "session"; sessionId: string; includeDescendants: boolean }): Promise<{
+  stopExecutions?(request: {
+    scope: "session";
+    sessionId: string;
+    includeDescendants: boolean;
+    /** Guard a specific turn, or pass null during startup before any turn exists. */
+    expectedTurnId?: string | null;
+    reason?: "schedule_timeout";
+  }): Promise<{
     operationId: string;
+    status: "stopping" | "settled" | "interrupted";
     results: readonly {
       sessionId: string;
       kind: "turn" | "compaction" | "job";

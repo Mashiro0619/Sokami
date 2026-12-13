@@ -5,6 +5,7 @@ import com.mashiro.sokami.core.ConversationItem
 import com.mashiro.sokami.core.HistoryEntryTooLarge
 import com.mashiro.sokami.core.HistoryPosition
 import com.mashiro.sokami.core.HistoryPositionExpired
+import com.mashiro.sokami.core.InterruptReason
 import com.mashiro.sokami.core.SessionHistoryCursor
 import com.mashiro.sokami.core.SessionReducer
 import kotlinx.coroutines.CoroutineScope
@@ -44,6 +45,18 @@ class RemoteHistoryUnitTest {
         {"turn":{"id":"t","status":"running","startedAt":1},"items":[
         {"id":"a","type":"userMessage","text":"first"},{"id":"b","type":"userMessage","text":"stale"}]}]}"""
     private fun parse(raw: String) = Json.parseToJsonElement(raw).jsonObject
+
+    @Test
+    fun scheduleTimeoutSurvivesLiveCompletionAndOfflineReplay() {
+        val params = parse("""{"seq":23,"turn":{"id":"t","status":"interrupted","interruptReason":"schedule_timeout"}}""")
+        val live = RemoteContentNotificationApplier.applyContentNotification(
+            RemoteProtocolCodec.parseSessionContent(parse(head)), "turn/completed", params,
+        )
+        val disk = RemoteOfflineCacheCodec.applyLiveNotification(head, "turn/completed", params)!!.second
+        val cached = RemoteProtocolCodec.parseSessionContent(parse(disk))
+        assertEquals(InterruptReason.SCHEDULE_TIMEOUT, live.turns.single().turn.interruptReason)
+        assertEquals(live.turns.single().turn, cached.turns.single().turn)
+    }
 
     @Test
     fun partialTurnEdgesSurviveLiveCompletionAndOfflineRestoreUntilAdjacentPagesMeet() {

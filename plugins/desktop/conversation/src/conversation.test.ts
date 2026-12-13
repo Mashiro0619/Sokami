@@ -247,12 +247,12 @@ test("an ended turn: its line, copy, retry, fork and the model with the time tak
     fork: "enabled",
     info: null,
   });
-  for (const interruptReason of ["host_shutdown", "host_restarted"] as const) {
+  for (const interruptReason of ["host_shutdown", "host_restarted", "schedule_timeout"] as const) {
     const turn = turnView({ status: "interrupted", interruptReason });
     // Recovered after a crash: no content, so nothing to copy.
     const footer = turnFooter({ turn, items: [question], last: true, connected: true, now: 0 });
     assert.deepEqual(footer, {
-      line: { kind: "interrupted" },
+      line: { kind: interruptReason === "schedule_timeout" ? "scheduleTimeout" : "interrupted" },
       truncated: false,
       copy: false,
       retry: "enabled",

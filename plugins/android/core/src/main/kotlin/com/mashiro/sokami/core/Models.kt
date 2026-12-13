@@ -101,6 +101,7 @@ enum class InterruptReason(val wireValue: String) {
     USER("user"),
     HOST_SHUTDOWN("host_shutdown"),
     HOST_RESTARTED("host_restarted"),
+    SCHEDULE_TIMEOUT("schedule_timeout"),
     ;
 
     companion object {

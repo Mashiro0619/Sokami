@@ -1,6 +1,7 @@
 package com.mashiro.sokami.remote
 
 import com.mashiro.sokami.core.DraftUpdate
+import com.mashiro.sokami.core.LastTurnSummary
 import com.mashiro.sokami.core.SecretRedactor
 import com.mashiro.sokami.core.TurnStatus
 import kotlinx.coroutines.delay
@@ -46,13 +47,13 @@ internal fun <T> RemoteDesktopBackend.mergePendingLocked(
 
 
 /** The active transcript and the account-wide session list can announce the same exit in either order. */
-private fun RemoteDesktopBackend.notifyTurnExit(sessionId: String, turnId: String, title: String, status: TurnStatus) {
-    if (status == TurnStatus.RUNNING) return
+private fun RemoteDesktopBackend.notifyTurnExit(sessionId: String, title: String, turn: LastTurnSummary) {
+    if (turn.status == TurnStatus.RUNNING) return
     synchronized(syncLock) {
-        if (!notifiedTurns.add(sessionId to turnId)) return
+        if (!notifiedTurns.add(sessionId to turn.id)) return
         if (notifiedTurns.size > 256) notifiedTurns.remove(notifiedTurns.first())
     }
-    onTurnCompleted(sessionId, title, status)
+    onTurnCompleted(sessionId, title, turn)
 }
 
 internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketClient, method: String, params: JsonObject) {
@@ -71,7 +72,7 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
             val previous = _state.value.sessions.firstOrNull { it.id == summary.id }?.lastTurn
             val latest = summary.lastTurn
             if (latest != null && previous?.status == TurnStatus.RUNNING && previous.id == latest.id) {
-                notifyTurnExit(summary.id, latest.id, summary.title, latest.status)
+                notifyTurnExit(summary.id, summary.title, latest)
             }
             cacheSessionChange(summary.id, params["session"] as JsonObject)
             var archivedActive = false
@@ -232,7 +233,9 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
             if (method == "turn/completed") {
                 val turn = (params["turn"] as? JsonObject)?.let(RemoteProtocolCodec::parseTurn)
                 val summary = _state.value.sessions.firstOrNull { it.id == sid }
-                if (turn != null && summary != null) notifyTurnExit(sid, turn.id, summary.title, turn.status)
+                if (turn != null && summary != null) {
+                    notifyTurnExit(sid, summary.title, LastTurnSummary(turn.id, turn.status, turn.interruptReason))
+                }
             }
             synchronized(syncLock) {
                 if (permissionChanged) refreshPermission(sock, sid)

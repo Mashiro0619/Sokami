@@ -88,7 +88,7 @@ interface SessionSummary {
 interface Turn {
   id: TurnId;
   status: "running" | "completed" | "interrupted" | "failed";
-  interruptReason?: "user" | "host_shutdown" | "host_restarted";   // status 为 interrupted 时一定有，其余没有
+  interruptReason?: "user" | "host_shutdown" | "host_restarted" | "schedule_timeout";
   retryOf?: TurnId;                                            // 这个轮次是对哪个轮次的重试
   startedAt: number;
   completedAt?: number;                                        // running 时没有
@@ -258,7 +258,7 @@ interface SessionEvent {
 | 字段 | 类型 | 含义 |
 |---|---|---|
 | `status` | `"completed" \| "interrupted" \| "failed"` | 轮次的最终状态 |
-| `interruptReason` | `"user" \| "host_shutdown" \| "host_restarted"`，可省略 | `status` 为 `interrupted` 时一定有，其余没有 |
+| `interruptReason` | `"user" \| "host_shutdown" \| "host_restarted" \| "schedule_timeout"` | 仅在 `status` 为 `interrupted` 时出现 |
 
 `provider` 快照不含自定义请求头、兼容开关和 API Key：它们不是模型可见内容，请求头还可能带着密钥。
 
@@ -321,6 +321,7 @@ turn/start、turn/retry ─→ running ─┬─ 模型说完（outcome 为 comp
 |---|---|---|---|
 | `user` | `turn/interrupt`；`session/delete` 停止运行中的轮次 | 已停止 | 保留 |
 | `host_shutdown` | Host 正常退出时还在运行 | 已中断 | 保留 |
+| `schedule_timeout` | 定时任务超时，执行服务核对原轮次后停止其执行范围 | 定时任务超时，本轮已中断 | 保留 |
 | `host_restarted` | Host 意外结束，下次启动时补记 | 已中断 | 丢失 |
 
 `running`、`completed`、`failed` 的界面用词见[术语表](../glossary.md#状态用词)。从按下停止到轮次真正结束之间，轮次仍是 `running`，界面显示“正在停止…”。

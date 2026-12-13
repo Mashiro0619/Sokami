@@ -272,7 +272,11 @@ export const ChatHistory = memo(function ChatHistory({
                   />
                 ) : row.turn.status === "interrupted" ? (
                   <div className="text-[11px] text-muted">
-                    {row.turn.interruptReason === "user" ? t("chat.turnStopped") : t("chat.turnInterrupted")}
+                    {row.turn.interruptReason === "user"
+                      ? t("chat.turnStopped")
+                      : row.turn.interruptReason === "schedule_timeout"
+                        ? t("chat.scheduleTimeout")
+                        : t("chat.turnInterrupted")}
                   </div>
                 ) : (
                   <div className="break-words rounded-lg border border-danger/40 bg-danger-bg px-3 py-2 text-xs text-danger">

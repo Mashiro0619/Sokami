@@ -21,23 +21,7 @@ import { extractPortableTranscript, historyProjection } from "./build-request.ts
 import type { TurnExecutor } from "./executor.ts";
 import { exportSessionToMarkdown } from "./export-markdown.ts";
 import { foldContent } from "./fold-events.ts";
-import { initial } from "./migrations/0001-initial.ts";
-import { sessionProtocol } from "./migrations/0002-session-protocol.ts";
-import { queuedMessages } from "./migrations/0003-queued-messages.ts";
-import { draftAttachments } from "./migrations/0004-draft-attachments.ts";
-import { stage3SessionMeta } from "./migrations/0005-stage3-session-meta.ts";
-import { queuePaused } from "./migrations/0006-queue-paused.ts";
-import { sessionExecutor } from "./migrations/0007-session-executor.ts";
-import { worktreeOwnership } from "./migrations/0008-worktree-ownership.ts";
-import { draftRevision } from "./migrations/0009-draft-revision.ts";
-import { draftQuotes } from "./migrations/0010-draft-quotes.ts";
-import { recoveryIndex } from "./migrations/0011-recovery-index.ts";
-import { historyPages } from "./migrations/0012-history-pages.ts";
-import { queueBlocked } from "./migrations/0013-queue-blocked.ts";
-import { sendReceipts } from "./migrations/0014-send-receipts.ts";
-import { historyTimeline } from "./migrations/0015-history-timeline.ts";
-import { eventOutline } from "./migrations/0016-event-outline.ts";
-import { executionStop } from "./migrations/0017-execution-stop.ts";
+import { SESSION_MIGRATIONS } from "./migrations.ts";
 import { type SessionExecutorRef, TurnErrorCode } from "./protocol.ts";
 import { recoverTurns } from "./recover-turns.ts";
 import { createTurnRunner } from "./run-turn.ts";
@@ -68,25 +52,7 @@ async function createTestSessions(t: test.TestContext) {
   const ctx = new Context();
   new FakePlatform(ctx, dataDir);
   await ctx.plugin(storagePlugin);
-  ctx.storage.migrate("sessions", [
-    initial,
-    sessionProtocol,
-    queuedMessages,
-    draftAttachments,
-    stage3SessionMeta,
-    queuePaused,
-    sessionExecutor,
-    worktreeOwnership,
-    draftRevision,
-    draftQuotes,
-    recoveryIndex,
-    historyPages,
-    queueBlocked,
-    sendReceipts,
-    historyTimeline,
-    eventOutline,
-    executionStop,
-  ]);
+  ctx.storage.migrate("sessions", SESSION_MIGRATIONS);
   const store = createSessionStore(ctx.storage);
   const topicNotes: Array<{ method: string; params: unknown }> = [];
   const broadcastNotes: Array<{ method: string; params: unknown }> = [];
@@ -219,7 +185,7 @@ test("TurnExecutor: end-to-end streaming, live subscribe overlay, transcript, fo
         if (runCtx.signal.aborted) {
           act.complete({ status: "interrupted" });
           msg.complete({ outcome: "interrupted" });
-          return { status: "interrupted" };
+          return { status: "interrupted", interruptReason: "user" };
         }
       }
       const act = runCtx.startActivity({
@@ -363,6 +329,18 @@ test("TurnExecutor: end-to-end streaming, live subscribe overlay, transcript, fo
   assert.equal(env.service.isRunning(session.id), false);
   assert.equal(env.service.getSummary(session.id)?.lastTurn?.status, "interrupted");
   assert.equal(env.service.getSummary(session.id)?.lastTurn?.interruptReason, "user");
+
+  // The executor reports a generic cancellation. Preserve the first cause recorded by Host.
+  const scheduled = env.service.startTurn(session.id, { text: "wait" });
+  await new Promise((resolve) => setImmediate(resolve));
+  await env.service.stopExecutions({
+    scope: "session",
+    sessionId: session.id,
+    expectedTurnId: scheduled,
+    includeDescendants: true,
+    reason: "schedule_timeout",
+  });
+  assert.equal(env.service.getSummary(session.id)?.lastTurn?.interruptReason, "schedule_timeout");
 
   // Delete invokes executor.forget(sessionId).
   await env.service.delete(session.id);

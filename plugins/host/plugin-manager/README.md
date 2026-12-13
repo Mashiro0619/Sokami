@@ -15,6 +15,8 @@ Host 外部插件运行时与生命周期管理插件：负责 `<根目录>/plug
 - `approveBuilds(id, packages, jobId?)`：经 `yaml` AST 守卫写入 `pnpm-workspace.yaml` `allowBuilds`（拒绝锚点、别名、通配符、含凭据 Git URL 与非布尔值）并校验过期审批（`plugin.stale_approval`）。
 - `setCompatibilityExemption(id, exempt, acceptRisk?)` / `scaffold(params)` / `syncTypes()` / `reportDesktop(connection, params)`：兼容豁免、脚手架生成、`.sokami-types/` 声明导出与渲染进程加载回执。
 
+本地插件升级后可用 `plugin/syncTypes` 刷新 [Host SDK](../../../packages/plugin-sdk/README.md) 声明。导出的 `stopExecutions` 支持校验轮次、标记定时任务超时和读取停止回执状态。
+
 ## 依赖的服务
 
 `platform`、`rpc`、`storage`、`settings`、`credentials`、`tools`。

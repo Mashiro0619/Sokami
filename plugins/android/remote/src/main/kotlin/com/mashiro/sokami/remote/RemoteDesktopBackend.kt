@@ -11,6 +11,7 @@ import com.mashiro.sokami.core.ConnectionPhase
 import com.mashiro.sokami.core.ContextInspection
 import com.mashiro.sokami.core.HistoryEntryTooLarge
 import com.mashiro.sokami.core.KeyLostException
+import com.mashiro.sokami.core.LastTurnSummary
 import com.mashiro.sokami.core.PendingApproval
 import com.mashiro.sokami.core.PermissionMode
 import com.mashiro.sokami.core.PlanDecision
@@ -88,7 +89,7 @@ class RemoteDesktopBackend(
     internal val offlineCache: RemoteOfflineCache? = null,
     pendingSendsDir: java.io.File? = null,
     private val onRunningCountChanged: (activeTurns: Int, statusText: String) -> Unit = { _, _ -> },
-    internal val onTurnCompleted: (sessionId: String, title: String, status: TurnStatus) -> Unit = { _, _, _ -> },
+    internal val onTurnCompleted: (sessionId: String, title: String, turn: LastTurnSummary) -> Unit = { _, _, _ -> },
     internal val onAttentionNeeded: (title: String, body: String, sessionId: String) -> Unit = { _, _, _ -> },
     internal val onApprovalAttention: ((PendingApproval) -> Unit)? = null,
     internal val onApprovalResolved: ((approvalId: String) -> Unit)? = null,

@@ -41,7 +41,7 @@ export interface SendReceipt {
 export type TurnStatus = "running" | "completed" | "interrupted" | "failed";
 
 /** Why a turn was cut short. */
-export type InterruptReason = "user" | "host_shutdown" | "host_restarted";
+export type InterruptReason = "user" | "host_shutdown" | "host_restarted" | "schedule_timeout";
 
 /** How a user message was delivered into a session. */
 export type UserMessageDelivery = "normal" | "steer" | "queue";
