@@ -75,6 +75,7 @@ import { SwarmView } from "./components/swarm-view.tsx";
 import { TodoStrip } from "./components/todo-strip.tsx";
 import { createWebDrafts, type DraftKey, webDraftText } from "./drafts.ts";
 import { createTranslator, detectInitialLocale, type WebLocale, type WebMessageKey } from "./i18n.ts";
+import { resumeSession, SessionCatalog, sessionVisits } from "./lib/session-catalog.ts";
 import { flattenModels, type SessionModelChoice } from "./lib/session-model.ts";
 import {
   type AuthFailureReason,
@@ -182,16 +183,6 @@ function pickDefaultReasoning(levels: readonly SupportedReasoningLevel[]): Reaso
   return levels.includes("medium") ? "medium" : (levels[0] ?? "off");
 }
 
-function sortSessions(list: readonly SessionSummary[]): SessionSummary[] {
-  return [...list].sort(
-    (a, b) =>
-      Number(a.archivedAt !== undefined) - Number(b.archivedAt !== undefined) ||
-      Number(!!b.pinned) - Number(!!a.pinned) ||
-      b.lastActivityAt - a.lastActivityAt ||
-      a.id.localeCompare(b.id),
-  );
-}
-
 export function App() {
   const [locale, setLocale] = useState<WebLocale>(() => detectInitialLocale());
   const [theme, setTheme] = useState<"dark" | "light">(() => loadInitialTheme());
@@ -208,7 +199,12 @@ export function App() {
     lastError: null,
   });
 
-  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [catalog] = useState(() => new SessionCatalog());
+  const [sessions, setSessions] = useState(catalog.current);
+  const visits = useMemo(
+    () => sessionVisits(creds?.serverOrigin ?? "", () => window.localStorage),
+    [creds?.serverOrigin],
+  );
   const [actions, setActions] = useState<SessionActionPolicy | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [providers, setProviders] = useState<ModelProvider[]>([]);
@@ -255,8 +251,7 @@ export function App() {
   const clientRef = useRef<SokamiRemoteClient | null>(null);
   const activeSessionRef = useRef<SessionId | null>(null);
   const inNewDraftRef = useRef(false);
-  const sessionsRef = useRef<readonly SessionSummary[]>([]);
-  sessionsRef.current = sessions;
+  const viewingArchive = useRef(false);
   const swarmRef = useRef<SwarmSnapshot | null>(null);
   swarmRef.current = swarm;
   const sendingRef = useRef(false);
@@ -270,7 +265,7 @@ export function App() {
   const pendingChanges = useRef<(() => void)[] | null>(null);
   const subSeqRef = useRef(0);
   const swarmSeqRef = useRef(0);
-  const locallyCreatedSessionIdRef = useRef<SessionId | null>(null);
+  const removedDuringStart = useRef<Set<SessionId> | null>(null);
 
   const t = useMemo(() => createTranslator(locale), [locale]);
   tRef.current = t;
@@ -330,9 +325,13 @@ export function App() {
   const draft = useSyncExternalStore(drafts.subscribe, () => drafts.read(currentPlaceKey));
   const setComposerForPlace = useCallback(
     (place: DraftKey, next: string | ((prev: string) => string)): void => {
+      if (place.startsWith("new:") && !inNewDraftRef.current) {
+        inNewDraftRef.current = true;
+        visits.save(place);
+      }
       drafts.edit(place, typeof next === "function" ? next(drafts.read(place).text) : next);
     },
-    [drafts],
+    [drafts, visits],
   );
   const resetClientState = useCallback((): void => {
     subSeqRef.current += 1;
@@ -342,11 +341,13 @@ export function App() {
     connectSeqRef.current += 1;
     navSeqRef.current += 1;
     activeSessionRef.current = null;
-    locallyCreatedSessionIdRef.current = null;
+    viewingArchive.current = false;
+    removedDuringStart.current = null;
     inNewDraftRef.current = false;
     sendingRef.current = false;
     stoppingRef.current = false;
-    setSessions([]);
+    catalog.cancel();
+    setSessions(catalog.replace([]));
     setActions(null);
     setProjects([]);
     setProviders([]);
@@ -377,7 +378,7 @@ export function App() {
     setBannerError(null);
     historyAnchors.clear();
     pendingChanges.current = null;
-  }, [timeline, historyAnchors]);
+  }, [timeline, historyAnchors, catalog]);
 
   useEffect(() => {
     document.documentElement.lang = locale;
@@ -539,6 +540,8 @@ export function App() {
       if (disposed || clientRef.current !== client) return;
       setConnState(snap);
       if (snap.phase !== "connected") {
+        connectSeqRef.current++;
+        catalog.cancel();
         timeline.disconnect();
         auxiliary.current.defaults++;
         auxiliary.current.mode++;
@@ -567,6 +570,7 @@ export function App() {
       uploads.connect(client);
       const seq = ++connectSeqRef.current;
       const navSeq = navSeqRef.current;
+      catalog.begin();
       setBannerError(null);
       refreshPending(client);
       readPermissions(client, null);
@@ -579,45 +583,35 @@ export function App() {
           ]);
           if (disposed || clientRef.current !== client || seq !== connectSeqRef.current) return;
           setActions(sesRes.actions);
-          const sorted = sortSessions(sesRes.sessions);
-          const userNavigatedDuringSync = navSeq !== navSeqRef.current;
-          const locallyCreatedId = locallyCreatedSessionIdRef.current;
-          if (locallyCreatedId !== null && sorted.some((s) => s.id === locallyCreatedId)) {
-            locallyCreatedSessionIdRef.current = null;
-          }
-          setSessions((prev) => {
-            // Only keep a brand-new session created locally while this `session/list` was in flight —
-            // never resurrect an offline-deleted session just because the user clicked it during reconnect.
-            if (
-              userNavigatedDuringSync &&
-              locallyCreatedId !== null &&
-              activeSessionRef.current === locallyCreatedId &&
-              !sorted.some((s) => s.id === locallyCreatedId)
-            ) {
-              const localActive = prev.find((s) => s.id === locallyCreatedId);
-              if (localActive !== undefined) return sortSessions([localActive, ...sorted]);
-            }
-            return sorted;
-          });
+          const sorted = catalog.replace(sesRes.sessions);
+          setSessions(sorted);
           setProjects(prjRes.projects);
           setProviders(provRes.providers);
 
-          // If the user explicitly navigated (e.g. clicked New Session or selected a session) while
-          // the initial catalog sync was in flight, keep catalog data fresh without clobbering navigation.
-          if (userNavigatedDuringSync) return;
-
           const cur = activeSessionRef.current;
-          const targetId =
-            cur !== null && sorted.some((s) => s.id === cur)
-              ? cur
-              : inNewDraftRef.current
-                ? null
-                : (sorted.find((s) => s.archivedAt === undefined)?.id ?? null);
+          const saved = cur === null && !inNewDraftRef.current ? visits.read() : undefined;
+          const targetId = resumeSession(sorted, cur, viewingArchive.current, inNewDraftRef.current, saved);
+          // A valid selection made during the sync already has its own subscription.
+          if (navSeq !== navSeqRef.current && targetId === cur) return;
+          if (saved?.startsWith("new:")) {
+            const projectId = saved.slice(4);
+            setNewProjectId(prjRes.projects.some((p) => p.id === projectId) ? projectId : "");
+          }
+          viewingArchive.current =
+            viewingArchive.current &&
+            targetId === cur &&
+            sorted.some((s) => s.id === cur && s.archivedAt !== undefined);
           inNewDraftRef.current = targetId === null;
           // Update ref SYNCHRONOUSLY before awaiting `loadSessionDetail` so fast loopback replies are never dropped!
           activeSessionRef.current = targetId;
           setActiveSessionId(targetId);
           if (targetId !== cur) {
+            if (cur !== null) {
+              void client.request("session/unsubscribe", { sessionId: cur }).catch(() => {});
+              setShowArchive(false);
+              setActiveTab("chat");
+            }
+            if (targetId && (cur !== null || saved !== targetId)) visits.save(targetId);
             sendSeqRef.current += 1;
             sendTokenRef.current += 1;
             sendingRef.current = false;
@@ -635,6 +629,7 @@ export function App() {
           }
         } catch (error) {
           if (disposed || clientRef.current !== client || seq !== connectSeqRef.current) return;
+          catalog.cancel();
           setBannerError(error instanceof Error ? error.message : String(error));
         }
       })();
@@ -651,14 +646,11 @@ export function App() {
       client.onNotification("draft/updated", ({ sessionId, revision }) => drafts.updated(sessionId, revision)),
       client.onNotification("session/updated", ({ session }) => {
         if (session.executor != null) setDeleteTarget((prev) => (prev?.id === session.id ? null : prev));
-        setSessions((prev) => {
-          const idx = prev.findIndex((s) => s.id === session.id);
-          const next = idx === -1 ? [session, ...prev] : prev.map((s) => (s.id === session.id ? session : s));
-          return sortSessions(next);
-        });
+        setSessions(catalog.update(session));
       }),
       client.onNotification("session/removed", ({ sessionId }) => {
-        setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+        removedDuringStart.current?.add(sessionId);
+        setSessions(catalog.remove(sessionId));
         applyPending(() => {
           setApprovals((prev) => prev.filter((a) => a.sessionId !== sessionId));
           setClarifications((prev) => prev.filter((c) => c.sessionId !== sessionId));
@@ -678,6 +670,7 @@ export function App() {
           subSeqRef.current += 1;
           swarmSeqRef.current += 1;
           inNewDraftRef.current = true;
+          viewingArchive.current = false;
           activeSessionRef.current = null;
           setActiveSessionId(null);
           setActiveTab("chat");
@@ -798,7 +791,7 @@ export function App() {
             matchesLineage = true;
             break;
           }
-          ancestor = sessionsRef.current.find((s) => s.id === ancestor)?.parentSessionId;
+          ancestor = catalog.current.find((s) => s.id === ancestor)?.parentSessionId;
         }
         if (!matchesLineage && currentTeam?.rootSessionId !== rootSessionId && currentTeam?.id !== swarmId) {
           return;
@@ -823,12 +816,15 @@ export function App() {
       client.dispose();
       if (clientRef.current === client) {
         clientRef.current = null;
+        catalog.cancel();
         pendingChanges.current = null;
         timeline.disconnect();
       }
     };
   }, [
     creds,
+    catalog,
+    visits,
     drafts,
     uploads,
     loadSessionDetail,
@@ -840,8 +836,12 @@ export function App() {
     refreshPending,
   ]);
 
-  const selectSession = async (sessionId: SessionId): Promise<void> => {
+  const selectSession = async (sessionId: SessionId, fromArchive = false): Promise<void> => {
     setDrawerOpen(false);
+    const archived = catalog.current.find((s) => s.id === sessionId)?.archivedAt !== undefined;
+    if (archived && !fromArchive) return;
+    viewingArchive.current = archived;
+    if (!archived) visits.save(sessionId);
     const prev = activeSessionRef.current;
     if (prev === sessionId && content !== null && sessionLoadError === null) {
       return;
@@ -902,6 +902,12 @@ export function App() {
     };
   }, [currentPlaceKey, connState.phase, canCheckReceipt, drafts, sends]);
 
+  const selectDraftProject = (projectId: string): void => {
+    inNewDraftRef.current = true;
+    setNewProjectId(projectId);
+    visits.save(`new:${projectId}`);
+  };
+
   const enterNewSessionDraft = (): void => {
     setDrawerOpen(false);
     setShowArchive(false);
@@ -911,7 +917,7 @@ export function App() {
     sendingRef.current = false;
     stoppingRef.current = false;
     const prev = activeSessionRef.current;
-    const prevSummary = prev !== null ? sessionsRef.current.find((s) => s.id === prev) : undefined;
+    const prevSummary = prev !== null ? catalog.current.find((s) => s.id === prev) : undefined;
     if (prevSummary !== undefined) {
       const matched = allModels.find((m) => m.model.id === prevSummary.modelId)?.model;
       if (matched !== undefined) {
@@ -923,15 +929,15 @@ export function App() {
             : pickDefaultReasoning(matched.reasoningLevels),
         );
       }
-      setNewProjectId(prevSummary.projectId ?? "");
     }
+    viewingArchive.current = false;
+    selectDraftProject(prevSummary ? (prevSummary.projectId ?? "") : newProjectId);
     const client = clientRef.current;
     if (prev !== null && client?.getSnapshot().phase === "connected") {
       void client.request("session/unsubscribe", { sessionId: prev }).catch(() => {});
     }
     subSeqRef.current += 1;
     swarmSeqRef.current += 1;
-    inNewDraftRef.current = true;
     activeSessionRef.current = null;
     setActiveSessionId(null);
     setActiveTab("chat");
@@ -946,6 +952,28 @@ export function App() {
     setDraftPermMode(null);
     setBannerError(null);
   };
+
+  const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
+  const reconcileArchive = useEffectEvent((summary: SessionSummary) => {
+    if (summary.id !== activeSessionRef.current || !catalog.current.includes(summary)) return;
+    if (summary.archivedAt === undefined) {
+      if (viewingArchive.current) {
+        viewingArchive.current = false;
+        visits.save(summary.id);
+        setShowArchive(false);
+      }
+      return;
+    }
+    // While reconnecting, the old list may have no other active session.
+    // Wait for the merged list instead of turning that gap into a new draft.
+    if (viewingArchive.current || catalog.syncing) return;
+    const next = catalog.current.find((s) => s.archivedAt === undefined);
+    if (next) void selectSession(next.id);
+    else enterNewSessionDraft();
+  });
+  useEffect(() => {
+    if (activeSession) reconcileArchive(activeSession);
+  }, [activeSession]);
 
   const handleLogout = (): void => {
     clearStoredToken();
@@ -978,7 +1006,6 @@ export function App() {
   }
 
   const connected = connState.phase === "connected";
-  const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
   const permits = (session: SessionSummary, action: SessionAction) =>
     actions?.[session.executor == null ? "native" : "external"].includes(action) === true;
   const activeCan = (action: SessionAction) =>
@@ -1096,6 +1123,8 @@ export function App() {
               params: { sessionId: targetInitial, ...input, mode },
             }
           : { method: "turn/start", params: { sessionId: targetInitial, input } };
+    const removed = targetInitial === null ? new Set<SessionId>() : null;
+    removedDuringStart.current = removed;
     try {
       const accepted = await sends.send(client, sourcePlaceKey, captured, command, () => {
         if (clientRef.current === client) drafts.sent(sourcePlaceKey, captured);
@@ -1103,18 +1132,18 @@ export function App() {
       if (clientRef.current !== client || sendSeqRef.current !== sendSeq || activeSessionRef.current !== targetInitial)
         return;
       if (targetInitial === null) {
-        const session = accepted.session;
-        if (session) {
-          setSessions((prev) => (prev.some((s) => s.id === session.id) ? prev : sortSessions([session, ...prev])));
-        } else if (!sessionsRef.current.some((s) => s.id === accepted.sessionId)) {
-          const { sessions: catalog } = await client.request("session/list", {});
+        let session = accepted.session;
+        if (!session && !catalog.current.some((s) => s.id === accepted.sessionId)) {
+          const result = await client.request("session/list", {});
           if (clientRef.current !== client || sendSeqRef.current !== sendSeq || activeSessionRef.current !== null)
             return;
-          const found = catalog.find((s) => s.id === accepted.sessionId);
-          if (!found) return;
-          setSessions((prev) => (prev.some((s) => s.id === found.id) ? prev : sortSessions([found, ...prev])));
+          session = result.sessions.find((s) => s.id === accepted.sessionId);
         }
-        locallyCreatedSessionIdRef.current = accepted.sessionId;
+        if (removed?.has(accepted.sessionId)) return;
+        if (!catalog.current.some((s) => s.id === accepted.sessionId)) {
+          if (!session) return;
+          setSessions(catalog.update(session));
+        }
         await selectSession(accepted.sessionId);
       }
       if (clientRef.current === client && activeSessionRef.current === accepted.sessionId) {
@@ -1133,6 +1162,7 @@ export function App() {
         );
       }
     } finally {
+      if (removedDuringStart.current === removed) removedDuringStart.current = null;
       if (clientRef.current === client && sendTokenRef.current === sendToken) {
         sendingRef.current = false;
         setSending(false);
@@ -1177,7 +1207,7 @@ export function App() {
 
   const handleDeleteSession = async (target: SessionSummary): Promise<void> => {
     const client = clientRef.current;
-    const latest = sessionsRef.current.find((s) => s.id === target.id);
+    const latest = catalog.current.find((s) => s.id === target.id);
     if (
       client === null ||
       deleteCheck !== "ready" ||
@@ -1291,11 +1321,10 @@ export function App() {
     const client = clientRef.current;
     if (!client) return;
     try {
-      await client.request("session/updateMeta", { sessionId, ...patch });
-      if (client === clientRef.current && patch.archived === true && activeSessionRef.current === sessionId) {
-        const next = sessionsRef.current.find((s) => s.id !== sessionId && s.archivedAt === undefined);
-        if (next) await selectSession(next.id);
-        else enterNewSessionDraft();
+      const before = catalog.current.find((s) => s.id === sessionId);
+      const { session } = await client.request("session/updateMeta", { sessionId, ...patch });
+      if (client === clientRef.current && before && catalog.current.includes(before)) {
+        setSessions(catalog.update(session));
       }
     } catch (error) {
       if (client === clientRef.current) setBannerError(error instanceof Error ? error.message : String(error));
@@ -1362,7 +1391,7 @@ export function App() {
         showArchive={showArchive}
         t={t}
         pendingCountFor={pendingCountFor}
-        selectSession={selectSession}
+        selectSession={(id) => selectSession(id, showArchive)}
         permits={permits}
         connected={connected}
         updateMeta={updateMeta}
@@ -1486,7 +1515,7 @@ export function App() {
                 permission={effectiveMode}
                 capabilities={activeSession ? permissions : defaults}
                 disabled={!connected || sending}
-                {...(!activeSession ? { project: { id: newProjectId, projects, onChange: setNewProjectId } } : {})}
+                {...(!activeSession ? { project: { id: newProjectId, projects, onChange: selectDraftProject } } : {})}
                 onModel={selectModel}
                 onPermission={selectPermission}
                 retryPermission={() => {
