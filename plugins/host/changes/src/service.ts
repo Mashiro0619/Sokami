@@ -1,16 +1,16 @@
 // ChangesService (`ctx.changes`): dual-track turn change tracking, on-demand diffs, and conflict-aware reversible Undo/Redo.
 
 import type { Stats } from "node:fs";
-import { lstat, readFile, rm, unlink } from "node:fs/promises";
+import { lstat, readFile, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 import { type Context, Service } from "@deepseek-ai/cordis";
 import { KeyedMutex, type SessionId, SokamiError, type TurnId } from "@sokami/contracts";
 import type { RpcService } from "@sokami/host-rpc";
 import type { SessionService } from "@sokami/host-sessions";
 import type { ToolExecutionContext, ToolTargetDescriptor } from "@sokami/host-tools";
-import { atomicWriteBytes, runWithFileLocks, sha256Hex } from "@sokami/text-io";
+import { runWithFileLocks, sha256Hex } from "@sokami/text-io";
 import { type BeforeImage, BeforeImages, readSnapshotBytes } from "./before-images.ts";
-import { Checkpoints, readVersion } from "./checkpoints.ts";
+import { Checkpoints, publishChange, readVersion } from "./checkpoints.ts";
 import { ChangesDiffQueue } from "./diff-queue.ts";
 import {
   finishGitTurnSnapshot,
@@ -958,18 +958,27 @@ export class ChangesService extends Service {
             });
           }
           const results: ChangeActionItemResult[] = [...preflightResults];
-          const updates: { path: string; state: "applied" | "reverted"; overrideHash: string | null }[] = [];
+          const updates: {
+            path: string;
+            state: "applied" | "reverted";
+            overrideHash: string | null;
+            retainBackup: boolean;
+          }[] = [];
           const changedDisplays: string[] = [];
 
           // Back up the entire set of conflicts before changing the first file. The journal
           // remains authoritative if the process exits before the per-turn states commit.
           const backups: RecoveryFile[] = [];
           for (const { row, diskBuf, hasConflict, targetHash } of plan) {
-            if (!hasConflict) continue;
+            // A clean existing file already has a snapshot, but also needs a journal
+            // entry if the Host exits between parking it and linking the new version.
+            if (!hasConflict && diskBuf === null) continue;
             try {
               let previousHash: string | null = null;
               if (diskBuf !== null) {
-                const saved = await this.deps.store.writeBlob(sessionId, diskBuf);
+                const saved = hasConflict
+                  ? await this.deps.store.writeBlob(sessionId, diskBuf)
+                  : { ok: true as const, hash: sha256Hex(diskBuf) };
                 if (!saved.ok) throw new Error(saved.reason);
                 if (saved.hash !== sha256Hex(diskBuf) || !(await this.deps.store.readBlob(sessionId, saved.hash))) {
                   throw new Error("could not verify the saved contents");
@@ -1031,18 +1040,17 @@ export class ChangesService extends Service {
                 if (!currentBoundary.ok) throw new Error(currentBoundary.reason);
                 const disk = await readVersion(row.path, this.maxFileBytes);
                 if (disk.hash !== expectedHash) throw new Error("file changed before write");
-                if (recoveryId && hasConflict) this.deps.store.restore.markAttempt(recoveryId, row.path);
+                if (recoveryId) this.deps.store.restore.markAttempt(recoveryId, row.path);
               };
               try {
-                if (targetBytes === null) {
-                  await verifyBeforePublish();
-                  if (diskBuf !== null) await unlink(row.path);
-                } else {
-                  await atomicWriteBytes(row.path, targetBytes, {
-                    createOnly: diskBuf === null,
-                    beforePublish: verifyBeforePublish,
-                  });
-                }
+                await publishChange(
+                  row.path,
+                  expectedHash,
+                  targetBytes,
+                  this.maxFileBytes,
+                  verifyBeforePublish,
+                  recoveryId,
+                );
               } catch (error) {
                 results.push({
                   path: row.path,
@@ -1058,6 +1066,7 @@ export class ChangesService extends Service {
                 path: row.path,
                 state: nextState,
                 overrideHash: action === "undo" ? nextOverrideHash : null,
+                retainBackup: action === "redo" && hasConflict,
               });
               changedDisplays.push(row.display);
               results.push({

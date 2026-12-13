@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -23,6 +24,7 @@ import { Context } from "@deepseek-ai/cordis";
 import { newId, type SessionId, type StepId, type TurnId } from "@sokami/contracts";
 import { sha256Hex } from "@sokami/text-io";
 import { BeforeImages } from "./before-images.ts";
+import { publishChange } from "./checkpoints.ts";
 import { isGitLfsPointerBytes } from "./git-snapshot.ts";
 import { initial } from "./migrations/0001-initial.ts";
 import { invalidateLegacyAbsoluteGitSnapshots } from "./migrations/0002-invalidate-legacy-absolute-git-snapshots.ts";
@@ -1980,6 +1982,76 @@ test("deleteTurns clears in-flight activeTurns entry and cleans up Git scratch d
     // Subsequent onTurnFinishing must be a no-op because the active track was removed using `turnKey`.
     await h.service.onTurnFinishing({ sessionId: sid, turnId: tid, cwd: repoDir });
     assert.equal(h.service.list(sid, tid).files.length, 0);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("late editor saves after the last check survive both restore and deletion", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sokami-changes-race-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "file");
+  for (const data of [Buffer.from("restore"), null]) {
+    for (const replace of [true, false]) {
+      writeFileSync(path, "agent");
+      await assert.rejects(
+        publishChange(
+          path,
+          sha256Hex("agent"),
+          data,
+          1024,
+          async () => {
+            assert.equal(readFileSync(path, "utf8"), "agent");
+            if (replace) {
+              writeFileSync(join(dir, "external"), "late");
+              renameSync(join(dir, "external"), path);
+            } else writeFileSync(path, "late");
+          },
+          "race",
+        ),
+        { code: ChangesErrorCode.changed },
+      );
+      assert.equal(readFileSync(path, "utf8"), "late");
+      assert.deepEqual(readdirSync(dir), ["file"]);
+    }
+  }
+});
+
+test("explicit recovery fills a crash gap only with journaled bytes and never overwrites a new save", async () => {
+  const h = makeHarness();
+  try {
+    const sid = newId("ses");
+    h.addSession(sid);
+    const path = canonicalChangePath(join(h.root, "file"));
+    const saved = await h.store.writeBlob(sid, Buffer.from("manual"));
+    assert.ok(saved.ok);
+    const id = h.store.restore.begin(
+      sid,
+      newId("trn"),
+      canonicalChangePath(h.root),
+      [
+        {
+          path,
+          display: "file",
+          previousHash: saved.hash,
+          targetHash: sha256Hex("target"),
+        },
+      ],
+      Date.now(),
+    );
+    h.store.restore.markAttempt(id, path);
+    h.store.restore.markInterrupted();
+    await assert.rejects(h.service.recoverPreviousFiles(sid, id), { code: ChangesErrorCode.changed });
+    const dir = join(h.root, `.sokami-restore-${sha256Hex(`${id}\0${path}`).slice(0, 32)}`);
+    mkdirSync(dir);
+    writeFileSync(join(dir, "previous"), "manual");
+    writeFileSync(path, "external");
+    await assert.rejects(h.service.recoverPreviousFiles(sid, id), { code: ChangesErrorCode.changed });
+    assert.equal(readFileSync(path, "utf8"), "external");
+    unlinkSync(path);
+    await h.service.recoverPreviousFiles(sid, id);
+    assert.equal(readFileSync(path, "utf8"), "manual");
+    assert.deepEqual(h.service.getRestoreStatus(sid), []);
   } finally {
     h.cleanup();
   }

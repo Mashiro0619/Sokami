@@ -1,4 +1,5 @@
-import { lstat, readFile, unlink } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, readFile, rename, rmdir, unlink } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { type SessionId, SokamiError, type TurnId } from "@sokami/contracts";
 import { atomicWriteBytes, runWithFileLocks, sha256Hex } from "@sokami/text-io";
 import { canonicalWorkspaceRoot, normalizeRecordedRoot, pathMapKey, verifyUndoBoundary } from "./paths.ts";
@@ -21,6 +22,81 @@ export async function readVersion(path: string, limit: number) {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { hash: null, data: null };
     throw error;
+  }
+}
+
+function parkingDir(path: string, id: string) {
+  return join(dirname(path), `.sokami-restore-${sha256Hex(`${id}\0${path}`).slice(0, 32)}`);
+}
+
+async function parkedVersion(path: string, id: string, limit: number) {
+  try {
+    const dir = parkingDir(path, id);
+    if (!(await lstat(dir)).isDirectory()) throw changed(path);
+    return (await readVersion(join(dir, "previous"), limit)).hash;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return null;
+  }
+}
+
+// Never rename over a live path. Inspect the file actually displaced by the rename,
+// then publish (or give it back) only if no other writer has taken the name.
+export async function publishChange(
+  path: string,
+  expected: string | null,
+  data: Uint8Array | null,
+  limit: number,
+  verify: () => Promise<void>,
+  id?: string,
+) {
+  if (expected === null) {
+    if (data === null) await verify();
+    else await atomicWriteBytes(path, data, { createOnly: true, beforePublish: verify });
+    return;
+  }
+  if (!id) throw unavailable(path);
+  const dir = parkingDir(path, id);
+  const parked = join(dir, "previous");
+  const next = join(dir, "next");
+  await mkdir(dir, { mode: 0o700 });
+  let retained = false;
+  let staged = false;
+  try {
+    if (data !== null) {
+      const mode = (await lstat(path)).mode & 0o777;
+      await atomicWriteBytes(next, data);
+      staged = true;
+      if (process.platform !== "win32") await chmod(next, mode);
+    }
+    // Unsupported volumes must fail before the original is moved, including deletions.
+    await link(path, parked);
+    await unlink(parked);
+    await verify();
+    await rename(path, parked);
+    retained = true;
+    try {
+      if ((await readVersion(parked, limit)).hash !== expected) throw changed(path);
+      if (data !== null) await link(next, path);
+      else if ((await readVersion(path, limit)).hash !== null) throw changed(path);
+    } catch (cause) {
+      try {
+        await link(parked, path);
+      } catch (error) {
+        throw new SokamiError(ChangesErrorCode.interrupted, `File preserved at ${parked}`, {
+          cause: new AggregateError([cause, error]),
+          details: { path, retainedPath: parked },
+        });
+      }
+      await unlink(parked);
+      retained = false;
+      throw cause;
+    }
+    await unlink(parked);
+    retained = false;
+  } finally {
+    if (staged) await unlink(next);
+    if (!retained) await rmdir(dir);
   }
 }
 
@@ -150,6 +226,7 @@ export class Checkpoints {
     cwd: string,
     file: RecoveryFile,
     backwards: boolean,
+    id: string,
     beforeWrite?: () => void,
   ) {
     const from = backwards ? file.targetHash : file.previousHash;
@@ -163,18 +240,17 @@ export class Checkpoints {
       beforeWrite?.();
       return;
     }
-    if (data === null) {
-      beforeWrite?.();
-      await unlink(file.path);
-    } else {
-      await atomicWriteBytes(file.path, data, {
-        createOnly: from === null,
-        beforePublish: async () => {
-          if ((await this.current(sessionId, cwd, file)).hash !== from) throw changed(file.display);
-          beforeWrite?.();
-        },
-      });
-    }
+    await publishChange(
+      file.path,
+      from,
+      data,
+      this.limit,
+      async () => {
+        if ((await this.current(sessionId, cwd, file)).hash !== from) throw changed(file.display);
+        beforeWrite?.();
+      },
+      backwards ? `${id}:reverse` : id,
+    );
   }
 
   private async backup(sessionId: SessionId, cwd: string, plan: RestorePlan, chains: Chain[]) {
@@ -225,7 +301,7 @@ export class Checkpoints {
           }
           try {
             for (const file of files)
-              await this.write(sessionId, cwd, file, false, () => store.restore.markAttempt(id, file.path));
+              await this.write(sessionId, cwd, file, false, id, () => store.restore.markAttempt(id, file.path));
             for (const file of files) {
               if ((await this.current(sessionId, cwd, file)).hash !== file.targetHash) throw changed(file.display);
             }
@@ -237,7 +313,7 @@ export class Checkpoints {
               let incomplete = record === undefined;
               for (const file of record?.files.reverse() ?? []) {
                 try {
-                  await this.write(sessionId, cwd, file, true);
+                  await this.write(sessionId, cwd, file, true, id);
                 } catch (failure) {
                   incomplete = true;
                   this.deps.logWarn?.("checkpoint compensation requires attention", {
@@ -282,11 +358,20 @@ export class Checkpoints {
           if (file.previousHash !== null && !(await store.readBlob(sessionId, file.previousHash)))
             throw unavailable(file.display);
           const { hash } = await this.current(sessionId, cwd, file);
-          if (hash !== file.targetHash && hash !== file.previousHash) throw changed(file.display);
+          if (hash !== file.targetHash && hash !== file.previousHash) {
+            // Host exit between parking and publishing. Only the journal's bytes may
+            // fill the gap, and only on explicit recovery. Never trust a sibling by name.
+            if (hash !== null || record.state !== "interrupted") throw changed(file.display);
+            const parked =
+              (await parkedVersion(file.path, `${id}:reverse`, this.limit)) ??
+              (await parkedVersion(file.path, id, this.limit));
+            if (parked !== file.previousHash && parked !== file.targetHash) throw changed(file.display);
+            file.targetHash = null;
+          }
         }
         store.restore.setState(id, "recovering");
         try {
-          for (const file of files) await this.write(sessionId, cwd, file, true);
+          for (const file of files) await this.write(sessionId, cwd, file, true, id);
           sessions.appendContextMessage(sessionId, {
             source: "workspace-changes",
             text: `The user recovered pre-restore versions of the following files. Re-read them before further edits.\n${files.map((file) => file.display).join("\n")}`,

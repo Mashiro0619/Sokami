@@ -36,6 +36,7 @@ export function createRestoreStore(storage: Pick<StorageService, "prepare" | "tr
   const update = storage.prepare("UPDATE changes_restore SET state=? WHERE id=?");
   const remove = storage.prepare("DELETE FROM changes_restore WHERE id=?");
   const removeFiles = storage.prepare("DELETE FROM changes_restore_file WHERE restore_id=?");
+  const removeFile = storage.prepare("DELETE FROM changes_restore_file WHERE restore_id=? AND path=?");
   const removeUnattempted = storage.prepare("DELETE FROM changes_restore_file WHERE restore_id=? AND attempted=0");
   const selectFiles = storage.prepare(`SELECT path, display, previous_hash AS previousHash, target_hash AS targetHash
     FROM changes_restore_file WHERE restore_id=? AND attempted=1 ORDER BY rowid`);
@@ -66,9 +67,10 @@ export function createRestoreStore(storage: Pick<StorageService, "prepare" | "tr
     },
     /** Called in the same transaction as the changes_file updates. Undo transfers ownership
      * to override_hash, whereas redo has no next redo slot and keeps its own recovery. */
-    commitAction(id: string, action: "undo" | "redo") {
+    commitAction(id: string, retain: ReadonlySet<string>) {
       removeUnattempted.run(id);
-      if (action === "redo" && attemptedFiles(id).length > 0) update.run("available", id);
+      for (const file of attemptedFiles(id)) if (!retain.has(file.path)) removeFile.run(id, file.path);
+      if (attemptedFiles(id).length > 0) update.run("available", id);
       else {
         removeFiles.run(id);
         remove.run(id);
