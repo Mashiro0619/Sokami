@@ -34,7 +34,7 @@ function isWordBoundary(text: string, index: number): boolean {
 export function scoreFileMatch(relPath: string, query: string): number {
   const lower = relPath.replaceAll("\\", "/").toLowerCase();
   const slash = lower.lastIndexOf("/");
-  return scoreFile(lower, lower.slice(slash + 1), isHidden(lower, slash), query.toLowerCase().replaceAll("\\", "/"));
+  return scoreFile(lower, slash + 1, isHidden(lower, slash), query.toLowerCase().replaceAll("\\", "/"));
 }
 
 function isHidden(path: string, slash: number): boolean {
@@ -42,15 +42,15 @@ function isHidden(path: string, slash: number): boolean {
   return slash >= 0 && (path.startsWith(".") || (dot >= 0 && dot < slash));
 }
 
-function scoreFile(lower: string, base: string, inHiddenDir: boolean, query: string): number {
+function scoreFile(lower: string, baseStart: number, inHiddenDir: boolean, query: string): number {
   if (!query) return 1;
   const queryTargetsHidden = query.startsWith(".") || query.includes("/.");
   const hiddenPenalty = inHiddenDir && !queryTargetsHidden ? 80 : 0;
 
-  if (base === query) return Math.max(1, 1000 - hiddenPenalty);
-  if (base.startsWith(query)) return Math.max(1, 800 - base.length - hiddenPenalty);
-  const baseIdx = base.indexOf(query);
-  if (baseIdx !== -1) return Math.max(1, 600 - baseIdx - base.length * 0.1 - hiddenPenalty);
+  const baseLength = lower.length - baseStart;
+  const match = lower.indexOf(query, baseStart);
+  if (match === baseStart) return Math.max(1, (query.length === baseLength ? 1000 : 800 - baseLength) - hiddenPenalty);
+  if (match !== -1) return Math.max(1, 600 - (match - baseStart) - baseLength * 0.1 - hiddenPenalty);
   const pathIdx = lower.indexOf(query);
   if (pathIdx !== -1) return Math.max(1, 400 - pathIdx - lower.length * 0.05 - hiddenPenalty);
 
@@ -59,7 +59,7 @@ function scoreFile(lower: string, base: string, inHiddenDir: boolean, query: str
   // Try each start position of `query[0]` and exempt jumps onto token boundaries (`-`, `_`, `.`, `/`)
   // so abbreviations such as `cpal` -> `command-palette.tsx` match cleanly while noisy mid-word spans are rejected.
   const hasSlash = query.includes("/");
-  const target = hasSlash ? lower : base;
+  const target = hasSlash ? lower : lower.slice(baseStart);
   if (query.length >= target.length) return -1;
   const firstChar = query.charAt(0);
   let best = -1;
@@ -91,15 +91,14 @@ function scoreFile(lower: string, base: string, inHiddenDir: boolean, query: str
   return best;
 }
 
-function scoreReference(pathLower: string, baseLower: string, inHiddenDir: boolean, q: string): number {
+function scoreReference(pathLower: string, baseStart: number, inHiddenDir: boolean, q: string): number {
   const queryTargetsHidden = q.startsWith(".") || q.includes("/.");
   const hiddenPenalty = inHiddenDir && !queryTargetsHidden ? 120 : 0;
-  if (q === "") return Math.max(1, 100 - Math.min(90, pathLower.split("/").length * 5) - (inHiddenDir ? 40 : 0));
 
-  if (baseLower === q) return Math.max(1, 1000 - hiddenPenalty);
-  if (baseLower.startsWith(q)) return Math.max(1, 850 - (baseLower.length - q.length) - hiddenPenalty);
-  const baseIdx = baseLower.indexOf(q);
-  if (baseIdx !== -1) return Math.max(1, 700 - baseIdx * 2 - (baseLower.length - q.length) - hiddenPenalty);
+  const extra = pathLower.length - baseStart - q.length;
+  const match = pathLower.indexOf(q, baseStart);
+  if (match === baseStart) return Math.max(1, (extra === 0 ? 1000 : 850 - extra) - hiddenPenalty);
+  if (match !== -1) return Math.max(1, 700 - (match - baseStart) * 2 - extra - hiddenPenalty);
   const pathIdx = pathLower.indexOf(q);
   if (pathIdx !== -1) return Math.max(1, 500 - pathIdx - hiddenPenalty);
 
@@ -131,38 +130,51 @@ function characterMask(text: string): number {
   return mask;
 }
 
-interface Row extends IndexedPath {
-  mask: number;
-  lower: string;
-  base: string;
-  hidden: boolean;
-  mentionable: boolean;
+// A flat directory can have hundreds of thousands of files. Skip whole groups of
+// strings during the mask pass and only materialize result objects for the top K.
+const PAGE_SIZE = 4096;
+const DIRECTORY = 1;
+const HIDDEN = 2;
+const EXCLUDED = 4;
+
+class PathPage {
+  readonly paths: Array<string | undefined> = [];
+  readonly folded: Array<string | undefined> = [];
+  readonly masks = new Int32Array(PAGE_SIZE);
+  readonly flags = new Uint8Array(PAGE_SIZE);
+  readonly basenameStart = new Uint32Array(PAGE_SIZE);
+  readonly emptyScore = new Uint8Array(PAGE_SIZE);
 }
 
-interface Match {
-  row: Row;
+function emptyReferenceScore(path: string, hidden: boolean): number {
+  let penalty = 5;
+  for (let i = path.indexOf("/"); i >= 0 && penalty < 90; i = path.indexOf("/", i + 1)) penalty += 5;
+  return Math.max(1, 100 - penalty - (hidden ? 40 : 0));
+}
+
+interface Match extends IndexedPath {
   score: number;
 }
 
-// Keep only the first K, with a deterministic tie-break independent of rg's thread order.
-function insert(top: Match[], row: Row, score: number, limit: number): void {
+function insert(top: Match[], path: string, kind: IndexedPath["kind"], score: number, limit: number): void {
   const last = top[limit - 1];
-  if (last && (last.score > score || (last.score === score && last.row.path <= row.path))) return;
+  if (last && (last.score > score || (last.score === score && last.path <= path))) return;
   let low = 0,
     high = top.length;
   while (low < high) {
     const mid = (low + high) >>> 1;
     const other = top[mid];
-    if (other && (other.score > score || (other.score === score && other.row.path < row.path))) low = mid + 1;
+    if (other && (other.score > score || (other.score === score && other.path < path))) low = mid + 1;
     else high = mid;
   }
-  top.splice(low, 0, { row, score });
+  top.splice(low, 0, { path, kind, score });
   if (top.length > limit) top.pop();
 }
 
 export class FileCatalog {
   private readonly db = new DatabaseSync(":memory:");
-  private readonly rows: Array<Row | undefined> = [];
+  private readonly pages: PathPage[] = [];
+  private slots = 0;
   private readonly dirs = new Set<string>();
   private readonly append;
   private readonly remove;
@@ -177,7 +189,7 @@ export class FileCatalog {
   }
 
   close(): void {
-    this.rows.length = 0;
+    this.pages.length = 0;
     this.dirs.clear();
     this.db.close();
   }
@@ -210,33 +222,49 @@ export class FileCatalog {
     this.add(path, "file");
   }
 
-  private add(path: string, kind: Row["kind"]): void {
+  private add(path: string, kind: IndexedPath["kind"]): void {
     const lower = path.toLowerCase();
     const slash = lower.lastIndexOf("/");
     const normalized = process.platform === "win32" ? lower : path;
-    this.append.run(path, this.rows.length);
-    this.rows.push({
-      kind,
-      path,
-      lower,
-      mask: characterMask(lower),
-      base: lower.slice(slash + 1),
-      hidden: isHidden(lower, slash),
-      mentionable: !HIDDEN_FROM_MENTIONS.test(kind === "dir" ? `${normalized}/` : normalized),
-    });
-    // Account for SQLite's path, the original and folded strings, slots, object and directory-set overhead.
+    const hidden = isHidden(lower, slash);
+    const dir = kind === "dir";
+    const excluded = HIDDEN_FROM_MENTIONS.test(dir ? `${normalized}/` : normalized);
+    this.append.run(path, this.slots);
+    const slot = this.slots++;
+    const i = slot % PAGE_SIZE;
+    const pageIndex = Math.floor(slot / PAGE_SIZE);
+    let page = this.pages[pageIndex];
+    if (!page) {
+      page = new PathPage();
+      this.pages.push(page);
+    }
+    page.paths.push(path);
+    page.folded.push(lower);
+    page.masks[i] = characterMask(lower);
+    page.flags[i] = (dir ? DIRECTORY : 0) | (hidden ? HIDDEN : 0) | (excluded ? EXCLUDED : 0);
+    page.basenameStart[i] = slash + 1;
+    page.emptyScore[i] = emptyReferenceScore(lower, hidden);
+    // Keep the conservative admission budget. Deleting a row does not release a SQLite page.
     this.bytes += 200 + path.length * 7;
+  }
+
+  private forget(slot: number) {
+    const page = this.pages[Math.floor(slot / PAGE_SIZE)];
+    const i = slot % PAGE_SIZE;
+    const path = page?.paths[i];
+    if (!page || !path) return;
+    this.dirs.delete(path);
+    page.paths[i] = undefined;
+    page.folded[i] = undefined;
   }
 
   removePath(path: string): void {
     const row = this.remove.get(path);
     if (!row) return;
-    this.rows[Number(row.slot)] = undefined;
-    if (!this.dirs.delete(path)) return;
-    for (const child of this.prefix.iterate(`${path}/`, `${path}0`)) {
-      const entry = this.rows[Number(child.slot)];
-      if (entry?.kind === "dir") this.dirs.delete(entry.path);
-      this.rows[Number(child.slot)] = undefined;
+    const directory = this.dirs.has(path);
+    this.forget(Number(row.slot));
+    if (directory) {
+      for (const child of this.prefix.iterate(`${path}/`, `${path}0`)) this.forget(Number(child.slot));
     }
   }
 
@@ -248,38 +276,41 @@ export class FileCatalog {
     const required = characterMask(q);
     const top: Match[] = [];
     let total = 0;
-    for (let i = 0; i < this.rows.length; i++) {
-      if ((i & 511) === 0 && Atomics.load(cancelled, 0)) throw new Error("Query cancelled");
-      const row = this.rows[i];
-      if (!row || (row.mask & required) !== required || q.length > row.lower.length) continue;
-      let score: number;
-      if (input.kind === "quick") {
-        if (row.kind !== "file") continue;
-        score = scoreFile(row.lower, row.base, row.hidden, q);
-      } else {
-        if (!row.mentionable) continue;
-        if (prefix) {
-          if (!row.path.startsWith(prefix)) continue;
-          const relative = row.lower.slice(foldedPrefix.length);
+    for (const page of this.pages) {
+      for (let i = 0; i < page.paths.length; i++) {
+        if ((i & 511) === 0 && Atomics.load(cancelled, 0)) throw new Error("Query cancelled");
+        if (((page.masks[i] ?? 0) & required) !== required) continue;
+        const flags = page.flags[i] ?? 0;
+        if (flags & (input.kind === "quick" ? DIRECTORY : EXCLUDED)) continue;
+        const path = page.paths[i];
+        const lower = page.folded[i];
+        if (!path || !lower || q.length > lower.length) continue;
+        const kind = flags & DIRECTORY ? "dir" : "file";
+        const hidden = Boolean(flags & HIDDEN);
+        let score: number;
+        if (input.kind === "quick") {
+          score = scoreFile(lower, page.basenameStart[i] ?? 0, hidden, q);
+        } else if (prefix) {
+          if (!path.startsWith(prefix)) continue;
+          const relative = lower.slice(foldedPrefix.length);
           const slash = relative.lastIndexOf("/");
-          score =
-            q === ""
-              ? slash !== -1
-                ? 100
-                : row.kind === "dir"
-                  ? 900
-                  : 800
-              : scoreReference(relative, row.base, isHidden(relative, slash), q);
+          score = q
+            ? scoreReference(relative, slash + 1, isHidden(relative, slash), q)
+            : slash !== -1
+              ? 100
+              : kind === "dir"
+                ? 900
+                : 800;
           if (score >= 0 && slash === -1) score += 50;
         } else {
-          score = scoreReference(row.lower, row.base, row.hidden, q);
-          if (score >= 0 && row.kind === "file") score += 5;
+          score = q ? scoreReference(lower, page.basenameStart[i] ?? 0, hidden, q) : (page.emptyScore[i] ?? 1);
+          if (score >= 0 && kind === "file") score += 5;
         }
+        if (score < 0) continue;
+        total++;
+        insert(top, path, kind, score, input.limit);
       }
-      if (score < 0) continue;
-      total++;
-      insert(top, row, score, input.limit);
     }
-    return { entries: top.map(({ row }) => ({ kind: row.kind, path: row.path })), truncated: total > input.limit };
+    return { entries: top.map(({ kind, path }) => ({ kind, path })), truncated: total > input.limit };
   }
 }

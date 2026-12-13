@@ -83,6 +83,32 @@ test("character prefilter preserves ranked results for Unicode, hidden paths, re
   }
 });
 
+test("ranking, removals and cancellation span metadata pages without resurrecting old slots", () => {
+  const catalog = new FileCatalog();
+  const cancelled = new Int32Array(new SharedArrayBuffer(4));
+  const query = { kind: "mention", query: "模块", limit: 2 } as const;
+  try {
+    for (let i = 0; i < 8500; i++) catalog.addFile(`src/模块${i}.ts`);
+    catalog.addFile("src2/模块.ts");
+    assert.equal(catalog.search(query, cancelled).truncated, true);
+    catalog.removePath("src/模块4095.ts");
+    assert.equal(catalog.search({ ...query, query: "模块4095" }, cancelled).entries.length, 0);
+    catalog.removePath("src");
+    assert.deepEqual(catalog.search(query, cancelled), {
+      entries: [{ kind: "file", path: "src2/模块.ts" }],
+      truncated: false,
+    });
+    catalog.addFile("src/模块4095.ts");
+    assert.deepEqual(catalog.search({ ...query, dirPrefix: "src" }, cancelled).entries, [
+      { kind: "file", path: "src/模块4095.ts" },
+    ]);
+    Atomics.store(cancelled, 0, 1);
+    assert.throws(() => catalog.search(query, cancelled), /cancelled/);
+  } finally {
+    catalog.close();
+  }
+});
+
 test("ranking retains bounded deterministic ties, exact prefixes and hidden directory penalty", () => {
   const catalog = new FileCatalog();
   try {
