@@ -80,6 +80,29 @@ const ABS_OTHER = process.platform === "win32" ? "D:\\other" : "/tmp/sokami-othe
 
 // Data root
 
+test("Windows resolves local storage without asking Electron for a roaming profile", () => {
+  for (const local of ["F:\\LocalData", "relative"]) {
+    const { paths } = resolveDataPaths({
+      platform: "win32",
+      env: { LOCALAPPDATA: local, SOKAMI_HOME: "F:\\Agent" },
+      homeDir: "F:\\Profile",
+      get appData(): string {
+        throw new Error("Roaming profile unavailable");
+      },
+    });
+    const base = local === "relative" ? "F:\\Profile\\AppData\\Local" : local;
+    assert.equal(paths.bootstrap, join(base, "Sokami", "bootstrap.json"));
+    assert.equal(paths.root, "F:\\Agent");
+  }
+  const { paths } = resolveDataPaths({
+    platform: "linux",
+    env: { SOKAMI_HOME: "/data/agent", LOCALAPPDATA: "/ignored" },
+    homeDir: "/home/test",
+    appData: "/data/config",
+  });
+  assert.equal(paths.bootstrap, join("/data/config", "Sokami", "bootstrap.json"));
+});
+
 test("without SOKAMI_HOME or bootstrap.json the root is <homeDir>/.sokami with separated runtime", () => {
   const localAppData = scratch();
   const { paths, pendingLocalStateFrom } = resolveDataPaths({

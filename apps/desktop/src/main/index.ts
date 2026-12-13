@@ -132,7 +132,10 @@ function prepare(): { paths: DataPaths; log: ManagedMainLog } | undefined {
     const resolved = resolveDataPaths({
       env: process.env,
       homeDir: app.getPath("home"),
-      appData: app.getPath("appData"),
+      // Windows uses LocalAppData. The roaming known folder can be unavailable on a redirected profile.
+      get appData() {
+        return app.getPath("appData");
+      },
     });
     paths = resolved.paths;
     pendingLocalStateFrom = resolved.pendingLocalStateFrom;

@@ -139,18 +139,13 @@ export function runtimeDirForHome(
 }
 
 /** Resolves the per-user local application data directory (`%LOCALAPPDATA%` on Windows). */
-export function resolveLocalAppData(
-  env: { LOCALAPPDATA?: string | undefined },
-  homeDir: string,
-  appData: string,
-  platform: NodeJS.Platform = process.platform,
-): string {
+function resolveLocalAppData(options: ResolveDataPathsOptions, platform: NodeJS.Platform): string {
   if (platform === "win32") {
-    const local = env.LOCALAPPDATA;
+    const local = options.env.LOCALAPPDATA;
     if (local !== undefined && local !== "" && isFullAbsolutePath(local, platform)) return local;
-    return win32.join(homeDir, "AppData", "Local");
+    return win32.join(options.homeDir, "AppData", "Local");
   }
-  return appData;
+  return options.appData;
 }
 
 /** Reads and validates `bootstrap.json`. Returns `null` when the file does not exist. */
@@ -223,8 +218,7 @@ export interface ResolveDataPathsOptions {
 export function resolveDataPaths(options: ResolveDataPathsOptions): ResolvedDataPaths {
   const platform = options.platform ?? process.platform;
   const targetPath = pathFor(platform);
-  const localAppData =
-    options.localAppData ?? resolveLocalAppData(options.env, options.homeDir, options.appData, platform);
+  const localAppData = options.localAppData ?? resolveLocalAppData(options, platform);
   const localRoot = join(localAppData, "Sokami");
   const runtimeRoot = join(localRoot, "runtime");
   const bootstrap = join(localRoot, "bootstrap.json");

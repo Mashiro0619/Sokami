@@ -144,6 +144,8 @@ export interface IpcEvents {
 
 ### 数据根目录
 
+Windows 的引导文件和 Electron 运行时直接使用绝对路径 `LOCALAPPDATA`。变量缺失或无效时使用用户主目录下的 `AppData\Local`，启动无需访问漫游配置目录。其他平台由 Electron 解析 `appData`。
+
 根目录是应用全部业务持久数据所在的那一个目录，布局与各子目录的所有者见[存储](../../docs/subsystems/storage.md#目录)。`src/main/data-root.ts` 按三层优先级决定它在哪：
 
 | 优先级 | 情况 | 根目录与 `source` |
