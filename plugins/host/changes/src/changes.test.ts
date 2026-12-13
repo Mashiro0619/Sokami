@@ -4,9 +4,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -15,6 +17,7 @@ import {
   unlinkSync,
   utimesSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, parse, relative } from "node:path";
@@ -1984,6 +1987,32 @@ test("deleteTurns clears in-flight activeTurns entry and cleans up Git scratch d
     assert.equal(h.service.list(sid, tid).files.length, 0);
   } finally {
     h.cleanup();
+  }
+});
+
+test("an open writer keeps the original path during restore and deletion on Windows", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "sokami-restore-writer-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "应用.txt");
+  for (const data of [Buffer.from("restored"), null]) {
+    writeFileSync(path, "agent");
+    const writer = openSync(path, "r+");
+    try {
+      await assert.rejects(
+        publishChange(path, sha256Hex("agent"), data, 1024, async () => {}, "open-writer"),
+        { code: ChangesErrorCode.changed },
+      );
+      writeSync(writer, "human", 0, "utf8");
+    } finally {
+      closeSync(writer);
+    }
+    assert.equal(readFileSync(path, "utf8"), "human");
+    assert.deepEqual(readdirSync(dir), ["应用.txt"]);
+    await publishChange(path, sha256Hex("human"), data, 1024, async () => {}, "after-close");
+    if (data) assert.equal(readFileSync(path, "utf8"), "restored");
+    else assert.equal(existsSync(path), false);
   }
 });
 

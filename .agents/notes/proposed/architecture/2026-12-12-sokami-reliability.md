@@ -982,6 +982,16 @@ Node ESM 不同模块 URL 具有独立缓存身份，参见 [Node.js ESM 文档]
 | [DSH Android](https://github.com/jackwener/DSH-Android/blob/cec84901471b524d9c391a958fae9d199f0925dd/app/src/main/java/io/github/jackwener/dsh/feature/conversation/Stream.kt#L137-L171) | 消息流与可见列表状态 |
 | [官方 Kotlin MCP Client](https://github.com/modelcontextprotocol/kotlin-sdk/blob/0.16.0/kotlin-sdk-client/src/commonMain/kotlin/io/modelcontextprotocol/kotlin/sdk/client/Client.kt#L563) | MCP 请求关联、工具发现和协议客户端 |
 
+### Windows 恢复时的写入排他性
+
+检查点必须保护在最终校验前已经打开的写句柄，也要防止另一个编辑器在发布瞬间创建同名文件。原先先改名再校验，持有旧句柄的编辑器仍可能写入已失去文件名的对象。Windows 对已有目标先申请读和删除权限，只共享读取。拿不到排他权即停止，取得后在原路径校验内容，按句柄连续执行两次禁止替换的改名。其他进程先创建同名文件时，交还原件也不能覆盖它。两次改名之间仍有短暂空档，保留恢复日志和原件。实现复用项目已锁定的 MIT 依赖 `koffi@3.3.8`。
+
+曾考虑的替代方案
+
+- [Codex](https://github.com/openai/codex/blob/ef5c0178b76343c8727a907f4ea56066b95fc2a7/codex-rs/app-server-protocol/src/protocol/v2/thread.rs#L1403-L1410) 的线程回退只改变会话历史。[DSH](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/core/session/src/types.ts#L124-L132) 记录撤回分支与已归档来源。这些语义适合默认对话回退，未提供联合文件恢复所需的跨进程写锁。
+- [Pi 的文件操作队列](https://github.com/earendil-works/pi/blob/15ba979cfb8f4f5fc99f9657d398fac9e157fdf1/packages/coding-agent/src/core/tools/file-mutation-queue.ts) 以规范路径串行化进程内写入。Sokami 已有同类路径锁，外部编辑器不经过该队列。
+- [ReplaceFileW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew) 支持备份，仍按路径重新打开原件并要求删除权限。用 [CreateFileW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew) 禁止共享删除时，探针中另一句柄的替换请求返回共享冲突 32，放宽共享删除则允许改名。选用 [FileRenameInfo](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_rename_info) 按原句柄提交，明确禁止替换同名文件。
+
 ### 分叉时的资源完整性
 
 原会话里能读的历史仍然可以分叉。读取缺失资源时保留消息、资源身份和不可用提示。重发需要重新提交的附件若读不到，在创建分支前指出具体附件。对仍存在的数据，子会话引用与历史在同一个事务内写入，避免来源删除后子会话失去正文。

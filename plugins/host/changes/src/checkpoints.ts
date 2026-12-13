@@ -7,6 +7,7 @@ import { ChangesErrorCode, type CheckpointFile, type RestorePlan } from "./proto
 import type { RecoveryFile } from "./restore-store.ts";
 import type { ChangesServiceDeps } from "./service.ts";
 import type { StoredChangeFileRow } from "./store.ts";
+import { publishWindowsChange } from "./windows-restore.ts";
 
 export async function readVersion(path: string, limit: number) {
   try {
@@ -68,6 +69,23 @@ export async function publishChange(
       await atomicWriteBytes(next, data);
       staged = true;
       if (process.platform !== "win32") await chmod(next, mode);
+    }
+    if (process.platform === "win32") {
+      await verify();
+      try {
+        await publishWindowsChange(path, parked, staged ? next : null, async () => {
+          if ((await readVersion(path, limit)).hash !== expected) throw changed(path);
+        });
+      } catch (error) {
+        retained = error instanceof SokamiError && error.code === ChangesErrorCode.interrupted;
+        throw error;
+      }
+      // The staged file was renamed, not linked. Never unlink a new file at its old name.
+      staged = false;
+      retained = true;
+      await unlink(parked);
+      retained = false;
+      return;
     }
     // Unsupported volumes must fail before the original is moved, including deletions.
     await link(path, parked);
