@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -7,7 +16,14 @@ import { describe, it } from "node:test";
 import { Context } from "@deepseek-ai/cordis";
 import { newId, type SessionId } from "@sokami/contracts";
 import type { StorageService } from "@sokami/host-storage";
-import { clampMemoryIndexForContext, normalizeMemorySlug } from "./files.ts";
+import {
+  clampMemoryIndexForContext,
+  formatMemoryIndexLines,
+  listMemoryFiles,
+  MAX_INDEX_LINES,
+  type MemorySummaryCache,
+  normalizeMemorySlug,
+} from "./files.ts";
 import { initial } from "./migrations/0001-initial.ts";
 import { tombstoneSummary } from "./migrations/0002-tombstone-summary.ts";
 import { MemoryService } from "./service.ts";
@@ -24,6 +40,62 @@ function createInMemoryStorage(): { storage: StorageService; close: () => void }
 }
 
 describe("host-memory", () => {
+  it("reads only the bounded index prefix, refreshes external changes, and never drops the searchable tail", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "sokami-index-test-"));
+    const root = join(dataDir, "memory");
+    const topic = (i: number) => join(root, `topic-${i}.md`);
+    const { storage, close } = createInMemoryStorage();
+    const service = new MemoryService(new Context(), {
+      storage,
+      getDataDir: () => dataDir,
+      getSessions: () => undefined,
+      getModels: () => undefined,
+      getSettings: () => undefined,
+      getRpc: () => undefined,
+      warn: () => {},
+    });
+    try {
+      mkdirSync(root);
+      const count = MAX_INDEX_LINES + 20;
+      for (let i = 0; i < count; i++) {
+        writeFileSync(topic(i), `---\nname: Topic ${i}\ntype: reference\n---\nBody ${i}\n`);
+        utimesSync(topic(i), 1700000000 + i, 1700000000 + i);
+      }
+      const cache: MemorySummaryCache = new Map();
+      const page = listMemoryFiles(root, "global", null, dataDir, cache, MAX_INDEX_LINES);
+      assert.equal(cache.size, MAX_INDEX_LINES);
+      assert.equal(page.activeSlugs.size, count);
+      assert.ok(page.activeSlugs.has("topic-0"));
+      const full = service.list("global").items;
+      assert.equal(full.length, count);
+      const index = formatMemoryIndexLines(full, "global");
+      assert.equal(formatMemoryIndexLines(page.items, "global", count), index);
+      const indexFile = join(root, "MEMORY.md");
+      writeFileSync(indexFile, index + " ".repeat(1024 * 1024));
+      assert.ok(service.renderIndexForContext(null)?.includes(index.trim()));
+      assert.equal(readFileSync(indexFile, "utf8"), index);
+      writeFileSync(topic(count - 1), "---\nname: Visible edit\n---\nEdited");
+      assert.match(service.renderIndexForContext(null) ?? "", /Visible edit/);
+      // The changed file was previously too old to be loaded by the capped view.
+      writeFileSync(topic(0), "---\nname: New front\n---\nPromoted");
+      const deadline = Date.now() + 3000;
+      while (!service.renderIndexForContext(null)?.includes("New front") && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      assert.match(service.renderIndexForContext(null) ?? "", /New front/);
+      rmSync(topic(0));
+      assert.doesNotMatch(service.renderIndexForContext(null) ?? "", /New front/);
+      assert.equal(service.list("global").items.length, count - 1);
+      assert.ok(service.renderIndexForContext(null));
+      rmSync(root, { recursive: true, force: true });
+      assert.equal(service.renderIndexForContext(null), null);
+    } finally {
+      service.dispose();
+      close();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
   it("stores transparent Markdown files, syncs MEMORY.md index, blocks symlinks, and enforces anti-resurrection tombstones", async () => {
     const root = mkdtempSync(join(tmpdir(), "sokami-mem-test-"));
     const dataDir = join(root, "data");

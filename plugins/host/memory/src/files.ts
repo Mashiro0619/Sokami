@@ -2,7 +2,9 @@
 
 import { createHash } from "node:crypto";
 import {
+  type BigIntStats,
   existsSync,
+  type FSWatcher,
   lstatSync,
   mkdirSync,
   readdirSync,
@@ -10,6 +12,7 @@ import {
   realpathSync,
   statSync,
   unlinkSync,
+  watch,
 } from "node:fs";
 import { basename, join, parse, relative, resolve } from "node:path";
 import { type ProjectId, SokamiError } from "@sokami/contracts";
@@ -31,6 +34,7 @@ import {
 export const MEMORY_INDEX_FILENAME = "MEMORY.md";
 export const MAX_INDEX_LINES = 160;
 export const MAX_INDEX_BYTES = 6 * 1024;
+const SUMMARY_CACHE_LIMIT = 4096;
 const VALID_TYPES = new Set<MemoryType>(["user", "feedback", "project", "reference"]);
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,79}$/;
 const WINDOWS_RESERVED_SLUG_RE = /^(?:con|prn|aux|nul|clock\$|conin\$|conout\$|com[0-9]|lpt[0-9])$/i;
@@ -284,7 +288,11 @@ function formatTopicMarkdown(doc: {
 }
 
 /** Synthesizes concise index markdown from memory summaries without touching disk. */
-export function formatMemoryIndexLines(items: readonly MemorySummary[], scope: MemoryScope): string {
+export function formatMemoryIndexLines(
+  items: readonly MemorySummary[],
+  scope: MemoryScope,
+  total = items.length,
+): string {
   const lines: string[] = [scope === "project" ? "# Project Memory Index" : "# Global Memory Index", ""];
   let bytes = Buffer.byteLength(lines.join("\n"), "utf8");
 
@@ -294,7 +302,7 @@ export function formatMemoryIndexLines(items: readonly MemorySummary[], scope: M
     const line = `- [${safeName}](${item.slug}.md) (${item.type}): ${desc}`;
     const nextBytes = bytes + Buffer.byteLength(`${line}\n`, "utf8");
     if (lines.length >= MAX_INDEX_LINES - 1 || nextBytes > MAX_INDEX_BYTES - 80) {
-      lines.push(`- ... (${items.length - (lines.length - 2)} more memories — use memory_list/memory_read)`);
+      lines.push(`- ... (${total - (lines.length - 2)} more memories — use memory_list/memory_read)`);
       break;
     }
     lines.push(line);
@@ -307,25 +315,31 @@ export function formatMemoryIndexLines(items: readonly MemorySummary[], scope: M
 /** Per-service cache. Metadata detects ordinary edits, a digest avoids reparsing unchanged content on touch. */
 export type MemorySummaryCache = Map<string, { stamp: string; digest: string; summary: MemorySummary }>;
 
-/** Lists all transparent Markdown topic memories under `rootDir` (skipping symlinks, invalid slugs, and `MEMORY.md`). */
+function stampOf(file: BigIntStats): string {
+  return `${file.dev}:${file.ino}:${file.size}:${file.mtimeNs}:${file.ctimeNs}`;
+}
+
+/** A context refresh needs only the newest index rows. Explicit list and search still visit every topic. */
 export function listMemoryFiles(
   rootDir: string,
   scope: MemoryScope,
   projectId: ProjectId | null,
   dataDir?: string,
   cache?: MemorySummaryCache,
-): { items: MemorySummary[]; indexMarkdown: string } {
+  limit = Infinity,
+): { items: MemorySummary[]; indexMarkdown: string; activeSlugs: Set<string> } {
+  const activeSlugs = new Set<string>();
   let rootReal: string | null;
   try {
     rootReal = resolveExistingSafeRoot(rootDir, dataDir);
   } catch {
-    return { items: [], indexMarkdown: "" };
+    return { items: [], indexMarkdown: "", activeSlugs };
   }
-  if (rootReal === null) return { items: [], indexMarkdown: "" };
+  if (rootReal === null) return { items: [], indexMarkdown: "", activeSlugs };
 
   const entries = readdirSync(rootReal, { withFileTypes: true });
   const items: MemorySummary[] = [];
-  const seenSlugs = new Set<string>();
+  const topics: Array<{ slug: string; filePath: string; stamp: string; updatedAt: number }> = [];
 
   for (const entry of entries) {
     if (!entry.name.toLowerCase().endsWith(".md")) continue;
@@ -334,24 +348,35 @@ export function listMemoryFiles(
     const slug = stem.toLowerCase();
     // Skip non-conforming filenames (spaces, uppercase-only on case-sensitive FS, CJK stems, DOS names) cleanly.
     if (stem !== slug || slug === "memory" || !SLUG_RE.test(slug) || WINDOWS_RESERVED_SLUG_RE.test(slug)) continue;
-    if (seenSlugs.has(slug)) continue;
-    seenSlugs.add(slug);
+    if (activeSlugs.has(slug)) continue;
 
     const filePath = join(rootReal, entry.name);
     try {
       const lst = lstatSync(filePath, { bigint: true });
       if (lst.isSymbolicLink() || !lst.isFile()) continue;
-      const stamp = `${lst.dev}:${lst.ino}:${lst.size}:${lst.mtimeNs}:${lst.ctimeNs}`;
+      activeSlugs.add(slug);
+      topics.push({ slug, filePath, stamp: stampOf(lst), updatedAt: Math.round(Number(lst.mtimeNs) / 1_000_000) });
+    } catch {
+      // A concurrent delete or an inaccessible file is not a usable topic.
+    }
+  }
+
+  topics.sort((a, b) => b.updatedAt - a.updatedAt || a.slug.localeCompare(b.slug));
+  for (const { slug, filePath, stamp, updatedAt } of topics) {
+    if (items.length >= limit) break;
+    try {
       const cached = cache?.get(filePath);
       if (cached?.stamp === stamp) {
         items.push(cached.summary);
         continue;
       }
       const real = realpathSync.native(filePath);
-      if (!isWithinDir(real, rootReal)) continue;
+      if (!isWithinDir(real, rootReal)) {
+        activeSlugs.delete(slug);
+        continue;
+      }
       const raw = readFileSync(real, "utf8");
       const digest = cache ? createHash("sha256").update(raw).digest("hex") : "";
-      const updatedAt = Math.round(Number(lst.mtimeNs) / 1_000_000);
       if (cached?.digest === digest) {
         const summary = { ...cached.summary, updatedAt };
         cache?.set(filePath, { stamp, digest, summary });
@@ -371,25 +396,28 @@ export function listMemoryFiles(
         filePath: real,
       };
       items.push(summary);
-      if (cache) {
-        if (cache.size >= 4096) {
+      // A sequential full-list scan one entry over budget must not evict its own
+      // next cache hit on every iteration. Always admit the hot prefix.
+      if (summary.name.length + summary.description.length > 2048) cache?.delete(filePath);
+      else if (cache && (cached || cache.size < SUMMARY_CACHE_LIMIT || items.length <= MAX_INDEX_LINES)) {
+        if (!cached && cache.size >= SUMMARY_CACHE_LIMIT) {
           const oldest = cache.keys().next().value;
           if (oldest !== undefined) cache.delete(oldest);
         }
         cache.set(filePath, { stamp, digest, summary });
       }
     } catch {
-      // Skip unreadable entries cleanly.
+      // A transient read error must not prune a topic that is still present.
+      // Both capped and full scans count regular topic files for the overflow line.
+      cache?.delete(filePath);
     }
   }
-
-  items.sort((a, b) => b.updatedAt - a.updatedAt || a.slug.localeCompare(b.slug));
 
   const indexPath = join(rootReal, MEMORY_INDEX_FILENAME);
   let indexMarkdown = "";
   try {
     const lst = lstatSync(indexPath);
-    if (!lst.isSymbolicLink() && lst.isFile()) {
+    if (lst.isFile() && lst.size <= MAX_INDEX_BYTES) {
       const real = realpathSync.native(indexPath);
       if (isWithinDir(real, rootReal)) {
         indexMarkdown = readFileSync(real, "utf8");
@@ -398,7 +426,111 @@ export function listMemoryFiles(
   } catch {
     indexMarkdown = "";
   }
-  return { items, indexMarkdown };
+  return { items, indexMarkdown, activeSlugs };
+}
+
+interface ContextIndex {
+  realRoot: string;
+  watcher: FSWatcher;
+  until: number;
+  index: string;
+  stamps: Map<string, string>;
+}
+
+/** A bounded set of directory watches for large memory indexes, owned by one MemoryService. */
+export class MemoryIndexViews {
+  private readonly views = new Map<string, ContextIndex>();
+
+  forget(rootDir: string) {
+    const entry = this.views.get(rootDir);
+    if (!entry) return;
+    this.views.delete(rootDir);
+    entry.watcher.close();
+  }
+
+  clear() {
+    for (const root of this.views.keys()) this.forget(root);
+  }
+
+  private read(rootDir: string, dataDir: string): string | undefined {
+    const entry = this.views.get(rootDir);
+    if (!entry) return;
+    try {
+      if (performance.now() < entry.until && resolveExistingSafeRoot(rootDir, dataDir) === entry.realRoot) {
+        // Check the visible prefix even before a watcher callback can run. Never reuse a
+        // stale file after a delete, a root swap or a same-length manual edit.
+        let valid = true;
+        for (const [file, stamp] of entry.stamps) {
+          if (stampOf(lstatSync(file, { bigint: true })) !== stamp) {
+            valid = false;
+            break;
+          }
+        }
+        if (valid) return entry.index;
+      }
+    } catch {
+      // Re-enter the normal safe-root and file checks.
+    }
+    this.forget(rootDir);
+    return undefined;
+  }
+
+  getOrLoad(
+    rootDir: string,
+    dataDir: string,
+    cache: MemorySummaryCache,
+    load: () => { items: MemorySummary[]; indexMarkdown: string },
+  ): string {
+    const hit = this.read(rootDir, dataDir);
+    if (hit !== undefined) return hit;
+    let watcher: FSWatcher | undefined;
+    let real: string | null;
+    try {
+      real = resolveExistingSafeRoot(rootDir, dataDir);
+      // Start before enumeration: an old file can become the newest one during a slow scan.
+      if (real && readdirSync(real).length >= MAX_INDEX_LINES) watcher = watch(real, { persistent: false });
+    } catch {
+      // On filesystems without notifications, fall back to a fresh scan on every request.
+      return load().indexMarkdown;
+    }
+    if (!real || !watcher) return load().indexMarkdown;
+    const expire = () => {
+      if (this.views.get(rootDir)?.watcher === watcher) this.forget(rootDir);
+    };
+    watcher.on("change", (_event, name) => {
+      // The generated index and its staging file change during our own refresh.
+      // A manual edit of the index is covered by the stamp below.
+      const filename = typeof name === "string" ? name.toLowerCase() : undefined;
+      if (!filename || (filename !== MEMORY_INDEX_FILENAME.toLowerCase() && filename.endsWith(".md"))) expire();
+    });
+    watcher.on("error", expire);
+    watcher.on("close", expire);
+    try {
+      const { items, indexMarkdown: index } = load();
+      if (items.length < MAX_INDEX_LINES) return index;
+      const stamps = new Map<string, string>();
+      for (const item of items) {
+        const cached = cache.get(item.filePath);
+        if (!cached || cached.summary !== item) return index;
+        stamps.set(item.filePath, cached.stamp);
+      }
+      try {
+        for (const path of [real, join(real, MEMORY_INDEX_FILENAME)]) {
+          stamps.set(path, stampOf(lstatSync(path, { bigint: true })));
+        }
+      } catch {
+        return index;
+      }
+      if (this.views.size >= 8) {
+        const oldest = this.views.keys().next().value;
+        if (oldest) this.forget(oldest);
+      }
+      this.views.set(rootDir, { realRoot: real, watcher, stamps, index, until: performance.now() + 30_000 });
+      return index;
+    } finally {
+      if (this.views.get(rootDir)?.watcher !== watcher) watcher.close();
+    }
+  }
 }
 
 export function readMemoryDocument(
@@ -441,10 +573,15 @@ export function syncMemoryIndexFile(
   projectId: ProjectId | null,
   dataDir?: string,
   summaries?: readonly MemorySummary[],
+  total?: number,
 ): string {
   const rootReal = ensureSafeRoot(rootDir, dataDir);
-  const items = summaries ?? listMemoryFiles(rootReal, scope, projectId, dataDir).items;
-  const content = formatMemoryIndexLines(items, scope);
+  if (!summaries) {
+    const listed = listMemoryFiles(rootReal, scope, projectId, dataDir, undefined, MAX_INDEX_LINES);
+    summaries = listed.items;
+    total = listed.activeSlugs.size;
+  }
+  const content = formatMemoryIndexLines(summaries, scope, total);
   const indexPath = join(rootReal, MEMORY_INDEX_FILENAME);
   assertSafeMemoryFile(rootReal, indexPath);
   writeFileAtomicSync(indexPath, content);

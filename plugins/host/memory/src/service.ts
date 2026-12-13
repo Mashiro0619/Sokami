@@ -29,6 +29,8 @@ import {
   ensureSafeRoot,
   formatMemoryIndexLines,
   listMemoryFiles,
+  MAX_INDEX_LINES,
+  MemoryIndexViews,
   type MemorySummaryCache,
   memoryTokenSimilarity,
   normalizeMemoryForMatch,
@@ -184,6 +186,7 @@ function* distillationBatches(events: readonly SessionEvent[]) {
 export class MemoryService extends Service {
   private readonly deps: MemoryServiceDeps;
   private readonly summaries: MemorySummaryCache = new Map();
+  private readonly contextIndexes = new MemoryIndexViews();
   private readonly idleTimers = new Map<SessionId, ReturnType<typeof setTimeout>>();
   private readonly inFlightDistill = new Map<
     SessionId,
@@ -297,26 +300,42 @@ export class MemoryService extends Service {
     if (options?.ensureDir === true) {
       ensureSafeRoot(rootDir, dataDir);
     }
-    const { items, indexMarkdown: rawIndex } = listMemoryFiles(
+    this.contextIndexes.forget(rootDir);
+    return this.readScope(rootDir, dataDir, scope, effectiveProject, false);
+  }
+
+  private readScope(
+    rootDir: string,
+    dataDir: string,
+    scope: MemoryScope,
+    effectiveProject: ProjectId | null,
+    forContext: boolean,
+  ) {
+    const {
+      items,
+      indexMarkdown: rawIndex,
+      activeSlugs,
+    } = listMemoryFiles(
       rootDir,
       scope,
       effectiveProject,
       dataDir,
       this.summaries,
+      forContext ? MAX_INDEX_LINES : Infinity,
     );
     let indexMarkdown = rawIndex;
     if (existsSync(rootDir) && (items.length > 0 || rawIndex !== "")) {
-      const expected = formatMemoryIndexLines(items, scope);
+      const expected = formatMemoryIndexLines(items, scope, activeSlugs.size);
+      if (forContext) indexMarkdown = expected;
       if (rawIndex.trim() !== expected.trim()) {
         try {
-          indexMarkdown = syncMemoryIndexFile(rootDir, scope, effectiveProject, dataDir, items);
+          indexMarkdown = syncMemoryIndexFile(rootDir, scope, effectiveProject, dataDir, items, activeSlugs.size);
         } catch {
           // A stale disk index must not reintroduce deleted memories into the context.
           indexMarkdown = expected;
         }
       }
     }
-    const activeSlugs = new Set(items.map((i) => i.slug));
     this.deps.getSearch?.()?.pruneMemoryScope?.(scope, effectiveProject, activeSlugs);
     return { rootDir, indexMarkdown, items };
   }
@@ -343,6 +362,7 @@ export class MemoryService extends Service {
     const dataDir = this.requireDataDir();
     const effectiveProject = input.scope === "project" ? (input.projectId ?? null) : null;
     const rootDir = resolveMemoryRootDir(dataDir, input.scope, effectiveProject);
+    this.contextIndexes.forget(rootDir);
     const doc = writeMemoryDocument(
       rootDir,
       {
@@ -433,6 +453,7 @@ export class MemoryService extends Service {
     const dataDir = this.requireDataDir();
     const effectiveProject = scope === "project" ? projectId : null;
     const rootDir = resolveMemoryRootDir(dataDir, scope, effectiveProject);
+    this.contextIndexes.forget(rootDir);
     const deleted = deleteMemoryDocument(rootDir, scope, effectiveProject, slug, dataDir);
     const now = Date.now();
     const summaryText = slicePrefixSafe(deleted.body.replace(/\s+/g, " ").trim(), 400);
@@ -580,13 +601,10 @@ export class MemoryService extends Service {
     const sections: string[] = [];
 
     const appendScope = (scope: MemoryScope, pid: ProjectId | null): void => {
-      const listed = this.list(scope, pid);
-      const rawIndex =
-        listed.indexMarkdown.trim() !== ""
-          ? listed.indexMarkdown
-          : listed.items.length > 0
-            ? formatMemoryIndexLines(listed.items, scope)
-            : "";
+      const root = resolveMemoryRootDir(dataDir, scope, pid);
+      const rawIndex = this.contextIndexes.getOrLoad(root, dataDir, this.summaries, () =>
+        this.readScope(root, dataDir, scope, pid, true),
+      );
       if (rawIndex.trim() !== "") {
         sections.push(clampMemoryIndexForContext(rawIndex));
       }
@@ -1201,6 +1219,7 @@ export class MemoryService extends Service {
   }
 
   dispose(): void {
+    this.contextIndexes.clear();
     this.summaries.clear();
     this.clearAllIdleTimers();
     for (const id of this.inFlightDistill.keys()) this.invalidateDistillation(id);
