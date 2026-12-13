@@ -1132,15 +1132,16 @@ export class SessionService extends Service {
     });
   }
 
-  private cloneInheritedResources(targetId: SessionId): void {
+  private cloneInheritedResources(targetId: SessionId, prefix: readonly SessionEvent[]): void {
     const resources = this.parts.getResources?.();
     if (resources === undefined) return;
     const refIds: ResourceId[] = [];
-    for (const evt of this.parts.store.events(targetId)) {
+    for (const evt of prefix) {
       if (evt.type === "user.message" && evt.body.attachments !== undefined) {
         for (const att of evt.body.attachments) refIds.push(att.resourceId);
-      } else if (evt.type === "tool.result" && evt.body.resourceIds !== undefined) {
-        refIds.push(...evt.body.resourceIds);
+      } else if (evt.type === "tool.result") {
+        if (evt.body.resourceIds) refIds.push(...evt.body.resourceIds);
+        if (evt.body.outputRef) refIds.push(evt.body.outputRef.resourceId);
       } else if (evt.type === "plan.proposed" && evt.body.resourceId !== null) {
         refIds.push(evt.body.resourceId);
       }
@@ -1200,7 +1201,8 @@ export class SessionService extends Service {
           ? {}
           : { draftAttachments: plan.draftAttachments }),
       },
-      (append, inherited) => {
+      (append, inherited, prefix) => {
+        this.cloneInheritedResources(targetId, prefix);
         if (plan.partialTurnId !== undefined) {
           append({
             type: "turn.completed",
@@ -1230,8 +1232,6 @@ export class SessionService extends Service {
         }
       },
     );
-    // Register shared resource references so deleting the source session never orphans forked resources.
-    this.cloneInheritedResources(targetId);
     this.parts.onSessionCreated?.(targetId, {
       ...(options?.origin === undefined ? {} : { origin: options.origin }),
       sourceSessionId: sessionId,
@@ -1287,7 +1287,8 @@ export class SessionService extends Service {
           ...(input.worktree === undefined ? {} : { worktree: input.worktree }),
         },
       },
-      (append, inherited) => {
+      (append, inherited, prefix) => {
+        this.cloneInheritedResources(targetId, prefix);
         if (openTurnId !== null) {
           append({ type: "turn.completed", turnId: openTurnId, body: { status: "completed" } });
         }
@@ -1298,7 +1299,6 @@ export class SessionService extends Service {
         });
       },
     );
-    this.cloneInheritedResources(targetId);
     this.parts.onSessionCreated?.(targetId);
     return this.publish(summary);
   }
@@ -2989,6 +2989,9 @@ export class SessionService extends Service {
         return { sessionId, turnId: next };
       }
       this.parts.runner.validateReplay(sessionId, message.attachments);
+      // The selected message is excluded from the copied prefix. Do not publish an empty branch if it cannot be sent.
+      if (message.attachments?.length)
+        this.parts.getResources?.()?.assertAvailable(message.attachments.map((attachment) => attachment.resourceId));
       const child = this.fork(sessionId, turnId, "before", {
         replayItemId: user.body.itemId,
         ...(selection.origin === undefined ? {} : { origin: selection.origin }),

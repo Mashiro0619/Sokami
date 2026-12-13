@@ -431,6 +431,101 @@ test("draft references survive orphan collection without granting session access
   assert.equal(ctx.sessions.getDraftRecord(target).revision, 4);
 });
 
+test("manual, subagent and replay forks roll back all copied events and refs if the second link fails", async (t) => {
+  const { ctx, models, waitCompleted, rpc } = await mountEnv(t);
+  const model = { projectId: null, modelId: models.textOnlyId, reasoning: "off" as const };
+  const source = ctx.sessions.create(model);
+  const attachments: UserAttachment[] = [];
+  for (const filename of ["a.txt", "b.txt"]) {
+    const meta = await ctx.resources.createFromBuffer({
+      kind: "file",
+      data: Buffer.from(filename),
+      filename,
+      mimeType: "text/plain",
+    });
+    attachments.push({
+      resourceId: meta.id,
+      kind: "file",
+      filename,
+      mimeType: "text/plain",
+      sizeBytes: meta.sizeBytes,
+    });
+  }
+  const first = ctx.sessions.startTurn(source.id, { text: "files", attachments });
+  await waitCompleted(source.id);
+  const second = ctx.sessions.startTurn(source.id, { text: "review" });
+  await waitCompleted(source.id, 2);
+  ctx.sessions.startTurn(source.id, { text: "continue" });
+  await waitCompleted(source.id, 3);
+  const branches = [
+    () => ctx.sessions.fork(source.id, first, "after").id,
+    () =>
+      ctx.sessions.createSubagentFork({ ...model, parentSessionId: source.id, delegationDepth: 1, agentRole: "helper" })
+        .id,
+    () => ctx.sessions.retryTurn(source.id, second).sessionId,
+    () => ctx.sessions.editTurn(source.id, second, { text: "changed" }).sessionId,
+  ];
+  const rows = () =>
+    ["sessions_summary", "sessions_event", "sessions_draft", "resources_session_ref"].map((table) =>
+      ctx.storage.prepare(`SELECT * FROM ${table}`).all(),
+    );
+  const before = rows();
+  const messages = rpc.notifications.length;
+  ctx.storage
+    .prepare(`CREATE TRIGGER reject_second_ref BEFORE INSERT ON resources_session_ref
+    WHEN NEW.resource_id='${attachments[1]?.resourceId}' BEGIN SELECT RAISE(ABORT,'link failure'); END`)
+    .run();
+  for (const branch of branches) {
+    assert.throws(branch, /link failure/);
+    assert.deepEqual(rows(), before);
+    assert.equal(rpc.notifications.length, messages);
+  }
+  ctx.storage.prepare("DROP TRIGGER reject_second_ref").run();
+  const ids = branches.map((branch) => branch());
+  for (const id of ids.slice(2)) await waitCompleted(id);
+  await ctx.sessions.delete(source.id);
+  await ctx.resources.gcOrphans(0);
+  for (const attachment of attachments) {
+    for (const id of ids) assert.equal(ctx.resources.isOwnedBySession(attachment.resourceId, id), true);
+    assert.equal((await ctx.resources.readBuffer(attachment.resourceId)).toString(), attachment.filename);
+  }
+});
+
+test("missing input for a historical retry or edit does not create an empty branch", async (t) => {
+  const { ctx, models, waitCompleted } = await mountEnv(t);
+  const session = ctx.sessions.create({ projectId: null, modelId: models.textOnlyId, reasoning: "off" });
+  const meta = await ctx.resources.createFromBuffer({
+    kind: "file",
+    data: Buffer.from("hello"),
+    filename: "note.txt",
+    mimeType: "text/plain",
+  });
+  const attachment: UserAttachment = {
+    resourceId: meta.id,
+    kind: "file",
+    filename: meta.filename,
+    mimeType: meta.mimeType,
+    sizeBytes: meta.sizeBytes,
+  };
+  const first = ctx.sessions.startTurn(session.id, { text: "read", attachments: [attachment] });
+  await waitCompleted(session.id);
+  ctx.sessions.startTurn(session.id, { text: "another question" });
+  await waitCompleted(session.id, 2);
+  const blob = ctx.resources.getBlobPath(meta.id);
+  assert.ok(blob);
+  rmSync(blob);
+  const count = models.requests.length;
+  assert.throws(() => ctx.sessions.retryTurn(session.id, first), { code: "resource.not_found" });
+  await assert.rejects(ctx.sessions.replayTurnAsync(session.id, first, {}, { text: "edited" }), {
+    code: "resource.not_found",
+  });
+  assert.deepEqual(
+    ctx.sessions.list().map((s) => s.id),
+    [session.id],
+  );
+  assert.equal(models.requests.length, count);
+});
+
 test("P0-2 & P1-3: fork shares exact ResourceIds across source deletion, preserves before-fork draft attachments, and attaches unattached uploads", async (t) => {
   const { ctx, models, waitCompleted } = await mountEnv(t);
   // Upload with sessionId: null (simulating New Session screen upload before session exists).

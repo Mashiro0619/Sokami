@@ -317,7 +317,8 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
   );
   const stmtGetResource = storage.prepare("SELECT * FROM resources_resource WHERE id = ?");
   const stmtInsertSessionRef = storage.prepare(
-    "INSERT OR IGNORE INTO resources_session_ref (resource_id, session_id, created_at) VALUES (?, ?, ?)",
+    `INSERT INTO resources_session_ref (resource_id, session_id, created_at) VALUES (?, ?, ?)
+     ON CONFLICT(resource_id, session_id) DO NOTHING`,
   );
   const stmtHasSessionRef = storage.prepare(
     "SELECT 1 AS present FROM resources_session_ref WHERE resource_id = ? AND session_id = ?",
