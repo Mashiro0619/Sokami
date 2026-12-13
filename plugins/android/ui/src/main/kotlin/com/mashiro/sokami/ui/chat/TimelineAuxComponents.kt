@@ -95,6 +95,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -256,6 +257,24 @@ internal fun SessionTodoBanner(
             }
         }
     }
+}
+
+@Composable
+internal fun ForkResourceNotice(item: ConversationItem) {
+    val count = item.missingResourceIds.size
+    if (count == 0) return
+    val names = if (item is ConversationItem.UserMessage) {
+        item.attachmentRefs.filter { it.resourceId in item.missingResourceIds && it.filename.isNotBlank() }
+            .distinctBy { it.resourceId }.joinToString("\n") { it.filename }
+    } else ""
+    val label = pluralStringResource(R.plurals.fork_resources_unavailable, count, count)
+    Text(
+        text = if (names.isEmpty()) label else "$label\n$names",
+        style = MaterialTheme.typography.bodySmall,
+        color = if (item is ConversationItem.UserMessage) MaterialTheme.colorScheme.onPrimaryContainer
+            else MaterialTheme.colorScheme.error,
+        modifier = Modifier.padding(vertical = 4.dp),
+    )
 }
 
 @Composable

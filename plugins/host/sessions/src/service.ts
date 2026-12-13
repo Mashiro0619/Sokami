@@ -826,8 +826,7 @@ export class SessionService extends Service {
       prepare: (id) => {
         tx.reserve(id);
         store.setDraft("session", id, input.text, input.attachments ?? [], 0, () => {
-          if (input.attachments?.length)
-            this.parts.getResources?.()?.assertAvailable(input.attachments.map((a) => a.resourceId));
+          if (input.attachments?.length) this.parts.getResources?.()?.assertAvailable(input.attachments);
         });
         this.initializeMode?.(id, mode, origin);
       },
@@ -1132,21 +1131,41 @@ export class SessionService extends Service {
     });
   }
 
-  private cloneInheritedResources(targetId: SessionId, prefix: readonly SessionEvent[]): void {
+  private cloneInheritedResources(targetId: SessionId, prefix: SessionEvent[]): void {
     const resources = this.parts.getResources?.();
     if (resources === undefined) return;
     const refIds: ResourceId[] = [];
-    for (const evt of prefix) {
-      if (evt.type === "user.message" && evt.body.attachments !== undefined) {
-        for (const att of evt.body.attachments) refIds.push(att.resourceId);
-      } else if (evt.type === "tool.result") {
-        if (evt.body.resourceIds) refIds.push(...evt.body.resourceIds);
-        if (evt.body.outputRef) refIds.push(evt.body.outputRef.resourceId);
-      } else if (evt.type === "plan.proposed" && evt.body.resourceId !== null) {
-        refIds.push(evt.body.resourceId);
-      }
+    const byEvent = new Map<number, ResourceId[]>();
+    for (const [index, event] of prefix.entries()) {
+      let ids: ResourceId[];
+      if (event.type === "user.message" && event.body.attachments) {
+        ids = event.body.attachments.map((attachment) => attachment.resourceId);
+      } else if (event.type === "tool.result" && (event.body.resourceIds || event.body.outputRef)) {
+        const { resourceIds = [], outputRef } = event.body;
+        ids =
+          outputRef && !resourceIds.includes(outputRef.resourceId)
+            ? [...resourceIds, outputRef.resourceId]
+            : resourceIds;
+      } else if (event.type === "plan.proposed" && event.body.resourceId !== null) {
+        ids = [event.body.resourceId];
+      } else continue;
+      byEvent.set(index, ids);
+      refIds.push(...ids);
     }
-    if (refIds.length > 0) resources.cloneForSession(refIds, targetId);
+    if (!refIds.length) return;
+    const available = resources.cloneForSession(refIds, targetId);
+    for (const [index, ids] of byEvent) {
+      const event = prefix[index];
+      if (event?.type !== "user.message" && event?.type !== "tool.result" && event?.type !== "plan.proposed") continue;
+      const missing = ids.filter((id) => !available.has(id));
+      if (!missing.length && !event.body.missingResourceIds) continue;
+      // Shared source events are immutable. A subsequent fork takes a fresh snapshot after any file recovery.
+      const copy = { ...event };
+      copy.body = { ...event.body };
+      if (missing.length) copy.body.missingResourceIds = [...new Set(missing)];
+      else delete copy.body.missingResourceIds;
+      prefix[index] = copy;
+    }
   }
 
   fork(
@@ -1195,14 +1214,14 @@ export class SessionService extends Service {
         sourceId: sessionId,
         targetId,
         throughSeq: plan.throughSeq,
+        preparePrefix: (prefix) => this.cloneInheritedResources(targetId, prefix),
         now: time,
         draft: options?.replayItemId === undefined ? (plan.draft ?? "") : "",
         ...(plan.draftAttachments === undefined || options?.replayItemId !== undefined
           ? {}
           : { draftAttachments: plan.draftAttachments }),
       },
-      (append, inherited, prefix) => {
-        this.cloneInheritedResources(targetId, prefix);
+      (append, inherited) => {
         if (plan.partialTurnId !== undefined) {
           append({
             type: "turn.completed",
@@ -1274,6 +1293,7 @@ export class SessionService extends Service {
       {
         sourceId: historySourceId,
         targetId,
+        preparePrefix: (prefix) => this.cloneInheritedResources(targetId, prefix),
         throughSeq,
         now: time,
         draft: "",
@@ -1287,8 +1307,7 @@ export class SessionService extends Service {
           ...(input.worktree === undefined ? {} : { worktree: input.worktree }),
         },
       },
-      (append, inherited, prefix) => {
-        this.cloneInheritedResources(targetId, prefix);
+      (append, inherited) => {
         if (openTurnId !== null) {
           append({ type: "turn.completed", turnId: openTurnId, body: { status: "completed" } });
         }
@@ -1963,10 +1982,7 @@ export class SessionService extends Service {
     const userItemId = newId("itm", time);
     const writeStart = (append: Parameters<Parameters<SessionStore["write"]>[2]>[0]) => {
       if (input.attachments?.length) {
-        this.parts.getResources?.()?.attachToSession(
-          input.attachments.map((a) => a.resourceId),
-          sessionId,
-        );
+        this.parts.getResources?.()?.attachToSession(input.attachments, sessionId);
       }
       const startedEvt = append({
         type: "turn.started",
@@ -2990,8 +3006,7 @@ export class SessionService extends Service {
       }
       this.parts.runner.validateReplay(sessionId, message.attachments);
       // The selected message is excluded from the copied prefix. Do not publish an empty branch if it cannot be sent.
-      if (message.attachments?.length)
-        this.parts.getResources?.()?.assertAvailable(message.attachments.map((attachment) => attachment.resourceId));
+      if (message.attachments?.length) this.parts.getResources?.()?.assertAvailable(message.attachments);
       const child = this.fork(sessionId, turnId, "before", {
         replayItemId: user.body.itemId,
         ...(selection.origin === undefined ? {} : { origin: selection.origin }),
@@ -3293,7 +3308,7 @@ export class SessionService extends Service {
       }
     }
     if (attachments !== undefined && attachments.length > 0) {
-      this.parts.getResources?.()?.assertAvailable(attachments.map((a) => a.resourceId));
+      this.parts.getResources?.()?.assertAvailable(attachments);
     }
     const message = store.enqueueMessage(sessionId, {
       mode: input.mode,
@@ -3432,7 +3447,7 @@ export class SessionService extends Service {
       attachments,
       expectedRevision,
       () => {
-        if (attachments.length) this.parts.getResources?.()?.assertAvailable(attachments.map((a) => a.resourceId));
+        if (attachments.length) this.parts.getResources?.()?.assertAvailable(attachments);
       },
       quotes,
     );

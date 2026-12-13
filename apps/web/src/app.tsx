@@ -84,7 +84,7 @@ import {
   normalizeServerUrl,
   SokamiRemoteClient,
 } from "./rpc-client.ts";
-import { createWebSends, type SendCommand, SendInterrupted, SendUnconfirmed } from "./sends.ts";
+import { createWebSends, type SendCommand, SendInterrupted, sendErrorText } from "./sends.ts";
 import { SessionTimeline } from "./session-timeline.ts";
 import { createWebUploads } from "./uploads.ts";
 
@@ -1067,7 +1067,9 @@ export function App() {
       )
         setQueued(result.messages);
     } catch (e) {
-      if (item.sessionId === activeSessionRef.current) setBannerError(e instanceof Error ? e.message : String(e));
+      if (clientRef.current === client && item.sessionId === activeSessionRef.current) {
+        setBannerError(sendErrorText(e, tRef.current));
+      }
     } finally {
       setQueueBusy(null);
     }
@@ -1151,15 +1153,7 @@ export function App() {
       }
     } catch (error) {
       if (clientRef.current === client && sendTokenRef.current === sendToken) {
-        setBannerError(
-          error instanceof SendUnconfirmed
-            ? t("chat.sendUnconfirmed")
-            : error instanceof SendInterrupted
-              ? t("chat.sendInterrupted")
-              : error instanceof Error
-                ? error.message
-                : String(error),
-        );
+        setBannerError(sendErrorText(error, tRef.current));
       }
     } finally {
       if (removedDuringStart.current === removed) removedDuringStart.current = null;
@@ -1570,7 +1564,7 @@ export function App() {
               role="alert"
               className="flex items-start justify-between gap-3 border-b border-danger/30 bg-danger-bg px-4 py-2 text-xs text-danger"
             >
-              <span className="min-w-0 flex-1 break-words">{bannerError}</span>
+              <span className="max-h-24 min-w-0 flex-1 overflow-y-auto [overflow-wrap:anywhere]">{bannerError}</span>
               <button type="button" onClick={() => setBannerError(null)} className="shrink-0 underline">
                 {t("error.dismiss")}
               </button>

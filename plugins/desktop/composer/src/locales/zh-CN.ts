@@ -103,6 +103,8 @@ export const zhCN = {
   "composer.error.compactionRunning": "当前会话正在压缩上下文，请等压缩完成后再发送。",
   "composer.error.sessionNotFound": "这个会话已不存在。",
   "composer.error.projectNotFound": "这个项目已不存在。换一个项目，或不使用项目。",
+  "composer.error.attachmentUnavailable": "无法读取附件“{name}”。请恢复该文件或移除附件后再发送。",
+  "composer.error.attachmentReadFailed": "无法读取附件。请检查附件后重试。",
   "composer.error.modelUnavailable": "选定的模型已不存在。重新选择一个模型。",
   "composer.error.protocolUnsupported": "这个模型不支持当前的协议。重新选择协议。",
   "composer.error.reasoningUnsupported": "这个模型不支持当前的思考强度。重新选择思考强度。",

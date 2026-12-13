@@ -6,6 +6,8 @@
 - Host [会话插件](../../host/sessions/README.md) 提供发送与回执、队列、停止和草稿接口。文件候选使用 `reference/*`，附件暂存和读取使用 `resource/*`。插件只从 Host 协议导入类型。
 - 发送与停止的跨端语义见[会话](../../../docs/subsystems/sessions.md)。输入法、反馈和视觉规则见[交互](../../../docs/design/interaction.md)、[文案](../../../docs/design/copy.md)和 [`@sokami/ui-desktop`](../../../packages/ui-desktop/README.md)。
 
+发送时若 Host 报告 `resource.not_found` 或 `resource.read_failed`，输入区显示出错附件的文件名或资源 ID，保留草稿供恢复或移除附件后重试。
+
 ## 界面
 
 ### 结构

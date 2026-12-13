@@ -621,6 +621,8 @@ data class SessionChangeDiff(
 sealed interface ConversationItem {
     val id: String
     val startedAt: Long
+    /** A historical observation. The Host rechecks the original resources on each replay. */
+    val missingResourceIds: Set<String> get() = emptySet()
 
     data class UserMessage(
         override val id: String,
@@ -631,6 +633,7 @@ sealed interface ConversationItem {
         val attachmentCount: Int = 0,
         val attachments: List<ChatAttachment> = emptyList(),
         val attachmentRefs: List<UserAttachmentRef> = emptyList(),
+        override val missingResourceIds: Set<String> = emptySet(),
     ) : ConversationItem
 
     data class AssistantMessage(
@@ -666,6 +669,7 @@ sealed interface ConversationItem {
         val sensitive: SensitiveMeta? = null,
         val fileBatchId: String? = null,
         val guardianAudit: GuardianAudit? = null,
+        override val missingResourceIds: Set<String> = emptySet(),
     ) : ConversationItem
 
     data class PlanProposal(
@@ -677,6 +681,7 @@ sealed interface ConversationItem {
         val feedback: String? = null,
         override val startedAt: Long,
         val completedAt: Long? = null,
+        override val missingResourceIds: Set<String> = emptySet(),
     ) : ConversationItem
 
     data class ExecutorMessage(
@@ -714,6 +719,7 @@ sealed interface ConversationItem {
         val preview: String,
         val version: Long,
         val bytes: Long,
+        override val missingResourceIds: Set<String> = emptySet(),
     ) : ConversationItem
 
     /** Forward-compatible fallback card for unseen Host protocol item types. */

@@ -14,6 +14,7 @@ import {
   historyProjection,
   lastDeclaredTools,
   latestSystemSnapshot,
+  modelToolContent,
 } from "./build-request.ts";
 import type { SessionEvent } from "./events.ts";
 import { collectSupersededTurns, projectActiveEvents } from "./fold-events.ts";
@@ -365,13 +366,18 @@ export function inspectSessionContext(input: InspectContextInput): ContextInspec
       // Count user attachments (images, inline pastes, file notices) in `attachments` bucket and tail!
       if (evt.body.attachments !== undefined && evt.body.attachments.length > 0) {
         let attTok = 0;
-        const formattedAll = formatUserTextWithAttachments("", evt.body.attachments, resolveBlobPath);
+        const formattedAll = formatUserTextWithAttachments(
+          "",
+          evt.body.attachments,
+          resolveBlobPath,
+          evt.body.missingResourceIds,
+        );
         if (formattedAll !== "") {
           buckets.attachments.chars += formattedAll.length;
           attTok += estimateTextTokens(formattedAll);
         }
         for (const att of evt.body.attachments) {
-          if (att.kind === "image") {
+          if (att.kind === "image" && !evt.body.missingResourceIds?.includes(att.resourceId)) {
             buckets.attachments.imageCount += 1;
             const cost = estimateImageTokens(att.width, att.height);
             attTok += cost;
@@ -435,7 +441,7 @@ export function inspectSessionContext(input: InspectContextInput): ContextInspec
     } else if (evt.type === "tool.result") {
       if (superseded.has(evt.turnId)) continue;
       let t = 4 + estimateTextTokens(evt.body.toolName);
-      for (const part of evt.body.content) {
+      for (const part of modelToolContent(evt.body)) {
         if (part.type === "text") {
           buckets.toolOutputs.chars += part.text.length;
           t += estimateTextTokens(part.text) + 4;

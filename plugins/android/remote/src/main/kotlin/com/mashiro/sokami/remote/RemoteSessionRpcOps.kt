@@ -1,6 +1,7 @@
 package com.mashiro.sokami.remote
 
 import com.mashiro.sokami.core.AssistantBlock
+import com.mashiro.sokami.core.AttachmentUnavailable
 import com.mashiro.sokami.core.ConversationItem
 import com.mashiro.sokami.core.MessageSearchResult
 import com.mashiro.sokami.core.DeletionWorkspace
@@ -375,19 +376,29 @@ private suspend fun RemoteDesktopBackend.searchCachedMessages(q: String): Messag
     return MessageSearchResult(hits.take(40), offlineBodyCount = searched, hasMore = hits.size > 40)
 }
 
+internal fun RemoteRpcException.replayFailure(itemId: String): Exception {
+    if (errorDataCode != "resource.not_found" && errorDataCode != "resource.read_failed") return this
+    val name = (errorDetails?.get("filename") as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+    return AttachmentUnavailable(listOfNotNull(name?.takeIf { it.isNotBlank() }), itemId, this)
+}
+
 internal suspend fun RemoteDesktopBackend.replayMessage(turnId: String, itemId: String?, newText: String? = null): Result<Unit> = runRpc {
     val sock = requireConnected()
     val sid = _state.value.activeSessionId ?: error("No active session")
     val initialSelection = subSeq.get()
-    val result = sock.request(
-        if (newText == null) "turn/retry" else "turn/edit",
-        buildJsonObject {
-            put("sessionId", sid)
-            put("turnId", turnId)
-            if (itemId != null) put("itemId", itemId)
-            if (newText != null) put("input", buildJsonObject { put("text", newText.trim()) })
-        },
-    )
+    val result = try {
+        sock.request(
+            if (newText == null) "turn/retry" else "turn/edit",
+            buildJsonObject {
+                put("sessionId", sid)
+                put("turnId", turnId)
+                if (itemId != null) put("itemId", itemId)
+                if (newText != null) put("input", buildJsonObject { put("text", newText.trim()) })
+            },
+        )
+    } catch (failure: RemoteRpcException) {
+        throw failure.replayFailure(itemId ?: turnId)
+    }
     val destination = (result["sessionId"] as? JsonPrimitive)?.contentOrNull ?: error("Missing destination session")
     if (destination != sid && client === sock && initialSelection == subSeq.get() && _state.value.activeSessionId == sid) {
         selectSession(destination)

@@ -270,6 +270,7 @@ export function userMessageItem(event: EventOf<"user.message">): UserMessageItem
       ? { attachments: event.body.attachments }
       : {}),
     ...(event.body.delivery === undefined ? {} : { delivery: event.body.delivery }),
+    ...(event.body.missingResourceIds && { missingResourceIds: event.body.missingResourceIds }),
   };
 }
 
@@ -337,6 +338,7 @@ export function completedToolCallItem(item: ToolCallItem, event: EventOf<"tool.r
     durationMs: event.body.durationMs,
     ...(event.body.truncated === undefined ? {} : { truncated: event.body.truncated }),
     ...(event.body.resourceIds === undefined ? {} : { resourceIds: event.body.resourceIds }),
+    ...(event.body.missingResourceIds && { missingResourceIds: event.body.missingResourceIds }),
     ...(event.body.details === undefined ? {} : { details: event.body.details }),
   };
 }
@@ -687,6 +689,7 @@ export function foldContent(
           title: event.body.title,
           markdown: event.body.markdown,
           resourceId: event.body.resourceId,
+          ...(event.body.missingResourceIds && { missingResourceIds: event.body.missingResourceIds }),
           status: "pending",
           startedAt: event.createdAt,
         };

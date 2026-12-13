@@ -169,7 +169,7 @@ function ToolOutput({ item }: { item: ToolCallItem }) {
   const formattedArgs = useMemo(() => JSON.stringify(item.arguments, null, 2), [item.arguments]);
   const finalOutput = useMemo(
     () =>
-      item.content?.map((part) => (part.type === "text" ? part.text : `[image:${part.mimeType}]`)).join("\n") ??
+      item.content?.map((part) => (part.type === "text" ? part.text : `[image:${part.mimeType}]`)).join("\n") ||
       item.outputPreview,
     [item.content, item.outputPreview],
   );
@@ -185,21 +185,42 @@ function ToolOutput({ item }: { item: ToolCallItem }) {
   );
 }
 
+function MissingResources({ count, t }: { count: number; t: ItemViewProps["t"] }) {
+  if (!count) return null;
+  return (
+    <div role="note" className="mt-1.5 flex items-start gap-1.5 text-xs text-warn">
+      <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+      {count === 1 ? t("chat.forkResourceUnavailable") : t("chat.forkResourcesUnavailable", { count })}
+    </div>
+  );
+}
+
 export function MessageItemView({ item, t }: ItemViewProps) {
   if (item.type === "userMessage") {
+    // Deferred previews omit attachments. Only count resources that can't be labelled on a file yet.
+    const unlabelled = item.missingResourceIds?.filter((id) => !item.attachments?.some((a) => a.resourceId === id));
     return (
       <div className="flex justify-end">
         <div className="max-w-[88%] rounded-3xl rounded-br-lg bg-surface-2 px-4 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap text-fg">
           {item.text}
           {item.attachments && item.attachments.length > 0 ? (
             <div className="mt-1.5 flex flex-wrap gap-1.5">
-              {item.attachments.map((att) => (
-                <span key={att.resourceId} className="rounded-full bg-surface px-2 py-0.5 text-[11px] text-muted">
-                  {att.filename ?? att.kind}
-                </span>
-              ))}
+              {item.attachments.map((att) => {
+                const missing = item.missingResourceIds?.includes(att.resourceId);
+                return (
+                  <span
+                    key={att.resourceId}
+                    className={`max-w-full rounded-lg bg-surface px-2 py-0.5 text-[11px] [overflow-wrap:anywhere] ${missing ? "text-warn" : "text-muted"}`}
+                  >
+                    {missing
+                      ? t("chat.forkAttachmentUnavailable", { name: att.filename || att.resourceId })
+                      : (att.filename ?? att.kind)}
+                  </span>
+                );
+              })}
             </div>
           ) : null}
+          <MissingResources count={unlabelled?.length ?? 0} t={t} />
         </div>
       </div>
     );
@@ -255,7 +276,12 @@ export function MessageItemView({ item, t }: ItemViewProps) {
   }
 
   if (item.type === "toolCall") {
-    return <ToolCallCard item={item} t={t} />;
+    return (
+      <>
+        <ToolCallCard item={item} t={t} />
+        <MissingResources count={item.missingResourceIds?.length ?? 0} t={t} />
+      </>
+    );
   }
 
   if (item.type === "planProposal") {
@@ -269,6 +295,7 @@ export function MessageItemView({ item, t }: ItemViewProps) {
           </span>
         </div>
         <MarkdownView content={item.markdown} copyLabel={t("chat.copy")} copiedLabel={t("chat.copied")} t={t} />
+        <MissingResources count={item.missingResourceIds?.length ?? 0} t={t} />
       </div>
     );
   }

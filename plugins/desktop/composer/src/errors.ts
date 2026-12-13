@@ -9,6 +9,7 @@ import type {} from "./locales/zh-CN.ts";
 
 /** An error as an alert above the input area. */
 export interface ShownError {
+  readonly params?: Readonly<Record<string, string>>;
   readonly message: MessageKey;
   /** The raw error for "details"; `null` when the text says everything. */
   readonly details: string | null;
@@ -58,6 +59,15 @@ export function isNotRunning(error: unknown): boolean {
 /** The words for a failed `session/start` or `turn/start`. */
 export function sendError(error: unknown): ShownError {
   switch (businessCode(error)) {
+    case "resource.not_found":
+    case "resource.read_failed": {
+      const details = isRpcError(error) ? error.data?.details : undefined;
+      const name = details?.filename || details?.resourceId;
+      if (typeof name === "string") {
+        return { message: "composer.error.attachmentUnavailable", params: { name }, details: rpcErrorText(error) };
+      }
+      return { message: "composer.error.attachmentReadFailed", details: rpcErrorText(error) };
+    }
     case "session.operation_conflict":
       return { message: "composer.error.unconfirmed", details: null };
     case TURN.alreadyRunning:

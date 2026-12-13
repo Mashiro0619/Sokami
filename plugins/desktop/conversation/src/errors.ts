@@ -4,11 +4,12 @@ import type { MessageKey } from "@sokami/desktop-i18n";
 import type { ModelErrorCode } from "@sokami/host-models/protocol";
 import type { ProjectErrorCode } from "@sokami/host-projects/protocol";
 import type { AssistantMessageItem, SessionErrorCode, TurnErrorCode } from "@sokami/host-sessions/protocol";
-import { businessCode, isDisconnectedError, rpcErrorText } from "@sokami/rpc";
+import { businessCode, isDisconnectedError, isRpcError, rpcErrorText } from "@sokami/rpc";
 import type {} from "./locales/zh-CN.ts";
 
 /** An error as a row of text below what failed. */
 export interface ShownError {
+  readonly params?: Readonly<Record<string, string>>;
   readonly message: MessageKey;
   /** The raw error for "details"; `null` when the text says everything. */
   readonly details: string | null;
@@ -121,8 +122,24 @@ export function loadFailure(error: unknown): LoadFailure {
   return { kind: "failed", details: errorText(error) };
 }
 
+function attachmentFailure(error: unknown): ShownError | undefined {
+  switch (businessCode(error)) {
+    case "resource.not_found":
+    case "resource.read_failed": {
+      const details = isRpcError(error) ? error.data?.details : undefined;
+      const name = details?.filename || details?.resourceId;
+      if (typeof name === "string") {
+        return { message: "conversation.error.attachmentUnavailable", params: { name }, details: errorText(error) };
+      }
+      return { message: "conversation.error.attachmentReadFailed", details: errorText(error) };
+    }
+  }
+}
+
 /** The words for a failed `turn/retry`. */
 export function retryError(error: unknown): ShownError {
+  const failure = attachmentFailure(error);
+  if (failure) return failure;
   switch (businessCode(error)) {
     case TURN.modelUnavailable:
       return { message: "conversation.retry.modelUnavailable", details: null };
@@ -149,6 +166,8 @@ export function retryError(error: unknown): ShownError {
 
 /** The words for a failed `turn/edit`. */
 export function editError(error: unknown): ShownError {
+  const failure = attachmentFailure(error);
+  if (failure) return failure;
   switch (businessCode(error)) {
     case TURN.modelUnavailable:
       return { message: "conversation.edit.modelUnavailable", details: null };

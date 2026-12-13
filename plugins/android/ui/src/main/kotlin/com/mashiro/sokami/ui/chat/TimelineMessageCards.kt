@@ -227,19 +227,22 @@ internal fun UserMessageCard(
                 }
                 lazyImgRefs.forEach { ref ->
                     val resId = ref.resourceId!!
-                    var retryAttempt by remember(resId) { mutableIntStateOf(0) }
-                    val thumbState by rememberResourceThumbnailState(
+                    val missingAtFork = resId in item.missingResourceIds
+                    var retryAttempt by remember(resId, missingAtFork) { mutableIntStateOf(0) }
+                    val manualCheck = missingAtFork && retryAttempt == 0
+                    val thumbState = if (manualCheck) null else rememberResourceThumbnailState(
                         resourceId = resId,
                         retryKey = retryAttempt,
                         maxDimPx = 256,
                         onLoadDataUrl = onLoadRemoteImage,
-                    )
-                    val cached = (thumbState as? ResourceImageLoadState.Ready)?.bitmap ?: remoteBitmapCache[resId]
+                    ).value
+                    val cached = (thumbState as? ResourceImageLoadState.Ready)?.bitmap
+                        ?: if (missingAtFork) null else remoteBitmapCache[resId]
                     when {
                         cached != null -> {
                             Image(
                                 bitmap = cached,
-                                contentDescription = ref.filename,
+                                contentDescription = ref.filename.ifBlank { stringResource(R.string.chat_edit_missing_attachment) },
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .size(104.dp)
@@ -258,7 +261,7 @@ internal fun UserMessageCard(
                                     },
                             )
                         }
-                        thumbState is ResourceImageLoadState.Failed -> {
+                        manualCheck || thumbState is ResourceImageLoadState.Failed -> {
                             Surface(
                                 onClick = {
                                     haptics.click()
@@ -277,7 +280,7 @@ internal fun UserMessageCard(
                                     Icon(SokamiIcons.Refresh, contentDescription = null, tint = semantic.danger, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.height(4.dp))
                                     Text(
-                                        text = stringResource(R.string.image_load_failed),
+                                        text = stringResource(if (manualCheck) R.string.fork_check_image else R.string.image_load_failed),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = cs.onSurfaceVariant,
                                         textAlign = TextAlign.Center,
@@ -303,7 +306,9 @@ internal fun UserMessageCard(
             }
         }
 
-        if (item.text.isNotBlank() || item.attachmentCount > 0) {
+        val otherAttachments = if (item.missingResourceIds.isEmpty()) item.attachmentCount
+            else item.attachmentRefs.count { it.resourceId !in item.missingResourceIds }
+        if (item.text.isNotBlank() || item.attachmentCount > 0 || item.missingResourceIds.isNotEmpty()) {
             val bubbleShape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 22.dp, bottomEnd = 6.dp)
             BoxWithConstraints(
                 modifier = Modifier.fillMaxWidth(),
@@ -367,14 +372,15 @@ internal fun UserMessageCard(
                                     },
                             )
                         }
-                        if (item.attachmentCount > 0 && inlineImages.isEmpty() && lazyImgRefs.isEmpty()) {
+                        if (otherAttachments > 0 && inlineImages.isEmpty() && lazyImgRefs.none { it.resourceId !in item.missingResourceIds }) {
                             Text(
-                                text = stringResource(R.string.user_attachments_count, item.attachmentCount),
+                                text = stringResource(R.string.user_attachments_count, otherAttachments),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = cs.onPrimaryContainer.copy(alpha = 0.78f),
                                 modifier = Modifier.padding(top = 4.dp),
                             )
                         }
+                        if (item.missingResourceIds.isNotEmpty()) ForkResourceNotice(item)
                     }
                 }
             }

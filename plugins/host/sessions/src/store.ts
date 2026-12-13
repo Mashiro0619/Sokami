@@ -94,11 +94,12 @@ export interface SessionStore {
       now: number;
       draft: string;
       draftAttachments?: UserAttachment[];
+      /** Register inherited resources and annotate only copied events while the fork transaction is open. */
+      preparePrefix?: (prefix: SessionEvent[]) => void;
       /** Optional metadata overrides merged into the copied `session.created` event (e.g. forked subagent lineage). */
       createdOverride?: Partial<EventOf<"session.created">["body"]>;
     },
-    /** Register inherited resources using the exact copied prefix before this transaction commits. */
-    fn: (append: Append, inherited: SummaryState, prefix: readonly SessionEvent[]) => T,
+    fn: (append: Append, inherited: SummaryState) => T,
   ): { result: T; summary: SummaryState };
   events(sessionId: SessionId): SessionEvent[];
   listSearchHeads(): Map<SessionId, number>;
@@ -700,13 +701,12 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
           }
           activePrefix.push(evt);
         }
+        input.preparePrefix?.(activePrefix);
         for (const evt of activePrefix) {
           insertEvent.run(targetId, evt.seq, evt.type, evt.turnId, evt.createdAt, JSON.stringify(evt.body));
         }
         const inherited = foldSummary(targetId, activePrefix);
-        const appended = appendAfter(targetId, now, throughSeq, inherited, (append) =>
-          fn(append, inherited, activePrefix),
-        );
+        const appended = appendAfter(targetId, now, throughSeq, inherited, (append) => fn(append, inherited));
         if (draft !== "" || draftAttachments.length > 0) {
           upsertDraft.run("session", targetId, draft, JSON.stringify(draftAttachments), "[]");
         }

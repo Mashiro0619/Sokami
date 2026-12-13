@@ -75,16 +75,38 @@ export function formatSystemReminder(source: string, text: string): string {
   return `<system-reminder source="${source}">\n${safe}\n</system-reminder>`;
 }
 
+/** Keep the recorded preview. A historical file reference may be unavailable even if its text survived. */
+export function modelToolContent(body: {
+  content: ModelContentPart[];
+  missingResourceIds?: ResourceId[];
+}): ModelContentPart[] {
+  if (!body.missingResourceIds?.length) return body.content;
+  return [
+    ...body.content,
+    {
+      type: "text",
+      text: `[Tool resources unavailable when this session was forked (${body.missingResourceIds.join(", ")}). Use the recorded preview.]`,
+    },
+  ];
+}
+
 /** Appends textual metadata for `paste` and `file` attachments onto the user message text sent to the model. */
 export function formatUserTextWithAttachments(
   text: string,
   attachments?: readonly UserAttachment[],
   resolveBlobPath?: (resourceId: ResourceId) => string | undefined,
+  missingResourceIds?: readonly ResourceId[],
 ): string {
   if (attachments === undefined || attachments.length === 0) return text;
   const blocks: string[] = [];
   if (text !== "") blocks.push(text);
   for (const att of attachments) {
+    if (missingResourceIds?.includes(att.resourceId)) {
+      blocks.push(
+        `[Attachment ${JSON.stringify(att.filename ?? att.resourceId)} was unavailable when this session was forked.]`,
+      );
+      if (att.kind !== "paste" || att.inlineText === undefined) continue;
+    }
     if (att.kind === "paste") {
       if (att.inlineText !== undefined) {
         const linesAttr = att.lineCount !== undefined ? ` lines="${att.lineCount}"` : "";
@@ -472,12 +494,17 @@ export function historyProjection(
       }
     } else if (event.type === "user.message") {
       if (superseded.has(event.turnId)) continue;
-      let text = formatUserTextWithAttachments(event.body.text, event.body.attachments, hydration?.resolveBlobPath);
+      let text = formatUserTextWithAttachments(
+        event.body.text,
+        event.body.attachments,
+        hydration?.resolveBlobPath,
+        event.body.missingResourceIds,
+      );
       const images: ModelImagePart[] = [];
       let imageAttCount = 0;
       if (event.body.attachments !== undefined) {
         for (const att of event.body.attachments) {
-          if (att.kind !== "image") continue;
+          if (att.kind !== "image" || event.body.missingResourceIds?.includes(att.resourceId)) continue;
           imageAttCount += 1;
           const part = hydration?.imageParts?.get(att.resourceId);
           if (part !== undefined) images.push(part);
@@ -579,7 +606,7 @@ export function historyProjection(
         role: "toolResult",
         toolCallId: event.body.callId,
         toolName: event.body.toolName,
-        content: event.body.content,
+        content: modelToolContent(event.body),
         isError: event.body.isError,
         durationMs: event.body.durationMs,
       });

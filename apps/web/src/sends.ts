@@ -4,6 +4,7 @@ import type { ParamsOf, SessionId } from "@sokami/contracts";
 import type { SendReceipt, SessionSummary } from "@sokami/host-sessions/protocol";
 import { businessCode, CONNECTION_CLOSED, isRpcError, REQUEST_CANCELLED } from "@sokami/rpc";
 import type { DraftKey, WebDraft } from "./drafts.ts";
+import type { createTranslator } from "./i18n.ts";
 import type { SokamiRemoteClient } from "./rpc-client.ts";
 
 type Peer = Pick<SokamiRemoteClient, "request">;
@@ -18,6 +19,24 @@ interface PendingSend {
 }
 export class SendUnconfirmed extends Error {}
 export class SendInterrupted extends Error {}
+
+export function sendErrorText(error: unknown, t: ReturnType<typeof createTranslator>): string {
+  if (error instanceof SendUnconfirmed) return t("chat.sendUnconfirmed");
+  if (error instanceof SendInterrupted) return t("chat.sendInterrupted");
+  const data = isRpcError(error) ? error.data : undefined;
+  if (data?.code === "resource.not_found" || data?.code === "resource.read_failed") {
+    const { filename, resourceId } = data.details ?? {};
+    const name =
+      typeof filename === "string" && filename.trim()
+        ? filename
+        : typeof resourceId === "string" && resourceId
+          ? resourceId
+          : t("chat.unnamedResource");
+    return t(data.code === "resource.not_found" ? "chat.resourceNotFound" : "chat.resourceReadFailed", { name });
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
 export interface AcceptedSend {
   sessionId: SessionId;
   session?: SessionSummary;

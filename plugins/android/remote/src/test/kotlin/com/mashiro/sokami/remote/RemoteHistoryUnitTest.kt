@@ -1,6 +1,7 @@
 package com.mashiro.sokami.remote
 
 import com.mashiro.sokami.core.AssistantBlock
+import com.mashiro.sokami.core.AttachmentUnavailable
 import com.mashiro.sokami.core.ConversationItem
 import com.mashiro.sokami.core.HistoryEntryTooLarge
 import com.mashiro.sokami.core.HistoryPosition
@@ -45,6 +46,45 @@ class RemoteHistoryUnitTest {
         {"turn":{"id":"t","status":"running","startedAt":1},"items":[
         {"id":"a","type":"userMessage","text":"first"},{"id":"b","type":"userMessage","text":"stale"}]}]}"""
     private fun parse(raw: String) = Json.parseToJsonElement(raw).jsonObject
+
+    @Test
+    fun forkAvailabilitySurvivesOfflineRestoreWithoutDroppingReadableContent() {
+        val source = parse(
+            """{"seq":12,"turns":[{"turn":{"id":"t","status":"completed"},"items":[
+               {"id":"u","type":"userMessage","text":"keep","attachments":[
+                {"resourceId":"a","filename":"removed.png","kind":"image"},
+                {"resourceId":"b","filename":"still-available.png","kind":"image"}],"missingResourceIds":["a","a"]},
+               {"id":"tc","type":"toolCall","content":[{"type":"text","text":"output"}],"missingResourceIds":["c","d"]},
+               {"id":"p","type":"planProposal","markdown":"plan text","missingResourceIds":["e"]},
+               {"id":"l","type":"userMessage","text":"preview","missingResourceIds":["f"],"deferred":{"version":11,"bytes":52000}},
+               {"id":"unchanged","type":"userMessage","text":"normal"}
+            ]}]}""",
+        )
+        val original = RemoteProtocolCodec.parseSessionContent(source)
+        val disk = RemoteOfflineCacheCodec.mergeSubscribePayload(null, source).second
+        val items = RemoteProtocolCodec.parseSessionContent(parse(disk)).turns.single().items
+        assertEquals(original.turns.single().items, items)
+        val user = items[0] as ConversationItem.UserMessage
+        assertEquals("keep", user.text)
+        assertEquals(setOf("a"), user.missingResourceIds)
+        assertEquals(listOf("removed.png", "still-available.png"), user.attachmentRefs.map { it.filename })
+        assertEquals(setOf("c", "d"), items[1].missingResourceIds)
+        assertEquals("output", (items[1] as ConversationItem.ToolCall).outputText)
+        assertEquals(setOf("e"), items[2].missingResourceIds)
+        assertEquals("plan text", (items[2] as ConversationItem.PlanProposal).markdown)
+        assertEquals(setOf("f"), (items[3] as ConversationItem.Deferred).missingResourceIds)
+        assertTrue(items[4].missingResourceIds.isEmpty())
+    }
+
+    @Test
+    fun replayReportsOnlyResourcesRejectedByTheCurrentHostCheck() {
+        val error = RemoteRpcException(1, "unavailable", "resource.not_found", parse("""{"filename":"restored-later.png"}"""))
+        assertEquals(listOf("restored-later.png"), (error.replayFailure("u") as AttachmentUnavailable).files)
+        val unnamed = RemoteRpcException(1, "unreadable", "resource.read_failed")
+        assertTrue((unnamed.replayFailure("u") as AttachmentUnavailable).files.isEmpty())
+        val other = RemoteRpcException(1, "busy", "session.busy")
+        assertSame(other, other.replayFailure("u"))
+    }
 
     @Test
     fun scheduleTimeoutSurvivesLiveCompletionAndOfflineReplay() {

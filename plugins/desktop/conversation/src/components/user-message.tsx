@@ -63,11 +63,13 @@ const FOLDED_HEIGHT = 312;
 
 function UserImageThumbnail({
   attachment,
+  unavailableAtFork,
   onReadImageDataUrl,
   onOpenLightbox,
   altFallback,
 }: {
   attachment: UserAttachment;
+  unavailableAtFork: boolean;
   onReadImageDataUrl(resourceId: ResourceId, maxDimension?: number): Promise<string | null>;
   onOpenLightbox(resourceId: ResourceId, label: string): void;
   altFallback: string;
@@ -76,7 +78,7 @@ function UserImageThumbnail({
   const target = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const node = target.current;
-    if (!node) return;
+    if (!node || unavailableAtFork) return;
     let active = true;
     const release = whenNearViewport(node, () => {
       void onReadImageDataUrl(attachment.resourceId, 240).then((url) => {
@@ -87,7 +89,7 @@ function UserImageThumbnail({
       active = false;
       release();
     };
-  }, [attachment.resourceId, onReadImageDataUrl]);
+  }, [attachment.resourceId, onReadImageDataUrl, unavailableAtFork]);
 
   const label = attachment.filename ?? altFallback;
   return (
@@ -274,6 +276,7 @@ export function UserMessage({
     </ContextMenuContent>
   );
 
+  const unavailable = item.missingResourceIds;
   const attachmentStrip =
     attachments.length > 0 && !editing ? (
       <div className="mb-1.5 flex max-w-[85%] flex-col items-end gap-2">
@@ -283,6 +286,7 @@ export function UserMessage({
               <UserImageThumbnail
                 key={att.resourceId}
                 attachment={att}
+                unavailableAtFork={unavailable?.includes(att.resourceId) ?? false}
                 onReadImageDataUrl={onReadImageDataUrl}
                 altFallback={t("conversation.user.imageAlt")}
                 onOpenLightbox={(resourceId, label) => {
@@ -318,6 +322,13 @@ export function UserMessage({
             ),
           )}
         </div>
+        {unavailable?.length ? (
+          <span className="max-w-full text-right text-xs text-muted-foreground wrap-anywhere">
+            {t("conversation.history.unavailableNames", {
+              names: unavailable.map((id) => attachments.find((a) => a.resourceId === id)?.filename ?? id).join(", "),
+            })}
+          </span>
+        ) : null}
         {expandedPaste ? (
           <CodeBlock
             size="sm"
@@ -440,7 +451,7 @@ export function UserMessage({
               </p>
               {editError !== null ? (
                 <div className="flex flex-col items-start font-normal">
-                  <RowError className="mt-0">{t(editError.message)}</RowError>
+                  <RowError className="mt-0">{t(editError.message, editError.params)}</RowError>
                   {editError.details === null ? null : <Details className="mt-1" text={editError.details} />}
                 </div>
               ) : null}

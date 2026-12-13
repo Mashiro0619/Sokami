@@ -104,6 +104,10 @@
     <string name="delivery_steer">插话</string>
     <string name="delivery_queue">排队</string>
     <string name="user_attachments_count">%1$d 个附件</string>
+    <plurals name="fork_resources_unavailable">
+        <item quantity="other">%1$d 个资源在分叉时不可用</item>
+    </plurals>
+    <string name="fork_check_image">重新检查图片</string>
     <string name="attachment_range_loading">正在检查输入…</string>
     <string name="at_mention_retry">搜索工作区失败，点按重试</string>
     <string name="at_mention_more">显示更多</string>

@@ -354,6 +354,11 @@ function DeferredItem({ item, turnId, context }: { item: Item; turnId: TurnId; c
           : null;
   return (
     <div className="flex flex-col items-start gap-2 rounded-lg border px-3 py-2">
+      {item.type === "userMessage" && item.missingResourceIds?.length ? (
+        <span className="text-xs text-muted-foreground">
+          {context.t("conversation.history.unavailableAttachments", { count: item.missingResourceIds.length })}
+        </span>
+      ) : null}
       {preview ? <div className="line-clamp-4 whitespace-pre-wrap break-words text-sm">{preview}</div> : null}
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         {context.t("conversation.history.preview", { bytes: item.deferred.bytes })}
@@ -465,7 +470,11 @@ export const Turn = memo(function Turn(props: TurnProps) {
   // or invalidate `memo(Markdown)` on already-stable blocks.
   const settledToolsRef = useRef<readonly ToolCallItem[]>([]);
   const nextSettledTools: ToolCallItem[] = [];
+  let unavailableOutputs = 0;
   for (const item of items) {
+    if (item?.type === "toolCall" || item?.type === "planProposal") {
+      unavailableOutputs += item.missingResourceIds?.length ?? 0;
+    }
     if (item !== undefined && item.type === "toolCall" && item.status === "completed" && item.isError !== true) {
       nextSettledTools.push(item);
     }
@@ -488,6 +497,12 @@ export const Turn = memo(function Turn(props: TurnProps) {
           <div className="hidden flex-col gap-4 has-[>:not(:empty)]:flex">
             {turn.partialStart ? (
               <p className="text-center text-xs text-muted-foreground">{t("conversation.history.partialStart")}</p>
+            ) : null}
+            {unavailableOutputs > 0 ? (
+              <div className="flex items-start gap-1.5 text-xs text-muted-foreground">
+                <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-warning" />
+                {t("conversation.history.unavailableOutputs", { count: unavailableOutputs })}
+              </div>
             ) : null}
             {turn.executor !== undefined ? (
               <div className="not-last:-mb-2 flex items-center gap-1.5">

@@ -639,6 +639,9 @@ fun ExpressiveMessageTimeline(
                                 }
                                 is ConversationItem.UnknownItem -> UnknownItemCard(item = item)
                             }
+                            if (seg.item !is ConversationItem.UserMessage && seg.item.missingResourceIds.isNotEmpty()) {
+                                ForkResourceNotice(seg.item)
+                            }
                         }
                         is TimelineSegment.Trace -> TraceSegmentPill(
                             segment = seg,

@@ -3,8 +3,9 @@ import test from "node:test";
 import { newId } from "@sokami/contracts";
 import { RpcError } from "@sokami/rpc";
 import type { WebDraft } from "./drafts.ts";
+import { createTranslator } from "./i18n.ts";
 import type { SokamiRemoteClient } from "./rpc-client.ts";
-import { createWebSends, type SendCommand, SendUnconfirmed } from "./sends.ts";
+import { createWebSends, type SendCommand, SendUnconfirmed, sendErrorText } from "./sends.ts";
 
 function setup() {
   const db = new Map<string, string>();
@@ -85,6 +86,40 @@ test("queued and existing sends retain unconfirmed commands, isolate targets and
   assert.equal(new Set(sent).size, 6);
   await journal().recover(peer("succeeded"), "new:", { ...draft, text: "newer" }, assert.fail);
 });
+test("resource rejections identify the file or resource without confirming the draft", async () => {
+  const { db, journal, draft, start, peer, sessionId } = setup();
+  const zh = createTranslator("zh-CN");
+  const en = createTranslator("en-US");
+  const resourceId = newId("res");
+  const input = { text: draft.text };
+  const commands: SendCommand[] = [
+    start,
+    { method: "turn/start", params: { sessionId, input } },
+    { method: "turn/enqueue", params: { sessionId, ...input, mode: "queue" } },
+  ];
+  for (const command of commands) {
+    const key = command.method === "session/start" ? "new:" : sessionId;
+    const error = new RpcError(-32000, "internal", {
+      code: "resource.read_failed",
+      details: { resourceId, filename: "文档.txt" },
+    });
+    await assert.rejects(journal().send(peer(null, error), key, draft, command, assert.fail), (caught) => {
+      assert.match(sendErrorText(caught, zh), /无法读取资源“文档.txt”/);
+      assert.match(sendErrorText(caught, en), /Could not read resource “文档.txt”/);
+      return true;
+    });
+    assert.equal(db.size, 0);
+  }
+  const missing = new RpcError(-32000, "internal", {
+    code: "resource.not_found",
+    details: { resourceId, filename: null },
+  });
+  assert.equal(sendErrorText(missing, zh), zh("chat.resourceNotFound", { name: resourceId }));
+  assert.equal(sendErrorText(missing, en), en("chat.resourceNotFound", { name: resourceId }));
+  assert.equal(sendErrorText(new SendUnconfirmed(), en), en("chat.sendUnconfirmed"));
+  assert.equal(sendErrorText(new Error("other"), zh), "other");
+});
+
 test("a successful receipt on timeout confirms the message only once", async () => {
   const { journal, sent, sessionId, draft, peer, db } = setup();
   let delivered = 0;

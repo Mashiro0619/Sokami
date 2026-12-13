@@ -1,6 +1,7 @@
 package com.mashiro.sokami.remote
 
 import com.mashiro.sokami.core.ApprovalDecision
+import com.mashiro.sokami.core.AttachmentUnavailable
 import com.mashiro.sokami.core.AuthFailureReason
 import com.mashiro.sokami.core.BackendKind
 import com.mashiro.sokami.core.BackendUiState
@@ -456,6 +457,8 @@ class RemoteDesktopBackend(
     } catch (ce: CancellationException) {
         throw ce
     } catch (e: HistoryEntryTooLarge) {
+        Result.failure(e)
+    } catch (e: AttachmentUnavailable) {
         Result.failure(e)
     } catch (e: Exception) {
         val msg = (e as? RemoteRpcException)?.errorDataCode?.let(formatRpcError)

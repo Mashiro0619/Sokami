@@ -127,7 +127,8 @@ async function hydrateReplayProjection(
     if (evt.seq <= windowFloorSeq) continue;
     if (evt.type === "user.message" && evt.body.attachments !== undefined) {
       for (const att of evt.body.attachments) {
-        if (att.kind === "image") imageIds.add(att.resourceId);
+        if (att.kind === "image" && !evt.body.missingResourceIds?.includes(att.resourceId))
+          imageIds.add(att.resourceId);
       }
     }
   }

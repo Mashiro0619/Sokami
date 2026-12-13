@@ -6,7 +6,7 @@
 // - Draft attachments persistence & `session/fork` resource cloning
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -515,15 +515,89 @@ test("missing input for a historical retry or edit does not create an empty bran
   assert.ok(blob);
   rmSync(blob);
   const count = models.requests.length;
-  assert.throws(() => ctx.sessions.retryTurn(session.id, first), { code: "resource.not_found" });
-  await assert.rejects(ctx.sessions.replayTurnAsync(session.id, first, {}, { text: "edited" }), {
-    code: "resource.not_found",
-  });
+  const failure = { code: "resource.not_found", details: { resourceId: meta.id, filename: "note.txt" } };
+  assert.throws(() => ctx.sessions.retryTurn(session.id, first), failure);
+  ctx.storage.prepare("DELETE FROM resources_resource WHERE id=?").run(meta.id);
+  await assert.rejects(ctx.sessions.replayTurnAsync(session.id, first, {}, { text: "edited" }), failure);
+  assert.throws(() => ctx.sessions.startTurn(session.id, { text: "new", attachments: [attachment] }), failure);
   assert.deepEqual(
     ctx.sessions.list().map((s) => s.id),
     [session.id],
   );
   assert.equal(models.requests.length, count);
+});
+
+test("forks snapshot only missing historical references, retaining attachments and inline content", async (t) => {
+  const { ctx, models, waitCompleted } = await mountEnv(t);
+  const source = ctx.sessions.create({ projectId: null, modelId: models.visionId, reasoning: "off" });
+  const image = await ctx.resources.createFromBuffer({
+    kind: "image",
+    filename: "gone.png",
+    data: TINY_PNG,
+    mimeType: "image/png",
+  });
+  const good = await ctx.resources.createFromBuffer({
+    kind: "file",
+    filename: "keep.txt",
+    data: Buffer.from("keep"),
+    mimeType: "text/plain",
+  });
+  const lost = await ctx.resources.createFromBuffer({
+    kind: "file",
+    filename: "gone.txt",
+    data: Buffer.from("missing"),
+    mimeType: "text/plain",
+  });
+  const attachments: UserAttachment[] = [image, good, lost].map((item) => ({
+    resourceId: item.id,
+    kind: item.kind === "image" ? "image" : "file",
+    filename: item.filename,
+    mimeType: item.mimeType,
+    sizeBytes: item.sizeBytes,
+  }));
+  const turn = ctx.sessions.startTurn(source.id, { text: "read", attachments });
+  const planId = newId("res");
+  ctx.sessions.recordPlanProposed(source.id, turn, {
+    planId: newId("apr"),
+    title: "Plan",
+    markdown: "retained plan",
+    resourceId: planId,
+  });
+  await waitCompleted(source.id);
+  const path = ctx.resources.getBlobPath(image.id);
+  assert.ok(path);
+  rmSync(path);
+  ctx.storage.prepare("DELETE FROM resources_resource WHERE id=?").run(lost.id);
+  const original = structuredClone(ctx.sessions.getEvents(source.id));
+  // Unexpected file types are storage failures, not missing-resource placeholders.
+  mkdirSync(path);
+  assert.throws(() => ctx.sessions.fork(source.id, turn, "after"), { code: "resource.read_failed" });
+  assert.equal(ctx.sessions.list().length, 1);
+  rmdirSync(path);
+  const forked = ctx.sessions.fork(source.id, turn, "after");
+  const items = ctx.sessions.subscribe("test" as never, forked.id).turns[0]?.items;
+  const user = items?.find((item) => item.type === "userMessage");
+  assert.deepEqual(user?.attachments, attachments);
+  assert.deepEqual(user?.missingResourceIds, [image.id, lost.id]);
+  const plan = items?.find((item) => item.type === "planProposal");
+  assert.equal(plan?.markdown, "retained plan");
+  assert.deepEqual(plan?.missingResourceIds, [planId]);
+  assert.deepEqual(ctx.sessions.getEvents(source.id), original);
+  assert.ok(ctx.resources.isOwnedBySession(good.id, forked.id));
+  assert.ok(ctx.resources.isOwnedBySession(image.id, forked.id));
+  // Even if the file reappears later, this branch replays its recorded omission.
+  writeFileSync(path, TINY_PNG);
+  ctx.sessions.startTurn(forked.id, { text: "continue" });
+  await waitCompleted(forked.id);
+  const prompt = models.requests.at(-1)?.messages.find((m) => m.role === "user");
+  assert.ok(prompt?.role === "user");
+  assert.match(prompt.text, /gone.png.*unavailable/);
+  assert.match(prompt.text, /gone.txt.*unavailable/);
+  assert.ok(prompt.text.includes(good.id) && !prompt.text.includes(lost.id));
+  assert.equal(prompt.images, undefined);
+  const fresh = ctx.sessions.fork(forked.id, turn, "after");
+  const copied = ctx.sessions.getEvents(fresh.id).find((e) => e.type === "user.message");
+  assert.deepEqual(copied?.body.missingResourceIds, [lost.id]);
 });
 
 test("P0-2 & P1-3: fork shares exact ResourceIds across source deletion, preserves before-fork draft attachments, and attaches unattached uploads", async (t) => {

@@ -135,6 +135,8 @@ export interface UserMessageItem {
   completedAt: number;
   text: string;
   attachments?: UserAttachment[];
+  /** Historical snapshot of unavailable resources when this branch was created. */
+  missingResourceIds?: ResourceId[];
   delivery?: UserMessageDelivery;
 }
 
@@ -215,6 +217,8 @@ export interface ToolCallItem {
   isError?: boolean;
   truncated?: boolean;
   resourceIds?: ResourceId[];
+  /** Historical snapshot of unavailable resources when this branch was created. */
+  missingResourceIds?: ResourceId[];
   details?: JsonObject;
   durationMs?: number;
 }
@@ -228,6 +232,8 @@ export interface PlanProposalItem {
   title: string;
   markdown: string;
   resourceId: ResourceId | null;
+  /** Historical snapshot of unavailable resources when this branch was created. */
+  missingResourceIds?: ResourceId[];
   status: PlanProposalStatus;
   feedback?: string;
   startedAt: number;

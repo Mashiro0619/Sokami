@@ -323,6 +323,21 @@ class UiPhase6UnitTest {
     }
 
     @Test
+    fun missingForkResourcesRemainVisibleAndDoNotPermanentlyBlockReplay() {
+        val tool = ConversationItem.ToolCall(
+            id = "read", stepId = "s", callId = "call", toolName = "read",
+            status = ToolCallStatus.COMPLETED, startedAt = 1,
+        )
+        val user = ConversationItem.UserMessage("u", 1, 1, "input", missingResourceIds = setOf("picture"))
+        val missing = tool.copy(id = "lost", missingResourceIds = setOf("file"))
+        val turn = TurnEntry(Turn("t", TurnStatus.COMPLETED, startedAt = 1), listOf(user, tool, missing))
+        val segments = groupTurnSegments(listOf(turn))
+        assertTrue(segments.any { it is TimelineSegment.Trace })
+        assertTrue(segments.any { it is TimelineSegment.SingleItem && it.item == missing })
+        assertTrue(listOf(turn).canReplayAt(0))
+    }
+
+    @Test
     fun interruptedTurnsOnlyAttributeAnExplicitUserStopToTheUser() {
         assertEquals(R.string.turn_interrupted_schedule_timeout, InterruptReason.SCHEDULE_TIMEOUT.interruptionLabel(BackendKind.REMOTE))
         assertEquals(R.string.turn_interrupted_user, InterruptReason.USER.interruptionLabel(BackendKind.REMOTE))

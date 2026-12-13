@@ -84,6 +84,13 @@ export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"conversation
   "conversation.history.retry": "Retry",
   "conversation.history.reading": "Loading…",
   "conversation.history.pageFailed": "Could not load history",
+  "conversation.error.attachmentUnavailable":
+    "Could not read “{name}”. Restore or remove the attachment before sending.",
+  "conversation.error.attachmentReadFailed": "Could not read an attachment. Check the files and try again.",
+  "conversation.history.unavailableOutputs":
+    "Tool or plan resources unavailable at the time of the fork: {count}. Recorded content is still readable.",
+  "conversation.history.unavailableAttachments": "Attachments unavailable at the time of the fork: {count}",
+  "conversation.history.unavailableNames": "Unavailable at the time of the fork: {names}",
   "conversation.history.preview": "Preview · {bytes} bytes in the full item",
   "conversation.history.loadItem": "Load full item",
   "conversation.history.itemFailed": "Could not load the item. Try again.",

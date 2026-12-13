@@ -3,7 +3,7 @@
 import { type Context, Service } from "@deepseek-ai/cordis";
 import type { ResourceId, SessionId } from "@sokami/contracts";
 import type { ImageVariantLimits, ImageVariantResult, ResourceMeta } from "./protocol.ts";
-import type { CreateBufferInput, CreateFileInput, ResourceStore } from "./store.ts";
+import type { CreateBufferInput, CreateFileInput, ResourceInput, ResourceStore } from "./store.ts";
 
 /** `ctx.resources`: content-addressed blob storage and image variant caching shared across Host plugins. */
 export class ResourceService extends Service {
@@ -18,8 +18,8 @@ export class ResourceService extends Service {
     };
   }
 
-  assertAvailable(ids: readonly ResourceId[]): void {
-    this.store.assertAvailable(ids);
+  assertAvailable(inputs: readonly ResourceInput[]): void {
+    this.store.assertAvailable(inputs);
   }
 
   constructor(ctx: Context, store: ResourceStore) {
@@ -74,8 +74,8 @@ export class ResourceService extends Service {
     return this.store.cloneForSession(ids, targetSessionId);
   }
 
-  attachToSession(ids: readonly ResourceId[], sessionId: SessionId): void {
-    this.store.attachToSession(ids, sessionId);
+  attachToSession(inputs: readonly ResourceInput[], sessionId: SessionId): void {
+    this.store.attachToSession(inputs, sessionId);
   }
 
   delete(id: ResourceId): Promise<boolean> {

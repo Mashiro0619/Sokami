@@ -550,7 +550,7 @@ export function Composer(props: ComposerProps) {
           <Alert variant="destructive">
             <CircleAlert aria-hidden="true" />
             <AlertDescription className="flex flex-col items-start gap-1">
-              <span>{t(error.message)}</span>
+              <span>{t(error.message, error.params)}</span>
               {error.details === null ? null : <Details className="w-full" text={error.details} />}
             </AlertDescription>
             <AlertAction>

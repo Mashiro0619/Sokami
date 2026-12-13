@@ -61,11 +61,12 @@ internal object AttachmentBitmapPool {
     suspend fun getOrLoadDataUrl(
         cacheKey: String,
         maxDimPx: Int,
+        refresh: Boolean = false,
         loader: suspend () -> Result<String>,
     ): ImageBitmap? {
-        get(cacheKey)?.let { return it }
+        if (!refresh) get(cacheKey)?.let { return it }
         return withContext(Dispatchers.IO) {
-            get(cacheKey)?.let { return@withContext it }
+            if (!refresh) get(cacheKey)?.let { return@withContext it }
             val dataUrl = loader().getOrNull() ?: return@withContext null
             val b64 = dataUrl.substringAfter("base64,", "")
             if (b64.isEmpty()) return@withContext null
@@ -104,15 +105,17 @@ internal fun rememberResourceThumbnailState(
     onLoadDataUrl: suspend (String) -> Result<String>,
 ): State<ResourceImageLoadState> {
     val cacheKey = "res:${resourceId}:${maxDimPx}"
-    val cached = AttachmentBitmapPool.get(cacheKey)
+    // A user-requested check must reach the Host, even if the source branch previously cached an image.
+    val refresh = retryKey > 0
+    val cached = if (refresh) null else AttachmentBitmapPool.get(cacheKey)
     val initial: ResourceImageLoadState = cached?.let { ResourceImageLoadState.Ready(it) } ?: ResourceImageLoadState.Loading
     return produceState(initialValue = initial, cacheKey, resourceId, retryKey) {
-        val hit = AttachmentBitmapPool.get(cacheKey)
+        val hit = if (refresh) null else AttachmentBitmapPool.get(cacheKey)
         if (hit != null) {
             value = ResourceImageLoadState.Ready(hit)
         } else {
             value = ResourceImageLoadState.Loading
-            val loaded = AttachmentBitmapPool.getOrLoadDataUrl(cacheKey, maxDimPx) { onLoadDataUrl(resourceId) }
+            val loaded = AttachmentBitmapPool.getOrLoadDataUrl(cacheKey, maxDimPx, refresh) { onLoadDataUrl(resourceId) }
             value = if (loaded != null) ResourceImageLoadState.Ready(loaded) else ResourceImageLoadState.Failed
         }
     }

@@ -104,6 +104,11 @@
     <string name="delivery_steer">Steer</string>
     <string name="delivery_queue">Queued</string>
     <string name="user_attachments_count">%1$d attachment(s)</string>
+    <plurals name="fork_resources_unavailable">
+        <item quantity="one">%1$d resource was unavailable when this session was forked</item>
+        <item quantity="other">%1$d resources were unavailable when this session was forked</item>
+    </plurals>
+    <string name="fork_check_image">Check image again</string>
     <string name="attachment_range_loading">Checking input…</string>
     <string name="at_mention_retry">Could not search the workspace. Retry</string>
     <string name="at_mention_more">Show more files</string>

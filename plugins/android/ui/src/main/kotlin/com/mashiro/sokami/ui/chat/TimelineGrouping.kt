@@ -209,7 +209,8 @@ private fun hasLeadingThinkingBeforeText(item: ConversationItem): Boolean {
 }
 
 private fun isTraceCandidate(item: ConversationItem): Boolean = when (item) {
-    is ConversationItem.ToolCall -> item.toolName !in STANDALONE_TOOLS
+    // A historical resource warning must remain visible even when adjacent tool calls collapse.
+    is ConversationItem.ToolCall -> item.missingResourceIds.isEmpty() && item.toolName !in STANDALONE_TOOLS
     is ConversationItem.AssistantMessage -> isThinkingOnlyAssistant(item)
     else -> false
 }

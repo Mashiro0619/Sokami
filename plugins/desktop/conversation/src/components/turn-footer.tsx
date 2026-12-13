@@ -247,7 +247,7 @@ function TurnUsagePopover({ usage, t }: { usage: TurnUsageSummary; t: Translate 
 function OperationError({ error, t }: { error: ShownError; t: Translate }) {
   return (
     <div>
-      <RowError className="mt-0">{t(error.message)}</RowError>
+      <RowError className="mt-0">{t(error.message, error.params)}</RowError>
       {error.details === null ? null : <Details className="mt-1" text={error.details} />}
     </div>
   );

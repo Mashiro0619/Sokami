@@ -1,7 +1,7 @@
 // Content-addressed blob store backed by SQLite metadata, many-to-many session refs, and atomic filesystem writes.
 
 import { randomBytes } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, type Stats } from "node:fs";
 import { mkdir, open, readdir, readFile, rename, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join, normalize, parse, sep, win32 } from "node:path";
 import {
@@ -58,6 +58,9 @@ export interface CreateFileInput {
   enforceBoundary?: boolean;
 }
 
+/** A message can still name a missing attachment after its resource metadata has been lost. */
+export type ResourceInput = ResourceId | { readonly resourceId: ResourceId; readonly filename: string | null };
+
 export interface ResourceStore {
   createFromBuffer(input: CreateBufferInput): Promise<ResourceMeta>;
   createFromFile(input: CreateFileInput): Promise<ResourceMeta>;
@@ -76,9 +79,10 @@ export interface ResourceStore {
     id: ResourceId,
     maxDimension?: number,
   ): Promise<{ dataUrl: string; width: number | null; height: number | null; mimeType: string }>;
+  /** Retain all existing metadata, including missing blobs. The result contains only available resources. */
   cloneForSession(ids: readonly ResourceId[], targetSessionId: SessionId): Map<ResourceId, ResourceMeta>;
-  assertAvailable(ids: readonly ResourceId[]): void;
-  attachToSession(ids: readonly ResourceId[], sessionId: SessionId): void;
+  assertAvailable(inputs: readonly ResourceInput[]): void;
+  attachToSession(inputs: readonly ResourceInput[], sessionId: SessionId): void;
   delete(id: ResourceId): Promise<boolean>;
   deleteForSession(sessionId: SessionId, pending?: ReadonlySet<string>): Promise<number>;
   gcOrphans(
@@ -418,6 +422,25 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
       throw new SokamiError(ResourceErrorCode.notFound, "Resource does not exist", { details: { resourceId: id } });
     }
     return decodeMeta(row);
+  }
+
+  // Only absence is recoverable as a historical placeholder. Surface permission, I/O and integrity failures.
+  function blobPresent(meta: ResourceMeta, filename = meta.filename) {
+    let file: Stats | undefined;
+    try {
+      file = lstatSync(blobPath(meta.sha256), { throwIfNoEntry: false });
+    } catch (cause) {
+      throw new SokamiError(ResourceErrorCode.readFailed, "Could not inspect the resource file", {
+        cause,
+        details: { resourceId: meta.id, filename },
+      });
+    }
+    if (!file) return false;
+    if (!file.isFile() || file.size !== meta.sizeBytes)
+      throw new SokamiError(ResourceErrorCode.readFailed, "Unexpected resource file type or size", {
+        details: { resourceId: meta.id, filename },
+      });
+    return true;
   }
 
   /** Decrements ref_count in SQLite and returns candidate blob/variant hashes that hit zero references. */
@@ -862,10 +885,10 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
     cloneForSession(ids, targetSessionId) {
       const mapping = new Map<ResourceId, ResourceMeta>();
       if (ids.length === 0) return mapping;
+      const present = new Map<string, boolean>();
       const createdAt = now();
       storage.transaction(() => {
-        for (const sourceId of ids) {
-          if (mapping.has(sourceId)) continue;
+        for (const sourceId of new Set(ids)) {
           const source = this.get(sourceId);
           if (source === undefined) continue;
           // Many-to-many session ref: shares the exact same `ResourceId` so verbatim copied fork events stay valid
@@ -874,28 +897,37 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
           if (source.sessionId === null) {
             stmtAttachSession.run(targetSessionId, sourceId);
           }
-          mapping.set(sourceId, { ...source, sessionId: targetSessionId });
+          const available = present.get(source.sha256) ?? blobPresent(source);
+          present.set(source.sha256, available);
+          if (available) mapping.set(sourceId, { ...source, sessionId: targetSessionId });
         }
       });
       return mapping;
     },
 
-    assertAvailable(ids) {
-      for (const id of ids) {
-        const meta = requireMeta(id);
-        if (!existsSync(blobPath(meta.sha256)))
-          throw new SokamiError(ResourceErrorCode.notFound, "Attachment file is unavailable", {
-            details: { resourceId: id, filename: meta.filename },
-          });
+    assertAvailable(inputs) {
+      for (const input of inputs) {
+        const id = typeof input === "string" ? input : input.resourceId;
+        const meta = this.get(id);
+        const filename = meta?.filename ?? (typeof input === "string" ? null : input.filename);
+        if (!meta || !blobPresent(meta, filename))
+          throw new SokamiError(
+            ResourceErrorCode.notFound,
+            meta ? "Attachment file is unavailable" : "Resource does not exist",
+            {
+              details: { resourceId: id, filename },
+            },
+          );
       }
     },
 
-    attachToSession(ids, sessionId) {
-      if (ids.length === 0) return;
+    attachToSession(inputs, sessionId) {
+      if (inputs.length === 0) return;
       const createdAt = now();
       storage.transaction(() => {
-        this.assertAvailable(ids);
-        for (const id of ids) {
+        this.assertAvailable(inputs);
+        for (const input of inputs) {
+          const id = typeof input === "string" ? input : input.resourceId;
           stmtAttachSession.run(sessionId, id);
           stmtInsertSessionRef.run(id, sessionId, createdAt);
         }

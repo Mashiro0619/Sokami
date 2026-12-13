@@ -49,6 +49,25 @@ const OK: ResolvedSelection = {
   reasoning: "off",
 };
 
+test("a missing attachment identifies the original file even when metadata is gone", () => {
+  for (const report of [sendError]) {
+    for (const code of ["resource.not_found", "resource.read_failed"]) {
+      const named = new RpcError(RPC_CODE.application, "cannot read", {
+        code,
+        details: { resourceId: "resource-id", filename: "修订稿.txt" },
+      });
+      assert.equal(report(named).message, "composer.error.attachmentUnavailable");
+      assert.deepEqual(report(named).params, { name: "修订稿.txt" });
+      const unknown = new RpcError(RPC_CODE.application, "cannot read", {
+        code,
+        details: { resourceId: "resource-id", filename: null },
+      });
+      assert.deepEqual(report(unknown).params, { name: "resource-id" });
+      assert.equal(report(failure(code)).message, "composer.error.attachmentReadFailed");
+    }
+  }
+});
+
 function failure(code: string): RpcError {
   return new RpcError(RPC_CODE.application, `failed with ${code}`, { code });
 }

@@ -268,6 +268,9 @@ object RemoteProtocolCodec {
         val type = obj.str("type") ?: "unknown"
         val id = obj.str("id") ?: "unknown_${unknownSeq.incrementAndGet()}"
         val startedAt = obj.lng("startedAt") ?: 0L
+        val missing = obj.arr("missingResourceIds")?.mapNotNullTo(linkedSetOf()) { value ->
+            (value as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.takeIf { it.isNotBlank() }
+        }.orEmpty()
         obj.obj("deferred")?.let { ref ->
             val preview = obj.str("text") ?: obj.str("outputPreview") ?: obj.str("outputText") ?: obj.str("markdown")
                 ?: obj.str("title") ?: obj.arr("blocks")?.firstNotNullOfOrNull { (it as? JsonObject)?.str("text") }
@@ -275,6 +278,7 @@ object RemoteProtocolCodec {
             return ConversationItem.Deferred(
                 id, startedAt, type, preview.orEmpty().take(1024), requireNotNull(ref.lng("version")),
                 requireNotNull(ref.lng("bytes")).also { require(it > 0L) },
+                missingResourceIds = missing,
             )
         }
         return when (type) {
@@ -287,7 +291,11 @@ object RemoteProtocolCodec {
                     val kindStr = ao.str("kind")
                     UserAttachmentRef(
                         id = resId ?: "${id}_att_$idx",
-                        filename = ao.str("filename") ?: if (kindStr == "image") "image.png" else "attachment",
+                        filename = ao.str("filename") ?: when {
+                            resId in missing -> ""
+                            kindStr == "image" -> "image.png"
+                            else -> "attachment"
+                        },
                         mimeType = mime,
                         sizeBytes = ao.int("sizeBytes") ?: 0,
                         resourceId = resId,
@@ -302,6 +310,7 @@ object RemoteProtocolCodec {
                     delivery = UserMessageDelivery.fromWire(obj.str("delivery")),
                     attachmentCount = maxOf(rawAtts?.size ?: 0, refs.size),
                     attachmentRefs = refs,
+                    missingResourceIds = missing,
                 )
             }
             "assistantMessage" -> {
@@ -382,6 +391,7 @@ object RemoteProtocolCodec {
                     isError = obj.bool("isError") ?: false,
                     truncated = obj.bool("truncated") ?: false,
                     durationMs = obj.lng("durationMs"),
+                    missingResourceIds = missing,
                 )
             }
             "planProposal" -> ConversationItem.PlanProposal(
@@ -393,6 +403,7 @@ object RemoteProtocolCodec {
                 feedback = obj.str("feedback"),
                 startedAt = startedAt,
                 completedAt = obj.lng("completedAt"),
+                missingResourceIds = missing,
             )
             "executorMessage" -> ConversationItem.ExecutorMessage(
                 id = id,

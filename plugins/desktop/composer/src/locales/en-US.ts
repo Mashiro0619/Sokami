@@ -106,6 +106,8 @@ export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"composer"> =
   "composer.error.compactionRunning": "Context compaction is in progress. Please wait until it finishes.",
   "composer.error.sessionNotFound": "This session no longer exists.",
   "composer.error.projectNotFound": "This project no longer exists. Pick another project or clear it.",
+  "composer.error.attachmentUnavailable": "Could not read “{name}”. Restore or remove the attachment before sending.",
+  "composer.error.attachmentReadFailed": "Could not read an attachment. Check the files and try again.",
   "composer.error.modelUnavailable": "Selected model no longer exists. Choose another model.",
   "composer.error.protocolUnsupported": "Selected model does not support this protocol.",
   "composer.error.reasoningUnsupported": "Selected model does not support this reasoning level.",

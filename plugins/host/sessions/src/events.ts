@@ -139,7 +139,13 @@ export type NewEvent =
   | {
       type: "user.message";
       turnId: TurnId;
-      body: { itemId: ItemId; text: string; attachments?: UserAttachment[]; delivery?: UserMessageDelivery };
+      body: {
+        itemId: ItemId;
+        text: string;
+        attachments?: UserAttachment[];
+        delivery?: UserMessageDelivery;
+        missingResourceIds?: ResourceId[];
+      };
     }
   | { type: "context.message"; turnId: TurnId | null; body: { itemId: ItemId; source: string; text: string } }
   | { type: "tools.declared"; turnId: TurnId | null; body: { tools: ModelToolDefinition[] } }
@@ -173,6 +179,7 @@ export type NewEvent =
         isError: boolean;
         truncated?: boolean;
         resourceIds?: ResourceId[];
+        missingResourceIds?: ResourceId[];
         outputRef?: { resourceId: ResourceId; handleId: string; sha256: string };
         details?: JsonObject;
         durationMs: number;
@@ -234,6 +241,7 @@ export type NewEvent =
         title: string;
         markdown: string;
         resourceId: ResourceId | null;
+        missingResourceIds?: ResourceId[];
       };
     }
   | {
@@ -681,6 +689,7 @@ const eventSchema: z.ZodType<NewEvent> = z.discriminatedUnion("type", [
       itemId,
       text: z.string(),
       attachments: z.array(userAttachmentSchema).exactOptional(),
+      missingResourceIds: z.array(resourceId).nonempty().exactOptional(),
       delivery: z.enum(["normal", "steer", "queue"]).exactOptional(),
     }),
   }),
@@ -765,6 +774,7 @@ const eventSchema: z.ZodType<NewEvent> = z.discriminatedUnion("type", [
       isError: z.boolean(),
       truncated: z.boolean().exactOptional(),
       resourceIds: z.array(resourceId).exactOptional(),
+      missingResourceIds: z.array(resourceId).nonempty().exactOptional(),
       outputRef: z
         .strictObject({
           resourceId,
@@ -836,6 +846,7 @@ const eventSchema: z.ZodType<NewEvent> = z.discriminatedUnion("type", [
       title: z.string(),
       markdown: z.string(),
       resourceId: resourceId.nullable(),
+      missingResourceIds: z.array(resourceId).nonempty().exactOptional(),
     }),
   }),
   z.strictObject({

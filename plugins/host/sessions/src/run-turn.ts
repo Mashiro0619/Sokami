@@ -1066,7 +1066,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       if (evt.turnId !== null && superseded.has(evt.turnId)) continue;
       if (evt.type === "user.message" && evt.body.attachments !== undefined) {
         for (const att of evt.body.attachments) {
-          if (att.kind === "image") ids.push(att.resourceId);
+          if (att.kind === "image" && !evt.body.missingResourceIds?.includes(att.resourceId)) ids.push(att.resourceId);
         }
       }
     }
@@ -1311,11 +1311,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     const appendTurnStart = (
       append: Parameters<SessionStore["write"]>[2] extends (a: infer A) => unknown ? A : never,
     ) => {
-      if (attachments?.length)
-        resources?.attachToSession(
-          attachments.map((a) => a.resourceId),
-          sessionId,
-        );
+      if (attachments?.length) resources?.attachToSession(attachments, sessionId);
       if (initialSnapshot !== undefined) {
         append({ type: "system.snapshot", turnId: null, body: initialSnapshot });
       }
@@ -2060,10 +2056,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
             const verdict = verdictCache.get(queuedMessageVersionKey(msg));
             if (verdict === undefined || verdict.blockReason !== undefined) continue;
             if (msg.attachments?.length) {
-              options.getResources?.()?.attachToSession(
-                msg.attachments.map((a) => a.resourceId),
-                entry.sessionId,
-              );
+              options.getResources?.()?.attachToSession(msg.attachments, entry.sessionId);
             }
             const snapshots = extractSessionMentions(msg.text, entry.sessionId);
             for (const snap of snapshots) {
