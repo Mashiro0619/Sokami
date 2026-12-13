@@ -87,6 +87,38 @@ function makeHarness(maxReadBytes?: number) {
   };
 }
 
+test("windows share a directory budget, evictions are reported and released slots can be reclaimed", async () => {
+  const h = makeHarness();
+  const revoked: string[] = [];
+  const w = createWatchManager({
+    maxDirsPerProject: 3,
+    onChanged: () => {},
+    onFailed: ({ relPath }) => revoked.push(relPath),
+    logWarn: () => {},
+  });
+  const watch = (owner: string, ...names: string[]) =>
+    w.watch(
+      h.projectId,
+      h.projectDir,
+      names.map((relPath) => ({ relPath, absPath: join(h.projectDir, relPath) })),
+      undefined,
+      owner,
+    );
+  try {
+    for (const name of ["tree", "editor", "extra"]) mkdirSync(join(h.projectDir, name));
+    assert.deepEqual(await watch("a", "src", "tree", ""), ["src", "tree", ""]);
+    assert.deepEqual(await watch("b", "editor", "extra", ""), ["editor", ""]);
+    assert.deepEqual(revoked, ["tree"]);
+    assert.deepEqual(await w.unwatch(h.projectId, [], undefined, "a"), ["src", ""]);
+    assert.deepEqual(await watch("c", "src", ""), ["src", ""]);
+    await w.disconnect("b");
+    assert.deepEqual(await watch("a", "src", "tree", ""), ["src", "tree", ""]);
+  } finally {
+    await w.dispose();
+    await h.cleanup();
+  }
+});
+
 test("shared directory watches survive a different window releasing, reconnecting and disconnecting", async () => {
   const h = makeHarness();
   const emitted: string[] = [];

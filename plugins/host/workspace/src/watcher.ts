@@ -106,7 +106,43 @@ export function createWatchManager(options: WatchManagerOptions) {
     state.timer.unref?.();
   }
 
-  // One physical watcher per directory. Replacing one connection's interest cannot evict another's.
+  // Allocate by priority rank across windows. Never leave clients believing an evicted
+  // watch is live, or silently re-admit it later without a new acknowledgement.
+  function shareBudget(state: ProjectWatchState) {
+    const retained = new Set<string>();
+    const requests = Array.from(state.requested.values(), (paths) => {
+      if (paths.has("")) retained.add("");
+      return [...paths].filter((path) => path !== "");
+    });
+    for (let rank = 0; rank < maxDirs && retained.size < maxDirs; rank++) {
+      let more = false;
+      for (const paths of requests) {
+        const path = paths[rank];
+        if (path === undefined) continue;
+        more = true;
+        retained.add(path);
+        if (retained.size >= maxDirs) break;
+      }
+      if (!more) break;
+    }
+    const revoked = new Set<string>();
+    for (const [owner, paths] of state.requested) {
+      for (const key of paths) {
+        if (retained.has(key)) continue;
+        paths.delete(key);
+        if (state.watchers.has(key)) revoked.add(key);
+      }
+      if (!paths.size) state.requested.delete(owner);
+    }
+    for (const relPath of revoked)
+      options.onFailed?.({
+        projectId: state.projectId,
+        ...(state.sessionId ? { sessionId: state.sessionId } : {}),
+        relPath,
+      });
+  }
+
+  // One physical subscription per admitted directory, shared by all interested windows.
   function releaseUnused(state: ProjectWatchState): Promise<void> {
     const retained = new Set<string>();
     for (const requested of state.requested.values()) for (const path of requested) retained.add(path);
@@ -192,9 +228,11 @@ export function createWatchManager(options: WatchManagerOptions) {
     const desired = new Set(wanted.keys());
     if (desired.size) state.requested.set(owner, desired);
     else state.requested.delete(owner);
+    shareBudget(state);
     const releasing = releaseUnused(state);
     const accepted = await Promise.all(
       Array.from(wanted, async ([key, path]) => {
+        if (!desired.has(key)) return undefined;
         let watch = state.watchers.get(key);
         if (!watch) {
           watch = subscribe(state, key, path);
@@ -205,7 +243,7 @@ export function createWatchManager(options: WatchManagerOptions) {
     );
     await releasing;
     if (projects.get(scopeKey) !== state || state.requested.get(owner) !== desired) return [];
-    return accepted.filter((key): key is string => key !== undefined);
+    return accepted.filter((key): key is string => key !== undefined && desired.has(key) && state.watchers.has(key));
   }
 
   async function unwatch(
