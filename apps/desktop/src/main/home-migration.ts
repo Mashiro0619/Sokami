@@ -225,13 +225,17 @@ async function digest(path: string) {
   return hash.digest("hex");
 }
 
-async function copyLink(src: string, dst: string, link: string, context: CopyContext) {
+function mappedLink(src: string, link: string, context: Pick<CopyContext, "source" | "target">) {
   const absolute = resolve(dirname(src), link);
   const internal =
     normalizeHomePath(absolute) === normalizeHomePath(context.source) ||
     isStrictSubpath(context.source, absolute, process.platform);
   const resolved = internal ? join(context.target, relative(context.source, absolute)) : absolute;
-  const mapped = !isAbsolute(link) && internal ? link : resolved;
+  return { resolved, mapped: !isAbsolute(link) && internal ? link : resolved };
+}
+
+async function copyLink(src: string, dst: string, link: string, context: CopyContext) {
+  const { resolved, mapped } = mappedLink(src, link, context);
   const isDirectory =
     process.platform === "win32" &&
     (await stat(src).then(
@@ -246,7 +250,7 @@ async function copyLink(src: string, dst: string, link: string, context: CopyCon
   else await symlink(mapped, dst, "file");
 }
 
-type VerifiedEntry = { path: string; version: string };
+type VerifiedEntry = { path: string; version: string; targetVersion?: string };
 
 function entryVersion(stat: BigIntStats): string {
   // Removing the verified children changes directory timestamps, but not directory identity.
@@ -272,11 +276,37 @@ async function fingerprint(
       const from = join(root, path);
       const version = check ? entryVersion(lstatSync(from, { bigint: true })) : undefined;
       const dest = copy ? join(copy.staging, path) : undefined;
-      let sourceDigest: string | undefined;
+      // Only the contents of these runtime files can change during a healthy boot.
+      // A replacement link or directory is never an ordinary runtime update.
+      const normalized = path.replaceAll("\\", "/");
+      const mutable =
+        entry.isFile() &&
+        (normalized.startsWith("logs/") ||
+          normalized === "window-state.json" ||
+          /^data\/(?:sokami|search-index)\.db(?:-wal|-shm)?$/.test(normalized));
+      const target = check?.target ? join(check.target, path) : undefined;
+      let targetVersion: string | undefined;
+      if (target) {
+        const type = lstatSync(target, { bigint: true, throwIfNoEntry: false });
+        if (
+          (!type && !mutable) ||
+          (type &&
+            (type.isSymbolicLink() !== entry.isSymbolicLink() ||
+              type.isDirectory() !== entry.isDirectory() ||
+              type.isFile() !== entry.isFile()))
+        )
+          throw homeChangeError("verify_failed", path);
+        if (type && !mutable) targetVersion = entryVersion(type);
+      }
       hash.update(JSON.stringify(path));
       if (entry.isSymbolicLink()) {
         const link = await readlink(from);
         hash.update(JSON.stringify(["link", link]));
+        if (target && check?.target) {
+          const expected = mappedLink(from, link, { source: root, target: check.target }).resolved;
+          const actual = resolve(dirname(target), await readlink(target));
+          if (normalizeHomePath(actual) !== normalizeHomePath(expected)) throw homeChangeError("verify_failed", path);
+        }
         if (copy && dest) {
           await copyLink(from, dest, link, copy);
         }
@@ -284,7 +314,8 @@ async function fingerprint(
         hash.update("dir");
         await visit(path);
       } else if (entry.isFile()) {
-        sourceDigest = await digest(from);
+        const sourceDigest = await digest(from);
+        if (target && !mutable && (await digest(target)) !== sourceDigest) throw homeChangeError("verify_failed", path);
         hash.update(sourceDigest);
         if (dest) {
           await copyFile(from, dest, constants.COPYFILE_EXCL);
@@ -293,25 +324,7 @@ async function fingerprint(
       } else throw homeChangeError("verify_failed", path);
       if (copy && dest) copy.versions.set(path, entryVersion(lstatSync(dest, { bigint: true })));
       if (check && version !== undefined) {
-        // A healthy launch updates logs, window state and open databases. Other copied files must still be intact.
-        const normalized = path.replaceAll("\\", "/");
-        if (
-          check.target !== undefined &&
-          !normalized.startsWith("logs/") &&
-          normalized !== "window-state.json" &&
-          !/^data\/(?:sokami|search-index)\.db(?:-wal|-shm)?$/.test(normalized)
-        ) {
-          const target = join(check.target, path);
-          const type = lstatSync(target, { throwIfNoEntry: false });
-          if (
-            !type ||
-            type.isSymbolicLink() !== entry.isSymbolicLink() ||
-            type.isDirectory() !== entry.isDirectory() ||
-            (entry.isFile() && (!type.isFile() || (await digest(target)) !== sourceDigest))
-          )
-            throw homeChangeError("verify_failed", path);
-        }
-        check.verified.push({ path, version });
+        check.verified.push({ path, version, ...(targetVersion === undefined ? {} : { targetVersion }) });
       }
     }
   };
@@ -571,8 +584,16 @@ export async function finishHomeMigration(
       )
         throw homeChangeError("verify_failed", "ownership");
       // Delete exactly the verified entries, children before parents. Never recursively delete an arbitrary root.
-      for (const { path: relativePath, version } of verified) {
+      for (const { path: relativePath, version, targetVersion } of verified) {
         const path = join(source, relativePath);
+        if (targetVersion !== undefined) {
+          const target = join(paths.root, relativePath);
+          if (
+            normalizeHomePath(realpathSync.native(dirname(target))) !== normalizeHomePath(dirname(target)) ||
+            entryVersion(lstatSync(target, { bigint: true })) !== targetVersion
+          )
+            throw homeChangeError("verify_failed", "target_changed");
+        }
         if (
           identity(source, "directory") !== proof.sourceRoot ||
           normalizeHomePath(realpathSync.native(dirname(path))) !== normalizeHomePath(dirname(path))

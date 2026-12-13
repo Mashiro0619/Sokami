@@ -11,6 +11,7 @@ import {
   rmdirSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -256,6 +257,32 @@ test("internal links move to the new home while external targets stay unchanged"
     join(options.targetHome, "data", "assets"),
   );
   assert.equal(realpathSync.native(join(options.targetHome, "data", "external")), external);
+});
+
+test("a retargeted junction cannot authorize deleting the only usable source after migration", async (t) => {
+  for (const internal of [true, false]) {
+    const { base, options, boot } = setup(t);
+    const original = internal ? join(options.sourceHome, "data", "assets") : join(base, "outside");
+    const other = join(base, "different");
+    mkdirSync(original);
+    mkdirSync(other);
+    const sourceLink = join(options.sourceHome, "data", "alias");
+    const targetLink = join(options.targetHome, "data", "alias");
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    symlinkSync(original, sourceLink, linkType);
+    await migrateHomeDirectory(options);
+    const paths = boot();
+    unlinkSync(targetLink);
+    symlinkSync(other, targetLink, linkType);
+    await assert.rejects(
+      finishHomeMigration(paths, async () => {}),
+      /verify_failed/,
+    );
+    assert.equal(realpathSync.native(sourceLink), original);
+    assert.equal(realpathSync.native(targetLink), other);
+    assert.ok(existsSync(join(options.sourceHome, "data", "sokami.db")));
+    assert.ok(existsSync(join(options.sourceHome, "credentials", "models", "crd_1")));
+  }
 });
 
 test("restarting in a partially cleaned target retains the remaining source and reports both locations once", async (t) => {
