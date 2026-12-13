@@ -10,6 +10,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,6 +21,15 @@ import afterPack from "./after-pack.ts";
 test("NSIS isolates new, legacy and registered installs and preserves additions and modified files", {
   skip: process.platform !== "win32",
 }, async (t) => {
+  // The installer inventories opaque files, including the deliberately synthetic app.asar.
+  if (process.versions.electron) {
+    const runtime = process as NodeJS.Process & { noAsar: boolean };
+    const previous = runtime.noAsar;
+    runtime.noAsar = true;
+    t.after(() => {
+      runtime.noAsar = previous;
+    });
+  }
   const base = realpathSync.native(mkdtempSync(join(tmpdir(), "sokami-install-")));
   const target = join(base, "测试 Sokami");
   const payload = join(base, "payload");
@@ -105,7 +115,7 @@ test("NSIS isolates new, legacy and registered installs and preserves additions 
   const link = join(target, "resources", "link");
   symlinkSync(other, link, "junction");
   guard("preflight", 1);
-  rmSync(link);
+  unlinkSync(link);
   const installedInventory = join(target, "resources", "sokami-install-files.json");
   writeFileSync(installedInventory, readFileSync(inventory));
   const digest = guard("record");

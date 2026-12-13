@@ -12,6 +12,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -118,7 +119,7 @@ test("links to other session data and indirect links back to the source stop bef
       }),
       { code: "session.workspace_export_failed" },
     );
-    rmSync(reference);
+    unlinkSync(reference);
   }
   assert.equal(exports, 0);
   assert.equal(readFileSync(file, "utf8"), "unique content");
@@ -162,10 +163,12 @@ test("a normal external reference survives source cleanup, but redirecting it to
       return { path };
     });
     if (redirect) {
-      rmSync(alias);
+      unlinkSync(alias);
       directoryLink(data, alias);
       await assert.rejects(removeSessionFiles(root, approved), { code: "session.workspace_changed" });
       assert.equal(readFileSync(file, "utf8"), "unique content");
+      // Break the deliberate root -> alias -> data -> root cycle before recursive fixture cleanup.
+      unlinkSync(alias);
     } else {
       await removeSessionFiles(root, approved);
       assert.equal(existsSync(root), false);
