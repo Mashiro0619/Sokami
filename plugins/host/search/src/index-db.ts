@@ -389,6 +389,11 @@ export class SearchIndexDb {
   }
 
   private prepareStatements(): void {
+    // Additive for existing indexes too. Short or sparse queries often need the
+    // substring fallback, which must not sort or scan every message body.
+    this.db.exec(
+      "CREATE INDEX IF NOT EXISTS idx_search_raw_title_order ON search_docs_raw(created_at DESC) WHERE kind = 'title'",
+    );
     // A session is hidden before its first page is changed. Startup restores the same
     // isolation from the committed per-session cursors before accepting any queries.
     this.db.exec("CREATE TEMP TABLE search_hidden(session_id TEXT PRIMARY KEY) WITHOUT ROWID");
@@ -975,7 +980,7 @@ export class SearchIndexDb {
           .filter((t) => t !== "");
         if (needles.length > 0) {
           const seenDocIds = new Set(rows.map((r) => r.doc_id));
-          const titleCandidates = this.stmtQueryTitleCandidates.all(
+          const titleCandidates = this.stmtQueryTitleCandidates.iterate(
             projectMode,
             projectMode,
             projectMode,
@@ -988,7 +993,7 @@ export class SearchIndexDb {
             targetSessionId,
             excludeTitleSession,
             excludeTitleSession,
-          ) as unknown as RawHitRow[];
+          ) as unknown as Iterable<RawHitRow>;
           for (const cand of titleCandidates) {
             if (seenDocIds.has(cand.doc_id)) continue;
             const lowerTitle = cand.title.toLowerCase();

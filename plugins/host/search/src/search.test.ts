@@ -191,6 +191,63 @@ describe("host-search", () => {
     }
   });
 
+  it("yields across empty control ranges without missing a late rewind", async () => {
+    const other = makeSummary(newId("ses"), null, "foreground66title");
+    const long = makeSummary(newId("ses"), null, "background66title");
+    const turnId = newId("trn");
+    const message = (seq: number, text: string): SessionEvent => ({
+      type: "user.message",
+      turnId,
+      seq,
+      createdAt: seq,
+      body: { itemId: newId("itm"), text },
+    });
+    const events: SessionEvent[] = [
+      message(1, "retainedtext"),
+      message(2, "discardedtext"),
+      {
+        type: "session.rewound",
+        seq: 18000,
+        turnId: null,
+        createdAt: 18000,
+        body: { fromTurnId: turnId, keepThroughSeq: 1 },
+      },
+      message(18001, "replacementtext"),
+    ];
+    const sessions = source([other, long], (id) => (id === long.id ? events : []));
+    const read = sessions.readSearchPage;
+    const service = new SearchService(new Context(), {
+      dbPath: ":memory:",
+      getSessions: () => sessions,
+      getSettings: () => undefined,
+      warn: (message) => assert.fail(message),
+    });
+    let foreground: SessionId[] | undefined;
+    let yieldedBeforeRewind = false;
+    sessions.readSearchPage = (...args) => {
+      const rows = read(...args);
+      if (args[0] === long.id && args[4]) {
+        if (args[1] === 0 && !rows.length) {
+          setImmediate(() => {
+            foreground = service.query({ query: "66" }).hits.map((hit) => hit.sessionId);
+          });
+        }
+        if (rows.length) yieldedBeforeRewind = foreground !== undefined;
+      }
+      return rows;
+    };
+    try {
+      assert.equal((await service.rebuild()).ready, true);
+      assert.equal(yieldedBeforeRewind, true);
+      assert.deepEqual(foreground, [other.id]);
+      assert.equal(service.query({ query: "discardedtext" }).hits.length, 0);
+      assert.equal(service.query({ query: "retainedtext" }).hits.length, 1);
+      assert.equal(service.query({ query: "replacementtext" }).hits.length, 1);
+    } finally {
+      service.dispose();
+    }
+  });
+
   it("preserves archived bytes in forks and removes superseded chunks, ordered reads and recall units", async () => {
     const parent = newId("ses"),
       child = newId("ses"),
@@ -314,6 +371,44 @@ describe("host-search", () => {
         assert.equal(migrated.needsBackfill, true);
       } finally {
         migrated.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("adds the title index to an existing cache and stops substring searches after the extra hit", () => {
+    const dir = mkdtempSync(join(tmpdir(), "search-titles-"));
+    const path = join(dir, "search.db");
+    const first = newId("ses");
+    const second = newId("ses");
+    try {
+      const db = new SearchIndexDb(path);
+      db.ensureSessionTitle(first, null, "older66match", 1);
+      db.ensureSessionTitle(second, null, "newer66match", 2);
+      db.ensureSessionTitle(newId("ses"), null, "hidden66match", 3, { isArchived: true });
+      db.setBackfillState("complete");
+      db.close();
+      const old = new DatabaseSync(path);
+      old.exec("DROP INDEX idx_search_raw_title_order");
+      old.close();
+      const reopened = new SearchIndexDb(path);
+      try {
+        assert.equal(reopened.needsBackfill, false);
+        const query = () => reopened.query({ query: "66", limit: 1, includeArchived: false });
+        assert.equal(query().hits[0]?.sessionId, second);
+        assert.equal(query().hasMore, true);
+        reopened.updateSessionTitle(second, null, "renamed", 4);
+        assert.equal(query().hits[0]?.sessionId, first);
+        assert.equal(query().hasMore, false);
+      } finally {
+        reopened.close();
+      }
+      const check = new DatabaseSync(path, { readOnly: true });
+      try {
+        assert.ok(check.prepare("SELECT 1 FROM sqlite_schema WHERE name='idx_search_raw_title_order'").get());
+      } finally {
+        check.close();
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });

@@ -1,6 +1,7 @@
 // SearchService (`ctx.search`): incremental indexing, non-blocking backfill, RPC query/rebuild, and `session_search` tool.
 
 import { createHash } from "node:crypto";
+import { setImmediate as yieldToHost } from "node:timers/promises";
 import { type Context, Service } from "@deepseek-ai/cordis";
 import {
   type CredentialId,
@@ -44,6 +45,7 @@ import {
 import { capToolOutputForIndex, formatSnippetForModel } from "./text.ts";
 
 const PAGE_SIZE = 64;
+const CONTROL_SCAN_SPAN = 4096;
 type SearchSessions = Pick<SessionService, "listSearchHeads" | "getSearchHead" | "readSearchPage" | "getSummary">;
 type ResultEvent = Extract<SessionEvent, { type: "tool.result" }>;
 type Output = {
@@ -473,16 +475,19 @@ export class SearchService extends Service {
     const controls: SessionEvent[] = [];
     const sources = new Set([id]);
     let after = 0;
-    while (live()) {
-      const rows = sessions.readSearchPage(id, after, through, PAGE_SIZE, true);
-      const last = rows.at(-1);
-      if (!last) break;
+    // LIMIT bounds matches, not scanned events. A long session may have no
+    // rewinds or retries. Bound each scan, allowing for gaps in the sequence.
+    const span = Math.max(CONTROL_SCAN_SPAN, Math.ceil(through / 1024));
+    while (live() && after < through) {
+      const end = Math.min(after + span, through);
+      const rows = sessions.readSearchPage(id, after, end, PAGE_SIZE, true);
       for (const event of rows) {
         if (event.type === "session.forked") sources.add(event.body.from.sessionId);
         else controls.push(event);
       }
-      after = last.seq;
-      await this.checkpoint.pause();
+      // A byte-limited page can be short without exhausting the interval.
+      after = rows.at(-1)?.seq ?? end;
+      if (after < through) await yieldToHost();
     }
     if (!live()) return;
     const active = branchFilter(controls);
