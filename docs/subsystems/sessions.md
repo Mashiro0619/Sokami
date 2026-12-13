@@ -1,12 +1,12 @@
 # 会话
 
-会话的全部历史是一个仅追加的会话事件序列：界面上显示的、发给模型的，都从它重建。本页定义会话、轮次、步骤、条目四个对象，会话事件，发送、停止、失败、重试、分叉、退出与重开时依次发生什么，GUI 按什么顺序收到哪些通知，模型上下文怎么构成，以及草稿。
+会话事件记录已经发生的操作。历史页、摘要、上下文和用量从活动事件投影读取，图片、附件和大段工具输出还依赖资源引用。草稿、待发送队列和命令回执各自持久化，只有实际投递的输入才会进入模型历史。
 
 这些语义由 Host 插件 [`sessions`](../../plugins/host/sessions/README.md) 实现，由桌面的 [`sessions`](../../plugins/desktop/sessions/README.md)、[`conversation`](../../plugins/desktop/conversation/README.md)、[`composer`](../../plugins/desktop/composer/README.md)、[`models`](../../plugins/desktop/models/README.md) 消费。
 
 - 每个方法的参数 schema 与返回、通知载荷的精确类型、`CREATE TABLE`、配置在 `sessions` 的 README，类型定义在它的 `src/protocol.ts`。本页给出跨插件要对齐的对象、字段和规则。
 - 订阅、错误、并发修改、取消的通用规则在[通信协议](protocol.md)；事件表与事务在[存储](storage.md#会话事件)；助手输出、错误分类、历史消息怎样转成模型协议的格式在[模型层](models.md)；状态用词在[术语表](../glossary.md#状态用词)。
-- v0.1 只有对话，没有工具。后续版本的内容只出现在 [v0.2 起](#v02-起)。
+- 先看[多步执行与上下文](#多步执行与上下文)和[一次发送的时序](#一次发送的时序)。下文只列关键字段，完整联合类型见 [事件定义](../../plugins/host/sessions/src/events.ts)和 [RPC 契约](../../plugins/host/sessions/src/protocol.ts)。
 - 下文单说 `sessions`、`models`、`projects` 时指 Host 插件；桌面插件写作“桌面的 `sessions`”。
 
 | 方法 | 作用 | 本页的位置 |
@@ -16,7 +16,7 @@
 | `session/prepareDelete`、`session/delete` | 核对独立工作区并删除会话 | [删除](#删除) |
 | `session/subscribe`、`session/readPage`、`session/readWindow`、`session/readItem`、`session/readCompaction`、`session/unsubscribe` | 订阅会话和回读历史 | [订阅](#订阅) |
 | `turn/start` | 发送一条消息 | [发送](#发送) |
-| `turn/interrupt` | 停止运行中的轮次 | [停止](#停止) |
+| `turn/interrupt`、`execution/stop` | 停止指定轮次，或请求停止一组执行并查询回执 | [停止](#停止) |
 | `turn/edit` | 按消息 ID 从选中消息前分叉并重发 | [失败与重试](#失败与重试) |
 | `turn/retry` | 末轮追加尝试，历史轮次分叉重试 | [失败与重试](#失败与重试) |
 | `session/fork` | 在一个轮次处分叉出一个新会话 | [分叉](#分叉) |
@@ -27,8 +27,8 @@
 ```text
 会话 session
 └─ 轮次 turn            一条用户输入引出的全部工作
-   └─ 步骤 step         一次模型请求
-      └─ 条目 item      用户消息、助手消息
+   ├─ 步骤 step         一次模型请求，可以有多步
+   └─ 条目 item         用户消息、助手消息、工具调用、执行器活动
 ```
 
 | 对象 | ID 前缀 | 说明 |
@@ -36,12 +36,12 @@
 | 会话 | `ses_` | 属于一个项目，或不属于任何项目；创建后不能改所属项目。记录选定的模型与思考强度 |
 | 轮次 | `trn_` | 从领取一条用户输入开始，到不再欠任何工作为止 |
 | 步骤 | `stp_` | 一次模型请求。发出请求之前先记录这次请求的全部可变输入 |
-| 条目 | `itm_` | 界面渲染和模型上下文的基本单元：一条用户消息，或一次模型请求产生的助手消息 |
+| 条目 | `itm_` | 界面与模型记录中可以单独定位的内容，按会话和条目 ID 寻址 |
 
 - ID 由 Host 生成，格式见 [ID 与时间](../conventions.md#id-与时间)。
 - 轮次、步骤、条目的 ID 在一个会话之内唯一，跨会话不保证：[分叉](#分叉)出来的会话带着来源的事件，其中的 ID 原样保留，两个会话里因此有相同的轮次 ID 和条目 ID。协议里指一个轮次的地方都同时带会话 ID；GUI 存轮次和条目时按会话分开，不拿它们的 ID 当全局的键。
 - 同一会话同一时刻最多一个轮次在运行，由 Host 判定。
-- v0.1 的一个轮次恰好有一个步骤、两个条目：用户消息在前，助手消息在后。
+- 一个轮次可以包含多次模型请求和多批工具。排队输入可在下一轮执行，也可作为 Steer 消息在本轮的安全边界投递。外部执行器使用自己的消息和活动条目。
 - 步骤不是协议里的独立对象：它的请求快照随助手消息条目给到 GUI。
 
 ### 会话摘要
@@ -96,7 +96,7 @@ interface Turn {
 ```
 
 - 状态的含义与转换见[轮次的状态](#轮次的状态)。
-- 一个轮次已被取代，当且仅当同一会话里有另一个轮次的 `retryOf` 等于它的 ID。这是唯一的判定规则：Host 构建上下文、GUI 折叠显示都按它算，协议里没有单独的“已被取代”字段。
+- 活动历史里，新尝试用 `retryOf` 指向前一次尝试。Host 据此排除被取代的历史，GUI 将旧尝试折叠在最新尝试上方。查找工具结果、恢复阅读锚点和改写消息时仍使用原轮次及条目 ID。
 - 最后一个轮次指 `turn.started` 的 `seq` 最大的那个。它不可能已被取代。
 
 ### 条目
@@ -134,10 +134,20 @@ interface AssistantMessageItem {
 - 条目自己不带轮次 ID。它属于哪个轮次由所在的位置给出：订阅的响应里条目列在它的轮次之下，通知里另有 `turnId`。一个轮次里条目的顺序就是它们产生的先后。
 - `AssistantBlock`、`AssistantOutcome`、`ModelError`、`ModelUsage` 的定义见[助手输出](models.md#助手输出)。条目里的 `blocks`、`outcome`、`error`、`usage` 就是 `assistant.message` 事件保存的助手输出里的同名字段。
 - 助手输出里的 `replay` 与 `rawFinishReason` 不进条目：`replay` 只给适配器用，可能很大，GUI 永远拿不到它。
-- 条目的 `type` 是开放的联合，v0.2 起会增加。GUI 遇到不认识的类型按[桌面的约定](../../plugins/desktop/conversation/README.md#对话记录)显示成占位，不报错。
+- 这里展示两类消息，完整条目还包括工具、计划和外部执行器活动。GUI 遇到不认识的类型按[桌面的约定](../../plugins/desktop/conversation/README.md#对话记录)显示成占位，不报错。
 - 条目没有 `completedAt` 就是还在生成。用户消息一出现就是完整的，`startedAt` 与 `completedAt` 相同，都是 `user.message` 事件的时间。
 - 助手消息条目的 ID 在步骤开始时就分配好，写在 `step.started` 里。流式过程中、落库之后、Host 重启补记之后，同一条助手消息始终是同一个 ID。
 - `request` 里的名称是发请求那一刻的快照，之后改了模型或模型服务的配置，历史里显示的仍是当时的。
+
+## 多步执行与上下文
+
+- **多步 Agent 循环与工具调度**：一个轮次可含多个步骤（每步记录自己的 `step.started`）；连续 `shared` 只读工具在有界并行池（上限 8）并发执行，`exclusive` 写入或命令工具作为独占栅栏串行执行；工具调用与结果分别记录为 `tool.call` 与 `tool.result` 事件，并预留 `tools.declared` 工具声明事件与重复调用提醒。含工具调用的轮次不走单步 `turn/retry`；启动时 `host_restarted` 补记按 4 种崩溃场景完整收口悬空步骤、工具调用与压缩。
+- **Steer / Queue（`sessions_queued_message`）**：轮次运行期间可经 `turn/enqueue` 提交后续输入（默认 `steer` 在当前工具批次后立即注入并记录 `delivery: "steer"`；可选 `queue` 在本轮 `completed` 后依次自动启动并记录 `delivery: "queue"`），支持编辑、移除与置顶/提升模式（`turn/queueList` / `turn/queueUpdate` / `turn/queueRemove` / `turn/queuePromote`）。
+- **权限、Plan 与澄清问答**：由 Host [`permissions`](../../plugins/host/permissions/README.md) 统一守卫；权限切换与 `AGENTS.md` / `@session` 冻结快照写入 `context.message`；Plan 提案与采纳写入 `plan.proposed`、`plan.resolved`、`plan.adopted`（支持清空上下文执行）。
+- **提示词、上下文检查与压缩**：首步锁定 `system.snapshot` 保护前缀缓存，支持 `session/refreshPrompt` 显式刷新；`session/inspectContext` 以最新服务商 `usage` 为锚点加尾部估算返回 6 维度统计与实时重建预览；`session/compact`（及自动阈值/溢出 1 次紧急压缩）支持同模型 `prefix_replay` 与辅助模型 `serialized_transcript` 两条路径。序列化路径按消息分段处理，超长单条在完整字符处切分，并把前段摘要带入下一段。只有全部请求完整结束且摘要非空、不含工具调用才推进活动边界。中断、截断或失败时原始上下文保持有效。记录 `compaction.requested` / `compaction.completed`（含累计 `readFiles`/`modifiedFiles`），`session/fork` 在 `cut: "before"` 落于压缩点之前时以 `turn.not_forkable` 拒绝。
+- **辅助上下文预算**。`registerContextSource` 默认保留全部注入。只有显式标为 `auxiliary` 的可重新发现内容（技能目录、记忆目录、延迟 MCP 工具目录、压缩后召回）使用剩余预算。先计入系统词、工具与已选历史、用户任务和附件、显式会话引用、必要规则与授权，再按来源顺序整项纳入能放下的辅助内容。启用自动压缩时以其触发阈值为界，否则使用整个上下文上限。该选择发生在写入 `context.message` 之前，回放不需要重新选择。不会删除历史里已经投递的内容。
+- **最终输入预算**。主模型步骤在注入、历史投影和图片处理后按实际系统词、工具声明与有序消息复算输入。仅支持工具增量的协议计入历次声明变化。检查器在有效的服务端用量锚点上追加尾部估算，系统词、工具或模型变化会使旧锚点失效。输入估算达到上下文上限时走单次溢出压缩路径，保留用户原文。估计值不能替代供应商实际分词或账单。
+- **附件与 `@session` 引用**：`turn/start`、`user.message` 与 `sessions_draft` 支持 `attachments`（`image`/`paste`/`file`）。非视觉模型提交图片在写入事件前以 `turn.images_unsupported` 拒绝；图片按模型上限经 `ctx.resources` 懒缩放后送入模型；`@session` 引用在发送时将目标会话摘要冻结进 `context.message`；分叉会话时自动调用 `ctx.resources.cloneForSession` 共享资源引用计数。
 
 ## 会话事件
 
@@ -157,7 +167,7 @@ interface SessionEvent {
 
 ### 事件类型
 
-现在有十种事件。
+下面列出主流程事件。工具、审批、执行器、上下文和压缩的变体以 [SessionEvent](../../plugins/host/sessions/src/events.ts) 为准。事件序号和广播进度分别计数。
 
 | 类型 | 何时追加 | `turnId` | 引发的通知 |
 |---|---|---|---|
@@ -167,10 +177,11 @@ interface SessionEvent {
 | `session.forked` | `session/fork`：写在新会话里，接在复制来的事件之后 | `null` | `session/updated` |
 | `title.requested` | 发出自动标题的模型请求之前 | `null` | 无 |
 | `turn.started` | `turn/start`、`turn/retry` 被接受 | 该轮次 | `turn/started`、`session/updated` |
-| `user.message` | 与 `turn.started` 同一个事务 | 该轮次 | `item/started`、`item/completed` |
-| `step.started` | 发出模型请求之前；v0.1 与 `turn.started` 同一个事务 | 该轮次 | `item/started` |
+| `user.message` | 用户输入被接受，包括轮内引导 | 该轮次 | `item/started`、`item/completed` |
+| `step.started` | 每次模型请求之前 | 该轮次 | `item/started` |
 | `assistant.message` | 这次模型请求结束，无论结果如何 | 该轮次 | `item/completed` |
-| `turn.completed` | 轮次结束；v0.1 与 `assistant.message` 同一个事务 | 该轮次 | `turn/completed`、`session/updated` |
+| `tool.call`、`tool.result` | 工具开始和产生结果 | 该轮次 | 对应工具条目的开始与完成 |
+| `turn.completed` | 整轮结束，包含工具或执行器收尾 | 该轮次 | `turn/completed`、`session/updated` |
 
 ### body 字段
 
@@ -268,11 +279,11 @@ interface SessionEvent {
 
 - 每个会话的第一条事件是 `session.created`，`seq` 为 1，只有一条。
 - 每个 `turn.started` 最终对应恰好一条 `turn.completed`。同一会话里轮次不交叠：上一个轮次的 `turn.completed` 之前不会出现下一个 `turn.started`。
-- 每个 `turn.started` 之后紧跟同一轮次的一条 `user.message`。
+- `turn.started` 后可以先追加必要的 `context.message` 再记录用户消息。应按轮次和条目身份寻找输入。
 - 每个 `step.started` 之后、所属轮次的 `turn.completed` 之前，恰好有一条 `stepId` 相同的 `assistant.message`。请求成功、被停止、失败都写这一条，区别在 `output.outcome`。
-- `turn.completed` 的 `status` 由该轮次最后一步的 `outcome` 决定（v0.1 的轮次只有一步）：`completed`、`truncated` 对应 `completed`，`interrupted` 对应 `interrupted`，`failed` 对应 `failed`。
+- `turn.completed` 表示整轮终态。一条 `assistant.message` 结束后可能还要执行工具，或继续产生下一步请求。模型截断单独标明，不能执行未完整确认的工具调用。
 - `retryOf` 指向同一会话里一个已结束的轮次，并且新轮次开始时它是最后一个轮次。因此一个轮次最多被重试一次，重试关系是链，不是树。
-- 分叉出来的会话里，最后一条 `session.forked` 之前的事件是从来源原样复制的：`seq`、类型、轮次 ID、时间、`body` 都与来源里的那一条相同；之后的事件是它自己的。复制来的部分自身满足上面各条：切点不落在轮次中间，复制来的每个 `retryOf` 指向的轮次也在复制来的部分里。
+- 分叉复制切点以前仍有效的前缀，保留序号以解析压缩边界。子 Agent 会重建自身身份与工作区绑定，不能直接继承父会话的拥有权。分叉后产生的事件归新会话。
 - 事件一旦追加就不再改，也不单独删除；唯一的删除是删除整个会话。更正用新事件表达。
 
 其他规则：
@@ -283,7 +294,7 @@ interface SessionEvent {
 ### 序号
 
 - `seq` 按会话从 1 起连续递增，没有空洞。它在追加事件的事务里分配，等于该会话上一条事件的 `seq` 加一；事务回滚不消耗序号。
-- 同一个事务追加的几条事件序号相邻，顺序固定：发送事务是 `turn.started`、`user.message`、`step.started`，结束事务是 `assistant.message`、`turn.completed`。
+- 同一事务的追加顺序固定。工具、规则、引用、压缩和辅助请求都会改变事件数量，消费者按类型和 ID 关联记录。
 - 不属于轮次的事件（改名、切换模型、标题请求、分叉）同样占用序号。GUI 用 `seq` 表示“内容对应到第几条事件”，不检查它是否连续（[位置与缺口](protocol.md#位置与缺口)）。
 - 分叉出来的会话沿用复制来的事件的序号，`session.forked` 接在它们后面，所以它的序号同样从 1 起连续。
 
@@ -291,15 +302,15 @@ interface SessionEvent {
 
 | 内容 | 何时落库 | 说明 |
 |---|---|---|
-| 用户消息 | 发送被接受时 | `user.message`，与 `turn.started`、`step.started` 在同一个事务里 |
-| 一次请求的输入 | 发出模型请求之前 | `step.started` 记录这次请求实际使用的全部可变输入，见[重建一次请求的输入](#重建一次请求的输入) |
+| 用户消息 | 发送被接受时 | 首条输入与轮次开始一同提交，轮内引导另有投递边界 |
+| 请求的输入 | 发送前 | `step.started` 加系统快照、工具声明、上下文事件、活动历史和资源，见[重建一次请求的输入](#重建一次请求的输入) |
 | 模型的流式增量 | 不落库 | 只作为 `item/delta` 通知发给订阅了该会话的连接 |
 | 模型的输出 | 流结束时一次写入 | 一条 `assistant.message`；被停止或失败时写入已收到的部分 |
 | 标题请求 | 发出之前 | `title.requested`；结果被采用时再写 `session.renamed` |
 | 草稿 | `draft/set` | 存在 `sessions_draft`，不是事件，不进入会话历史 |
 
 - 流式过程中，Host 在内存里持有正在生成的条目。GUI 中途订阅时，订阅响应带上它到此刻为止的内容，之后接着收增量。
-- 应用在流式过程中被强行结束，内存里已收到的内容丢失。重开后该轮次是“已中断”，助手消息为空。这是有意的取舍：不让每个增量都写库。
+- 强退时尚未写入终态的流式片段可能丢失。重启按缺失的步骤与工具终态补记中断，保留此前已经提交的消息和工具结果。
 
 ## 轮次的状态
 
@@ -322,25 +333,22 @@ turn/start、turn/retry ─→ running ─┬─ 模型说完（outcome 为 comp
 | `user` | `turn/interrupt`；`session/delete` 停止运行中的轮次 | 已停止 | 保留 |
 | `host_shutdown` | Host 正常退出时还在运行 | 已中断 | 保留 |
 | `schedule_timeout` | 定时任务超时，执行服务核对原轮次后停止其执行范围 | 定时任务超时，本轮已中断 | 保留 |
-| `host_restarted` | Host 意外结束，下次启动时补记 | 已中断 | 丢失 |
+| `host_restarted` | Host 意外结束，下次启动时补记 | 已中断 | 保留已提交部分 |
 
 `running`、`completed`、`failed` 的界面用词见[术语表](../glossary.md#状态用词)。从按下停止到轮次真正结束之间，轮次仍是 `running`，界面显示“正在停止…”。
 
 ## 发送
 
-`turn/start` 的参数是 `sessionId` 和 `input: { text }`，返回 `{ turnId }`。前四步在同一个同步步骤里完成，中间不让出事件循环。
+新会话走 [`session/start`](#首发与发送回执)，已有会话走 `turn/start`。一次发送固定操作 ID 和输入快照，首发和重试遵守同一回执规则。下面描述内置 Agent 的普通发送。
 
-1. 校验。会话不存在返回 `session.not_found`；会话有运行中的轮次返回 `turn.already_running`；会话选定的模型已不存在返回 `turn.model_unavailable`；会话显式记录的协议不在该模型当前支持的协议列表里返回 `turn.protocol_unsupported`；选定的思考强度既不是 `off` 也不在该模型当前的 `reasoningLevels` 里返回 `turn.reasoning_unsupported`。文本为空、只有空白或超过长度上限属于参数错误（`-32602`）；上限是协议常量，值在 `sessions` 的 README。
-2. 取快照并构建请求。读出模型与模型服务的配置、经 `resolveEffectiveBaseUrl()` 解析本次生效的协议与规范化地址、项目（`ctx.projects.get()`）、当天日期、操作系统，按[上下文的构成](#上下文的构成)算出这次的 `ModelRequest`（带上本次生效 `protocol`）。输出上限取模型此刻的 `maxOutputTokens` 并显式写进请求，不依赖 `ctx.models` 的缺省值。
-3. 发送事务。一个事务里追加 `turn.started`、`user.message`、`step.started`，更新摘要：`lastTurn` 为这个轮次且 `running`，`lastActivityAt` 为现在；这是会话的第一条消息且没改过名时，写入默认标题。
-4. 发出通知（见[一次发送的时序](#一次发送的时序)），调用 `ctx.models.stream(request, signal)` 开始接收，返回 `{ turnId }`。请求到这里结束，GUI 清空输入框。
-5. 流式接收。把流事件折叠进内存里的助手消息条目，并作为 `item/delta` 发给订阅者。
-6. 结束事务。流以 `end` 结束时，一个事务里追加 `assistant.message`、`turn.completed`，更新摘要的 `lastTurn`；然后发出通知。
+1. 校验会话、工作区、运行状态，以及模型、协议、思考强度、输入和附件。只有附件的消息也能发送。提交前的 Hook 可以阻断或改变本次输入。
+2. 捕获有效模型配置、系统快照、必要规则、授权、工具声明和引用。按实际请求核对输入预算。
+3. 事务内追加轮次、用户消息、必要的上下文和首步快照，更新摘要、投影和对应的发送记录。业务写入提交后才发送通知。
+4. 启动模型流。客户端收到回执后，只清理对应版本和本次发送的附件。回包不明时按操作 ID 核对，保留尚不确定的输入。
+5. 流式片段合并到内存中的助手消息并广播。每一步结束后记录输出。需要工具时记录调用和结果，按原调用顺序组成下一步模型输入。
+6. 结束轮次时写入终态与摘要，提交后广播。模型运行失败由轮次记录呈现。客户端确认发送成功只代表命令已被接受。
 
-- 第 3 步提交之前的任何失败，这次发送没有留下任何东西，请求以错误结束，用户的输入还在输入框里，可以重发。第 3 步提交之后的任何失败都记录在会话里，用户能看到发生了什么。
-- 取快照、写 `step.started`、调用 `stream()` 必须在同一个同步步骤里：`ctx.models.stream()` 在被调用时同步读出配置（[请求入口](models.md#请求入口)），这样事件里记录的快照就是这次请求实际使用的配置，中间不会插进一次配置修改。
-- `step.started` 与 `turn.started` 在同一个事务里，所以不存在“轮次开始了、步骤还没记录”的中间状态。
-- 模型请求失败不是 RPC 错误：`turn/start` 已经成功返回，失败记录在会话里，经通知到达。
+提交前阻断、提交后连接中断和执行失败需要分别处理。首次请求的记录与重投规则见[首发与发送回执](#首发与发送回执)。
 - 轮次运行期间不能发送第二条消息。GUI 关闭窗口、断开连接都不影响运行中的轮次。
 
 ## 停止
@@ -352,15 +360,15 @@ turn/start、turn/retry ─→ running ─┬─ 模型说完（outcome 为 comp
 1. 校验。会话不存在返回 `session.not_found`；轮次不属于这个会话返回 `turn.not_found`；轮次已经结束返回 `turn.not_running`。
 2. 记下中断原因 `user`，中止进行中的模型请求（`AbortSignal` 传到 HTTP 层）。已经在停止过程中的轮次不重复中止。
 3. 流以 `outcome` 为 `interrupted` 的 `end` 结束，带上已收到的内容。
-4. 结束事务：追加 `assistant.message`（已收到的内容）与 `turn.completed`（`interrupted`，原因 `user`），更新摘要。
-5. 发出通知，然后 `turn/interrupt` 返回 `{}`。
+4. 已开始的步骤和工具补齐终态，随后记录 `turn.completed`。原因以实际触发中止的一方为准。
+5. 提交完成后通知客户端，`turn/interrupt` 返回 `{}`。
 
 - 界面在收到 `turn/completed` 通知后才显示“已停止”，不以 `turn/interrupt` 的响应为准；按下按钮到收到通知之间显示“正在停止…”。
 - 中止发出时流可能已经给出了自然的结果（两者几乎同时发生）：轮次按流的实际结果结束，状态是 `completed` 或 `failed`，没有中断原因，`turn/interrupt` 照常返回 `{}`。
-- 任何连接都可以停止任何轮次。两个连接同时停止同一个轮次时，两个请求等待同一次结束，都返回 `{}`。
+- 远程连接先校验会话能力。允许中断的两个连接同时停止同一轮次时等待同一次结束。
 - `turn/interrupt` 不响应 `$/cancelRequest`：对它发取消没有效果，轮次照样停止，请求照常返回（[取消](protocol.md#取消)）。
 - 请求中止之后模型服务那边可能仍然计费，这一点从 Sokami 一侧无法控制。
-- 中止之后流一定在时限内结束，由 `ctx.models` 保证（[请求入口](models.md#请求入口)），所以 `turn/interrupt` 不会一直等下去。`sessions` 不另设等待上限。
+- 执行服务在超时或连接断开时保留未确认结果。按操作 ID 查询原回执，不能用新一次停止替代查询。
 
 ## 失败与重试
 
@@ -378,13 +386,13 @@ turn/start、turn/retry ─→ running ─┬─ 模型说完（outcome 为 comp
 
 ## 分叉
 
-分叉把一个会话到某个轮次为止的记录复制成一个新会话，原会话不变。它有两种切法，各对应一个用法：从某一轮之后接着走另一条路（`after`），回到自己发过的某条消息、改写后重发（`before`）。一个会话始终是一条线：没有会话之内的分支，也没有在分支之间切换。
+分叉把一个会话到某个轮次为止的记录复制成一个新会话，原会话不变。它有两种切法，各对应一个用法：从某一轮之后接着走另一条路（`after`），回到自己发过的某条消息、改写后重发（`before`）。每次分叉产生独立的会话 ID。
 
-`session/fork` 的参数是 `sessionId`、`turnId`、`cut`，返回 `{ session }`，值是新会话的摘要。下面七步在一个同步步骤里完成，第 3 到第 6 步是一个事务。
+`session/fork` 接受 `sessionId`、`turnId`、`cut`，可在桌面选择 `workspace`。返回新会话摘要。源会话仍可继续使用。
 
 1. 校验。会话不存在返回 `session.not_found`；轮次不属于这个会话返回 `turn.not_found`；`cut` 为 `after` 而这个轮次还没有结束返回 `turn.not_ended`。
 2. 定下切点，即新会话带走的最后一条事件。`after`：这个轮次的 `turn.completed`。`before`：这条消息第一次发送之前的那条事件，也就是它所在的重试链上最早那个轮次的 `turn.started` 的前一条。
-3. 复制。把来源里序号不大于切点的事件原样写到新会话名下。
+3. 复制活动前缀，保留序号、原有时间和条目身份。已经回退的分支不重新出现。
 4. 追加 `session.forked`，记下来源会话、轮次和切法。
 5. 带上来源现在的状态，各用一条普通事件。新会话里已经有轮次、而来源现在的标题与复制来的事件算出的标题不同：追加 `session.renamed`，`source` 沿用来源标题的出处（来源有用户改名时为 `user`，否则为 `auto`）。来源现在选定的模型或思考强度与复制来的事件算出的不同：追加 `session.model_changed`。
 6. 插入新会话的摘要。`before` 时把那条消息的文本原样存成新会话的草稿。
@@ -408,7 +416,8 @@ turn/start、turn/retry ─→ running ─┬─ 模型说完（outcome 为 comp
 - 时间：新会话的 `createdAt` 与 `lastActivityAt` 是分叉的时间，它因此排在侧栏的最前面。复制来的轮次和条目保留各自原来的时间。
 - [自动标题](#自动标题)按新会话自己的事件判断：复制来的事件里有 `title.requested`，或带过来的标题是自动标题时，不再请求；否则它下一个完成的轮次照常请求一次。
 - 分叉出来的会话可以再分叉。新会话带着来源的那条 `session.forked`，再加上自己的一条；最后一条说的是它自己。
-- 分叉只复制会话事件。v0.1 的会话没有工具，没有别的东西要带。
+- 普通分叉默认借用来源工作树。桌面可显式选择主项目或同项目的另一条有效工作树，远程沿用来源工作区。独立会话的分叉不会把原目录的普通文件复制到新目录。
+- 继承的附件和工具正文通过资源 ID 关联到新会话。来源会话删除后，仍有有效引用的资源要继续可读。分叉和改写历史消息不回滚磁盘。
 
 ## 退出与重开
 
@@ -435,9 +444,9 @@ Host 在收尾完成之前被结束（崩溃、被强行结束、超过平台的
 
 | 进程被结束的时刻 | 数据库里的状态 | 重开后 |
 |---|---|---|
-| 发送事务提交之前 | 没有这个轮次的任何事件 | 没有痕迹。输入还在 GUI 的输入框或草稿里，由用户重发 |
-| 发送事务提交之后、`turn/start` 的响应到达 GUI 之前 | 同下一行 | 同下一行。GUI 没有收到轮次 ID，把这次发送当作失败并保留输入框里的文字；重开后这个轮次已经在会话里，保留的文字与它重复 |
-| 流式过程中；或流已结束、结束事务还没提交 | `turn.started`、`user.message`、`step.started` 齐全，没有 `assistant.message` 与 `turn.completed`，摘要的最后一个轮次是 `running` | 补记成已中断，助手消息为空。已收到的内容只在内存里，丢失 |
+| 发送记录尚未确认提交 | 可能尚无轮次，也可能留有操作记录 | 先核对原操作回执和草稿，避免重复发送 |
+| 发送事务已提交、回包尚未到达 | 已有输入、轮次与操作关联 | 查询回执，重连恢复原会话，不能因回包不明而删会话 |
+| 流式输出期间 | 已完成的步骤仍在，当前步骤或工具可能缺少终态 | 只补记未完成部分，保留已提交的结果 |
 | 结束事务提交之后、通知发出之前 | 完整 | 不需要补记。GUI 重新订阅时拿到最终状态 |
 | 补记进行到一半 | 已补记的会话完整，其余会话的最后一个轮次仍是 `running` | 下次启动补完剩下的 |
 | `title.requested` 提交之后、标题请求结束之前 | 有请求记录，没有 `source` 为 `auto` 的 `session.renamed` | 不重发。标题保持原样 |
@@ -461,7 +470,7 @@ Host 在收尾完成之前被结束（崩溃、被强行结束、超过平台的
 | `item/completed` | 同上 | `user.message`；`assistant.message` | 是 | `sessionId`、`turnId`、`item`（完整的条目） |
 | `turn/completed` | 同上 | `turn.completed` | 是 | `sessionId`、`turn`（最终状态） |
 
-- 这些通知由 `sessions` 经 `ctx.rpc` 直接发出。v0.1 里 `sessions` 不发进程内事件：没有别的 Host 插件消费会话的变化。
+- 通知经 `ctx.rpc` 送到客户端。Host 插件通过 `sessions/eventAppended`、`sessions/turnStarted`、`sessions/turnCompleted` 和 `sessions/workspaceMutated` 跟踪各自关注的变化。
 - 带 `seq` 的通知，`seq` 是它对应的那条事件的序号：应用这条通知之后，内容对应到第几条事件。
 - 每个条目恰好有一条 `item/started` 和一条 `item/completed`。用户消息一出现就是完整的，两条通知紧挨着发出，带同一个 `seq` 和同一份内容。
 - `item/delta` 的 `delta` 是下面四种之一，结构与[流事件](models.md#请求入口)对应：
@@ -480,26 +489,16 @@ Host 在收尾完成之前被结束（崩溃、被强行结束、超过平台的
 
 ### 一次发送的时序
 
-一次 `turn/start` 被接受后，订阅了该会话的连接依次收到下面的通知。`n` 是 `turn.started` 的序号，`m` 是 `assistant.message` 的序号。
+以下为内置 Agent 的典型通知，实际顺序受步骤、引用和工具批次影响。表中“范围”区分会话订阅与连接级摘要。
 
-| 顺序 | 通知 | `seq` | 关键内容 |
+| 阶段 | 通知 | 范围 | 处理 |
 |---|---|---|---|
-| 1 | `turn/started` | n | `turn`：`status` 为 `running`，带 `startedAt`；重试时带 `retryOf` |
-| 2 | `item/started` | n+1 | 用户消息条目，已完整 |
-| 3 | `item/completed` | n+1 | 同一个用户消息条目 |
-| 4 | `item/started` | n+2 | 助手消息条目：`blocks` 为空，没有 `completedAt`，带 `request` |
-| 5 | `session/updated` | — | 摘要：`lastTurn.status` 为 `running`，新的 `lastActivityAt`；第一条消息时带默认标题 |
-| 6 | `item/delta`，零条或多条 | — | 正文与思考的增量、块的结束 |
-| 7 | `item/completed` | m | 完整的助手消息条目：带 `outcome`、`completedAt`，失败时带 `error`，有用量时带 `usage` |
-| 8 | `turn/completed` | m+1 | `turn`：最终的 `status`、`completedAt`，被中断时带 `interruptReason` |
-| 9 | `session/updated` | — | 摘要：`lastTurn.status` 为最终状态 |
+| 接受发送 | `turn/started`、用户条目的开始与完成 | 会话订阅 | 按轮次和条目 ID 建立记录 |
+| 执行中 | `item/started`、`item/delta`、`item/completed` | 会话订阅 | 每个助手步骤和工具分别归约，完成条目覆盖临时片段 |
+| 整轮结束 | `turn/completed` | 会话订阅 | 更新终态和中断原因，不能从单个助手条目推断整轮结束 |
+| 摘要变更 | `session/updated` | 已握手且可见该会话的连接 | 更新侧栏、标题、运行和归档状态 |
 
-- 先提交后通知。第 1 到 5 条在发送事务提交之后发出，第 7 到 9 条在结束事务提交之后发出。
-- 一个事务的提交和它对应的全部通知的发出在同一个同步步骤里完成，中间不让出事件循环。因此不会有哪个订阅的响应落在“事件已提交、通知还没发”的中间。
-- `m` 通常是 n+3。轮次运行期间会话里追加了别的事件（改名、切换模型）时它更大；这些事件只引发 `session/updated`，不带 `seq`。
-- `session/updated` 发给所有完成握手的连接，包括没有订阅这个会话的；没有订阅的连接只收到第 5、9 两条，侧栏据此显示运行中与结束。
-- 第 1 到 5 条先于 `turn/start` 的响应发出，第 7 到 9 条先于等待中的 `turn/interrupt` 的响应发出：响应到达时，GUI 的数据已经反映了这次请求的结果（[请求与通知](protocol.md#请求与通知)）。
-- 自动标题被采用时，另有一条 `session/updated`，时间不定，与轮次的通知没有先后关系。
+订阅建立期间先缓存通知，快照就绪后按独立订阅进度衔接。事件序号还包含不广播的事件。只根据事件序号跳跃无法判定丢包。
 
 ### 订阅
 
@@ -550,43 +549,25 @@ interface SessionContent {
 
 ## 上下文的构成
 
-每次模型请求的输入是一个 `ModelRequest`（[请求入口](models.md#请求入口)）：系统提示词、消息列表、模型、思考强度、输出上限。它完全由会话事件和源码里的提示词模板决定。
+每次请求包含系统词、消息、工具、模型、思考强度和输出预算。历史重建依据事件与关联资源，供应商报文编码由[模型层](models.md#请求入口)负责。
 
 ### 系统提示词
 
-系统提示词由一个模板和三个输入渲染出来：
-
-| 部分 | 内容 | 记录在哪 |
-|---|---|---|
-| 模板 | 固定的基础说明，以及日期、操作系统、项目三处占位 | `sessions` 插件的源码，按版本号索引；`step.started` 的 `promptVersion` |
-| 日期 | Host 所在时区的当天，`YYYY-MM-DD` | `step.started` 的 `date` |
-| 操作系统 | 名称与版本。桌面上是 Node 的 `os.version()` 加 `os.release()` | `step.started` 的 `os` |
-| 项目 | 会话所属项目的名称与路径 | `step.started` 的 `project` |
-
-- 会话不属于项目，或它的项目已被移除时，`project` 为 `null`，渲染出的提示词里没有项目一段。项目被移除之后的请求因此不再带项目信息。
-- 项目改名、重新定位之后，下一次请求用新的名称和路径；以前的请求里记录的仍是当时的值。
-- 模板只增不改：改动提示词就是新增一个版本号更大的模板，旧模板留在源码里，这样旧事件永远能重建。首个公开版本之前可以直接改模板并要求删库重建，与[迁移](storage.md#迁移)的规则相同。
-- 模板的文字在 [`sessions` 的 README](../../plugins/host/sessions/README.md#模型可见内容) 和源码里。
+首步固定 `system.snapshot`。显式刷新和后续变化按新事件处理，旧步骤仍引用当时有效的内容。旧记录的模板参数按其版本解释，升级保留既有事件。
 
 ### 历史
 
-消息列表按顺序由三部分组成：
-
-1. 之前每个未被取代的轮次的用户消息。
-2. 紧跟在各自的用户消息之后，该轮次的助手消息，条件是它至少有一个非空白的正文块。不满足条件的整条跳过。
-3. 本轮的用户消息，排在最后。
-
-- 已被取代的轮次整个不进入上下文，用户消息和助手消息都不进。
-- “至少有一个非空白的正文块”对所有 `outcome` 一视同仁。被停止或失败但已经说出一部分的回复会带入：模型看到一条没说完的回复，与用户看到的一致。只有思考、没有正文的回复不带入。
-- 助手消息以 `{ role: "assistant", output, source }` 交给模型层：`output` 是事件里保存的助手输出原样，`source` 是 `{ providerId, modelId }`，取自 `stepId` 与这条 `assistant.message` 相同的那条 `step.started` 的 `provider.id` 与 `model.modelId`。消息里的哪些内容进入报文（原生状态还是只有正文）由适配器按[历史与换模型](models.md#历史与换模型)决定，`sessions` 不裁剪。
-- 助手消息被跳过时，请求里会出现相邻的两条用户消息。`sessions` 不合并它们，也不插入说明。
+1. 从该步骤之前的活动事件恢复有效压缩摘要、未被取代的历史、上下文消息与当前用户输入。保留对应的附件和文件读取范围。
+2. 以助手消息里的工具调用顺序配对结果。并发工具按实际完成顺序记录，不能因此改变协议回放顺序。
+3. 对失败、中断和截断输出，去掉未完成的工具调用。有意义的文字仍可进入下一步。只有思考且没有可用内容的输出不补造正文。
+4. 根据模型能力和预算读取资源。最终核对包括系统词、工具、图片与辅助内容在内的输入，见[多步执行与上下文](#多步执行与上下文)。
 - 输入超过模型容量时触发一次紧急压缩。无法生成有效摘要时保留原始上下文，用户可改用容量更大的模型或开新会话。
 
 ### 重建一次请求的输入
 
-给定一条 `step.started`（序号 `s`），当时发给模型层的 `ModelRequest` 按下面的规则重建，结果与当时的逐字相同：
+给定一条 `step.started`（序号 `s`），按当时的事件和资源重建 `ModelRequest`，结果与当时的逐字相同：
 
-1. `system`：用 `promptVersion` 取出模板，代入 `date`、`os`、`project` 渲染。
+1. `system` 使用该步骤之前有效的系统快照。旧记录按其 `promptVersion` 和日期、系统、项目字段解释。
 2. `messages`：只看该会话里序号小于 `s` 的事件，按[历史](#历史)的规则折叠。已被取代的判定只用这些事件里的 `retryOf`，包括本轮自己的 `retryOf`；序号大于 `s` 的重试不影响这次请求。
 3. `modelId`：`model.id`。`reasoning`：`reasoning`。`maxOutputTokens`：`maxOutputTokens`。
 4. 请求发往哪里：`provider` 与 `model` 快照里的模型协议、接口地址和发给服务的模型名。
@@ -595,7 +576,7 @@ interface SessionContent {
 
 | 内容 | 在哪 | 为什么不记录 |
 |---|---|---|
-| 提示词模板的文字 | 源码，按版本号索引 | 版本号已经唯一确定它 |
+| 模板实现代码 | 源码 | 事件保留模型可见快照或重建所需的版本与输入 |
 | `ModelRequest` 怎样编码成模型协议的报文 | 适配器与它依赖的库 | 取决于适配器版本、兼容开关和请求头。重建的范围到 `ModelRequest` 为止，也就是 Sokami 决定给模型看的内容 |
 | API Key、自定义请求头 | 凭据文件、`models_provider` | 不是模型可见内容；密钥不进会话事件 |
 
@@ -627,7 +608,7 @@ interface SessionContent {
 - 删除会话、Host 退出时，进行中的标题请求被中止，结果丢弃。Host 开始退出之后完成的轮次不触发标题请求，条件留到下次启动后再判断。
 - 追加 `title.requested` 的事务失败时不发请求，留到下一个完成的轮次；采用的事务失败时标题保持原样，不重试。两种失败都只记日志，不影响已经结束的轮次（[Host 的 `sessions`](../../plugins/host/sessions/README.md#自动标题)）。
 - `title.requested` 也是“已经试过”的标记：标题请求失败、被丢弃、被崩溃打断之后都不再发第二次。
-- 自动标题的开关、标题的长度上限、标题请求的输出上限都是 `sessions` 的[配置](plugins.md#配置与设置)：装配时给定，改了要重启，v0.1 没有修改它们的界面。`sessions` 没有设置键。
+- 自动标题开关由 `sessions` 声明为设置，装配配置提供默认值。标题长度和输出上限见 [Host 会话配置](../../plugins/host/sessions/src/index.ts)。
 
 ## 新建与修改
 
@@ -719,18 +700,6 @@ type DraftTarget =
 - 清理：删除会话时，它的草稿在删除事务里一并删除；项目被移除时，该项目“新会话”位置的草稿被删除。不使用项目的“新会话”位置的草稿不会被自动清理。
 - 项目的移除和草稿的清理不在一个事务里。`sessions` 启动时删除项目已不在册的“新会话”草稿，补上 Host 在两步之间被结束时漏掉的清理。
 
-## v0.2 起
-
-阶段 1 已落地多步 Agent 循环、运行期 Steer/Queue、5 档权限与 Plan 模式、上下文检查器与自动/手动压缩、附件与 `@` 引用，跨插件契约如下：
-
-- **多步 Agent 循环与工具调度**：一个轮次可含多个步骤（每步记录自己的 `step.started`）；连续 `shared` 只读工具在有界并行池（上限 8）并发执行，`exclusive` 写入或命令工具作为独占栅栏串行执行；工具调用与结果分别记录为 `tool.call` 与 `tool.result` 事件，并预留 `tools.declared` 工具声明事件与重复调用提醒。含工具调用的轮次不走单步 `turn/retry`；启动时 `host_restarted` 补记按 4 种崩溃场景完整收口悬空步骤、工具调用与压缩。
-- **Steer / Queue（`sessions_queued_message`）**：轮次运行期间可经 `turn/enqueue` 提交后续输入（默认 `steer` 在当前工具批次后立即注入并记录 `delivery: "steer"`；可选 `queue` 在本轮 `completed` 后依次自动启动并记录 `delivery: "queue"`），支持编辑、移除与置顶/提升模式（`turn/queueList` / `turn/queueUpdate` / `turn/queueRemove` / `turn/queuePromote`）。
-- **权限、Plan 与澄清问答**：由 Host [`permissions`](../../plugins/host/permissions/README.md) 统一守卫；权限切换与 `AGENTS.md` / `@session` 冻结快照写入 `context.message`；Plan 提案与采纳写入 `plan.proposed`、`plan.resolved`、`plan.adopted`（支持清空上下文执行）。
-- **提示词、上下文检查与压缩**：首步锁定 `system.snapshot` 保护前缀缓存，支持 `session/refreshPrompt` 显式刷新；`session/inspectContext` 以最新服务商 `usage` 为锚点加尾部估算返回 6 维度统计与实时重建预览；`session/compact`（及自动阈值/溢出 1 次紧急压缩）支持同模型 `prefix_replay` 与辅助模型 `serialized_transcript` 两条路径。序列化路径按消息分段处理，超长单条在完整字符处切分，并把前段摘要带入下一段。只有全部请求完整结束且摘要非空、不含工具调用才推进活动边界。中断、截断或失败时原始上下文保持有效。记录 `compaction.requested` / `compaction.completed`（含累计 `readFiles`/`modifiedFiles`），`session/fork` 在 `cut: "before"` 落于压缩点之前时以 `turn.not_forkable` 拒绝。
-- **辅助上下文预算**。`registerContextSource` 默认保留全部注入。只有显式标为 `auxiliary` 的可重新发现内容（技能目录、记忆目录、延迟 MCP 工具目录、压缩后召回）使用剩余预算。先计入系统词、工具与已选历史、用户任务和附件、显式会话引用、必要规则与授权，再按来源顺序整项纳入能放下的辅助内容。启用自动压缩时以其触发阈值为界，否则使用整个上下文上限。该选择发生在写入 `context.message` 之前，回放不需要重新选择。不会删除历史里已经投递的内容。
-- **最终输入预算**。主模型步骤在注入、历史投影和图片处理后按实际系统词、工具声明与有序消息复算输入。仅支持工具增量的协议计入历次声明变化。检查器在有效的服务端用量锚点上追加尾部估算，系统词、工具或模型变化会使旧锚点失效。输入估算达到上下文上限时走单次溢出压缩路径，保留用户原文。估计值不能替代供应商实际分词或账单。
-- **附件与 `@session` 引用**：`turn/start`、`user.message` 与 `sessions_draft` 支持 `attachments`（`image`/`paste`/`file`）；非视觉模型提交图片在写入事件前以 `turn.images_unsupported` 拒绝；图片按模型上限经 `ctx.resources` 懒缩放后送入模型；`@session` 引用在发送时将目标会话摘要冻结进 `context.message`；分叉会话时自动调用 `ctx.resources.cloneForSession` 共享资源引用计数。
-
 ## 与参考实现的对照
 
 对象与通知取自 Codex，事件日志取自 DSH。下面各条都对照过所列的源文件（本地路径归属见[参考项目](../references.md)）。
@@ -756,6 +725,6 @@ type DraftTarget =
 与两者不同：
 
 - Codex 的增量按类型各有一个通知（`item/agentMessage/delta`、`item/reasoning/textDelta` 等）；Sokami 只有 `item/delta`，按块序号区分，因为一条助手消息里的正文块和思考块属于同一个条目。
-- Codex 在用户中断之后向历史写一条模型可见的 `<turn_aborted>` 标记（`.references/codex/codex-rs/core/src/context/turn_aborted.rs`）；Sokami v0.1 不写标记，模型只看到没说完的回复。
+- Codex 在用户中断之后向历史写一条模型可见的 `<turn_aborted>` 标记（`.references/codex/codex-rs/core/src/context/turn_aborted.rs`）；Sokami 不写标记，模型只看到没说完的回复。
 - DSH 的 `assistant/message` 事件内嵌这次请求带时间的原始分片流；Sokami 只保存折叠后的内容块，不按分片回放。
 - DSH 的日志是 JSONL 文件；Sokami 的事件在 SQLite 里，事件与摘要在一个事务里更新，理由见[会话事件存 SQLite](../../.agents/notes/implemented/architecture/2026-11-16-session-events-in-sqlite.md)。

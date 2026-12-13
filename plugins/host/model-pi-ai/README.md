@@ -1,12 +1,12 @@
 # model-pi-ai
 
-`@sokami/host-model-pi-ai` 是 Host 的模型适配器插件：用 pi-ai（npm `@earendil-works/pi-ai`，精确锁定 1.5.2）实现 `openai-completions`、`openai-responses`、`anthropic-messages`、`google-generative-ai` 四种模型协议，向 Host 的 `ctx.models` 注册一个适配器。使用者只有 Host 的 [`models`](../models/README.md)；它不提供服务，没有 RPC 方法、通知、进程内事件、表和设置。
+`@sokami/host-model-pi-ai` 是 Host 的模型适配器插件：用 pi-ai（`@earendil-works/pi-ai`）实现 `openai-completions`、`openai-responses`、`anthropic-messages`、`google-generative-ai` 四种模型协议，向 Host 的 `ctx.models` 注册一个适配器。使用者只有 Host 的 [`models`](../models/README.md)；它不提供服务，没有 RPC 方法、通知、进程内事件、表和设置。
 
 - 依赖的服务：`models`。
 - 包没有 `./protocol`。根导出是 `name`（`"model-pi-ai"`）、`inject`（`["models"]`）、`Config`、`apply`；另有只给测试用的 `./testing`（见[测试](#测试)）。它没有自己的错误码，用的是 `@sokami/host-models/protocol` 的 `ModelErrorCode` 与 `ModelErrorMessage`。
 - 模型层的对象与规则（配置对象、流事件、助手输出、`replay`、错误分类、用量）在[模型层](../../../docs/subsystems/models.md)，适配器接口的签名在 [`models` 的 README](../models/README.md#适配器)。本文件只写这个适配器怎样落实它们。
 - 仓库里只有这个包 import `@earendil-works/pi-ai`，pi-ai 的类型不出现在它交出去的任何值里。选用 pi-ai 的理由见[模型层采用 pi-ai](../../../.agents/notes/implemented/architecture/2026-11-16-pi-ai-model-layer.md)。
-- 文中对 pi-ai 的陈述以已安装的 1.5.2 为准，来源在[验证过的行为](#验证过的行为)里分开列出。没有核对的地方在正文里写作“实现时确认”。
+- pi-ai 的解析版本见本包 [package.json](package.json)。升级时按[测试](#测试)检查真实协议报文、签名回放、缓存和代理行为。
 
 ## 适配器
 
@@ -55,8 +55,8 @@ pi-ai 的协议入口，`createAdapter()` 里各取一次（`apis` 给了某个�
 | `anthropic-messages` | `@earendil-works/pi-ai/api/anthropic-messages.lazy` | `anthropicMessagesApi()` |
 | `google-generative-ai` | `@earendil-works/pi-ai/api/google-generative-ai.lazy` | `googleGenerativeAIApi()` |
 
-- 三个导出各返回一个带 `stream` 与 `streamSimple` 的对象（pi-ai 的 `ProviderStreams`）。包根没有 `streamSimple`；`@earendil-works/pi-ai/compat` 里的那个按 pi-ai 的提供方登记分派，不用。pi-ai 的 `createModels()`、`createProvider()` 也不用：适配器不需要 pi-ai 的提供方登记和凭据解析。
-- `streamSimple` 的第二个参数是 `TranscriptContext`，只能由包根导出的 `normalizeContext()` 从 `{ systemPrompt, messages }` 得到。
+- 四个协议入口都返回 pi-ai 的 `ProviderStreams`。适配器直接调用对应入口的 `streamSimple`，不走 pi-ai 的提供方登记和凭据解析。
+- 第二个参数来自 `normalizeContext(buildContext(...))`。上下文包括系统提示词、消息和本次请求声明的工具。
 - 经这个入口调用时，建立请求阶段的失败（包括缺少认证）是一个 `error` 事件，不是同步抛出的异常（`api/lazy.js` 的 `lazyStream`）。
 
 交给 pi-ai 的选项：
@@ -64,25 +64,26 @@ pi-ai 的协议入口，`createAdapter()` 里各取一次（`apis` 给了某个�
 | 选项 | 值 |
 |---|---|
 | `apiKey` | `endpoint.apiKey`。没有 Key、`endpoint.headers` 里也没有认证信息时传占位值 `"no-key"`，见[认证](#认证) |
-| `headers` | `endpoint.headers` 原样 |
+| `headers` | 从 `endpoint.headers` 生成。Anthropic 的自定义 beta 标记在发出前合并去重，缓存亲和请求头见下文 |
 | `signal` | 第 3 步的信号 |
 | `maxRetries` | `0`，每次调用都显式传 |
-| `timeoutMs` | 不传。pi-ai 只在它有值时把它作为这次请求的 `timeout` 交给底层 SDK；不传时用 SDK 的缺省值，pi-ai 的类型注释写的是 10 分钟，长于 `models` 的 `streamIdleTimeoutMs` 的默认值 300000（实现时确认：SDK 的这个时限是否覆盖流式响应体） |
+| `timeoutMs` | 不传。流空闲和取消收尾的时限由 Host `models` 管理，底层 SDK 的传输时限另行生效 |
 | `maxTokens` | `request.maxOutputTokens ?? model.maxOutputTokens` |
 | `reasoning` | `request.reasoning` 为 `off` 时不传，其余原样，见[思考强度](#思考强度) |
 | `fetch` | 前三种协议传经代理/`fullUrl`/Bearer/`Retry-After` 包装后的 `fetch`；`google-generative-ai` 不传 `fetch` 选项（`@google/genai` 在 `options.fetch` 非默认时抛错），改为在调用 `streamSimple()` 时通过 `AsyncLocalStorage` 作用域路由 `globalThis.fetch` |
 | `cacheRetention` | 按 `endpoint.cacheRetention`（缺省 `"short"`）传 `"none"` / `"short"` / `"long"`；`"long"` 仅在官方白名单主机（`api.anthropic.com`、`api.openai.com`、`openrouter.ai` 下 `anthropic/*`）或用户显式 `compat.supportsLongCacheRetention: true` 时生效，其余主机显式注入 `supportsLongCacheRetention: false` 并降级为 `"short"`，同时避免 pi-ai 读环境变量 `PI_CACHE_RETENTION` |
-| `sessionId` / `metadata` / `onPayload` | `cacheRetention !== "none"` 且提供 `request.cacheKey` 时传 `sessionId`、Anthropic `metadata.user_id = "sokami_session_<cacheKey>"`（`compat.sendMetadataUserId === false` 可禁用）及 `api.x.ai` `x-grok-conv-id`；`onPayload` 负责 Anthropic 双 `system` 断点与单调 TTL 校验、OpenAI Responses `function_call.status = "completed"` 补全及 OpenRouter Qwen `system`+尾部断点；自定义 `anthropic-beta` 在 `observedFetch` 与 pi-ai 自动 beta 去重合并并在含 `"ttl":"1h"` 时自动追加 `extended-cache-ttl-2025-04-11` |
-| `toolTimeline` / `cacheWarming` | 协议与 `compat` 支持原生增量工具变更时把 `request.toolTimeline` 转为内联 `role: "system"` 增量消息（注：`replay.ts` 中的 Anthropic `prefixFingerprint` 仅哈希 `system` 与前置消息，不哈希 `tools`）；`request.cacheWarming === true` 时复用 pi-ai `isCacheWarmingReplayable` 与 `getCacheWarmingRequestOptions`（`maxTokens: 1, disableContinuation: true, maxRetries: 0`），并跳过 Gemini 2.5 预算式思考模型 |
-| 其余（`transport`、`thinkingBudgets`、`deferred`、`env`、`identity`、`telemetry`、`onResponse`、`onProviderStreamEvent`、`samplingParams`、`websocketConnectTimeoutMs`、`maxRetryDelayMs`） | 不传 |
+| `sessionId` / `metadata` | 启用缓存且 `request.cacheKey` 去掉首尾空白后非空时传入 `sessionId`。Anthropic 默认使用 [`deriveAnthropicUserId`](src/request.ts) 生成最长 128 个字符的 `metadata.user_id`，可用 `compat.sendMetadataUserId: false` 关闭。`api.x.ai` 未显式指定 `x-grok-conv-id` 时补入缓存键 |
+| `onPayload` | 按协议和主机处理 Anthropic 双 `system` 断点与单调 TTL、Responses 工具调用状态和 OpenRouter Qwen 缓存断点。需要一小时 TTL 时合并 `extended-cache-ttl-2025-04-11` 标记 |
+| `cacheWarming` | 可预热时用 `getCacheWarmingRequestOptions` 限制输出为 1 个 token，关闭续传和重试 |
+| `temperature` | 仅在调用方指定时传入 |
+| `toolChoice` | 仅在调用方指定且 `request.tools` 非空时传入 |
 
 保证与边界：
 
-- 一次调用最多发一次 HTTP 请求。pi-ai 自己的重试次数取选项 `maxRetries`，缺省就是 0（`utils/provider-retry.js` 的 `retryProviderRequest`）；它交给底层 SDK 的每次请求固定带 `maxRetries: 0`，所以 SDK 自带的重试始终关闭，与这个选项无关。适配器仍然显式传 `0`，不依赖缺省值。`anthropic-messages` 的实现里有一个按工具限制与会话线程重发的循环；不声明工具、不传 `sessionId` 时只发一次（运行确认），测试用假 `fetch` 的调用次数断言。
-- 两个时限（流事件的间隔、中止后的收尾）由 `models` 执行，本插件不设定时器。
+- 适配器显式关闭 pi-ai 的请求重试。由 Host `models` 决定是否再次尝试。普通请求的测试会检查失败时的 `fetch` 调用次数。缓存预热遇到不支持回放的请求或 Gemini 预算式思考时直接返回空的 `completed`，不发送请求。
 - `signal` 中止时不等 pi-ai 的结束事件：立即以 `interrupted` 结束，带上已收到的块和 pi-ai 已经记下的用量，然后放弃 pi-ai 的流。pi-ai 自己收到同一个信号，会中止底层的 `fetch`。
 - 转换过程中出现的任何异常都被接住，流以 `failed`、`model.unknown` 的 `end` 结束，`rawMessage` 是异常的 `message`，`blocks` 是已收到的内容。
-- 适配器不读数据库、设置和凭据，不保存跨调用的状态；“进行中的调用”只是一组 `AbortController`。
+- 适配器不读取业务数据库、设置或凭据库。进行中的调用、内置模型目录和 Windows 代理查询缓存在进程内维护。
 - API Key 只作为 `apiKey` 选项交给 pi-ai，不写日志，不放进流事件和助手输出。服务返回的原始错误文本只放进 `ModelError.rawMessage`，不写日志；脱敏由 `models` 在错误离开它之前做（[`redact`](../../../packages/contracts/README.md#redact)）。
 
 ### pi-ai 的模型描述
@@ -95,25 +96,24 @@ pi-ai 的每次调用都要一个模型描述对象（`Model`）。适配器不�
 | `api` | `endpoint.protocol` |
 | `provider` | `endpoint.providerId`；为 `null` 时是 `"sokami"` |
 | `baseUrl` | `endpoint.baseUrl`，原样 |
-| `reasoning` | `model.reasoningLevels` 非空 |
+| `reasoning` | 通常取决于 `model.reasoningLevels` 是否非空。Gemini 在需要省略 `thinkingConfig` 时设为 `false` |
 | `thinkingLevelMap` | 见[思考强度](#思考强度) |
 | `input` | `model.input` |
 | `contextWindow` | `model.contextWindow` |
 | `maxTokens` | `model.maxOutputTokens` |
 | `cost` | 各项为 0 |
-| `compat` | 按「目录底值 ← 经 `filterCompatForProtocol()` 按目标协议白名单过滤后的 `endpoint.compat` ← `endpoint.modelCompat`」逐项合并，后者优先；三者都为空时不带这个字段，由 pi-ai 按接口地址自动判断 |
+| `compat` | 依次合并目录底值、按协议过滤的服务配置和模型覆盖，最后按主机和缓存策略补充默认值 |
 | `headers` | 不带；请求头走选项里的 `headers` |
 | 目录条目上的其他字段（`promptCache`、`inputLimits`、`headers`） | 不带，理由见[目录的底值](#目录的底值) |
 
 - `provider` 用模型服务的 `id` 而不是 `openai`、`anthropic` 这类 pi-ai 认识的名字：pi-ai 按提供方名称做的特殊处理因此都不生效（`api/openai-completions.js` 的 `detectCompat` 里按名称的兼容判断、`github-copilot` 的请求头、`anthropic` 在没有 Key 时读环境变量的联合身份认证），只有按接口地址的判断生效。协议入口不从环境变量取 Key。
-- 合并只看 `compat` 对象的第一层键：`endpoint.compat` 里出现的键整个取代底值的同名键，值为 `null` 的键也算出现。
-- `endpoint.compat` 不校验、不改写。它的字段由 pi-ai 解释（实现时确认：pi-ai 遇到不认识的字段时的行为）。用户自己在里面写 `allowedFallbackModels` 时照样发出：那是用户明确要求的。
+- [`mergeCompat`](src/catalog.ts) 按顶层键合并，同名键取后者。模型切换协议时，服务配置中已知且不适用于目标协议的键会被过滤。自定义键和模型级覆盖保留。
 
 ### 目录的底值
 
 pi-ai 的 `compat` 与 `thinkingLevelMap` 是按模型给的（`dist/types.d.ts` 的 `Model`），Sokami 的 `compat` 是按模型服务给的，所以模型自带的那部分从 pi-ai 的目录取：例如只接受自适应思考的 Anthropic 模型在目录里带着 `forceAdaptiveThinking`，用户不必自己写。
 
-目录按提供方组织，同一个模型名常在几个提供方下各有一条，内容并不相同（数字见[验证过的行为](#验证过的行为)）。`src/catalog.ts` 的 `findCatalogEntry(protocol, baseUrl, modelId)` 这样选条目，[`describeModel`](#describemodel) 与模型描述共用：
+同名模型在不同提供方下的协议兼容项和档位映射可能不同。[`findCatalogEntry`](src/catalog.ts) 先按协议和名称查找，再判断主机是否匹配。
 
 1. 候选是 `api` 等于协议、`id` 等于 `modelId` 的全部条目（精确匹配，不做前缀或模糊匹配），按 `getBuiltinProviders()` 的顺序。
 2. 候选里 `baseUrl` 的主机名（`new URL(...).host`，小写；条目的地址解析不了时算不相同）与模型服务的 `baseUrl` 相同的第一条，是“主机匹配”。
@@ -126,13 +126,13 @@ pi-ai 的 `compat` 与 `thinkingLevelMap` 是按模型给的（`dist/types.d.ts`
 |---|---|---|---|
 | `compat` 的底值 | 条目的 `compat`，去掉 `allowedFallbackModels` | 只取条目里的 `forceAdaptiveThinking`（有才取） | 空 |
 | `thinkingLevelMap` 的原文 | 条目的 | 不取，用档位自己的名字（[思考强度](#思考强度)） | 同左 |
-| [`describeModel`](#describemodel) 的容量、档位、输入类型 | 条目的 | 条目的 | 保守默认 |
+| [`describeModel`](#describemodel) 的容量、档位、输入类型 | 条目的 | 优先查跨协议规格，找不到时用同名条目 | 优先查跨协议规格，找不到时用保守默认 |
 
 - 主机名对不上时不取整份 `compat`：`thinkingFormat`、`maxTokensField`、`supportsReasoningEffort`、`sendSessionAffinityHeaders` 这些开关描述的是某个提供方的接口，不是模型；把转售方的开关用在官方接口上，或反过来，都会发错请求。这时只剩 pi-ai 按接口地址的自动判断和用户写的 `compat`，与目录里没有这个模型时相同。
 - `forceAdaptiveThinking` 例外：它是模型自身的性质（这个模型只接受自适应思考），不随提供方变化；经自建的中转地址使用这类模型时，没有它任何思考档位都会被服务拒绝。“不随提供方变化的键”写成 `src/catalog.ts` 里的常量 `MODEL_INTRINSIC_COMPAT_KEYS`，现在只有这一项；有一个测试对已安装的目录断言这些键在同名条目之间没有不一致的取值。
-- `allowedFallbackModels` 任何时候都不取。它让 `anthropic-messages` 的请求带上 `fallbacks`，服务可以改用另一个模型回答（`api/anthropic-messages.ts` 的 `buildParams`），而 Sokami 的规则是请求发给指定的模型、不做回退（[不做的事](../../../docs/subsystems/models.md#不做的事)）。去掉它之后，服务本来要回退的情况表现为这次请求失败。
+- 目录里的 `allowedFallbackModels` 不继承，防止内置目录替用户指定其他模型。服务或模型配置显式提供的兼容项按上述合并规则处理。
 - 容量、档位、输入类型在只有名称匹配时也取：它们是添加模型时的默认值，用户看得到、改得了，取错的后果是界面上一个可以改的数。
-- 目录条目上的 `headers` 不取：1.5.2 里只有 `github-copilot` 与 `nvidia` 的条目带它，是提供方的请求头，需要时由用户写进自定义请求头。`promptCache`、`inputLimits` 不取：三个协议实现在组请求时不读它们（读源码），`inputLimits` 是图片与请求大小的限制，v0.1 不发图片。
+- 不继承目录的 `headers`、`promptCache` 和 `inputLimits`。请求头取服务配置，缓存按请求选项处理，图片输入取模型配置和实际消息。
 - 目录的值在每次请求时现取，不存进数据库，升级 pi-ai 后随目录变化。升级时重新核对：`compat` 里新出现的键属于模型还是提供方，有没有新的会改变“由谁回答”的键。
 
 ### 请求构造
@@ -156,7 +156,7 @@ pi-ai 的 `compat` 与 `thinkingLevelMap` 是按模型给的（`dist/types.d.ts`
 - 路径由底层 SDK 接在 `baseUrl` 后面：`openai` 的 `/chat/completions`、`/responses`，`@anthropic-ai/sdk` 的 `/v1/messages?beta=true`（pi-ai 用的是 SDK 的 `beta.messages`）。`baseUrl` 以 `/` 结尾时两个 SDK 都去掉重复的 `/`。`@anthropic-ai/sdk` 不识别地址里已有的 `/v1`：`baseUrl` 写成 `https://主机/v1` 时请求发到 `https://主机/v1/v1/messages`，所以 `anthropic-messages` 的接口地址不带 `/v1`。
 - pi-ai 会把输出上限压到上下文窗口放得下的范围（`api/simple-options.js` 的 `clampMaxTokensToContext`，按它估算的输入 token 数留出余量）；`anthropic-messages` 用预算式思考时还会把思考预算加到输出上限上，不超过 `model.maxOutputTokens`（同一个文件的 `adjustMaxTokensForThinking`）。所以发给服务的上限不一定等于 `maxOutputTokens`。
 
-#### 认证
+### 认证
 
 pi-ai 在既没有 `apiKey`、请求头里也没有认证信息时不发请求，以 `No API key for provider: <provider>` 失败。本地服务通常不需要 Key，所以适配器在这种情况下传占位值 `"no-key"`：
 
@@ -169,54 +169,41 @@ pi-ai 在既没有 `apiKey`、请求头里也没有认证信息时不发请求�
 
 `ReasoningLevel` 的七档与 pi-ai 的 `ModelThinkingLevel` 同名；pi-ai 的 `reasoning` 选项（类型 `ThinkingLevel`）只有后六档，没有 `off`。`off` 时适配器不传 `reasoning`；其余档位原样传给 pi-ai，由 pi-ai 换成各协议的参数。
 
-模型描述里的 `thinkingLevelMap` 七个键都写明，使 pi-ai 认为支持的档位与模型配置一致，不会悄悄换档。pi-ai 把值为 `null` 的档位当作不支持，没写的 `xhigh`、`max` 也当作不支持，请求不支持的档位时换成更高的相邻档位（`models.js` 的 `getSupportedThinkingLevels`、`clampThinkingLevel`）。值是字符串时，它就是 pi-ai 发给服务的原文：
+[`buildModel`](src/request.ts) 逐档设置 `thinkingLevelMap`。显式设为 `null` 的档位不可用。关闭思考时是否向服务发送关闭参数，还取决于模型配置、目录和协议。
 
 | 档位 | `thinkingLevelMap` 里的值 |
 |---|---|
 | 在 `reasoningLevels` 里 | 主机匹配的目录条目（[目录的底值](#目录的底值)）的 `thinkingLevelMap` 给这一档写了字符串时用它；否则是档位自己的名字，例如 `xhigh` 写 `"xhigh"`，其中 `anthropic-messages` 的 `minimal` 写 `"low"`（pi-ai 的 `AnthropicEffort` 没有 `minimal`） |
 | 不在 `reasoningLevels` 里 | `null` |
-| `off` | `model.reasoningOffParam === null` 时写 `null`（不发思考参数）；`model.reasoningOffParam === ""` 时同样写 `null`（显式强制省略）；非空字符串时原样写入该字符串（在 `openai-completions` 下同时在未显式配置时启用 `compat.supportsReasoningEffort`） |
+| `off` | `reasoningOffParam` 为空字符串时映射为 `null`，非空字符串通常按原文传递。未指定时优先参考目录和兼容格式，未知模型默认省略。 |
 
-各协议发出的参数（`endpoint.compat` 没有另行规定时）：
+下表是未另设 `compat` 的常见参数。
 
 | 档位 | `openai-completions` | `openai-responses` | `anthropic-messages` |
 |---|---|---|---|
-| `off` | 不带思考参数 | 不带思考参数 | 不带思考参数 |
+| `off` | 由 `reasoningOffParam` 和兼容格式决定 | 由关闭档映射决定 | 由关闭档映射决定 |
 | `minimal` … `max` | `reasoning_effort: <映射值>`，只在 `compat.supportsReasoningEffort` 成立时（没写时由 pi-ai 按接口地址判断） | `reasoning: { effort: <映射值>, summary: "auto" }` 与 `include: ["reasoning.encrypted_content"]` | `thinking: { type: "enabled", budget_tokens: <预算>, display: "summarized" }` |
 
-- `off` 一档写 `null` 的作用：`openai-responses` 不发 `reasoning`（不写时 pi-ai 对会思考的模型发 `reasoning: { effort: "none" }`，不接受 `none` 的模型会拒绝请求）；`openai-completions` 不发 `reasoning_effort`；`anthropic-messages` 不发 `thinking`（不写时 pi-ai 发 `thinking: { type: "disabled" }`）。三种协议下是否思考都由服务按模型的默认行为决定。
+- 关闭档映射为 `null` 时，通常省略思考参数。保留 pi-ai 默认行为时，协议可能发送明确的关闭标记。
 - `anthropic-messages` 的预算：`minimal` 1024、`low` 2048、`medium` 8192，`high`、`xhigh`、`max` 都是 16384（`api/simple-options.js` 的 `DEFAULT_THINKING_BUDGETS`），并且不超过发出的输出上限减 1024。`compat.forceAdaptiveThinking` 为 `true` 时不用预算，改发 `thinking: { type: "adaptive", display: "summarized" }` 与 `output_config: { effort: <映射值> }`。
 - `openai-completions` 下 `compat.thinkingFormat` 取 `zai`、`qwen`、`openrouter`、`deepseek` 等值时，开和关都按那种格式发，`off` 可能带明确关闭思考的字段。
-- 支持哪些档位只看 `model.reasoningLevels`，目录只提供档位的原文：目录把某一档写成 `null`、而用户把它加进了 `reasoningLevels` 时，按上表用档位自己的名字。目录里没有的模型若只接受自适应思考，在模型服务的 `compat` 里写 `forceAdaptiveThinking: true`。目录里哪些模型的档位原文与档位名不同，实现时确认。
-- 请求的档位是否被模型支持由 `sessions` 和 `models` 校验，适配器不再校验，也不替调用方换档。
-- `reasoningLevels` 为空的模型，`reasoning` 字段为 `false`，任何请求都不带思考参数。
+- `google-generative-ai` 按模型使用思考级别或预算。采用级别的模型若关闭值写成 `off` 或 `none`，适配器省略 `thinkingConfig`。对必须保留思考预算的模型，未配置关闭值时也省略该字段。
+- Host `sessions` 和 `models` 校验请求档位。目录只提供映射，用户启用而目录未提供原文的档位按上表处理。
 
 ### 历史消息
 
-适配器把 `request.system` 和 `request.messages` 转成 pi-ai 的上下文。pi-ai 的消息都要一个 `timestamp`，适配器一律填 `0`：同样的输入总是得到同样的请求。
+[`buildContext`](src/request.ts) 将非空 `request.system` 放进 `systemPrompt`，按原顺序转换消息。历史消息的 `timestamp` 固定为 0。通用规则见[历史与换模型](../../../docs/subsystems/models.md#历史与换模型)。
 
-- `system` 非空时作为 pi-ai 的 `systemPrompt`，原样。
-- 用户消息转成 `{ role: "user", content: text, timestamp: 0 }`，`text` 原样。
-- 助手消息只有两种转法：用 `replay` 还原，或只用正文。判断的通用条件见[历史与换模型](../../../docs/subsystems/models.md#历史与换模型)，下面是本适配器的具体做法。
-
-用 `replay` 还原，要同时满足：
-
-1. 消息带 `replay`，`replay.adapter` 是 `"model-pi-ai"`，`replay.version` 是 `1`，`replay.data` 通过[格式](#replay)的校验，并且 `data.blocks` 与 `output.blocks` 等长、逐项类型相同。
-2. `source.providerId` 等于 `endpoint.providerId`，`source.modelId` 等于 `model.modelId`。
-3. `data.protocol` 等于 `endpoint.protocol`，`data.baseUrl` 等于 `endpoint.baseUrl`（按字符串比较）。
-4. 只对 `anthropic-messages`：`data.prefix` 等于按这次请求算出的前缀指纹（见 [replay](#replay)）。不相等时这条消息保留正文与正文的签名，丢弃全部思考块。
-
-还原出的 pi-ai 助手消息：`content` 按 `output.blocks` 的顺序，正文块带回 `textSignature`，思考块带回 `thinkingSignature` 与 `redacted`；`api`、`provider`、`model` 与这次请求的模型描述相同；`responseId` 取 `data.responseId`；`stopReason` 是 `stop`；`usage` 各项为 0；`timestamp` 是 `0`。
-
-只用正文：`content` 只有 `output.blocks` 里非空白的正文块，按原来的顺序，不带签名；思考块全部丢弃；`stopReason` 是 `stop`（被停止或失败的回复也这样交给 pi-ai，否则 pi-ai 会把整条消息丢掉）。`api`、`provider`、`model` 与这次请求的模型描述相同：消息里只有不带签名的正文块，pi-ai 按“是不是同一个模型”做的处理（丢弃思考块、去掉正文的签名，`api/transform-messages.js`）对它没有影响。
-
-- 只用正文而一个非空白的正文块都没有的助手消息不进入请求：整条跳过。
-- `anthropic-messages` 下，没有签名的思考块不交给 pi-ai（pi-ai 会把它当正文发出去）。还原时遇到这样的块就丢弃它。
-- 读不了的 `replay`（版本不认识、校验不通过、与 `blocks` 对不上）不让请求失败：这条消息只用正文，并记一条日志 `ctx.logger.warn("replay discarded", { reason, messageIndex })`，`reason` 是 `version`、`invalid`、`mismatch` 之一。别的条件不满足（没有 `replay`、来自别的适配器、换了模型或地址、前缀不同）是正常情况，不记日志。
+- 用户消息只有正文时直接传字符串。有图片时先放非空正文，再依次放入含 MIME 类型和 Base64 数据的图片块。
+- 助手输出只有在 `outcome === "completed"`、[`replay`](#replay) 格式与块匹配，且服务 ID、模型名、协议、接口地址均与本次请求相同时，才还原原生内容。此时恢复正文签名、思考块、工具调用的签名和命名空间、响应 ID。Anthropic 还要求思考块有签名且前缀指纹相同，前缀变化时仍保留正文和工具调用。
+- 无法使用原生记录时，保留非空白正文，去掉思考块和签名。只有已完成的输出才保留 ID 和名称非空的工具调用。跨协议调用的 ID 按目标格式规整，配对的结果使用相同 ID。版本、结构或块类型不匹配时记录 `replay discarded` 和消息位置。正常切换服务或模型不记警告。
+- Gemini 3 及以上和 `requiresGoogleThoughtSignature` 指定的别名要求原生工具签名。外来调用转为文字说明，参数 JSON 最多保留前 500 个字符并在截断处标注省略号。对应结果转为用户消息，标明工具名和错误状态，只有目标支持图片时才附上结果中的图片。
+- 常规工具结果带调用 ID、工具名、内容、错误标记和可选耗时。没有对应调用的结果会跳过。OpenAI 两种协议的错误结果缺少错误前缀时补上 `[Tool Error]`。
+- 转换后既没有正文块也没有工具调用的助手消息不进入请求。有工具调用的助手消息使用 `stopReason: "toolUse"`，其余使用 `"stop"`。
 
 ### 流事件的转换
 
-pi-ai 的流事件（`AssistantMessageEvent`，共 12 种）逐个转换：
+[`adapter.ts`](src/adapter.ts) 逐个转换 pi-ai 的 `AssistantMessageEvent`。
 
 | pi-ai 的事件 | 产出 | 说明 |
 |---|---|---|
@@ -227,13 +214,15 @@ pi-ai 的流事件（`AssistantMessageEvent`，共 12 种）逐个转换：
 | `thinking_start` | 无 | 分配块序号，记下类型 `thinking` 和开始时刻 |
 | `thinking_delta` | `thinking.delta` | `text` 取 `delta`；空串不产出 |
 | `thinking_end` | `block.end` | `block` 是 `{ type: "thinking", text, redacted?, durationMs? }` |
-| `toolcall_start`、`toolcall_delta`、`toolcall_end` | `end` | v0.1 的请求不声明工具。第一次出现时中止这次请求，以 `failed`、`model.unknown` 结束 |
+| `toolcall_start` | `toolcall.start` | 从原生块取得调用 ID、工具名和块序号 |
+| `toolcall_delta` | `toolcall.delta` | 传递非空的参数片段 |
+| `toolcall_end` | `block.end` | 生成 `toolCall`，保存调用 ID、工具名、克隆后的参数及可选的 `argumentsError` |
 | `done` | `end` | 见[助手输出](#助手输出) |
 | `error` | `end` | 见[助手输出](#助手输出) |
 
 块序号：
 
-- 序号由适配器分配：第一次见到某个 `contentIndex` 时取下一个序号，从 0 起。v0.1 没有工具调用块，所以它与 pi-ai 的 `contentIndex` 相等。
+- 正文、思考和工具调用共用序号。适配器首次见到一个 `contentIndex` 时分配下一个序号，从 0 起。
 - 分配之后不变。`end.output.blocks` 就是按序号排列的这些块，空的块也保留。
 - 增量早于 `*_start` 到达时同样先分配序号。
 
@@ -242,9 +231,9 @@ pi-ai 的流事件（`AssistantMessageEvent`，共 12 种）逐个转换：
 - `block.end` 的 `text` 取 pi-ai 结束事件的 `content`，不用适配器自己拼的增量。
 - 被服务端隐去的思考块（`thinking_end` 事件的 `partial.content[contentIndex].redacted` 为真）：`text` 是空串，`redacted: true`，没有 `durationMs`。
 - `durationMs` 是 `thinking_start` 到 `thinking_end` 之间的毫秒数，用单调时钟（`performance.now()`）计量，取整。
-- 流被停止或失败时，没结束的块没有 `block.end`，它的 `text` 是已收到的增量拼起来的内容。
+- 流停止或失败时，未结束的正文和思考保留已收到的文本。未完成的工具块只保留已知 ID 和工具名，参数为空对象。历史重建不会将这类块作为已完成的调用发回。
 - pi-ai 的流没有给出结束事件就结束：以 `failed`、`model.unknown` 结束。
-- 签名不在流事件里单独出现：`textSignature`、`thinkingSignature` 取自 `done` 事件的 `message.content` 里同一位置的块，`responseId` 取自 `message.responseId`，只用来组装 [replay](#replay)。
+- 签名和命名空间取自最终消息中对应位置的原生块，随 `responseId` 存入 [`replay`](#replay)。
 
 ### 助手输出
 
@@ -253,7 +242,7 @@ pi-ai 的流事件（`AssistantMessageEvent`，共 12 种）逐个转换：
 - `blocks`：按序号排列的块。
 - `rawFinishReason`：pi-ai 的 `rawStopReason`，没有时省略。
 - `usage`：见下。
-- `replay`：只在 `outcome` 是 `completed` 或 `truncated` 时有，见 [replay](#replay)；`truncated` 来自下表“输出上限”那一行时没有：pi-ai 的出错消息不保证带着各块的原生内容。
+- `replay` 来自正常完成的原生消息。`length` 截断且没有工具块时也会生成。含工具块的截断输出和由错误事件判定的截断输出不生成 `replay`。
 - `error`：只在 `outcome` 是 `failed` 时有，见[错误分类](#错误分类)。
 
 `outcome` 从上到下取第一个成立的：
@@ -261,19 +250,18 @@ pi-ai 的流事件（`AssistantMessageEvent`，共 12 种）逐个转换：
 | 情况 | `outcome` | 分类码 |
 |---|---|---|
 | 调用方的 `signal` 已中止 | `interrupted` | — |
-| 出现工具调用事件 | `failed` | `model.unknown` |
 | pi-ai 的 `isContextOverflow(message)` 为真 | `failed` | `model.context_overflow` |
-| `stopReason` 是 `stop`，有非空白的正文块 | `completed` | — |
-| `stopReason` 是 `stop`，没有非空白的正文块 | `failed` | `model.empty_response` |
+| `stop` 或 `toolUse`，有非空白正文、工具调用或属于缓存预热 | `completed` | — |
+| `stop` 或 `toolUse`，普通请求没有非空白正文和工具调用 | `failed` | `model.empty_response` |
 | `stopReason` 是 `length` | `truncated` | — |
-| `stopReason` 是 `error`，`rawStopReason` 表明是内容策略 | `failed` | `model.refused` |
-| `stopReason` 是 `error`，`rawStopReason` 表明是输出上限 | `truncated` | — |
-| `stopReason` 是 `error` 或 `aborted`，其他 | `failed` | 按错误文本分类 |
-| `stopReason` 是 `toolUse`、`pending`、`deferred` | `failed` | `model.unknown` |
+| `error` 或 `aborted`，`rawStopReason` 表明是内容策略 | `failed` | `model.refused` |
+| `error` 或 `aborted`，`rawStopReason` 表明是输出上限 | `truncated` | — |
+| `error` 或 `aborted`，其他 | `failed` | 按错误文本和 HTTP 状态码分类 |
+| `pending`、`deferred` | `failed` | `model.unknown` |
 
 - “非空白”指 `text.trim()` 不为空。
 - 表明内容策略的 `rawStopReason`：`anthropic-messages` 的 `refusal`、`sensitive`，`openai-completions` 的 `content_filter`，`openai-responses` 的 `incomplete.content_filter`，以及 `google-generative-ai` 的 `SAFETY`、`RECITATION`、`BLOCKLIST`、`PROHIBITED_CONTENT`、`SPII`、`IMAGE_SAFETY`。
-- 表明输出上限的 `rawStopReason`：`incomplete.length`。`openai-responses` 的回应以 `incomplete` 结束时，pi-ai 只把原因 `max_output_tokens` 当作 `length`，别的原因都报成错误（`Response incomplete: <原因>`）；一个在别的提供方前面提供 Responses 协议的网关给的原因是 `length`（2026-11-24 在真实服务上收到：会思考的模型把 16 个 token 的上限用在了思考上，“检查连接”因此报失败）。
+- 部分 Responses 网关将输出上限报告为 `incomplete.length`。适配器将这一错误归为截断。
 - `isContextOverflow()` 只传消息、不传容量，理由见[用 pi-ai 实现](../../../docs/subsystems/models.md#用-pi-ai-实现)。
 
 用量：
@@ -287,7 +275,7 @@ pi-ai 的流事件（`AssistantMessageEvent`，共 12 种）逐个转换：
 | `reasoningTokens` | `reasoning`；pi-ai 没给时省略 |
 
 - pi-ai 的 `input` 已经减去缓存部分，`output` 已经包含思考，口径与[用量](../../../docs/subsystems/models.md#用量)一致。
-- `input`、`output`、`cacheRead`、`cacheWrite` 都是 0 时省略 `usage`：pi-ai 没拿到用量时各项为 0，不是缺失。
+- 各项用量按非负值记录。输入、输出、缓存读取和缓存写入均为 0 时省略 `usage`，避免把缺失用量当成确定的零消耗。
 - 被停止或失败时，用量取 pi-ai 到那时为止记下的数字。
 
 ### replay
@@ -306,23 +294,22 @@ interface ReplayDataV1 {
 
 type ReplayBlock =
   | { type: "text"; signature?: string }                         // pi-ai 的 textSignature
-  | { type: "thinking"; signature?: string; redacted?: true };   // pi-ai 的 thinkingSignature
+  | { type: "thinking"; signature?: string; redacted?: true }
+  | { type: "toolCall"; thoughtSignature?: string; namespace?: string };
 ```
 
 - 内容块是权威的记录，`replay` 只补上原生的细节：正文与思考的文本不在 `data` 里重复保存。做法与 DSH 的 `replay.ts`（`.references/dsh/packages/llm/llm-pi-ai/src/replay.ts`，见[参考项目](../../../docs/references.md)）相同。
 - 读取时用 Zod 的 `z.strictObject` 校验一次；它是磁盘上的数据。
-- 前缀指纹是这条助手消息之前的请求内容的 SHA-256（十六进制小写）：对 `JSON.stringify([system, ...之前的消息])` 的 UTF-8 字节计算，其中用户消息写成 `["user", text]`，助手消息写成 `["assistant", [[type, text], …]]`（按 `output.blocks` 的顺序）。产生 `replay` 时按当时的请求计算并保存；构建请求时按当前的 `system` 与更早的消息重新计算并比较。做法取自 DSH 的 `prefix-binding.ts`（`.references/dsh/packages/llm/llm-pi-ai/src/prefix-binding.ts`）。
-- `version` 只在格式不兼容时加一。适配器只读自己当前的版本；读不了的按[历史消息](#历史消息)退回只用正文。
+- [`prefixFingerprint`](src/replay.ts) 对系统提示词和这条消息之前的规范化内容计算 SHA-256。计算范围包括用户正文、图片 MIME 类型和数据摘要、助手正文、思考及隐藏标记、工具调用与参数错误、工具结果与错误标记。动态工具声明不进入指纹，以免按需加载工具时使进行中的工具链丢失签名。
+- 读取时只接受当前版本。格式不兼容时按[历史消息](#历史消息)中的规则处理。
 
 ### 错误分类
 
 失败归到[错误](../../../docs/subsystems/models.md#错误)一节的分类码之一。`model.unavailable`、`model.credential_unavailable` 由 `models` 给出，不在这里。
 
-`ModelError` 的三个字段：`code` 是分类码；`message` 是这一类固定的一句英文，取 `@sokami/host-models/protocol` 的 `ModelErrorMessage[code]`（句子在[错误](../../../docs/subsystems/models.md#错误)一节的表里），本插件不自己写；`rawMessage` 是 pi-ai 的 `errorMessage` 原文，没有时省略。
+`ModelError.code` 标明类别，`message` 使用 Host `models` 的 `ModelErrorMessage[code]`，`rawMessage` 保留可用的原始错误。限流或服务端错误还可能携带[重试等待时间](#出站代理与-retry-after)。
 
-pi-ai 把底层错误压成一个字符串，所以只能解析文本。带状态码的文本有几种形状（`utils/error-body.js` 的 `formatProviderError` 与 `@google/genai` 错误包装）：`openai-completions` 是 `<状态码>: <响应体>`；响应体已经在 SDK 的错误文本里时是 SDK 的 `<状态码> <文本>`（`anthropic-messages` 总是这样）；`openai-responses` 是 `<提供方名> API error (<状态码>): <响应体>`；`google-generative-ai` 是 `got status: <状态码>` 或包裹成 JSON 字符串的 `{"error":{"message":"...","code":<状态码>}}`（由 `jsonErrorStatus()` 安全解析 JSON 提取 `error.code`），且限流措辞额外匹配 `resource_exhausted`。没有状态码时是错误对象的 `message`，连接失败时后面接着最深一层 `cause` 的文本（`Connection error.: connect ECONNREFUSED …`）。
-
-文本开头能读出状态码时按状态码分类，读不出时才按措辞；从上到下取第一个成立的：
+先处理上下文溢出与内容策略，再由 [`classifyError`](src/classify.ts) 识别协议错误文本中的状态码。它支持开头的数字、`API error (<状态码>)`、`got status: <状态码>` 和 JSON 里的数值型 `error.code`。无法识别时采用适配器实际观测到的 HTTP 错误码。
 
 | 顺序 | 条件 | 分类码 |
 |---|---|---|
@@ -338,10 +325,7 @@ pi-ai 把底层错误压成一个字符串，所以只能解析文本。带状�
 | 10 | 没有状态码，连接、套接字、域名解析、流提前结束的措辞 | `model.network` |
 | 11 | 其余 | `model.unknown` |
 
-- 模式在 `src/classify.ts`，以 DSH `stream.ts`（`.references/dsh/packages/llm/llm-pi-ai/src/stream.ts`）的 `classifyPiAiError` 为起点。状态码只认文本开头的那一个：正文里出现的数字不算。
-- 有状态码时不再看措辞，只有 429 例外：额度用完常常也以 429 返回，所以 429 加上额度的措辞归为额度。别的状态码的响应体里出现“rate limit”“connection”这类词不改变分类，状态码比措辞可靠。
-- 认不出的状态码（例如 409）按没有状态码处理，看措辞。
-- 第 1、2 行看的是 pi-ai 的结束消息（`isContextOverflow()` 的入参是 `AssistantMessage`，不是字符串），在[助手输出](#助手输出)的判断里完成；第 3 行起是纯函数 `classifyError(text, observedStatus?)`：当文本中读不出前导状态码或数字 `error.code` 时（例如 `@google/genai` 遇到聚合网关返回字符串 `error.code` 的 `401`/`404` JSON 并丢弃 HTTP 状态码），回落到 `observedFetch` 观测到的非 2xx `observedStatus`（`429` 仍优先匹配额度措辞）。样本来源见[测试](#测试)。
+已识别的状态码优先于正文措辞。429 需要进一步区分额度耗尽和临时限流。没有状态码或状态码未列入映射时，依次匹配额度、限流、超时和网络错误。
 
 ### listRemoteModels
 
@@ -356,9 +340,11 @@ pi-ai 把底层错误压成一个字符串，所以只能解析文本。带状�
 - 所有协议都带 `Accept: application/json` 和 `endpoint.headers`；同名时以 `endpoint.headers` 为准。
 - 只有这里规整地址；模型请求用的仍是 `endpoint.baseUrl`。
 - OpenAI / Anthropic 响应体为 `{ data: [...] }`（`id` 与可选/可 `null` 的 `display_name`、`owned_by`、`supported_endpoint_types`）：对聚合网关返回的 `supported_endpoint_types`（如 `new-api` 的 `openai`、`openai-response`、`anthropic`、`gemini`）按顺序去重映射为 `protocols`；未提供 `supported_endpoint_types` 但 `owned_by` 明确指向 `anthropic`/`claude` 或 `google`/`gemini`/`vertex` 时作为回落写入对应原生协议，使自定义模型别名不依赖名称即可准确识别协议。Gemini 响应体为 `{ models: [...] }`，同样接受显式 JSON `null`（`new-api` 网关常返回 `supportedGenerationMethods: null`、`inputTokenLimit: null`、`outputTokenLimit: null`），仅在 `supportedGenerationMethods` 为数组时过滤含 `generateContent` 的条目，剥离 `models/` 前缀，取非空 `displayName` 与正整数 `inputTokenLimit`/`outputTokenLimit`。保持服务给出的顺序，重复的 `modelId` 只留第一个；缺失的容量与思考档位由 [`describeModel`](#describemodel) 补。
-- 失败时抛 `SokamiError(分类码, ModelErrorMessage[分类码], { details: { rawMessage } })`：状态码不是 2xx 时按[错误分类](#错误分类)的状态码规则；`fetch` 抛出时是 `model.network`；响应体不是 JSON 或没有 `data` 数组时是 `model.unknown`。`rawMessage` 是状态码加响应体的前 2000 个字符。
+- 请求失败抛出带分类码的 `SokamiError`。非 2xx 响应按[错误分类](#错误分类)处理，传输异常归入 `model.network`，无法解析的列表归入 `model.unknown`。错误详情中的响应正文最多保留前 2000 个字符。
 - `signal` 中止时以 `signal.reason` 拒绝，不包成 `SokamiError`；是超时还是调用方中止由 `models` 区分。
-- 只发一次请求，不重试，不翻页。
+- 只发一次列表请求，不重试，不翻页。
+
+[`probeConnection`](src/list.ts) 为 Anthropic 兼容服务提供单独的连通性检查。它向 `/v1/messages` 发送占位模型、`ping` 和 `max_tokens: 1`。2xx 或明确指出占位模型不可用的 400、422 表示端点可达。认证、额度和限流错误仍按失败处理。探测成功不保证用户选定的模型可用。
 
 ### describeModel
 
@@ -378,8 +364,7 @@ pi-ai 把底层错误压成一个字符串，所以只能解析文本。带状�
 
 本插件没有表、设置键和凭据。
 
-- 拥有的资源只有进行中调用的 HTTP 连接：每次 `stream()` 或 `listRemoteModels()` 一个，调用结束（正常、失败、被中止）时释放。
-- “进行中的调用”是 `apply` 闭包里的一组 `AbortController`，插件卸载时全部中止。
+`stream`、`listRemoteModels` 和 `probeConnection` 在调用期间登记 `AbortController`，结束后移除。卸载时 `abortAll()` 中止仍登记的请求。
 
 ## 配置
 
@@ -387,101 +372,24 @@ pi-ai 把底层错误压成一个字符串，所以只能解析文本。带状�
 
 ## 模型可见内容
 
-本插件不往请求里添加任何自己的内容。它决定的是 `sessions` 给出的内容以什么形式进入报文：
-
-| 输入 | 进入报文的形式 | 依据的会话事件 |
-|---|---|---|
-| `request.system` | 原样，位置随协议 | 见[上下文的构成](../../../docs/subsystems/sessions.md#上下文的构成) |
-| 用户消息 | `text` 原样 | 同上 |
-| 助手消息，用 `replay` 还原 | 正文、思考与签名，和当初服务给出的一样 | `assistant.message` 的 `output`（含 `replay`） |
-| 助手消息，只用正文 | 非空白的正文块；思考块丢弃 | `assistant.message` 的 `output.blocks` |
-
-- 每条助手消息用哪种转法，由 `output`、`source`、这次请求的 `endpoint` 和 `model` 完全决定，这些都能从会话事件重建。
-- pi-ai 自己改动报文文本的地方，读源码见到两处：`anthropic-messages` 的系统提示词经过 `sanitizeSurrogates()`（具体改写实现时确认）；Key 是 OAuth 令牌时加一段身份文本，适配器不让这种请求发出（[认证](#认证)）。其余协议的改写实现时确认。
+[`buildContext`](src/request.ts) 根据 Host 提供的系统提示词、消息、图片与工具声明构造报文。内容来源见[上下文的构成](../../../docs/subsystems/sessions.md#上下文的构成)，转换规则见[历史消息](#历史消息)。协议支持工具增量且 `toolTimeline` 有有效的初始声明和后续变更时，按消息位置插入工具的增删记录。其他情况直接发送 `request.tools`。适配器不执行工具。
 
 ## 测试
 
-转换与分类是纯逻辑，有针对性测试，全部不联网（[测试](../../../docs/testing.md)）。
+运行 `node --test "plugins/host/model-pi-ai/src/*.test.ts"`。测试使用本地替身和脱敏录制，不需要真实凭据。
 
-- 流事件的转换与助手输出的组装：把 pi-ai 的 faux 入口经 `apis` 交给 `createAdapter()`，从适配器的 `stream()` 进去。`@earendil-works/pi-ai/providers/faux` 的 `createFauxCore()` 给出 `streamSimple` 与 `setResponses()`，它接受任意的模型描述并响应 `signal`（运行确认）。排好的回复覆盖：只有正文、思考加正文、中途出错、中途中止、工具调用、没有正文的正常结束。
-- 请求构造：给 `createAdapter()` 一个假的 `fetch`，断言它收到的地址、请求头和请求体；每种协议、每个思考档位各一例，另有没有 Key 时的占位值、`cacheRetention` 不随环境变量 `PI_CACHE_RETENTION` 变化、OAuth 令牌被拒绝而 `fetch` 没有被调用。假的 `fetch` 返回一份手写的最小流（每种协议一份，一段正文后正常结束，放在 `src/sse-fixtures.ts`，以 DSH `mock-server.ts`（`.references/dsh/packages/llm/llm-pi-ai/tests/mock-server.ts`）里的事件表为起点），够 pi-ai 走完一次请求即可。假的 `fetch` 被调用的次数用来断言“只发一次请求”，包括它返回 500 和抛出网络错误的时候。
-- 错误分类：`classifyError(text)` 的每个分类至少一个样本，认不出的文本归入 `model.unknown`。样本写在测试文件的一张表里，每条注明来源：实际收到的写服务与日期，按服务文档里的错误体构造的写 `constructed`。v0.1.0 W06 里用检查连接能触发的几类（Key 无效、地址的路径不对、主机连不上）用实际收到的文本；之后在真实服务上遇到别的类别时，把收到的文本补进这张表，替换构造的样本。
-- 目录：`findCatalogEntry()` 的三种结果（主机匹配、只有名称匹配、没有条目）；底值表的每一格；`allowedFallbackModels` 不进入模型描述；对已安装的目录，`MODEL_INTRINSIC_COMPAT_KEYS` 里的键在同名条目之间取值一致。
-- `replay` 的编码、校验与历史消息的两种转法。
-- `listRemoteModels()` 的地址规整与响应解析；`describeModel()` 的保守默认。
+- [适配器测试](src/model-pi-ai.test.ts) 从 `createAdapter` 注入协议入口、目录或 `fetch`，核对请求地址与认证、档位映射、缓存预热、工具参数、截断、取消、错误和切换模型后的历史回放。升级 pi-ai 时检查目录同名条目的兼容差异，尤其是哪些字段允许跨主机继承、哪些会改变实际回答的模型。
+- [代理测试](src/proxy-fetch.test.ts) 核对系统代理、绕过规则和传输路径。
+- [录制回放](src/recorded-streams.test.ts) 使用[脱敏样本](src/fixtures/recorded-streams.json) 检查分片流、思考签名、工具调用与结果、长度截断、缓存计数、网关错误和模型列表。更新样本时保留协议结构并替换密钥、域名、标识符和签名，运行脱敏断言。
 
-- 脱敏真实流离线重放（`src/fixtures/recorded-streams.json` + `src/recorded-streams.test.ts`）：2026-12-05 通过真实 `createAdapter()` 在 `new-api` 聚合网关与 Vertex Gemini 通道录制全部四种协议的纯文本/思考与两轮 `replay` 往返、工具调用与 `toolResult` 回填、长度截断（含 `length`、`incomplete.max_output_tokens`、`incomplete.length`、`max_tokens`、`MAX_TOKENS` + `continuationToken`）、Prompt Cache 命中（`cacheReadTokens`）、`401`/`404` `new_api_error` 与三端 `listRemoteModels` 响应（含 64 字节分片流重装）。所有密钥、域名、请求/响应/工具调用 ID、时间戳、UUID 签名及 Gemini `thoughtSignature`/`continuationToken` 均替换为保持格式合法的确定性占位符，并由单测断言无密钥与长不透明令牌残留。
-
-`./testing` 导出 `createFauxAdapter(logger, { findCatalogEntry? })`，返回 `{ adapter, faux }`：`adapter` 是三种协议都接在同一个 faux 入口上的真实适配器，`faux` 是 `createFauxCore()` 的句柄（`setResponses()`、`state`）。同一个入口还原样导出 pi-ai 排回复用的 `fauxAssistantMessage`、`fauxText`、`fauxThinking`，别的插件的测试不用为它们自己依赖 pi-ai。别的 Host 插件的测试要让真实的 `models` 与本适配器一起工作时用它，自己登记到 `ctx.models.registerAdapter()`（Host [`sessions`](../sessions/README.md#测试) 的一个测试这样做）。产品代码不导入这个入口。
+其他 Host 插件可从 [`./testing`](src/testing.ts) 导入 `createFauxAdapter(logger, { findCatalogEntry? })`，将返回的 `adapter` 注册到 `ctx.models`。四种协议共用一个 `faux` 入口，通过 `setResponses()` 安排回复、`state` 检查请求。该入口还导出 `fauxAssistantMessage`、`fauxText`、`fauxThinking`，仅供测试使用。
 
 ## 验证过的行为
 
-下面是对已安装的 `@earendil-works/pi-ai` 1.5.2 核对过的事实，路径相对包目录。升级 pi-ai 时逐条重新核对。
-
-读类型声明确认的（`dist/types.d.ts`）：
-
-- 包是纯 ESM，根导出之外还有 `./models`、`./compat`、`./api/*`、`./providers/*`、`./utils/*` 等子路径（`package.json` 的 `exports`）。包根没有 `streamSimple`；`dist/api/<协议>.lazy.d.ts` 导出 `openAICompletionsApi`、`openAIResponsesApi`、`anthropicMessagesApi`，各返回 `ProviderStreams`。
-- 选项 `signal`、`apiKey`、`fetch`、`headers`、`timeoutMs`、`maxRetries` 在 `ProviderRequestOptions` 上；`maxTokens`、`cacheRetention` 在 `StreamOptions` 上；`reasoning` 在 `SimpleStreamOptions` 上。
-- 流事件 `AssistantMessageEvent` 有 12 种：`start`、`text_start`、`text_delta`、`text_end`、`thinking_start`、`thinking_delta`、`thinking_end`、`toolcall_start`、`toolcall_delta`、`toolcall_end`、`done`、`error`。`done` 的 `reason` 是 `stop`、`length`、`toolUse`、`deferred` 之一，`error` 的 `reason` 是 `aborted` 或 `error`。块事件带 `contentIndex`，增量带 `delta`，`text_end`、`thinking_end` 带 `content`；`done` 带 `message`，`error` 带 `error`，两者都是 `AssistantMessage`。
-- `StopReason` 是 `pending`、`stop`、`length`、`toolUse`、`error`、`aborted`、`deferred`。`AssistantMessage` 有 `errorMessage`、`rawStopReason`、`responseId`。
-- `reasoning` 的类型 `ThinkingLevel` 是 `minimal` 到 `max` 六档；`thinkingLevelMap` 七个键的值是字符串或 `null`（`dist/providers/model-schema.d.ts`）。
-- `isContextOverflow(message: AssistantMessage, contextWindow?: number)`（`dist/utils/overflow.d.ts`）。
-- `Usage` 的 `reasoning` 是 `output` 的子集，服务不提供时是 `undefined`。
-
-读 `dist` 里的实现确认的：
-
-- 重试与时限：三个协议实现交给 SDK 的请求选项固定是 `maxRetries: 0`，`timeoutMs` 有值时才带 `timeout`；`utils/provider-retry.js` 的 `maxRetries` 缺省为 0。
-- 认证：`api/openai-completions.js`、`api/openai-responses.js` 的 `getClientApiKey`，`api/anthropic-messages.js` 的 `hasRequestAuth`、`isOAuthToken`、`createClient`。
-- 地址与认证头：`openai` 7.19.0 的 `resources/chat/completions/completions.js`、`resources/responses/responses.js`、`client.js`；`@anthropic-ai/sdk` 0.129.0 的 `resources/beta/messages/messages.js`、`client.js`。
-- 请求字段与思考参数：三个协议实现的 `buildParams` 与 `streamSimple`，`api/simple-options.js`，`models.js`。
-- 历史消息：`api/transform-messages.js` 丢弃 `stopReason` 为 `error` 或 `aborted` 的助手消息，并按提供方、协议、模型名三项是否相同处理思考块与签名。
-- 入口与错误文本：`api/lazy.js`、`utils/error-body.js`。
-
-运行确认的（2026-11-19，Node 26.13.1，探针在 `F:\work\sokami\probe-toolchain-2026-11-16` 的 `probe-catalog*.mjs`）：
-
-- 目录：`getBuiltinProviders()` 给出 43 个提供方，按名称的字母顺序（`amazon-bedrock`、`ant-ling`、`anthropic`、`azure` …），官方提供方不排在前面。三种协议共 1275 个条目、1030 个不同的“协议加模型名”；127 个名字在不止一个提供方下出现，其中 `compat` 不同的 97 个，`thinkingLevelMap` 不同的 56 个，容量不同的 54 个。`openai` 提供方下只有 `openai-responses` 的条目。
-- 同名条目之间 `forceAdaptiveThinking` 的取值没有不一致的（25 组一致，0 组不一致）；`thinkingFormat`、`maxTokensField`、`supportsReasoningEffort`、`sendSessionAffinityHeaders`、`allowEmptySignature` 等都有不一致的。
-- `allowedFallbackModels` 出现在 `anthropic` 提供方的 2 个条目上。条目上的 `headers` 只有 `github-copilot`（27 条）与 `nvidia`（20 条）有；三种协议的条目都没有 `samplingParams`。
-- `@earendil-works/pi-ai/providers/faux` 可以按子路径导入，`createFauxCore()` 与 `fauxProvider()` 都在；`fauxProvider()` 返回的 `provider` 上有 `stream` 与 `streamSimple`。
-
-读 pi-ai 源码（`.references/pi/packages/ai/src/`，同为 1.5.2）确认的：
-
-- `cacheRetention` 没传时读 `PI_CACHE_RETENTION`（三个协议实现各自的 `resolveCacheRetention`）；取环境变量的函数在调用方传了 `env` 时仍会回落到 `process.env`（`utils/provider-env.ts` 的 `getProviderEnvValue`），所以挡住它的办法是显式传 `cacheRetention`，不是传一个空的 `env`。
-- `createFauxCore()` 的 `stream` 不检查模型描述的 `api` 与提供方，回复里的这两项取自请求的模型描述；它在每个增量之间检查 `signal`（`providers/faux.ts`）。
-- 三个协议实现与 `api/simple-options.ts` 里没有读 `promptCache`、`inputLimits` 的地方。
-
-运行确认的（2026-11-21，Node 24.22.2，适配器接假的 `fetch`，测试与 `F:\work\sokami\w06-models` 的 `probe-adapter.mjs`、`probe-faux.mjs`）：
-
-- 三种协议各发一次 `POST`：`{baseUrl}/chat/completions`、`{baseUrl}/responses`、`{baseUrl}/v1/messages?beta=true`；认证头是 `authorization: Bearer <Key>`（前两种）与 `x-api-key: <Key>`。请求体的字段见[请求构造](#请求构造)与[思考强度](#思考强度)的两张表，七个档位逐一核对过。
-- `fetch` 返回 500、401、404、429 或抛出网络错误时，三种协议都只调用 `fetch` 一次。
-- 没有 Key 时发出的是占位值；请求头里有认证信息时不带占位值。
-- `anthropic-messages` 的预算：输出上限 64000 时 `medium` 是 8192、`high` 及以上是 16384；输出上限 8192 时 `medium` 及以上是 7168。
-- 设了 `PI_CACHE_RETENTION=long` 之后请求体不变。
-- 默认的 `User-Agent` 是 `pi/1.5.2 (<平台>; node/<版本>; <架构>)`；`anthropic-messages` 的请求带 `x-stainless-timeout: 600`。
-- faux 入口：正文、思考加正文、中途出错、中途中止、工具调用、没有正文的结束都按[流事件的转换](#流事件的转换)给出事件。它不产生被隐去的思考块，那一种用手写的事件流测。
-
-运行确认的（2026-11-23，构建后的应用，请求从输入区经 Host `sessions`、`models` 到本适配器；对端是本机的替身，`F:\work\sokami\w08-picker` 的 `fake9.mjs`）。替身的三个入口各按协议的原生形式流出思考再流出正文，帧是照上面读到的解析代码手写的，不是任何服务的录制；它给每段思考一个签名，带回来的思考只认自己签过的，否则回 400。它说明适配器发出了什么，不说明真实服务接受什么：
-
-- 思考强度是“关闭”时三种协议的请求都不带思考参数，第二轮的请求里是上一轮的用户消息、只有正文的助手消息和新的用户消息。
-- 思考强度是“高”时发出的参数与[思考强度](#思考强度)的表一致：`reasoning_effort: "high"`；`reasoning: { effort: "high", summary: "auto" }` 加 `include`；`thinking: { type: "enabled", budget_tokens: 7168, display: "summarized" }`（输出上限 8192）。标题请求不带思考参数。
-- 同一个模型的第二轮请求里，上一轮的助手消息：`openai-completions` 是 `reasoning_content` 字段加正文（pi-ai 把思考文本放回它来时的那个字段）；`openai-responses` 是一个带着 `encrypted_content` 的 `reasoning` 条目加一条消息；`anthropic-messages` 是带签名的 `thinking` 块加 `text` 块。被隐去的思考以 `redacted_thinking` 原样带回。替身都没有拒绝。
-- 换成另一个模型服务的模型之后，早先的助手消息在请求里只有正文。再换回原来的模型：它自己产生的那些消息又带上思考与签名，别的模型产生的仍然只有正文。
-- 思考强度改成“关闭”后请求不带思考参数，这个模型早先的思考块与签名照样在历史里。真实服务是否接受这样的请求没有验证。
-- 重启应用之后发出的请求同样带着重启之前的思考与签名：它们从会话事件里读回。
-- 替身换了签名的密钥之后（它早先签过的都不再认）：请求被回 400，轮次失败，分类是 `model.invalid_request`；原样重试得到同样的结果；换一个模型后重试，历史只带正文，请求被接受。
-
-运行确认的（2026-12-05，Node 24.22.2，经真实 `createAdapter()` 对 `new-api` 网关录制四协议并离线固化至 `src/fixtures/recorded-streams.json`）：`openai-completions` / `openai-responses` / `anthropic-messages`（`deepseek-v4.1-flash`）与 `google-generative-ai`（原生 Vertex `gemini-4-hydrogen`）均完成两轮思考/签名 `replay` 往返与工具调用 + `toolResult` 闭环，实测捕获并修复两处真实网关兼容缺陷（`/v1beta/models` 显式 JSON `null` 字段静默丢弃全部模型；`@google/genai` 在字符串 `error.code` 下丢失 HTTP 状态码导致 `401`/`404` 误判 `model.unknown`）。OpenAI 与 Anthropic 官方原厂接口的思考内容与签名带回仍待有原厂凭据时单独验证。
+- 在本机替身上，OpenAI Chat 的 `reasoning_content`、Responses 的 `encrypted_content` 与 Anthropic 的签名思考块可以随第二轮请求带回。切换模型后原签名不再发送，切回来源模型且上下文仍匹配时可以重新使用。签名被替身拒绝时按 HTTP 400 报错，适配器不会自动删去思考再试。
+- 2026-12-05 录制的聚合网关与 Vertex Gemini 样本覆盖四种协议的两轮回放和工具调用闭环，也覆盖 Gemini 列表的空字段、错误体丢失 HTTP 状态码时的分类。录制和离线回放不能替代 OpenAI、Anthropic 原厂端点的实时验收。
 
 ## 限制与后续
 
-- 不支持图片消息实际发送和工具调用；服务返回工具调用时这次请求失败。
-- 服务拒绝带回去的思考内容时，适配器不改用只带正文的历史再发一次：这次请求按 `model.invalid_request` 失败。用户换一个模型后历史只带正文，可以继续。
-- Prompt Cache 支持三态 `cacheRetention`（`"none"` / `"short"` / `"long"`，带主机白名单与 Anthropic 单调 TTL 校验）、`sessionId` / `metadata.user_id` / `x-grok-conv-id` 亲和路由、OpenRouter 宿主感知 `compat` 默认值、Gemini 非负 `inputTokens` 钳制与原生 `toolTimeline` / `cacheWarming`（详见 [Prompt Cache 优化决策](../../../.agents/notes/implemented/architecture/2026-12-05-prompt-caching-optimization.md)）。
-- 出站代理支持 HTTP/HTTPS/SOCKS5、`NO_PROXY` 与 Windows 系统代理（`src/proxy-fetch.ts`），对全部四种协议生效（Gemini 通过 `AsyncLocalStorage` 作用域 `fetch` 钩子路由）。
-- 不设置 `User-Agent`，用 pi-ai 的默认值。
-- `listRemoteModels()` 不翻页。
-- pi-ai 锁精确版本。升级时重跑测试，并重新核对[验证过的行为](#验证过的行为)。
-
-### v0.2 起
-
-图片输入与工具调用：`ModelRequest` 增加工具声明和工具结果消息，流事件和内容块增加工具调用，`replay` 的格式随之升级。设计见[工具与 Agent 循环](../../../.agents/notes/proposed/feature/2026-11-16-tools-and-agent-loop.md)。
+- 模型列表只取服务返回的第一页。通过代理或网关访问时，模型名相同也可能有不同的协议和容量限制。
+- 适配器使用 pi-ai 的默认 `User-Agent`。升级依赖时还要复核 [Prompt Cache 设计](../../../.agents/notes/implemented/architecture/2026-12-05-prompt-caching-optimization.md) 中的保留策略和跨主机边界。

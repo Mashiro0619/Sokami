@@ -205,7 +205,7 @@ type ToolResult = Pick<ToolResultBody, "outcome" | "content" | "isError" | "erro
 - `PreparedCall.execute()` 运行主体并总是兑现，不拒绝。它负责：给主体一个自己的 `AbortSignal`（调用方的 `signal` 中止或到达 `timeoutMs` 时中止）；主体抛 `SokamiError` 时以它的 `code` 记 `failed`，抛别的错误时记 `tool.execution_failed`；超时记 `failed`、`tool.timeout`；主体返回 `interrupted: true` 或在调用方中止之后才返回时记 `interrupted`；最后按[大输出](#大输出)截断 `content`。
 - 取消是协作式的：`execute()` 不让主体与中止信号竞速，等主体真正返回。主体必须观察 `exec.signal`。中止之后主体在 `abortGraceMs`（默认 10 000）内仍未返回时，`execute()` 记一条 `error` 日志（工具名、调用 ID），以 `unknown` 兑现并不再等待。这与 `ctx.models` 保证流一定结束是同一条规则：停止不会一直等下去，但等不到的时候如实报告“结果未知”，不报告“已停止”。
 - `tools` 的配置：`defaultTimeoutMs`（120 000）、`abortGraceMs`（10 000）、`maxInlineChars`（40 000，约 10 000 token，与 Codex 给命令输出的默认上限同一量级）。
-- v0.2 没有“工具执行之后”“请求之前”“轮次结束之前”的拦截事件：它们没有监听者，按“事件至少有一个监听者才存在”的规则不建。[会话的 v0.2 一节](../../../../docs/subsystems/sessions.md#v02-起)的“拦截点”一条照此写。
+- v0.2 没有“工具执行之后”“请求之前”“轮次结束之前”的拦截事件：它们没有监听者，按“事件至少有一个监听者才存在”的规则不建。[多步执行与上下文](../../../../docs/subsystems/sessions.md#多步执行与上下文)记录当前跨插件行为。
 
 ### 步骤循环
 

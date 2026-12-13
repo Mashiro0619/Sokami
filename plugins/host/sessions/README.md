@@ -48,7 +48,7 @@ Host 搜索用 `listSearchHeads()` 一次读取每条现存会话的末尾事件
 
 历史投影重建时，跨度至少 128 个事件的轮次先从结构索引配对工具调用和结果。条目表的 `item_json` 为 JSON `null` 时只记录了位置，页内首次访问才组装预览与分块读取正文。顺序取调用位置，结果按条目 ID 匹配。
 
-`ctx.sessions`，类 `SessionService`。v0.1 里调用它的只有本插件的 RPC 层（`src/rpc.ts`）：每个 RPC 方法的处理函数只做一件事，把校验过的参数交给下表里对应的服务方法；业务检查、写库、发通知都在服务方法里。
+`ctx.sessions` 的 `SessionService` 同时服务 RPC 与其他 Host 插件。`src/rpc.ts` 在连接边界校验参数和可用动作。进程内调用仍由服务核对轮次、工作区、执行和资源不变量。下表列常用方法，完整定义见 [src/service.ts](src/service.ts)。
 
 ```ts
 // src/protocol.ts 定义 SessionSummary、Turn、Item、SessionContent、DraftTarget、ForkCut，字段见“会话”页
@@ -114,9 +114,9 @@ interface SessionService {
 - 业务失败抛 `SokamiError`，`code` 见[错误码](#错误码)。`project.not_found`、`model.not_found` 是别的插件的错误码：本插件选择 `import type` 它们的联合类型并用 `satisfies` 约束字面量（`"project.not_found" satisfies ProjectErrorCode`、`"model.not_found" satisfies ModelConfigErrorCode`），不产生运行时跨包依赖（Host 插件之间亦允许值导入对方 `./protocol` 常量，见[插件边界](../../AGENTS.md#边界)）。`model.not_found` 用的是 Host `models` 配置方法的那一组（[错误码](../models/README.md#错误码)），不是模型请求的分类码 `ModelErrorCode`：后者里也有这个字面量，写成它类型检查照样通过，约束到的却是另一组值。
 - 调用方的错误（协议或思考强度不被模型支持、`afterSeq` 超出范围）抛 `@sokami/rpc` 的 `RpcError(RPC_CODE.invalidParams, "Invalid params", { issues })`。`toRpcError` 把 `RpcError` 原样作为响应（[错误的编解码](../../../packages/rpc/README.md#错误的编解码)），所以响应是 `-32602`。`issues` 只有一项 `{ path, message }`，`path` 是 `protocol`、`reasoning` 或 `afterSeq`，不带字段的值。
 - 写库都在 `ctx.storage.transaction()` 里。本插件的 RPC 通知由服务方法自己在事务提交之后直接发出，提交与通知在同一个同步步骤里；失败的操作不写库、不发通知。
-- 没有方法接受 `AbortSignal`，RPC 的处理函数不理会 `call.signal`：对这些请求发 `$/cancelRequest` 没有效果，请求照常做完并返回正常的结果（[取消](../../../docs/subsystems/protocol.md#取消)）。停止一个轮次用 `interruptTurn()`。
+- 独立会话删除的预览和执行会接收 `call.signal`。客户端取消等待不代表副作用已撤销，停止执行要发出明确的停止请求并核对回执。
 - 时间取 `Date.now()`，一个事务只取一次：同一个事务追加的事件 `created_at` 相同。分叉复制来的事件不算追加，保留各自原来的时间。
-- 本插件不发进程内事件，也不监听 `models` 的任何事件：模型是否可用，在发送时经 `ctx.models.getModel()` 现查。
+- 在发送时核对模型是否仍然可用。会话生命周期的进程内通知见[事件](#事件)。
 
 ### 摘要的读出
 
@@ -139,7 +139,7 @@ interface SessionService {
 - `session.auxiliary_usage` 记录预压缩、缓存保温和记忆蒸馏已返回的用量。预压缩按请求结算，采用摘要时不重复计数。普通压缩、标题和自动审查来自原有完成事件。均不把估算值填作实际消耗。
 - 会话存在有效 `todo_write` 快照时，响应附带 `todos?: SessionTodoState`（由纯函数 `foldSessionTodos` 从完整事件日志折叠最新非废弃且成功的 `tool.result.details` 得到；遇到 `[]`、`plan.adopted(clearContext: true)` 或「全部条目已完成后的下一非重试 `turn.started`」时清空，未完成清单跨轮保留，并在全部 3 条上下文压缩路径末尾注入活动任务清单尾注）。
 - 读出事件时按事件类型校验一次 `body`（schema 在 `src/events.ts`，标注成对应的事件类型；`output` 标注成 `@sokami/host-models/protocol` 的 `AssistantOutput`）。遇到不认识的类型或不合结构的 `body` 时抛 `Error`（`Session <会话 ID>: invalid event at seq <序号>`），请求以 `-32603` 结束，不跳过这条事件。
-- v0.1 不合并增量（见[接收与结束](#接收与结束)），所以读出状态时没有尚未发出的增量，[订阅](../../../docs/subsystems/sessions.md#订阅)里“先发出尚未发出的增量”这一步在这里是空的。
+- 已完成历史来自分页投影，运行中的条目合并内存快照。通知以独立订阅游标衔接，见[订阅](../../../docs/subsystems/sessions.md#订阅)。
 
 ### 运行中的轮次
 
@@ -187,7 +187,7 @@ interface RunningTurn {
 | `end` | 清除 `item.retrying` 并执行结束步骤 | 见下 |
 
 - 新出现的块总是接在 `blocks` 的末尾：下标按块出现的先后分配（[流事件](../../../docs/subsystems/models.md#请求入口)），一个块的第一个事件到达时，下标比它小的块都已经出现过。本插件依赖 `models` 的这一条。
-- v0.1 不合并增量：每个流事件对应一条 `item/delta`，没有缓冲和定时器。协议允许合并（[通知与事件的对应](../../../docs/subsystems/sessions.md#通知与事件的对应)），GUI 不依赖一一对应。
+- 助手流和工具进度都会发送 `item/delta`。工具增量可以合并，结束时以完整条目为准，不能从分片个数推算事件序号。
 - 本插件不设流的超时。相邻流事件的间隔上限、中止之后的收尾上限由 `models` 执行（[超时与重试](../../../docs/subsystems/models.md#超时与重试)）。
 
 结束步骤在一个同步步骤里完成：
@@ -270,7 +270,7 @@ interface RunningTurn {
 3. 中止全部进行中的标题请求。
 4. 等表里剩下的每个轮次的 `ended`，以及全部标题请求的流结束，然后返回。`ended` 被拒绝的轮次不再重试，留给下次启动的补记。
 
-- v0.1 里 Host 插件只在 Host 退出时卸载，所以清理函数里的中断原因固定是 `host_shutdown`。
+- 正常卸载中止尚未结束的请求。已经因用户停止或定时任务超时记录中断原因的轮次保留原来源。
 - 清理期间 `storage`、`models`、`rpc` 仍然可用，结束事务照常提交，通知照常发出。`rpc` 在卸载开始之前已经对新请求返回 `protocol.shutting_down`，所以清理期间不会有新的轮次。
 - 等待有上限，由 `models` 保证：中止之后流在 `abortGraceMs` 之内结束（[`models` 的配置](../models/README.md#配置)）。第 4 步等的流都已经被中止：轮次的在第 2 步，标题请求的在第 3 步，第 1 步保证此后没有新的。中止信号到达之前流已经给出自然结果的轮次照常按那个结果结束，只是不触发自动标题。
 
@@ -431,7 +431,7 @@ export type TurnErrorCode = (typeof TurnErrorCode)[keyof typeof TurnErrorCode];
 
 ## 事件
 
-本插件不发进程内事件：v0.1 没有别的 Host 插件消费会话的变化。它监听一个：
+`sessions/eventAppended` 传递提交后的会话变化。`sessions/turnStarted`、`sessions/turnCompleted` 标识轮次边界，`sessions/workspaceMutated` 触发工作区失效。监听方在卸载时释放注册。项目移除的处理如下。
 
 | 事件 | 来自 | 监听者做什么 |
 |---|---|---|
@@ -561,7 +561,7 @@ export const Config = z.strictObject({
 | `autoTitleMaxOutputTokens` | `1024` | 标题请求的输出上限。实际使用的值不超过模型的 `maxOutputTokens`，记录在 `title.requested` 里 |
 
 - `autoTitleMaxOutputTokens` 远大于一个标题的长度：有的模型在 `reasoning` 为 `off` 时仍然先思考，思考占用输出额度。模型正常说完时用不到这个上限。
-- 配置在装配时给定，改了要重启（[配置与设置](../../../docs/subsystems/plugins.md#配置与设置)）。v0.1 没有修改它们的界面。
+- 装配配置提供默认值。自动标题开关同时通过 `ctx.settings` 声明，修改生效范围见[配置与设置](../../../docs/subsystems/plugins.md#配置与设置)。
 
 ## 测试
 
@@ -658,6 +658,6 @@ You write titles for conversations in Sokami, a desktop AI assistant app. The us
 - 默认标题与自动标题按字素截断，不受 `titleMaxLength` 约束。字素簇很长时（例如连续的组合表情）它们可以超过 100 个码元；把这样的标题原样交给 `session/rename` 会得到 `-32602`。
 - `os` 的写法只在 Windows 上运行确认过：Node 26.13.1 给出 `Windows 11 Pro 10.0.26300`。其他平台上 `os.version()` 与 `os.release()` 的返回值在支持那个平台时确认。
 
-### v0.2 起
+### 跨插件行为
 
-阶段 1（Slice 1A–1E）及后续阶段 3 扩展已落地多步 Agent 循环、工具批次调度（8 路并行只读 + 独占写入栅栏 + 批次后置事件缓冲）、运行期 Steer / Queue（含附件与 `@session` 冻结；`UserPromptSubmit` 钩子等待期经 `startingTurns` 互斥并支持 `enqueueTurn`、`stopTurn` 与 `promoteQueue` 队首重评，`peekNextQueued` 优先 `steer` 再 `queue`，自动启动通过单事务 `writeAndConsumeQueued` 原子出队，未完成抢占步若 `steer` 被拦截则续跑下一步，被拒的 `startTurnAsync` / `editTurnAsync` 保持此前已暂停队列不变）、上下文检查器与自动/手动双轨压缩（`prefix_replay` + `serialized_transcript`）、权限/审批/澄清审计事件落盘（`permission.mode_changed`、`approval.requested`/`resolved`、`clarification.requested`/`resolved`、`step.started.permissionMode`）、时间线切换分界（`SessionMarker` 随 `session/subscribe` 返回并经 `session/markersUpdated` 实时推送，`session.created`/`session.model_changed` 快照 `modelName`）、附件草稿持久化（`0004-draft-attachments`）及防越界重试/分叉保护（`turn.not_retryable`、`turn.not_forkable`、`session.compaction_empty`、`session.compaction_running`）。精确协议契约以 [`src/protocol.ts`](src/protocol.ts) 与 [`src/events.ts`](src/events.ts) 为准；Prompt Cache 全链路机制（根会话 `cacheKey`、`historyProjection` 引导上下文提前与 `toolTimeline`、`25 MiB → 15 MiB` 图片滞回淘汰、窗口内工具描述与 `environment` 增量锁定、子 Agent 平衡前缀 `createSubagentFork`、4 维指纹缓存击穿归因 `cacheBreak`、`threshold - 12%` 后台热前缀预压缩与默认关闭的 `sessions.cacheWarmingEnabled` 保活）见 [Prompt Cache 优化决策](../../../.agents/notes/implemented/architecture/2026-12-05-prompt-caching-optimization.md)；子 Agent 等后续能力见[会话的 v0.2 一节](../../../docs/subsystems/sessions.md#v02-起)与[路线图](../../../docs/product/roadmap.md#能力推进路线)。
+多步工具、Steer、Queue、权限、附件和压缩的共同语义见[多步执行与上下文](../../../docs/subsystems/sessions.md#多步执行与上下文)。模型缓存与输入前缀的设计取舍见[提示缓存优化](../../../.agents/notes/implemented/architecture/2026-12-05-prompt-caching-optimization.md)。
