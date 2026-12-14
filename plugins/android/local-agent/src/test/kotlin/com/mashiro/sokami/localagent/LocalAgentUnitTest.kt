@@ -1549,13 +1549,19 @@ class LocalAgentUnitTest {
                         "data: {\"choices\":[{\"delta\":{\"content\":\"Executed after plan approval.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3700,\"completion_tokens\":30}}\n\ndata: [DONE]\n\n",
                     ),
             )
+            // finishTurn publishes the answer before threshold compaction releases the session.
+            suspend fun awaitTurnCompletion(count: Int) {
+                withTimeout(8_000L) { backend.runningJobs[ses.id]?.join() }
+                val turns = backend.state.value.content!!.turns
+                assertEquals(count, turns.size)
+                assertEquals(TurnStatus.COMPLETED, turns.last().turn.status)
+            }
+
             backend.sendMessage("Plan and execute").getOrThrow()
-            var tries = 0
-            while (backend.state.value.activePlans.isEmpty() && tries++ < 80) delay(30)
+            withTimeout(8_000L) { while (backend.state.value.activePlans.isEmpty()) delay(20) }
             val planId = backend.state.value.activePlans.single().id
             backend.respondPlan(planId, com.mashiro.sokami.core.PlanDecision.EXECUTE_KEEP_CONTEXT, null).getOrThrow()
-            tries = 0
-            while (backend.state.value.runningTurn != null && tries++ < 100) delay(30)
+            awaitTurnCompletion(1)
 
             val planStep1Req = server.takeRequest().body.readUtf8()
             val planStep2Req = server.takeRequest().body.readUtf8()
@@ -1582,12 +1588,8 @@ class LocalAgentUnitTest {
                     ),
             )
             backend.sendMessage("Do turn 2").getOrThrow()
-            tries = 0
-            while ((backend.state.value.runningTurn != null || backend.state.value.content?.compactions?.isEmpty() != false) && tries++ < 120) {
-                delay(30)
-            }
-            server.takeRequest() // turn 2
-            server.takeRequest() // auto-compaction summary
+            awaitTurnCompletion(2)
+            assertEquals("Turn 2 and its threshold summary must both reach the model", 4, server.requestCount)
             val autoCmp = backend.state.value.content?.compactions?.singleOrNull()
             assertTrue("Threshold auto-compaction must complete without racing runningJobs", autoCmp != null && autoCmp.trigger == "threshold")
             assertTrue(autoCmp!!.summary.contains("Auto compacted summary"))
@@ -1610,8 +1612,7 @@ class LocalAgentUnitTest {
                     .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"Turn 3\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"),
             )
             backend.sendMessage("Turn 3").getOrThrow()
-            tries = 0
-            while ((backend.state.value.content?.turns?.size ?: 0) < 3 || backend.state.value.runningTurn != null && tries++ < 100) delay(30)
+            awaitTurnCompletion(3)
             val turn2Id = backend.state.value.content!!.turns[1].turn.id
             assertEquals(1, backend.rewindToTurn(turn2Id).getOrThrow())
             assertEquals("Rewinding Turn 3 must preserve earlier Turn 2 compaction", 1, backend.state.value.content?.compactions?.size)
@@ -1638,16 +1639,14 @@ class LocalAgentUnitTest {
                     .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"Okay, not saved.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"),
             )
             backend.sendMessage("Save memory in ASK mode").getOrThrow()
-            tries = 0
-            while (backend.state.value.activeApprovals.isEmpty() && tries++ < 80) delay(30)
+            withTimeout(8_000L) { while (backend.state.value.activeApprovals.isEmpty()) delay(20) }
             val apr = backend.state.value.activeApprovals.single()
             assertEquals("memory_save", apr.toolName)
             assertFalse("memory_save approval must not allow_always", apr.canAlwaysAllow)
             assertFalse(apr.canAllowSession)
             assertTrue(backend.respondApproval(apr.id, ApprovalDecision.ALLOW_SESSION).isFailure)
             backend.respondApproval(apr.id, ApprovalDecision.DENY).getOrThrow()
-            tries = 0
-            while (backend.state.value.runningTurn != null && tries++ < 80) delay(30)
+            awaitTurnCompletion(2)
             assertFalse("Denied memory_save must not persist", backend.memories.value.any { it.name == "SecretPref" })
 
             // Draft new-session flow: clearActiveSession enters unsaved draft state without creating an empty session,
