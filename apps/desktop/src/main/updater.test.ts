@@ -626,17 +626,19 @@ describe("desktop updater", () => {
 
   it("verifies Windows Authenticode via WinVerifyTrust (signed node.exe vs unsigned temp file and publisher thumbprint)", async () => {
     if (process.platform !== "win32") return;
-    const signedRes = await verifyWindowsAuthenticode(process.execPath);
+    const signedNode = process.versions.electron ? process.env.SOKAMI_TEST_NODE_EXE : process.execPath;
+    assert.ok(signedNode, "Run Electron tests through scripts/test-electron.ts to supply the signed Node fixture");
+    const signedRes = await verifyWindowsAuthenticode(signedNode);
     assert.equal(signedRes.trusted, true);
     assert.equal(signedRes.statusCode, 0);
     assert.ok(signedRes.signerSha256 !== undefined && /^[0-9a-f]{64}$/u.test(signedRes.signerSha256));
 
     // Pinned publisher thumbprint matches the verified signer and rejects mismatches.
-    const pinnedMatch = await verifyWindowsAuthenticode(process.execPath, {
+    const pinnedMatch = await verifyWindowsAuthenticode(signedNode, {
       allowedPublisherThumbprints: [signedRes.signerSha256.toUpperCase()],
     });
     assert.equal(pinnedMatch.trusted, true);
-    const pinnedMismatch = await verifyWindowsAuthenticode(process.execPath, {
+    const pinnedMismatch = await verifyWindowsAuthenticode(signedNode, {
       allowedPublisherThumbprints: ["0".repeat(64)],
     });
     assert.equal(pinnedMismatch.trusted, false);

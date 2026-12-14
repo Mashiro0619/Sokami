@@ -22,7 +22,8 @@ if (typeof electron !== "string") {
 // Only this child gets ELECTRON_RUN_AS_NODE: with it the Electron executable behaves as its embedded Node.
 const child = spawn(electron, ["--test", ...files], {
   cwd: root,
-  env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+  // Keep the signed development Node available as a fixture even when electron.exe is unsigned.
+  env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", SOKAMI_TEST_NODE_EXE: process.execPath },
   stdio: "inherit",
 });
 child.on("error", (error) => {
