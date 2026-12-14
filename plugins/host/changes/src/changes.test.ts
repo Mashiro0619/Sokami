@@ -25,7 +25,7 @@ import { join, parse, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { Context } from "@deepseek-ai/cordis";
-import { newId, type SessionId, type StepId, type TurnId } from "@sokami/contracts";
+import { newId, type SessionId, SokamiError, type StepId, type TurnId } from "@sokami/contracts";
 import { sha256Hex } from "@sokami/text-io";
 import { BeforeImages } from "./before-images.ts";
 import { publishChange } from "./checkpoints.ts";
@@ -56,7 +56,8 @@ function makeHarness(opts?: { maxFileBytes?: number; maxSessionBytes?: number })
         db.exec("COMMIT");
         return res;
       } catch (err) {
-        db.exec("ROLLBACK");
+        // SQLITE_FULL can already have rolled back the transaction. Preserve the original failure.
+        if (db.isTransaction) db.exec("ROLLBACK");
         throw err;
       }
     },
@@ -2110,6 +2111,65 @@ test("uncertain single-turn publication retains only the affected recovery entry
       record?.files.map((file) => file.path),
       ["interrupted"],
     );
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("a full SQLite journal cannot publish a partial checkpoint or lose the previous files", async () => {
+  const h = makeHarness();
+  try {
+    const sid = newId("ses");
+    const anchor = newId("trn");
+    const turn = newId("trn");
+    h.addSession(sid);
+    h.rewind.turnIds = [turn];
+    const ctx = makeExecCtx(sid, turn, h.root);
+    const paths = ["a.txt", "b.txt"].map((name) => join(h.root, name));
+    for (const path of paths) writeFileSync(path, "before");
+    h.service.onTurnStarted(ctx);
+    await h.service.onBeforeToolExecute({
+      toolName: "edit",
+      category: "write",
+      target: { kind: "write_file", paths, summary: "edit two files" },
+      ctx,
+    });
+    for (const path of paths) {
+      writeFileSync(path, "agent");
+      h.service.onToolWritten(ctx, "edit", path, sha256Hex("before"), sha256Hex("agent"));
+    }
+    await h.service.onTurnFinishing(ctx);
+    for (const [i, path] of paths.entries()) writeFileSync(path, `manual-${i}`);
+    const plan = await h.service.prepareRestore(sid, anchor);
+    const restore = () => h.service.restoreCheckpoint(sid, anchor, plan.revision, true);
+    // Force SQLite itself to run out of pages at a specific point, without filling the test volume.
+    h.db.exec("CREATE TABLE pressure(data BLOB)");
+    const pages = Number(h.db.prepare("PRAGMA page_count").get()?.page_count);
+    h.db.exec(`PRAGMA max_page_count=${pages + 8}`);
+    for (const [when, code] of [
+      [
+        "AFTER INSERT ON changes_restore_file WHEN (SELECT count(*) FROM changes_restore_file) = 2",
+        ChangesErrorCode.backupFailed,
+      ],
+      ["BEFORE UPDATE OF state ON changes_restore WHEN NEW.state = 'available'", ChangesErrorCode.restoreFailed],
+    ] as const) {
+      h.db.exec(`CREATE TEMP TRIGGER fill_journal ${when} BEGIN INSERT INTO pressure VALUES(zeroblob(1048576)); END`);
+      await assert.rejects(restore(), (error: unknown) => {
+        assert.ok(error instanceof SokamiError);
+        assert.equal(error.code, code);
+        assert.ok(error.cause instanceof Error && "errcode" in error.cause && error.cause.errcode === 13);
+        return true;
+      });
+      h.db.exec("DROP TRIGGER fill_journal");
+      assert.equal(h.rewind.commits, 0);
+      assert.deepEqual(h.service.getRestoreStatus(sid), []);
+      assert.equal(h.db.prepare("SELECT count(*) AS n FROM changes_restore_file").get()?.n, 0);
+      for (const [i, path] of paths.entries()) assert.equal(readFileSync(path, "utf8"), `manual-${i}`);
+    }
+    const { id } = await restore();
+    for (const path of paths) assert.equal(readFileSync(path, "utf8"), "before");
+    await h.service.recoverPreviousFiles(sid, id);
+    for (const [i, path] of paths.entries()) assert.equal(readFileSync(path, "utf8"), `manual-${i}`);
   } finally {
     h.cleanup();
   }
