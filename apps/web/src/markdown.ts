@@ -1,7 +1,7 @@
 // Safe offline Markdown + KaTeX renderer with per-call CSPRNG placeholders (single-pass callback restoration),
 // length caps, and strict namespace-aware DOM allowlist sanitization (HTML / MathML / SVG isolated).
 
-import katex from "katex";
+import type katex from "katex";
 import { Marked } from "marked";
 
 const HTML_NS = "http://www.w3.org/1999/xhtml";
@@ -391,12 +391,12 @@ function sanitizeHtml(
   return doc.body.innerHTML;
 }
 
-function renderLatex(tex: string, displayMode: boolean): string {
+function renderLatex(tex: string, displayMode: boolean, renderer: typeof katex): string {
   if (tex.length > MAX_LATEX_CHARS) {
     return escapeHtml(displayMode ? `$$${tex}$$` : `$${tex}$`);
   }
   try {
-    return katex.renderToString(tex, {
+    return renderer.renderToString(tex, {
       displayMode,
       throwOnError: false,
       strict: "ignore",
@@ -414,7 +414,10 @@ function renderLatex(tex: string, displayMode: boolean): string {
  * renders math spans outside code, and returns single-pass replacement tables (immune to nested/self-referential
  * expansion bombs and `$`-pattern interpolation!).
  */
-function protectMath(source: string): {
+function protectMath(
+  source: string,
+  renderer?: typeof katex,
+): {
   readonly text: string;
   readonly mathPrefix: string;
   readonly mathMap: Map<string, MathPlaceholderEntry>;
@@ -446,7 +449,7 @@ function protectMath(source: string): {
   const stashMath = (rawMatch: string, tex: string, displayMode: boolean): string => {
     if (mathSeq >= MAX_MATH_SPANS) return rawMatch;
     const token = `${mathPrefix}${mathSeq++}E`;
-    const rendered = renderLatex(tex.trim(), displayMode);
+    const rendered = renderer ? renderLatex(tex.trim(), displayMode, renderer) : escapeHtml(rawMatch);
     mathMap.set(token, {
       raw: rawMatch,
       html: displayMode ? `<div class="sw-math-block">${rendered}</div>` : rendered,
@@ -497,11 +500,14 @@ function getMarked(copyLabel: string): Marked {
 }
 
 /** Renders Markdown + KaTeX math into strictly sanitized HTML safe for `dangerouslySetInnerHTML`. */
-export function renderSafeMarkdown(markdown: string, copyLabel: string): string {
-  const { text, mathPrefix, mathMap } = protectMath(markdown);
+export function renderSafeMarkdown(markdown: string, copyLabel: string, renderer?: typeof katex) {
+  const { text, mathPrefix, mathMap } = protectMath(markdown, renderer);
   const instance = getMarked(copyLabel);
   const html = instance.parse(text, { async: false });
   // Restore math strictly inside parsed DOM text nodes (preserving literal `$...$` inside <code>/<pre>/href attrs)
   // before running the strict allowlist sanitizer pass.
-  return sanitizeHtml(html, mathMap.size > 0 ? { prefix: mathPrefix, map: mathMap } : undefined);
+  return {
+    html: sanitizeHtml(html, mathMap.size > 0 ? { prefix: mathPrefix, map: mathMap } : undefined),
+    hasMath: mathMap.size > 0,
+  };
 }

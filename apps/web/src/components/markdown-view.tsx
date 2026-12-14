@@ -1,4 +1,4 @@
-import { compileSpecStream, nestedToFlat, type Spec } from "@json-render/core";
+import type { Spec } from "@json-render/core";
 import {
   Component,
   createContext,
@@ -12,7 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { WebMessageKey } from "../i18n.ts";
+import { enUS, type WebMessageKey } from "../i18n.ts";
 import { downloadBlob, renderSvgToImageBlob } from "../lib/offscreen-capture.ts";
 import {
   buildWebArtifactSrcDoc,
@@ -722,7 +722,14 @@ function isValidWebSpec(candidate: unknown): candidate is Spec {
   return isValidWebSpecShape(candidate);
 }
 
-function parseWebSpec(raw: string, incomplete: boolean): Spec | null {
+async function loadSpecParser() {
+  const { compileSpecStream, nestedToFlat } = await import("@json-render/core");
+  return { compileSpecStream, nestedToFlat };
+}
+
+type SpecParser = Awaited<ReturnType<typeof loadSpecParser>>;
+
+function parseWebSpec(raw: string, incomplete: boolean, { compileSpecStream, nestedToFlat }: SpecParser): Spec | null {
   if (raw.length > WEB_SPEC_MAX_RAW_CHARS) return null;
   const trimmed = raw.trim();
   if (trimmed === "") return null;
@@ -1037,7 +1044,28 @@ function WebGenUiCard({
 }) {
   const [mode, setMode] = useState<"preview" | "source">("preview");
   const [copied, setCopied] = useState(false);
-  const spec = useMemo(() => parseWebSpec(code, incomplete), [code, incomplete]);
+  const [parser, setParser] = useState<SpecParser>();
+  const [failed, setFailed] = useState(false);
+  const preview = mode === "preview" && code.length <= WEB_SPEC_MAX_RAW_CHARS;
+  useEffect(() => {
+    if (!preview || parser || failed) return;
+    let active = true;
+    void loadSpecParser().then(
+      (value) => {
+        if (active) setParser(value);
+      },
+      () => {
+        if (active) setFailed(true);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [preview, parser, failed]);
+  const spec = useMemo(
+    () => (preview && parser ? parseWebSpec(code, incomplete, parser) : null),
+    [code, incomplete, parser, preview],
+  );
 
   return (
     <div className="not-typeset my-3 overflow-hidden rounded-xl border border-border bg-surface">
@@ -1067,6 +1095,7 @@ function WebGenUiCard({
           </button>
         </div>
       </div>
+      {preview && failed && <PreviewUnavailable t={t} retry={() => setFailed(false)} />}
       {mode === "source" || spec === null ? (
         <pre className="sw-code-scroll p-3 text-xs">
           <code>{code}</code>
@@ -1120,6 +1149,54 @@ function renderRichBlock(
   );
 }
 
+function PreviewUnavailable({ t, retry }: { t: WebTranslate | undefined; retry: () => void }) {
+  return (
+    <div role="status" className="flex items-center gap-2 py-1 text-xs text-warn">
+      <span>{t?.("rich.loadFailed") ?? enUS["rich.loadFailed"]}</span>
+      <button type="button" className="underline" onClick={retry}>
+        {t?.("chat.retry") ?? enUS["chat.retry"]}
+      </button>
+    </div>
+  );
+}
+
+const MarkdownSegment = memo(function MarkdownSegment({
+  text,
+  copyLabel,
+  t,
+}: {
+  text: string;
+  copyLabel: string;
+  t: WebTranslate | undefined;
+}) {
+  const [math, setMath] = useState<typeof import("katex")>();
+  const [failed, setFailed] = useState(false);
+  const { html, hasMath } = useMemo(() => renderSafeMarkdown(text, copyLabel, math?.default), [text, copyLabel, math]);
+  // Only the Markdown tokenizer knows whether a dollar sign is math, code or a price.
+  useEffect(() => {
+    if (!hasMath || math || failed) return;
+    let active = true;
+    void import("katex").then(
+      (value) => {
+        if (active) setMath(value);
+      },
+      () => {
+        if (active) setFailed(true);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [hasMath, math, failed]);
+  return (
+    <>
+      {hasMath && failed && <PreviewUnavailable t={t} retry={() => setFailed(false)} />}
+      {/* biome-ignore lint/security/noDangerouslySetInnerHtml: both source and rendered math go through renderSafeMarkdown's namespace-aware sanitizer. */}
+      <div dangerouslySetInnerHTML={{ __html: html }} />
+    </>
+  );
+});
+
 export const MarkdownView = memo(function MarkdownView({ content, copyLabel, copiedLabel, t }: MarkdownViewProps) {
   const segments = useMemo(() => splitRichMarkdownSegments(content), [content]);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -1165,12 +1242,8 @@ export const MarkdownView = memo(function MarkdownView({ content, copyLabel, cop
     <div ref={containerRef} className="typeset sw-md">
       {segments.map((seg, idx) =>
         seg.kind === "markdown" ? (
-          <div
-            // biome-ignore lint/suspicious/noArrayIndexKey: ordered Markdown segments.
-            key={idx}
-            // biome-ignore lint/security/noDangerouslySetInnerHtml: HTML is strictly sanitized via namespace-aware allowlist in `renderSafeMarkdown`.
-            dangerouslySetInnerHTML={{ __html: renderSafeMarkdown(seg.text, copyLabel) }}
-          />
+          // biome-ignore lint/suspicious/noArrayIndexKey: ordered Markdown segments.
+          <MarkdownSegment key={idx} text={seg.text} copyLabel={copyLabel} t={t} />
         ) : (
           // biome-ignore lint/suspicious/noArrayIndexKey: ordered rich fence blocks.
           <div key={idx}>

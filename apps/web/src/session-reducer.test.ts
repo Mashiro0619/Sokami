@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ItemId, ModelId, ModelProviderId, StepId, TurnId } from "@sokami/contracts";
 import type { AssistantMessageItem, SessionContent, ToolCallItem, Turn } from "@sokami/host-sessions/protocol";
+import katex from "katex";
 import { renderSafeMarkdown } from "./markdown.ts";
 import {
   applyItemDelta,
@@ -96,24 +97,33 @@ describe("apps/web session-reducer", () => {
 });
 
 describe("apps/web markdown safety regressions", () => {
+  it("requests math only for recognized non-code spans and keeps both render paths safe", () => {
+    for (const source of ["no markup", "price $19.99$", "`$x$`", "~~~js\nconst f = '$x$'\n~~~", "\\$escaped$"]) {
+      assert.equal(renderSafeMarkdown(source, "Copy").hasMath, false, source);
+    }
+    for (const source of ["before $x$ after", "$$x^2$$"]) {
+      assert.equal(renderSafeMarkdown(source, "Copy").hasMath, true);
+      assert.equal(renderSafeMarkdown(source, "Copy", katex).hasMath, true);
+    }
+  });
   it("resists $`-pattern expansion bombs, self-referential placeholders, literal @@SWCODE@@, and lone surrogates", () => {
     // 1. `$`` inside 20 KaTeX display blocks (previously expanded to >158 MB via replaceAll string patterns!)
     const dollarBomb = Array.from({ length: 20 }, () => "$$\\$`\n\\$`$$").join("\n\n");
-    const renderedBomb = renderSafeMarkdown(dollarBomb, "Copy");
+    const renderedBomb = renderSafeMarkdown(dollarBomb, "Copy", katex).html;
     assert.ok(renderedBomb.length < 200_000, `Expected linear output, got ${renderedBomb.length} chars`);
 
     // 2. Self-referential literal placeholder names stay literal without exponential expansion
     const tokenSpam = Array.from({ length: 14 }, (_, i) => `$\\text{SWMATHTOKEN${i + 1}END}$`).join(" ");
-    const renderedSpam = renderSafeMarkdown(tokenSpam, "Copy");
+    const renderedSpam = renderSafeMarkdown(tokenSpam, "Copy", katex).html;
     assert.ok(renderedSpam.length < 200_000);
 
     // 3. Literal @@SWCODE99@@ is preserved instead of silently deleted
-    const literalCode = renderSafeMarkdown("keep @@SWCODE99@@ verbatim", "Copy");
+    const literalCode = renderSafeMarkdown("keep @@SWCODE99@@ verbatim", "Copy", katex).html;
     assert.ok(literalCode.includes("@@SWCODE99@@"));
 
     // 4. Lone UTF-16 surrogate in fenced code block does not throw URIError
     const surrogateMd = "```txt\nbad \uD800 surrogate\n```";
-    const renderedSurrogate = renderSafeMarkdown(surrogateMd, "Copy");
+    const renderedSurrogate = renderSafeMarkdown(surrogateMd, "Copy", katex).html;
     assert.ok(renderedSurrogate.includes("data-copy-btn"));
   });
 });
