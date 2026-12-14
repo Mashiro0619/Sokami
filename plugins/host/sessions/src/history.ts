@@ -154,6 +154,11 @@ export function createHistoryProjection(
   const clearTurns = storage.prepare("DELETE FROM sessions_history_turn WHERE session_id=?");
   const clearItems = storage.prepare("DELETE FROM sessions_history_item WHERE session_id=?");
   const putTurn = storage.prepare("INSERT INTO sessions_history_turn VALUES(?,?,?,?,?,?,?)");
+  // 448 bound values per statement, below even SQLite's legacy variable limit.
+  const batchSize = 64;
+  const putTurnBatch = storage.prepare(
+    `INSERT INTO sessions_history_turn VALUES ${Array(batchSize).fill("(?,?,?,?,?,?,?)").join(",")}`,
+  );
   const getTurn = storage.prepare(
     "SELECT first_seq,turn_json,has_step FROM sessions_history_turn WHERE session_id=? AND turn_id=?",
   );
@@ -261,12 +266,23 @@ export function createHistoryProjection(
     }
     clearItems.run(id);
     clearTurns.run(id);
+    const batch: (string | number)[] = [];
+    const batched = turns.length - (turns.length % batchSize);
     for (const [ordinal, { turn, items }] of turns.entries()) {
       const pos = positions.get(turn.id);
       if (!pos) throw new Error(`Missing turn start ${turn.id}`);
       const step =
         withSteps?.has(turn.id) ?? items.some((i) => i.type === "assistantMessage" && i.completedAt !== undefined);
-      putTurn.run(id, turn.id, pos.first, pos.last, ordinal, JSON.stringify(turn), step ? 1 : 0);
+      const json = JSON.stringify(turn);
+      if (ordinal < batched) {
+        batch.push(id, turn.id, pos.first, pos.last, ordinal, json, step ? 1 : 0);
+        if ((ordinal + 1) % batchSize === 0) {
+          putTurnBatch.run(...batch);
+          batch.length = 0;
+        }
+      } else {
+        putTurn.run(id, turn.id, pos.first, pos.last, ordinal, json, step ? 1 : 0);
+      }
       // Closed historical turns are immutable. Materialize their items only if a page actually visits them.
       if (turn.status === "running") materialize(id, turn.id, pos.first, pos.last);
     }

@@ -979,9 +979,22 @@ test("a cold outline and full replay agree after a fork, retry, mid-turn permiss
   assert.equal(first.stats?.toolMs, 28);
   assert.equal(first.compactions?.[0]?.summary, "summary");
   assert.equal(first.markers?.length, 2);
+  const projected = h.ctx.storage.prepare(
+    "SELECT turn_id,ordinal,first_seq,last_seq FROM sessions_history_turn WHERE session_id=? ORDER BY ordinal",
+  );
+  const coldRows = projected.all(log.sessionId);
+  assert.ok(coldRows.length > 384 && coldRows.length % 64 !== 0);
   h.exec("DELETE FROM sessions_history");
+  // A fault in a later batch must roll back both the clearing of the old rows and all new batches.
+  h.exec(
+    "CREATE TRIGGER reject_turn BEFORE INSERT ON sessions_history_turn WHEN NEW.ordinal=70 BEGIN SELECT RAISE(ABORT,'projection interrupted'); END",
+  );
+  assert.throws(() => store.history.page(log.sessionId, "remote"), /projection interrupted/);
+  assert.deepEqual(projected.all(log.sessionId), coldRows);
+  h.exec("DROP TRIGGER reject_turn");
   store.history.projectIfMissing(log.sessionId, store.events(log.sessionId));
   assert.deepEqual(store.history.page(log.sessionId, "remote"), first);
+  assert.deepEqual(projected.all(log.sessionId), coldRows);
 
   // The second normal turn repeats the first one's body, but its envelope must still be checked.
   const second = log.events.filter((event) => event.type === "turn.started")[1];

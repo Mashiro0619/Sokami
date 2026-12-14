@@ -26,9 +26,11 @@ export function createOutlineReader(storage: StorageService) {
   }
 
   // Only sessions with model or mode switches need the full item order for marker anchors.
+  // Even a switch made during an active turn is a session-level event. Seek the
+  // null turn key instead of scanning every item in the covering index twice.
   const controls = storage.prepare(`SELECT type, max(seq) AS last_seq
-    FROM sessions_event INDEXED BY sessions_event_outline
-    WHERE session_id=? AND ${outlineKinds}
+    FROM sessions_event INDEXED BY sessions_event_by_turn
+    WHERE session_id=? AND turn_id IS NULL
       AND type IN ('session.forked','session.model_changed','permission.mode_changed')
     GROUP BY type`);
 
