@@ -6,6 +6,8 @@ Sokami 的很多做法与可复用底座来自对同类一流开源项目真实�
 
 本轮的架构取舍与源码入口见[整改设计](../.agents/notes/proposed/architecture/2026-12-12-sokami-reliability.md#参考实现)。虚拟化对照 TanStack Virtual 的可见范围与动态测量，工作副本对照 VS Code 的脏状态和退出协议，Android 对照 Now in Android 的离线同步与 Kotlin MCP SDK 的工具分页。
 
+通知链路可对照 [Codex 终端通知](https://github.com/openai/codex/blob/4a0dc511098c2890dc31eedc744a61a3845dc4bc/codex-rs/tui/src/notifications/mod.rs)、[DSH 更新提醒](https://github.com/deepseek-ai/deepseek-harness/blob/5cbf6b8d614020bb10f4c1343b0f26c61a40767f/apps/desktop/src/update-attention.ts)和 [Pi 通知扩展示例](https://github.com/earendil-works/pi/blob/f9590a315fb80b20eb06f0f15b960bde011d2ecf/packages/coding-agent/examples/extensions/notify.ts)。
+
 ## 怎么用
 
 - **先全网扫榜，再读真源码，优先复用**：开启新垂直领域、跨模块重构或重大选型前，先用 `gh search repos` 按 Star 与活跃度做无预设词检索，补充克隆新标杆到 `.references/` 并登记至本文；能直接复用协议兼容的一流开源库 / SDK / 预编译二进制的，绝不盲目自搓底层（见 [sokami-reference-study](../.agents/skills/sokami-reference-study/SKILL.md)）。
@@ -49,9 +51,9 @@ Sokami 的很多做法与可复用底座来自对同类一流开源项目真实�
 
 | 项目 | 目录 | 上游 | 分支或标签 | 提交 | 提交日期 | 许可证 |
 |---|---|---|---|---|---|---|
-| Codex | `.references/codex` | [openai/codex](https://github.com/openai/codex) | `main` | `ef5c0178b76343c8727a907f4ea56066b95fc2a7` | 2026-12-13 | Apache-2.0 |
-| DSH | `.references/dsh` | [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) | `master` | `bb6cdc38265d7e445b9ae6e18ff025cc918a9b87` | 2026-12-12 | MIT |
-| Pi | `.references/pi` | [earendil-works/pi](https://github.com/earendil-works/pi) | `main` | `15ba979cfb8f4f5fc99f9657d398fac9e157fdf1` | 2026-12-13 | MIT |
+| Codex | `.references/codex` | [openai/codex](https://github.com/openai/codex) | `main` | `4a0dc511098c2890dc31eedc744a61a3845dc4bc` | 2026-12-14 | Apache-2.0 |
+| DSH | `.references/dsh` | [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) | `master` | `5cbf6b8d614020bb10f4c1343b0f26c61a40767f` | 2026-12-14 | MIT |
+| Pi | `.references/pi` | [earendil-works/pi](https://github.com/earendil-works/pi) | `main` | `f9590a315fb80b20eb06f0f15b960bde011d2ecf` | 2026-12-14 | MIT |
 | PI-Desktop | `.references/pi-desktop` | [vastsa/PI-Desktop](https://github.com/vastsa/PI-Desktop) | `main` | `3e3f4afd05f61f21cc491a53da6748f0cff7a5b9` | 2026-12-12 | LGPL-3.0 |
 | Eta | `.references/eta` | [Mangi-11/Eta](https://github.com/Mangi-11/Eta) | `main` | `0e8657e69e88df2730c8698c819a635d98fabd1c` | 2026-12-12 | GPL-3.0 |
 | OpenCode | `.references/opencode` | [anomalyco/opencode](https://github.com/anomalyco/opencode) | `dev` | `7766dad7c7ed7a3732a285a111c72575de6d1ede` | 2026-12-13 | MIT |
@@ -86,7 +88,7 @@ Sokami 的很多做法与可复用底座来自对同类一流开源项目真实�
 | Tomato | `.references/tomato-md3e` | [nsh07/Tomato](https://github.com/nsh07/Tomato) | `dev` | `30d4172b63505d3feb98da5dbc8568abbacd3ea9` | 2026-12-08 | GPL-3.0 |
 | RikkaHub | `.references/rikkahub` | [rikkahub/rikkahub](https://github.com/rikkahub/rikkahub) | `master` | `077924ae2cb4057fb8821e741bf5beb6970af5de` | 2026-12-12 | AGPL-3.0 |
 | TanStack Virtual | `.references/virtual` | [TanStack/virtual](https://github.com/TanStack/virtual) | `main` | `9019fbfea5c32d3e678b596d133b6d8e37ea0b2f` | 2026-12-12 | MIT |
-| VS Code | `.references/vscode` | [microsoft/vscode](https://github.com/microsoft/vscode) | `main` | `95eb928f220c6d1a7cec3ebb0d1a942f67ec1597` | 2026-12-12 | MIT |
+| VS Code | `.references/vscode` | [microsoft/vscode](https://github.com/microsoft/vscode) | `main` | `f9d278ee5f276ef41f089f6aa75cca022cfc4204` | 2026-12-14 | MIT |
 | Now in Android | `.references/nowinandroid` | [android/nowinandroid](https://github.com/android/nowinandroid) | `main` | `2982e63cb691ad49cd009aab43dc206fee6699c2` | 2026-10-20 | Apache-2.0 |
 | Kotlin MCP SDK | `.references/kotlin-sdk` | [modelcontextprotocol/kotlin-sdk](https://github.com/modelcontextprotocol/kotlin-sdk) | `main` | `59fa923f3c7dc77f1e7162a370fe4fe8f59562aa` | 2026-12-11 | Apache-2.0 与历史 MIT |
 

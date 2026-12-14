@@ -20,6 +20,7 @@ interface Candidate {
 
 export interface NotificationLike {
   on(event: "click" | "close" | "failed", listener: () => void): void;
+  removeListener(event: "click" | "close" | "failed", listener: () => void): void;
   show(): void;
   close(): void;
 }
@@ -46,7 +47,7 @@ export interface NotificationControllerOptions {
 export function createNotificationController(options: NotificationControllerOptions): NotificationController {
   const { factory } = options;
   const maxActive = Math.max(1, options.maxActive ?? MAX_ACTIVE_NOTIFICATIONS);
-  const active = new Map<string, NotificationLike>();
+  const active = new Map<string, () => void>();
   const pending = new Map<string, { candidates: Map<number, Candidate>; timer: ReturnType<typeof setTimeout> }>();
   const recent = new Set<string>();
   let disposed = false;
@@ -108,18 +109,12 @@ export function createNotificationController(options: NotificationControllerOpti
     show(payload) {
       if (disposed || !factory.isSupported()) return false;
       const hashTag = createHash("sha256").update(payload.tag).digest("hex").slice(0, 16);
-      const prev = active.get(hashTag);
-      if (prev !== undefined) {
-        closeQuietly(prev);
-        active.delete(hashTag);
-      }
+      active.get(hashTag)?.();
 
       while (active.size >= maxActive) {
         const oldestKey = active.keys().next().value;
         if (oldestKey === undefined) break;
-        const oldest = active.get(oldestKey);
-        active.delete(oldestKey);
-        if (oldest !== undefined) closeQuietly(oldest);
+        active.get(oldestKey)?.();
       }
 
       const instance = factory.create({
@@ -128,12 +123,24 @@ export function createNotificationController(options: NotificationControllerOpti
         silent: payload.silent ?? false,
       });
 
-      const release = (): void => {
-        if (active.get(hashTag) === instance) active.delete(hashTag);
-      };
-
-      instance.on("click", () => {
+      let failed = false;
+      function release(): boolean {
+        if (active.get(hashTag) !== dismiss) return false;
+        active.delete(hashTag);
+        instance.removeListener("click", click);
+        instance.removeListener("close", release);
+        instance.removeListener("failed", fail);
+        return true;
+      }
+      function dismiss(): void {
+        if (release()) closeQuietly(instance);
+      }
+      function fail(): void {
+        failed = true;
         release();
+      }
+      function click(): void {
+        if (!release() || disposed) return;
         const win = options.getWindow();
         if (win !== undefined && !win.isDestroyed()) {
           win.flashFrame(false);
@@ -145,13 +152,19 @@ export function createNotificationController(options: NotificationControllerOpti
           tag: payload.tag,
           ...(payload.sessionId !== undefined ? { sessionId: payload.sessionId } : {}),
         });
-      });
-      instance.on("close", release);
-      instance.on("failed", release);
+      }
 
-      active.set(hashTag, instance);
-      instance.show();
-      return true;
+      active.set(hashTag, dismiss);
+      try {
+        instance.on("click", click);
+        instance.on("close", release);
+        instance.on("failed", fail);
+        instance.show();
+        return !failed;
+      } catch (error) {
+        dismiss();
+        throw error;
+      }
     },
 
     dispose() {
@@ -162,10 +175,7 @@ export function createNotificationController(options: NotificationControllerOpti
       }
       pending.clear();
       recent.clear();
-      for (const instance of active.values()) {
-        closeQuietly(instance);
-      }
-      active.clear();
+      for (const dismiss of active.values()) dismiss();
     },
   };
 }

@@ -1476,6 +1476,9 @@ test("createNotificationController caps active instances, deduplicates by tag, a
           closed: false,
           shown: false,
           on: (event, listener) => void listeners.set(event, listener),
+          removeListener: (event, listener) => {
+            if (listeners.get(event) === listener) listeners.delete(event);
+          },
           show: () => {
             notif.shown = true;
           },
@@ -1498,12 +1501,59 @@ test("createNotificationController caps active instances, deduplicates by tag, a
   assert.equal(controller.show({ tag: "c", title: "C", body: "4", sessionId: "ses_1" }), true);
   assert.equal(created[1]?.closed, true, "exceeding maxActive evicts and closes oldest toast");
 
+  created[0]?.emit("click");
+  created[1]?.emit("click");
+  assert.deepEqual(clicked, [], "replaced and evicted toasts cannot navigate");
+  created[3]?.emit("click");
   created[3]?.emit("click");
   assert.deepEqual(winActions, ["flash:false", "restore", "show", "focus"]);
   assert.deepEqual(clicked, [{ tag: "c", sessionId: "ses_1" }]);
 
   controller.dispose();
   assert.equal(created[2]?.closed, true);
+  created[2]?.emit("click");
+  assert.equal(clicked.length, 1);
+});
+
+test("native notification failures drop callbacks and never report synchronous failure as success", () => {
+  let clicks = 0;
+  let closes = 0;
+  const listeners = new Map<string, () => void>();
+  const controller = createNotificationController({
+    getWindow: () => undefined,
+    onClicked: () => {
+      clicks++;
+    },
+    factory: {
+      isSupported: () => true,
+      create: ({ title }) => ({
+        on: (event, fn) => void listeners.set(event, fn),
+        removeListener: (event, fn) => {
+          if (listeners.get(event) === fn) listeners.delete(event);
+        },
+        close: () => {
+          closes++;
+        },
+        show() {
+          if (title === "throw") throw new Error("show failed");
+          if (title === "failed") listeners.get("failed")?.();
+        },
+      }),
+    },
+  });
+  const show = (title: string) => controller.show({ tag: "same", title, body: "test" });
+  assert.throws(() => show("throw"), /show failed/);
+  assert.equal(listeners.size, 0);
+  assert.equal(closes, 1);
+  assert.equal(show("failed"), false);
+  assert.equal(listeners.size, 0);
+  assert.equal(show("ok"), true);
+  const click = listeners.get("click");
+  listeners.get("close")?.();
+  assert.equal(listeners.size, 0);
+  click?.();
+  assert.equal(clicks, 0);
+  controller.dispose();
 });
 
 test("boot-guard tracks consecutive unconfirmed boots, activates one-shot crash_guard, and resets on clear", () => {
