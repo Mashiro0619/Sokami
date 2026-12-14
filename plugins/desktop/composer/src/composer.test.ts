@@ -1012,6 +1012,32 @@ test("a draft is read the first time a place is entered; a concurrent edit retai
   assert.equal(failing.warnings.length, 1);
 });
 
+test("a confirmed remote clear is distinct from a never-used draft, including when reconnecting", async () => {
+  for (const revision of [0, 2]) {
+    const h = setup();
+    const sessionId = newId("ses");
+    const target: Target = { kind: "session", sessionId };
+    h.go(sessionState(sessionId));
+    h.type("typed offline");
+    h.take("draft/get").resolve({ text: "", revision });
+    await h.settle();
+    if (revision === 0) {
+      assert.deepEqual(h.take("draft/set").params, { target, text: "typed offline", expectedRevision: 0 });
+    } else {
+      assert.equal(h.placeOf(target)?.text, "typed offline");
+      assert.equal(h.placeOf(target)?.conflict?.revision, 2);
+      h.drafts.connected(target);
+      h.take("draft/get").resolve({ revision: 1, text: "stale" });
+      await h.settle();
+      assert.equal(h.placeOf(target)?.conflict?.revision, 2);
+      h.drafts.resolve(target, "remote");
+      assert.equal(h.placeOf(target)?.text, "");
+      assert.equal(h.pending.length, 0);
+    }
+    h.drafts.dispose();
+  }
+});
+
 test("a draft is saved after half a second of rest, at once on leaving, and one request at a time", async () => {
   mock.timers.enable({ apis: ["setTimeout"] });
   try {

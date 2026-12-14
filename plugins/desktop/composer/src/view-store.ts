@@ -249,7 +249,7 @@ export function createComposerViewStore() {
       },
       reconcileDraft: (state, key: PlaceKey, record: DraftRecord, choice?: "local" | "remote") => {
         const place = state.places[key];
-        if (!place || record.revision < place.revision) return state;
+        if (!place || record.revision < (place.conflict?.revision ?? place.revision)) return state;
         const local = state.attachmentsByPlace[key] ?? [];
         const remote = record.attachments ?? [];
         const quotes = state.quotesByPlace[key] ?? [];
@@ -257,13 +257,11 @@ export function createComposerViewStore() {
         const dirty = place.writeUnconfirmed || draftChanged(state, key);
         const different =
           !sameQuotes(quotes, incoming) || place.text !== record.text || !sameAttachments(local, remote);
-        const conflict =
-          !choice &&
-          dirty &&
-          different &&
-          (place.loaded || place.writeUnconfirmed || place.revision > 0
-            ? record.revision !== place.revision
-            : !!record.text || remote.length > 0 || incoming.length > 0);
+        // Empty text at a higher revision is an explicit remote clear. Never treat
+        // it as permission to publish input typed before the initial read.
+        const initialContent =
+          !place.loaded && place.revision === 0 && (!!record.text || remote.length > 0 || incoming.length > 0);
+        const conflict = !choice && dirty && different && (record.revision !== place.revision || initialContent);
         if (conflict) return withPlace(state, key, (prev) => ({ ...prev, loaded: true, conflict: record }));
         const useRemote = choice === "remote" || (!choice && !dirty);
         return {
