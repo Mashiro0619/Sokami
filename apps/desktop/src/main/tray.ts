@@ -57,6 +57,7 @@ export interface TrayControllerOptions {
   readonly onCheckUpdate: () => void;
   readonly onInstallUpdate: (revision: number) => void;
   readonly onRequestQuit: () => void;
+  readonly onShowFirstHideNotice?: (title: string, body: string) => boolean;
   readonly logWarn?: (message: string, fields?: Record<string, unknown>) => void;
 }
 
@@ -211,15 +212,20 @@ export function createTrayController(options: TrayControllerOptions): TrayContro
     notifyFirstHideIfNeeded() {
       if (disposed || options.hasShownFirstHideNotice()) return;
       try {
-        if (!Notification.isSupported()) return;
         const counts = options.getActivity();
-        const notice = new Notification({
-          title: text("tray.firstHideTitle"),
-          body:
-            counts.total > 0
-              ? text("tray.firstHideBodyBusy", { count: String(counts.total) })
-              : text("tray.firstHideBodyIdle"),
-        });
+        const title = text("tray.firstHideTitle");
+        const body =
+          counts.total > 0
+            ? text("tray.firstHideBodyBusy", { count: String(counts.total) })
+            : text("tray.firstHideBodyIdle");
+        if (options.onShowFirstHideNotice !== undefined) {
+          if (options.onShowFirstHideNotice(title, body)) {
+            options.markFirstHideNoticeShown();
+          }
+          return;
+        }
+        if (!Notification.isSupported()) return;
+        const notice = new Notification({ title, body });
         const release = (): void => {
           if (activeNotice === notice) activeNotice = null;
         };

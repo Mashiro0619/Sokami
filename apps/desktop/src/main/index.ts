@@ -60,7 +60,7 @@ import { registerHome, removableHome } from "./home-ownership.ts";
 import { createHostSupervisor } from "./host-process.ts";
 import { registerIpc } from "./ipc.ts";
 import { type ManagedMainLog, openMainLog } from "./log.ts";
-import { createNotificationController } from "./notifications.ts";
+import { createNotificationController, type NotificationController } from "./notifications.ts";
 import { readProfilePatch } from "./profile-patch.ts";
 import {
   APP_ORIGIN,
@@ -80,6 +80,7 @@ import {
   verifyFileSha512,
   verifyWindowsAuthenticode,
 } from "./updater.ts";
+import { createWindowsToastFactory } from "./win-toast.ts";
 import {
   applyBounds,
   buildContextMenuTemplate,
@@ -521,6 +522,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
       : undefined;
   // Declare before `createUpdateController` so callbacks never hit a TDZ ReferenceError.
   let trayRef: TrayController | undefined;
+  let notificationsRef: NotificationController | undefined;
   const update = createUpdateController({
     currentVersion: appVersion,
     installMode,
@@ -731,6 +733,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     onRequestQuit: () => {
       void requestQuit();
     },
+    onShowFirstHideNotice: (title, body) => notificationsRef?.show({ tag: "tray:first-hide", title, body }) ?? false,
     logWarn: (message, fields) => log.warn("tray", message, fields),
   });
   trayRef = tray;
@@ -970,6 +973,13 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
   }
 
   const externalIde = createExternalIdeController(log);
+  const windowsToastFactory =
+    process.platform === "win32"
+      ? createWindowsToastFactory({
+          appUserModelId: "com.mashiro.sokami",
+          logWarn: (message, fields) => log.warn("notifications", message, fields),
+        })
+      : null;
   const notifications = createNotificationController({
     getWindow: () => activeWindow(),
     onClicked: (event) => {
@@ -979,11 +989,12 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
         target.webContents.send("sokami:notification:clicked", event);
       }
     },
-    factory: {
+    factory: windowsToastFactory ?? {
       isSupported: () => Notification.isSupported(),
-      create: (opts) => new Notification(opts),
+      create: ({ title, body, silent }) => new Notification({ title, body, silent }),
     },
   });
+  notificationsRef = notifications;
 
   async function openChromiumLicenses(): Promise<void> {
     const candidates = [

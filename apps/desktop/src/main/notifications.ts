@@ -4,8 +4,8 @@ import { createHash } from "node:crypto";
 import type { BrowserWindow } from "electron";
 import type { NativeNotificationPayload } from "../shared/ipc.ts";
 
-/** Hard bound on retained `Notification` instances so aged Action Center toasts never leak over long uptime. */
-export const MAX_ACTIVE_NOTIFICATIONS = 50;
+/** Hard bound on retained `Notification` instances so unread Action Center toasts stay strictly bounded. */
+export const MAX_ACTIVE_NOTIFICATIONS = 20;
 const MAX_RECENT_EVENTS = 1024;
 const MAX_PENDING_EVENTS = 128;
 const FOCUS_WAIT_MS = 250;
@@ -27,7 +27,8 @@ export interface NotificationLike {
 
 export interface NotificationFactory {
   isSupported(): boolean;
-  create(options: { title: string; body: string; silent: boolean }): NotificationLike;
+  create(options: { tag?: string; title: string; body: string; silent: boolean }): NotificationLike;
+  dispose?(): void;
 }
 
 export interface NotificationController {
@@ -118,6 +119,7 @@ export function createNotificationController(options: NotificationControllerOpti
       }
 
       const instance = factory.create({
+        tag: hashTag,
         title: payload.title,
         body: payload.body,
         silent: payload.silent ?? false,
@@ -176,6 +178,7 @@ export function createNotificationController(options: NotificationControllerOpti
       pending.clear();
       recent.clear();
       for (const dismiss of active.values()) dismiss();
+      factory.dispose?.();
     },
   };
 }

@@ -68,6 +68,7 @@ import {
   serveAsset,
 } from "./security.ts";
 import { strings, text } from "./strings.ts";
+import { buildToastXml, bytesToGuid, escapeToastXml, guidToBytes, normalizeToastTag } from "./win-toast.ts";
 import {
   applyBounds,
   buildContextMenuTemplate,
@@ -1513,6 +1514,58 @@ test("createNotificationController caps active instances, deduplicates by tag, a
   assert.equal(created[2]?.closed, true);
   created[2]?.emit("click");
   assert.equal(clicked.length, 1);
+});
+
+test("createNotificationController forwards hashed tag and disposes factory on shutdown", () => {
+  const seenTags: (string | undefined)[] = [];
+  let factoryDisposed = 0;
+  const controller = createNotificationController({
+    getWindow: () => undefined,
+    onClicked: () => {},
+    factory: {
+      isSupported: () => true,
+      create: ({ tag }) => {
+        seenTags.push(tag);
+        return {
+          on() {},
+          removeListener() {},
+          show() {},
+          close() {},
+        };
+      },
+      dispose() {
+        factoryDisposed += 1;
+      },
+    },
+  });
+  assert.equal(controller.show({ tag: "turn:ses_demo", title: "Done", body: "Ready" }), true);
+  assert.equal(seenTags.length, 1);
+  assert.match(seenTags[0] ?? "", /^[0-9a-f]{16}$/);
+  controller.dispose();
+  assert.equal(factoryDisposed, 1);
+});
+
+test("win-toast helpers encode GUIDs, sanitize XML control chars and lone surrogates, and bound tags", () => {
+  const sampleGuid = "997e2675-059e-4e60-8b06-1760917c8b80";
+  const bytes = guidToBytes(sampleGuid);
+  assert.equal(bytes.byteLength, 16);
+  assert.equal(bytesToGuid(bytes), sampleGuid);
+  assert.throws(() => guidToBytes("not-a-guid"));
+
+  assert.equal(
+    escapeToastXml(`A & <B> "C" 'D' \x00\x07\x0b\t\n\uD800 🚀`),
+    "A &amp; &lt;B&gt; &quot;C&quot; &apos;D&apos; \t\n\uFFFD 🚀",
+  );
+  assert.equal(
+    buildToastXml({ title: "Hi <1>", body: "Body & 2", silent: true }),
+    '<toast><visual><binding template="ToastGeneric"><text>Hi &lt;1&gt;</text><text>Body &amp; 2</text></binding></visual><audio silent="true"/></toast>',
+  );
+  assert.equal(
+    buildToastXml({ title: "OnlyTitle", body: "", silent: false }),
+    '<toast><visual><binding template="ToastGeneric"><text>OnlyTitle</text></binding></visual></toast>',
+  );
+  assert.equal(normalizeToastTag("", "fallback"), "fallback");
+  assert.equal(normalizeToastTag("x".repeat(80), "fallback").length, 64);
 });
 
 test("native notification failures drop callbacks and never report synchronous failure as success", () => {

@@ -2,12 +2,33 @@
 
 export type ChimeKind = "approval" | "completed" | "failed";
 
+const IDLE_SUSPEND_MS = 5_000;
+
 let sharedAudioCtx: AudioContext | null = null;
+let idleSuspendTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearIdleSuspendTimer(): void {
+  if (idleSuspendTimer !== null) {
+    clearTimeout(idleSuspendTimer);
+    idleSuspendTimer = null;
+  }
+}
+
+function scheduleIdleSuspend(ctx: AudioContext): void {
+  clearIdleSuspendTimer();
+  idleSuspendTimer = setTimeout(() => {
+    idleSuspendTimer = null;
+    if (sharedAudioCtx === ctx && ctx.state === "running") {
+      void ctx.suspend().catch(() => {});
+    }
+  }, IDLE_SUSPEND_MS);
+}
 
 async function getRunningAudioContext(): Promise<AudioContext | null> {
   if (typeof window === "undefined") return null;
   const Ctor = window.AudioContext;
   if (Ctor === undefined) return null;
+  clearIdleSuspendTimer();
   if (sharedAudioCtx === null || sharedAudioCtx.state === "closed") {
     sharedAudioCtx = new Ctor();
   }
@@ -32,6 +53,7 @@ async function getRunningAudioContext(): Promise<AudioContext | null> {
 
 /** Releases the shared `AudioContext` when the notifications plugin unloads. */
 export function disposeAudioContext(): void {
+  clearIdleSuspendTimer();
   const ctx = sharedAudioCtx;
   sharedAudioCtx = null;
   if (ctx !== null && ctx.state !== "closed") {
@@ -56,6 +78,14 @@ function scheduleTone(
   gain.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
   osc.connect(gain);
   gain.connect(ctx.destination);
+  osc.onended = () => {
+    try {
+      osc.disconnect();
+      gain.disconnect();
+    } catch {
+      // Already disconnected.
+    }
+  };
   osc.start(now);
   osc.stop(now + durationSec + 0.02);
 }
@@ -75,6 +105,7 @@ export async function playNotificationChime(kind: ChimeKind): Promise<boolean> {
       scheduleTone(ctx, 392.0, 0, 0.18, 0.08); // G4
       scheduleTone(ctx, 311.13, 0.14, 0.25, 0.08); // Eb4
     }
+    scheduleIdleSuspend(ctx);
     return true;
   } catch {
     return false;

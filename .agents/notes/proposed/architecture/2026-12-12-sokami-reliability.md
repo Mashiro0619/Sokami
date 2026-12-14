@@ -960,7 +960,7 @@ Node ESM 不同模块 URL 具有独立缓存身份，参见 [Node.js ESM 文档]
 ### 2026-12-14 的验证与取舍
 
 - #84　保留 pi-ai 1.5.2 的协议和思考参数映射。该版本 `api/simple-options.js` 在短窗口仍保留 4,096 token，真实工具声明下可把 512 的请求上限收缩到 1。选用 Host 对最终请求的估算，只在窗口的 15% 小于固定余量且仍有至少 16 token 可用时，由适配器统一限制本次流的模型和输出上限。直接改写三个协议的 JSON 会和思考预算、缓存预热及供应商字段选择冲突。
-- #156　Codex 用终端通知，DSH 的桌面提醒面向更新，Pi 示例在 Windows 侧经独立脚本发送。三者都不能直接替代 Sokami 的多窗口可见性判断和点击回到原会话。保留原生提醒，不把释放 JS 监听当成 Windows 已经回收句柄的证据。
+- #156　Codex 用终端通知，DSH 的桌面提醒面向更新，Pi 示例在 Windows 侧经独立脚本发送。三者都不能直接替代 Sokami 的多窗口可见性判断和点击回到原会话。此前认为未打补丁的 Electron 45.6.1 无法避免每次 Windows Toast 泄漏 3 个内核句柄；经 WinRT 直接复测证实泄漏源于 Electron 内置 `WindowsToastNotification` 未调用 `remove_Activated` / `remove_Dismissed` / `remove_Failed` 与 `IUnknown::Release`，而 Windows WinRT `ToastNotificationManager` 本身在正确释放令牌和 COM 引用后零泄漏。因此新增 `apps/desktop/src/main/win-toast.ts`，复用仓内已锁定的 MIT 依赖 `koffi@3.3.8` 直连 `combase.dll`（静态 4 槽 STA COM 回调 vtable + `IToastNotification2` 原生 Tag/Group + 20 槽活跃上限 + 替换/驱逐/点击/关闭/退出时确定性注销事件令牌与清理操作中心历史），同时把托盘首次最小化提醒统一并入该控制器，并在 `plugins/desktop/notifications/src/sound.ts` 中于提示音空闲 5 秒后自动 `suspend()` 共享 `AudioContext`。曾考虑但拒绝的替代方案：继续沿用 Electron 内置 `new Notification()`（每次永久泄漏 +1 Event / +2 Semaphore 且 `Notification.remove` 仅限 macOS）、引入 `SnoreToast`（LGPL-3.0 触发许可证红线）、经 PowerShell/WinRT 子进程发通知（延迟高、无法稳定回传点击激活并增加进程开销）、自建 C++ N-API 原生模块（增加构建与跨版本 ABI 维护成本，不如直接复用已随 `asarUnpack` 分发的 `koffi`）。
 - #167　公式和交互卡片只在消息需要时载入，沿用已有解析和清理规则。由分词结果判断是否需要 KaTeX，避免货币金额或代码片段触发网络请求。加载失败仍可复制原文。
 - #210　本机搜索原已扫描整份非敏感正文补齐中文子串。再合并全文分词结果会引入标点不符的候选，复用原字面查询即可。保留 FTS4 和 FTS5 表结构，不为查询改动迁移用户数据。
 

@@ -51,9 +51,9 @@ Sokami 的很多做法与可复用底座来自对同类一流开源项目真实�
 
 | 项目 | 目录 | 上游 | 分支或标签 | 提交 | 提交日期 | 许可证 |
 |---|---|---|---|---|---|---|
-| Codex | `.references/codex` | [openai/codex](https://github.com/openai/codex) | `main` | `4a0dc511098c2890dc31eedc744a61a3845dc4bc` | 2026-12-14 | Apache-2.0 |
+| Codex | `.references/codex` | [openai/codex](https://github.com/openai/codex) | `main` | `af745241256fd0964b6301e010da742e425f7a45` | 2026-12-14 | Apache-2.0 |
 | DSH | `.references/dsh` | [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) | `master` | `5cbf6b8d614020bb10f4c1343b0f26c61a40767f` | 2026-12-14 | MIT |
-| Pi | `.references/pi` | [earendil-works/pi](https://github.com/earendil-works/pi) | `main` | `f9590a315fb80b20eb06f0f15b960bde011d2ecf` | 2026-12-14 | MIT |
+| Pi | `.references/pi` | [earendil-works/pi](https://github.com/earendil-works/pi) | `main` | `7d432b5f7ea0273f2aadd667e3e80c42caaaa306` | 2026-12-14 | MIT |
 | PI-Desktop | `.references/pi-desktop` | [vastsa/PI-Desktop](https://github.com/vastsa/PI-Desktop) | `main` | `3e3f4afd05f61f21cc491a53da6748f0cff7a5b9` | 2026-12-12 | LGPL-3.0 |
 | Eta | `.references/eta` | [Mangi-11/Eta](https://github.com/Mangi-11/Eta) | `main` | `0e8657e69e88df2730c8698c819a635d98fabd1c` | 2026-12-12 | GPL-3.0 |
 | OpenCode | `.references/opencode` | [anomalyco/opencode](https://github.com/anomalyco/opencode) | `dev` | `7766dad7c7ed7a3732a285a111c72575de6d1ede` | 2026-12-13 | MIT |
