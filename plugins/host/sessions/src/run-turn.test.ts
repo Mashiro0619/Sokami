@@ -49,6 +49,7 @@ import * as projects from "@sokami/host-projects";
 import type { Project } from "@sokami/host-projects/protocol";
 import * as storage from "@sokami/host-storage";
 import { RPC_CODE, RpcError } from "@sokami/rpc";
+import { estimateProjectedInput } from "./context-inspector.ts";
 import type { SessionEvent } from "./events.ts";
 import { foldSummary } from "./fold-events.ts";
 import * as sessions from "./index.ts";
@@ -1524,6 +1525,7 @@ test("a message is accepted in one step: three adjacent events, five notificatio
 
   assert.equal(h.fake.streams.length, 1);
   assert.deepEqual(h.stream().request, {
+    estimatedInputTokens: estimateProjectedInput(h.stream().request),
     modelId: model.id,
     protocol: "openai-completions",
     system: renderSystemPrompt(1, {

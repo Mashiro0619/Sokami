@@ -2593,6 +2593,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
             };
           })();
         }
+        request.estimatedInputTokens = estimate;
       }
       recordDispatchedRequest(params.entry, request);
       params.entry.dispatchedAt = performance.now();

@@ -133,7 +133,8 @@ sessions      逐个消费流事件，最后一个事件带完整的助手输出
 | `system` | 系统提示词。空串表示不带系统提示词 |
 | `messages` | 按先后排列的消息：用户消息 `{ role: "user", text }`，助手消息 `{ role: "assistant", output, source }` |
 | `reasoning` | 思考强度 |
-| `maxOutputTokens` | 这次请求的输出上限；缺省时用模型的 `maxOutputTokens`。`sessions` 总是显式给出，这样它记录的值就是实际使用的值 |
+| `maxOutputTokens` | 请求的输出上限。实际可用空间还受上下文窗口和协议约束 |
+| `estimatedInputTokens` | 会话对最终输入的估算，包含已注入内容和工具声明。只供适配器分配空间，不转发给服务商 |
 
 - 助手消息的 `output` 是会话事件里保存的[助手输出](#助手输出)原样；`source` 说明它是谁产生的：`{ providerId, modelId }`，即模型服务的 `id` 和发给服务的模型名，取自产生它的那一步的请求快照。适配器靠 `source` 判断 `replay` 能不能用，见[历史与换模型](#历史与换模型)。
 - 调用方不裁剪 `output`。消息里哪些内容进入报文由适配器决定。

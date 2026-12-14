@@ -242,6 +242,7 @@ interface ModelRequest {
   temperature?: number;              // 可选采样温度覆盖（如 Guardian 自动审查使用 0）
   cacheKey?: string;                 // 可选稳定缓存/亲和路由会话键（如根 sessionId 或 guardian:<id>）
   cacheWarming?: boolean;            // true 时发送 1-token 非续写保活请求且不重试（跳过预算式思考模型）
+  estimatedInputTokens?: number;     // 最终输入估算，仅供适配器分配输出空间，不作为模型输入
   maxOutputTokens?: number;          // 缺省用模型的 maxOutputTokens
 }
 

@@ -496,6 +496,22 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
       const baseOptions = buildOptions(call, controller.signal, isGoogle ? undefined : observedFetch, {
         compat: description.compat as Record<string, unknown> | undefined,
       });
+      // pi-ai 1.5.2 reserves at least 4,096 tokens even on a 12k window. A checked
+      // prompt can then get max_tokens=1. Use the Host estimate with a margin
+      // of 15% of the entire window only when that fixed reserve is excessive.
+      const input = request.estimatedInputTokens;
+      const reserve = Math.ceil(model.contextWindow * 0.15);
+      if (input !== undefined && request.cacheWarming !== true && reserve < 4096) {
+        const room = model.contextWindow - Math.ceil(input) - reserve;
+        if (room >= 16) {
+          const limit = Math.min(room, model.maxOutputTokens, baseOptions.maxTokens ?? model.maxOutputTokens);
+          // Zero opts out of pi-ai's second estimate for this stream only. Bound
+          // both fields so reasoning adaptation cannot expand the reserved output.
+          description.contextWindow = 0;
+          description.maxTokens = limit;
+          baseOptions.maxTokens = limit;
+        }
+      }
       const isGoogleBudgetThinking =
         isGoogle && baseOptions.reasoning !== undefined && !usesGoogleThinkingLevelModel(call.model.modelId);
       if (

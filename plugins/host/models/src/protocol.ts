@@ -419,6 +419,8 @@ export interface ModelRequest {
    * solely to refresh provider prompt cache TTL; adapters skip non-replayable models (e.g. budget-based thinking).
    */
   cacheWarming?: boolean;
+  /** Host preflight of the final prompt including tools and attachments. Internal only, never serialized to the provider. */
+  estimatedInputTokens?: number;
   /** Left out: the model's `maxOutputTokens`. */
   maxOutputTokens?: number;
 }

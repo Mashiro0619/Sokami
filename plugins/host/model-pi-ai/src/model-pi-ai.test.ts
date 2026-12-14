@@ -84,6 +84,8 @@ interface CallOptions {
   providerProtocol?: ModelProtocol;
   modelId?: string;
   maxOutputTokens?: number;
+  contextWindow?: number;
+  estimatedInputTokens?: number;
   levels?: AdapterCall["model"]["reasoningLevels"];
   reasoningOffParam?: string | null;
   system?: string;
@@ -115,7 +117,7 @@ function makeCall(options: CallOptions = {}): AdapterCall {
     },
     model: {
       modelId: options.modelId ?? "m-test",
-      contextWindow: 200000,
+      contextWindow: options.contextWindow ?? 200000,
       maxOutputTokens: options.maxOutputTokens ?? 8192,
       reasoningLevels: options.levels ?? [...LEVELS],
       ...(options.reasoningOffParam === undefined ? {} : { reasoningOffParam: options.reasoningOffParam }),
@@ -123,6 +125,7 @@ function makeCall(options: CallOptions = {}): AdapterCall {
     },
     request: {
       system: options.system ?? "be brief",
+      ...(options.estimatedInputTokens === undefined ? {} : { estimatedInputTokens: options.estimatedInputTokens }),
       messages: options.messages ?? [{ role: "user", text: "hi" }],
       ...(options.tools === undefined ? {} : { tools: options.tools }),
       ...(options.toolTimeline === undefined ? {} : { toolTimeline: options.toolTimeline }),
@@ -551,6 +554,30 @@ test("redacted thinking, deltas before a start, and an entry that throws", async
       },
     },
   ]);
+});
+
+test("preflighted short contexts keep room for a real answer on the wire, without changing warmers or other calls", async () => {
+  const { run } = wired();
+  const small = { system: "a".repeat(30500), contextWindow: 12000, maxOutputTokens: 512, levels: [] };
+  const bounded = { ...small, estimatedInputTokens: 9000 };
+  for (const [protocol, key] of [
+    ["openai-completions", "max_completion_tokens"],
+    ["openai-responses", "max_output_tokens"],
+    ["anthropic-messages", "max_tokens"],
+  ] as const) {
+    const { request } = await run({ ...bounded, protocol });
+    assert.equal(request?.body[key], 512, protocol);
+    assert.ok(!("estimatedInputTokens" in (request?.body ?? {})));
+  }
+  const google = await run({ ...bounded, protocol: "google-generative-ai" });
+  assert.ok(google.request);
+  assert.equal((google.request.body.generationConfig as Record<string, unknown>).maxOutputTokens, 512);
+  const cap = async (opts: CallOptions) =>
+    (await run({ ...opts, protocol: "anthropic-messages" })).request?.body.max_tokens;
+  assert.equal(await cap(small), 1);
+  assert.equal(await cap({ ...bounded, estimatedInputTokens: 9900 }), 300);
+  assert.equal(await cap({ ...bounded, cacheWarming: true }), 1);
+  assert.equal(await cap({ ...bounded, contextWindow: 200000 }), 512);
 });
 
 test("each protocol sends one request to its own path, with its own auth header and fields", async () => {

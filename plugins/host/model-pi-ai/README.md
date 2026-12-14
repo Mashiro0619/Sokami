@@ -68,7 +68,7 @@ pi-ai 的协议入口，`createAdapter()` 里各取一次（`apis` 给了某个�
 | `signal` | 第 3 步的信号 |
 | `maxRetries` | `0`，每次调用都显式传 |
 | `timeoutMs` | 不传。流空闲和取消收尾的时限由 Host `models` 管理，底层 SDK 的传输时限另行生效 |
-| `maxTokens` | `request.maxOutputTokens ?? model.maxOutputTokens` |
+| `maxTokens` | 取请求上限，缺省用模型上限。短窗口按下方规则分配可用空间 |
 | `reasoning` | `request.reasoning` 为 `off` 时不传，其余原样，见[思考强度](#思考强度) |
 | `fetch` | 前三种协议传经代理/`fullUrl`/Bearer/`Retry-After` 包装后的 `fetch`；`google-generative-ai` 不传 `fetch` 选项（`@google/genai` 在 `options.fetch` 非默认时抛错），改为在调用 `streamSimple()` 时通过 `AsyncLocalStorage` 作用域路由 `globalThis.fetch` |
 | `cacheRetention` | 按 `endpoint.cacheRetention`（缺省 `"short"`）传 `"none"` / `"short"` / `"long"`；`"long"` 仅在官方白名单主机（`api.anthropic.com`、`api.openai.com`、`openrouter.ai` 下 `anthropic/*`）或用户显式 `compat.supportsLongCacheRetention: true` 时生效，其余主机显式注入 `supportsLongCacheRetention: false` 并降级为 `"short"`，同时避免 pi-ai 读环境变量 `PI_CACHE_RETENTION` |
@@ -80,6 +80,7 @@ pi-ai 的协议入口，`createAdapter()` 里各取一次（`apis` 给了某个�
 
 保证与边界：
 
+- `pi-ai` 1.5.2 的 `clampMaxTokensToContext` 至少预留 4,096 token，12,000 窗口的正常请求可能被压到 1 token。对带最终输入估算的请求，若窗口的 15% 不足 4,096 且扣除估算与这部分余量后仍能输出至少 16 token，则本次流用剩余空间、模型上限、请求上限三者的最小值。只对这次 `streamSimple` 的描述关闭 SDK 二次估算。预热、未做预检、余量不足和大窗口沿用 SDK 规则。
 - 适配器显式关闭 pi-ai 的请求重试。由 Host `models` 决定是否再次尝试。普通请求的测试会检查失败时的 `fetch` 调用次数。缓存预热遇到不支持回放的请求或 Gemini 预算式思考时直接返回空的 `completed`，不发送请求。
 - `signal` 中止时不等 pi-ai 的结束事件：立即以 `interrupted` 结束，带上已收到的块和 pi-ai 已经记下的用量，然后放弃 pi-ai 的流。pi-ai 自己收到同一个信号，会中止底层的 `fetch`。
 - 转换过程中出现的任何异常都被接住，流以 `failed`、`model.unknown` 的 `end` 结束，`rawMessage` 是异常的 `message`，`blocks` 是已收到的内容。
