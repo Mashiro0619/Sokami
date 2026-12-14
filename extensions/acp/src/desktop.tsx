@@ -69,7 +69,12 @@ import {
 } from "lucide-react";
 import { type ComponentType, useEffect, useId, useMemo, useState } from "react";
 import { z } from "zod";
-import { DEFAULT_HANDOFF_TOKEN_BUDGET, MAX_HANDOFF_TOKEN_BUDGET, MIN_HANDOFF_TOKEN_BUDGET } from "./handoff.ts";
+import {
+  DEFAULT_HANDOFF_TOKEN_BUDGET,
+  MAX_HANDOFF_TOKEN_BUDGET,
+  MIN_HANDOFF_TOKEN_BUDGET,
+  parsePortableHandoffSummary,
+} from "./handoff.ts";
 import type {
   AcpAgentRecord,
   AcpCatalogPreset,
@@ -235,6 +240,13 @@ const ZH_CN: Record<string, string> = {
   "ext.acp.item.thinking": "思考过程",
   "ext.acp.item.thinkingStreaming": "正在思考…",
   "ext.acp.item.handoff": "便携交接",
+  "ext.acp.item.handoff.full": "已便携交接 {included} 条历史消息",
+  "ext.acp.item.handoff.fullDelta": "已补充便携交接 {included} 条期间历史消息",
+  "ext.acp.item.handoff.partial": "已便携交接 {included} / {total} 条历史消息（省略 {omitted} 条以符合上下文预算）",
+  "ext.acp.item.handoff.partialDelta":
+    "已补充便携交接 {included} / {total} 条期间历史消息（省略 {omitted} 条以符合上下文预算）",
+  "ext.acp.item.handoff.exceeded": "未能便携交接 {total} 条历史消息（均超出 {budget} token 预算）",
+  "ext.acp.item.handoff.exceededDelta": "未能补充便携交接 {total} 条期间历史消息（均超出 {budget} token 预算）",
   "ext.acp.item.usage": "输入 {input} · 输出 {output} token",
   "ext.acp.item.usageCached": "输入 {input}（缓存 {cached}）· 输出 {output} token",
   "ext.acp.item.usageContext": "上下文 {used} / {size}",
@@ -365,6 +377,15 @@ const EN_US: Record<string, string> = {
   "ext.acp.item.thinking": "Reasoning",
   "ext.acp.item.thinkingStreaming": "Thinking…",
   "ext.acp.item.handoff": "Handoff",
+  "ext.acp.item.handoff.full": "Handed off {included} prior message(s)",
+  "ext.acp.item.handoff.fullDelta": "Handed off {included} intervening message(s)",
+  "ext.acp.item.handoff.partial":
+    "Handed off {included} / {total} prior messages ({omitted} omitted for context budget)",
+  "ext.acp.item.handoff.partialDelta":
+    "Handed off {included} / {total} intervening messages ({omitted} omitted for context budget)",
+  "ext.acp.item.handoff.exceeded": "Could not hand off {total} prior message(s) (exceeded {budget}-token budget)",
+  "ext.acp.item.handoff.exceededDelta":
+    "Could not hand off {total} intervening message(s) (exceeded {budget}-token budget)",
   "ext.acp.item.usage": "In {input} · Out {output} tokens",
   "ext.acp.item.usageCached": "In {input} (cached {cached}) · Out {output} tokens",
   "ext.acp.item.usageContext": "Context {used} / {size}",
@@ -385,6 +406,27 @@ function scopeKeyOf(target: TargetLike): string {
 
 function tierKeyOf(sessionId: string, agentId: string): string {
   return `${sessionId}:${agentId}`;
+}
+
+function formatHandoffSummary(raw: string, t: TranslateFn): string {
+  const parsed = parsePortableHandoffSummary(raw);
+  if (parsed === null) return raw;
+  if (parsed.kind === "exceeded") {
+    return t(parsed.delta ? "ext.acp.item.handoff.exceededDelta" : "ext.acp.item.handoff.exceeded", {
+      total: parsed.total,
+      budget: parsed.budget,
+    });
+  }
+  if (parsed.kind === "partial") {
+    return t(parsed.delta ? "ext.acp.item.handoff.partialDelta" : "ext.acp.item.handoff.partial", {
+      included: parsed.included,
+      total: parsed.total,
+      omitted: parsed.omitted,
+    });
+  }
+  return t(parsed.delta ? "ext.acp.item.handoff.fullDelta" : "ext.acp.item.handoff.full", {
+    included: parsed.included,
+  });
 }
 
 function installStepText(step: AcpInstallStep, t: TranslateFn) {
@@ -1589,7 +1631,7 @@ function ExecutorMessageCard({
           <Badge variant="outline" className="text-xs">
             {t("ext.acp.item.handoff")}
           </Badge>
-          <span>{item.handoffSummary}</span>
+          <span>{formatHandoffSummary(item.handoffSummary, t)}</span>
         </div>
       ) : null}
 

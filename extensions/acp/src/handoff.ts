@@ -216,8 +216,8 @@ export function buildPortableHandoff(input: PortableHandoffInput): PortableHando
       totalCount,
       historyTokens: 0,
       summary: isDelta
-        ? `未能补充便携交接 ${totalCount} 条期间历史消息（均超出 ${budget} token 预算）`
-        : `未能便携交接 ${totalCount} 条历史消息（均超出 ${budget} token 预算）`,
+        ? `Could not hand off ${totalCount} intervening message(s) (exceeded ${budget}-token budget)`
+        : `Could not hand off ${totalCount} prior message(s) (exceeded ${budget}-token budget)`,
     };
   }
 
@@ -228,11 +228,11 @@ export function buildPortableHandoff(input: PortableHandoffInput): PortableHando
 
   const summary = isDelta
     ? omittedCount > 0
-      ? `已补充便携交接 ${orderedIndices.length} / ${totalCount} 条期间历史消息（省略 ${omittedCount} 条以符合上下文预算）`
-      : `已补充便携交接 ${orderedIndices.length} 条期间历史消息`
+      ? `Handed off ${orderedIndices.length} / ${totalCount} intervening messages (${omittedCount} omitted to fit context budget)`
+      : `Handed off ${orderedIndices.length} intervening message(s)`
     : omittedCount > 0
-      ? `已便携交接 ${orderedIndices.length} / ${totalCount} 条历史消息（省略 ${omittedCount} 条以符合上下文预算）`
-      : `已便携交接 ${orderedIndices.length} 条历史消息`;
+      ? `Handed off ${orderedIndices.length} / ${totalCount} prior messages (${omittedCount} omitted to fit context budget)`
+      : `Handed off ${orderedIndices.length} prior message(s)`;
 
   return {
     prompt: `${prefix}${input.newUserMessage}`,
@@ -244,4 +244,54 @@ export function buildPortableHandoff(input: PortableHandoffInput): PortableHando
     historyTokens: usedTokens,
     summary,
   };
+}
+
+export type ParsedHandoffSummary =
+  | { readonly kind: "exceeded"; readonly delta: boolean; readonly total: number; readonly budget: number }
+  | {
+      readonly kind: "partial";
+      readonly delta: boolean;
+      readonly included: number;
+      readonly total: number;
+      readonly omitted: number;
+    }
+  | { readonly kind: "full"; readonly delta: boolean; readonly included: number };
+
+const EN_EXCEEDED_RE = /^Could not hand off (\d+) (intervening|prior) message\(s\) \(exceeded (\d+)-token budget\)$/;
+const EN_PARTIAL_RE =
+  /^Handed off (\d+) \/ (\d+) (intervening|prior) messages \((\d+) omitted to fit context budget\)$/;
+const EN_FULL_RE = /^Handed off (\d+) (intervening|prior) message\(s\)$/;
+const LEGACY_ZH_EXCEEDED_RE = /^未能(补充)?便携交接 (\d+) 条(?:期间)?历史消息（均超出 (\d+) token 预算）$/;
+const LEGACY_ZH_PARTIAL_RE = /^已(补充)?便携交接 (\d+) \/ (\d+) 条(?:期间)?历史消息（省略 (\d+) 条以符合上下文预算）$/;
+const LEGACY_ZH_FULL_RE = /^已(补充)?便携交接 (\d+) 条(?:期间)?历史消息$/;
+
+/** Parses both current English and legacy persisted Chinese handoff summaries for locale-aware desktop rendering. */
+export function parsePortableHandoffSummary(summary: string): ParsedHandoffSummary | null {
+  let m = EN_EXCEEDED_RE.exec(summary);
+  if (m) return { kind: "exceeded", delta: m[2] === "intervening", total: Number(m[1]), budget: Number(m[3]) };
+  m = EN_PARTIAL_RE.exec(summary);
+  if (m)
+    return {
+      kind: "partial",
+      delta: m[3] === "intervening",
+      included: Number(m[1]),
+      total: Number(m[2]),
+      omitted: Number(m[4]),
+    };
+  m = EN_FULL_RE.exec(summary);
+  if (m) return { kind: "full", delta: m[2] === "intervening", included: Number(m[1]) };
+  m = LEGACY_ZH_EXCEEDED_RE.exec(summary);
+  if (m) return { kind: "exceeded", delta: m[1] !== undefined, total: Number(m[2]), budget: Number(m[3]) };
+  m = LEGACY_ZH_PARTIAL_RE.exec(summary);
+  if (m)
+    return {
+      kind: "partial",
+      delta: m[1] !== undefined,
+      included: Number(m[2]),
+      total: Number(m[3]),
+      omitted: Number(m[4]),
+    };
+  m = LEGACY_ZH_FULL_RE.exec(summary);
+  if (m) return { kind: "full", delta: m[1] !== undefined, included: Number(m[2]) };
+  return null;
 }

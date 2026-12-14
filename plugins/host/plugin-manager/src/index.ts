@@ -39,6 +39,7 @@ export {
   writePnpmAllowBuilds,
 } from "./build-approval.ts";
 export {
+  buildPluginSources,
   compileDesktopPlugin,
   compileHostPlugin,
   DESKTOP_SHARED_PREFIXES,

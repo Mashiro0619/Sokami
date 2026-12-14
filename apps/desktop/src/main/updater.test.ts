@@ -783,4 +783,58 @@ describe("desktop updater", () => {
       ghCtrl.dispose();
     }
   });
+
+  it("async onLaunchInstaller returning early (e.g. cancelled dirty-document guard) keeps update ready for retry", async () => {
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519", {
+      publicKeyEncoding: { type: "spki", format: "pem" },
+      privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    });
+    const payload = Buffer.from("fake-nsis-installer-bytes-for-retry");
+    const sha512 = createHash("sha512").update(payload).digest("base64");
+    const yaml = `version: 0.9.0\nfiles:\n  - url: Sokami-Setup-0.9.0.exe\n    sha512: ${sha512}\n    size: ${payload.length}\npath: Sokami-Setup-0.9.0.exe\nsha512: ${sha512}\nreleaseDate: '2026-12-14T00:00:00.000Z'\n`;
+    const sig = signLatestYmlPayload(yaml, privateKey);
+    const fetchStub: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/latest.yml")) return new Response(yaml, { status: 200 });
+      if (url.endsWith("/latest.yml.sig")) return new Response(sig, { status: 200 });
+      return new Response(payload, { status: 200 });
+    };
+    let launchAttempts = 0;
+    let allowLaunch = false;
+    let launchedPath: string | null = null;
+    const ctrl = createUpdateController({
+      currentVersion: "0.1.0",
+      installMode: "nsis",
+      feedUrl: "https://updates.example.com/releases",
+      ed25519PublicKeyPem: publicKey,
+      downloadDir: freshUpdaterDir("dirty-cancel"),
+      fetchFn: fetchStub,
+      onLaunchInstaller: async (installerPath) => {
+        launchAttempts += 1;
+        await Promise.resolve();
+        if (!allowLaunch) return;
+        launchedPath = installerPath;
+      },
+      onStateChanged: () => {},
+    });
+    try {
+      await ctrl.check(true);
+      await ctrl.download(1);
+      assert.equal(ctrl.getState().status, "ready");
+
+      // First install attempt is cancelled by unsaved-document guard -> stays ready.
+      await ctrl.install(1);
+      assert.equal(launchAttempts, 1);
+      assert.equal(launchedPath, null);
+      assert.equal(ctrl.getState().status, "ready");
+
+      // After user saves documents, second attempt succeeds cleanly.
+      allowLaunch = true;
+      await ctrl.install(1);
+      assert.equal(launchAttempts, 2);
+      assert.ok(launchedPath !== null);
+    } finally {
+      ctrl.dispose();
+    }
+  });
 });

@@ -38,7 +38,12 @@ import {
 } from "./acp-client.ts";
 import { managedAdapterBin } from "./adapter-bin.ts";
 import { ACP_AGENT_CATALOG } from "./catalog.ts";
-import { buildPortableHandoff, isLeadingSlashCommand, needsFreshThreadForCrashRecovery } from "./handoff.ts";
+import {
+  buildPortableHandoff,
+  isLeadingSlashCommand,
+  needsFreshThreadForCrashRecovery,
+  parsePortableHandoffSummary,
+} from "./handoff.ts";
 import { evaluatePermissionTierAutoReply, formatUserInputForAcp } from "./host.ts";
 import { BUILTIN_ACP_PROFILES, estimateTokensPessimistic, sliceSuffixSafe } from "./profiles.ts";
 
@@ -142,9 +147,15 @@ test("handoff: selects intact messages by priority, emits chronologically, never
   assert.equal(tooTight.handoffUsed, false);
   assert.equal(tooTight.includedCount, 0);
   assert.equal(tooTight.omittedCount, 6);
-  assert.ok(tooTight.summary?.includes("未能便携交接 6 条"));
+  assert.ok(tooTight.summary?.includes("Could not hand off 6 prior message(s)"));
+  assert.deepEqual(parsePortableHandoffSummary(tooTight.summary ?? ""), {
+    kind: "exceeded",
+    delta: false,
+    total: 6,
+    budget: 80,
+  });
 
-  // Delta mode labels intervening turns explicitly.
+  // Delta mode labels intervening turns explicitly and parser accepts both English and legacy persisted Chinese.
   const delta = buildPortableHandoff({
     messages: [{ role: "user", text: "Native side quest" }],
     newUserMessage: "Back to ACP",
@@ -153,7 +164,26 @@ test("handoff: selects intact messages by priority, emits chronologically, never
   });
   assert.equal(delta.handoffUsed, true);
   assert.ok(delta.prompt.includes("[Portable conversation delta"));
-  assert.ok(delta.summary?.includes("补充便携交接 1 条"));
+  assert.ok(delta.summary?.includes("Handed off 1 intervening message(s)"));
+  assert.deepEqual(parsePortableHandoffSummary(delta.summary ?? ""), { kind: "full", delta: true, included: 1 });
+  assert.deepEqual(parsePortableHandoffSummary("已便携交接 3 / 6 条历史消息（省略 3 条以符合上下文预算）"), {
+    kind: "partial",
+    delta: false,
+    included: 3,
+    total: 6,
+    omitted: 3,
+  });
+  assert.deepEqual(parsePortableHandoffSummary("已补充便携交接 2 条期间历史消息"), {
+    kind: "full",
+    delta: true,
+    included: 2,
+  });
+  assert.deepEqual(parsePortableHandoffSummary("未能补充便携交接 4 条期间历史消息（均超出 500 token 预算）"), {
+    kind: "exceeded",
+    delta: true,
+    total: 4,
+    budget: 500,
+  });
 });
 
 test("mapPermissionOptionKind: checks rejection first and fails closed on unknown/ambiguous labels", () => {
@@ -584,6 +614,9 @@ test("end-to-end bundled plugin load via @sokami/host-plugin-manager: compile ho
     readonly disablePlugins = false;
     readonly safeModeReason = undefined;
     notifyBootStable() {}
+    compilePlugin(input: { directory: string }) {
+      return pluginManagerPlugin.buildPluginSources(pluginManagerPlugin.readPluginManifest(input.directory));
+    }
     registerActivityProvider() {
       return () => {};
     }
@@ -823,7 +856,7 @@ test("end-to-end bundled plugin load via @sokami/host-plugin-manager: compile ho
   assert.ok(turn3Reply?.type === "executorMessage");
   assert.ok(turn3Reply.text.includes("[Portable conversation handoff"));
   assert.ok(turn3Reply.text.includes("Warm follow-up"));
-  assert.ok(turn3Reply.handoffSummary?.includes("4 条历史消息"));
+  assert.ok(turn3Reply.handoffSummary?.includes("Handed off 4 prior message(s)"));
 
   // Switch back to warm agent A: Turn 4 receives ONLY the 2 intervening messages from Turn 3 (delta handoff)!
   // Temporarily allow `[ask]` inside Turn 3's echoed assistant text via `auto_all`, then check runtime preservation below.
@@ -845,7 +878,7 @@ test("end-to-end bundled plugin load via @sokami/host-plugin-manager: compile ho
   assert.ok(turn4Reply.text.includes("Reply(v2) #3 [resumes:0]"));
   assert.ok(turn4Reply.text.includes("[Portable conversation delta"));
   assert.ok(turn4Reply.text.includes("Side quest on agent B"));
-  assert.ok(turn4Reply.handoffSummary?.includes("已补充便携交接 2 条期间历史消息"));
+  assert.ok(turn4Reply.handoffSummary?.includes("Handed off 2 intervening message(s)"));
 
   // Verify permission tier survived Turn 2 & Turn 4 runtime thread upserts!
   const threadRowAfter = ctx.storage

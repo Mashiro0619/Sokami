@@ -537,9 +537,20 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     downloadDir: updatesDir,
     fetchFn: (input, init) => net.fetch(input instanceof URL ? input.href : input, init),
     autoCheck: feedUrl !== undefined && packaged,
-    onLaunchInstaller: (installerPath, sha512) => {
-      if (exiting !== undefined || forceQuitting || changingHomeBusy) return;
+    onLaunchInstaller: async (installerPath, sha512) => {
+      if (exiting !== undefined || forceQuitting || changingHomeBusy || checkingQuit) return;
       if (unsafeInstallHome()) throw new Error(text("update.homeOverlap"));
+      if (documents.needsCheck()) {
+        checkingQuit = true;
+        let allowed = false;
+        try {
+          allowed = await documents.prepare();
+        } finally {
+          checkingQuit = false;
+        }
+        if (!allowed) return;
+        if (exiting !== undefined || forceQuitting || changingHomeBusy) return;
+      }
       pendingInstaller = { path: installerPath, sha512 };
       forceQuitting = true;
       setImmediate(() => app.quit());
