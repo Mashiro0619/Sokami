@@ -138,6 +138,69 @@ describe("host-search", () => {
     }
   });
 
+  it("full rebuild clears orphan FTS entries, rolls back a failed reset and recovers interrupted sessions", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sokami-search-rebuild-"));
+    const dbPath = join(dir, "search-index.db");
+    const id = newId("ses");
+    const events: SessionEvent[] = [
+      {
+        type: "user.message",
+        turnId: newId("trn"),
+        seq: 1,
+        createdAt: 1,
+        body: { itemId: newId("itm"), text: "originalneedle" },
+      },
+    ];
+    const sessions = source([makeSummary(id, null, "title")], () => events);
+    const read = sessions.readSearchPage;
+    const warnings: string[] = [];
+    const open = () =>
+      new SearchService(new Context(), {
+        dbPath,
+        getSessions: () => sessions,
+        getSettings: () => undefined,
+        warn: (message) => warnings.push(message),
+      });
+    let service = open();
+    const control = new DatabaseSync(dbPath);
+    try {
+      assert.ok((await service.scheduleBackfill()).ready);
+      // A stale FTS row with no raw counterpart can't be found by walking search_docs_raw.
+      control.exec(`
+        INSERT INTO search_docs(rowid,content) VALUES(9999,'staleorphan');
+        INSERT INTO search_docs_trigram(rowid,content) VALUES(9999,'staleorphan');
+        CREATE TRIGGER block_reset BEFORE DELETE ON search_docs_raw BEGIN SELECT RAISE(ABORT,'test'); END;
+      `);
+      const count = (table: string, term: string) =>
+        control.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${table} MATCH ?`).get(term)?.n;
+      assert.equal((await service.rebuild()).ready, false);
+      assert.equal(count("search_docs", "originalneedle"), 1);
+      assert.equal(count("search_docs_trigram", "iginalneed"), 1);
+      control.exec("DROP TRIGGER block_reset");
+      sessions.readSearchPage = () => {
+        throw Error("test interruption");
+      };
+      assert.equal((await service.rebuild()).ready, false);
+      for (const table of ["search_docs", "search_docs_trigram"]) {
+        assert.equal(count(table, "staleorphan"), 0);
+      }
+      service.dispose();
+      sessions.readSearchPage = read;
+      service = open();
+      assert.ok((await service.scheduleBackfill()).ready);
+      for (let pass = 0; pass < 3; pass++) {
+        assert.equal(service.query({ query: "iginalneed" }).hits.length, 1);
+        assert.equal(service.query({ query: "originalneedle" }).hits.length, 1);
+        assert.equal((await service.rebuild()).documentCount, 2);
+      }
+      assert.equal(warnings.length, 2);
+    } finally {
+      control.close();
+      service.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("does not expose partial pages and rechecks a moving tail and rewind during a queued rebuild", async () => {
     const id = newId("ses"),
       summary = makeSummary(id, null, "probe");

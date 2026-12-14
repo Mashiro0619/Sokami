@@ -424,6 +424,7 @@ export class SearchService extends Service {
       for (const id of this.hidden) stale.add(id);
       if (options?.clearFirst) for (const id of heads.keys()) stale.add(id);
       this.db.runInTx(() => {
+        if (options?.clearFirst) this.db.resetDocuments();
         for (const id of stale) this.hide(id, options?.clearFirst);
       });
       this.unavailable = false;

@@ -102,6 +102,13 @@ const TOOL_OUTPUT_TABLE = `CREATE TABLE IF NOT EXISTS search_tool_outputs (
   created_at INTEGER NOT NULL,
   PRIMARY KEY (session_id, handle_id)
 );`;
+const DOCUMENT_FTS_SQL = `CREATE VIRTUAL TABLE IF NOT EXISTS search_docs USING fts5(
+  title,
+  title_cjk,
+  content,
+  cjk_bigrams,
+  tokenize = 'porter unicode61 remove_diacritics 2'
+);`;
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS search_meta (
   key TEXT PRIMARY KEY,
@@ -126,13 +133,7 @@ CREATE TABLE IF NOT EXISTS search_docs_raw (
 CREATE INDEX IF NOT EXISTS idx_search_raw_session ON search_docs_raw(session_id);
 CREATE INDEX IF NOT EXISTS idx_search_raw_project ON search_docs_raw(project_id);
 CREATE INDEX IF NOT EXISTS idx_search_raw_parent ON search_docs_raw(parent_session_id);
-CREATE VIRTUAL TABLE IF NOT EXISTS search_docs USING fts5(
-  title,
-  title_cjk,
-  content,
-  cjk_bigrams,
-  tokenize = 'porter unicode61 remove_diacritics 2'
-);
+${DOCUMENT_FTS_SQL}
 CREATE VIRTUAL TABLE IF NOT EXISTS search_docs_trigram USING fts5(
   title,
   content,
@@ -544,6 +545,19 @@ export class SearchIndexDb {
   publishSession(id: SessionId, through: number): void {
     this.setMeta(`through:${id}`, String(through));
     this.db.prepare("DELETE FROM search_hidden WHERE session_id=?").run(id);
+  }
+
+  /** Only for a full replay, in the same transaction that invalidates every session cursor.
+   * Row-by-row FTS deletes accumulate obsolete postings on every rebuild. Porter has its
+   * own content table, so only the contentless trigram index supports FTS5 delete-all.
+   * Keep tool output bodies (including legacy originals), memories and their indexes intact. */
+  resetDocuments(): void {
+    this.db.exec(`
+      DROP TABLE search_docs;
+      ${DOCUMENT_FTS_SQL}
+      INSERT INTO search_docs_trigram(search_docs_trigram) VALUES('delete-all');
+      DELETE FROM search_docs_raw;
+    `);
   }
 
   /** Each page is committed separately so foreground writes can interleave with a long rebuild. */
