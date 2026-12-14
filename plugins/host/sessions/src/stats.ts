@@ -105,14 +105,19 @@ export function hasSessionStatsActivity(stats: SessionStats): boolean {
  * - Compaction, auto-title, and Guardian auto-review usage accrue into `auxiliaryUsage` so main KV cache hit rate stays honest.
  */
 export function foldSessionStats(events: readonly OutlineEvent[], initial?: SessionStats): SessionStats {
-  const stats = initial
-    ? { ...initial, usage: { ...initial.usage }, auxiliaryUsage: { ...initial.auxiliaryUsage } }
-    : createEmptySessionStats();
-  if (events.length === 0) return stats;
-
   const source = events.findLast((e) => e.type === "session.forked");
   const head = events[0];
   const boundary = source?.seq ?? (head?.type === "session.created" ? head.body.inheritedThroughSeq : undefined) ?? 0;
+  const fold = createStatsFold(boundary, initial);
+  for (const event of events) fold.append(event);
+  return fold.finish();
+}
+
+/** Accept rows as the cold outline is decoded, without retaining a second event log for totals. */
+export function createStatsFold(boundary: number, initial?: SessionStats) {
+  const stats = initial
+    ? { ...initial, usage: { ...initial.usage }, auxiliaryUsage: { ...initial.auxiliaryUsage } }
+    : createEmptySessionStats();
   const inherited = boundary > 0 ? { mainTokens: 0, auxiliaryTokens: 0 } : undefined;
   if (inherited) stats.inherited = inherited;
   if (initial?.auxiliaryTokens) stats.auxiliaryTokens = { ...initial.auxiliaryTokens };
@@ -133,31 +138,25 @@ export function foldSessionStats(events: readonly OutlineEvent[], initial?: Sess
     stats.auxiliaryTokens[source] = (stats.auxiliaryTokens[source] ?? 0) + amount;
   }
 
-  const supersededTurns = new Set<TurnId>();
   const turnStartSeq = new Map<TurnId, number>();
-  for (const event of events) {
-    if (event.type === "turn.started") {
-      turnStartSeq.set(event.turnId, event.seq);
-      if (event.body.retryOf !== undefined) {
-        supersededTurns.add(event.body.retryOf);
-      }
-    } else if (event.type === "session.rewound") {
-      const keep = event.body.keepThroughSeq;
-      for (const [turnId, seq] of turnStartSeq) {
-        if (seq > keep) supersededTurns.add(turnId);
-      }
-    }
-  }
-
   const activeTurnsWithSteps = new Set<TurnId>();
   const stepStartedAt = new Map<ItemId, number>();
   const toolStartedAt = new Map<ItemId, number>();
 
-  for (const event of events) {
+  function append(event: OutlineEvent) {
     const copied = event.seq <= boundary;
     switch (event.type) {
+      case "turn.started":
+        turnStartSeq.set(event.turnId, event.seq);
+        if (event.body.retryOf !== undefined) activeTurnsWithSteps.delete(event.body.retryOf);
+        break;
+      case "session.rewound":
+        for (const [id, seq] of turnStartSeq) {
+          if (seq > event.body.keepThroughSeq) activeTurnsWithSteps.delete(id);
+        }
+        break;
       case "step.started":
-        stepStartedAt.set(event.body.itemId, event.createdAt);
+        if (!copied) stepStartedAt.set(event.body.itemId, event.createdAt);
         break;
       case "assistant.message": {
         if (copied && inherited) {
@@ -166,10 +165,9 @@ export function foldSessionStats(events: readonly OutlineEvent[], initial?: Sess
         }
         if (!event.body.output.usage) stats.missingUsageSteps = (stats.missingUsageSteps ?? 0) + 1;
         stats.steps += 1;
-        if (!supersededTurns.has(event.turnId)) {
-          activeTurnsWithSteps.add(event.turnId);
-        }
+        activeTurnsWithSteps.add(event.turnId);
         const startTime = stepStartedAt.get(event.body.itemId);
+        stepStartedAt.delete(event.body.itemId);
         const fallbackMs = startTime === undefined ? 0 : Math.max(0, event.createdAt - startTime);
         const timing = event.body.output.timing;
         const host = timing?.host;
@@ -220,7 +218,7 @@ export function foldSessionStats(events: readonly OutlineEvent[], initial?: Sess
         break;
       }
       case "tool.call":
-        toolStartedAt.set(event.body.itemId, event.createdAt);
+        if (!copied) toolStartedAt.set(event.body.itemId, event.createdAt);
         break;
       case "tool.result": {
         auxiliary("guardian", extractGuardianUsage(event.body.details), copied);
@@ -234,6 +232,7 @@ export function foldSessionStats(events: readonly OutlineEvent[], initial?: Sess
             stats.toolMs += Math.max(0, event.createdAt - callStart);
           }
         }
+        toolStartedAt.delete(event.body.itemId);
         break;
       }
       case "session.auxiliary_usage":
@@ -248,6 +247,5 @@ export function foldSessionStats(events: readonly OutlineEvent[], initial?: Sess
     }
   }
 
-  stats.turns += activeTurnsWithSteps.size;
-  return stats;
+  return { append, finish: () => ({ ...stats, turns: stats.turns + activeTurnsWithSteps.size }) };
 }

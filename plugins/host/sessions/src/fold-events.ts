@@ -615,7 +615,11 @@ export function foldContent(
   events: readonly SessionEvent[],
   afterSeq?: number,
   options?: FoldContentOptions,
-  outline?: { measurements: readonly OutlineEvent[]; tasks: readonly SessionEvent[] },
+  outline?: {
+    measurements: readonly OutlineEvent[];
+    tasks: readonly SessionEvent[];
+    stats: ReturnType<typeof foldSessionStats>;
+  },
 ): SessionContent {
   interface Entry {
     turn: Turn;
@@ -882,7 +886,7 @@ export function foldContent(
       ? entries
       : entries.filter((entry) => entry.lastSeq > afterSeq || entry.turn.status === "running");
   const markers = foldMarkers(outline?.measurements ?? events, options?.resolveModelName);
-  const stats = foldSessionStats(outline?.measurements ?? events);
+  const stats = outline?.stats ?? foldSessionStats(events);
   const todos = foldSessionTodos(outline?.tasks ?? events);
   return {
     seq: events.at(-1)?.seq ?? 0,

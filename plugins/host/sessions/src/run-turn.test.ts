@@ -908,7 +908,10 @@ test("a cold outline and full replay agree after a fork, retry, mid-turn permiss
   const log = createLog();
   const usage = { inputTokens: 7, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 1 };
   const output = { ...textOutput("answer"), usage, timing: { durationMs: 120, ttftMs: 25, decodeMs: 95 } };
-  for (let i = 0; i < 105; i++) {
+  // Cross two outline batches, with a non-indexed event in the first batch.
+  for (let i = 0; i < 410; i++) {
+    if (i === 30)
+      log.add({ type: "context.message", turnId: null, body: { itemId: newId("itm"), source: "test", text: "skip" } });
     const turn = addTurn(log, { text: `history ${i}` });
     endTurn(log, turn, output);
   }
