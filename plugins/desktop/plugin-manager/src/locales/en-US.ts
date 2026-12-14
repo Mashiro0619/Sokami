@@ -50,6 +50,15 @@ export const enUS: Record<PluginManagerMessageKey, Message> & Dictionary<"plugin
     "External plugins run in-process with full trust (no sandbox). Only install plugins you wrote or fully trust.",
 
   "plugin-manager.group.bundled": "Official Bundled Extensions",
+  "plugin-manager.bundled.acp.name": "External Agents (ACP)",
+  "plugin-manager.bundled.acp.description":
+    "Connect Codex, Claude Agent, or custom external coding agents over standard Agent Client Protocol (v1/v2) with portable context handoff.",
+  "plugin-manager.bundled.channels.name": "IM Channels Gateway",
+  "plugin-manager.bundled.channels.description":
+    "Bridge Feishu, WeChat, DingTalk, Telegram, Discord, and QQ to Sokami sessions with mobile approval relay.",
+  "plugin-manager.bundled.schedules.name": "Scheduled Tasks (Schedules)",
+  "plugin-manager.bundled.schedules.description":
+    "Run recurring agent tasks on timezone-aware Cron schedules under explicit Sokami permission modes and SSRF guards.",
   "plugin-manager.group.installed": "Installed Plugins",
   "plugin-manager.search.placeholder": "Search installed plugins (name, ID, or description)…",
   "plugin-manager.search.clear": "Clear search",

@@ -159,6 +159,30 @@ export interface PluginsSettingsPageProps {
   }) => Promise<void>;
 }
 
+function bundledExtensionCopy(
+  id: string,
+  fallbackName: string,
+  fallbackDescription: string | undefined,
+  t: PluginsSettingsPageProps["t"],
+): { readonly name: string; readonly description: string | undefined } {
+  if (id === "acp") {
+    return { name: t("plugin-manager.bundled.acp.name"), description: t("plugin-manager.bundled.acp.description") };
+  }
+  if (id === "channels") {
+    return {
+      name: t("plugin-manager.bundled.channels.name"),
+      description: t("plugin-manager.bundled.channels.description"),
+    };
+  }
+  if (id === "schedules") {
+    return {
+      name: t("plugin-manager.bundled.schedules.name"),
+      description: t("plugin-manager.bundled.schedules.description"),
+    };
+  }
+  return { name: fallbackName, description: fallbackDescription };
+}
+
 export function PluginsSettingsPage({
   t,
   useView,
@@ -247,7 +271,8 @@ export function PluginsSettingsPage({
   const handleInstallBundled = (item: BundledPluginInfo): void => {
     void runPluginAction(`bundled:${item.id}`, async () => {
       const res = await onInstallBundled(item.id);
-      toast.success(t("plugin-manager.toast.installed", { name: res.plugin.displayName, version: res.plugin.version }));
+      const copy = bundledExtensionCopy(res.plugin.id, res.plugin.displayName, res.plugin.description, t);
+      toast.success(t("plugin-manager.toast.installed", { name: copy.name, version: res.plugin.version }));
     });
   };
 
@@ -411,12 +436,13 @@ export function PluginsSettingsPage({
               installedSummary?.enabled === true &&
               installedSummary.desktopLoaded &&
               hasExtensionPage(pageKey);
+            const copy = bundledExtensionCopy(item.id, item.displayName, item.description, t);
             return (
               <SettingRow
                 key={item.id}
                 title={
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium text-foreground">{item.displayName}</span>
+                    <span className="font-medium text-foreground">{copy.name}</span>
                     <Badge variant="outline" className="font-mono text-xs">
                       v{item.version}
                     </Badge>
@@ -429,7 +455,7 @@ export function PluginsSettingsPage({
                 }
                 description={
                   <div className="flex flex-col gap-1.5">
-                    {item.description !== undefined ? <span>{item.description}</span> : null}
+                    {copy.description !== undefined ? <span>{copy.description}</span> : null}
                     {item.permissions.length > 0 ? (
                       <div className="flex flex-wrap gap-1">
                         {item.permissions.map((perm) => (
@@ -571,6 +597,11 @@ export function PluginsSettingsPage({
                 errorLines.push({ key: "compat", text: plugin.compatibilityReason });
               }
 
+              const pluginCopy =
+                plugin.isBundledOfficial || plugin.source.kind === "bundled"
+                  ? bundledExtensionCopy(plugin.id, plugin.displayName, plugin.description, t)
+                  : { name: plugin.displayName, description: plugin.description };
+
               return (
                 <SettingRow
                   key={plugin.id}
@@ -579,7 +610,7 @@ export function PluginsSettingsPage({
                       {plugin.iconDataUrl !== undefined ? (
                         <img
                           src={plugin.iconDataUrl}
-                          alt={plugin.displayName}
+                          alt={pluginCopy.name}
                           className="mt-0.5 size-8 shrink-0 rounded-md border border-border object-contain"
                         />
                       ) : (
@@ -589,7 +620,7 @@ export function PluginsSettingsPage({
                       )}
                       <div className="flex min-w-0 flex-col gap-1">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-medium text-foreground">{plugin.displayName}</span>
+                          <span className="font-medium text-foreground">{pluginCopy.name}</span>
                           <Badge variant="outline" className="font-mono text-xs">
                             v{plugin.version}
                           </Badge>
@@ -642,8 +673,8 @@ export function PluginsSettingsPage({
                             <span>{t("plugin-manager.meta.previousVersion", { version: plugin.previousVersion })}</span>
                           ) : null}
                         </div>
-                        {plugin.description !== undefined ? (
-                          <p className="text-xs text-muted-foreground">{plugin.description}</p>
+                        {pluginCopy.description !== undefined ? (
+                          <p className="text-xs text-muted-foreground">{pluginCopy.description}</p>
                         ) : null}
                         {plugin.permissions.length > 0 ? (
                           <div className="flex flex-wrap gap-1 pt-0.5">

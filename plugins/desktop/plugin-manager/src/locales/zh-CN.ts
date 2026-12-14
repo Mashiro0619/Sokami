@@ -47,6 +47,15 @@ export const zhCN = {
     "外部插件在 Sokami 同进程运行并拥有完全信任权限（无沙箱隔离），请仅安装你完全信任或自行编写的插件。",
 
   "plugin-manager.group.bundled": "官方内置扩展",
+  "plugin-manager.bundled.acp.name": "外部 Agent（ACP）",
+  "plugin-manager.bundled.acp.description":
+    "通过标准 Agent Client Protocol (v1/v2) 接入 Codex、Claude Agent 或任意自定义外部编码 Agent，支持便携式上下文交接。",
+  "plugin-manager.bundled.channels.name": "IM 频道网关",
+  "plugin-manager.bundled.channels.description":
+    "连接飞书、微信、钉钉、Telegram、Discord 与 QQ，将消息路由到 Sokami 会话并支持移动端审批回传。",
+  "plugin-manager.bundled.schedules.name": "定时任务（Schedules）",
+  "plugin-manager.bundled.schedules.description":
+    "按 Cron 表达式与时区定期唤醒 Agent 执行巡检、日报或自动化任务，严格遵守 Sokami 权限模式与 SSRF 护栏。",
   "plugin-manager.group.installed": "已安装插件",
   "plugin-manager.search.placeholder": "搜索已安装插件（名称、ID 或简介）…",
   "plugin-manager.search.clear": "清除搜索",
