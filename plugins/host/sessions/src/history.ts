@@ -109,6 +109,7 @@ export function createHistoryProjection(
   storage: StorageService,
   events: (id: SessionId) => SessionEvent[],
   lastSeq: (id: SessionId) => number,
+  invalidateLog: (id: SessionId) => void,
   options?: FoldContentOptions,
 ) {
   // Streaming bodies have no durable completion event yet. Keep bounded immutable
@@ -245,6 +246,8 @@ export function createHistoryProjection(
     return { turns, raw, withSteps: outline?.withSteps, metadata: timeline.replace(id, seq, all) };
   }
   function rebuild(id: SessionId, supplied?: readonly SessionEvent[]): Head {
+    // An outline rebuild can restore a missing watermark without ever reading the full log.
+    invalidateLog(id);
     const seq = lastSeq(id);
     const { turns, raw, withSteps, metadata } = project(id, seq, supplied);
     const generation = raw.findLast((e) => e.type === "session.rewound")?.seq ?? 0;

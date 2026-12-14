@@ -485,6 +485,68 @@ test("message search resolves only the indexed session, turn, and message event"
   }
 });
 
+test("turns reuse only committed event prefixes, evict cold sessions and forget deleted logs", async () => {
+  const h = await mountLoopHarness();
+  try {
+    const store = createSessionStore(h.ctx.storage);
+    const create = (id: SessionId) => {
+      store.write(id, 1, (append) =>
+        append({
+          type: "session.created",
+          turnId: null,
+          body: { projectId: null, modelId: h.models.modelId, reasoning: "off" },
+        }),
+      );
+    };
+    const readTurn = (id: SessionId) => {
+      const release = store.retainTurnEvents(id);
+      try {
+        return store.events(id);
+      } finally {
+        release();
+      }
+    };
+    const id = newId("ses");
+    create(id);
+    const prefix = readTurn(id)[0];
+    assert.ok(prefix && Object.isFrozen(prefix.body));
+    const rename = (title: string) =>
+      store.write(id, 2, (append) =>
+        append({ type: "session.renamed", turnId: null, body: { title, source: "user" } }),
+      );
+    assert.throws(
+      () =>
+        h.ctx.storage.transaction(() => {
+          rename("rolled back");
+          assert.equal(readTurn(id).length, 2);
+          throw Error("rollback");
+        }),
+      /rollback/,
+    );
+    rename("committed");
+    const next = readTurn(id);
+    assert.equal(next[0], prefix);
+    assert.equal(next[1]?.type, "session.renamed");
+    if (next[1]?.type === "session.renamed") assert.equal(next[1].body.title, "committed");
+    next.pop();
+    assert.equal(readTurn(id).length, 2);
+    for (let i = 0; i < 8; i++) {
+      const other = newId("ses");
+      create(other);
+      readTurn(other);
+    }
+    const reloaded = readTurn(id)[0];
+    assert.notEqual(reloaded, prefix);
+    store.remove(id);
+    create(id);
+    const recreated = readTurn(id);
+    assert.equal(recreated.length, 1);
+    assert.notEqual(recreated[0], reloaded);
+  } finally {
+    await h.cleanup();
+  }
+});
+
 test("recoverTurns repairs pending tool calls into TOOL_OUTCOME_UNKNOWN and TOOL_NOT_STARTED on host_restarted", async () => {
   const h = await mountLoopHarness();
   try {

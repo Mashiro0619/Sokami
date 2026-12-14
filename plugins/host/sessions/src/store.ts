@@ -510,22 +510,64 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
 
   // Stream positional rows: a large rebuild must not retain a second copy of every JSON body.
   selectEvents.setReturnArrays(true);
-  // Share only committed event objects during the running turn. Do not pin large histories between model requests.
-  const activeLogs = new Map<SessionId, { ref?: WeakRef<SessionEvent[]> }>();
+  // A lease permits sharing immutable decoded rows. Keep only a bounded set of hot prefixes
+  // between turns. Oversized or evicted active logs can still be reused until the next GC.
+  type TurnLog = { rows: SessionEvent[]; bytes: number };
+  const activeLogs = new Map<SessionId, { ref?: WeakRef<TurnLog> }>();
+  const recentLogs = new Map<SessionId, TurnLog>();
+  const maxLogBytes = 32 * 1024 * 1024;
+  let recentBytes = 0;
+  function forgetLog(id: SessionId) {
+    const log = recentLogs.get(id);
+    if (log && recentLogs.delete(id)) recentBytes -= log.bytes;
+  }
+
+  function invalidateLog(id: SessionId) {
+    forgetLog(id);
+    const slot = activeLogs.get(id);
+    if (slot) delete slot.ref;
+  }
+
+  function rememberLog(id: SessionId, log: TurnLog) {
+    forgetLog(id);
+    if (log.bytes > maxLogBytes) return;
+    while (recentLogs.size >= 8 || recentBytes + log.bytes > maxLogBytes) {
+      const oldest = recentLogs.keys().next().value;
+      if (oldest === undefined) break;
+      forgetLog(oldest);
+    }
+    recentLogs.set(id, log);
+    recentBytes += log.bytes;
+  }
+
   function retainTurnEvents(sessionId: SessionId) {
-    const slot = {};
+    const cached = recentLogs.get(sessionId);
+    if (cached) rememberLog(sessionId, cached);
+    const slot = cached ? { ref: new WeakRef(cached) } : {};
     activeLogs.set(sessionId, slot);
     return () => {
       if (activeLogs.get(sessionId) === slot) activeLogs.delete(sessionId);
     };
   }
 
+  // The history edit/erase triggers invalidate this watermark even when the tail seq is unchanged.
+  const prefixWatermark = storage.prepare("SELECT through_seq FROM sessions_history WHERE session_id=?");
   function events(sessionId: SessionId): SessionEvent[] {
     const slot = activeLogs.get(sessionId);
-    const cached = slot?.ref?.deref();
-    const afterSeq = cached?.at(-1)?.seq ?? 0;
-    const result: SessionEvent[] = cached?.slice() ?? [];
-    if (cached && lastSeq(sessionId) === afterSeq) return result;
+    let cached = slot?.ref?.deref();
+    if (cached) {
+      const through = prefixWatermark.get(sessionId)?.through_seq;
+      if (typeof through !== "number" || through < (cached.rows.at(-1)?.seq ?? 0)) {
+        invalidateLog(sessionId);
+        cached = undefined;
+      }
+    }
+    const afterSeq = cached?.rows.at(-1)?.seq ?? 0;
+    if (cached && lastSeq(sessionId) === afterSeq) return cached.rows.slice();
+    // Never extend the shared prefix with a transaction's uncommitted tail.
+    const publish = slot && !storage.inTransaction;
+    const result = cached?.rows.slice() ?? [];
+    let bytes = cached?.bytes ?? 0;
     // node:sqlite's StatementSync declaration does not narrow the row shape after setReturnArrays.
     for (const [seq, type, turn_id, created_at, body_json] of selectEvents.iterate(
       sessionId,
@@ -533,15 +575,19 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
     ) as unknown as Iterable<unknown[]>) {
       const event = decodeEvent(sessionId, { seq, type, turn_id, created_at, body_json });
       result.push(slot ? freezeEvent(event) : event);
+      // Logical weight: UTF-16 body plus fixed row overhead. Do not serialize decoded objects again.
+      if (publish) bytes += 256 + 2 * (body_json as string).length;
     }
-    if (slot && !storage.inTransaction) {
-      slot.ref = new WeakRef(result);
+    if (publish) {
+      const log = { rows: result, bytes };
+      slot.ref = new WeakRef(log);
+      rememberLog(sessionId, log);
       return result.slice();
     }
     return result;
   }
 
-  const history = createHistoryProjection(storage, events, lastSeq, options);
+  const history = createHistoryProjection(storage, events, lastSeq, invalidateLog, options);
 
   function appendAfter<T>(
     sessionId: SessionId,
@@ -763,6 +809,7 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
       recoveryEvents.all(sessionId, sessionId, turnId, sessionId).map((row) => decode(sessionId, row)),
     remove(sessionId) {
       activeLogs.delete(sessionId);
+      forgetLog(sessionId);
       storage.transaction(() => {
         deleteEvents.run(sessionId);
         deleteSummary.run(sessionId);
