@@ -160,22 +160,15 @@ CREATE TABLE settings_entry (
 ```
 
 - 一个键一行。没有行表示没有保存过：Host 键取默认值，`view.` 键由桌面的所有者补默认值。
-- 写入是一条 `INSERT … ON CONFLICT (key) DO UPDATE`，自成一个事务。
+- 单键写入执行 `INSERT … ON CONFLICT (key) DO UPDATE`。`setMany` 把同组变更放在一个事务中，全部写入成功后才更新内存和通知订阅者。
 - 迁移在 `src/migrations/0001-initial.ts`，激活时经 `ctx.storage.migrate("settings", …)` 执行。
-- 激活时把整张表读进内存里的一个映射，此后 `get` 与 `settings/get` 都不读库。表很小：v0.1 有两个 Host 键和五个 `view.` 键。
-- 本插件自己没有设置键。v0.1 的全部键和各自的所有者：
+- 激活时把整张表读入内存，之后 `get` 与 `settings/get` 读取这份映射。
 
-| 键 | 所有者 |
-|---|---|
-| `models.defaultModel`、`models.defaultReasoning`、`models.retryMaxAttempts`、`models.retryStrategy`、`models.retryBaseDelayMs`、`models.proxyMode`、`models.proxyUrl`、`models.noProxy` | Host 的 [`models`](../models/README.md) |
-| `view.theme.mode` | 桌面的 [`theme`](../../desktop/theme/README.md) |
-| `view.shell.sidebarWidth`、`view.shell.sidebarCollapsed` | 桌面的 [`shell`](../../desktop/shell/README.md) |
-| `view.sessions.lastOpened` | 桌面的 [`sessions`](../../desktop/sessions/README.md) |
-| `view.projects.collapsed` | 桌面的 [`projects`](../../desktop/projects/README.md) |
-| `view.conversation.thinkingDisplay` | 桌面的 [`conversation`](../../desktop/conversation/README.md) |
-| `view.composer.sendKey` | 桌面的 [`composer`](../../desktop/composer/README.md) |
+### 如何查找设置的所有者
 
-每个键的类型、默认值与含义写在所有者的 README 里，这张表只用来找到它们。
+Host 插件通过 `settings.declare` 声明业务设置。例如 [models](../models/src/index.ts) 分别声明默认模型、协议和思考强度。桌面插件通过 `settings.define` 定义视图偏好，例如 [theme](../../desktop/theme/src/index.ts) 的明暗模式、基色与字体。
+
+从仓库根目录执行 `rg 'settings\.declare\(' plugins/host` 或 `rg 'settings\.define\(' plugins/desktop` 定位定义和默认值。扩展可在运行时注册自己的键，排查时一并核对已启用扩展。
 
 ## 配置
 
@@ -187,16 +180,12 @@ CREATE TABLE settings_entry (
 
 ## 验证过的行为
 
-- 服务方法里的 `this.ctx.fiber.name` 是调用方的插件名，`this.ctx.effect()` 登记的清理在调用方卸载时运行（Cordis 探针 `probe8`；本插件的测试也覆盖：别的插件声明不了 `test.` 的键，声明和监听随调用方卸载而撤销）。
-- Zod 4.6.7 的 `z.json()` 接受嵌套的对象与数组，拒绝带 `undefined` 字段的对象、`NaN`、无穷大、`Date`、函数、`bigint`；`z.strictObject` 对多余的字段给出 `unrecognized_keys`（探针 `probe12`）。
-- 本页“服务”与“协议”两节的行为由测试覆盖，见[测试](#测试)。测试在开发用的 Node 24.22.2 与 Electron 45.3.2 内嵌的 Node 上都通过。
-- 写库失败（测试里用一个拒绝插入的触发器）：`set` 与 `settings/set` 抛出 SQLite 的错误，内存里的值不变，不调用监听、不发通知。
-
-没有在应用里经界面运行过：v0.1.0 里第一个调用 `settings/get` 的桌面插件在 W05 之后才有。
+- 设置的声明和监听随插件卸载撤销。其他插件不能占用已声明的命名空间。
+- 测试用 SQLite 触发器拒绝写入，检查单键和批量更新失败时内存、数据库与监听保持一致。
 
 ## 测试
 
-`src/settings.test.ts`，17 条。用真实的 Host `storage`（临时目录里的数据库）和假的 `platform`、`rpc`；假的 `rpc` 像真的一样先用参数 schema 校验再调用处理函数。测试用的键都以 `test.` 或 `view.test.` 开头，登记在测试文件自己的 `SettingValues` 里。
+[设置测试](src/settings.test.ts)用真实的 Host `storage`（临时目录里的数据库）和假的 `platform`、`rpc`；假的 `rpc` 像真的一样先用参数 schema 校验再调用处理函数。测试用的键都以 `test.` 或 `view.test.` 开头，登记在测试文件自己的 `SettingValues` 里。
 
 - `declare`：四种失败（别人的键、形式不对、重复、默认值不合 schema）；所有者卸载后 `settings/get` 不再给出这个键、`settings/set` 报 `settings.unknown_key`，重新声明后保存的值还在。
 - `get` 与 `set`：没有保存过时是默认值；`set` 之后写了一行、监听被调用、发了一条 `settings/changed`，顺序是监听在前；值相同时（包括等于从没保存过的默认值）三件事都不发生；监听抛错记 `error`，其余监听和通知照常；撤销的监听、已卸载插件的监听不再被调用；没有声明的键在 `get`、`set`、`watch` 里抛错。

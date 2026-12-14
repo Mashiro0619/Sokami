@@ -5,7 +5,7 @@
 - 依赖的服务：[`i18n`](../i18n/README.md)（把命令标题的词典键变成文字）。不消费任何 Host 协议。
 - 依赖的库：[`@sokami/store`](../../../packages/store/README.md)（`Source`）、`@sokami/contracts`（`SokamiError`）与 `@sokami/ui-desktop/lib/keyboard` 的纯键位函数。不导入 React。
 - 使用者：注册或执行命令的每个桌面插件。
-- 命令的模型（命令是什么、为什么经它而不直接调用、让路的原则）在[桌面 GUI](../../../docs/subsystems/desktop-gui.md#命令与快捷键)。本页写接口、键位的写法、分发的步骤、v0.1 的命令总表。各命令做什么，在注册它的插件的 README。
+- 命令的模型（命令是什么、为什么经它而不直接调用、让路的原则）在[桌面 GUI](../../../docs/subsystems/desktop-gui.md#命令与快捷键)。本页写接口、键位的写法、分发的步骤与命令查找方法。各命令做什么，在注册它的插件的 README。
 - 别的插件对本包只做两件事：`import type`，以及用声明合并扩充 `CommandMap`。
 
 ## 服务
@@ -237,8 +237,8 @@ inject: () => ({
 2. `event.isComposing` 为真，或者 `event.keyCode === 229`：结束。输入法正在组字。
 3. `keyFromEvent(event)` 返回 `null`：结束。
 4. 事件目标是可编辑控件，并且这是普通键：结束，留给控件。
-5. 取出 `keys` 里有这个键位的全部命令，按注册的先后排列。一个都没有：结束。
-6. 对每个候选调用 `enabled(undefined)`，没有 `enabled` 的算可用，`enabled` 抛错的算不可用并记 `error`；若页面上有打开着的模态对话框（`document.querySelector("[data-sokami-modal]")` 不为空），仅保留声明了 `allowInModal: true` 的可用候选。一个都没有：结束。
+5. 有可见的阻塞确认框（`[data-sokami-modal-blocking]:not([hidden])`）时停止分发。否则按注册顺序查找使用该键位的命令。
+6. 按 `enabled(undefined)` 筛选可用命令。普通模态层可见时只保留声明 `allowInModal: true` 的候选。没有可用命令时结束。
 7. 调用 `event.preventDefault()`。
 8. `event.repeat` 为真：到此为止，不执行。按住不放只触发一次。
 9. 可用的不止一个时记 `ctx.logger.warn("multiple commands enabled for one key", { key, commands, ran })`。执行可用的命令里最先注册的那个，参数是 `undefined`，过程与 `run` 相同。
@@ -261,36 +261,15 @@ inject: () => ({
 - Base UI 的浮层处理 `Esc` 时既调用 `preventDefault()` 也调用 `stopPropagation()`，`window` 上的冒泡监听收不到这次按键（界面栈探针实测，见 [`@sokami/ui-desktop`](../../../packages/ui-desktop/README.md#模态与键盘)）。功能插件不各自处理。
 - 模态对话框（确认框这类挡住其余界面的对话框）打开期间，它的弹出层元素带 `data-sokami-modal` 属性，由 `@sokami/ui-desktop` 的对话框封装给出。Base UI 1.9.0 的对话框弹出层不带 `aria-modal`（在它的构建产物里查过），所以用自己的标记。这样即使对话框没有对 `Esc` 调用 `preventDefault()`，关闭它的那次按键也不会再触发 `composer.stop`。
 
-`Esc` 因此有固定的先后：打开着的浮层 → 处理了它的控件 → 命令。到命令这一层，`settings.close` 只在设置视图里可用，`composer.stop` 只在工作台视图且有运行中的轮次时可用，两者互斥；都不可用时这次 `Esc` 不被拦截。
+`Esc` 优先交给当前控件。例如[设置](../settings/README.md)浮层处理关闭并调用 `settings.close`，该命令没有默认键位。终端获焦时 `Esc` 交给交互程序。只有按键到达全局分发、且 `composer.stop` 可用时，才会由它停止当前轮次。
 
 ## 命令与快捷键
 
-`commands` 自己不注册任何命令。下面是 v0.1 的全部命令，每条的行为与参数在注册者的 README。
+`commands` 提供注册与分发服务，业务命令由各插件注册。在快捷键设置页查看当前绑定，或通过 `ctx.commands.list()` 对照默认键位和实际生效的键位。用户可改绑的命令以 `allowCustomKeybinding` 为准，空数组表示解绑。
 
-| 命令 | 标题 | 默认键位 | 可用条件 | 注册者 |
-|---|---|---|---|---|
-| `projects.add` | 添加项目 | 无 | 已连接 Host，且没有添加正在进行 | [projects](../projects/README.md#命令与快捷键) |
-| `projects.rename` | 重命名项目 | `F2` | 已连接 Host；不带参数时还要求键盘焦点在项目行上 | projects |
-| `projects.reveal` | 在文件管理器中显示 | 无 | 文件夹没有丢失 | projects |
-| `projects.relocate` | 重新定位项目 | 无 | 已连接 Host | projects |
-| `projects.remove` | 移除项目 | 无 | 已连接 Host | projects |
-| `sessions.new` | 新会话 | `Ctrl+N` | 始终 | [sessions](../sessions/README.md#命令与快捷键) |
-| `sessions.open` | 打开会话 | 无 | 会话在列表里 | sessions |
-| `sessions.rename` | 重命名会话 | `F2` | 已连接 Host，且侧栏可见；不带参数时还要求键盘焦点在会话行上 | sessions |
-| `sessions.delete` | 删除会话 | `Delete` | 已连接 Host；不带参数时还要求键盘焦点在会话行上 | sessions |
-| `conversation.copyLastReply` | 复制最后一条回复 | `Ctrl+Shift+C` | 工作台视图里，当前会话有带正文的、未被取代的助手消息 | [conversation](../conversation/README.md#命令与快捷键) |
-| `composer.send` | 发送 | 无，见[固定条目](#固定条目) | 发送按钮可用 | [composer](../composer/README.md#命令与快捷键) |
-| `composer.stop` | 停止 | `Esc` | 工作台视图里，当前会话有运行中的轮次，且不在“正在停止” | composer |
-| `composer.focus` | 聚焦输入区 | `Ctrl+L` | 工作台视图里有输入区 | composer |
-| `models.openSettings` | 打开模型设置 | 无 | 始终 | [models](../models/README.md#命令与快捷键) |
-| `models.addProvider` | 添加模型服务 | 无 | 已连接 Host | models |
-| `settings.open` | 打开设置 | `Ctrl+,` | 始终 | [settings](../settings/README.md) |
-| `settings.close` | 返回工作台 | `Esc` | 当前是设置视图 | settings |
-| `shell.toggleSidebar` | 切换侧栏 | `Ctrl+B` | 当前是工作台视图 | [shell](../shell/README.md) |
-
-- 共用的键位：`F2`（`projects.rename` 与 `sessions.rename`，按焦点在项目行还是会话行区分）；`Esc`（`composer.stop` 与 `settings.close`，按顶层视图区分）。
-- `settings.open` 的参数是 `{ page? }`：给了就打开那一页。
-- 新增命令时，在注册者的 README 和这张表里各加一行。
+- 在 `plugins/desktop` 检索 `commands.register(`，查找命令所有者、参数和可用条件。添加命令时在注册插件的 README 记录行为。
+- [工作台](../shell/README.md)的终端浮层会在 xterm 处理按键前识别当前绑定的开关键。输入法组字、普通输入和单独的 `Esc` 不会触发该开关。
+- 文本输入、就地重命名和焦点移动见[固定条目](#固定条目)。
 
 ### 固定条目
 

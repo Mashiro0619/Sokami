@@ -187,7 +187,7 @@ Windows 的引导文件和 Electron 运行时直接使用绝对路径 `LOCALAPPD
 3. Host 退出后记 `main exiting`，再调用一次 `app.quit()`。
 
 - 窗口先消失，主进程最多再停留 `HOST_SHUTDOWN_TIMEOUT_MS`（10000 毫秒）等 Host 收尾。
-- 这段时间里收到 `second-instance`（用户又打开了应用）：记下来，第 3 步改为先 `app.relaunch()` 再 `app.quit()`。收到几次都只重新打开一次。Host 没有运行中的轮次时收尾只是做检查点和关文件，用户感觉不到这段等待；10 秒是 Host 卡住时的上限，最坏情况下用户再次打开应用后要等这么久才看到窗口。这段时间没有窗口可以给出提示，v0.1 接受这一点。
+- 这段时间里收到 `second-instance`（用户又打开了应用）：记下来，第 3 步改为先 `app.relaunch()` 再 `app.quit()`。收到几次都只重新打开一次。Host 没有运行中的轮次时收尾只是做检查点和关文件，用户感觉不到这段等待；10 秒是 Host 卡住时的上限，最坏情况下用户再次打开应用后要等这么久才看到窗口。这段时间没有窗口可以给出提示。
 - 开始退出之后，`host.restart()` 与 `host.connect()` 不做任何事。
 
 ### 运行中出错
@@ -213,7 +213,7 @@ Windows 的引导文件和 Electron 运行时直接使用绝对路径 `LOCALAPPD
 
 ## 窗口
 
-主进程在 `src/main/window.ts` 创建唯一的窗口。创建时用到的东西（大小、位置、明暗）都来自 `window-state.json`，不依赖 Host。
+主进程通过 `src/main/window.ts` 创建工作台窗口。同一实例可以打开多个窗口，共用一个 Host。主进程从 `window-state.json` 读取启动所需的窗口状态。
 
 ### 窗口选项
 
@@ -244,9 +244,9 @@ Windows 的引导文件和 Electron 运行时直接使用绝对路径 `LOCALAPPD
 - 高度是常量 `TITLE_BAR_HEIGHT`，32 像素，与 `shell` 画的标题栏等高。可拖动区域、给原生按钮留出的宽度归 `shell`。
 - 颜色：建窗口时按上次的明暗取 `WINDOW_COLORS`（`color` 用 `background`，`symbolColor` 用 `symbol`）。之后由界面决定：桌面插件 [`theme`](../../plugins/desktop/theme/README.md) 每次解析出新的明暗，经 `ctx.native` 调用 `window.setTitleBarOverlay({ color, symbolColor })`，主进程校验后调用 `BrowserWindow.setTitleBarOverlay({ color, symbolColor, height: 32 })`。
 - 启动视图与启动失败视图期间没有 `shell`：渲染入口自己在窗口顶部留一条 32 像素高的可拖动区域（`-webkit-app-region: drag`），原生按钮照常可用，所以启动失败时窗口仍然可以移动和关闭。
-- 贴靠布局、三个按钮在两种主题下的颜色、显示缩放 150% 时的高度，要在真机上确认，列在 [v0.1.0 的工作项](../../docs/versions/v0.1.0.md)里。
+- 在 Windows 实机检查贴靠布局、深浅主题下的系统按钮和不同显示缩放下的标题栏高度，见[当前状态](../../docs/STATUS.md)。
 
-v0.1 不显示菜单栏。主进程仍然用 `Menu.setApplicationMenu` 设置一个应用菜单，只为它的加速键；窗口创建后调用 `setMenuBarVisibility(false)`，`autoHideMenuBar` 保持 `false`，按 `Alt` 也不出现。
+主进程用 `Menu.setApplicationMenu` 设置菜单加速键。窗口隐藏菜单栏，`autoHideMenuBar` 保持关闭，按 `Alt` 不显示菜单栏。
 
 菜单使用 Electron 的 `CommandOrControl` 加速键。下表的 `Ctrl` 在 macOS 对应 Command，与[桌面命令](../../plugins/desktop/commands/README.md#键位)保持一致。
 
@@ -676,83 +676,23 @@ const { result } = await assemble(ctx, [...fixed, ...resolveProfile(desktopEntri
 
 ## 构建与打包
 
-构建用 electron-vite，打包用 electron-builder。配置照工具链探针（`electron` 45.3.2、`electron-vite` 6.0.0、`electron-builder` 26.18.0）里跑通的那一份写，探针的检查结果见本节末尾；命令和环境见[开发流程](../../docs/development.md)。
+[electron-vite 配置](electron.vite.config.ts)定义三个构建。命令和环境见[开发流程](../../docs/development.md)。
 
-`electron.vite.config.ts` 有三个构建：
+| 构建 | 入口与产物 |
+|---|---|
+| `main` | `src/main/index.ts` 和 `../host/src/main.ts` 分别构建为 `out/main/index.js` 与 `host.js`，主进程和 Host 分进程运行。同目录还有文件索引、差异计算两个 Worker 和 Windows 受限执行入口 |
+| `preload` | `src/preload/index.ts` 输出单文件 `out/preload/index.cjs`，供沙箱内的 preload 加载 |
+| `renderer` | 从 `src/renderer/index.html` 构建到 `out/renderer/`，Diff Worker 使用 ES 模块 |
 
-| 构建 | 输入 | 产物 | 说明 |
-|---|---|---|---|
-| `main` | `index`：`src/main/index.ts`；`host`：`../host/src/main.ts` | `out/main/index.js`、`out/main/host.js`，ES 模块 | Host 的入口是这个构建的第二个输入，所以 `host.js` 与主进程的产物在同一个目录，主进程用 `path.join(import.meta.dirname, "host.js")` 找到它 |
-| `preload` | `src/preload/index.ts` | `out/preload/index.cjs`，CommonJS，单个文件 | 沙箱里的 preload 不能是 ES 模块，也不能 `require` 别的文件 |
-| `renderer` | `src/renderer/index.html` | `out/renderer/` | 插件 `@vitejs/plugin-react` 与 `@tailwindcss/vite` |
+内部包和纯 JavaScript 库随源码打包。需要原生模块、平台程序或 Wasm 的依赖要同时核对 `main.build.rollupOptions.external` 和 [package.json](package.json) 的 `dependencies`。electron-builder 按 `build.files` 与平台规则筛选文件，按 `asarUnpack` 解出两个 Worker、`node-pty`、ripgrep、`koffi` 和相关运行资源。验收时从产物实际运行终端、搜索和文件恢复，单看构建日志无法确认它们能加载。
 
-```ts
-// 节选：electron.vite.config.ts 的 main 一段
-main: {
-  build: {
-    rollupOptions: {
-      input: {
-        index: resolve(import.meta.dirname, "src/main/index.ts"),
-        host: resolve(import.meta.dirname, "../host/src/main.ts"),
-      },
-    },
-  },
-},
-```
-
-- 内部包以源码进产物：各包的 `exports` 指向 `./src/*.ts`，不先构建 `dist`。electron-vite 6.0.0 只把 `package.json` 的 `dependencies` 里的包留在产物之外（读它的源码确认），这个包的 `dependencies` 是空的，所以不用写 `externalizeDeps`：`electron` 与 Node 的内置模块之外，内部包和第三方包全部打进产物。构建之后 `out/main` 与 `out/preload` 里的裸导入只有 `electron` 和 Node 的内置模块。
-- 主进程与 Host 是两个入口、两个进程。主进程的入口不 import Host 插件，Host 的入口不值导入 `electron`（`main.ts` 只 `import type`，[代码规范](../../docs/conventions.md#typescript)）；两者共用的包（`@sokami/contracts`、`@sokami/rpc`、Zod）由打包器放进共用的文件。
-- 打进产物的依赖全部声明在 `devDependencies`，`dependencies` 是空的：electron-builder 会把 `dependencies` 连同它们的 `node_modules` 复制进安装包，而这些代码已经在 `out/` 里了。v0.1 没有原生模块，所以没有需要留在 `dependencies` 里的包。
-
-electron-builder 的配置在 `package.json` 的 `build` 字段：
-
-```json
-{
-  "build": {
-    "appId": "com.mashiro.sokami",
-    "productName": "Sokami",
-    "directories": { "output": "release" },
-    "files": ["out/**"],
-    "electronDist": "../../node_modules/electron/dist",
-    "afterExtract": "./packaging/after-extract.ts",
-    "win": {
-      "target": [
-        { "target": "nsis", "arch": ["x64"] },
-        { "target": "portable", "arch": ["x64"] },
-        { "target": "zip", "arch": ["x64"] }
-      ]
-    },
-    "nsis": {
-      "artifactName": "${productName}-Setup-${version}.${ext}",
-      "oneClick": false,
-      "perMachine": false,
-      "allowElevation": false,
-      "allowToChangeInstallationDirectory": true
-    },
-    "portable": { "artifactName": "${productName}-${version}-Portable.${ext}" },
-    "npmRebuild": false
-  }
-}
-```
-
-- `files` 只有 `out/**`：安装包里是构建产物，没有源码和 `node_modules`。
-- `electronDist` 指向已经装好的 Electron，打包时直接复制它，不联网下载（[原因与实测](../../docs/development.md#打包时卡在校验-electron-的压缩包)）。路径相对 `apps/desktop`；打包时的输出里有 `using custom unpacked Electron distribution`，没有下载。
-- `afterExtract` 补上 electron-builder 在这种用法下跳过的清理。它自己下载 Electron 时会删掉 `resources\default_app.asar`（Electron 的默认应用：找不到 `app.asar` 时启动的就是它）和 `version` 文件；给了 `electronDist` 就原样保留（读 `app-builder-lib` 的 `ElectronFramework.js`）。钩子在 Electron 复制过来之后、应用文件放进去之前删掉这两个。钩子是 TypeScript 文件，由 Node 直接加载；只处理 Windows 的目录布局，别的平台直接报错。打包后实测（2026-11-24）：`resources\` 里只有 `app.asar` 与 `elevate.exe`；写进 `Sokami.exe` 的 asar 完整性清单从两条（`app.asar`、`default_app.asar`）变成只有 `app.asar` 一条；产物的复制品照常走完下表“打包后的产物走完整流程”那一行。
-- 产物在 `apps/desktop/release/`，包含 Windows x64 全套无空格命名产物：NSIS 安装包（按用户安装、可改安装目录，`Sokami-Setup-<版本>.exe`）、单文件便携版（`Sokami-<版本>-Portable.exe`）、绿色压缩包（`Sokami-<版本>-win.zip`）、更新清单 `latest.yml` 与解包目录 `win-unpacked/`。`nsis` 与 `npmRebuild` 两项照探针。
+- `electronDist` 使用本地 Electron。[afterExtract](packaging/after-extract.ts) 按 Windows、macOS 和 Linux 的目录结构移除默认应用残留。
+- [afterPack](packaging/after-pack.ts) 记录 Windows 安装文件清单，供安装与卸载区分交付文件和用户文件。在 macOS 上还处理 PTY 权限。
+- 产物在 `apps/desktop/release/`，包含 Windows x64 全套无空格命名产物：NSIS 安装包（按用户安装、可改安装目录，`Sokami-Setup-<版本>.exe`）、单文件便携版（`Sokami-<版本>-Portable.exe`）、绿色压缩包（`Sokami-<版本>-win.zip`）、更新清单 `latest.yml` 与解包目录 `win-unpacked/`。
 - `appId` 是 `com.mashiro.sokami`，与 Android 的应用 ID 相同：一个产品在各平台用同一个标识，两个平台的标识各在各的命名空间里，不会相撞。它决定安装后的标识（卸载项、开始菜单与任务栏对窗口的归并），首次分发之后不能改；项目所有者在 2026-11-25 确认了这个取值。
 - 应用主图标是 `build/icon.ico`（素纸白瓷砖 + 纯黑 `>_<`，零边框零阴影，`16/24/32/48/64/128/256px`）；Windows 系统托盘经 `extraResources` 随包携带无底纯符号 `tray-on-dark.ico` 与 `tray-on-light.ico`（`16/20/24/32/40/48/64px`），启动及收到 `WM_SETTINGCHANGE` / `nativeTheme.on("updated")` 时读取 `SystemUsesLightTheme` 自动切换黑白（兼容“暗任务栏 + 亮应用”混搭）。没有证书时跳过签名。正式代码签名证书见[首次公开分发前](#首次公开分发前)。
 
-哪些在探针里实际运行过，哪些没有：
-
-| 做法 | 来源 |
-|---|---|
-| `main` 构建带 `index` 与 `host` 两个输入；preload 输出 `index.cjs`；内部包以源码打进产物 | 探针里构建、未打包运行、打包后从 `win-unpacked` 运行都通过 |
-| `utilityProcess.fork(path.join(import.meta.dirname, "host.js"))`；`fork` 之后立刻 `postMessage` 交付端口；`sandbox: true`、`contextIsolation: true`、`nodeIntegration: false` 的窗口；端口经 preload 转交；`safeStorage` 的异步加解密；`app.setPath` 改 `userData` 与 `sessionData` | 同上 |
-| `electronDist`；NSIS 安装包 | 探针里打出了安装包，没有执行安装器 |
-| `utilityProcess` 的 `spawn`、`exit` 事件、`kill()`、`stdio` 的数组形式；从 `sokami://app/` 加载；`additionalArguments`；单实例锁；`webContents.postMessage` 按页面的请求交付端口；preload 接口里除 `dialog.pickFolder`、`theme.onSystemChange`、参数合法的 `shell.openExternal` 与 `shell.showItemInFolder` 之外的每一个（含 `setTitleBarOverlay` 与对一个正常运行的 Host 的 `forceRestartHost`）；`electron-vite dev` 下的热更新；`electronDist` 打包后从仓库之外的目录运行 | 在这个包的构建产物上运行过（W01），经调试协议读页面的状态与主进程的日志确认 |
-| 打包后的产物走完整流程：`pnpm package:win` 之后把 `release\win-unpacked` 复制到 F 盘的独立目录，从那里启动（进程的可执行文件是复制出来的 `Sokami.exe`，页面在 `sokami://app/index.html`），添加模型服务与模型、添加项目、在项目里开会话、流式回复与思考内容、`Esc` 停止、失败后重试、写一段草稿并改主题；正常关窗（退出码 0，`data\` 里只剩 `sokami.db`）后重开，会话、三个轮次、草稿、主题、选定的模型与思考强度都在，草稿可以接着发出。标准输出里没有数据目录与日志目录的那两行 | W09，经调试协议；模型服务是本机的替身，不是真实服务。安装包（118 MB）打了出来，没有执行安装器 |
-| `utilityProcess` 的 `stderr` 的内容与先后；`safeStorage.isAsyncEncryptionAvailable()` 与 `decryptStringAsync` 返回的 `shouldReEncrypt`；`webContents` 的 `preload-error`、`render-process-gone`；`MessagePortMain` 在 `start()` 之前把消息留在队列里 | 对照 Electron 45.3.2 的类型声明与其中的文档确认接口存在；行为没有运行过 |
-| `titleBarOverlay` 的观感与贴靠布局；按 `Alt` 不出现菜单栏；菜单的加速键；深色主题下启动不闪白 | 要人看着窗口确认，没有做 |
+产物校验值与验证范围见[本地构建](../../docs/remediation-validation.md#当前可供复查的本地构建)。安装、升级与卸载需在隔离系统上分别验证，见[发布要求](../../docs/releases.md)。
 
 ## 开发时怎样运行
 
@@ -763,7 +703,7 @@ electron-builder 的配置在 `package.json` 的 `build` 字段：
 | `pnpm dev` | `electron-vite dev --watch` | 页面由 Vite 的开发服务器提供，带热更新；主进程、Host、preload 构建到 `out/` |
 | `pnpm build` | `electron-vite build` | 构建三个产物到 `out/` |
 | `pnpm start` | `electron .` | 运行 `out/` 里上一次构建的产物，页面从 `sokami://app/` 加载 |
-| `pnpm package:win` | `node ./packaging/package-win.ts`（`electron-vite build` + `electron-builder --win nsis portable zip --x64 --publish never`） | 构建并同时打出 NSIS 安装包、单文件便携版与绿色压缩包 |
+| `pnpm package:win` | `node ./packaging/package.ts --target win` | 构建 NSIS 安装包、单文件便携版与绿色压缩包 |
 
 - 数据放在哪由环境变量 `SOKAMI_HOME`（最高优先级）、`bootstrap.json` 或默认 `~/.sokami` 决定。根命令 `pnpm dev` 与 `pnpm start` 都经仓库根的包装脚本 `scripts/run-app.ts` 启动这个包的脚本，它负责设好 `SOKAMI_HOME` 并清掉 `ELECTRON_RUN_AS_NODE`（[开发数据](../../docs/development.md#开发数据)）。这个包的脚本和代码不解析 `--data`。
 - 未打包运行（`pnpm dev` 与 `pnpm start`，`app.isPackaged` 为 `false`）与安装版的差别只有这几项：
@@ -793,7 +733,7 @@ electron-builder 的配置在 `package.json` 的 `build` 字段：
 - Host 的监管：用假的子进程覆盖 `starting`、`running`、`exited` 的先后；`host/startFailed` 之后带 `failure` 的 `exited`；等回应到时后结束进程；`restart()` 在各状态下的结果。
 - 日志：一条记录变成的那一行、换日期、上限、保留。
 - `WINDOW_COLORS` 与 `packages/ui-desktop/src/styles/theme.css` 里 `--sidebar`、`--sidebar-foreground` 的两组取值相等。
-- 打包钩子 `packaging/after-extract.ts`：删掉默认应用与 `version`、别的文件不动、再运行一次不报错；不是 `win32` 时报错并且什么也不删。测试文件开头设了 `process.noAsar`，原因见[测试](../../docs/testing.md#怎么跑)。
+- 打包钩子 `packaging/after-extract.ts` 按目标平台定位默认应用，遇到不支持的平台会报错。测试中关闭 asar 文件系统重定向，见[测试](../../docs/testing.md#怎么跑)。
 
 渲染入口的判定函数（`src/renderer/startup.ts`）归 `tsconfig.desktop-test.json`：启动失败视图那张表的每一行各一条样例，以及同时符合几行时的先后。
 

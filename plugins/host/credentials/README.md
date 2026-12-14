@@ -101,7 +101,7 @@ Windows 上，别的程序（杀毒软件、备份、索引）正打开着目标
 
 ## 验证过的行为
 
-本页“服务”与“数据”两节的行为由测试覆盖（[测试](#测试)），在开发用的 Node 24.22.2 与 Electron 45.3.2 内嵌的 Node 上都通过。在构建出的应用里经真实的 `safeStorage` 走过一遍的部分，见 [v0.1.0 的 W03](../../../docs/versions/v0.1.0.md)。
+从仓库根目录运行 `node --test plugins/host/credentials/src/credentials.test.ts` 和 `node scripts/test-electron.ts plugins/host/credentials/src/credentials.test.ts`，分别核对开发环境与 Electron 内置 Node 的行为。两者使用模拟加密平台。系统凭据能否随数据迁移，需要在打包应用中实际读回并使用，见[验收记录](../../../docs/remediation-validation.md)。
 
 下面的文件系统行为另在探针里运行过（Windows 11、Node 26.13.1，探针 `probe12`），测试里是模拟的：
 
@@ -111,7 +111,7 @@ Windows 上，别的程序（杀毒软件、备份、索引）正打开着目标
 
 ## 测试
 
-`src/credentials.test.ts`，19 条。在临时目录里用真实的文件；平台是假的（可逆的假加密，能按需失败、让一次加密停住、或宣布密钥已更换）；个别文件操作按测试替换成会失败的，等待用假的 `sleep`。
+[凭据测试](src/credentials.test.ts)在临时目录里用真实的文件；平台是假的（可逆的假加密，能按需失败、让一次加密停住、或宣布密钥已更换）；个别文件操作按测试替换成会失败的，等待用假的 `sleep`。
 
 - `set` 之后 `get` 得到同一个明文；第二次 `set` 替换；磁盘上的文件内容不含明文；每次 `get` 都读文件并请平台解密。
 - 所有者：别的所有者用同一个 ID `get` 是 `credential.not_found`，`delete` 不影响原来的凭据；经真实的插件装配时，所有者就是调用方的插件名，文件在 `credentials/<插件名>/` 下，第一次 `set` 之前目录不存在。
