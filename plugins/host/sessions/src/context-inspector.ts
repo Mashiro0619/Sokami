@@ -284,28 +284,20 @@ export interface InspectContextInput {
   ruleBaseRoot?: string;
 }
 
-/** Builds the complete dual-metric `ContextInspection` (authoritative total + 6 buckets + live preview). */
-export function inspectSessionContext(input: InspectContextInput): ContextInspection {
-  const {
-    events: rawEvents,
-    contextWindow,
-    currentSystemPrompt,
-    currentSystemRevision,
-    currentTools,
-    resolveBlobPath,
-    ruleBaseRoot,
-  } = input;
-  const events = projectActiveEvents(rawEvents);
-  const lockedSnapshot = latestSystemSnapshot(events);
-  const effectiveSystem = lockedSnapshot?.content ?? currentSystemPrompt;
-  const effectiveTools = lastDeclaredTools(events) ?? currentTools;
-  const projected = historyProjection(
-    events,
-    undefined,
-    resolveBlobPath === undefined ? undefined : { resolveBlobPath },
-  );
-  const { messages } = projected;
+/** A new turn needs just the provider's measured prefix plus the events since that reply.
+ * Do not project a partial transcript: its assistant step and tool declarations may precede it. */
+export function estimateAnchoredInput(
+  events: readonly SessionEvent[],
+  resolveBlobPath?: InspectContextInput["resolveBlobPath"],
+) {
+  const index = events.findLastIndex((e) => e.type === "assistant.message");
+  if (index < 0) return;
+  const tail = events.slice(index);
+  if (tail.some((e) => e.type === "session.rewound")) return;
+  return measureEvents(tail, resolveBlobPath).anchoredTokens;
+}
 
+function measureEvents(events: readonly SessionEvent[], resolveBlobPath: InspectContextInput["resolveBlobPath"]) {
   const boundarySeq = activeWindowBoundarySeq(events);
   const anchorFloorSeq = latestUsageAnchorFloorSeq(events);
   const superseded = collectSupersededTurns(events);
@@ -341,15 +333,6 @@ export function inspectSessionContext(input: InspectContextInput): ContextInspec
     toolOutputs: { tokens: 0, chars: 0, imageCount: 0 },
     attachments: { tokens: 0, chars: 0, imageCount: 0 },
   };
-
-  buckets.systemPrompt.chars = effectiveSystem.length;
-  buckets.systemPrompt.tokens = estimateTextTokens(effectiveSystem) + 4;
-
-  if (effectiveTools.length > 0) {
-    const toolsJson = JSON.stringify(effectiveTools);
-    buckets.toolDefinitions.chars = toolsJson.length;
-    buckets.toolDefinitions.tokens = estimateTextTokens(toolsJson) + effectiveTools.length * 8;
-  }
 
   let tailEstimatedTokens = 0;
   let userImageTokens = 0;
@@ -464,6 +447,50 @@ export function inspectSessionContext(input: InspectContextInput): ContextInspec
     }
   }
 
+  return {
+    buckets,
+    anchorFloorSeq,
+    superseded,
+    userImageTokens,
+    anchoredTokens: hasAnchor ? anchorTotalTokens + tailEstimatedTokens : undefined,
+  };
+}
+
+/** Builds the complete dual-metric `ContextInspection` (authoritative total + 6 buckets + live preview). */
+export function inspectSessionContext(input: InspectContextInput): ContextInspection {
+  const {
+    events: rawEvents,
+    contextWindow,
+    currentSystemPrompt,
+    currentSystemRevision,
+    currentTools,
+    resolveBlobPath,
+    ruleBaseRoot,
+  } = input;
+  const events = projectActiveEvents(rawEvents);
+  const lockedSnapshot = latestSystemSnapshot(events);
+  const effectiveSystem = lockedSnapshot?.content ?? currentSystemPrompt;
+  const effectiveTools = lastDeclaredTools(events) ?? currentTools;
+  const projected = historyProjection(
+    events,
+    undefined,
+    resolveBlobPath === undefined ? undefined : { resolveBlobPath },
+  );
+  const { messages } = projected;
+  const { buckets, anchorFloorSeq, superseded, userImageTokens, anchoredTokens } = measureEvents(
+    events,
+    resolveBlobPath,
+  );
+
+  buckets.systemPrompt.chars = effectiveSystem.length;
+  buckets.systemPrompt.tokens = estimateTextTokens(effectiveSystem) + 4;
+
+  if (effectiveTools.length > 0) {
+    const toolsJson = JSON.stringify(effectiveTools);
+    buckets.toolDefinitions.chars = toolsJson.length;
+    buckets.toolDefinitions.tokens = estimateTextTokens(toolsJson) + effectiveTools.length * 8;
+  }
+
   const estimatedTotal =
     buckets.systemPrompt.tokens +
     buckets.rulesAndEnv.tokens +
@@ -472,9 +499,9 @@ export function inspectSessionContext(input: InspectContextInput): ContextInspec
     buckets.toolOutputs.tokens +
     buckets.attachments.tokens;
 
-  const totalTokens = hasAnchor
-    ? anchorTotalTokens + tailEstimatedTokens
-    : estimateProjectedInput({ system: effectiveSystem, tools: effectiveTools, ...projected }, input.nativeTimeline) +
+  const totalTokens =
+    anchoredTokens ??
+    estimateProjectedInput({ system: effectiveSystem, tools: effectiveTools, ...projected }, input.nativeTimeline) +
       userImageTokens;
   const safeWindow = Math.max(1, contextWindow);
   const ratio = Math.min(1, totalTokens / safeWindow);
@@ -510,7 +537,7 @@ export function inspectSessionContext(input: InspectContextInput): ContextInspec
     totalTokens,
     contextWindow,
     ratio,
-    anchored: hasAnchor,
+    anchored: anchoredTokens !== undefined,
     promptOutdated,
     buckets: {
       systemPrompt: toBreakdown(0),

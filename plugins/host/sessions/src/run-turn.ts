@@ -55,6 +55,7 @@ import { createCacheWarmer } from "./cache-warming.ts";
 import { type PrecomputedCompaction, precomputeWarmCompaction, runSessionCompaction } from "./compaction.ts";
 import {
   activeWindowBoundarySeq,
+  estimateAnchoredInput,
   estimateImageTokens,
   estimateMessageTokens,
   estimateProjectedInput,
@@ -372,6 +373,7 @@ interface RunningTurn {
   preparingAt: number;
   dispatchedAt?: number | undefined;
   firstText: boolean;
+  preflightCompactionStep?: StepSnapshot["stepId"];
   sessionId: SessionId;
   turn: Turn;
   step: StepSnapshot;
@@ -1426,6 +1428,9 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     const cacheKey = resolveSessionCacheKey(sessionId, store);
     const stepSeq = saved.step.seq;
     const imageIds = model.input.includes("image") ? collectImageResourceIds(events, attachments) : [];
+    // Keep everything added after the previous turn, including references and hook instructions.
+    const previousEnd =
+      retryOf === undefined ? activeEvents.findLast((event) => event.type === "turn.completed") : undefined;
     const firstStream = dispatchStepStream({
       entry,
       step,
@@ -1436,6 +1441,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       cacheKey,
       imageIds,
       retryOf,
+      ...(previousEnd && previousEnd.seq > boundarySeqForTools ? { firstKeptSeq: previousEnd.seq + 1 } : {}),
       getEvents: () => store.events(sessionId).filter((e) => e.seq <= stepSeq),
     });
     void runLoop(entry, firstStream);
@@ -2179,7 +2185,11 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
   }
 
   /** Runs auto-compaction (`threshold` or `overflow`) inside the active turn loop. */
-  async function tryAutoCompact(entry: RunningTurn, trigger: "threshold" | "overflow"): Promise<boolean> {
+  async function tryAutoCompact(
+    entry: RunningTurn,
+    trigger: "threshold" | "overflow",
+    firstKeptSeq?: number,
+  ): Promise<boolean> {
     const cfg = options.getCompactionConfig?.() ?? { enabled: true, threshold: 0.8, compactionModelId: null };
     if (!cfg.enabled) return false;
     const summary = store.requireSummary(entry.sessionId);
@@ -2189,7 +2199,8 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     const proj = effectiveProject(summary);
     const { cwd } = resolveWorkspaceDir(entry.sessionId, summary);
 
-    if (trigger === "threshold") {
+    // A first-step preflight already measured the frozen request, including the incoming user message.
+    if (trigger === "threshold" && firstKeptSeq === undefined) {
       const model = models.getModel(summary.modelId);
       const contextWindow = model?.contextWindow ?? 128_000;
       const overrides = prompts?.resolveToolDescriptionOverrides(summary.projectId);
@@ -2303,6 +2314,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
           cacheKey: resolveSessionCacheKey(entry.sessionId, store),
           signal: entry.controller.signal,
           activeTurnId: entry.turn.id,
+          ...(firstKeptSeq === undefined ? {} : { firstKeptSeq }),
           ...(precomputed === undefined ? {} : { precomputed }),
         },
       );
@@ -2465,20 +2477,24 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     cacheKey: string;
     imageIds: readonly ResourceId[];
     retryOf?: TurnId | undefined;
+    firstKeptSeq?: number;
     getEvents: () => readonly SessionEvent[];
   }): AsyncIterable<ModelStreamEvent> {
     const resources = options.getResources?.();
     const resolveBlobPath = resources !== undefined ? (id: ResourceId) => resources.getBlobPath(id) : undefined;
-    const events = params.getEvents();
+    const initialEvents = params.getEvents();
     const required = new Set<ResourceId>();
     if (params.imageIds.length) {
-      const floor = activeWindowBoundarySeq(events);
-      for (const event of events) {
+      const floor = activeWindowBoundarySeq(initialEvents);
+      for (const event of initialEvents) {
         if (event.seq <= floor || event.turnId !== params.entry.turn.id || event.type !== "user.message") continue;
         for (const a of event.body.attachments ?? []) if (a.kind === "image") required.add(a.resourceId);
       }
     }
-    const build = (hydration: HistoryHydration | undefined) => {
+    const build = (
+      hydration: HistoryHydration | undefined,
+      events = initialEvents,
+    ): AsyncIterable<ModelStreamEvent> => {
       const projected = historyProjection(events, params.retryOf, hydration);
       if (required.size) {
         const sent = new Set(projected.messages.flatMap((m) => (m.role === "user" ? (m.images ?? []) : [])));
@@ -2521,11 +2537,19 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       );
       const window = models.getModel(request.modelId)?.contextWindow;
       if (window !== undefined) {
-        let estimate = estimateProjectedInput(request, nativeToolTimeline(models, request.modelId, request.protocol));
-        if (estimate >= window) {
-          // The provider's last measured prefix supersedes a heuristic for that same prefix.
+        const nativeTimeline = nativeToolTimeline(models, request.modelId, request.protocol);
+        let estimate = estimateProjectedInput(request, nativeTimeline);
+        const config = options.getCompactionConfig?.() ?? { enabled: true, threshold: 0.8 };
+        const firstKeptSeq = params.firstKeptSeq;
+        const preflight =
+          config.enabled && firstKeptSeq !== undefined && params.entry.preflightCompactionStep !== params.step.stepId;
+        // A provider can measure a larger prefix than the local estimate. Only inspect the tail
+        // after its most recent response on ordinary new turns. Resets invalidate that anchor.
+        const anchored = firstKeptSeq !== undefined ? estimateAnchoredInput(events, resolveBlobPath) : undefined;
+        if (anchored !== undefined) estimate = anchored;
+        else if (estimate >= window) {
           const { usage } = inspectSessionContext({
-            nativeTimeline: nativeToolTimeline(models, request.modelId, request.protocol),
+            nativeTimeline,
             events,
             contextWindow: window,
             currentSystemPrompt: request.system,
@@ -2534,6 +2558,23 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
             ...(resolveBlobPath ? { resolveBlobPath } : {}),
           });
           if (usage.anchored) estimate = usage.totalTokens;
+        }
+        if (preflight && estimate >= window * config.threshold) {
+          params.entry.preflightCompactionStep = params.step.stepId;
+          return (async function* () {
+            const compacted = await tryAutoCompact(params.entry, "threshold", firstKeptSeq);
+            if (params.stepSignal.aborted) {
+              yield { type: "end" as const, output: { blocks: [], outcome: "interrupted" as const } };
+              return;
+            }
+            // Keep the step's input fence. Concurrent messages are for later model steps.
+            const checkpoint = compacted
+              ? store
+                  .events(params.entry.sessionId)
+                  .findLast((event) => event.type === "compaction.completed" && event.body.status === "completed")
+              : undefined;
+            yield* build(hydration, checkpoint ? [...events, checkpoint] : events);
+          })();
         }
         if (estimate >= window) {
           // Reuse the single overflow recovery path. Never truncate the task, a tool/result pair or a signed block.
@@ -2546,7 +2587,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
                 error: {
                   code: "model.context_overflow",
                   message: "Input exceeds the model context window",
-                  rawMessage: `Projected input needs approximately ${estimate} tokens for a ${window}-token context. Request not sent.`,
+                  rawMessage: `Projected input needs approximately ${estimate} tokens for a ${window}-token context. System prompt and tool definitions alone use about ${estimateProjectedInput({ system: request.system, messages: [], tools: request.tools ?? [] })} tokens. Request not sent.`,
                 },
               },
             };
@@ -2831,6 +2872,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
           output.outcome === "failed" &&
           output.error?.code === "model.context_overflow" &&
           !overflowCompacted &&
+          entry.preflightCompactionStep !== entry.step.stepId &&
           entry.interruptReason === undefined
         ) {
           overflowCompacted = true;

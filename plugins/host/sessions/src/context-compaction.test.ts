@@ -427,6 +427,77 @@ test("Manual compaction runs prefix_replay, guards fork(before) with turn.not_fo
   assert.equal(closed.body.status, "interrupted");
 });
 
+test("first dispatch checks the pending user input against anchored usage and only compacts older turns", async (t) => {
+  const { ctx, models, waitCompleted } = await mountSuite(t);
+  const session = ctx.sessions.create({ projectId: null, modelId: models.mainModelId, reasoning: "off" });
+  models.enqueueOutput(() => ({
+    outcome: "completed",
+    blocks: [{ type: "text", text: "older reply" }],
+    usage: { inputTokens: 7700, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0 },
+  }));
+  ctx.sessions.startTurn(session.id, { text: "older task" });
+  await waitCompleted(session.id);
+  assert.ok(ctx.sessions.inspectContext(session.id).usage.ratio < 0.8);
+  const current = `CURRENT_TASK_${"测".repeat(780)}`;
+  models.enqueueOutput(() => ({ outcome: "completed", blocks: [{ type: "text", text: "short checkpoint" }] }));
+  const turnId = ctx.sessions.startTurn(session.id, { text: current });
+  await waitCompleted(session.id, 2);
+  const calls = models.requests.slice(1);
+  assert.equal(calls.length, 2);
+  assert.ok(!JSON.stringify(calls[0]?.messages).includes("CURRENT_TASK_"));
+  assert.ok(calls[1]?.messages.some((m) => m.role === "user" && m.text === current));
+  assert.ok(JSON.stringify(calls[1]?.messages).includes("short checkpoint"));
+  const log = ctx.sessions.getEvents(session.id);
+  const compact = log.find((e) => e.type === "compaction.completed");
+  assert.ok(compact?.type === "compaction.completed" && compact.body.status === "completed");
+  assert.ok(compact.body.firstKeptSeq <= (log.find((e) => e.turnId === turnId)?.seq ?? 0));
+});
+
+test("an unsuccessful first-step threshold summary keeps the current request intact", async (t) => {
+  const { ctx, models, waitCompleted } = await mountSuite(t);
+  const session = ctx.sessions.create({ projectId: null, modelId: models.mainModelId, reasoning: "off" });
+  models.enqueueOutput(() => ({
+    outcome: "completed",
+    blocks: [{ type: "text", text: "old answer" }],
+    usage: { inputTokens: 8250, outputTokens: 15, cacheReadTokens: 0, cacheWriteTokens: 0 },
+  }));
+  ctx.sessions.startTurn(session.id, { text: "earlier user task" });
+  await waitCompleted(session.id);
+  models.enqueueOutput(() => ({ outcome: "truncated", blocks: [{ type: "text", text: "invalid partial" }] }));
+  ctx.sessions.startTurn(session.id, { text: "current request" });
+  await waitCompleted(session.id, 2);
+  assert.equal(models.requests.length, 3);
+  const final = JSON.stringify(models.requests.at(-1)?.messages);
+  assert.ok(
+    final.includes("current request") && final.includes("earlier user task") && !final.includes("invalid partial"),
+  );
+  assert.ok(
+    ctx.sessions.getEvents(session.id).every((e) => e.type !== "compaction.completed" || e.body.status !== "completed"),
+  );
+});
+
+test("a failed threshold summary never bypasses an anchored hard limit or consumes the pending task", async (t) => {
+  const { ctx, models, waitCompleted } = await mountSuite(t);
+  const session = ctx.sessions.create({ projectId: null, modelId: models.mainModelId, reasoning: "off" });
+  models.enqueueOutput(() => ({
+    outcome: "completed",
+    blocks: [{ type: "text", text: "large measured prefix" }],
+    usage: { inputTokens: 9990, outputTokens: 9, cacheReadTokens: 0, cacheWriteTokens: 0 },
+  }));
+  ctx.sessions.startTurn(session.id, { text: "earlier task" });
+  await waitCompleted(session.id);
+  models.enqueueOutput(() => ({ outcome: "truncated", blocks: [] }));
+  ctx.sessions.startTurn(session.id, { text: "do not drop this task" });
+  await waitCompleted(session.id, 2);
+  assert.equal(models.requests.length, 2);
+  assert.ok(!JSON.stringify(models.requests.at(-1)?.messages).includes("do not drop this task"));
+  assert.ok(
+    ctx.sessions
+      .getEvents(session.id)
+      .some((e) => e.type === "assistant.message" && e.body.output.error?.code === "model.context_overflow"),
+  );
+});
+
 test("Emergency 1x auto-compaction triggers on model.context_overflow and retries step seamlessly", async (t) => {
   const { ctx, models, waitCompleted } = await mountSuite(t);
   const session = ctx.sessions.create({ projectId: null, modelId: models.mainModelId, reasoning: "off" });

@@ -312,6 +312,13 @@ export interface RunCompactionInput {
   precomputed?: PrecomputedCompaction;
 }
 
+function summaryPrompt(configured: string, maxOutputTokens: number): string {
+  const prompt = configured.trim() || DEFAULT_FALLBACK_COMPACTION_PROMPT;
+  if (maxOutputTokens > 1024) return prompt;
+  const target = Math.max(1, Math.floor(maxOutputTokens / 3));
+  return `${prompt}\n\nThe entire response has a hard limit of ${maxOutputTokens} tokens including reasoning. Aim for ${target} tokens of summary. Keep each section to one short line. Describe repeated input once instead of reproducing it.`;
+}
+
 const NO_TOOLS_COMPACTION_NOTICE =
   "Important: Do NOT invoke any tools. Reply directly with the Markdown checkpoint summary text only.";
 
@@ -420,7 +427,7 @@ export async function runSessionCompaction(
   const lastEventSeq = events.at(-1)?.seq ?? 0;
   const windowFloorSeq = activeWindowBoundarySeq(events);
   const usageAnchorFloor = latestUsageAnchorFloorSeq(events);
-  const currentPromptUsed = deps.getCompactionPrompt(summary.projectId).trim() || DEFAULT_FALLBACK_COMPACTION_PROMPT;
+  const currentPromptUsed = summaryPrompt(deps.getCompactionPrompt(summary.projectId), targetModel.maxOutputTokens);
   const preKeptTailTokens =
     pre !== undefined && pre.upToSeq >= usageAnchorFloor && pre.upToSeq > windowFloorSeq && pre.upToSeq <= lastEventSeq
       ? historyMessages(events.filter((e) => e.seq > pre.upToSeq)).reduce((acc, m) => acc + estimateMessageTokens(m), 0)
@@ -437,6 +444,7 @@ export async function runSessionCompaction(
     pre.upToSeq > windowFloorSeq &&
     pre.upToSeq >= usageAnchorFloor &&
     pre.upToSeq <= lastEventSeq &&
+    (input.firstKeptSeq === undefined || pre.upToSeq < input.firstKeptSeq) &&
     combinedTokensAfter < targetModel.contextWindow * 0.9
   ) {
     const preFirstKeptSeq = pre.upToSeq + 1;
@@ -515,7 +523,7 @@ export async function runSessionCompaction(
     });
   }
 
-  const basePrompt = deps.getCompactionPrompt(summary.projectId).trim() || DEFAULT_FALLBACK_COMPACTION_PROMPT;
+  const basePrompt = currentPromptUsed;
   const extra = input.instructions?.trim();
   const promptUsed =
     extra !== undefined && extra !== "" ? `${basePrompt}\n\nAdditional focus from user:\n${extra}` : basePrompt;
@@ -525,19 +533,19 @@ export async function runSessionCompaction(
   const locked = latestSystemSnapshot(events);
   const replaySystem = locked?.content ?? deps.getFallbackSystemPrompt(events);
   const replayTools = lastDeclaredTools(events) ?? deps.getTools();
-  const estimatedReplayTotal =
-    tokensBefore +
-    estimateTextTokens(replaySystem) +
-    estimateTextTokens(promptUsed) +
-    (replayTools.length > 0 ? estimateTextTokens(JSON.stringify(replayTools)) : 0);
+  const fixedReplayTokens =
+    estimateTextTokens(replaySystem) + (replayTools.length > 0 ? estimateTextTokens(JSON.stringify(replayTools)) : 0);
+  const estimatedReplayTotal = tokensBefore + fixedReplayTokens + estimateTextTokens(promptUsed);
 
   // Force `serialized_transcript` on:
   // 1. Dedicated auxiliary compaction model (`!useSessionModel`)
   // 2. Emergency `overflow` (never replay the overflowing full history back to the same model!)
   // 3. Smaller context window or estimated replay input approaching window capacity (>= 85%)
+  // 4. On a new turn, don't spend most of a tight window replaying tools and system text just to summarize history.
   const mustSerialize =
     !useSessionModel ||
     input.trigger === "overflow" ||
+    (input.firstKeptSeq !== undefined && fixedReplayTokens > targetModel.contextWindow / 2) ||
     (sessionModel !== undefined && targetModel.contextWindow < sessionModel.contextWindow) ||
     estimatedReplayTotal >= targetModel.contextWindow * 0.85;
   const mode: CompactionMode = mustSerialize ? "serialized_transcript" : "prefix_replay";
@@ -872,7 +880,7 @@ export async function precomputeWarmCompaction(
   let projected = historyProjection(eventsToSummarize, undefined, baseHydration);
   if (projected.messages.length === 0) return null;
 
-  const promptUsed = deps.getCompactionPrompt(summary.projectId).trim() || DEFAULT_FALLBACK_COMPACTION_PROMPT;
+  const promptUsed = summaryPrompt(deps.getCompactionPrompt(summary.projectId), targetModel.maxOutputTokens);
   const tracked = collectTrackedFiles(eventsToSummarize);
   const tokensBefore = projected.messages.reduce((acc, m) => acc + estimateMessageTokens(m), 0);
   const locked = latestSystemSnapshot(eventsToSummarize);
