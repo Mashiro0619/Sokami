@@ -41,6 +41,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     rootDir,
     blockedRoots: [paths.data, paths.credentials, paths.logs],
     now: Date.now,
+    scheduler: ctx.platform.scheduler,
     warn: (message, fields) => ctx.logger.warn(message, fields),
   });
   registerRpc(ctx, store);

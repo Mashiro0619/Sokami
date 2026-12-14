@@ -96,6 +96,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     getSessions: () => sessions,
     getSettings: () => ctx.settings,
     getCredentials: () => credentials,
+    scheduler: ctx.platform.scheduler,
     warn: (message, fields) => ctx.logger.warn(message, fields),
   });
 

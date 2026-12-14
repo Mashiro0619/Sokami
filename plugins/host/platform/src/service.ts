@@ -11,6 +11,7 @@ import {
   type PlatformSelfIdentity,
   type SafeModeReason,
 } from "./protocol.ts";
+import { createHostScheduler, type HostScheduler } from "./scheduler.ts";
 
 /** Provider registered by a Host plugin to report live background activity counts. */
 export type HostActivityProvider = () => Partial<HostActivitySummary>;
@@ -55,6 +56,8 @@ export interface PlatformState {
   /** Shared getter/notifier populated by `apply`. */
   readonly collectActivity?: () => HostActivitySummary;
   readonly emitActivityChanged?: () => void;
+  /** Cooperative cross-service foreground-priority scheduler shared across Host plugins. */
+  readonly scheduler?: HostScheduler;
 }
 
 const PASSED_THROUGH: ReadonlySet<string> = new Set([
@@ -81,6 +84,8 @@ export class PlatformService extends Service {
   readonly safeModeReason: SafeModeReason | undefined;
   /** True when the hosting platform exposes Electron's built-in isolated browser (`false` in headless daemon). */
   readonly supportsBrowser: boolean;
+  /** Cooperative cross-service foreground-priority scheduler for Host background tasks. */
+  readonly scheduler: HostScheduler;
 
   constructor(ctx: Context, state: PlatformState) {
     super(ctx, "platform");
@@ -89,6 +94,7 @@ export class PlatformService extends Service {
     this.disablePlugins = state.disablePlugins;
     this.safeModeReason = state.safeModeReason;
     this.supportsBrowser = state.supportsBrowser !== false;
+    this.scheduler = state.scheduler ?? createHostScheduler();
   }
 
   /** The application directories. Their owners create them on first use. */

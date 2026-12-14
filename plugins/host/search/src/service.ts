@@ -14,6 +14,7 @@ import {
   type TurnId,
 } from "@sokami/contracts";
 import type { CredentialsService } from "@sokami/host-credentials";
+import type { HostScheduler } from "@sokami/host-platform";
 import type { SessionEvent, SessionService } from "@sokami/host-sessions";
 import type { SessionSummary } from "@sokami/host-sessions/protocol";
 import type { SettingsService } from "@sokami/host-settings";
@@ -65,6 +66,7 @@ export interface SearchServiceDeps {
   readOutput?: (sessionId: SessionId, id: ResourceId) => Promise<Buffer>;
   getSettings: () => (Pick<SettingsService, "get"> & Partial<Pick<SettingsService, "set">>) | undefined;
   getCredentials?: () => Pick<CredentialsService, "get" | "set" | "delete"> | undefined;
+  scheduler?: Pick<HostScheduler, "runBackground" | "yieldForForeground">;
   warn: (message: string, fields: Record<string, unknown>) => void;
 }
 
@@ -440,15 +442,25 @@ export class SearchService extends Service {
     }
   }
 
+  private async yieldBackground(signal?: AbortSignal): Promise<void> {
+    if (this.deps.scheduler !== undefined) {
+      await this.deps.scheduler.yieldForForeground(signal);
+      return;
+    }
+    await yieldToHost();
+    signal?.throwIfAborted();
+  }
+
   private runQueue(): Promise<SearchStatus> {
     if (this.activeBackfill) return this.activeBackfill;
     this.db.setBackfillState("in_progress");
     this.checkpoint.start();
     this.indexing = true;
-    const run = async () => {
+    const execute = async () => {
       try {
         while (!this.disposed && this.pending.size) {
           await this.checkpoint.pause();
+          await this.yieldBackground();
           if (this.disposed) break;
           const next = this.pending.entries().next();
           if (next.done) break;
@@ -472,8 +484,10 @@ export class SearchService extends Service {
         if (!this.disposed && !this.hidden.size && !this.hasFailedOutputs() && !this.unavailable)
           this.db.setBackfillState("complete");
       } catch (error) {
-        this.unavailable = true;
-        this.deps.warn("session search backfill failed", { error: String(error) });
+        if (!this.disposed) {
+          this.unavailable = true;
+          this.deps.warn("session search backfill failed", { error: String(error) });
+        }
       } finally {
         this.indexing = false;
         this.activeBackfill = null;
@@ -481,7 +495,11 @@ export class SearchService extends Service {
       }
       return this.status();
     };
-    this.activeBackfill = run();
+    const run =
+      this.deps.scheduler !== undefined
+        ? this.deps.scheduler.runBackground("search-backfill", () => execute()).catch(() => this.status())
+        : execute();
+    this.activeBackfill = run;
     return this.activeBackfill;
   }
 
@@ -510,13 +528,16 @@ export class SearchService extends Service {
       }
       // A byte-limited page can be short without exhausting the interval.
       after = rows.at(-1)?.seq ?? end;
-      if (after < through) await yieldToHost();
+      if (after < through) await this.yieldBackground();
     }
     if (!live()) return;
     const active = branchFilter(controls);
     const { parentSessionId, isArchived } = this.resolveSessionLineage(summary);
     const handles = new Map<string, Output>();
-    while (live() && this.db.removeDocumentPage(id, PAGE_SIZE)) await this.checkpoint.pause();
+    while (live() && this.db.removeDocumentPage(id, PAGE_SIZE)) {
+      await this.checkpoint.pause();
+      await this.yieldBackground();
+    }
     after = 0;
     while (live()) {
       const page = sessions.readSearchPage(id, after, through, PAGE_SIZE);
@@ -539,6 +560,7 @@ export class SearchService extends Service {
       });
       after = last.seq;
       await this.checkpoint.pause();
+      await this.yieldBackground();
     }
     if (!live()) return;
     const latest = sessions.getSummary(id);
@@ -984,7 +1006,7 @@ export class SearchService extends Service {
     let removed = 0;
     for (const count of this.db.pruneMemoryPages(scope, projectId, activeSlugs)) {
       removed += count;
-      await yieldToHost();
+      await this.yieldBackground(signal);
       check();
     }
     return removed;

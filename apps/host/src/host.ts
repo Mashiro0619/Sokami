@@ -135,6 +135,12 @@ export function runHost(io: HostIo, entries: readonly ProfileEntry[]): void {
       },
       started: started.promise,
       closing: closing.signal,
+      onForegroundCall: (method) => {
+        const candidate = (ctx as unknown as { get(name: string): unknown }).get("platform") as
+          | { readonly scheduler?: { beginForeground(label?: string): () => void } }
+          | undefined;
+        return candidate?.scheduler?.beginForeground(method);
+      },
     };
 
     let resolved: ResolvedEntry[] = [];

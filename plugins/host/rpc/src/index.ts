@@ -28,6 +28,8 @@ export interface RpcLink {
   readonly started: Promise<readonly string[]>;
   /** Aborted when the Host starts to exit. */
   readonly closing: AbortSignal;
+  /** Optional hook bracketing interactive foreground RPC calls so background Host jobs can yield. */
+  readonly onForegroundCall?: (method: string) => (() => void) | undefined;
 }
 
 export const name = "rpc";
@@ -40,6 +42,7 @@ export function apply(ctx: Context, link: RpcLink): void {
     closing: link.closing,
     logger: ctx.logger,
     onDisconnected: (connection, origin) => ctx.emit("rpc/disconnected", connection, origin),
+    ...(link.onForegroundCall !== undefined ? { onForegroundCall: link.onForegroundCall } : {}),
   });
   ctx.effect(() => {
     const off = link.onClient((transport) => {

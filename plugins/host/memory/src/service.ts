@@ -14,6 +14,7 @@ import {
 } from "@sokami/contracts";
 import type { ModelService } from "@sokami/host-models";
 import type { AssistantOutput } from "@sokami/host-models/protocol";
+import type { HostScheduler } from "@sokami/host-platform";
 import type { RpcService } from "@sokami/host-rpc";
 import type { SearchService } from "@sokami/host-search";
 import type { SessionEvent, SessionService } from "@sokami/host-sessions";
@@ -101,6 +102,7 @@ function extractJsonObject(raw: string): string {
 export interface MemoryServiceDeps {
   storage: StorageService;
   getDataDir: () => string | undefined;
+  getScheduler?: () => Pick<HostScheduler, "runBackground" | "yieldForForeground"> | undefined;
   getSessions: () =>
     | (Pick<SessionService, "getSummary" | "getEvents"> & Partial<Pick<SessionService, "recordAuxiliaryUsage">>)
     | undefined;
@@ -618,7 +620,12 @@ export class MemoryService extends Service {
       this.idleTimers.delete(sessionId);
       // Re-verify opt-in setting right before making an LLM call in case user toggled it OFF while timer waited.
       if (this.deps.getSettings()?.get(MemorySettingsKey.distillationEnabled) !== true) return;
-      void this.distillSession(sessionId, { requireMinTurns: true }).catch((error) => {
+      const runDistill = () => this.distillSession(sessionId, { requireMinTurns: true });
+      const scheduler = this.deps.getScheduler?.();
+      const promise =
+        scheduler !== undefined ? scheduler.runBackground("memory-distill", () => runDistill()) : runDistill();
+      void promise.catch((error) => {
+        if (error instanceof Error && error.name === "AbortError") return;
         this.deps.warn("background memory distillation failed", {
           sessionId,
           error: error instanceof Error ? error.message : String(error),

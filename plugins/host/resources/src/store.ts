@@ -13,6 +13,7 @@ import {
   type SessionId,
   SokamiError,
 } from "@sokami/contracts";
+import type { HostScheduler } from "@sokami/host-platform";
 import type { StorageService } from "@sokami/host-storage";
 import { isWithinPath, sha256Hex } from "@sokami/text-io";
 import { guessMimeType, sniffImage } from "./image-meta.ts";
@@ -34,6 +35,7 @@ export interface ResourceStoreOptions {
   blockedRoots?: readonly string[];
   now?: () => number;
   resizer?: ImageResizer;
+  scheduler?: Pick<HostScheduler, "runBackground" | "yieldForForeground">;
   warn?: (message: string, fields: JsonObject) => void;
 }
 
@@ -293,6 +295,7 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
   const blockedRoots = options.blockedRoots ?? [rootDir];
   const now = options.now ?? Date.now;
   const resizer = options.resizer ?? resizeImageWithPhoton;
+  const scheduler = options.scheduler;
   const warn = options.warn ?? (() => {});
 
   const blobsDir = join(rootDir, "blobs");
@@ -1017,109 +1020,121 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
     },
 
     async gcOrphans(olderThanMs = 24 * 60 * 60 * 1000, pending) {
-      const cutoff = now() - Math.max(0, olderThanMs);
-      const outcome = storage.transaction(() => {
-        // Reclaim resources pinned to nonexistent/fabricated sessionIds when sessions_summary is present.
-        const hasSessionsTable =
-          storage.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sessions_summary'").get() !==
-          undefined;
-        if (hasSessionsTable) {
-          storage
-            .prepare(
-              `DELETE FROM resources_session_ref
-               WHERE created_at <= ?
-                 AND session_id NOT IN (SELECT session_id FROM sessions_summary)`,
-            )
-            .run(cutoff);
-          storage
-            .prepare(
-              `UPDATE resources_resource
-               SET session_id = (
-                 SELECT session_id FROM resources_session_ref
-                 WHERE resource_id = resources_resource.id
-                 LIMIT 1
-               )
-               WHERE session_id IS NOT NULL
-                 AND created_at <= ?
-                 AND session_id NOT IN (SELECT session_id FROM sessions_summary)`,
-            )
-            .run(cutoff);
-        }
-        const rows = stmtListUnattachedOld.all(cutoff) as { id?: unknown; sha256?: unknown }[];
-        const shas: string[] = [];
-        for (const row of rows) {
-          if (typeof row.id === "string" && typeof row.sha256 === "string" && !pending?.has(row.id)) {
-            stmtDeleteResource.run(row.id);
-            shas.push(row.sha256);
+      const runGc = async (signal?: AbortSignal): Promise<{ removedResources: number; removedFiles: number }> => {
+        if (scheduler !== undefined) await scheduler.yieldForForeground(signal);
+        const cutoff = now() - Math.max(0, olderThanMs);
+        const outcome = storage.transaction(() => {
+          // Reclaim resources pinned to nonexistent/fabricated sessionIds when sessions_summary is present.
+          const hasSessionsTable =
+            storage.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sessions_summary'").get() !==
+            undefined;
+          if (hasSessionsTable) {
+            storage
+              .prepare(
+                `DELETE FROM resources_session_ref
+                 WHERE created_at <= ?
+                   AND session_id NOT IN (SELECT session_id FROM sessions_summary)`,
+              )
+              .run(cutoff);
+            storage
+              .prepare(
+                `UPDATE resources_resource
+                 SET session_id = (
+                   SELECT session_id FROM resources_session_ref
+                   WHERE resource_id = resources_resource.id
+                   LIMIT 1
+                 )
+                 WHERE session_id IS NOT NULL
+                   AND created_at <= ?
+                   AND session_id NOT IN (SELECT session_id FROM sessions_summary)`,
+              )
+              .run(cutoff);
           }
-        }
-        return { removedResources: shas.length, orphans: decrementAndCollectOrphans(shas) };
-      });
-      await unlinkOrphansSafely(outcome.orphans);
-
-      // Sweep unreferenced files on disk under blobs/ and variants/ (e.g. post-crash remnants).
-      const liveBlobs = new Set(
-        (stmtListAllBlobs.all() as { sha256?: unknown }[])
-          .map((r) => r.sha256)
-          .filter((s): s is string => typeof s === "string"),
-      );
-      const liveVariants = new Set(
-        (stmtListAllVariants.all() as { variant_sha256?: unknown }[])
-          .map((r) => r.variant_sha256)
-          .filter((s): s is string => typeof s === "string"),
-      );
-      let removedFiles = 0;
-      const sweepDir = async (dir: string, kind: "blob" | "variant", live: ReadonlySet<string>): Promise<void> => {
-        let prefixes: string[];
-        try {
-          prefixes = await readdir(dir);
-        } catch {
-          return;
-        }
-        for (const prefix of prefixes) {
-          const sub = join(dir, prefix);
-          let names: string[];
-          try {
-            names = await readdir(sub);
-          } catch {
-            continue;
-          }
-          for (const name of names) {
-            if (live.has(name)) continue;
-            const filePath = join(sub, name);
-            if (kind === "blob") {
-              await withShaLock(name, async () => {
-                // Re-check SQLite inside per-sha lock so concurrent createFromBuffer cannot lose a newly written blob.
-                if (stmtGetBlobRef.get(name) !== undefined) return;
-                try {
-                  const st = await stat(filePath);
-                  if (st.mtimeMs > cutoff) return;
-                } catch {
-                  return;
-                }
-                await unlinkQuietly(filePath);
-                removedFiles += 1;
-              });
-            } else {
-              await withShaLock(`var:${name}`, async () => {
-                const cntRow = stmtCountVariantSha.get(name) as { cnt?: unknown } | undefined;
-                if (typeof cntRow?.cnt === "number" && cntRow.cnt > 0) return;
-                try {
-                  const st = await stat(filePath);
-                  if (st.mtimeMs > cutoff) return;
-                } catch {
-                  return;
-                }
-                await unlinkQuietly(filePath);
-                removedFiles += 1;
-              });
+          const rows = stmtListUnattachedOld.all(cutoff) as { id?: unknown; sha256?: unknown }[];
+          const shas: string[] = [];
+          for (const row of rows) {
+            if (typeof row.id === "string" && typeof row.sha256 === "string" && !pending?.has(row.id)) {
+              stmtDeleteResource.run(row.id);
+              shas.push(row.sha256);
             }
           }
-        }
+          return { removedResources: shas.length, orphans: decrementAndCollectOrphans(shas) };
+        });
+        await unlinkOrphansSafely(outcome.orphans);
+
+        // Sweep unreferenced files on disk under blobs/ and variants/ (e.g. post-crash remnants).
+        const liveBlobs = new Set(
+          (stmtListAllBlobs.all() as { sha256?: unknown }[])
+            .map((r) => r.sha256)
+            .filter((s): s is string => typeof s === "string"),
+        );
+        const liveVariants = new Set(
+          (stmtListAllVariants.all() as { variant_sha256?: unknown }[])
+            .map((r) => r.variant_sha256)
+            .filter((s): s is string => typeof s === "string"),
+        );
+        let removedFiles = 0;
+        let swept = 0;
+        const sweepDir = async (dir: string, kind: "blob" | "variant", live: ReadonlySet<string>): Promise<void> => {
+          let prefixes: string[];
+          try {
+            prefixes = await readdir(dir);
+          } catch {
+            return;
+          }
+          for (const prefix of prefixes) {
+            signal?.throwIfAborted();
+            const sub = join(dir, prefix);
+            let names: string[];
+            try {
+              names = await readdir(sub);
+            } catch {
+              continue;
+            }
+            for (const name of names) {
+              if (live.has(name)) continue;
+              if (scheduler !== undefined && ++swept % 16 === 0) {
+                await scheduler.yieldForForeground(signal);
+              }
+              const filePath = join(sub, name);
+              if (kind === "blob") {
+                await withShaLock(name, async () => {
+                  // Re-check SQLite inside per-sha lock so concurrent createFromBuffer cannot lose a newly written blob.
+                  if (stmtGetBlobRef.get(name) !== undefined) return;
+                  try {
+                    const st = await stat(filePath);
+                    if (st.mtimeMs > cutoff) return;
+                  } catch {
+                    return;
+                  }
+                  await unlinkQuietly(filePath);
+                  removedFiles += 1;
+                });
+              } else {
+                await withShaLock(`var:${name}`, async () => {
+                  const cntRow = stmtCountVariantSha.get(name) as { cnt?: unknown } | undefined;
+                  if (typeof cntRow?.cnt === "number" && cntRow.cnt > 0) return;
+                  try {
+                    const st = await stat(filePath);
+                    if (st.mtimeMs > cutoff) return;
+                  } catch {
+                    return;
+                  }
+                  await unlinkQuietly(filePath);
+                  removedFiles += 1;
+                });
+              }
+            }
+          }
+        };
+        await sweepDir(blobsDir, "blob", liveBlobs);
+        await sweepDir(variantsDir, "variant", liveVariants);
+        return { removedResources: outcome.removedResources, removedFiles };
       };
-      await sweepDir(blobsDir, "blob", liveBlobs);
-      await sweepDir(variantsDir, "variant", liveVariants);
-      return { removedResources: outcome.removedResources, removedFiles };
+      if (scheduler !== undefined) {
+        return scheduler.runBackground("resource-gc", (signal) => runGc(signal));
+      }
+      return runGc();
     },
   };
 }

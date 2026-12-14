@@ -53,7 +53,15 @@ export interface HubOptions {
   readonly closing: AbortSignal;
   readonly logger: HubLogger;
   readonly onDisconnected?: (connection: ConnectionId, origin: ConnectionOrigin) => void;
+  /** Optional hook notified around interactive foreground RPC execution so background Host jobs yield. */
+  readonly onForegroundCall?: (method: string) => (() => void) | undefined;
 }
+
+const BACKGROUND_RPC_METHODS: ReadonlySet<string> = new Set([
+  "search/rebuild",
+  "memory/distillSession",
+  "host/activity",
+]);
 
 interface Client {
   readonly id: ConnectionId;
@@ -281,9 +289,11 @@ export class RpcHub {
     const onCancel = (): void => controller.abort();
     cancelled.addEventListener("abort", onCancel, { once: true });
     client.controllers.add(controller);
+    const releaseForeground = BACKGROUND_RPC_METHODS.has(method) ? undefined : this.options.onForegroundCall?.(method);
     const finish = (): void => {
       cancelled.removeEventListener("abort", onCancel);
       client.controllers.delete(controller);
+      releaseForeground?.();
     };
     const fail = (error: unknown): never => {
       finish();

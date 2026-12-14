@@ -174,20 +174,36 @@ export class MemorySearchSync {
 
   all(): Promise<number> {
     if (this.background) return this.background;
-    const current = this.backfill(this.signal).finally(() => {
+    const scheduler = this.deps.getScheduler?.();
+    const run =
+      scheduler !== undefined
+        ? scheduler.runBackground("memory-sync", (bgSignal) => this.backfill(bgSignal), { signal: this.signal })
+        : this.backfill(this.signal);
+    const current = run.finally(() => {
       if (this.background === current) this.background = undefined;
     });
     this.background = current;
     return current;
   }
 
-  private async backfill(signal: AbortSignal) {
+  private async yieldBackground(signal: AbortSignal): Promise<void> {
+    const scheduler = this.deps.getScheduler?.();
+    if (scheduler !== undefined) {
+      await scheduler.yieldForForeground(signal);
+      return;
+    }
     await yieldToHost();
+    signal.throwIfAborted();
+  }
+
+  private async backfill(signal: AbortSignal) {
+    await this.yieldBackground(signal);
     signal.throwIfAborted();
     const data = this.deps.getDataDir();
     if (!data || !this.deps.getSearch?.()) return 0;
     let synced = 0;
     const visit = async (scope: MemoryScope, projectId: ProjectId | null) => {
+      await this.yieldBackground(signal);
       signal.throwIfAborted();
       try {
         synced += await this.scope(scope, projectId, signal);

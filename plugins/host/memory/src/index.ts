@@ -10,7 +10,7 @@ import {
   type SessionId,
 } from "@sokami/contracts";
 import type { ModelService } from "@sokami/host-models";
-import type {} from "@sokami/host-platform";
+import type { HostScheduler } from "@sokami/host-platform";
 import type {} from "@sokami/host-rpc";
 import type { SearchService } from "@sokami/host-search";
 import type { SessionService } from "@sokami/host-sessions";
@@ -98,6 +98,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
 
   let dataDir: string | undefined;
+  let scheduler: Pick<HostScheduler, "runBackground" | "yieldForForeground"> | undefined;
   let sessions: Pick<SessionService, "getSummary" | "getEvents" | "recordAuxiliaryUsage"> | undefined;
   let models: Pick<ModelService, "stream" | "getModel"> | undefined;
   let search: SearchService | undefined;
@@ -105,6 +106,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const service = new MemoryService(ctx, {
     storage: ctx.storage,
     getDataDir: () => dataDir,
+    getScheduler: () => scheduler,
     getSessions: () => sessions,
     getModels: () => models,
     getSettings: () => ctx.settings,
@@ -127,10 +129,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     inject: ["platform"],
     apply(inner: Context) {
       dataDir = inner.platform.paths().data;
+      scheduler = inner.platform.scheduler;
       scheduleBackfill();
       inner.effect(() => () => {
         service.resetSearchSync();
         dataDir = undefined;
+        scheduler = undefined;
       });
     },
   });

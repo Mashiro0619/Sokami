@@ -5,9 +5,16 @@ import { redact } from "@sokami/contracts";
 import { RPC_CODE, RpcError, type Transport } from "@sokami/rpc";
 import { createConnection } from "@sokami/rpc/node";
 import type { HostActivityItem, HostActivitySummary, SafeModeReason, StartFailure } from "./protocol.ts";
+import { createHostScheduler, type HostScheduler } from "./scheduler.ts";
 import { type HostActivityProvider, type PlatformPaths, PlatformService } from "./service.ts";
 
 export type { HostActivityItem, HostActivitySummary, SafeModeReason } from "./protocol.ts";
+export {
+  createHostScheduler,
+  type HostScheduler,
+  type HostSchedulerOptions,
+  type HostSchedulerStats,
+} from "./scheduler.ts";
 export type { HostActivityProvider, PlatformPaths, PlatformService } from "./service.ts";
 export {
   PLATFORM_BROWSER_MAX_TIMEOUT_MS,
@@ -57,6 +64,7 @@ export function apply(ctx: Context, link: PlatformLink): void {
     readonly owner: string;
   }>();
   const activityProviders = new Map<string, HostActivityProvider>();
+  const scheduler: HostScheduler = createHostScheduler();
   let lastActivityDigest = "";
 
   const sanitizeCount = (raw: unknown): number => {
@@ -157,6 +165,7 @@ export function apply(ctx: Context, link: PlatformLink): void {
 
   ctx.effect(() => async () => {
     disposed = true;
+    scheduler.dispose();
     connection.close();
     await connection.closed;
   });
@@ -186,6 +195,7 @@ export function apply(ctx: Context, link: PlatformLink): void {
     activityProviders,
     collectActivity,
     emitActivityChanged,
+    scheduler,
   });
 }
 

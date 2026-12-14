@@ -9,6 +9,7 @@
 - `paths()` 返回启动时确定的根目录、业务数据、凭据、日志、插件目录，以及可选的捆绑扩展目录和 Web 根目录。各使用方按需建目录。
 - `appVersion`、`disablePlugins`、`safeModeReason` 和 `supportsBrowser` 描述本次启动的实际环境。
 - `registerActivityProvider()` 注册当前插件的活动来源，随插件卸载撤销。来源调用 `notifyActivityChanged()` 触发汇总，`getActivity()` 返回快照。单个来源抛错时记录警告，计数可能不完整。
+- `scheduler` 提供跨服务的轻量前台优先调度器（[scheduler.ts](src/scheduler.ts)）：交互 RPC 通过 `beginForeground()` 声明活跃状态，搜索回填、记忆同步/蒸馏与孤立资源回收经 `runBackground()`（全局并发上限 2、同通道串行）与 `yieldForForeground()`（25 ms 突发宽限、250 ms 公平上限）让路并在卸载时取消。
 - `onBootStable()` 订阅扩展启动尝试结束。已结束时立即调用。每个启动周期只发送一次通知。
 
 ## 协议
