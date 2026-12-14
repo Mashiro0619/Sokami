@@ -20,7 +20,7 @@
 
 ### 后续验证
 
-[第五轮草稿复核](remediation-validation.md#第五轮草稿同步复核)已覆盖桌面、Web 与本地 Host 的重连和旧回执。#114、#177 还需实体 Android 离线合并验证。各端产物见[本地构建](remediation-validation.md#当前可供复查的本地构建)。
+[第五轮桌面与 Web 验证](remediation-validation.md#第五轮草稿同步复核)及[第六轮 Android 验证](remediation-validation.md#第六轮-android-首发和附件)已覆盖旧发送回执与改稿并发。#114、#174、#177 仍需实体手机和跨设备断网验证。各端产物见[本地构建](remediation-validation.md#当前可供复查的本地构建)。
 
 1. #156、#285 在专用 Windows 环境核对原生通知中心、响铃、点击及释放，再做四小时资源复测。按[逐进程采样](testing.md#windows-桌面资源采样)区分主进程通知、渲染进程句柄与已退出的编译进程。
 2. #5、#6 继续测跨机弱网、冷导航和大历史切换。计算首行时间及随后两帧，单独记录 Host 重建与浏览器资源加载。

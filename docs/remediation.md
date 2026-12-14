@@ -183,10 +183,10 @@
 | 171 | W11 | P2 | 源码 | Web 的减动效支持不足 | `apps/web/src/styles.css`、`apps/web/src/app.tsx:1181` | 开放 | a0f8595d 已验证，Chrome 减动效下非必要动画时长为 0，手机浏览器待验 |
 | 172 | W11 | P2 | 源码 | 选择题只依赖颜色表达部分状态 | `apps/web/src/components/prompts-bar.tsx:132`、`apps/android/app/src/main/kotlin/com/mashiro/sokami` | 已修复并验证 | a0f8595d 已验证，选择题单选、多选显示选中语义，方向键与空格可操作 |
 | 173 | W12 | P1 | 源码 | 相册附图和相册扫码存在确定性的提前返回错误 | `apps/android/app/src/main/kotlin/com/mashiro/sokami/AttachmentMediaLoader.kt:62` | 已修复并验证 | fb862dd、9e8de056 已验证，相册选图和相册扫码可用。PNG 转码后文件名、JPEG 声明与实际 44,750 B 文件头尾一致 |
-| 174 | W07 | P0 | 源码 | 远程新会话首发超时可能删除已经开始执行的任务 | `apps/android/app/src/main/kotlin/com/mashiro/sokami/vm/MainShellViewModel.kt:557`、`SokamiRemoteSocketClient.kt:165` | 开放 | 0119e7f、15d43e47、a516ba71、44ae2a10 API 36 回包前断流，空白页恢复、新输入和已切走页面三种情况各新增 1 个会话和 1 轮，保留新输入与新页面。实体机真实断网待验 |
+| 174 | W07 | P0 | 源码 | 远程新会话首发超时可能删除已经开始执行的任务 | `apps/android/app/src/main/kotlin/com/mashiro/sokami/vm/MainShellViewModel.kt:557`、`SokamiRemoteSocketClient.kt:165` | 开放 | 0119e7f、15d43e47、a516ba71、44ae2a10 API 36 回包前断流，空白页恢复、新输入和已切走页面三种情况各新增 1 个会话和 1 轮，保留新输入与新页面。2ce95a81 新稿修订、首发在途切页、跨项目回填与零会话重连接入 JVM 回归。实体机真实断网待验 |
 | 175 | W07 | P0 | 源码 | 本机编辑消息和重试先物理删除历史 | `plugins/android/local-agent/src/main/kotlin/com/mashiro/sokami/localagent/LocalSessionLifecycleOps.kt:382` | 已修复并验证 | 5fc1586a API 36 SQLite v8→v9，原发、两次重试、编辑后分叉请求均 45 条，源保留三次尝试，目标仅含新输入与新回复 |
 | 176 | W07 | P1 | 源码 | 编辑 Steer 气泡时可能操作错误消息 | `MessageTimeline.kt:383–408`、`LocalSessionLifecycleOps.kt:388–446` | 开放 | 1ebecb5、676e4e03 API 36 编辑中途 Steer 后分叉，保留起始消息和被拒工具，仅替换指定条目。附件读取失败保留输入，修复后只发一次。跨设备仍待复验 |
-| 177 | W07 | P0 | 源码 | Android 远程草稿可能清掉桌面草稿附件 | `RemoteSessionRpcOps.kt:373–424`、`plugins/host/sessions/src/store.ts:566` | 开放 | 15d43e47、805b0d4c、a516ba71、fd084296、b65b6ab2 API 36 改稿后双附件及批注完整，旧修订清空被拒。发送后 Host 收到两件与引用正文，草稿清空。befc41b1 桌面与 Web 离线合并保留双附件批注。4a5cafca 桌面补查回执与手动重试均保留另一端同文新修订的两件附件与批注。跨物理设备离线合并待验 |
+| 177 | W07 | P0 | 源码 | Android 远程草稿可能清掉桌面草稿附件 | `RemoteSessionRpcOps.kt:373–424`、`plugins/host/sessions/src/store.ts:566` | 开放 | 15d43e47、805b0d4c、a516ba71、fd084296、b65b6ab2 API 36 改稿后双附件及批注完整，旧修订清空被拒。发送后 Host 收到两件与引用正文，草稿清空。befc41b1 桌面与 Web 离线合并保留双附件批注。4a5cafca 桌面补查回执与手动重试均保留另一端同文新修订的两件附件与批注。2ce95a81 Android JVM 复测旧回执保留两件附件、读取时新增合并为三件。跨物理设备离线合并待验 |
 | 178 | W07 | P1 | 源码 | 快速切换会话可能把空白草稿写回 | `MainShellViewModel.kt:365–383`、`RemoteSessionRpcOps.kt:374–424` | 已修复并验证 | 15d43e47、47397323、805b0d4c 离线重连保留附件与修订，冷分享图文与相册结果分别返回原目标。两个后端来回切换未串入旧 ID |
 | 179 | W07 | P1 | 源码 | 本机排队消息缺少持久化保障 | `LocalSessionLifecycleOps.kt:121–129`、`LocalHistoryRebuilder.kt:153–158` | 已修复并验证 | 1f91e46 API 36 旧库升级，排队后强停，重启暂停且未自动重发，手动仅一次请求。530 轮、1060 条旧消息核对一致，SQLite 完整性正常 |
 | 180 | W12 | P1 | 源码 | 压缩先取最近 40 条、逐条截断，再取前 16,000 字符，可能同时损失早期约束和最近结论。采用分块摘要与近期原文保留。 | `LocalTurnEngine.kt:39–108` | 已修复并验证 | a595f34 API 36 本机 500 轮分两块压缩，首块读第 1 与 257 轮，次块继承摘要并含 499，500 保留原文 |
@@ -294,7 +294,7 @@
 | 282 | W04 | 方向 | 设计 | “停止”必须是系统级一致性能力 | 见工作包 | 开放 | 4d387d2e、97155e09、78fc5b36 跨重启查询、范围冲突、超时后真实退出、回执写入失败、团队及普通子 Agent 待唤醒均有验证。跨设备任务树仍开放 |
 | 283 | W01 | 方向 | 设计 | Agent 工作区应该具备可验证的文件来源 | 见工作包 | 已修复并验证 | f83f8907 多轮连续写入核对版本链。真实并发会话中无逐文件回执的 Shell 标未知，内置文件工具独立撤销 |
 | 284 | W15 | 方向 | 设计 | 需要真正的任务调度与资源治理 | 见工作包 | 开放 | 6db73059、719c56c8、5e268bab 重建时前台查询 P95 从第三轮最差 143.5 降至 38.1 ms 以内，打包版四窗热重载 P95 341.2 ms。跨服务优先级和通知开销仍待治理 |
-| 285 | W15 | 方向 | 设计 | 应统一建立性能预算 | 见工作包 | 开放 | 82faaa6c、c6b17495、5e268bab 四小时前台进程树句柄增 1,522。已分离通知句柄与编译私有内存，编译进程退出通过，渲染进程句柄短测仍有上升。待 #156 和新构建四小时复测 |
+| 285 | W15 | 方向 | 设计 | 应统一建立性能预算 | 见工作包 | 开放 | 82faaa6c、c6b17495、5e268bab 四小时前台进程树句柄增 1,522。已分离通知句柄与编译私有内存，编译进程退出通过，第四轮关闭通知的短测中四个渲染进程空闲 30 秒后较基线变化 +21、0、+30、+50。待 #156 和新构建四小时复测 |
 | 286 | W16 | P1 | 设计 | `STATUS.md` 对项目完成度的表述明显强于当前证据 | `docs/STATUS.md` | 已修复并验证 | f52d939e 已按证据改写状态页，区分已测、未达标及实机缺口，随整改继续更新 |
 | 287 | W16 | P2 | 设计 | 安全文档已经不能作为可靠的统一入口 | 见工作包 | 已修复并验证 | 3fe12ad4 已核实，安全文档区分入口、平台、执行环境与可信边界 |
 | 288 | W16 | P2 | 设计 | 模型“凭证池”表述与实际模型服务结构不一致 | `docs/STATUS.md:15`、`plugins/host/models/src/store.ts:65` | 已修复并验证 | 3fe12ad4 已核实，按当前每服务一份凭据修正文档和状态说明 |
