@@ -57,7 +57,8 @@ interface RemoteMessageSender {
         queueMode: QueueMode?,
     ): Result<String>
 
-    suspend fun recoverDraftSend(target: RemoteSendTarget, draft: SessionDraft): Boolean
+    /** The session that accepted this exact draft, or null if there is no confirmed delivery. */
+    suspend fun recoverDraftSend(target: RemoteSendTarget, draft: SessionDraft): String?
     suspend fun forgetDraftSend(target: RemoteSendTarget, draft: SessionDraft)
 }
 

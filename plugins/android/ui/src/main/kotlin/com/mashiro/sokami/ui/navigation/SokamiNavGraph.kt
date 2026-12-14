@@ -258,6 +258,10 @@ fun SokamiAppShell(
                 cleared = true
                 composerTextState.clearText()
             },
+            canOpenRecovered = {
+                currentBackendKind == targetKind && currentActiveSessionId == null &&
+                    composerTextState.text.isEmpty() && backStack.lastOrNull() == SokamiRoute.Chat
+            },
             onDraftLoaded = { loadedKind, loadedSid, draft ->
                 draftLoaded = currentBackendKind == loadedKind && currentActiveSessionId == loadedSid
                 if (draftLoaded &&

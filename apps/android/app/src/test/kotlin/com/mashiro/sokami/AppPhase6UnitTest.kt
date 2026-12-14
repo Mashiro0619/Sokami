@@ -618,7 +618,14 @@ class AppPhase6UnitTest {
     }
 
     @Test
-    fun remoteFirstSendRetainsTheSessionAndDraftWhenTheAcknowledgmentTimesOut() = runTest {
+    fun remoteFirstSendRetainsTheSessionAndDraftWhenTheAcknowledgmentTimesOut() =
+        checkFirstSendRecovery(canOpen = true)
+
+    @Test
+    fun recoveredFirstSendDoesNotNavigateAwayFromANewInput() =
+        checkFirstSendRecovery(canOpen = false)
+
+    private fun checkFirstSendRecovery(canOpen: Boolean) = runTest {
         var submitted: SessionDraft? = null
         var accepted = false
         var cleared = false
@@ -631,7 +638,8 @@ class AppPhase6UnitTest {
                 submitted = draft
                 return Result.failure(SendUnconfirmed())
             }
-            override suspend fun recoverDraftSend(target: RemoteSendTarget, draft: SessionDraft) = accepted && submitted == draft
+            override suspend fun recoverDraftSend(target: RemoteSendTarget, draft: SessionDraft) =
+                "accepted-session".takeIf { accepted && submitted == draft }
             override suspend fun forgetDraftSend(target: RemoteSendTarget, draft: SessionDraft) {
                 cleared = true
             }
@@ -660,9 +668,10 @@ class AppPhase6UnitTest {
         assertTrue(effects.any { it is ShellUiEffect.ToastMessage })
         assertFalse(cleared)
         accepted = true
-        vm.transitionDraftTarget(BackendKind.REMOTE, null, backend, "keep this", {}) { _, _, _ -> }
+        vm.transitionDraftTarget(BackendKind.REMOTE, null, backend, "keep this", {}, { canOpen }) { _, _, _ -> }
         runCurrent()
         assertTrue(cleared)
+        assertEquals(if (canOpen) "accepted-session" else null, backend.state.value.activeSessionId)
         assertEquals(null, backend.drafts[null])
         assertTrue(vm.attachmentsFor(BackendKind.REMOTE, null).isEmpty())
         collector.cancel()

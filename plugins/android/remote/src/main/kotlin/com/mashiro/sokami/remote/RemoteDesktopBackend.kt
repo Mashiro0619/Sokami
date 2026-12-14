@@ -481,7 +481,7 @@ class RemoteDesktopBackend(
     override suspend fun clearActiveSession() = clearActiveSessionImpl()
     override suspend fun sendDraft(target: RemoteSendTarget, draft: SessionDraft, first: FirstTurnSettings?, queueMode: QueueMode?) =
         sendDraftImpl(target, draft, first, queueMode)
-    override suspend fun recoverDraftSend(target: RemoteSendTarget, draft: SessionDraft): Boolean {
+    override suspend fun recoverDraftSend(target: RemoteSendTarget, draft: SessionDraft): String? {
         val sock = requireConnected()
         check(sock.serverOrigin == target.origin)
         return sends.recover(target, draft) { method, params -> sock.request(method, params, timeoutMs = 3_000L) }

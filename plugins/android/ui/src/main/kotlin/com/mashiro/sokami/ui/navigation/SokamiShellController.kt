@@ -97,6 +97,7 @@ interface SokamiShellController {
         nextBackend: SessionBackend,
         departingText: String,
         onClearComposerBeforeSuspend: () -> Unit,
+        canOpenRecovered: () -> Boolean = { true },
         onDraftLoaded: (BackendKind, String?, String) -> Unit,
     )
 

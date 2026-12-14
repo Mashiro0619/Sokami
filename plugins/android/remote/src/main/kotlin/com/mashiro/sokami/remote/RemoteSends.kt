@@ -148,14 +148,14 @@ internal class RemoteSends(
         return AcceptedSend(receipt.identity("sessionId"))
     }
 
-    suspend fun recover(target: RemoteSendTarget, draft: SessionDraft, rpc: Request): Boolean = withContext(Dispatchers.IO) {
+    suspend fun recover(target: RemoteSendTarget, draft: SessionDraft, rpc: Request): String? = withContext(Dispatchers.IO) {
         mutex.withLock {
             val key = key(target, draft)
-            val pending = read(key) ?: return@withLock false
-            val record = receipt(pending, target, rpc) ?: return@withLock false
-            if (accepted(record) != null) return@withLock true
+            val pending = read(key) ?: return@withLock null
+            val record = receipt(pending, target, rpc) ?: return@withLock null
+            accepted(record)?.let { return@withLock it.sessionId }
             remove(key)
-            false
+            null
         }
     }
 

@@ -546,6 +546,7 @@ class MainShellViewModel(
         nextBackend: SessionBackend,
         departingText: String,
         onClearComposerBeforeSuspend: () -> Unit,
+        canOpenRecovered: () -> Boolean,
         onDraftLoaded: (BackendKind, String?, String) -> Unit,
     ) {
         val currentTarget = composerTarget(nextKind, nextSessionId, nextBackend)
@@ -569,6 +570,7 @@ class MainShellViewModel(
         }
 
         viewModelScope.launch {
+            var recoveredFirst: String? = null
             draftMutex.withLock {
                 if (previouslyReady && prevBackend != null && !suppressed) {
                     editDraft(prevTarget, prevBackend, departingText, prevFiles)
@@ -602,13 +604,14 @@ class MainShellViewModel(
                     try {
                         val accepted = nextBackend.recoverDraftSend(target, loaded)
                         if (draftGeneration.get() != gen) return@withLock
-                        if (accepted) {
+                        if (accepted != null) {
                             val previous = loaded
                             val cleared = editDraft(currentTarget, nextBackend, "", emptyList(), quotes = emptyList())
                             if (cleared != null) {
                                 loaded = cleared
                                 deliveredFiles = previous.attachments.mapTo(hashSetOf()) { it.id }
                                 nextBackend.forgetDraftSend(target, previous)
+                                if (nextSessionId == null) recoveredFirst = accepted
                             }
                         }
                     } catch (failure: Exception) {
@@ -626,6 +629,16 @@ class MainShellViewModel(
                 if (files != loaded.attachments) editDraft(currentTarget, nextBackend, loaded.text, files)
                 onDraftLoaded(nextKind, nextSessionId, loaded.text)
             }
+            // Navigation can subscribe over the network. Never hold the draft lock while doing so.
+            val sessionId = recoveredFirst ?: return@launch
+            val state = nextBackend.state.value
+            if (draftGeneration.get() != gen || lastDraftTarget != currentTarget ||
+                currentBackendKindProvider() != nextKind || state.connection?.isConnected != true ||
+                state.activeSessionId != null || composerTarget(nextKind, null, nextBackend) != currentTarget ||
+                currentTarget in preparing || attachmentsFor(nextKind, null).isNotEmpty() || !canOpenRecovered()
+            ) return@launch
+            sessionViewports.get(nextKind, currentTarget.origin, sessionId).onSendAccepted()
+            nextBackend.selectSession(sessionId)
         }
         initialDraftSelected.complete(Unit)
     }

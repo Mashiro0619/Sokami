@@ -94,9 +94,9 @@ class RemoteSendsTest {
         }
         assertTrue(failed.exceptionOrNull() is SendUnconfirmed)
         assertEquals(listOf(120L, 350L, 850L), delays)
-        assertFalse(sends.recover(target.copy(origin = "http://other.invalid"), message) { _, _ -> error("Wrong Host") })
-        assertFalse(sends.recover(target, message.copy(text = "new")) { _, _ -> error("Changed draft") })
-        assertTrue(sends.recover(target, message) { method, params ->
+        assertEquals(null, sends.recover(target.copy(origin = "http://other.invalid"), message) { _, _ -> error("Wrong Host") })
+        assertEquals(null, sends.recover(target, message.copy(text = "new")) { _, _ -> error("Changed draft") })
+        assertEquals("session", sends.recover(target, message) { method, params ->
             assertEquals("session/getSendReceipt", method)
             assertEquals(delivered.single(), id(params))
             receipt(params, "succeeded")
@@ -240,7 +240,7 @@ class RemoteSendsTest {
                 }
             }
             assertTrue(incomplete.exceptionOrNull() is SendUnconfirmed)
-            assertTrue(resumed.recover(scope, message) { _, params ->
+            assertEquals("session", resumed.recover(scope, message) { _, params ->
                 assertEquals(operation, id(params))
                 if (mode == null) receipt(params, "succeeded")
                 else json("""{"receipt":{"operationId":"$operation","sessionId":"session","status":"succeeded","messageId":"queued"}}""")
