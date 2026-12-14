@@ -37,7 +37,11 @@ internal fun RemoteDesktopBackend.flushPendingCacheOnDispatcher(sessionId: Strin
     val events = pendingCacheEvents.remove(sessionId) ?: return
     val cache = offlineCache ?: return
     if (cacheEpoch.get() != expectedEpoch) return
-    val row = RemoteOfflineCacheCodec.applyLiveNotifications(cache.loadSessionContentRaw(sessionId), events) ?: return
+    val row = RemoteOfflineCacheCodec.applyLiveNotifications(
+        baseRaw = cache.loadSessionContentRaw(sessionId),
+        updates = events,
+        baseAlreadyRedacted = true,
+    ) ?: return
     if (cacheEpoch.get() == expectedEpoch) {
         cacheAccess { cache.saveSessionContentRaw(sessionId, row.first, row.second, alreadyRedacted = true) }
     }
@@ -406,7 +410,11 @@ internal suspend fun RemoteDesktopBackend.loadSessionDetail(
                             )
                             // Preserve `0L` when payload was truncated so online sync requests a full snapshot!
                             if (curSeq > 0L) curSeq = maxOf(curSeq, mergedBase.seq)
-                            RemoteOfflineCacheCodec.applyLiveNotifications(curJson, buffered)?.let { applied ->
+                            RemoteOfflineCacheCodec.applyLiveNotifications(
+                                baseRaw = curJson,
+                                updates = buffered,
+                                baseAlreadyRedacted = true,
+                            )?.let { applied ->
                                 curSeq = applied.first
                                 curJson = applied.second
                             }

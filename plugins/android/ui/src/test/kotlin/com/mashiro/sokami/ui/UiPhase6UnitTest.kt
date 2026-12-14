@@ -41,8 +41,16 @@ import com.mashiro.sokami.ui.chat.ReadingAnchor
 import com.mashiro.sokami.ui.chat.SessionViewports
 import com.mashiro.sokami.ui.chat.indexOfSearchHit
 import com.mashiro.sokami.ui.chat.anchorItemId
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.mashiro.sokami.ui.chat.extractSegmentSearchText
+import com.mashiro.sokami.ui.markdown.applySearchHighlight
 import com.mashiro.sokami.ui.markdown.computeMarkdownBlockGap
+import com.mashiro.sokami.ui.markdown.estimateSearchScrollOffsetPx
+import com.mashiro.sokami.ui.markdown.findSearchMatchRanges
 import com.mashiro.sokami.ui.markdown.MarkdownProjection
 import com.mashiro.sokami.ui.markdown.markdownHeadingLevel
 import com.mashiro.sokami.ui.markdown.splitStableMarkdownPrefix
@@ -731,5 +739,69 @@ class UiPhase6UnitTest {
                 isTwoPane = true,
             ),
         )
+    }
+
+    @Test
+    fun searchHighlightMatchesPhraseMultiTermCjkAndPreservesExistingSpans() {
+        // Case-insensitive exact phrase matches
+        assertEquals(
+            listOf(6..11, 20..25),
+            findSearchMatchRanges("Hello Sokami world! SOKAMI!", "sokami"),
+        )
+        // CJK substring match
+        assertEquals(
+            listOf(2..5),
+            findSearchMatchRanges("测试字符高亮功能", "字符高亮"),
+        )
+        // Multi-term FTS fallback when words appear apart
+        assertEquals(
+            listOf(0..4, 15..20),
+            findSearchMatchRanges("alpha middle   beta22 end", "alpha beta22"),
+        )
+        // Blank or non-matching returns empty
+        assertTrue(findSearchMatchRanges("hello", "   ").isEmpty())
+        assertTrue(findSearchMatchRanges("hello", "missing").isEmpty())
+
+        // Existing markdown spans are preserved when search highlight overlays them
+        val existingStyle = SpanStyle(fontWeight = FontWeight.Bold)
+        val highlightStyle = SpanStyle(background = Color.Yellow, color = Color.Black)
+        val styled = buildAnnotatedString {
+            append("bold token here")
+            addStyle(existingStyle, 0, 4)
+        }
+        val highlighted = applySearchHighlight(styled, "token", highlightStyle)
+        assertEquals("bold token here", highlighted.text)
+        assertEquals(2, highlighted.spanStyles.size)
+        assertEquals(0 to 4, highlighted.spanStyles[0].start to highlighted.spanStyles[0].end)
+        assertEquals(5 to 10, highlighted.spanStyles[1].start to highlighted.spanStyles[1].end)
+        assertEquals(highlightStyle, highlighted.spanStyles[1].item)
+    }
+
+    @Test
+    fun estimateSearchScrollOffsetAndExtractSegmentTextPositionLongMessages() {
+        // Short message that fits in viewport needs no inner offset
+        assertEquals(0, estimateSearchScrollOffsetPx(itemHeightPx = 400, viewportHeightPx = 900, matchStartChar = 300, totalChars = 400))
+        // Tall message with match near middle aligns near upper third
+        val midOffset = estimateSearchScrollOffsetPx(itemHeightPx = 3000, viewportHeightPx = 900, matchStartChar = 1500, totalChars = 3000)
+        assertEquals(1200, midOffset)
+        // Match near bottom clamps cleanly to max scrollable offset
+        val tailOffset = estimateSearchScrollOffsetPx(itemHeightPx = 3000, viewportHeightPx = 900, matchStartChar = 2950, totalChars = 3000)
+        assertEquals(2100, tailOffset)
+
+        val turn = Turn("t1", TurnStatus.COMPLETED, startedAt = 1L)
+        val msg = ConversationItem.AssistantMessage(
+            id = "a1",
+            stepId = "s1",
+            startedAt = 1L,
+            completedAt = 2L,
+            blocks = listOf(
+                AssistantBlock.Text("First paragraph"),
+                AssistantBlock.Text("Second paragraph with needle"),
+            ),
+        )
+        val seg = groupTurnSegments(listOf(TurnEntry(turn, listOf(msg)))).first()
+        val text = extractSegmentSearchText(seg)
+        assertTrue(text.contains("First paragraph"))
+        assertTrue(text.contains("needle"))
     }
 }

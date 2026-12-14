@@ -360,4 +360,70 @@ class RemotePhase6UnitTest {
             assertEquals(valid, SokamiRemoteSocketClient.safeCloseReplyCode(valid))
         }
     }
+
+    @Test
+    fun utf8ByteLengthMatchesStandardEncodingAcrossUnicodeAndSurrogates() {
+        val samples = listOf("", "ascii-123", "café naïve", "中文汉字测试", "🚀🌍 surrogate pair 测试!")
+        for (sample in samples) {
+            assertEquals(
+                "UTF-8 byte length mismatch for: $sample",
+                sample.toByteArray(Charsets.UTF_8).size,
+                RemoteOfflineCacheCodec.utf8ByteLength(sample),
+            )
+        }
+    }
+
+    @Test
+    fun largeCacheContinuousLiveUpdatesRedactDeltasAndStayFastAndBounded() {
+        val body = "x".repeat(3_200)
+        val initialTurns = (1..250).joinToString(",") { i ->
+            """{"turn":{"id":"t$i","status":"completed","startedAt":$i,"completedAt":${i + 1}},"items":[{"id":"u$i","type":"userMessage","text":"Turn $i $body"}]}"""
+        }
+        val initialDelta = Json.parseToJsonElement("""{"sessionId":"s_big","seq":250,"turns":[$initialTurns]}""").jsonObject
+        var (curSeq, curRaw) = RemoteOfflineCacheCodec.mergeSubscribePayload(null, initialDelta)
+        assertTrue("Initial ~900 KiB snapshot must fit without truncation", curSeq == 250L)
+        assertTrue("Initial snapshot should be > 700 KiB", RemoteOfflineCacheCodec.utf8ByteLength(curRaw) > 700_000)
+
+        val t0 = System.nanoTime()
+        for (step in 1..60) {
+            val nextSeq = 250L + step * 2L
+            val secret = if (step == 1) "sk-proj-secret1234567890abcdef" else "clean-token"
+            val updates = listOf(
+                "turn/started" to Json.parseToJsonElement("""{"seq":${nextSeq - 1},"turn":{"id":"live_$step","status":"running","startedAt":$nextSeq}}""").jsonObject,
+                "item/completed" to Json.parseToJsonElement("""{"seq":$nextSeq,"turnId":"live_$step","item":{"id":"m_$step","type":"userMessage","text":"Live update $step $secret"}}""").jsonObject,
+            )
+            val updated = RemoteOfflineCacheCodec.applyLiveNotifications(
+                baseRaw = curRaw,
+                updates = updates,
+                baseAlreadyRedacted = true,
+            )
+            assertNotNull("Flush $step must succeed", updated)
+            curSeq = updated!!.first
+            curRaw = updated.second
+            assertTrue(
+                "Payload must remain within CursorWindow cap on flush $step",
+                RemoteOfflineCacheCodec.utf8ByteLength(curRaw) <= RemoteOfflineCacheCodec.MAX_ROW_PAYLOAD_BYTES,
+            )
+        }
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+        assertEquals(370L, curSeq)
+        assertFalse("Secret injected in live delta must be redacted", curRaw.contains("sk-proj-secret1234567890abcdef"))
+        assertTrue("Redacted placeholder must be present", curRaw.contains("[REDACTED]"))
+        assertTrue("Latest live update must be persisted", curRaw.contains("Live update 60 clean-token"))
+        println("BENCH_211_LARGE_CACHE_60_FLUSHES_MS=$elapsedMs payloadBytes=${RemoteOfflineCacheCodec.utf8ByteLength(curRaw)}")
+
+        // Crossing MAX_ROW_PAYLOAD_BYTES during baseAlreadyRedacted fast path must automatically trim and reset seq=0
+        val giantText = "z".repeat(700_000)
+        val overflowUpdate = listOf(
+            "item/completed" to Json.parseToJsonElement("""{"seq":999,"turnId":"live_60","item":{"id":"big_overflow","type":"userMessage","text":"$giantText"}}""").jsonObject,
+        )
+        val (trimmedSeq, trimmedRaw) = RemoteOfflineCacheCodec.applyLiveNotifications(
+            baseRaw = curRaw,
+            updates = overflowUpdate,
+            baseAlreadyRedacted = true,
+        )!!
+        assertEquals("Overflowing cache must trim and force seq=0 for online resync", 0L, trimmedSeq)
+        assertTrue(trimmedRaw.contains("\"_cacheTruncated\":true"))
+        assertTrue(RemoteOfflineCacheCodec.utf8ByteLength(trimmedRaw) <= RemoteOfflineCacheCodec.MAX_ROW_PAYLOAD_BYTES)
+    }
 }

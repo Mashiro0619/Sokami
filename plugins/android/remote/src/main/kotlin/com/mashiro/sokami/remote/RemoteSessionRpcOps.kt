@@ -300,6 +300,7 @@ internal suspend fun RemoteDesktopBackend.searchMessagesImpl(query: String): Mes
                 itemId = (hit["itemId"] as? JsonPrimitive)?.contentOrNull,
                 snippet = requireNotNull((hit["snippet"] as? JsonPrimitive)?.contentOrNull),
                 lastActivityAt = session.lastActivityAt,
+                query = q,
             )
         }
         return MessageSearchResult(
@@ -355,6 +356,7 @@ private suspend fun RemoteDesktopBackend.searchCachedMessages(q: String): Messag
                                 itemId = item.id,
                                 snippet = snippet,
                                 lastActivityAt = s.lastActivityAt,
+                                query = q,
                             ),
                         )
                     }
@@ -368,6 +370,7 @@ private suspend fun RemoteDesktopBackend.searchCachedMessages(q: String): Messag
                     sessionTitle = s.title,
                     snippet = s.title,
                     lastActivityAt = s.lastActivityAt,
+                    query = q,
                 ),
             )
         }

@@ -177,11 +177,11 @@ class InMemoryLocalAgentStore : LocalAgentStore {
                 if (size >= limit) break
                 val items = rows[s.id].orEmpty().sortedWith(compareByDescending<RawRow> { it.seq }.thenBy { it.id })
                 if (items.isEmpty() && s.title.contains(q, ignoreCase = true)) {
-                    add(SearchHit(s.id, s.title, snippet = s.title, lastActivityAt = s.lastActivityAt))
+                    add(SearchHit(s.id, s.title, snippet = s.title, lastActivityAt = s.lastActivityAt, query = q))
                 }
                 for (item in items) {
                     if (size >= limit) break
-                    add(SearchHit(s.id, s.title, item.turnId, item.id, buildSearchSnippet(item.ftsText, q), s.lastActivityAt))
+                    add(SearchHit(s.id, s.title, item.turnId, item.id, buildSearchSnippet(item.ftsText, q), s.lastActivityAt, query = q))
                 }
             }
         }

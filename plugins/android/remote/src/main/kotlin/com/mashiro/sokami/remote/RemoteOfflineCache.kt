@@ -11,6 +11,7 @@ import com.mashiro.sokami.core.SessionReducer
 import com.mashiro.sokami.core.SessionSummary
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -118,7 +119,7 @@ object RemoteOfflineCacheCodec {
         var serialized = buildPayload(kept, truncated)
         // A long sequence of marker-only updates can exceed CursorWindow even with no turns.
         // Trim the oldest rows from each projection but retain its newest row whenever possible.
-        while (serialized.toByteArray(Charsets.UTF_8).size > MAX_ROW_PAYLOAD_BYTES &&
+        while (utf8ByteLength(serialized) > MAX_ROW_PAYLOAD_BYTES &&
             (kept.size > 1 || timeline.values.any { (it?.size ?: 0) > 1 })
         ) {
             truncated = true
@@ -128,12 +129,45 @@ object RemoteOfflineCacheCodec {
             }
             serialized = buildPayload(kept, isTruncated = true)
         }
-        if (serialized.toByteArray(Charsets.UTF_8).size > MAX_ROW_PAYLOAD_BYTES) {
+        if (utf8ByteLength(serialized) > MAX_ROW_PAYLOAD_BYTES) {
             truncated = true
             serialized = buildPayload(emptyList(), isTruncated = true)
         }
         val persistedSeq = if (truncated) 0L else mergedSeq
         return persistedSeq to serialized
+    }
+
+    /** Zero-allocation UTF-8 byte length calculation so hot cache writes avoid 1.4 MiB byte[] copies. */
+    internal fun utf8ByteLength(text: CharSequence): Int {
+        var bytes = 0
+        var i = 0
+        val len = text.length
+        while (i < len) {
+            val c = text[i].code
+            when {
+                c < 0x80 -> bytes += 1
+                c < 0x800 -> bytes += 2
+                c in 0xD800..0xDBFF && i + 1 < len && text[i + 1].code in 0xDC00..0xDFFF -> {
+                    bytes += 4
+                    i++
+                }
+                else -> bytes += 3
+            }
+            i++
+        }
+        return bytes
+    }
+
+    private fun redactJsonElement(element: JsonElement): JsonElement = when (element) {
+        is JsonPrimitive -> if (element.isString) {
+            val raw = element.content
+            val clean = SecretRedactor.redact(raw)
+            if (clean === raw) element else JsonPrimitive(clean)
+        } else {
+            element
+        }
+        is JsonArray -> JsonArray(element.map(::redactJsonElement))
+        is JsonObject -> JsonObject(element.mapValues { (_, v) -> redactJsonElement(v) })
     }
 
     /** Keep the latest coherent window if an earlier page would force the cache to evict newer content. */
@@ -180,6 +214,7 @@ object RemoteOfflineCacheCodec {
         baseRaw: String?,
         updates: List<Pair<String, JsonObject>>,
         json: Json = Json,
+        baseAlreadyRedacted: Boolean = false,
     ): Pair<Long, String>? {
         if (baseRaw == null || updates.isEmpty()) return null
         val base = runCatching { json.parseToJsonElement(baseRaw) as? JsonObject }.getOrNull() ?: return null
@@ -195,8 +230,9 @@ object RemoteOfflineCacheCodec {
             val id = (entry["turn"] as? JsonObject)?.string("id") ?: return null
             turns[id] = entry
         }
-        for ((method, params) in updates) {
-            if (requiresTimelineResync(method, params)) continue
+        for ((method, rawParams) in updates) {
+            if (requiresTimelineResync(method, rawParams)) continue
+            val params = if (baseAlreadyRedacted) redactJsonElement(rawParams) as JsonObject else rawParams
             val candidate = params.number("seq")
             when (method) {
                 "session/statsUpdated" -> metadata["stats"] = params["stats"] as? JsonObject ?: continue
@@ -273,8 +309,15 @@ object RemoteOfflineCacheCodec {
         for ((id, rows) in items) {
             turns[id] = JsonObject(turns.getValue(id) + ("items" to JsonArray(rows.values.toList())))
         }
-        metadata["seq"] = JsonPrimitive(seq)
+        val wasTruncated = (metadata["_cacheTruncated"] as? JsonPrimitive)?.contentOrNull == "true"
+        metadata["seq"] = JsonPrimitive(if (wasTruncated) 0L else seq)
         metadata["turns"] = JsonArray(turns.values.toList())
+        if (baseAlreadyRedacted && !wasTruncated) {
+            val direct = JsonObject(metadata).toString()
+            if (utf8ByteLength(direct) <= MAX_ROW_PAYLOAD_BYTES) {
+                return seq to direct
+            }
+        }
         return mergeSubscribePayload(null, JsonObject(metadata), json)
     }
 }
@@ -306,7 +349,7 @@ class InMemoryRemoteOfflineCache(
 
     override fun saveSessionContentRaw(sessionId: String, seq: Long, rawSubscribeJson: String, alreadyRedacted: Boolean) {
         val redacted = if (alreadyRedacted) rawSubscribeJson else SecretRedactor.redact(rawSubscribeJson)
-        if (redacted.toByteArray(Charsets.UTF_8).size <= RemoteOfflineCacheCodec.MAX_ROW_PAYLOAD_BYTES) {
+        if (RemoteOfflineCacheCodec.utf8ByteLength(redacted) <= RemoteOfflineCacheCodec.MAX_ROW_PAYLOAD_BYTES) {
             contents[sessionId] = seq to redacted
         }
     }
@@ -425,7 +468,7 @@ class SqliteRemoteOfflineCache(
 
     override fun saveSessionContentRaw(sessionId: String, seq: Long, rawSubscribeJson: String, alreadyRedacted: Boolean) {
         val redacted = if (alreadyRedacted) rawSubscribeJson else SecretRedactor.redact(rawSubscribeJson)
-        if (redacted.toByteArray(Charsets.UTF_8).size > RemoteOfflineCacheCodec.MAX_ROW_PAYLOAD_BYTES) return
+        if (RemoteOfflineCacheCodec.utf8ByteLength(redacted) > RemoteOfflineCacheCodec.MAX_ROW_PAYLOAD_BYTES) return
         transaction { db ->
             db.insertWithOnConflict(
                 "remote_session_content",

@@ -557,6 +557,7 @@ data class SearchHit(
     val itemId: String? = null,
     val snippet: String,
     val lastActivityAt: Long = 0L,
+    val query: String = "",
 )
 
 data class MessageSearchResult(

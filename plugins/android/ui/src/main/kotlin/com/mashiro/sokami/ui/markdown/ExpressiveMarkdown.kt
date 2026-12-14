@@ -89,6 +89,8 @@ import com.mashiro.sokami.ui.theme.SokamiDisplayFontFamily
 import com.mashiro.sokami.ui.theme.SokamiMonoFontFamily
 import com.mashiro.sokami.ui.theme.SokamiMotion
 import com.mashiro.sokami.ui.theme.tabularNums
+import com.mikepenz.markdown.annotator.annotatorSettings
+import com.mikepenz.markdown.annotator.buildMarkdownAnnotatedString
 import com.mikepenz.markdown.coil3.Coil3ImageTransformerImpl
 import com.mikepenz.markdown.compose.LocalMarkdownComponents
 import com.mikepenz.markdown.compose.MarkdownElement
@@ -96,6 +98,7 @@ import com.mikepenz.markdown.compose.components.markdownComponents
 import com.mikepenz.markdown.compose.elements.MarkdownBulletList
 import com.mikepenz.markdown.compose.elements.MarkdownOrderedList
 import com.mikepenz.markdown.compose.elements.MarkdownTableBasicText
+import com.mikepenz.markdown.compose.elements.MarkdownText
 import com.mikepenz.markdown.compose.elements.listDepth
 import com.mikepenz.markdown.compose.extendedspans.ExtendedSpans
 import com.mikepenz.markdown.compose.extendedspans.RoundedCornerSpanPainter
@@ -614,22 +617,29 @@ fun SokamiMarkdown(
     scale: Float = 1.0f,
     color: Color = MaterialTheme.colorScheme.onSurface,
     softBreaks: Boolean = false,
+    highlightQuery: String? = null,
 ) {
     val blocks = remember(text) { splitTopLevelMarkdownBlocks(text) }
-    MarkdownBlocks(blocks, modifier, streaming, compact, scale, color, softBreaks)
+    MarkdownBlocks(blocks, modifier, streaming, compact, scale, color, softBreaks, highlightQuery)
 }
 
 @Composable
-internal fun SokamiMarkdown(text: MessageText, modifier: Modifier, streaming: Boolean, scale: Float) {
+internal fun SokamiMarkdown(
+    text: MessageText,
+    modifier: Modifier,
+    streaming: Boolean,
+    scale: Float,
+    highlightQuery: String? = null,
+) {
     val projection = remember { MarkdownProjection() }
     val blocks = remember(text) { projection.blocks(text) }
-    MarkdownBlocks(blocks, modifier, streaming, false, scale, MaterialTheme.colorScheme.onSurface, false)
+    MarkdownBlocks(blocks, modifier, streaming, false, scale, MaterialTheme.colorScheme.onSurface, false, highlightQuery)
 }
 
 @Composable
 private fun MarkdownBlocks(
     blocks: List<String>, modifier: Modifier, streaming: Boolean, compact: Boolean, scale: Float,
-    color: Color, softBreaks: Boolean,
+    color: Color, softBreaks: Boolean, highlightQuery: String?,
 ) {
     if (blocks.isEmpty()) return
     Column(modifier = modifier) {
@@ -646,6 +656,7 @@ private fun MarkdownBlocks(
                     scale = scale,
                     color = color,
                     softBreaks = softBreaks,
+                    highlightQuery = highlightQuery,
                 )
             }
         }
@@ -690,6 +701,28 @@ private fun SokamiMarkdownBlockQuote(content: String, node: ASTNode) {
 }
 
 @Composable
+private fun HighlightedMarkdownNode(
+    content: String,
+    node: ASTNode,
+    style: TextStyle,
+    highlightQuery: String,
+    highlightStyle: SpanStyle,
+    contentChildType: org.intellij.markdown.IElementType? = null,
+) {
+    val targetNode = contentChildType?.let { node.findChildOfType(it) } ?: node
+    val settings = annotatorSettings()
+    val annotated = remember(content, targetNode, style, settings, highlightQuery, highlightStyle) {
+        val base = content.buildMarkdownAnnotatedString(targetNode, style, settings)
+        applySearchHighlight(base, highlightQuery, highlightStyle)
+    }
+    MarkdownText(
+        content = annotated,
+        node = targetNode,
+        style = style,
+    )
+}
+
+@Composable
 private fun SokamiMarkdownChunk(
     text: String,
     streaming: Boolean,
@@ -697,6 +730,7 @@ private fun SokamiMarkdownChunk(
     scale: Float,
     color: Color,
     softBreaks: Boolean,
+    highlightQuery: String? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     val semantic = LocalSokamiColors.current
@@ -844,44 +878,134 @@ private fun SokamiMarkdownChunk(
     }
     val mdAnimations = markdownAnimations(animateTextSize = { this })
     val mdAnnotator = markdownAnnotator(markdownAnnotatorConfig(eolAsNewLine = softBreaks))
-    val mdComponents = remember(codeStyle, streaming) {
-        markdownComponents(
-            checkbox = { MarkdownCheckBox(it.content, it.node, it.typography.text) },
-            table = { SokamiMarkdownTable(it.content, it.node, it.typography.table) },
-            blockQuote = { model -> SokamiMarkdownBlockQuote(model.content, model.node) },
-            unorderedList = { model ->
-                MarkdownBulletList(
-                    content = model.content,
-                    node = model.node,
-                    style = model.typography.bullet,
-                    depth = model.listDepth,
-                    markerModifier = { Modifier.widthIn(min = 16.dp).padding(end = 4.dp) },
-                )
-            },
-            orderedList = { model ->
-                MarkdownOrderedList(
-                    content = model.content,
-                    node = model.node,
-                    style = model.typography.ordered,
-                    depth = model.listDepth,
-                    markerModifier = { Modifier.widthIn(min = 24.dp).padding(end = 4.dp) },
-                )
-            },
-            codeFence = { model ->
-                val lang = model.node.findChildOfType(MarkdownTokenTypes.FENCE_LANG)
-                    ?.getTextInNode(model.content)?.toString()?.trim().orEmpty()
-                val raw = extractCodeFenceBody(model.content, model.node)
-                if (lang.equals("diff", ignoreCase = true) || lang.equals("patch", ignoreCase = true)) {
-                    UnifiedDiffView(diff = raw)
-                } else {
-                    SokamiCodeCard(code = raw, language = lang, codeStyle = codeStyle, streaming = streaming)
-                }
-            },
-            codeBlock = { model ->
-                val raw = model.node.getTextInNode(model.content).toString().trimEnd()
-                SokamiCodeCard(code = raw, language = "", codeStyle = codeStyle, streaming = streaming)
-            },
+    val activeHighlight = highlightQuery?.trim()?.takeIf { it.isNotEmpty() }
+    val searchHighlightStyle = remember(cs.tertiaryContainer, cs.onTertiaryContainer) {
+        SpanStyle(
+            background = cs.tertiaryContainer,
+            color = cs.onTertiaryContainer,
+            fontWeight = FontWeight.SemiBold,
         )
+    }
+    val mdComponents = remember(codeStyle, streaming, activeHighlight, searchHighlightStyle) {
+        if (activeHighlight == null) {
+            markdownComponents(
+                checkbox = { MarkdownCheckBox(it.content, it.node, it.typography.text) },
+                table = { SokamiMarkdownTable(it.content, it.node, it.typography.table) },
+                blockQuote = { model -> SokamiMarkdownBlockQuote(model.content, model.node) },
+                unorderedList = { model ->
+                    MarkdownBulletList(
+                        content = model.content,
+                        node = model.node,
+                        style = model.typography.bullet,
+                        depth = model.listDepth,
+                        markerModifier = { Modifier.widthIn(min = 16.dp).padding(end = 4.dp) },
+                    )
+                },
+                orderedList = { model ->
+                    MarkdownOrderedList(
+                        content = model.content,
+                        node = model.node,
+                        style = model.typography.ordered,
+                        depth = model.listDepth,
+                        markerModifier = { Modifier.widthIn(min = 24.dp).padding(end = 4.dp) },
+                    )
+                },
+                codeFence = { model ->
+                    val lang = model.node.findChildOfType(MarkdownTokenTypes.FENCE_LANG)
+                        ?.getTextInNode(model.content)?.toString()?.trim().orEmpty()
+                    val raw = extractCodeFenceBody(model.content, model.node)
+                    if (lang.equals("diff", ignoreCase = true) || lang.equals("patch", ignoreCase = true)) {
+                        UnifiedDiffView(diff = raw)
+                    } else {
+                        SokamiCodeCard(code = raw, language = lang, codeStyle = codeStyle, streaming = streaming)
+                    }
+                },
+                codeBlock = { model ->
+                    val raw = model.node.getTextInNode(model.content).toString().trimEnd()
+                    SokamiCodeCard(code = raw, language = "", codeStyle = codeStyle, streaming = streaming)
+                },
+            )
+        } else {
+            markdownComponents(
+                text = { model ->
+                    HighlightedMarkdownNode(model.content, model.node, model.typography.text, activeHighlight, searchHighlightStyle)
+                },
+                paragraph = { model ->
+                    HighlightedMarkdownNode(model.content, model.node, model.typography.paragraph, activeHighlight, searchHighlightStyle)
+                },
+                heading1 = { model ->
+                    HighlightedMarkdownNode(model.content, model.node, model.typography.h1, activeHighlight, searchHighlightStyle, MarkdownTokenTypes.ATX_CONTENT)
+                },
+                heading2 = { model ->
+                    HighlightedMarkdownNode(model.content, model.node, model.typography.h2, activeHighlight, searchHighlightStyle, MarkdownTokenTypes.ATX_CONTENT)
+                },
+                heading3 = { model ->
+                    HighlightedMarkdownNode(model.content, model.node, model.typography.h3, activeHighlight, searchHighlightStyle, MarkdownTokenTypes.ATX_CONTENT)
+                },
+                heading4 = { model ->
+                    HighlightedMarkdownNode(model.content, model.node, model.typography.h4, activeHighlight, searchHighlightStyle, MarkdownTokenTypes.ATX_CONTENT)
+                },
+                heading5 = { model ->
+                    HighlightedMarkdownNode(model.content, model.node, model.typography.h5, activeHighlight, searchHighlightStyle, MarkdownTokenTypes.ATX_CONTENT)
+                },
+                heading6 = { model ->
+                    HighlightedMarkdownNode(model.content, model.node, model.typography.h6, activeHighlight, searchHighlightStyle, MarkdownTokenTypes.ATX_CONTENT)
+                },
+                setextHeading1 = { model ->
+                    HighlightedMarkdownNode(model.content, model.node, model.typography.h1, activeHighlight, searchHighlightStyle, MarkdownTokenTypes.SETEXT_CONTENT)
+                },
+                setextHeading2 = { model ->
+                    HighlightedMarkdownNode(model.content, model.node, model.typography.h2, activeHighlight, searchHighlightStyle, MarkdownTokenTypes.SETEXT_CONTENT)
+                },
+                checkbox = { MarkdownCheckBox(it.content, it.node, it.typography.text) },
+                table = { SokamiMarkdownTable(it.content, it.node, it.typography.table) },
+                blockQuote = { model -> SokamiMarkdownBlockQuote(model.content, model.node) },
+                unorderedList = { model ->
+                    MarkdownBulletList(
+                        content = model.content,
+                        node = model.node,
+                        style = model.typography.bullet,
+                        depth = model.listDepth,
+                        markerModifier = { Modifier.widthIn(min = 16.dp).padding(end = 4.dp) },
+                    )
+                },
+                orderedList = { model ->
+                    MarkdownOrderedList(
+                        content = model.content,
+                        node = model.node,
+                        style = model.typography.ordered,
+                        depth = model.listDepth,
+                        markerModifier = { Modifier.widthIn(min = 24.dp).padding(end = 4.dp) },
+                    )
+                },
+                codeFence = { model ->
+                    val lang = model.node.findChildOfType(MarkdownTokenTypes.FENCE_LANG)
+                        ?.getTextInNode(model.content)?.toString()?.trim().orEmpty()
+                    val raw = extractCodeFenceBody(model.content, model.node)
+                    if (lang.equals("diff", ignoreCase = true) || lang.equals("patch", ignoreCase = true)) {
+                        UnifiedDiffView(diff = raw)
+                    } else {
+                        SokamiCodeCard(
+                            code = raw,
+                            language = lang,
+                            codeStyle = codeStyle,
+                            streaming = streaming,
+                            highlightQuery = activeHighlight,
+                        )
+                    }
+                },
+                codeBlock = { model ->
+                    val raw = model.node.getTextInNode(model.content).toString().trimEnd()
+                    SokamiCodeCard(
+                        code = raw,
+                        language = "",
+                        codeStyle = codeStyle,
+                        streaming = streaming,
+                        highlightQuery = activeHighlight,
+                    )
+                },
+            )
+        }
     }
 
     Markdown(
@@ -983,6 +1107,7 @@ fun SokamiCodeCard(
     ),
     collapsibleThresholdLines: Int = 24,
     streaming: Boolean = false,
+    highlightQuery: String? = null,
 ) {
     val context = LocalContext.current
     val semantic = LocalSokamiColors.current
@@ -993,6 +1118,11 @@ fun SokamiCodeCard(
     val isLong = lines.size > collapsibleThresholdLines
     // Do NOT key `collapsed` on `code` so manually collapsing a growing code block never pops back open!
     var collapsed by remember { mutableStateOf(false) }
+    LaunchedEffect(code, highlightQuery) {
+        if (!highlightQuery.isNullOrBlank() && findSearchMatchRanges(code, highlightQuery).isNotEmpty()) {
+            collapsed = false
+        }
+    }
     val showLineNumbers = lines.size >= 4
     var softWrap by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
@@ -1179,8 +1309,23 @@ fun SokamiCodeCard(
                                     Spacer(Modifier.width(10.dp))
                                 }
                             }
+                            val renderedCode = remember(highlighted, highlightQuery, cs.tertiaryContainer, cs.onTertiaryContainer) {
+                                if (highlightQuery.isNullOrBlank()) {
+                                    highlighted
+                                } else {
+                                    applySearchHighlight(
+                                        source = highlighted,
+                                        query = highlightQuery,
+                                        highlightStyle = SpanStyle(
+                                            background = cs.tertiaryContainer,
+                                            color = cs.onTertiaryContainer,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                    )
+                                }
+                            }
                             Text(
-                                text = highlighted,
+                                text = renderedCode,
                                 style = codeStyle,
                                 softWrap = softWrap,
                             )

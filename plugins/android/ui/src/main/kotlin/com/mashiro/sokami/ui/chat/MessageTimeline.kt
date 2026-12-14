@@ -140,6 +140,8 @@ import com.mashiro.sokami.ui.kit.SokamiTracePill
 import com.mashiro.sokami.ui.markdown.JsonTreeView
 import com.mashiro.sokami.ui.markdown.UnifiedDiffView
 import com.mashiro.sokami.ui.markdown.copyToClipboard
+import com.mashiro.sokami.ui.markdown.estimateSearchScrollOffsetPx
+import com.mashiro.sokami.ui.markdown.findSearchMatchRanges
 import com.mashiro.sokami.ui.theme.LocalSokamiColors
 import com.mashiro.sokami.ui.theme.LocalSokamiHaptics
 import com.mashiro.sokami.ui.theme.SokamiMonoFontFamily
@@ -231,6 +233,7 @@ fun ExpressiveMessageTimeline(
     var inspectedCompaction by remember(sessionId) { mutableStateOf<CompactionCheckpoint?>(null) }
     var rewindCandidate by remember(sessionId) { mutableStateOf<Pair<String, Int>?>(null) }
     var isRewinding by remember(sessionId) { mutableStateOf(false) }
+    var activeSearchHighlight by remember(sessionId) { mutableStateOf<SearchHit?>(null) }
 
     val isAnyTurnRunning = timeline.running || (window != null && liveTurns.lastOrNull()?.turn?.status == TurnStatus.RUNNING)
     fun laterTurnCount(index: Int): Int = when {
@@ -328,6 +331,7 @@ fun ExpressiveMessageTimeline(
     // Creation and confirmed sends by this window follow the latest item. Background work does not unpin a reader.
     LaunchedEffect(viewport, acceptedSends, listState) {
         if (hit == null && restore == null && window == null) {
+            if (acceptedSends > 0L) activeSearchHighlight = null
             userPinnedAway = false
             val total = snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
             if (!userPinnedAway) listState.scrollToItem(total - 1)
@@ -383,6 +387,7 @@ fun ExpressiveMessageTimeline(
 
     fun returnToLatest() {
         cancelPosition()
+        activeSearchHighlight = null
         viewport.anchor = null
         userPinnedAway = false
         // Leaving a detached page creates a fresh list state. Cancelling a pending seek keeps the current list.
@@ -422,7 +427,32 @@ fun ExpressiveMessageTimeline(
             }
         }
         if (target >= 0) {
-            listState.scrollToItem(leadingItemCount + target, if (hit == null) saved?.offsetPx ?: 0 else 0)
+            val activeHit = hit?.takeIf { it.query.isNotBlank() }
+            if (hit != null) activeSearchHighlight = activeHit
+            val listIndex = leadingItemCount + target
+            listState.scrollToItem(listIndex, if (hit == null) saved?.offsetPx ?: 0 else 0)
+            if (activeHit != null) {
+                val targetText = extractSegmentSearchText(segments[target])
+                val matchStart = findSearchMatchRanges(targetText, activeHit.query).firstOrNull()?.first
+                if (matchStart != null && targetText.isNotEmpty()) {
+                    // Wait one frame for long-item expansion/measurement, then align match char offset in viewport.
+                    withFrameNanos { }
+                    val info = listState.layoutInfo
+                    val measured = info.visibleItemsInfo.firstOrNull { it.index == listIndex }
+                    val viewportHeight = (info.viewportEndOffset - info.viewportStartOffset).coerceAtLeast(0)
+                    if (measured != null) {
+                        val charOffsetPx = estimateSearchScrollOffsetPx(
+                            itemHeightPx = measured.size,
+                            viewportHeightPx = viewportHeight,
+                            matchStartChar = matchStart,
+                            totalChars = targetText.length,
+                        )
+                        if (charOffsetPx > 0) {
+                            listState.scrollToItem(listIndex, charOffsetPx)
+                        }
+                    }
+                }
+            }
             userPinnedAway = window != null || !isAtBottom
         } else {
             historyFailure(HistoryPositionExpired())
@@ -447,6 +477,32 @@ fun ExpressiveMessageTimeline(
                     )
                     SokamiTonalButton(onClick = { returnToLatest() }) {
                         Text(stringResource(R.string.chat_scroll_bottom))
+                    }
+                }
+            }
+            if (activeSearchHighlight != null) {
+                val hl = activeSearchHighlight!!
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = SokamiIcons.Search,
+                        contentDescription = null,
+                        tint = cs.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = hl.query,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = cs.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SokamiTonalButton(onClick = { activeSearchHighlight = null }) {
+                        Text(stringResource(R.string.action_clear))
                     }
                 }
             }
@@ -526,6 +582,12 @@ fun ExpressiveMessageTimeline(
                     }
                     when (seg) {
                         is TimelineSegment.SingleItem -> {
+                            val itemHighlightQuery = activeSearchHighlight?.takeIf { hl ->
+                                hl.query.isNotBlank() && (
+                                    hl.itemId == seg.item.id ||
+                                        (hl.itemId == null && hl.turnId == seg.turnId)
+                                    )
+                            }?.query
                             when (val item = seg.item) {
                                 is ConversationItem.UserMessage -> {
                                     val tIdx = turnIndexById[seg.turnId] ?: -1
@@ -561,6 +623,7 @@ fun ExpressiveMessageTimeline(
                                             activeToolbarKey = null
                                             selectCopyText = item.text
                                         },
+                                        highlightQuery = itemHighlightQuery,
                                     )
                                 }
                                 is ConversationItem.AssistantMessage -> {
@@ -594,6 +657,7 @@ fun ExpressiveMessageTimeline(
                                             activeToolbarKey = null
                                             selectCopyText = fullText
                                         },
+                                        highlightQuery = itemHighlightQuery,
                                     )
                                 }
                                 is ConversationItem.ToolCall -> ToolTracePill(
@@ -1034,6 +1098,18 @@ fun ExpressiveMessageTimeline(
         } else {
             LaunchedEffect(target) { traceInspectorTarget = null }
         }
+    }
+}
+
+internal fun extractSegmentSearchText(segment: TimelineSegment): String {
+    val item = (segment as? TimelineSegment.SingleItem)?.item ?: return ""
+    return when (item) {
+        is ConversationItem.UserMessage -> item.text
+        is ConversationItem.AssistantMessage ->
+            item.blocks.filterIsInstance<AssistantBlock.Text>().joinToString("\n\n") { it.text }
+        is ConversationItem.PlanProposal -> item.markdown
+        is ConversationItem.ExecutorMessage -> item.text
+        else -> ""
     }
 }
 

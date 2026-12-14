@@ -104,6 +104,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import com.mashiro.sokami.ui.kit.sokamiPressScale
+import com.mashiro.sokami.ui.markdown.applySearchHighlight
 import com.mashiro.sokami.ui.theme.LocalReducedMotion
 import com.mashiro.sokami.ui.theme.LocalSokamiColors
 import com.mashiro.sokami.ui.theme.LocalSokamiHaptics
@@ -314,7 +315,10 @@ fun ExpressiveSessionDrawer(
                                 Surface(
                                     onClick = {
                                         haptics.click()
-                                        onSelectSession(hit.sessionId, hit.takeIf { it.turnId != null })
+                                        val targetHit = hit.takeIf { it.turnId != null }?.let {
+                                            if (it.query.isBlank()) it.copy(query = query) else it
+                                        }
+                                        onSelectSession(hit.sessionId, targetHit)
                                     },
                                     interactionSource = hitInteraction,
                                     shape = RoundedCornerShape(16.dp),
@@ -908,29 +912,15 @@ private fun highlightDrawerQuery(
     query: String,
     highlightBg: Color,
     highlightFg: Color,
-): AnnotatedString {
-    if (query.isBlank()) return AnnotatedString(text)
-    val lowerText = text.lowercase()
-    val lowerQuery = query.lowercase()
-    return buildAnnotatedString {
-        append(text)
-        var cursor = 0
-        while (cursor < lowerText.length) {
-            val match = lowerText.indexOf(lowerQuery, startIndex = cursor)
-            if (match < 0) break
-            addStyle(
-                style = SpanStyle(
-                    fontWeight = FontWeight.Bold,
-                    background = highlightBg,
-                    color = highlightFg,
-                ),
-                start = match,
-                end = (match + lowerQuery.length).coerceAtMost(text.length),
-            )
-            cursor = match + lowerQuery.length.coerceAtLeast(1)
-        }
-    }
-}
+): AnnotatedString = applySearchHighlight(
+    text = text,
+    query = query,
+    highlightStyle = SpanStyle(
+        fontWeight = FontWeight.Bold,
+        background = highlightBg,
+        color = highlightFg,
+    ),
+)
 
 @Composable
 private fun formatRelativeSessionTime(lastActivityAt: Long): String {

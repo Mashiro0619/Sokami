@@ -87,6 +87,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -133,7 +135,9 @@ import com.mashiro.sokami.ui.kit.SokamiTracePill
 import com.mashiro.sokami.ui.markdown.JsonTreeView
 import com.mashiro.sokami.ui.markdown.SokamiMarkdown
 import com.mashiro.sokami.ui.markdown.UnifiedDiffView
+import com.mashiro.sokami.ui.markdown.applySearchHighlight
 import com.mashiro.sokami.ui.markdown.copyToClipboard
+import com.mashiro.sokami.ui.markdown.findSearchMatchRanges
 import com.mashiro.sokami.ui.theme.LocalSokamiColors
 import com.mashiro.sokami.ui.theme.LocalSokamiHaptics
 import com.mashiro.sokami.ui.theme.SokamiMonoFontFamily
@@ -163,6 +167,7 @@ internal fun UserMessageCard(
     onRetry: () -> Unit,
     onRewind: () -> Unit,
     onSelectText: () -> Unit,
+    highlightQuery: String? = null,
 ) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
@@ -171,6 +176,11 @@ internal fun UserMessageCard(
     val scope = rememberCoroutineScope()
     val isLong = remember(item.text) { item.text.count { it == '\n' } >= 10 || item.text.length > 650 }
     var expanded by remember(item.id) { mutableStateOf(false) }
+    LaunchedEffect(item.id, highlightQuery) {
+        if (!highlightQuery.isNullOrBlank() && findSearchMatchRanges(item.text, highlightQuery).isNotEmpty()) {
+            expanded = true
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -359,8 +369,23 @@ internal fun UserMessageCard(
                             )
                         }
                         if (item.text.isNotBlank()) {
+                            val highlightedUserText = remember(item.text, highlightQuery, cs.primary, cs.onPrimary) {
+                                if (highlightQuery.isNullOrBlank()) {
+                                    AnnotatedString(item.text)
+                                } else {
+                                    applySearchHighlight(
+                                        text = item.text,
+                                        query = highlightQuery,
+                                        highlightStyle = SpanStyle(
+                                            background = cs.primary,
+                                            color = cs.onPrimary,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                    )
+                                }
+                            }
                             Text(
-                                text = item.text,
+                                text = highlightedUserText,
                                 style = MaterialTheme.typography.bodyLarge,
                                 maxLines = if (isLong && !expanded) 8 else Int.MAX_VALUE,
                                 overflow = TextOverflow.Ellipsis,
@@ -441,6 +466,7 @@ internal fun AssistantMessageCard(
     onFork: () -> Unit,
     onRewind: () -> Unit,
     onSelectText: (String) -> Unit,
+    highlightQuery: String? = null,
 ) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
@@ -507,6 +533,7 @@ internal fun AssistantMessageCard(
                             text = block.content,
                             streaming = isStreaming && idx == item.blocks.lastIndex,
                             scale = markdownScale,
+                            highlightQuery = highlightQuery,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }

@@ -1118,4 +1118,62 @@ class AppPhase6UnitTest {
         assertTrue(backend.sentMessages.isEmpty())
         collectJob.cancel()
     }
+
+    @Test
+    fun attachmentMediaLoaderRejectsOversizedClipboardStreamsAndDecompressionBombsEarly() {
+        // Synthetic 30 MiB stream that counts exact bytes actually consumed (no 30 MiB heap allocation)
+        class CountingZeroStream(private val totalBytes: Long) : java.io.InputStream() {
+            var consumed: Long = 0L
+                private set
+
+            override fun read(): Int {
+                if (consumed >= totalBytes) return -1
+                consumed++
+                return 0x41
+            }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                val remaining = totalBytes - consumed
+                if (remaining <= 0L) return -1
+                val toRead = minOf(len.toLong(), remaining).toInt()
+                java.util.Arrays.fill(b, off, off + toRead, 0x41.toByte())
+                consumed += toRead
+                return toRead
+            }
+        }
+
+        // 1. Generic attachment bounded read aborts immediately after MAX_ATTACHMENT_BYTES (2 MiB)
+        val hugeGeneric = CountingZeroStream(30L * 1024L * 1024L)
+        assertNull(AttachmentMediaLoader.readBoundedBytes(hugeGeneric))
+        assertTrue(
+            "Bounded reader must abort immediately after 2 MiB instead of buffering 30 MiB (consumed=${hugeGeneric.consumed})",
+            hugeGeneric.consumed <= AttachmentMediaLoader.MAX_ATTACHMENT_BYTES + 16_384L,
+        )
+
+        // 2. BoundedInputStream aborts oversized 30 MiB clipboard image stream right at MAX_SOURCE_IMAGE_BYTES (24 MiB)
+        val hugeImage = CountingZeroStream(30L * 1024L * 1024L)
+        var threwLimit = false
+        try {
+            AttachmentMediaLoader.BoundedInputStream(hugeImage, AttachmentMediaLoader.MAX_SOURCE_IMAGE_BYTES).use { stream ->
+                val buf = ByteArray(64 * 1024)
+                while (stream.read(buf) > 0) {
+                    // consume until limit trips
+                }
+            }
+        } catch (_: AttachmentMediaLoader.StreamLimitExceededException) {
+            threwLimit = true
+        }
+        assertTrue("Oversized image stream must trip StreamLimitExceededException", threwLimit)
+        assertTrue(
+            "Bounded image stream must stop right after 24 MiB cap (consumed=${hugeImage.consumed})",
+            hugeImage.consumed <= AttachmentMediaLoader.MAX_SOURCE_IMAGE_BYTES + 64L * 1024L,
+        )
+
+        // 3. Pre-decode dimension & decompression-bomb guard
+        assertEquals(1, AttachmentMediaLoader.computeImageSampleSize(1200, 900))
+        assertEquals(2, AttachmentMediaLoader.computeImageSampleSize(4000, 3000))
+        assertEquals(4, AttachmentMediaLoader.computeImageSampleSize(8000, 6000)) // 48 MP camera photo allowed & downsampled
+        assertNull("Zero/negative dimensions must be rejected", AttachmentMediaLoader.computeImageSampleSize(0, 100))
+        assertNull("Decompression bomb (65535x65535) must be rejected before bitmap allocation", AttachmentMediaLoader.computeImageSampleSize(65535, 65535))
+    }
 }

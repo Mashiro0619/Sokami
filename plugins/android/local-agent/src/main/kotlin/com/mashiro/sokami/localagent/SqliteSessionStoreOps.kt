@@ -115,6 +115,7 @@ internal class SqliteSessionStoreOps(
                             turnId = if (c.isNull(3)) null else c.getString(3),
                             itemId = if (c.isNull(4)) null else c.getString(4),
                             snippet = if (c.isNull(5)) c.getString(1) else buildSearchSnippet(c.getString(5), token),
+                            query = token,
                         ),
                     )
                 }
