@@ -33,7 +33,7 @@
 
 - 开发用的 Node 与 Electron 内嵌的 Node 保持同一个版本（Electron 45.6.1 内嵌的是 24.23.0）。Host 运行在内嵌的那一个上，测试和构建跑在开发的这一个上；两者不同时，测试通过不说明应用里也对。实际遇到过两处差别：自带的 SQLite 版本不同；Windows 上删除里面有文件开着的目录，一个成功一个失败（[临时目录的收尾](testing.md#临时目录的收尾)）。
 - 维护者本机不依赖系统 PATH 上的 Node（那里装的版本随其他用途变化），通过[环境脚本](#环境脚本)固定选中 `.node-version` 指定的版本；外部贡献者可直接用 nvm / fnm / Volta / mise 或系统安装的 Node `24.23.0`。
-- 不需要 Visual Studio 的 C++ 工具链：SQLite 用 Node 内置的 `node:sqlite`；阶段 1 引入的 `koffi`、`@silvia-odwyer/photon-node`、`@vscode/ripgrep`、`web-tree-sitter` 及后续阶段 2 的 `node-pty` 均使用自带预编译产物或 WASM，不在本机编译。
+- 不需要 Visual Studio 的 C++ 工具链：SQLite 用 Node 内置的 `node:sqlite`；`koffi`、`@silvia-odwyer/photon-node`、`@vscode/ripgrep`、`web-tree-sitter` 与 `node-pty` 均使用自带预编译产物或 WASM，不在本机编译。
 - 其余依赖（TypeScript、Electron、Vite、Biome 等）的版本以 `package.json` 和锁文件为准；选型的理由与探针结果在[工具链版本以联合探针为准](../.agents/notes/implemented/process/2026-11-16-toolchain.md)。
 
 准备 Node：
@@ -342,7 +342,7 @@ refactor(storage)!: 迁移文件改为按插件存放
   | `electron-winstaller` | `false` | electron-builder 带入，不使用这个打包目标 |
   | `koffi` | `false` | 自带 Windows x64 预编译 N-API 产物，不需运行本机编译脚本 |
   | `tree-sitter-bash`、`tree-sitter-powershell` | `false` | 仅加载自带 `.wasm` 语法文件，不需构建原生绑定 |
-  | `node-pty`（阶段 2 引入时） | `true` | 检查并放置预编译产物；探针里的表态 |
+  | `node-pty` | `true` | 检查并放置预编译产物；探针里的表态 |
 
 - 表里只列带安装脚本的包。`electron` 45.3.2 没有安装脚本（[见上](#pnpm-install-之后没有-electron-的可执行文件)），`esbuild` 只是 Vite 8 的可选对等依赖，没有被装进来。
 

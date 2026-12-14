@@ -12,7 +12,7 @@ GUI 与 Host 之间、Host 与平台（桌面上是 Electron 主进程）之间�
 | 平台连接 | Host ↔ 主进程 | Electron MessagePort，共一条 | Host 请平台加解密凭据、报告启动失败；主进程通知 Host 退出 |
 
 - 两条连接都由主进程建立。主进程为每条连接创建一个 `MessageChannelMain`：一端随进程消息交给 Host；GUI 连接的另一端经 preload 转交给页面，页面拿到的是浏览器的 `MessagePort`；平台连接的另一端留在主进程。建立的步骤见 [apps/desktop](../../apps/desktop/README.md)。
-- Host 不监听任何网络端口、命名管道或本地套接字。连接只能来自主进程交给它的端口，所以本机的其他进程和网页都连不上 Host。
+- 默认组合下本地桌面 GUI 仅经主进程交付的 MessagePort 连接 Host，不开启监听端口；仅在用户或无界面启动参数显式启用 [`remote`](../../plugins/host/remote/README.md) 服务后，Host 才按配置监听 HTTP / WebSocket(S) 端口并强制一次性配对码与设备 Bearer 令牌鉴权（见[安全](security.md#主进程与-host)）。
 - 连接的实现在 [`@sokami/rpc`](../../packages/rpc/README.md)，底层是 `vscode-jsonrpc`。插件不直接接触它：Host 插件用 [`ctx.rpc`](../../plugins/host/rpc/README.md)，桌面 GUI 插件用 [`ctx.host`](../../plugins/desktop/connection/README.md)，平台连接由 [`ctx.platform`](../../plugins/host/platform/README.md) 封装。
 - 一条连接只活一次，不重连。窗口关闭或页面重新加载时端口关闭，连接结束；重新加载后的页面拿到的是一条新连接，要重新握手、重新订阅。
 - Host 进程退出由主进程发现并告知各窗口，GUI 不靠端口事件判断 Host 是否还在。Host 不自动重新启动：用户在提示条上点“重新启动”之后，主进程重新启动 Host 并把它的状态报告给各窗口。每个窗口的桌面插件 `connection` 看到 Host 再次运行，向主进程请求一条新的 GUI 连接并在新端口上重新握手，页面不重新加载。握手完成后各客户端模型重新取初始数据、重新订阅，和页面刚加载时走同一条路径（[`ctx.host.onConnected`](../../plugins/desktop/connection/README.md#onconnected)）。
@@ -83,14 +83,25 @@ declare module "@sokami/contracts" {
 | `log/` | — | [`logger`](../../plugins/host/logger/README.md) |
 | `settings/` | `settings.*` | [`settings`](../../plugins/host/settings/README.md) |
 | `project/` | `project.*` | [`projects`](../../plugins/host/projects/README.md) |
+| `prompt/` | `prompt.*` | [`prompts`](../../plugins/host/prompts/README.md) |
 | `modelProvider/`、`model/` | `model_provider.*`、`model.*` | [`models`](../../plugins/host/models/README.md) |
-| `session/`、`turn/`、`item/`、`draft/` | `session.*`、`turn.*`、`draft.*` | [`sessions`](../../plugins/host/sessions/README.md) |
+| `session/`、`turn/`、`item/`、`draft/`、`execution/` | `session.*`、`turn.*`、`draft.*`、`execution.*` | [`sessions`](../../plugins/host/sessions/README.md) |
+| `permission/`、`approval/`、`clarification/`、`plan/` | `permission.*`、`approval.*`、`clarification.*`、`plan.*` | [`permissions`](../../plugins/host/permissions/README.md) |
 | `changes/` | `changes.*` | [`changes`](../../plugins/host/changes/README.md) |
 | `resource/`（工具输出读取 `resource/readToolOutput` 仅限本机桌面） | `resource.*` | [`resources`](../../plugins/host/resources/README.md) |
+| `reference/` | `reference.*` | [`references`](../../plugins/host/references/README.md) |
 | `workspace/` | `workspace.*` | [`workspace`](../../plugins/host/workspace/README.md) |
 | `terminal/` | `terminal.*` | [`terminals`](../../plugins/host/terminals/README.md) |
+| `shell/` | `shell.*` | [`tool-shell`](../../plugins/host/tool-shell/README.md) |
 | `git/` | `git.*` | [`git`](../../plugins/host/git/README.md) |
 | `diagnostics/` | `diagnostics.*` | [`diagnostics`](../../plugins/host/diagnostics/README.md) |
+| `browser/` | `browser.*` | [`browser`](../../plugins/host/browser/README.md) |
+| `computerUse/` | `computer_use.*` | [`computer-use`](../../plugins/host/computer-use/README.md) |
+| `sandbox/` | `sandbox.*` | [`sandbox`](../../plugins/host/sandbox/README.md) |
+| `skills/`、`mcp/`、`hooks/` | `skills.*`、`mcp.*`、`hooks.*` | [`skills`](../../plugins/host/skills/README.md)、[`mcp`](../../plugins/host/mcp/README.md)、[`hooks`](../../plugins/host/hooks/README.md) |
+| `memory/`、`search/` | `memory.*`、`search.*` | [`memory`](../../plugins/host/memory/README.md)、[`search`](../../plugins/host/search/README.md) |
+| `subagents/`、`swarm/` | `subagents.*`、`swarm.*` | [`subagents`](../../plugins/host/subagents/README.md)、[`swarm`](../../plugins/host/swarm/README.md) |
+| `plugin/`、`remote/` | `plugin.*`、`remote.*` | [`plugin-manager`](../../plugins/host/plugin-manager/README.md)、[`remote`](../../plugins/host/remote/README.md) |
 | `platform/`、`host/`（只在平台连接上） | `platform.*` | [`platform`](../../plugins/host/platform/README.md) |
 
 `credentials` 和 `storage` 没有 RPC。密钥随拥有它的对象的方法进入 Host（例如 `modelProvider/create` 的 `apiKey` 字段）；常规列表与通知不返回明文，仅在用户主动查看或复制本机已保存 Key 时经 `modelProvider/revealApiKey` 按需单次解密返回。

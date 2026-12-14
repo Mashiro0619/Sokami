@@ -576,3 +576,51 @@ Windows 安装包、便携版和解包后主程序未签名。Android Debug 通�
 Android Debug 版本 `0.1.0`，版本代码 1。APK v2 验签通过，单个签名者，证书 SHA-256 为 `8683c59279ce25978315c0ef2ada0998e5b7039ccea498c9b618af67e25e6c7f`。与第四轮 APK 字节数相同，哈希不同。在 `classes14.dex` 中查到方法名 `verifyDraftForSend`、`clearAcceptedDraft` 和 `sameDraftContent`。
 
 Windows 安装包、便携版与解包主程序均未签名。安装包名称、大小、SHA-512 与 `latest.yml` 一致。ZIP 和解包目录内的主程序、`app.asar` 哈希一致。157 个 Web 文件在 dist、解包目录与 ZIP 中逐个比对一致。没有执行安装、升级、卸载、发布或远端 CI。
+
+## 第七轮整改复核
+
+2026-12-14 至 2026-12-15，应用基线由 `c8a38c83` 推进至 `bdb12efd`（含 6 笔 SSH 签名原子提交：`37e9cf6e`、`2daa682b`、`da4ac273`、`fd2a212f`、`95103f88`、`bdb12efd`）。本轮同步更新本地参考仓（`codex` → `af745241`、`pi` → `7d432b5f`、`dsh` → `5cbf6b8d`），关闭 **#20、#31、#156、#211、#248、#261、#284、#295** 共 8 项，全仓追踪表更新为 **238 已修复并验证 / 6 按产品决定调整 / 1 原结论撤回 / 50 开放**。
+
+### Windows 通知零泄漏与四窗资源曲线（#156、#285）
+
+- **根因定位**：Electron 45.6.1 的 `WindowsToastNotification` 在每次原生通知展示路径泄漏 `1 Event + 2 Semaphore`；第四轮四窗渲染进程句柄 `+21/+30/+50` 经逐类型快照比对（`NtQuerySystemInformation` 句柄类型统计）证实 14 类非线程句柄均精确 `+0`，唯一变化为 32 逻辑核环境下 Chromium/V8 线程池按 `4 Thread + 1 Event` 惰性扩容并在 `~411–416` 处封顶。
+- **修复与实测（`37e9cf6e`、`bdb12efd`）**：新增 `apps/desktop/src/main/win-toast.ts` 经已锁版本 `koffi@3.3.8` 直调 Windows WinRT `ToastNotificationManager`（4 进程生命周期 STA vtable 蹦床 + `IToastNotification2` 原生 Tag/Group + 显式注销回调、`Hide`、`Release` 与 20 条上限），`sound.ts` 补齐振荡器断开与 `AudioContext` 5 秒空闲自动 `suspend()`。
+  - **四窗扩展压力实测（`bdb12efd` 构建版，2m16s）**：160 次真实静默 WinRT 通知（60 次同 Tag → 40 次不同 Tag 触及 20 上限 → 60 次同 Tag）在触顶后主进程句柄精确 **+0**（`1237 → 1237`，`Event 340 → 340`，`Semaphore 63 → 63`，`winrtFallbackWarningsCount = 0`）；随后连续执行 240 轮 + 30 次真实 UI HMR 热重载（4/4 窗口挂载确认），`round_200 → round_240` 整树句柄 `4270 → 4272`（4 渲染进程 `[380,419,389,419]` 精确 +0，`comp = 0`），空闲 45 秒后整树私有内存自峰值 `1297.41 MiB` 回落至 `779.01 MiB`（低于基线 `984.98 MiB`），Host 内存回落至 `127.71 MiB`、句柄 `376 → 372`，退出码 `0` 无残留进程。
+  - **双窗响铃选举 E2E**：启用 `soundEnabled: true`，后台广播 10 轮 `turn/completed`，Window 0 播音 0 次、Window 1 精确播音 10 次（0 重复响铃），空闲 6 秒后 `AudioContext` 状态转 `suspended`，设置页测试通知与试听通过，主进程单测 67/67 通过。
+  - **剩余边界**：`#156` 已满足全部验收条件关闭；`#285` 仍按原预算口径保留开放，待后续执行连续 4 小时无人值守实机长测。
+
+### 百标签编辑器与跨服务前台优先调度（#31、#284）
+
+- **#31（`2daa682b`）**：提升静态 CodeMirror 6 扩展、增加语言模块同步缓存、提取 `memo` 化 `<PanelTabHost>`、保持切换激活标签时 `tabsSource` 引用稳定并将 IndexedDB 布局写盘按 100 ms 合并。构建版 Electron 104→136 标签实测：`maxActiveCmEditors = 1`，30 次新开文件 P50 `22.4 ms` / **P95 `26.5 ms`**（两帧稳定 **P95 `33.7 ms`**，较此前 `222.5 ms` 提速约 8 倍），30 次热切标签 P50 `18.4 ms` / P95 `32.5 ms`。
+- **#284（`da4ac273`）**：在 `plugins/host/platform` 引入跨服务前台优先调度器 `ctx.platform.scheduler`（前台进入即让步、25 ms 突发宽限 + 250 ms 防饥饿上限、全局并发上限 2 / 通道上限 1），接入 `rpc` hub 与 `search-backfill`、`memory-sync`/`memory-distill`、`resource-gc`。完整 Host 并发压测中，在 327 ms 324 份 FTS5 文档重建期间（40/40 次前台突发与索引重叠），前台 P95 延迟：`session/readPage` **`0.32 ms`**、`workspace/readFile` **`1.27 ms`**、`search/sessionMessages` **`0.88 ms`**。
+
+### 桌面双语/视觉矩阵、ACP 与更新器修复（#20、#248、#261、#244、#271）
+
+- **修复（`fd2a212f`、`bdb12efd`）**：消除 `extensions/acp/src/handoff.ts` 与 `plugins/desktop/plugin-manager` 官方内置扩展（ACP/Channels/Schedules）在 `en-US` 下的最后两处硬编码中文；将更新安装前未保存文档检查 `documents.prepare()` 前置至 `onLaunchInstaller` 且位于 `forceQuitting = true` 之前，补齐取消退出后保持 `"ready"` 可重试的单测。
+- **构建版全矩阵实测（`bdb12efd`）**：在隔离数据根预置含正常轮次、代码块与 `model.network` 失败错误卡片的会话，覆盖 `dark`/`light` × `zh-CN`/`en-US` × `720×480`/`960×600`/`1280×720`（12 组）并逐一点击全部 **17 个设置页**：12/12 工作台组合与 17/17 设置页均满足 `overflowPx = 0`、`rawKeyMatches = []`、`unlabeledButtonCount = 0`，`en-US` 下 **0 中文泄漏**，深浅模式截图目检层级清晰。
+
+### 模拟 WAN 弱网、真实 API 三协议与 Android 整改（#5、#6、#63、#114、#177、#198、#211、#219、#282）
+
+- **150 ms WAN 弱网代理与三端草稿合并**：4,300 轮（21,500 事件）会话经 150 ms RTT TCP 代理冷订阅 `215 ms`、翻旧页 `158 ms`，强制 TCP RST 后 `afterSeq` 增量重订阅 **`154 ms` / `470 B`**；桌面 + Web + Android 三客户端并发写稿验证 `draft.conflict` 拒绝旧版清空并保留全部附件与 `diff-comment` 批注合并至 rev 3。
+- **真实模型 API 端到端实测（`deepseek-v4.1-flash`）**：`openai-completions`（`4,914 ms`）、`openai-responses`（`5,171 ms`）、`anthropic-messages`（`2,690 ms`）三条协议全部 `completed`；真实 `file_read` + `file_write` 工具链修改目标文件并保留人工外部编辑文件（`changesTrackedCount = 1`、`humanFilePreserved = true`）；流式中途 `turn/interrupt` **`7 ms`** 达 `interrupted`；日志与 SQLite 库零明文 API Key 泄漏。
+- **Android 整改（`95103f88`）**：
+  - `#219`：为 `SearchHit` 补齐 `query` 字段，新增纯逻辑 `SearchHighlight.kt` 并在 `UserMessageCard`、`SokamiMarkdown`（正文、标题、代码块）落地字符级高亮、折叠长文自动展开与长消息字符位置滚动偏移 `estimateSearchScrollOffsetPx`。
+  - `#211`：`RemoteOfflineCacheCodec` 新增零分配 `utf8ByteLength` 与增量脱敏直出路径；JVM 基准 843 KiB（250→310 轮）大缓存连续 60 次实时合流共 **`357 ms`**（约 `5.95 ms/次`），注入密钥正确脱敏、超限自动截断并重置 `seq = 0`。
+  - `#198`：`AttachmentMediaLoader` 补齐 24 MiB `BoundedInputStream`、`OpenableColumns.SIZE` 早拒与 100 MP 解压炸弹拦截，JVM 单测证实 30 MiB 合成流超限立即中止。
+  - 全量 Android Gradle 单元测试 **264/264 通过**，`:app:assembleDebug` 构建成功。
+
+### 第七轮本地构建与实测验证
+
+2026-12-15，全仓回归（`pnpm typecheck`、`pnpm lint` 1217 文件、官方扩展 32/32、Electron 主进程 67/67、全量 `pnpm test` 1689 通过 / 0 失败 / 1 跳过、Android 264/264）全部通过，应用代码基线为 `bdb12efd`（Android 为 `95103f88`）。执行 `pnpm package:win`（490 项第三方许可证 `--strict` 校验通过）与 `:app:assembleDebug` 产出如下：
+
+| 产物 | 字节 | 时间戳 | SHA-256 |
+|---|---:|---|---|
+| `Sokami-Setup-0.1.0.exe` | 142,792,372 | `2026-12-15 00:23:29` | `a979d430542b2f8ec0488dcd3d09655a101b5211061f5a79a38c442db934c8b9` |
+| `Sokami-0.1.0-Portable.exe` | 128,962,523 | `2026-12-15 00:25:48` | `01f14c12a326ac38dfaa94b88c2753d377c5538176371b550341eec0ad728280` |
+| `Sokami-0.1.0-win.zip` | 180,536,078 | `2026-12-15 00:23:10` | `672af823292566dbc69957aeffe7479cc910b16d0f68df905b8ee07c83f45040` |
+| `win-unpacked/Sokami.exe` | 250,880,000 | `2026-12-15 00:22:20` | `270a52a232b444e0569e8478e74bcaa2351f9b0afed57d04c085bcdd5cbf19a7` |
+| `latest.yml` | 341 | `2026-12-15 00:25:48` | `e41a59bf9b4fdbedc0320e453c0b626a053703b63be2e4375d563a8eaf2ba323` |
+| `app-debug.apk` | 68,948,970 | `2026-12-14 23:58:08` | `8a6af6d62abe48bd645b1048362854e5ad606d72ea7e4ddcaf7604ff21416a6d` |
+| `apps/web/dist/assets/index-5lZo0yjM.js` | 849,506 | `2026-12-15 00:21:35` | `baf2a2a05d9f7efb577c4ef45416cf52155632e00eb205da0f170bc93a5489df` |
+
+将新打出的 `win-unpacked` 复制至 F 盘独立隔离目录实测启动与关闭：36 个 Host 插件全部就绪（`bootMs = 1,362 ms`），向主窗口发送 `WM_CLOSE` 后 `412 ms` 正常退出（`exit code = 0`，无残留进程）。Windows 产物未配置正式代码签名证书；干净 Windows 虚拟机安装/升级/卸载、macOS/Linux 真机、实体 Android 手机、公网 IM/MCP 及连续 4 小时无人值守长测仍保留在开放项。

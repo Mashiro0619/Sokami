@@ -239,14 +239,14 @@ ctx.slots.register(
 | `workbench.aside` | `shell` | 单个 | 主区右侧可调宽工作台面板 | `panel` |
 | `workbench.bottom` | `shell` | 单个 | 主区底部可调高抽屉面板 | `terminal` |
 | `projects.group.sessions` | `projects` | 单个 | 一个项目分组下的会话列表 | `sessions` |
-| `conversation.item` | `conversation` | 按键选一，键是条目类型 | 一个条目的渲染 | `conversation`（`userMessage`、`assistantMessage`）、`tools`（`toolCall`）、`permissions`（`planProposal`） |
+| `conversation.item` | `conversation` | 按键选一，键是条目类型 | 一个条目的渲染 | `conversation`（`userMessage`、`assistantMessage`、`executorMessage`、`executorActivity`）、`tools`（`toolCall`）、`permissions`（`planProposal`） |
 | `conversation.turn.footer` | `conversation` | 有序列表 | 每轮对话结束后的页脚卡片 | `changes`（轮次改动摘要卡） |
 | `conversation.new.attention` | `conversation` | 有序列表 | 新会话中的待处理请求入口 | `permissions` |
 | `conversation.composer` | `conversation` | 单个 | 输入区 | `composer` |
 | `composer.header` | `composer` | 有序列表 | 输入区顶部附着内凹托盘（单行左右自适应排布，为空隐藏） | `conversation`（全会话性能与用量条）、`subagents`（运行中子 Agent 胶囊与 Worktree 抽屉） |
-| `composer.controls` | `composer` | 有序列表 | 输入区的控件行 | `models`（模型/协议/思考强度）、`permissions`（5 档权限模式）、`context`（微缩上下文环） |
+| `composer.controls` | `composer` | 有序列表 | 输入区的控件行 | `models`（模型/协议/思考强度）、`permissions`（5 档权限模式）、`computer-use`（会话级桌面操控开关）、`context`（微缩上下文环） |
 | `composer.notice` | `composer` | 有序列表 | 输入区上方的提示条 | `models`、`permissions`（底部停靠审批与澄清问答条）、`subagents`（子 Agent 等待审批横幅）、`terminal`（运行中后台任务） |
-| `settings.page` | `settings` | 按键选一，带目录项 | 一个设置页 | `theme`（外观）、`conversation`（对话）、`models`（模型）、`panel`（工作台）、`permissions`（权限）、`context`（提示词与规则）、`shell`（关于） |
+| `settings.page` | `settings` | 按键选一，带目录项 | 一个设置页 | `theme`（外观）、`notifications`（通知与提示音）、`palette`（快捷键）、`shell`（关于）、`conversation`（对话）、`models`（模型）、`context`（提示词与规则）、`memory`（透明记忆）、`sessions`（归档会话）、`panel`（工作台）、`skills`（技能）、`mcp`（MCP 与网页工具）、`permissions`（权限与安全）、`computer-use`（桌面操控）、`remote`（远程访问）、`hooks`（生命周期 Hooks）、`plugin-manager`（插件）以及外部扩展页（`ext.*`） |
 | `settings.chat.section` | `conversation` | 有序列表 | 设置「对话」页里的设置分组 | `composer`（输入）、`context`（自动标题/自动压缩/辅助模型） |
 | `settings.workbench.section` | `panel` | 有序列表 | 设置「工作台」页里的设置分组 | `changes`（改动审查）、`terminal`（内置终端）、`diagnostics`（代码诊断与 LSP） |
 

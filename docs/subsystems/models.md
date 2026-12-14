@@ -57,7 +57,7 @@
 | `maxOutputTokens` | 一次回复的输出上限，token 数 |
 | `reasoningLevels` | 这个模型支持的思考强度，不含 `off`；空表示不支持思考 |
 | `reasoningOffParam` | 思考强度为 `off` 时的自定义发送参数：`null`（按协议默认）、`""`（强制不发送思考字段）或非空字符串（作为关闭参数值发送） |
-| `input` | 支持的输入：`text`，以及可选的 `image`（编辑模型界面可切换，供阶段 1 图片输入读取） |
+| `input` | 支持的输入：`text`，以及可选的 `image`（编辑模型界面可切换，启用后允许提交图片附件） |
 | `compat` | 模型级兼容开关覆盖；与模型服务里按协议过滤后的 `compat` 合并 |
 | `authMode` | 认证头模式覆盖；`null` 继承模型服务 |
 | `cacheRetention` | 提示词缓存保留策略覆盖（`"none"` / `"short"` / `"long"`）；`null` 继承模型服务 |
