@@ -1337,7 +1337,7 @@ test("pre-existing junction workspace root and drive root workspaces undo and re
     assert.equal(listed1.files[0]?.display, "file.txt");
 
     // Even if the alias junction is repointed elsewhere afterwards, undo stays bound to the recorded real root!
-    rmSync(aliasNotes, { recursive: true, force: true });
+    unlinkSync(aliasNotes);
     symlinkSync(evilTarget, aliasNotes, process.platform === "win32" ? "junction" : "dir");
 
     const undo1 = await h.service.undo(session1, turn1);
@@ -1355,7 +1355,8 @@ test("pre-existing junction workspace root and drive root workspaces undo and re
     assert.equal(readFileSync(realFile, "utf8").replaceAll("\r\n", "\n"), "Edited in registered project\n");
 
     // Replacing the recorded REAL root itself with a junction MUST still be blocked!
-    rmSync(realNotes, { recursive: true, force: true });
+    // Keep the original Git tree intact until the harness cleans it up asynchronously.
+    renameSync(realNotes, join(h.root, "displaced-notes"));
     symlinkSync(evilTarget, realNotes, process.platform === "win32" ? "junction" : "dir");
     const blockedAfterRealSwap = await h.service.undo(session1, turn1);
     assert.equal(blockedAfterRealSwap.changedCount, 0);
