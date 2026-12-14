@@ -72,6 +72,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -151,15 +152,30 @@ import kotlinx.serialization.json.Json
 import java.text.NumberFormat
 import java.util.Locale
 
-/**
- * Flagship Zero-Flicker MD3E 1.6 Message Timeline:
- * - True bottom-anchor auto-follow scroll (never snaps top-of-message to viewport top!) + Hold-to-Read FAB
- * - Native MD3E 1.6 trace UX: sleek extra-small morphing `SokamiTracePill` in the chat stream (zero vertical
- *   tree lines and zero bulky cards), opening a frosted `ModalBottomSheet` with flat `SegmentedListItem`
- *   steps + `MaterialShapes` badges and full-width step inspection
- * - Whole-turn aggregated footer telemetry instead of mid-turn step clutter
- * - Zero `.animateContentSize` spring jitter during streaming
- */
+// Compare geometry by value. scrollToItem itself triggers another layout pass.
+internal data class TimelineTail(
+    val count: Int,
+    val lastVisible: Int,
+    val overflow: Int,
+    val viewport: Int,
+    val canAdvance: Boolean,
+) {
+    fun needsScroll(): Boolean = count > 1 && viewport > 0 && lastVisible >= 0 && canAdvance &&
+        (lastVisible < count - 1 || overflow > 4)
+}
+
+private fun LazyListState.tailLayout(): TimelineTail {
+    val info = layoutInfo
+    val last = info.visibleItemsInfo.lastOrNull()
+    return TimelineTail(
+        count = info.totalItemsCount,
+        lastVisible = last?.index ?: -1,
+        overflow = last?.let { it.offset + it.size - info.viewportEndOffset } ?: 0,
+        viewport = info.viewportEndOffset - info.afterContentPadding,
+        canAdvance = canScrollForward,
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ExpressiveMessageTimeline(
@@ -349,27 +365,19 @@ fun ExpressiveMessageTimeline(
     }
 
     LaunchedEffect(listState, sessionId) {
-        var prevViewportEnd = 0
-        snapshotFlow {
-            val info = listState.layoutInfo
-            val lastVis = info.visibleItemsInfo.lastOrNull()
-            val overshoot = if (lastVis != null) (lastVis.offset + lastVis.size) - info.viewportEndOffset else 0
-            intArrayOf(info.totalItemsCount, lastVis?.index ?: -1, overshoot, info.viewportEndOffset)
-        }.collect { arr ->
-            val totalCount = arr[0]
-            val lastIdx = arr[1]
-            val overshoot = arr[2]
-            val viewportEnd = arr[3]
-            val viewportShrank = prevViewportEnd > 0 && viewportEnd in 1 until prevViewportEnd
-            prevViewportEnd = viewportEnd
-            if (!userPinnedAway && !pendingPosition && !listState.isScrollInProgress && totalCount > 1) {
-                val anchorIdx = totalCount - 1
-                val shouldFollow = (currentStreaming && (lastIdx < anchorIdx || overshoot > 4)) ||
-                    (viewportShrank && (lastIdx < anchorIdx || overshoot > 4))
-                if (shouldFollow) {
-                    listState.scrollToItem(anchorIdx)
-                }
+        var previousHeight: Int? = null
+        snapshotFlow { listState.tailLayout() }.collect { tail ->
+            val before = previousHeight
+            previousHeight = tail.viewport
+            val resized = before != null && (tail.viewport < before || before <= 0)
+            if ((!currentStreaming && !resized) || !tail.needsScroll() || userPinnedAway || pendingPosition) {
+                return@collect
             }
+            // Let layout settle and give touch/IME input a chance to cancel or change the target.
+            withFrameNanos { }
+            if (userPinnedAway || pendingPosition || programmaticScrollInFlight || listState.isScrollInProgress) return@collect
+            val current = listState.tailLayout()
+            if (current.needsScroll()) listState.scrollToItem(current.count - 1)
         }
     }
 
