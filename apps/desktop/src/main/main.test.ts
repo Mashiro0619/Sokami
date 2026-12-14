@@ -1,7 +1,17 @@
 // Tests for the pure parts of the main process: data root, window state, origins, assets, permissions, IPC rules.
 
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -24,6 +34,7 @@ import {
   resolveDataPaths,
   runtimeDirForHome,
   runtimeHash,
+  TestProfileError,
   writeBootstrap,
 } from "./data-root.ts";
 import {
@@ -79,6 +90,33 @@ const ABS_PROJ = process.platform === "win32" ? "D:\\Project\\Sokami" : "/tmp/so
 const ABS_OTHER = process.platform === "win32" ? "D:\\other" : "/tmp/sokami-other";
 
 // Data root
+
+test("an isolated test cannot fall through to personal data or follow a redirected test root", () => {
+  const root = realpathSync.native(scratch());
+  const outside = scratch();
+  const localAppData = join(root, "local");
+  const options = { env: { SOKAMI_TEST_ROOT: root }, homeDir: outside, localAppData, appData: outside };
+  assert.throws(() => resolveDataPaths(options), TestProfileError);
+  assert.throws(() => resolveDataPaths({ ...options, localAppData: outside }), TestProfileError);
+  assert.throws(
+    () => resolveDataPaths({ ...options, env: { ...options.env, SOKAMI_HOME: outside } }),
+    TestProfileError,
+  );
+  assert.deepEqual(readdirSync(outside), []);
+  const bootstrap = join(localAppData, "Sokami", "bootstrap.json");
+  writeBootstrap(bootstrap, { home: outside });
+  assert.throws(() => resolveDataPaths(options), TestProfileError);
+  const home = join(root, "sample");
+  writeBootstrap(bootstrap, { home });
+  assert.equal(resolveDataPaths(options).paths.root, home);
+  symlinkSync(outside, home, process.platform === "win32" ? "junction" : "dir");
+  try {
+    assert.throws(() => resolveDataPaths(options), TestProfileError);
+    assert.deepEqual(readdirSync(outside), []);
+  } finally {
+    unlinkSync(home);
+  }
+});
 
 test("Windows resolves local storage without asking Electron for a roaming profile", () => {
   for (const local of ["F:\\LocalData", "relative"]) {

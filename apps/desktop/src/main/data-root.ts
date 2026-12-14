@@ -7,6 +7,7 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -200,8 +201,48 @@ export function writeBootstrap(path: string, data: BootstrapData): void {
   }
 }
 
+export class TestProfileError extends Error {
+  constructor() {
+    super("Test profile must stay inside SOKAMI_TEST_ROOT");
+  }
+}
+
+/** Opt-in preflight. Check before reading bootstrap or creating any application directories. */
+export function checkTestProfilePath(testRoot: string | undefined, candidate: string): void {
+  if (testRoot === undefined) return;
+  const path = pathFor(process.platform);
+  if (!isFullAbsolutePath(testRoot) || !isFullAbsolutePath(candidate)) throw new TestProfileError();
+  const root = path.resolve(testRoot);
+  const relative = path.relative(root, candidate);
+  if (
+    !relative ||
+    path.dirname(root) === root ||
+    path.isAbsolute(relative) ||
+    relative === ".." ||
+    relative.startsWith(`..${path.sep}`)
+  )
+    throw new TestProfileError();
+  try {
+    if (!lstatSync(root).isDirectory() || normalizeHomePath(realpathSync.native(root)) !== normalizeHomePath(root))
+      throw new TestProfileError();
+    let current = root;
+    for (const component of relative.split(path.sep)) {
+      current = path.join(current, component);
+      const info = lstatSync(current, { throwIfNoEntry: false });
+      if (!info) break;
+      if (info.isSymbolicLink()) throw new TestProfileError();
+    }
+  } catch {
+    throw new TestProfileError();
+  }
+}
+
 export interface ResolveDataPathsOptions {
-  readonly env: { SOKAMI_HOME?: string | undefined; LOCALAPPDATA?: string | undefined };
+  readonly env: {
+    SOKAMI_HOME?: string | undefined;
+    LOCALAPPDATA?: string | undefined;
+    SOKAMI_TEST_ROOT?: string | undefined;
+  };
   readonly homeDir: string;
   readonly appData: string;
   /** Optional explicit override for tests. */
@@ -222,6 +263,8 @@ export function resolveDataPaths(options: ResolveDataPathsOptions): ResolvedData
   const localRoot = join(localAppData, "Sokami");
   const runtimeRoot = join(localRoot, "runtime");
   const bootstrap = join(localRoot, "bootstrap.json");
+  const testRoot = options.env.SOKAMI_TEST_ROOT;
+  checkTestProfilePath(testRoot, bootstrap);
 
   let root: string;
   let source: HomeSource;
@@ -239,11 +282,16 @@ export function resolveDataPaths(options: ResolveDataPathsOptions): ResolvedData
       source = "custom";
       pendingLocalStateFrom = boot.pendingLocalStateFrom;
     } else {
+      if (testRoot !== undefined) throw new TestProfileError();
       root = targetPath.join(options.homeDir, ".sokami");
       source = "default";
     }
   }
 
+  const electron = runtimeDirForHome(runtimeRoot, root, platform);
+  checkTestProfilePath(testRoot, root);
+  checkTestProfilePath(testRoot, electron);
+  if (pendingLocalStateFrom !== undefined) checkTestProfilePath(testRoot, pendingLocalStateFrom);
   return {
     paths: {
       root,
@@ -252,7 +300,7 @@ export function resolveDataPaths(options: ResolveDataPathsOptions): ResolvedData
       credentials: targetPath.join(root, "credentials"),
       logs: targetPath.join(root, "logs"),
       plugins: targetPath.join(root, "plugins"),
-      electron: runtimeDirForHome(runtimeRoot, root, platform),
+      electron,
       bootstrap,
       runtimeRoot,
       profilePatch: targetPath.join(root, "profile.patch.json"),

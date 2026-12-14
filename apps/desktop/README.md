@@ -155,6 +155,7 @@ Windows 的引导文件和 Electron 运行时直接使用绝对路径 `LOCALAPPD
 | 3 | 默认 | `path.join(os.homedir(), ".sokami")`，`source: "default"` |
 
 - 打包与否都认 `SOKAMI_HOME`。应用代码不认识任何本机开发约定目录；开发时由脚本设好 `SOKAMI_HOME`（[开发数据](../../docs/development.md#开发数据)）。
+- 桌面自动化可显式设置 `SOKAMI_TEST_ROOT`。此时启动拒绝回落到个人目录，检查引导文件、业务根目录、运行时和迁移目标归属。未设置时走上表的常规解析。该检查只约束这些路径，不隔离插件和外部工具。见[测试隔离](../../docs/testing.md#由脚本经调试协议操作应用)。
 - Electron 运行时目录放在 `%LOCALAPPDATA%\Sokami\runtime\<sha256(normalizedHome)[0..16]>`，与业务根目录分离。Windows 下计算哈希前先统一分隔符、去末尾斜杠并转小写。
 - 主进程创建根目录和 `logs/`。`data/`、`credentials/` 由 Host 的 `storage`、`credentials` 在第一次使用时创建，运行时目录由 Electron 创建。
 - 交给 Host 的三个路径是 `<根目录>/data`、`<根目录>/credentials`、`<根目录>/logs`（[进程消息](../host/README.md#进程消息)）。Host 和插件不自己推算根目录。

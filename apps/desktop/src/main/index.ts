@@ -34,11 +34,13 @@ import {
 import { createBrowserManager } from "./browser-manager.ts";
 import {
   BootstrapInvalidError,
+  checkTestProfilePath,
   completePendingLocalState,
   type DataPaths,
   HomeDirNotAbsoluteError,
   resolveDataPaths,
   runtimeDirForHome,
+  TestProfileError,
 } from "./data-root.ts";
 import { createExternalIdeController } from "./external-ide.ts";
 import { listSystemFonts } from "./fonts.ts";
@@ -140,6 +142,10 @@ function prepare(): { paths: DataPaths; log: ManagedMainLog } | undefined {
     paths = resolved.paths;
     pendingLocalStateFrom = resolved.pendingLocalStateFrom;
   } catch (error) {
+    if (error instanceof TestProfileError) {
+      fatal(text("error.testProfile"));
+      return undefined;
+    }
     if (error instanceof HomeDirNotAbsoluteError) {
       fatal(text("error.homeNotAbsolute", { value: error.value }));
       return undefined;
@@ -849,6 +855,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
     if (paths.source === "env") {
       throw new Error("sokami.home_change.env_controlled");
     }
+    checkTestProfilePath(process.env.SOKAMI_TEST_ROOT, change.target);
     const inspection = inspectTargetHome(paths.root, change.target, process.platform, installation);
     if (!inspection.ok) throw new Error(`sokami.home_change.invalid_target:${inspection.reason}`);
     if (change.mode === "migrate" && inspection.state !== "empty") {
@@ -884,6 +891,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
           windowState.stop();
           try {
             await host.stop();
+            checkTestProfilePath(process.env.SOKAMI_TEST_ROOT, inspection.target);
             if (change.mode === "migrate") {
               log.info("storage", "migrating home directory", { target: inspection.target });
               log.pause();

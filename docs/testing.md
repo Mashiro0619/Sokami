@@ -174,6 +174,10 @@ test("interrupted turn keeps the partial reply", () => {
 
 使用 Chromium 调试协议时，先载入[开发环境](development.md#环境脚本)，清除 `ELECTRON_RUN_AS_NODE`，将应用数据、Electron 用户配置、测试工程和输出文件都放在 `F:\work\sokami\<任务名>\`。只开放本机调试连接，不在用户默认数据上执行探针。
 
+- 启动桌面探针前，在 F 盘创建专用目录，设置 `SOKAMI_TEST_ROOT` 为它的绝对路径。将 `LOCALAPPDATA`、`APPDATA`、`TEMP`、`TMP` 和 `SOKAMI_HOME` 设为其中不同的子目录，确认子进程继承这些值。无界面 Host 显式传入隔离的 `homeDir`。
+- 迁移测试需要应用读取引导文件时，先在隔离的 `%LOCALAPPDATA%\Sokami\bootstrap.json` 写入指向测试源目录的 `home`，再在子进程环境中移除 `SOKAMI_HOME`，保留 `SOKAMI_TEST_ROOT`。仅改 `USERPROFILE` 无法保证 Electron 的主目录随之改变。
+- 启动前用 [resolveDataPaths](../apps/desktop/src/main/data-root.ts) 核对 `source` 为 `env` 或 `custom`，且业务目录、引导文件及运行时都在本次目录内。旧包可能不识别测试变量，不能省略核对。启动后先确认实际路径，再提交测试项目或凭据。路径无法确认就中止，禁止自动清理用户目录。
+
 - 同时检查实际渲染、控件命中、焦点、键盘与滚动。DOM 尺寸和截图各自只能说明一部分结果。
 - 先确认窗口是否可见、是否得到动画帧。最小化或被遮挡会影响时序。记录实际窗口、显示缩放和刷新率，以及是否使用离屏渲染或调整了后台节流。
 - 性能对照采用相同机型、数据量和场景。分开报告冷启动、热启动、并发和缓存命中。常规操作至少采样 30 次，列出中位数与 P95。

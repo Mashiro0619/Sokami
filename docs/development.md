@@ -143,7 +143,7 @@ python -I -X utf8 scripts/check-docs.py . "F:/work/sokami/<任务名>/check-docs
 - 应用自己认环境变量 `SOKAMI_HOME`（绝对路径，最高优先级）。设置了就用它作应用数据根目录并忽略 `%LOCALAPPDATA%\Sokami\bootstrap.json`；未设置时按 `bootstrap.json` 或默认 `~/.sokami` 解析。`F:\work\sokami\dev\` 这个本机约定不进应用代码：根 `package.json` 的 `dev` 与 `start` 都是 `node scripts/run-app.ts <dev|start>`。这个包装脚本解析 `--data`，算出目录，设好 `SOKAMI_HOME`，从子进程的环境里去掉 `ELECTRON_RUN_AS_NODE`，打印数据目录和日志目录，Electron 的可执行文件还没有取回时先取回它（[原因](#pnpm-install-之后没有-electron-的可执行文件)），再启动 `apps/desktop` 里对应的脚本。开发数据的上级目录取自环境变量 `SOKAMI_DEV_DATA_ROOT`，由[环境脚本](#环境脚本)设成 `F:\work\sokami\dev`；调用时已经设了 `SOKAMI_HOME` 而没有给 `--data` 的，原样使用它；两者都没有时脚本报错退出，不落到 `~/.sokami`。脚本是可擦除语法的 TypeScript，由 Node 直接运行，在 PowerShell 和 Git Bash 下相同，类型检查归 `tsconfig.host.json`；`--data` 的解析和目录的计算是纯函数，有测试。不能把 `--data` 直接交给 electron-vite：它拒绝不认识的选项（实测 `CACError: Unknown option`）。主进程怎样取这个值归 [apps/desktop](../apps/desktop/README.md)。
 - 首个公开版本之前，表结构变了可以直接删掉这个配置的数据库文件重来，不写兼容迁移。
 - 开发数据里有真实的 API Key 密文。密文绑定当前 Windows 用户，换机器不可用；不把这个目录复制到别处，不提交。
-- `pnpm start` 与 `pnpm dev` 用同一套开发数据。直接运行打包产物做检查时没有包装脚本：先把 `SOKAMI_HOME` 设成 F 盘的一个独立目录，不使用 `~/.sokami`，避免动到日常使用的数据。
+- `pnpm start` 与 `pnpm dev` 共用开发数据。直接运行打包产物时没有包装脚本，先按[测试隔离](testing.md#由脚本经调试协议操作应用)设置 `SOKAMI_TEST_ROOT` 和隔离路径。
 - 日志在数据目录的 `logs\` 下，格式见 [Host 的 logger 插件](../plugins/host/logger/README.md)。
 
 ## 一次改动

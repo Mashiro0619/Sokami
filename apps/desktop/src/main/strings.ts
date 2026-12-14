@@ -6,6 +6,8 @@ const zhCN = {
   "error.title": "Sokami 无法启动",
   "browser.processGone": "浏览器标签已停止运行。{reason}（{code}）。{hint}",
   "browser.installHint": "请检查当前程序目录是否允许沙箱应用读取和执行文件，也可使用 Windows 安装版。",
+  "error.testProfile":
+    "测试已停止。请在 SOKAMI_TEST_ROOT 指定的独立目录内配置数据目录和运行时路径。测试不能使用默认个人目录。",
   "error.homeNotAbsolute": "环境变量 SOKAMI_HOME 必须是绝对路径。当前的值：{value}",
   "error.bootstrapInvalid": "数据目录配置文件 bootstrap.json 无效：{path}（{reason}）",
   "error.dataDirUnusable": "无法创建或写入数据目录：{path}（{reason}）",
@@ -92,6 +94,8 @@ const enUS: Record<MainStringKey, string> = {
   "browser.processGone": "Browser tab stopped. {reason} ({code}).{hint}",
   "browser.installHint":
     " Check that the application folder allows sandboxed apps to read and run files, or try the Windows installer.",
+  "error.testProfile":
+    "Test stopped. Configure data and runtime paths under SOKAMI_TEST_ROOT. The default personal profile cannot be used for tests.",
   "error.homeNotAbsolute": "Environment variable SOKAMI_HOME must be an absolute path. Current value: {value}",
   "error.bootstrapInvalid": "Data directory config bootstrap.json is invalid: {path} ({reason})",
   "error.dataDirUnusable": "Cannot create or write to data directory: {path} ({reason})",
