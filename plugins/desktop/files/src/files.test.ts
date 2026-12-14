@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { newId, type ProjectId, type SessionId } from "@sokami/contracts";
-import { fenceLanguageForPath } from "./cm-languages.ts";
+import { fenceLanguageForPath, getCachedLanguageExtension, loadLanguageExtension } from "./cm-languages.ts";
 import { enUS } from "./locales/en-US.ts";
 import { aggregateDiagnosticBadges, createFilesStore, diagnosticMatchesPath, fileChangeKey } from "./store.ts";
 import { buildCodeSelectionQuote, editorTabKey, editorWorktree, workspaceScopeKey } from "./types.ts";
@@ -141,4 +141,12 @@ test("editor keys identify a worktree file independently of the borrowing sessio
   assert.equal(key, editorTabKey(project, "src/sample.ts", second, tree));
   assert.notEqual(key, editorTabKey(project, "src/sample.ts", first, newId("wkt")));
   assert.notEqual(key, editorTabKey(project, "src/sample.ts"));
+});
+
+test("language extension loader caches resolved grammars synchronously and deduplicates concurrent loads", async () => {
+  assert.deepEqual(getCachedLanguageExtension("README.unknown"), []);
+  const [first, second] = await Promise.all([loadLanguageExtension("src/a.ts"), loadLanguageExtension("src/b.mts")]);
+  assert.equal(first, second);
+  assert.equal(getCachedLanguageExtension("src/c.cts"), first);
+  assert.equal(await loadLanguageExtension("src/d.ts"), first);
 });

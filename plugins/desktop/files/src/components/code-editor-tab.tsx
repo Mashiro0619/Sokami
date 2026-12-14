@@ -5,7 +5,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirro
 import { bracketMatching, foldGutter, foldKeymap, indentOnInput, syntaxHighlighting } from "@codemirror/language";
 import { type Diagnostic, lintGutter, setDiagnostics } from "@codemirror/lint";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
-import { Compartment, EditorState } from "@codemirror/state";
+import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import {
   drawSelection,
   EditorView,
@@ -52,7 +52,12 @@ import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { prefersReducedMotion } from "@sokami/ui-desktop/lib/motion";
 import { AlertTriangle, ExternalLink, FileCode2, MessageSquareQuote, RefreshCw, Save } from "lucide-react";
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { fenceLanguageForPath, loadLanguageExtension, sokamiCodeMirrorTheme } from "../cm-languages.ts";
+import {
+  fenceLanguageForPath,
+  getCachedLanguageExtension,
+  loadLanguageExtension,
+  sokamiCodeMirrorTheme,
+} from "../cm-languages.ts";
 import { diagnosticMatchesPath, type FilesStore, fileChangeKey } from "../store.ts";
 import { editorWorktree, type FileDiagnosticItem, workspaceScopeKey } from "../types.ts";
 
@@ -60,6 +65,23 @@ import type { DocumentWrite, SaveConflict, WorkingCopies, WorkingCopy } from "..
 
 const noSubscribe = () => () => {};
 const emptySnapshot = () => 0;
+
+/** Stateless CodeMirror 6 extensions shared across all editor tabs so opening a tab skips rebuilding them. */
+const STATIC_EDITOR_EXTENSIONS: readonly Extension[] = [
+  lineNumbers(),
+  highlightActiveLineGutter(),
+  highlightSpecialChars(),
+  history(),
+  foldGutter(),
+  indentOnInput(),
+  bracketMatching(),
+  highlightActiveLine(),
+  highlightSelectionMatches(),
+  lintGutter(),
+  syntaxHighlighting(classHighlighter),
+  sokamiCodeMirrorTheme,
+  keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, ...foldKeymap, indentWithTab]),
+];
 
 export interface CodeEditorTabDeps {
   readonly store: FilesStore;
@@ -201,10 +223,16 @@ function CodeEditorTabView({
   const [reloadNonce, setReloadNonce] = useState(0);
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
-  const cachedState = useRef<{ copy: WorkingCopy; state: EditorState; scrollTop: number; scrollLeft: number } | null>(
-    null,
-  );
+  const cachedState = useRef<{
+    copy: WorkingCopy;
+    state: EditorState;
+    scrollTop: number;
+    scrollLeft: number;
+    langPath: string;
+    langLoaded: boolean;
+  } | null>(null);
   const langCompartmentRef = useRef(new Compartment());
+  const hadDiagnosticsRef = useRef(false);
   const saveFnRef = useRef<() => Promise<boolean>>(async () => false);
   const lastReload = useRef(reloadNonce);
   const fieldId = useId();
@@ -212,9 +240,13 @@ function CodeEditorTabView({
   current.current = copy;
   const updateTabRef = useRef(updateTab);
   updateTabRef.current = updateTab;
+  const reportedDirtyRef = useRef<boolean | null>(tab.dirty ?? null);
 
   useEffect(() => {
-    if (copy) updateTabRef.current({ dirty });
+    if (!copy) return;
+    if (reportedDirtyRef.current === dirty) return;
+    reportedDirtyRef.current = dirty;
+    updateTabRef.current({ dirty });
   }, [copy, dirty]);
 
   useEffect(
@@ -351,25 +383,16 @@ function CodeEditorTabView({
     const cached = cachedState.current;
     cachedState.current = null;
     const restore = cached?.copy === copy && cached.state.doc === copy.doc ? cached : null;
+    const cachedLang = getCachedLanguageExtension(relPath);
+    let langLoaded = restore ? restore.langPath === relPath && restore.langLoaded : cachedLang !== undefined;
     const editorState =
       restore?.state ??
       EditorState.create({
         doc: copy.doc,
         extensions: [
-          lineNumbers(),
-          highlightActiveLineGutter(),
-          highlightSpecialChars(),
-          history(),
-          foldGutter(),
+          ...STATIC_EDITOR_EXTENSIONS,
           drawSelection({ cursorBlinkRate: prefersReducedMotion() ? 0 : 1200 }),
-          indentOnInput(),
-          bracketMatching(),
-          highlightActiveLine(),
-          highlightSelectionMatches(),
-          lintGutter(),
-          syntaxHighlighting(classHighlighter),
-          sokamiCodeMirrorTheme,
-          langCompartment.of([]),
+          langCompartment.of(cachedLang ?? []),
           keymap.of([
             {
               key: "Mod-s",
@@ -378,11 +401,6 @@ function CodeEditorTabView({
                 return true;
               },
             },
-            ...defaultKeymap,
-            ...historyKeymap,
-            ...searchKeymap,
-            ...foldKeymap,
-            indentWithTab,
           ]),
           EditorView.updateListener.of((update) => {
             if (update.docChanged) copy.edit(update.state.doc);
@@ -404,16 +422,25 @@ function CodeEditorTabView({
       parent: hostRef.current,
     });
     viewRef.current = view;
+    hadDiagnosticsRef.current = false;
     if (restore) {
       view.scrollDOM.scrollTop = restore.scrollTop;
       view.scrollDOM.scrollLeft = restore.scrollLeft;
     }
 
     let cancelled = false;
-    void loadLanguageExtension(relPath).then((ext) => {
-      if (cancelled || viewRef.current !== view) return;
-      view.dispatch({ effects: langCompartment.reconfigure(ext) });
-    });
+    if (!langLoaded) {
+      if (cachedLang !== undefined) {
+        langLoaded = true;
+        view.dispatch({ effects: langCompartment.reconfigure(cachedLang) });
+      } else {
+        void loadLanguageExtension(relPath).then((ext) => {
+          if (cancelled || viewRef.current !== view) return;
+          langLoaded = true;
+          view.dispatch({ effects: langCompartment.reconfigure(ext) });
+        });
+      }
+    }
 
     return () => {
       cancelled = true;
@@ -422,6 +449,8 @@ function CodeEditorTabView({
         state: view.state,
         scrollTop: view.scrollDOM.scrollTop,
         scrollLeft: view.scrollDOM.scrollLeft,
+        langPath: relPath,
+        langLoaded,
       };
       view.destroy();
       viewRef.current = null;
@@ -464,7 +493,9 @@ function CodeEditorTabView({
     if (!isTextReady) return;
     const view = viewRef.current;
     if (view === null) return;
+    if (fileDiagnostics.length === 0 && !hadDiagnosticsRef.current) return;
     const mapped = mapDiagnosticsToCodeMirror(view.state.doc, fileDiagnostics);
+    hadDiagnosticsRef.current = mapped.length > 0;
     view.dispatch(setDiagnostics(view.state, mapped));
   }, [fileDiagnostics, isTextReady]);
 

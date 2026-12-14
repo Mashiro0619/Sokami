@@ -166,7 +166,21 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const scopeIdFor: PanelServiceContract["scopeIdFor"] = (projectId, sessionId) =>
     panelScopeId(projectId, sessionId, sessionId ? sessions.get(sessionId)?.worktree?.id : undefined);
   const layouts = new WindowLayouts();
-  ctx.effect(() => () => layouts.dispose());
+  ctx.effect(() => {
+    const flushLayouts = () => {
+      void layouts.flush().catch(() => {});
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flushLayouts();
+    };
+    window.addEventListener("pagehide", flushLayouts);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("pagehide", flushLayouts);
+      document.removeEventListener("visibilitychange", onVisibility);
+      layouts.dispose();
+    };
+  });
   const layoutError = (error: unknown) => {
     logger.warn("window layout persistence failed", { error });
     toast.error(i18n.t("panel.layoutUnavailable"), { id: "panel.persistence" });

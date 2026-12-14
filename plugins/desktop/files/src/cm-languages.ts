@@ -36,16 +36,54 @@ export function fenceLanguageForPath(relPath: string): string {
   return map[ext] ?? "";
 }
 
-/** Dynamically loads the matching CodeMirror 6 language support extension (no `@codemirror/language-data` bloat). */
-export async function loadLanguageExtension(relPath: string): Promise<Extension> {
-  const dot = relPath.lastIndexOf(".");
-  if (dot <= 0) return [];
-  const ext = relPath.slice(dot + 1).toLowerCase();
+type LanguageKey = "ts" | "tsx" | "js" | "jsx" | "json" | "md" | "css" | "html" | "py" | "rs";
 
+const resolvedLanguages = new Map<LanguageKey, Extension>();
+const inFlightLanguages = new Map<LanguageKey, Promise<Extension>>();
+
+function languageKeyForPath(relPath: string): LanguageKey | null {
+  const dot = relPath.lastIndexOf(".");
+  if (dot <= 0) return null;
+  const ext = relPath.slice(dot + 1).toLowerCase();
   switch (ext) {
     case "ts":
     case "mts":
-    case "cts": {
+    case "cts":
+      return "ts";
+    case "tsx":
+      return "tsx";
+    case "js":
+    case "mjs":
+    case "cjs":
+      return "js";
+    case "jsx":
+      return "jsx";
+    case "json":
+    case "jsonc":
+      return "json";
+    case "md":
+    case "mdx":
+      return "md";
+    case "css":
+    case "scss":
+      return "css";
+    case "html":
+    case "htm":
+    case "svg":
+    case "xml":
+      return "html";
+    case "py":
+      return "py";
+    case "rs":
+      return "rs";
+    default:
+      return null;
+  }
+}
+
+async function importLanguage(key: LanguageKey): Promise<Extension> {
+  switch (key) {
+    case "ts": {
       const { javascript } = await import("@codemirror/lang-javascript");
       return javascript({ typescript: true, jsx: false });
     }
@@ -53,9 +91,7 @@ export async function loadLanguageExtension(relPath: string): Promise<Extension>
       const { javascript } = await import("@codemirror/lang-javascript");
       return javascript({ typescript: true, jsx: true });
     }
-    case "js":
-    case "mjs":
-    case "cjs": {
+    case "js": {
       const { javascript } = await import("@codemirror/lang-javascript");
       return javascript({ typescript: false, jsx: false });
     }
@@ -63,25 +99,19 @@ export async function loadLanguageExtension(relPath: string): Promise<Extension>
       const { javascript } = await import("@codemirror/lang-javascript");
       return javascript({ typescript: false, jsx: true });
     }
-    case "json":
-    case "jsonc": {
+    case "json": {
       const { json } = await import("@codemirror/lang-json");
       return json();
     }
-    case "md":
-    case "mdx": {
+    case "md": {
       const { markdown } = await import("@codemirror/lang-markdown");
       return markdown();
     }
-    case "css":
-    case "scss": {
+    case "css": {
       const { css } = await import("@codemirror/lang-css");
       return css();
     }
-    case "html":
-    case "htm":
-    case "svg":
-    case "xml": {
+    case "html": {
       const { html } = await import("@codemirror/lang-html");
       return html();
     }
@@ -93,9 +123,38 @@ export async function loadLanguageExtension(relPath: string): Promise<Extension>
       const { rust } = await import("@codemirror/lang-rust");
       return rust();
     }
-    default:
-      return [];
   }
+}
+
+/**
+ * Synchronously returns a cached CodeMirror 6 language extension when already loaded (or `[]` for plain-text extensions).
+ * Returns `undefined` only when the dynamic language module has not been loaded yet.
+ */
+export function getCachedLanguageExtension(relPath: string): Extension | undefined {
+  const key = languageKeyForPath(relPath);
+  if (key === null) return [];
+  return resolvedLanguages.get(key);
+}
+
+/** Dynamically loads and caches the matching CodeMirror 6 language support extension (no `@codemirror/language-data` bloat). */
+export async function loadLanguageExtension(relPath: string): Promise<Extension> {
+  const key = languageKeyForPath(relPath);
+  if (key === null) return [];
+  const cached = resolvedLanguages.get(key);
+  if (cached !== undefined) return cached;
+  let pending = inFlightLanguages.get(key);
+  if (pending === undefined) {
+    pending = importLanguage(key)
+      .then((ext) => {
+        resolvedLanguages.set(key, ext);
+        return ext;
+      })
+      .finally(() => {
+        inFlightLanguages.delete(key);
+      });
+    inFlightLanguages.set(key, pending);
+  }
+  return pending;
 }
 
 /**

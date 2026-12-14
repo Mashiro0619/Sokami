@@ -30,11 +30,11 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { PanelShellProps } from "../entries.ts";
 import { usePanelSource } from "../source-hook.ts";
 import { NEW_TAB_KIND, panelTabId } from "../store.ts";
-import type { PanelIconName, PanelScope, PanelTab, StoredPanelKindDefinition } from "../types.ts";
+import type { PanelIconName, PanelScope, PanelTab, PanelTabPatch, StoredPanelKindDefinition } from "../types.ts";
 
 const TAB_WIDTH = 144;
 const PANEL_ICONS: Record<PanelIconName, LucideIcon> = {
@@ -156,6 +156,48 @@ function PanelLauncherHome({
     </div>
   );
 }
+
+interface PanelTabHostProps {
+  readonly tab: PanelTab;
+  readonly scope: PanelScope;
+  readonly isActive: boolean;
+  readonly def: StoredPanelKindDefinition;
+  readonly t: PanelShellProps["t"];
+  readonly onCloseTab: PanelShellProps["onCloseTab"];
+  readonly onUpdateTab: PanelShellProps["onUpdateTab"];
+}
+
+/** Isolates each mounted tab with stable `close`/`updateTab` callbacks so hidden tabs skip re-renders on tab switches. */
+const PanelTabHost = memo(
+  function PanelTabHostView({ tab, scope, isActive, def, t, onCloseTab, onUpdateTab }: PanelTabHostProps) {
+    const close = useCallback(() => onCloseTab(tab.kind, tab.key), [onCloseTab, tab.kind, tab.key]);
+    const updateTab = useCallback(
+      (patch: PanelTabPatch) => onUpdateTab(tab.kind, tab.key, patch),
+      [onUpdateTab, tab.kind, tab.key],
+    );
+    const TabComponent = def.component;
+    return (
+      <div className={cn("size-full overflow-hidden", !isActive && "hidden")}>
+        <TabComponent
+          tab={tab}
+          scope={scope}
+          active={isActive}
+          t={t}
+          close={close}
+          updateTab={updateTab}
+          useSource={usePanelSource}
+          deps={def.deps}
+        />
+      </div>
+    );
+  },
+  (prev, next) =>
+    !prev.isActive &&
+    !next.isActive &&
+    prev.tab === next.tab &&
+    prev.def === next.def &&
+    prev.scope.scopeId === next.scope.scopeId,
+);
 
 /** Renders the right workbench tab bar and keeps open tabs in the active scope mounted to preserve local UI state. */
 export function PanelShell({
@@ -508,9 +550,10 @@ export function PanelShell({
               const isActive = id === activeId;
               const isNewTab = tab.kind === NEW_TAB_KIND;
               const def = isNewTab ? undefined : kindMap.get(tab.kind);
-              return (
-                <div key={`${scope.scopeId}\0${id}`} className={cn("size-full overflow-hidden", !isActive && "hidden")}>
-                  {isNewTab ? (
+              const key = `${scope.scopeId}\0${id}`;
+              if (isNewTab) {
+                return (
+                  <div key={key} className={cn("size-full overflow-hidden", !isActive && "hidden")}>
                     <PanelLauncherHome
                       scope={scope}
                       tabs={tabs}
@@ -522,7 +565,12 @@ export function PanelShell({
                       canChooseProject={canChooseProject}
                       onChooseProject={onChooseProject}
                     />
-                  ) : def === undefined ? (
+                  </div>
+                );
+              }
+              if (def === undefined) {
+                return (
+                  <div key={key} className={cn("size-full overflow-hidden", !isActive && "hidden")}>
                     <div className="flex size-full items-center justify-center overflow-y-auto p-6">
                       <Empty>
                         <EmptyHeader>
@@ -536,19 +584,20 @@ export function PanelShell({
                         </EmptyContent>
                       </Empty>
                     </div>
-                  ) : (
-                    <def.component
-                      tab={tab}
-                      scope={scope}
-                      active={isActive}
-                      t={t}
-                      close={() => onCloseTab(tab.kind, tab.key)}
-                      updateTab={(patch) => onUpdateTab(tab.kind, tab.key, patch)}
-                      useSource={usePanelSource}
-                      deps={def.deps}
-                    />
-                  )}
-                </div>
+                  </div>
+                );
+              }
+              return (
+                <PanelTabHost
+                  key={key}
+                  tab={tab}
+                  scope={scope}
+                  isActive={isActive}
+                  def={def}
+                  t={t}
+                  onCloseTab={onCloseTab}
+                  onUpdateTab={onUpdateTab}
+                />
               );
             })}
           </TabsContent>

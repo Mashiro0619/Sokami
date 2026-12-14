@@ -363,3 +363,45 @@ test("worktree hydration merges old editor aliases and keeps the active document
   assert.equal(model.activeTabSource.getSnapshot()?.key, `${scopeId}\0src/index.ts`);
   assert.equal(model.activeTabSource.getSnapshot()?.params.sessionId, owner);
 });
+
+test("activating an existing tab and no-op updateTab patches keep tabsSource referentially stable", () => {
+  const model = createPanelModel();
+  model.setScope(SCOPE_A);
+  model.open({ kind: "files.editor", key: "a.ts", title: "a.ts" });
+  model.open({ kind: "files.editor", key: "b.ts", title: "b.ts" });
+
+  let tabsNotifications = 0;
+  let activeNotifications = 0;
+  const offTabs = model.tabsSource.subscribe(() => {
+    tabsNotifications += 1;
+  });
+  const offActive = model.activeTabSource.subscribe(() => {
+    activeNotifications += 1;
+  });
+
+  const beforeTabs = model.tabsSource.getSnapshot();
+  model.activate("files.editor", "a.ts");
+  assert.equal(model.activeTabSource.getSnapshot()?.key, "a.ts");
+  assert.equal(model.tabsSource.getSnapshot(), beforeTabs);
+  assert.equal(tabsNotifications, 0);
+  assert.equal(activeNotifications, 1);
+
+  // Re-opening an already open tab without changing params/title keeps tabsSource stable too.
+  model.open({ kind: "files.editor", key: "b.ts", title: "b.ts" });
+  assert.equal(model.activeTabSource.getSnapshot()?.key, "b.ts");
+  assert.equal(tabsNotifications, 0);
+  assert.equal(activeNotifications, 2);
+
+  // No-op dirty=false patch on a clean tab emits zero store notifications.
+  model.updateTab("files.editor", "b.ts", { dirty: false });
+  assert.equal(tabsNotifications, 0);
+
+  // Actual dirty transition updates tabsSource once; repeating dirty=true is a no-op.
+  model.updateTab("files.editor", "b.ts", { dirty: true });
+  assert.equal(tabsNotifications, 1);
+  model.updateTab("files.editor", "b.ts", { dirty: true });
+  assert.equal(tabsNotifications, 1);
+
+  offTabs();
+  offActive();
+});

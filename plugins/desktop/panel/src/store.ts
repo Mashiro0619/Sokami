@@ -105,11 +105,25 @@ export function createPanelModel(options: PanelModelOptions = {}): PanelModel {
     return group;
   };
 
+  const syncActiveTabOnly = (): void => {
+    const scopeId = scopeStore.getSnapshot().scopeId;
+    const group = groups.get(scopeId);
+    if (group === undefined || group.tabs.length === 0) {
+      activeTabStore.set(null);
+      return;
+    }
+    const active =
+      group.activeId === null
+        ? (group.tabs[0] ?? null)
+        : (group.tabs.find((tab) => panelTabId(tab.kind, tab.key) === group.activeId) ?? group.tabs[0] ?? null);
+    activeTabStore.set(active);
+  };
+
   const syncActiveScopeSources = (): void => {
     const scopeId = scopeStore.getSnapshot().scopeId;
     const group = groups.get(scopeId);
     if (group === undefined || group.tabs.length === 0) {
-      tabsStore.set([]);
+      if (tabsStore.getSnapshot().length > 0) tabsStore.set([]);
       activeTabStore.set(null);
       return;
     }
@@ -198,9 +212,14 @@ export function createPanelModel(options: PanelModelOptions = {}): PanelModel {
         : -1;
       let changedLayout = false;
 
+      const prevTabsMutated =
+        existingIndex < 0 ||
+        newTabIndex >= 0 ||
+        openOptions.params !== undefined ||
+        (openOptions.title !== undefined && openOptions.title !== group.tabs[existingIndex]?.title);
       if (existingIndex >= 0) {
         const existing = group.tabs[existingIndex];
-        if (existing !== undefined) {
+        if (existing !== undefined && prevTabsMutated) {
           const nextTab: PanelTab = {
             ...existing,
             ...(openOptions.params === undefined ? {} : { params: openOptions.params }),
@@ -231,7 +250,10 @@ export function createPanelModel(options: PanelModelOptions = {}): PanelModel {
         changedLayout = openOptions.kind !== NEW_TAB_KIND;
       }
 
-      if (scopeId === scopeStore.getSnapshot().scopeId) syncActiveScopeSources();
+      if (scopeId === scopeStore.getSnapshot().scopeId) {
+        if (prevTabsMutated) syncActiveScopeSources();
+        else syncActiveTabOnly();
+      }
       if (openOptions.reveal !== false) options.onReveal?.();
       if (changedLayout) emitLayout(scopeId);
     },
@@ -244,7 +266,7 @@ export function createPanelModel(options: PanelModelOptions = {}): PanelModel {
       if (!group.tabs.some((tab) => panelTabId(tab.kind, tab.key) === id)) return;
       if (group.activeId === id) return;
       group.activeId = id;
-      if (targetScope === scopeStore.getSnapshot().scopeId) syncActiveScopeSources();
+      if (targetScope === scopeStore.getSnapshot().scopeId) syncActiveTabOnly();
       emitLayout(targetScope);
     },
 
@@ -305,6 +327,17 @@ export function createPanelModel(options: PanelModelOptions = {}): PanelModel {
       if (idx === -1) return;
       const current = group.tabs[idx];
       if (current === undefined) return;
+      const nextTitle = patch.title === undefined ? current.title : patch.title;
+      const nextDirty = patch.dirty === undefined ? current.dirty : patch.dirty;
+      const nextBadge = patch.badge === undefined ? current.badge : patch.badge;
+      if (
+        nextTitle === current.title &&
+        Boolean(nextDirty) === Boolean(current.dirty) &&
+        nextBadge === current.badge &&
+        patch.params === undefined
+      ) {
+        return;
+      }
       const next: PanelTab = {
         ...current,
         ...(patch.title === undefined ? {} : { title: patch.title }),

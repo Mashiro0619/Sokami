@@ -89,7 +89,11 @@ export function normalizeWorktreeEditors(scopeId: string, layout: PersistedScope
 export class WindowLayouts {
   private readonly release = Promise.withResolvers<void>();
   private readonly pending = new Set<Promise<void>>();
+  private readonly queued = new Map<string, PersistedScopeLayout | null>();
   private readonly ready: Promise<{ db: IDBDatabase; slot: number }>;
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  private flushDeferred: PromiseWithResolvers<void> | null = null;
+  private disposed = false;
 
   constructor() {
     this.ready = this.connect();
@@ -135,18 +139,58 @@ export class WindowLayouts {
     }
     return out;
   }
-  save(id: string, layout: PersistedScopeLayout | null) {
-    const task = this.ready.then(async ({ db, slot }) => {
-      const tx = db.transaction("scopes", "readwrite");
-      const store = tx.objectStore("scopes");
-      if (layout) store.put({ id, layout }, [slot, id]);
-      else store.delete([slot, id]);
-      await completed(tx);
-    });
+  private flushQueued(): Promise<void> {
+    if (this.flushTimer !== null) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    const deferred = this.flushDeferred;
+    this.flushDeferred = null;
+    if (this.queued.size === 0) {
+      deferred?.resolve();
+      return Promise.resolve();
+    }
+    const batch = [...this.queued.entries()];
+    this.queued.clear();
+    const task = this.ready
+      .then(async ({ db, slot }) => {
+        const tx = db.transaction("scopes", "readwrite");
+        const store = tx.objectStore("scopes");
+        for (const [id, layout] of batch) {
+          if (layout) store.put({ id, layout }, [slot, id]);
+          else store.delete([slot, id]);
+        }
+        await completed(tx);
+      })
+      .then(
+        () => deferred?.resolve(),
+        (error) => {
+          deferred?.reject(error);
+          throw error;
+        },
+      );
     this.pending.add(task);
     return task.finally(() => this.pending.delete(task));
   }
+  save(id: string, layout: PersistedScopeLayout | null) {
+    this.queued.set(id, layout);
+    if (this.disposed) return this.flushQueued();
+    if (this.flushDeferred === null) {
+      this.flushDeferred = Promise.withResolvers<void>();
+    }
+    if (this.flushTimer === null) {
+      this.flushTimer = setTimeout(() => {
+        void this.flushQueued().catch(() => {});
+      }, 100);
+    }
+    return this.flushDeferred.promise;
+  }
+  flush(): Promise<void> {
+    return this.flushQueued();
+  }
   dispose() {
+    this.disposed = true;
+    void this.flushQueued().catch(() => {});
     void Promise.allSettled(this.pending).then(() => {
       void this.ready.then(({ db }) => db.close()).catch(() => {});
       this.release.resolve();
