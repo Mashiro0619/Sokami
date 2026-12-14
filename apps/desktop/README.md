@@ -393,13 +393,7 @@ Host 意外退出（不是主进程结束它的）时：记 `error`（`host exit
 
 主进程是[平台连接](../../docs/subsystems/protocol.md#平台连接)的平台一端，代码在 `src/main/platform.ts`。它用 `@sokami/rpc/node` 的 `createConnection(portTransport(port2), { onRequest, onNotification })` 在留下的那个端口上建立连接，消息的类型 `import type` 自 [`@sokami/host-platform/protocol`](../../plugins/host/platform/README.md#协议)。平台连接没有握手。
 
-| 消息 | 参数的校验 | 主进程做什么 | 失败 |
-|---|---|---|---|
-| 请求 `platform/plugin/compile` | 校验清单标识及入口绝对路径 | 用 `utilityProcess.fork` 启动 `plugin-compiler.js`，复用[无界面入口的编译协调器](../host/src/plugin-compiler.ts) | 取消、超时、异常退出或缺少产物均返回失败 |
-| 请求 `platform/credential/encrypt` | `z.strictObject`：`plaintext` 是 1–65536 个字符的字符串 | `safeStorage.encryptStringAsync(plaintext)`，结果转成 base64，返回 `{ ciphertext }` | 加密不可用或调用抛错：`-32000`，`data.code` 是 `platform.encryption_unavailable` |
-| 请求 `platform/credential/decrypt` | `z.strictObject`：`ciphertext` 是 1–1048576 个字符的 base64 字符串 | 解出字节，`safeStorage.decryptStringAsync(buffer)`，返回 `{ plaintext: result, reencrypt: shouldReEncrypt }` | 加密不可用：`platform.encryption_unavailable`；解不开：`platform.decrypt_failed` |
-| 通知 `host/startFailed` | 按 `StartFailure` 的形状校验 | 见[结束与重新启动](#结束与重新启动) | 通不过校验时记 `error`，按没有 `failure` 的启动失败处理：照样结束这个 Host |
-| 请求 `host/shutdown`（主进程发出） | — | 见[结束与重新启动](#结束与重新启动) | — |
+[平台消息表](../../plugins/host/platform/README.md#协议)列出请求、通知和时限。主进程经 `utilityProcess.fork` 启动一次性 `plugin-compiler.js`，与无界面入口共用[编译协调器](../host/src/plugin-compiler.ts)。内置浏览器和窗口标识由主进程提供，凭据调用由 `safeStorage` 完成。
 
 - 两个凭据请求都先校验参数，再调用 `safeStorage.isAsyncEncryptionAvailable()`，为假（或它自己抛错）时返回 `platform.encryption_unavailable`。`safeStorage` 经 `createHostSupervisor` 的 `crypto` 选项传入，类型是 `CredentialCrypto`（用到的三个方法），测试传假的。
 - 返回给 Host 的凭据错误只有固定的一句英文和 `data.code`，不带 `safeStorage` 抛出的原文。

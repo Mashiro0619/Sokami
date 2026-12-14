@@ -253,19 +253,13 @@ GUI 连接上的消息方向：
 
 桌面主进程和无界面 Node 入口各自实现 Host 的私有平台连接。Android 远程端通过客户端协议使用 Host，本机后端不启动这条连接。字段见 [`platform` 的 README](../../plugins/host/platform/README.md)。
 
-| 方向 | 消息 | 作用 |
-|---|---|---|
-| Host → 平台 | 请求 `platform/plugin/compile` | 按清单在独立进程编译可信插件，返回双端产物或失败原因。只有 Host 能发布修订 |
-| Host → 平台 | 请求 `platform/credential/encrypt` | 把明文加密成密文。平台不保存任何东西 |
-| Host → 平台 | 请求 `platform/credential/decrypt` | 把密文解密成明文 |
-| Host → 平台 | 通知 `host/startFailed` | Host 的装配以失败告终，载荷是失败报告：哪个插件启动失败、错误是什么，哪些插件停在等待、各缺什么服务。平台收到后按退出的流程发 `host/shutdown` |
-| 平台 → Host | 请求 `host/shutdown` | 要求 Host 收尾并准备退出 |
+[平台消息表](../../plugins/host/platform/README.md#协议)列出本连接上的全部请求、通知、超时和失败行为。
 
 - 数据目录、凭据目录、日志目录的路径不经平台连接取得：它们和应用版本、用户补丁一起，在平台启动 Host 时作为启动参数交给 Host 入口，Host 插件经 `ctx.platform.paths()` 读到。启动参数的字段与交付方式见 [apps/host](../../apps/host/README.md)。
 - 平台加解密不落盘。密文文件由 Host 的 `credentials` 插件读写（[存储](storage.md#凭据)）。Windows 上加解密用 Electron 的 `safeStorage`。
 - 明文和密文在消息里都是字符串，密文用 base64。平台的加密不可用时两个方法返回错误，Host 不退化成明文保存。
 - 平台不调用 Host 的业务方法，Host 也不经平台连接替 GUI 办事。
-- 应用退出时平台发 `host/shutdown`。Host 收到后：新的 GUI 请求一律返回 `protocol.shutting_down`；入口按挂载的逆序卸载各插件，每个插件在自己的清理函数里完成收尾（运行中的轮次结束并落库，数据库做检查点后关闭）；然后才回应。平台收到回应后结束 Host 进程。回应之前不结束它；等待的上限见 [apps/desktop](../../apps/desktop/README.md)。
+- 收到 `host/shutdown` 后，Host 拒绝新业务请求，按挂载逆序卸载插件。桌面主进程和无界面入口各自处理失败、超时和连接断开，详见[退出](../../plugins/host/platform/README.md#退出)。
 - 平台连接的错误沿用[错误](#错误)一节的形式。
 
 ### 需要窗口的系统能力不走平台连接

@@ -232,7 +232,7 @@ const { result, mounted } = await assemble(ctx, [...fixed, ...resolveProfile(hos
 ## 限制与后续
 
 - 一个 Host 进程只装配一次。装配失败后不重试，Host 退出后也不自己重启：监管 Host 的是主进程（[Host 进程](../desktop/README.md#host-进程)）。
-- Host 插件只在退出时卸载，没有运行期的装卸。`sessions` 因此可以在清理函数里以 `host_shutdown` 结束轮次；支持运行期装卸时要先区分卸载的原因。
+- 第一方插件随 Host 启动和退出。受信任的外部插件可在运行时启停、重载和卸载，详见[插件管理器](../../plugins/host/plugin-manager/README.md#热重载与恢复)。
 - 清单是静态 `import` 的，增删第一方插件要重新构建（[组合的限制](../../profiles/README.md#限制与后续)）。
 - 入口的收尾和 `rpc` 关闭连接的记录不落盘（[`logger` 的限制](../../plugins/host/logger/README.md#限制与后续)）。
 
