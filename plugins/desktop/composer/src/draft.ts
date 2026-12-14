@@ -5,7 +5,7 @@ import type { MethodName, ParamsOf, ResultOf, SessionId } from "@sokami/contract
 import type { Target } from "@sokami/desktop-sessions";
 import { businessCode } from "@sokami/rpc";
 import { isDisconnected, isPlaceGone } from "./errors.ts";
-import { type ComposerViewStore, type PlaceKey, placeKey, sameAttachments, sameQuotes } from "./view-store.ts";
+import { type ComposerViewStore, draftChanged, type PlaceKey, placeKey } from "./view-store.ts";
 
 /** How long the text has to rest before it is saved. */
 export const DRAFT_DEBOUNCE_MS = 500;
@@ -37,8 +37,8 @@ export interface Drafts {
   saveAll(): void;
   /** A send takes the text over: nothing that was scheduled is sent any more. */
   cancel(target: Target): void;
-  /** Connected (again): unsaved drafts are sent, and a draft that could not be loaded is loaded. */
-  connected(current: Target | null): void;
+  /** Called once per connection with all visible panes. */
+  connected(...visible: Target[]): void;
   /** The session was deleted: its draft is gone with it. */
   sessionRemoved(sessionId: SessionId): void;
   /** Stops every timer. */
@@ -53,6 +53,7 @@ export function createDrafts(options: DraftsOptions): Drafts {
   const loading = new Set<PlaceKey>();
   const pending = new Map<PlaceKey, number>();
   let disposed = false;
+  let connection = 0;
 
   const place = (key: PlaceKey) => store.getSnapshot().places[key];
   const keys = (): PlaceKey[] => Object.keys(store.getSnapshot().places) as PlaceKey[];
@@ -70,22 +71,14 @@ export function createDrafts(options: DraftsOptions): Drafts {
     const snapshot = store.getSnapshot();
     const state = snapshot.places[key];
     if (disposed || state === undefined) return;
+    // An in-flight write rechecks the input on completion. A send owns the draft until it is over.
+    if (state.saving || state.sending || state.conflict || !state.loaded || !draftChanged(snapshot, key)) return;
     const attachments = snapshot.attachmentsByPlace[key] ?? [];
     const savedAttachments = snapshot.savedAttachmentsByPlace[key] ?? [];
-    const sameAtts = sameAttachments(attachments, savedAttachments);
     const quotes = snapshot.quotesByPlace[key] ?? [];
     const savedQuotes = snapshot.savedQuotesByPlace[key] ?? [];
-    // A request under way looks again when it returns: the Host ends up with the latest text. A send owns
-    // the text until it is over. Before the draft has arrived there is nothing to compare with.
-    if (
-      state.saving ||
-      state.sending ||
-      state.conflict ||
-      !state.loaded ||
-      (state.text === state.saved && sameAtts && sameQuotes(quotes, savedQuotes))
-    )
-      return;
     const text = state.text;
+    const owner = connection;
     actions.setSaving(key, true);
     const params =
       attachments.length > 0 || savedAttachments.length > 0
@@ -97,7 +90,7 @@ export function createDrafts(options: DraftsOptions): Drafts {
       ...(quotes.length || savedQuotes.length ? { quotes: [...quotes] } : {}),
     }).then(
       ({ revision }) => {
-        if (disposed || !place(key)) return;
+        if (disposed || owner !== connection || !place(key)) return;
         actions.saved(key, text, revision);
         actions.attachmentsSaved(key, attachments);
         actions.quotesSaved(key, quotes);
@@ -108,7 +101,8 @@ export function createDrafts(options: DraftsOptions): Drafts {
         }
       },
       (error: unknown) => {
-        actions.setSaving(key, false);
+        if (disposed || owner !== connection || !place(key)) return;
+        actions.setSaving(key, false, isDisconnected(error));
         if (businessCode(error) === "draft.conflict") {
           load(state.target, true);
         } else if (isPlaceGone(error)) {
@@ -126,11 +120,13 @@ export function createDrafts(options: DraftsOptions): Drafts {
     const key = placeKey(target);
     const state = place(key);
     if (disposed || !state || (!refresh && state.loaded) || loading.has(key)) return;
+    const owner = connection;
     loading.add(key);
     request("draft/get", { target }).then(
       (record) => {
+        if (disposed || owner !== connection) return;
         loading.delete(key);
-        if (disposed || !place(key)) return;
+        if (!place(key)) return;
         if ((pending.get(key) ?? 0) > record.revision) {
           load(target, true);
           return;
@@ -144,6 +140,7 @@ export function createDrafts(options: DraftsOptions): Drafts {
         save(key);
       },
       (error: unknown) => {
+        if (disposed || owner !== connection) return;
         loading.delete(key);
         if (!isDisconnected(error)) options.logWarn("draft load failed", { target, error });
       },
@@ -190,7 +187,9 @@ export function createDrafts(options: DraftsOptions): Drafts {
 
     save(target) {
       const key = placeKey(target);
-      if ((pending.get(key) ?? 0) > (place(key)?.revision ?? 0)) load(target, true);
+      const here = place(key);
+      const revision = pending.get(key);
+      if (here && revision !== undefined && (!here.loaded || revision > here.revision)) load(target, true);
       else save(key);
     },
 
@@ -202,15 +201,29 @@ export function createDrafts(options: DraftsOptions): Drafts {
       unschedule(placeKey(target));
     },
 
-    connected(current) {
+    connected(...visible) {
+      if (disposed) return;
+      connection++;
+      loading.clear();
+      pending.clear();
+      const shown = new Set(visible.map(placeKey));
+      for (const target of visible) actions.ensure(target);
+      actions.invalidateDraftConnection();
+      const snapshot = store.getSnapshot();
       for (const key of keys()) {
         const state = place(key);
-        if (state && !state.loaded) load(state.target);
-        else save(key);
+        if (!state) continue;
+        // A write that lost its acknowledgement may have committed. Compare before retrying.
+        if (
+          state.conflict ||
+          (!state.loaded && (state.writeUnconfirmed || shown.has(key) || draftChanged(snapshot, key)))
+        ) {
+          load(state.target, true);
+        } else if (state.loaded) {
+          save(key);
+          if (shown.has(key) && state.target.kind === "session" && !place(key)?.saving) load(state.target, true);
+        }
       }
-      if (current === null) return;
-      actions.ensure(current);
-      if (!place(placeKey(current))?.saving) load(current, current.kind === "session");
     },
 
     sessionRemoved(sessionId) {

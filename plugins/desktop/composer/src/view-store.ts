@@ -87,6 +87,8 @@ export interface PlaceState {
   readonly loaded: boolean;
   /** A `draft/set` is under way. */
   readonly saving: boolean;
+  /** A lost write may have changed the Host even if the user reverted to the old local baseline. */
+  readonly writeUnconfirmed: boolean;
   /** A send is under way: the text area is read-only. */
   readonly sending: boolean;
   readonly staging?: readonly PendingAttachment[];
@@ -113,6 +115,16 @@ export interface ComposerViewState {
   readonly queues: Readonly<Partial<Record<SessionId, readonly QueuedMessage[]>>>;
 }
 
+export function draftChanged(state: ComposerViewState, key: PlaceKey): boolean {
+  const draft = state.places[key];
+  return (
+    !!draft &&
+    (draft.text !== draft.saved ||
+      !sameAttachments(state.attachmentsByPlace[key] ?? [], state.savedAttachmentsByPlace[key] ?? []) ||
+      !sameQuotes(state.quotesByPlace[key] ?? [], state.savedQuotesByPlace[key] ?? []))
+  );
+}
+
 function fresh(target: Target): PlaceState {
   return {
     target,
@@ -122,6 +134,7 @@ function fresh(target: Target): PlaceState {
     conflict: null,
     loaded: false,
     saving: false,
+    writeUnconfirmed: false,
     sending: false,
     stopping: null,
     error: null,
@@ -209,6 +222,31 @@ export function createComposerViewStore() {
       },
       setText: (state, key: PlaceKey, text: string) =>
         withPlace(state, key, (place) => (place.text === text ? place : { ...place, text })),
+      invalidateDraftConnection: (state) => {
+        let places: Partial<Record<PlaceKey, PlaceState>> | undefined;
+        for (const key of Object.keys(state.places) as PlaceKey[]) {
+          const place = state.places[key];
+          if (!place) continue;
+          // Clean cached sessions can miss updates while disconnected. Invalidate in
+          // one store change, retaining their baseline for edits made during refresh.
+          if (
+            place.saving ||
+            ((place.target.kind === "session" || place.writeUnconfirmed) &&
+              place.loaded &&
+              !place.sending &&
+              !draftChanged(state, key))
+          ) {
+            places ??= { ...state.places };
+            places[key] = {
+              ...place,
+              saving: false,
+              loaded: false,
+              writeUnconfirmed: place.writeUnconfirmed || place.saving,
+            };
+          }
+        }
+        return places ? { ...state, places } : state;
+      },
       reconcileDraft: (state, key: PlaceKey, record: DraftRecord, choice?: "local" | "remote") => {
         const place = state.places[key];
         if (!place || record.revision < place.revision) return state;
@@ -216,17 +254,14 @@ export function createComposerViewStore() {
         const remote = record.attachments ?? [];
         const quotes = state.quotesByPlace[key] ?? [];
         const incoming = record.quotes ?? [];
-        const dirty =
-          !sameQuotes(quotes, state.savedQuotesByPlace[key] ?? []) ||
-          place.text !== place.saved ||
-          !sameAttachments(local, state.savedAttachmentsByPlace[key] ?? []);
+        const dirty = place.writeUnconfirmed || draftChanged(state, key);
         const different =
           !sameQuotes(quotes, incoming) || place.text !== record.text || !sameAttachments(local, remote);
         const conflict =
           !choice &&
           dirty &&
           different &&
-          (place.loaded
+          (place.loaded || place.writeUnconfirmed || place.revision > 0
             ? record.revision !== place.revision
             : !!record.text || remote.length > 0 || incoming.length > 0);
         if (conflict) return withPlace(state, key, (prev) => ({ ...prev, loaded: true, conflict: record }));
@@ -240,6 +275,7 @@ export function createComposerViewStore() {
               text: useRemote ? record.text : place.text,
               loaded: true,
               saved: record.text,
+              writeUnconfirmed: false,
               revision: record.revision,
               conflict: null,
             },
@@ -250,14 +286,20 @@ export function createComposerViewStore() {
           savedQuotesByPlace: { ...state.savedQuotesByPlace, [key]: incoming },
         };
       },
-      setSaving: (state, key: PlaceKey, saving: boolean) =>
-        withPlace(state, key, (place) => (place.saving === saving ? place : { ...place, saving })),
+      setSaving: (state, key: PlaceKey, saving: boolean, lostReply = false) =>
+        withPlace(state, key, (place) => {
+          const writeUnconfirmed = place.writeUnconfirmed || lostReply;
+          return place.saving === saving && place.writeUnconfirmed === writeUnconfirmed
+            ? place
+            : { ...place, saving, writeUnconfirmed };
+        }),
       /** A `draft/set` was accepted: the Host has this text now. */
       saved: (state, key: PlaceKey, text: string, revision?: number) =>
         withPlace(state, key, (place) => ({
           ...place,
           revision: revision ?? place.revision,
           saving: false,
+          writeUnconfirmed: false,
           saved: text,
         })),
       addAttachment: (state, key: PlaceKey, attachment: UserAttachment) => {

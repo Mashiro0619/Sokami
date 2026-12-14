@@ -1143,6 +1143,125 @@ test("connecting again reads the draft of the current place when it could not be
   assert.equal(h.pending.length, 0);
 });
 
+test("reconnect invalidates a hidden session without reading every cached draft or sending stale text", async () => {
+  const h = setup();
+  const a = sessionState(newId("ses"));
+  const b = sessionState(newId("ses"));
+  const hidden = a.current;
+  const shown = b.current;
+  assert.ok(hidden && shown);
+  await h.enter(a, "previous");
+  await h.enter(b);
+  h.drafts.connected(shown);
+  assert.equal(h.pending.length, 1);
+  const foreground = h.take("draft/get");
+  assert.deepEqual(foreground.params, { target: shown });
+  foreground.resolve({ revision: 0, text: "" });
+  await h.settle();
+  h.go(a);
+  assert.equal(h.flow.sendEnabled(), false, "the previous connection's text is not ready for sending");
+  const reload = h.take("draft/get");
+  assert.deepEqual(reload.params, { target: hidden });
+  const quote = { id: "q", kind: "diff-comment", label: "Review", markdown: "new note" };
+  const file = { resourceId: newId("res"), kind: "file", filename: "app.ts", mimeType: "text/plain", sizeBytes: 6 };
+  reload.resolve({ revision: 2, text: "on another device", attachments: [file], quotes: [quote] });
+  await h.settle();
+  assert.equal(h.placeOf(hidden)?.text, "on another device");
+  assert.deepEqual(h.store.getSnapshot().attachmentsByPlace[placeKey(hidden)], [file]);
+  assert.deepEqual(h.store.getSnapshot().quotesByPlace[placeKey(hidden)], [quote]);
+  assert.equal(h.flow.sendEnabled(), true);
+});
+
+test("reconnect supersedes the pending initial read, including a late disconnect", async () => {
+  const h = setup();
+  const sessionId = newId("ses");
+  const target: Target = { kind: "session", sessionId };
+  h.go(sessionState(sessionId));
+  const before = h.take("draft/get");
+  h.drafts.connected(target);
+  const current = h.take("draft/get");
+  before.reject(disconnected());
+  await h.settle();
+  h.drafts.updated(sessionId, 7);
+  assert.equal(h.pending.length, 0, "a late callback must not free the new read");
+  current.resolve({ text: "server", revision: 7 });
+  await h.settle();
+  assert.equal(h.placeOf(target)?.text, "server");
+});
+
+test("a write from the old connection cannot undo a resolved conflict or drop a current draft", async () => {
+  for (const late of ["accepted", "gone"]) {
+    const h = setup();
+    const sessionId = newId("ses");
+    const target: Target = { kind: "session", sessionId };
+    await h.enter(sessionState(sessionId));
+    h.type("mine");
+    h.drafts.save(target);
+    const old = h.take("draft/set");
+    h.drafts.connected(target);
+    h.take("draft/get").resolve({ text: "new content", revision: 5 });
+    await h.settle();
+    assert.equal(h.placeOf(target)?.conflict?.revision, 5);
+    h.drafts.resolve(target, "remote");
+    if (late === "accepted") old.resolve({ revision: 1 });
+    else old.reject(failure("session.not_found"));
+    await h.settle();
+    assert.equal(h.placeOf(target)?.text, "new content");
+    assert.equal(h.placeOf(target)?.saved, "new content");
+    assert.equal(h.placeOf(target)?.revision, 5);
+    assert.equal(h.pending.length, 0);
+  }
+});
+
+test("a lost write cannot replace the user's edit back to the last saved value", async () => {
+  for (const disconnectedEarly of [true, false]) {
+    const h = setup();
+    const sessionId = newId("ses");
+    const target: Target = { kind: "session", sessionId };
+    h.go(sessionState(sessionId));
+    h.take("draft/get").resolve({ revision: 3, text: "original" });
+    await h.settle();
+    h.type("transient");
+    h.drafts.save(target);
+    const write = h.take("draft/set");
+    h.type("original");
+    if (disconnectedEarly) {
+      write.reject(disconnected());
+      await h.settle();
+    }
+    h.drafts.connected(target);
+    h.take("draft/get").resolve({ revision: 4, text: "transient" });
+    await h.settle();
+    assert.equal(h.placeOf(target)?.text, "original");
+    assert.equal(h.placeOf(target)?.conflict?.text, "transient");
+    h.drafts.resolve(target, "local");
+    const retry = h.take("draft/set");
+    assert.deepEqual(retry.params, { target, text: "original", expectedRevision: 4 });
+    retry.resolve({ revision: 5 });
+    await h.settle();
+    h.drafts.dispose();
+  }
+});
+
+test("a reconnect reads each visible draft once, and preserves an offline change at its confirmed revision", async () => {
+  const h = setup();
+  const a: Target = { kind: "session", sessionId: newId("ses") };
+  const b: Target = { kind: "session", sessionId: newId("ses") };
+  h.go(sessionState(a.sessionId));
+  h.take("draft/get").resolve({ revision: 7, text: "base" });
+  await h.settle();
+  h.drafts.connected(a, b, a);
+  assert.equal(h.pending.length, 2);
+  h.type("new");
+  h.take("draft/get").resolve({ revision: 7, text: "base" });
+  h.take("draft/get").resolve({ revision: 5, text: "in another pane" });
+  await h.settle();
+  assert.equal(h.placeOf(a)?.conflict, null);
+  assert.equal(h.placeOf(b)?.text, "in another pane");
+  assert.deepEqual(h.take("draft/set").params, { target: a, text: "new", expectedRevision: 7 });
+  h.drafts.dispose();
+});
+
 test("new-session drafts stay within their projects", async () => {
   const a: ProjectId = newId("prj");
   const b: ProjectId = newId("prj");

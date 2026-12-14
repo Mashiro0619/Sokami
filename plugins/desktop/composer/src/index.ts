@@ -588,12 +588,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     const visible = [panes.primary.target, panes.secondary?.target ?? null, panes.aside?.target ?? null].filter(
       (t): t is Target => t !== null,
     );
-    if (visible.length === 0) {
-      drafts.connected(null);
-      return;
-    }
+    drafts.connected(...visible);
     for (const target of visible) {
-      drafts.connected(target);
       if (target.kind === "session") void flow.refreshQueue(target.sessionId);
     }
   });
