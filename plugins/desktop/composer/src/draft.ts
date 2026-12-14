@@ -52,11 +52,17 @@ export function createDrafts(options: DraftsOptions): Drafts {
   const timers = new Map<PlaceKey, Timer>();
   const loading = new Set<PlaceKey>();
   const pending = new Map<PlaceKey, number>();
+  /** Places invalidated on reconnect that have not been loaded yet on this connection. */
+  const deferred = new Set<PlaceKey>();
+  const writes = new Map<PlaceKey, number>();
   let disposed = false;
   let connection = 0;
+  let writeSeq = 0;
 
   const place = (key: PlaceKey) => store.getSnapshot().places[key];
   const keys = (): PlaceKey[] => Object.keys(store.getSnapshot().places) as PlaceKey[];
+  const knownRevision = (state: { revision: number; conflict: { revision: number } | null }) =>
+    Math.max(state.revision, state.conflict?.revision ?? 0);
 
   const unschedule = (key: PlaceKey): void => {
     const timer = timers.get(key);
@@ -72,13 +78,20 @@ export function createDrafts(options: DraftsOptions): Drafts {
     const state = snapshot.places[key];
     if (disposed || state === undefined) return;
     // An in-flight write rechecks the input on completion. A send owns the draft until it is over.
-    if (state.saving || state.sending || state.conflict || !state.loaded || !draftChanged(snapshot, key)) return;
+    if (state.saving || state.sending || state.conflict || loading.has(key) || !draftChanged(snapshot, key)) return;
+    if (!state.loaded) {
+      // A hidden place invalidated on reconnect loads once when edited or cleared; a failed initial read does not loop.
+      if (deferred.has(key)) load(state.target, true);
+      return;
+    }
     const attachments = snapshot.attachmentsByPlace[key] ?? [];
     const savedAttachments = snapshot.savedAttachmentsByPlace[key] ?? [];
     const quotes = snapshot.quotesByPlace[key] ?? [];
     const savedQuotes = snapshot.savedQuotesByPlace[key] ?? [];
     const text = state.text;
     const owner = connection;
+    const token = ++writeSeq;
+    writes.set(key, token);
     actions.setSaving(key, true);
     const params =
       attachments.length > 0 || savedAttachments.length > 0
@@ -90,27 +103,33 @@ export function createDrafts(options: DraftsOptions): Drafts {
       ...(quotes.length || savedQuotes.length ? { quotes: [...quotes] } : {}),
     }).then(
       ({ revision }) => {
-        if (disposed || owner !== connection || !place(key)) return;
-        actions.saved(key, text, revision);
-        actions.attachmentsSaved(key, attachments);
-        actions.quotesSaved(key, quotes);
-        if ((pending.get(key) ?? 0) > revision) load(state.target, true);
-        else {
+        if (disposed || owner !== connection || writes.get(key) !== token || !place(key)?.saving) return;
+        writes.delete(key);
+        actions.saved(key, text, revision, attachments, quotes);
+        if ((pending.get(key) ?? 0) > revision) {
+          if (!place(key)?.sending) load(state.target, true);
+        } else {
           pending.delete(key);
           save(key);
         }
       },
       (error: unknown) => {
-        if (disposed || owner !== connection || !place(key)) return;
+        if (disposed || owner !== connection || writes.get(key) !== token || !place(key)?.saving) return;
+        writes.delete(key);
         actions.setSaving(key, false, isDisconnected(error));
         if (businessCode(error) === "draft.conflict") {
           load(state.target, true);
         } else if (isPlaceGone(error)) {
           // The session was deleted or the project removed: there is no place to save to any more.
+          loading.delete(key);
+          pending.delete(key);
+          deferred.delete(key);
           actions.drop(key);
         } else if (!isDisconnected(error)) {
           // The text stays in memory; the next change or leaving the place tries again.
           options.logWarn("draft save failed", { target: state.target, error });
+          const current = place(key);
+          if (current && !current.sending && (pending.get(key) ?? 0) > knownRevision(current)) load(state.target, true);
         }
       },
     );
@@ -120,6 +139,7 @@ export function createDrafts(options: DraftsOptions): Drafts {
     const key = placeKey(target);
     const state = place(key);
     if (disposed || !state || (!refresh && state.loaded) || loading.has(key)) return;
+    deferred.delete(key);
     const owner = connection;
     loading.add(key);
     request("draft/get", { target }).then(
@@ -156,7 +176,7 @@ export function createDrafts(options: DraftsOptions): Drafts {
     updated(sessionId, revision) {
       const key = placeKey({ kind: "session", sessionId });
       const here = place(key);
-      if (!here || revision <= here.revision) return;
+      if (!here || revision <= knownRevision(here)) return;
       pending.set(key, Math.max(revision, pending.get(key) ?? 0));
       if (!here.saving && !here.sending) load(here.target, true);
     },
@@ -189,7 +209,7 @@ export function createDrafts(options: DraftsOptions): Drafts {
       const key = placeKey(target);
       const here = place(key);
       const revision = pending.get(key);
-      if (here && revision !== undefined && (!here.loaded || revision > here.revision)) load(target, true);
+      if (here && revision !== undefined && (!here.loaded || revision > knownRevision(here))) load(target, true);
       else save(key);
     },
 
@@ -206,6 +226,8 @@ export function createDrafts(options: DraftsOptions): Drafts {
       connection++;
       loading.clear();
       pending.clear();
+      deferred.clear();
+      writes.clear();
       const shown = new Set(visible.map(placeKey));
       for (const target of visible) actions.ensure(target);
       actions.invalidateDraftConnection();
@@ -213,15 +235,16 @@ export function createDrafts(options: DraftsOptions): Drafts {
       for (const key of keys()) {
         const state = place(key);
         if (!state) continue;
-        // A write that lost its acknowledgement may have committed. Compare before retrying.
+        // Compare before retrying any dirty or unconfirmed draft. Clean hidden places load on demand.
         if (
+          shown.has(key) ||
           state.conflict ||
-          (!state.loaded && (state.writeUnconfirmed || shown.has(key) || draftChanged(snapshot, key)))
+          state.writeUnconfirmed ||
+          (!state.sending && draftChanged(snapshot, key))
         ) {
-          load(state.target, true);
-        } else if (state.loaded) {
-          save(key);
-          if (shown.has(key) && state.target.kind === "session" && !place(key)?.saving) load(state.target, true);
+          load(state.target);
+        } else {
+          deferred.add(key);
         }
       }
     },
@@ -231,6 +254,8 @@ export function createDrafts(options: DraftsOptions): Drafts {
       unschedule(key);
       loading.delete(key);
       pending.delete(key);
+      deferred.delete(key);
+      writes.delete(key);
       actions.drop(key);
     },
 

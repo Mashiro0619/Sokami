@@ -226,30 +226,20 @@ export function createComposerViewStore() {
         let places: Partial<Record<PlaceKey, PlaceState>> | undefined;
         for (const key of Object.keys(state.places) as PlaceKey[]) {
           const place = state.places[key];
-          if (!place) continue;
-          // Clean cached sessions can miss updates while disconnected. Invalidate in
-          // one store change, retaining their baseline for edits made during refresh.
-          if (
-            place.saving ||
-            ((place.target.kind === "session" || place.writeUnconfirmed) &&
-              place.loaded &&
-              !place.sending &&
-              !draftChanged(state, key))
-          ) {
-            places ??= { ...state.places };
-            places[key] = {
-              ...place,
-              saving: false,
-              loaded: false,
-              writeUnconfirmed: place.writeUnconfirmed || place.saving,
-            };
-          }
+          if (!place || (!place.loaded && !place.saving)) continue;
+          places ??= { ...state.places };
+          places[key] = {
+            ...place,
+            loaded: false,
+            saving: false,
+            writeUnconfirmed: place.writeUnconfirmed || place.saving,
+          };
         }
         return places ? { ...state, places } : state;
       },
       reconcileDraft: (state, key: PlaceKey, record: DraftRecord, choice?: "local" | "remote") => {
         const place = state.places[key];
-        if (!place || record.revision < (place.conflict?.revision ?? place.revision)) return state;
+        if (!place || record.revision < Math.max(place.revision, place.conflict?.revision ?? 0)) return state;
         const local = state.attachmentsByPlace[key] ?? [];
         const remote = record.attachments ?? [];
         const quotes = state.quotesByPlace[key] ?? [];
@@ -260,7 +250,9 @@ export function createComposerViewStore() {
         // Empty text at a higher revision is an explicit remote clear. Never treat
         // it as permission to publish input typed before the initial read.
         const initialContent =
-          !place.loaded && place.revision === 0 && (!!record.text || remote.length > 0 || incoming.length > 0);
+          (!place.loaded || place.conflict !== null) &&
+          place.revision === 0 &&
+          (!!record.text || remote.length > 0 || incoming.length > 0);
         const conflict = !choice && dirty && different && (record.revision !== place.revision || initialContent);
         if (conflict) return withPlace(state, key, (prev) => ({ ...prev, loaded: true, conflict: record }));
         const useRemote = choice === "remote" || (!choice && !dirty);
@@ -291,15 +283,41 @@ export function createComposerViewStore() {
             ? place
             : { ...place, saving, writeUnconfirmed };
         }),
-      /** A `draft/set` was accepted: the Host has this text now. */
-      saved: (state, key: PlaceKey, text: string, revision?: number) =>
-        withPlace(state, key, (place) => ({
-          ...place,
-          revision: revision ?? place.revision,
-          saving: false,
-          writeUnconfirmed: false,
-          saved: text,
-        })),
+      /** A `draft/set` was accepted: the Host has this text, attachments and quotes now. */
+      saved: (
+        state,
+        key: PlaceKey,
+        text: string,
+        revision?: number,
+        attachments?: readonly UserAttachment[],
+        quotes?: readonly ComposerQuote[],
+      ) => {
+        const place = state.places[key];
+        if (place === undefined) return state;
+        const savedAttachmentsByPlace =
+          attachments && !sameAttachments(state.savedAttachmentsByPlace[key] ?? [], attachments)
+            ? { ...state.savedAttachmentsByPlace, [key]: attachments }
+            : state.savedAttachmentsByPlace;
+        const savedQuotesByPlace =
+          quotes && !sameQuotes(state.savedQuotesByPlace[key] ?? [], quotes)
+            ? { ...state.savedQuotesByPlace, [key]: quotes }
+            : state.savedQuotesByPlace;
+        return {
+          ...state,
+          places: {
+            ...state.places,
+            [key]: {
+              ...place,
+              revision: revision ?? place.revision,
+              saving: false,
+              writeUnconfirmed: false,
+              saved: text,
+            },
+          },
+          savedAttachmentsByPlace,
+          savedQuotesByPlace,
+        };
+      },
       addAttachment: (state, key: PlaceKey, attachment: UserAttachment) => {
         const existing = state.attachmentsByPlace[key] ?? [];
         if (existing.some((item) => item.resourceId === attachment.resourceId)) return state;
@@ -328,34 +346,6 @@ export function createComposerViewStore() {
         }
         return { ...state, attachmentsByPlace: { ...state.attachmentsByPlace, [key]: attachments } };
       },
-      attachmentsLoaded: (state, key: PlaceKey, loaded: readonly UserAttachment[]) => {
-        const current = state.attachmentsByPlace[key] ?? [];
-        const merged: UserAttachment[] = [...loaded];
-        for (const item of current) {
-          if (!merged.some((m) => m.resourceId === item.resourceId)) merged.push(item);
-        }
-        return {
-          ...state,
-          attachmentsByPlace:
-            merged.length === 0 ? state.attachmentsByPlace : { ...state.attachmentsByPlace, [key]: merged },
-          savedAttachmentsByPlace:
-            loaded.length === 0 ? state.savedAttachmentsByPlace : { ...state.savedAttachmentsByPlace, [key]: loaded },
-        };
-      },
-      attachmentsSaved: (state, key: PlaceKey, saved: readonly UserAttachment[]) => {
-        if (!(key in state.places)) return state;
-        const prev = state.savedAttachmentsByPlace[key] ?? [];
-        if (sameAttachments(prev, saved)) return state;
-        if (saved.length === 0) {
-          const { [key]: _removed, ...rest } = state.savedAttachmentsByPlace;
-          return { ...state, savedAttachmentsByPlace: rest };
-        }
-        return { ...state, savedAttachmentsByPlace: { ...state.savedAttachmentsByPlace, [key]: saved } };
-      },
-      quotesSaved: (state, key: PlaceKey, quotes: readonly ComposerQuote[]) =>
-        !state.places[key] || sameQuotes(state.savedQuotesByPlace[key] ?? [], quotes)
-          ? state
-          : { ...state, savedQuotesByPlace: { ...state.savedQuotesByPlace, [key]: quotes } },
       beginStaging: (state, key: PlaceKey, items: readonly PendingAttachment[]) =>
         withPlace(state, key, (place) => ({ ...place, staging: [...(place.staging ?? []), ...items] })),
       finishStaging: (state, key: PlaceKey, id: string) =>

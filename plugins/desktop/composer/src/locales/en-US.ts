@@ -118,6 +118,8 @@ export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"composer"> =
   "composer.error.invalid": "Message could not be sent. See details.",
   "composer.error.unconfirmed":
     "Delivery is unconfirmed. Your draft is preserved. Retrying will check the original message first.",
+  "composer.error.previousDraftAccepted":
+    "Your previous message was accepted. Review the current draft before sending it.",
   "composer.error.failed": "Failed to send. See details.",
   "composer.error.stopFailed": "Could not stop this reply.",
   "composer.error.dismiss": "Dismiss",

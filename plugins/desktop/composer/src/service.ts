@@ -140,7 +140,7 @@ export class ComposerService extends Service implements ComposerServiceContract 
     const resolved = this.resolveTarget(target);
     if (resolved === null || text === "") return;
     const key = placeKey(resolved);
-    this.deps.store.actions.ensure(resolved);
+    this.deps.drafts.enter(resolved, null);
     const existing = this.deps.store.getSnapshot().places[key]?.text ?? "";
     const joined = existing === "" ? text : `${existing}${existing.endsWith("\n") ? "" : "\n"}${text}`;
     this.deps.drafts.change(resolved, joined, false);

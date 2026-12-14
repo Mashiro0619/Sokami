@@ -13,7 +13,7 @@ import { INPUT_MAX_LENGTH } from "./entries.ts";
 import { errorText, sendError, stopError } from "./errors.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { applyMentionReplacement, detectMentionAtCursor, formatPathMention, formatSessionMention } from "./mention.ts";
-import { createComposerFlow } from "./send.ts";
+import { type ComposerFlowOptions, createComposerFlow } from "./send.ts";
 import { canEnqueue, contentReady, runningTurn, type SendStateInput, sendState, textToSend } from "./send-state.ts";
 import { sendKeyLabel, shouldSendOnKeyDown } from "./settings.ts";
 import { createThumbnailQueue } from "./thumbnail-queue.ts";
@@ -129,7 +129,7 @@ function withoutId(params: unknown) {
   return rest;
 }
 
-function setup() {
+function setup(operationStorage?: ComposerFlowOptions["operationStorage"]) {
   const pending: Pending[] = [];
   const sent: { method: string; params: unknown }[] = [];
   const warnings: { message: string; fields: Record<string, unknown> }[] = [];
@@ -169,6 +169,7 @@ function setup() {
   });
   let place: Target | null = null;
   const flow = createComposerFlow({
+    ...(operationStorage && { operationStorage }),
     beginReply,
     request,
     store,
@@ -689,6 +690,112 @@ test("a lost first reply is confirmed after reconnect without resending or clear
   assert.deepEqual(h.opened, [sessionId]);
 });
 
+test("receipt recovery consumes only the original revision, regardless of the draft read order", async () => {
+  for (const order of ["receipt-first", "draft-first"]) {
+    for (const revision of [3, 5]) {
+      const h = setup();
+      const sessionId = newId("ses");
+      const target = { kind: "session" as const, sessionId };
+      const key = placeKey(target);
+      const file = { resourceId: newId("res"), kind: "file", filename: "a", mimeType: "text/plain", sizeBytes: 1 };
+      const quote = { id: "q1", kind: "diff-comment", label: "Review", markdown: "check this" };
+      const input = { text: "same", attachments: [file], quotes: [quote] };
+      h.go(sessionState(sessionId));
+      h.take("draft/get").resolve({ revision: 3, ...input });
+      await h.settle();
+      const send = h.flow.send();
+      const start = h.take("turn/start");
+      const { operationId } = start.params as { operationId: string };
+      start.reject(disconnected());
+      await send;
+
+      const reconnect = h.flow.reconnect();
+      h.drafts.connected(target);
+      const reload = h.take("draft/get");
+      const check = h.take("session/getSendReceipt");
+      const confirm = () =>
+        check.resolve({ receipt: { operationId, sessionId, status: "succeeded", turnId: newId("trn") } });
+      if (order === "receipt-first") {
+        confirm();
+        await reconnect;
+        assert.deepEqual(submittedInput(h.store.getSnapshot(), key), input);
+      }
+      reload.resolve(structuredClone({ revision, ...input }));
+      await h.settle();
+      if (order === "draft-first") {
+        confirm();
+        await reconnect;
+      }
+      assert.equal(h.placeOf(target)?.conflict, null);
+      if (revision === 3) {
+        assert.deepEqual(h.take("draft/set").params, {
+          target,
+          expectedRevision: 3,
+          text: "",
+          attachments: [],
+          quotes: [],
+        });
+        assert.equal(h.placeOf(target)?.error, null);
+      } else {
+        assert.deepEqual(submittedInput(h.store.getSnapshot(), key), input);
+        assert.equal(h.placeOf(target)?.error?.message, "composer.error.previousDraftAccepted");
+      }
+      assert.equal(h.pending.length, 0);
+      h.drafts.dispose();
+    }
+  }
+});
+
+test("a persistent receipt recognizes the original send without clearing newer or unversioned drafts", async () => {
+  for (const legacy of [true, false]) {
+    const sessionId = newId("ses");
+    const target = { kind: "session" as const, sessionId };
+    const storage = new Map<string, string>();
+    const written = Promise.withResolvers<void>();
+    const found = Promise.withResolvers<void>();
+    const operations = {
+      getItem(key: string) {
+        if (storage.has(key)) found.resolve();
+        return storage.get(key) ?? null;
+      },
+      setItem(key: string, value: string) {
+        storage.set(key, value);
+        written.resolve();
+      },
+      removeItem: (key: string) => void storage.delete(key),
+    };
+    const first = setup(operations);
+    first.go(sessionState(sessionId));
+    first.take("draft/get").resolve({ text: "same", revision: 3 });
+    await first.settle();
+    const send = first.flow.send();
+    await Promise.race([written.promise, send]);
+    const start = first.take("turn/start");
+    const { operationId } = start.params as { operationId: string };
+    start.reject(disconnected());
+    await send;
+    first.drafts.dispose();
+    assert.equal(storage.size, 1);
+    if (legacy) for (const key of storage.keys()) storage.set(key, operationId);
+
+    const h = setup(operations);
+    h.go(sessionState(sessionId));
+    h.take("draft/get").resolve({ text: "same", revision: legacy ? 3 : 5 });
+    await h.settle();
+    const retry = h.flow.send();
+    await Promise.race([found.promise, retry]);
+    const check = h.take("session/getSendReceipt");
+    assert.deepEqual(check.params, { operationId });
+    check.resolve({ receipt: { operationId, sessionId, status: "succeeded", turnId: newId("trn") } });
+    await retry;
+    assert.equal(storage.size, 0);
+    assert.equal(h.placeOf(target)?.text, "same");
+    assert.equal(h.placeOf(target)?.sending, false);
+    assert.equal(h.pending.length, 0);
+    h.drafts.dispose();
+  }
+});
+
 test("an incomplete reply or a foreign receipt never consumes a desktop draft", async () => {
   const h = setup();
   const sessionId = newId("ses");
@@ -1117,11 +1224,14 @@ test("a failed save is tried again with the next change; a place that is gone is
   h.drafts.save(target);
   assert.deepEqual(h.pending[0]?.params, { expectedRevision: 0, target, text: "ab" });
 
-  // A lost connection is not logged; connecting again sends what is unsaved.
+  // A lost connection is not logged; connecting again reconciles the unconfirmed write before retrying.
   h.take("draft/set").reject(disconnected());
   await h.settle();
   assert.equal(h.warnings.length, 1);
   h.drafts.connected(target);
+  assert.equal(h.flow.sendEnabled(), false);
+  h.take("draft/get").resolve({ revision: 0, text: "" });
+  await h.settle();
   assert.deepEqual(h.pending[0]?.params, { expectedRevision: 0, target, text: "ab" });
 
   // The session is gone: no retry, the copy in memory is dropped.
@@ -1286,6 +1396,349 @@ test("a reconnect reads each visible draft once, and preserves an offline change
   assert.equal(h.placeOf(b)?.text, "in another pane");
   assert.deepEqual(h.take("draft/set").params, { target: a, text: "new", expectedRevision: 7 });
   h.drafts.dispose();
+});
+
+test("a second window's new-session project draft is read on reconnect only when visible", async () => {
+  const h = setup();
+  const projectId = newId("prj");
+  const project: Target = { kind: "new", projectId };
+  const foreground = sessionState(newId("ses"));
+  assert.ok(foreground.current);
+  await h.enter(newState(projectId));
+  await h.enter(foreground);
+  h.drafts.connected(foreground.current);
+  assert.equal(h.pending.length, 1);
+  h.take("draft/get").resolve({ revision: 0, text: "" });
+  await h.settle();
+  h.go(newState(projectId));
+  assert.equal(h.flow.sendEnabled(), false);
+  h.take("draft/get").resolve({ revision: 2, text: "other window" });
+  await h.settle();
+  assert.equal(h.placeOf(project)?.text, "other window");
+  h.drafts.connected(project, project);
+  assert.equal(h.pending.length, 1);
+  h.take("draft/get").resolve({ revision: 3, text: "" });
+  await h.settle();
+  assert.equal(h.placeOf(project)?.text, "");
+  h.drafts.dispose();
+});
+
+test("an unconfirmed write that disconnected before reconnect checks Host first and blocks send until reconciled", async () => {
+  for (const outcome of ["uncommitted", "committed", "conflict"] as const) {
+    const h = setup();
+    const sid = newId("ses");
+    const target: Target = { kind: "session", sessionId: sid };
+    h.go(sessionState(sid));
+    h.take("draft/get").resolve({ revision: 3, text: "A" });
+    await h.settle();
+
+    h.type("B");
+    h.drafts.save(target);
+    h.take("draft/set").reject(disconnected());
+    await h.settle();
+
+    h.drafts.connected(target);
+    assert.equal(h.placeOf(target)?.loaded, false);
+    assert.equal(h.flow.sendEnabled(), false);
+    assert.equal(h.pending.length, 1);
+    const check = h.take("draft/get");
+    assert.deepEqual(check.params, { target });
+
+    if (outcome === "uncommitted") {
+      check.resolve({ revision: 3, text: "A" });
+      await h.settle();
+      assert.deepEqual(h.take("draft/set").params, { target, text: "B", expectedRevision: 3 });
+      assert.equal(h.flow.sendEnabled(), true);
+    } else if (outcome === "committed") {
+      check.resolve({ revision: 4, text: "B" });
+      await h.settle();
+      assert.equal(h.pending.length, 0);
+      assert.equal(h.placeOf(target)?.revision, 4);
+      assert.equal(h.placeOf(target)?.writeUnconfirmed, false);
+      assert.equal(h.flow.sendEnabled(), true);
+    } else {
+      check.resolve({ revision: 4, text: "remote" });
+      await h.settle();
+      assert.equal(h.pending.length, 0);
+      assert.equal(h.placeOf(target)?.text, "B");
+      assert.equal(h.placeOf(target)?.conflict?.text, "remote");
+      assert.equal(h.flow.sendEnabled(), false);
+    }
+    h.drafts.dispose();
+  }
+});
+
+test("a hidden session disconnected mid-send reloads on return and checks Host before clearing on late send completion", async () => {
+  // Case 1: send fails after reconnect while hidden -> stays lazy, reloads when opened, blocks stale send.
+  {
+    const h = setup();
+    const a = sessionState(newId("ses"));
+    const b = sessionState(newId("ses"));
+    const hidden = a.current;
+    const shown = b.current;
+    assert.ok(hidden && shown);
+    h.go(a);
+    h.take("draft/get").resolve({ revision: 3, text: "old" });
+    await h.settle();
+
+    const sending = h.flow.send(hidden);
+    const start = h.take("turn/start");
+    h.go(b);
+    h.take("draft/get").resolve({ revision: 0, text: "" });
+    await h.settle();
+
+    h.drafts.connected(shown);
+    assert.equal(h.pending.length, 1, "does not eagerly load hidden sending session");
+    h.take("draft/get").resolve({ revision: 0, text: "" });
+    await h.settle();
+
+    start.reject(disconnected());
+    await sending;
+    assert.equal(h.pending.length, 0);
+
+    h.go(a);
+    assert.equal(h.flow.sendEnabled(), false);
+    const reload = h.take("draft/get");
+    assert.deepEqual(reload.params, { target: hidden });
+    reload.resolve({ revision: 4, text: "from another device" });
+    await h.settle();
+    assert.equal(h.placeOf(hidden)?.text, "from another device");
+    assert.equal(h.flow.sendEnabled(), true);
+    h.drafts.dispose();
+  }
+
+  // Case 2: send succeeds after reconnect while hidden -> checks Host before clearing so newer revision is not wiped.
+  for (const hostRev of [3, 4] as const) {
+    const h = setup();
+    const a = sessionState(newId("ses"));
+    const b = sessionState(newId("ses"));
+    const hidden = a.current;
+    const shown = b.current;
+    assert.ok(hidden && shown);
+    h.go(a);
+    h.take("draft/get").resolve({ revision: 3, text: "old" });
+    await h.settle();
+
+    const sending = h.flow.send(hidden);
+    const start = h.take("turn/start");
+    h.go(b);
+    h.take("draft/get").resolve({ revision: 0, text: "" });
+    await h.settle();
+
+    h.drafts.connected(shown);
+    h.take("draft/get").resolve({ revision: 0, text: "" });
+    await h.settle();
+
+    start.resolve({ turnId: newId("trn") });
+    await sending;
+    const check = h.take("draft/get");
+    assert.deepEqual(check.params, { target: hidden });
+    if (hostRev === 3) {
+      check.resolve({ revision: 3, text: "old" });
+      await h.settle();
+      assert.deepEqual(h.take("draft/set").params, { target: hidden, text: "", expectedRevision: 3 });
+    } else {
+      check.resolve({ revision: 4, text: "newer on web" });
+      await h.settle();
+      assert.equal(h.pending.length, 0, "must not overwrite newer revision with empty draft");
+      assert.equal(h.placeOf(hidden)?.revision, 4);
+      assert.equal(h.placeOf(hidden)?.text, "newer on web");
+      assert.equal(h.placeOf(hidden)?.conflict, null);
+    }
+    h.drafts.dispose();
+  }
+});
+
+test("editing a hidden invalidated session loads once and reconciles, while a failed read never busy-loops", async () => {
+  const h = setup();
+  const a = sessionState(newId("ses"));
+  const b = sessionState(newId("ses"));
+  const hidden = a.current;
+  const shown = b.current;
+  assert.ok(hidden && shown);
+  const quote = { id: "q1", kind: "diff-comment" as const, label: "a.ts:1", markdown: "> note" };
+  h.go(a);
+  h.take("draft/get").resolve({ revision: 3, text: "draft", quotes: [quote] });
+  await h.settle();
+  h.go(b);
+  h.take("draft/get").resolve({ revision: 0, text: "" });
+  await h.settle();
+
+  h.drafts.connected(shown);
+  h.take("draft/get").resolve({ revision: 0, text: "" });
+  await h.settle();
+  assert.equal(h.placeOf(hidden)?.loaded, false);
+
+  // Hidden quote removal triggers one draft/get, reconciles, and saves removal to Host.
+  h.store.actions.removeQuote(placeKey(hidden), quote.id);
+  h.drafts.save(hidden);
+  const check = h.take("draft/get");
+  assert.deepEqual(check.params, { target: hidden });
+  check.resolve({ revision: 3, text: "draft", quotes: [quote] });
+  await h.settle();
+  const write = h.take("draft/set");
+  assert.deepEqual(write.params, { target: hidden, text: "draft", quotes: [], expectedRevision: 3 });
+  write.resolve({ revision: 4 });
+  await h.settle();
+
+  // If that deferred load fails, repeated save/saveAll must NOT busy-loop!
+  h.drafts.connected(shown);
+  h.take("draft/get").resolve({ revision: 0, text: "" });
+  await h.settle();
+  h.drafts.change(hidden, "edited while hidden", false);
+  h.drafts.saveAll();
+  h.take("draft/get").reject(failure("storage.failed"));
+  await h.settle();
+  assert.equal(h.pending.length, 0);
+  h.drafts.save(hidden);
+  h.drafts.saveAll();
+  assert.equal(h.pending.length, 0, "failed deferred read must not loop");
+  h.drafts.dispose();
+});
+
+test("non-conflict save failure honors queued draft/updated, atomic save updates store once, and stale write tokens cannot touch recreated places", async () => {
+  const h = setup();
+  const sid = newId("ses");
+  const target: Target = { kind: "session", sessionId: sid };
+  h.go(sessionState(sid));
+  h.take("draft/get").resolve({ revision: 3, text: "A" });
+  await h.settle();
+
+  // Save fails with non-conflict error after draft/updated(4) arrived -> must trigger draft/get!
+  h.type("B");
+  h.drafts.save(target);
+  const failingWrite = h.take("draft/set");
+  h.drafts.updated(sid, 4);
+  assert.equal(h.pending.length, 0);
+  failingWrite.reject(failure("storage.failed"));
+  await h.settle();
+  const refresh = h.take("draft/get");
+  assert.deepEqual(refresh.params, { target });
+  refresh.resolve({ revision: 4, text: "remote4" });
+  await h.settle();
+  assert.equal(h.placeOf(target)?.conflict?.revision, 4);
+
+  // Atomic saved commit: saving text + attachment + quote never exposes saving=false with stale saved attachments/quotes.
+  h.drafts.resolve(target, "remote");
+  const att = {
+    resourceId: newId("res"),
+    kind: "file" as const,
+    filename: "f.txt",
+    mimeType: "text/plain",
+    sizeBytes: 5,
+  };
+  const quote = { id: "q-atomic", kind: "code" as const, label: "x.ts", markdown: "`x`" };
+  h.type("with meta");
+  h.store.actions.addAttachment(placeKey(target), att);
+  h.store.actions.addQuote(placeKey(target), quote);
+  h.drafts.save(target);
+  const metaWrite = h.take("draft/set");
+  let sawInconsistent = false;
+  const off = h.store.subscribe(() => {
+    const snap = h.store.getSnapshot();
+    const p = snap.places[placeKey(target)];
+    if (p && !p.saving && p.revision === 5) {
+      if (
+        (snap.savedAttachmentsByPlace[placeKey(target)]?.length ?? 0) !== 1 ||
+        (snap.savedQuotesByPlace[placeKey(target)]?.length ?? 0) !== 1
+      ) {
+        sawInconsistent = true;
+      }
+    }
+  });
+  metaWrite.resolve({ revision: 5 });
+  await h.settle();
+  off();
+  assert.equal(sawInconsistent, false);
+
+  // Same-connection drop + re-ensure invalidates old write token even while a new write is saving.
+  const proj: Target = { kind: "new", projectId: newId("prj") };
+  await h.enter(newState(proj.projectId));
+  h.type("first");
+  h.drafts.save(proj);
+  const abandoned = h.take("draft/set");
+  h.store.actions.drop(placeKey(proj));
+  h.drafts.enter(proj, null);
+  h.take("draft/get").resolve({ revision: 0, text: "fresh" });
+  await h.settle();
+  h.type("second");
+  h.drafts.save(proj);
+  const active = h.take("draft/set");
+  abandoned.resolve({ revision: 9 });
+  await h.settle();
+  assert.equal(h.placeOf(proj)?.saving, true);
+  assert.equal(h.placeOf(proj)?.saved, "fresh");
+  assert.equal(h.placeOf(proj)?.revision, 0);
+  active.resolve({ revision: 1 });
+  await h.settle();
+  assert.equal(h.placeOf(proj)?.text, "second");
+  assert.equal(h.placeOf(proj)?.saved, "second");
+  assert.equal(h.placeOf(proj)?.revision, 1);
+  h.drafts.dispose();
+});
+
+test("active conflict ignores lower draft/updated, serializes resolve with in-flight load, and keeps rev-0 initialContent conflict across reconnect", async () => {
+  const h = setup();
+  const sid = newId("ses");
+  const target: Target = { kind: "session", sessionId: sid };
+  h.go(sessionState(sid));
+  h.take("draft/get").resolve({ revision: 2, text: "base" });
+  await h.settle();
+  h.type("mine");
+  h.drafts.updated(sid, 5);
+  h.take("draft/get").resolve({ revision: 5, text: "remote5" });
+  await h.settle();
+  assert.equal(h.placeOf(target)?.conflict?.revision, 5);
+
+  // Stale draft/updated <= conflict.revision must be ignored.
+  h.drafts.updated(sid, 3);
+  h.drafts.updated(sid, 4);
+  h.drafts.updated(sid, 5);
+  assert.equal(h.pending.length, 0);
+
+  // Higher draft/updated(6) starts load; resolve("local") waits for in-flight load instead of racing rev 5 draft/set.
+  h.drafts.updated(sid, 6);
+  const rev6Read = h.take("draft/get");
+  h.drafts.resolve(target, "local");
+  assert.equal(h.pending.length, 0, "resolve waits for in-flight draft/get");
+  rev6Read.resolve({ revision: 6, text: "remote6" });
+  await h.settle();
+  assert.equal(h.pending.length, 0);
+  assert.equal(h.placeOf(target)?.conflict?.revision, 6);
+  assert.equal(h.placeOf(target)?.text, "mine");
+
+  // When an in-flight reconnect refresh returns the same conflict revision, resolve("local") saves once load finishes.
+  h.drafts.connected(target);
+  const sameRevRead = h.take("draft/get");
+  h.drafts.resolve(target, "local");
+  assert.equal(h.pending.length, 0);
+  sameRevRead.resolve({ revision: 6, text: "remote6" });
+  await h.settle();
+  const resolvedWrite = h.take("draft/set");
+  assert.deepEqual(resolvedWrite.params, { target, text: "mine", expectedRevision: 6 });
+  resolvedWrite.resolve({ revision: 7 });
+  await h.settle();
+  assert.equal(h.placeOf(target)?.conflict, null);
+  assert.equal(h.placeOf(target)?.revision, 7);
+  h.drafts.dispose();
+
+  // Defensive rev-0 initialContent conflict must not vanish on reconnect returning the same rev 0.
+  const h0 = setup();
+  const sid0 = newId("ses");
+  const target0: Target = { kind: "session", sessionId: sid0 };
+  h0.go(sessionState(sid0));
+  h0.type("offline");
+  h0.take("draft/get").resolve({ revision: 0, text: "remote0" });
+  await h0.settle();
+  assert.equal(h0.placeOf(target0)?.conflict?.text, "remote0");
+  h0.drafts.connected(target0);
+  const reread0 = h0.take("draft/get");
+  assert.deepEqual(reread0.params, { target: target0 });
+  reread0.resolve({ revision: 0, text: "remote0" });
+  await h0.settle();
+  assert.equal(h0.placeOf(target0)?.conflict?.text, "remote0");
+  assert.equal(h0.pending.length, 0);
+  h0.drafts.dispose();
 });
 
 test("new-session drafts stay within their projects", async () => {

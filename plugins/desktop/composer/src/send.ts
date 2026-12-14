@@ -23,7 +23,15 @@ import { INPUT_MAX_LENGTH } from "./entries.ts";
 import { isDisconnected, isNotRunning, isQueueNotFound, sendError, stopError } from "./errors.ts";
 import { canEnqueue, contentReady, runningTurn, type SendState, sendState, textToSend } from "./send-state.ts";
 import { composedLength, composeMessageWithQuotes, type FirstTurnModeReader } from "./types.ts";
-import { type ComposerViewStore, placeKey, type SubmittedInput, samePlace, submittedInput } from "./view-store.ts";
+import {
+  type ComposerViewStore,
+  placeKey,
+  type SubmittedInput,
+  sameAttachments,
+  samePlace,
+  sameQuotes,
+  submittedInput,
+} from "./view-store.ts";
 
 export interface ComposerFlowOptions {
   /** `ctx.host.request`. */
@@ -119,6 +127,41 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
 
   const { deliver, reconnect } = createDelivery(options);
 
+  // A recovered receipt can beat the new connection's draft/get, including for a hidden pane.
+  // Re-read before consuming anything. A failed read leaves the draft intact until the next sync.
+  function recoverInput(target: Target, submitted: SubmittedInput, revision: number | null) {
+    const key = placeKey(target);
+    const consume = () => {
+      const snapshot = store.getSnapshot();
+      const place = snapshot.places[key];
+      if (!place) return;
+      const current = submittedInput(snapshot, key);
+      if (
+        place.conflict ||
+        place.revision !== revision ||
+        current.text !== submitted.text ||
+        !sameAttachments(current.attachments, submitted.attachments) ||
+        !sameQuotes(current.quotes, submitted.quotes)
+      ) {
+        actions.setSending(key, false);
+        actions.setError(key, { message: "composer.error.previousDraftAccepted", details: null });
+        return;
+      }
+      // A reload replaces quote objects even for the same revision.
+      actions.sent(key, current);
+      actions.setError(key, null);
+      drafts.save(target);
+    };
+    if (store.getSnapshot().places[key]?.loaded !== false) return consume();
+    actions.setSending(key, false);
+    const unsubscribe = store.subscribe(() => {
+      if (store.getSnapshot().places[key]?.loaded === false) return;
+      unsubscribe();
+      consume();
+    });
+    drafts.enter(target, null);
+  }
+
   async function submit(target: Target, queueMode?: HostQueueMode, queuedInput?: SubmittedInput) {
     // A queue that drains while submitting can fall through to turn/start. It is still a queued action.
     const wait = queueMode || queuedInput ? undefined : options.beginReply?.(target);
@@ -160,11 +203,15 @@ export function createComposerFlow(options: ComposerFlowOptions): ComposerFlow {
           if (!isId("trn", started?.turnId)) throw new SendUnconfirmed();
           return { sessionId, turnId: started.turnId };
         },
-        ({ sessionId, turnId }, fresh) => {
+        ({ sessionId, turnId }, fresh, revision) => {
           if (fresh && turnId) wait?.confirm(sessionId, turnId);
           else wait?.cancel();
-          actions.sent(key, submitted);
-          drafts.save(target);
+          if (fresh && store.getSnapshot().places[key]?.loaded) {
+            actions.sent(key, submitted);
+            drafts.save(target);
+          } else {
+            recoverInput(target, submitted, revision);
+          }
           override?.accepted();
           if (target.kind === "new") {
             if (options.openFromTarget) options.openFromTarget(target, sessionId);
