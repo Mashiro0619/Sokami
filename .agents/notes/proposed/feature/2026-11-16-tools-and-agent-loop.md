@@ -18,7 +18,7 @@ v0.2 的轮次由多个步骤组成：每一步是一次模型请求，请求以
 |---|---|
 | Host `sessions` | 步骤循环、一步里的调度、三种新事件、队列表、工具条目与队列的通知 |
 | Host `tools`（新，`@sokami/host-tools`） | `ctx.tools`：注册表、参数校验、超时、停止之后的收尾时限、模型展示上限与全文落盘、执行前的判定（调用 `ctx.permissions.authorize()`，见[确认与权限](2026-11-16-approvals-and-permissions.md)） |
-| Host `resources`（新，[存储的资源一节](../../../../docs/subsystems/storage.md#资源v02-起)） | 全文文件：创建、按会话删除（监听 `sessions` 在删除提交之后发出的进程内事件 `sessions/removed`）、给 GUI 的按范围读取 |
+| Host `resources`（新，[存储的资源一节](../../../../docs/subsystems/storage.md#资源)） | 全文文件：创建、按会话删除（监听 `sessions` 在删除提交之后发出的进程内事件 `sessions/removed`）、给 GUI 的按范围读取 |
 | Host `tool-files`（新） | `read`、`list`、`glob`、`grep`、`write`、`edit` 六个工具 |
 | Host `tool-shell`（新） | `shell` 工具；进程的启动、输出采集、进程树的终止 |
 | Host `models`、`model-pi-ai` | `ModelRequest` 的工具声明与工具结果消息、`tool_call` 块、`tool_use` 结果 |
@@ -263,7 +263,7 @@ type ToolResult = Pick<ToolResultBody, "outcome" | "content" | "isError" | "erro
 
 - 采集上限由产生输出的工具负责：`read` 的行数与字节数上限、`grep` 与 `glob` 的结果条数上限、`shell` 的落盘上限。超过采集上限而被丢弃的部分在 `content` 和 `meta` 里说明，不提供继续读取。
 - 模型展示上限由 `tools` 统一负责：`content` 超过 `maxInlineChars` 时保留开头与末尾各一半，中间换成一行说明（省略了多少字符、全文文件的路径、用 `read` 按范围读它），事件带 `overflow`。工具经 `exec.fullOutput()` 自己保存了全文时（`shell`），`tools` 用那个资源；否则 `tools` 把主体返回的 `content` 全文写成资源。没有超过上限时，主体经 `exec.fullOutput()` 建的资源被删除。
-- 全文是一个资源：`ctx.resources.createText({ sessionId })` 返回 `{ id, path, write(text), close(): Promise<{ chars, lines }>, discard(): Promise<void> }`，文件按[资源的规则](../../../../docs/subsystems/storage.md#资源v02-起)放在 `data/resources/` 下，UTF-8 编码；`close()` 时写 `resources_resource` 的记录。先关闭资源、后提交引用它的 `tool.result`。删除会话时资源一起删除。界面经 `resources/readText`（`resourceId`、`offset`、`limit`）按范围取全文。这三个接口是本提案对 `resources` 的全部要求，它的其余契约在它自己的规格里。
+- 全文是一个资源：`ctx.resources.createText({ sessionId })` 返回 `{ id, path, write(text), close(): Promise<{ chars, lines }>, discard(): Promise<void> }`，文件按[资源的规则](../../../../docs/subsystems/storage.md#资源)放在 `data/resources/` 下，UTF-8 编码；`close()` 时写 `resources_resource` 的记录。先关闭资源、后提交引用它的 `tool.result`。删除会话时资源一起删除。界面经 `resources/readText`（`resourceId`、`offset`、`limit`）按范围取全文。这三个接口是本提案对 `resources` 的全部要求，它的其余契约在它自己的规格里。
 - 资源文件不是模型可见内容的记录：模型看到的是 `content`，之后读文件得到的内容记在那次 `read` 的 `tool.result` 里。`read` 把它当作普通文件按路径读。
 - `tool-files` 的 `read` 按路径直接读资源文件，是[存储](../../../../docs/subsystems/storage.md)“别的插件不自己读所有者的文件”一条的例外，写进资源一节：文件是只追加、关闭后不再变的文本，路径是模型给出的参数。
 - `read` 读资源文件不需要确认；读工程之外的其他路径要确认，可以按文件夹给本会话的授权（[确认与权限提案](2026-11-16-approvals-and-permissions.md#判定)）。
@@ -402,7 +402,7 @@ interface QueuedMessage { id: QueuedMessageId; text: string; mode: "turn" | "ste
 - [会话的“历史”](../../../../docs/subsystems/sessions.md#历史)与[重建一次请求的输入](../../../../docs/subsystems/sessions.md#重建一次请求的输入) → 助手消息的 `source` 写成“取自 `stepId` 相同的那条 `step.started`”，不写“该轮次的 `step.started`”；[不变量](../../../../docs/subsystems/sessions.md#不变量)里“`status` 由该轮次唯一一步的 `outcome` 决定”写成“由该轮次最后一步的 `outcome` 决定” → v0.1 里两种写法结果相同、成本为零；v0.2 的一个轮次里各步可以用不同的模型，按轮次取 `source` 会让适配器错用 `replay`。
 - [`sessions` 的“接收与结束”](../../../../plugins/host/sessions/README.md#接收与结束) → 结束步骤拆成两个各自可调用的部分：“结束一步”（追加 `assistant.message`、发 `item/completed`）和“结束轮次”（追加 `turn.completed`、改摘要行、移除 `RunningTurn`、兑现 `ended`），v0.1 在同一个事务里先后调用两者；`RunningTurn.output` 的“留着重试提交”挂在“结束一步”上 → v0.2 的循环在两者之间插入工具执行和下一步；合在一起写的结束步骤连同它的失败重试路径都要拆。
 
-不需要 v0.1 预留的：`Item.type` 已经是开放的联合，GUI 对不认识的类型显示占位；`body` 的可选字段省略不写，所以 `step.started.toolsDigest`、`turn.completed.error` 可以直接加；[存储的资源一节](../../../../docs/subsystems/storage.md#资源v02-起)已经为命令的完整输出留了位置。
+不需要 v0.1 预留的：`Item.type` 已经是开放的联合，GUI 对不认识的类型显示占位；`body` 的可选字段省略不写，所以 `step.started.toolsDigest`、`turn.completed.error` 可以直接加；[存储的资源一节](../../../../docs/subsystems/storage.md#资源)已经为命令的完整输出留了位置。
 
 ## 曾考虑的替代方案
 

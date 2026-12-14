@@ -1,10 +1,10 @@
 # @sokami/host-storage
 
-Host 的 SQLite 数据库：打开唯一的连接，执行各插件的迁移，提供预编译语句和事务。它提供 `ctx.storage`，所有需要落库的 Host 插件都经它读写自己的表。
+`storage` 为 Host 管理 SQLite 业务主库，执行各插件的迁移，提供预编译语句和事务。插件经 `ctx.storage` 读写自己的业务表。独立搜索索引归 [`search`](../search/README.md) 管理。
 
 - 依赖的服务：`platform`（数据目录的路径）。
 - 使用者：`settings`、`projects`、`models`、`sessions`。
-- 跨插件的规则（一个库一个连接、表的归属与命名、SQL 只出现在拥有那张表的插件里、迁移只增不改、事务要小）在[存储](../../../docs/subsystems/storage.md#数据库)，本页不重复；这里是三个方法的精确语义、失败情况和它自己的数据。为什么在 Host 进程内同步读写，见 [SQLite 在 Host 进程内](../../../.agents/notes/implemented/architecture/2026-11-16-sqlite-in-host-process.md)。
+- 跨插件的规则（业务主库的写入连接、表的归属与命名、SQL 只出现在拥有那张表的插件里、迁移只增不改、事务要小）在[存储](../../../docs/subsystems/storage.md#数据库)，本页不重复；这里是三个方法的精确语义、失败情况和它自己的数据。为什么在 Host 进程内同步读写，见 [SQLite 在 Host 进程内](../../../.agents/notes/implemented/architecture/2026-11-16-sqlite-in-host-process.md)。
 
 ## 服务
 

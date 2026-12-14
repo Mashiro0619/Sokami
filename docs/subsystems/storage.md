@@ -1,6 +1,6 @@
 # 存储
 
-所有持久数据都在用户设备上的一个应用数据根目录里：一个 SQLite 数据库、凭据的密文文件、日志和几个 JSON 文件。本页定义目录布局与各部分的所有者、数据库的使用规则、迁移、会话事件表、凭据、设置键的归属和备份。每张表的 `CREATE TABLE` 在拥有它的 Host 插件的 README 里；会话事件表是例外，它的结构是订阅、投影、上下文构建共同依赖的约定，写在[本页](#会话事件)。
+桌面和无界面 Host 在业务根目录保存 SQLite 主库、搜索索引、资源、凭据密文、插件和配置。Electron 运行环境另行存放。表结构由所属插件的迁移定义，跨插件共享的[会话事件](#会话事件)约定见下文。
 
 ## 目录
 
@@ -20,7 +20,8 @@ Electron 自身的运行时数据（Chromium 缓存、单实例锁、`Local Stat
 <根目录>/                          （默认 ~/.sokami，仅含业务数据）
   data/
     sokami.db                      SQLite 数据库，连同 sokami.db-wal、sokami.db-shm
-    resources/                     大块内容的文件（后续阶段）
+    search-index.db                搜索索引及其 WAL 和共享内存文件
+    resources/                     按内容去重的资源正文与图片变体
   credentials/                     凭据的密文，一个凭据一个文件，文件名是凭据 ID
   plugins/                         用户安装的外部插件目录（全局唯一，含 registry.json、<id>/ 与 .compiled/）
   logs/                            日志，按天一个文件
@@ -35,7 +36,8 @@ Electron 自身的运行时数据（Chromium 缓存、单实例锁、`Local Stat
 | 路径 | 所有者 | 说明 |
 |---|---|---|
 | `data/sokami.db` | Host 的 [`storage`](../../plugins/host/storage/README.md) | 其他插件经 `ctx.storage` 读写自己的表 |
-| `data/resources/` | Host 的 `resources`（后续阶段） | 见[资源](#资源v02-起) |
+| `data/search-index.db` | Host 的 [`search`](../../plugins/host/search/README.md) | 按会话进度更新，升级时需保留仅存在于旧索引的工具正文 |
+| `data/resources/` | Host 的 [`resources`](../../plugins/host/resources/README.md) | 资源正文与变体的路径、引用和回收见[资源](#资源) |
 | `credentials/` | Host 的 [`credentials`](../../plugins/host/credentials/README.md) | 见[凭据](#凭据) |
 | `plugins/` | Host 的 [`plugin-manager`](../../plugins/host/plugin-manager/README.md) | 外部插件全局安装目录（不扫描项目内 `.sokami/plugins/`），含 `registry.json`、`compatibility.json`、`<id>/`、`.staging/`、`.trash/`、`.sokami-types/` 与 `.compiled/<id>/rev-<N>/` 零构建编译产物缓存（主进程经 `sokami://app/plugins/<id>/...` 同源只读提供桌面端脚本、样式与静态资源） |
 | `logs/` | 目录由两个写入者共用：Host 的 [`logger`](../../plugins/host/logger/README.md) 拥有 `host-<日期>.log`，主进程拥有 `main-<日期>.log` | 一个文件一个写入者。格式、保留天数、脱敏见该 README；主进程的那一份见 [apps/desktop](../../apps/desktop/README.md) |
@@ -54,11 +56,11 @@ Electron 自身的运行时数据（Chromium 缓存、单实例锁、`Local Stat
 
 ## 数据库
 
-- 一个库：`data/sokami.db`。用 Node 内置的 `node:sqlite`（`DatabaseSync`），不引入原生模块。
-- 一个连接：`storage` 插件激活时打开，卸载时做检查点并关闭。其他插件不自己打开数据库。
+- `data/sokami.db` 是业务主库。`storage` 插件激活时通过 `node:sqlite` 打开写入连接，其他插件经 `ctx.storage` 协调写入与事务。卸载时做检查点并关闭。
+- 搜索索引有自己的连接与迁移。历史版本的工具全文可能只有索引副本，清理或迁移前先检查[可重建范围](../../plugins/host/search/README.md)。工作区文件名索引用内存 SQLite，退出后按需重建。
 - 数据库打不开时（文件损坏、没有读写权限、磁盘不可用），`storage` 启动失败，Host 随之启动失败，启动失败视图给出原因和文件路径。应用不自动删除、改名或重建数据库文件。
 - 打开后设置 `journal_mode = WAL`、`synchronous = NORMAL`、`foreign_keys = ON`。`NORMAL` 的含义是：应用崩溃不丢已提交的事务；操作系统崩溃或断电可能丢掉最后几个事务，但数据库不会损坏。
-- 读写在 Host 进程内同步执行，不用 Worker。探针实测单条事件写入 p99 约 0.12 ms、按会话读 200 行 p99 约 0.85 ms，对模型流没有可感知的影响；理由与数据见 [SQLite 在 Host 进程内](../../.agents/notes/implemented/architecture/2026-11-16-sqlite-in-host-process.md)。
+- 主库事务在 Host 同步执行，避免在事务中等待异步操作。搜索回填按页让出执行时间，长重建时可用临时 Worker 做搜索库的被动 WAL 检查点。实测见[验收记录](../remediation-validation.md)。
 
 ### ctx.storage
 
@@ -99,17 +101,25 @@ ctx.storage.transaction(() => {                                    // 回调里�
 
 | 插件 | 表 |
 |---|---|
-| `storage` | `storage_migration` |
+| `storage` | `storage_migration`、`storage_meta` |
 | `settings` | `settings_entry` |
 | `resources` | `resources_blob`、`resources_resource`、`resources_session_ref`、`resources_variant` |
 | `projects` | `projects_project` |
-| `models` | `models_provider`、`models_model` |
+| `models` | `models_provider`、`models_model`、`models_credential_cleanup` |
 | `permissions` | `permissions_rule`、`permissions_session_mode` |
-| `prompts` | `prompts_template`、`prompts_preset` |
-| `sessions` | `sessions_event`、`sessions_summary`、`sessions_draft`、`sessions_queued_message` |
+| `prompts` | `prompts_template`、`prompts_active_preset` |
+| `sessions` | `sessions_event`、`sessions_summary`、`sessions_draft`、`sessions_queued_message`、`sessions_pending_compaction`、`sessions_send_receipt`、`sessions_execution_stop` |
+| `sessions` 历史投影 | `sessions_history`、`sessions_history_turn`、`sessions_history_item`、`sessions_history_timeline` |
+| `changes` | `changes_turn`、`changes_file`、`changes_action`、`changes_restore`、`changes_restore_file` |
+| `hooks` | `hooks_project_trust` |
+| `mcp` | `mcp_project_trust`、`mcp_server_overrides`、`mcp_oauth_state`、`mcp_secret_grants`、`mcp_session_activated_tools` |
+| `memory` | `memory_tombstone`、`memory_watermark` |
+| `remote` | `remote_device` |
+| `subagents` | `subagent_mailbox_outbox` |
+| `swarm` | `swarm_team`、`swarm_member`、`swarm_message`、`swarm_task`、`swarm_delivery_outbox` |
 | 外部插件（`<id>`） | 仅允许 `ext_<safeId>__*` 双下划线前缀表（`<id>` 内短横线转为下划线，且禁止连续 `--` 以防相邻插件前缀碰撞），随 `uninstall({ deleteData: true })` 经 `ctx.storage.purgeExternalPlugin(id)` 一并删除表、视图、触发器与迁移记录 |
 
-`logger`、`rpc`、`platform`、`credentials`、`model-pi-ai`、`tools`、`tool-files`、`tool-shell`、`references` 没有表。
+上表列出主库中的表。搜索库的结构由 [`search`](../../plugins/host/search/README.md) 单独维护。
 
 - 表名是 `<插件名>_<对象的单数名>`。插件名里的短横线换成下划线。
 - 列名小写下划线。业务对象的主键是带前缀的字符串 ID（[ID 与时间](../conventions.md#id-与时间)）。
@@ -181,7 +191,7 @@ CREATE TABLE sessions_event (
 
 事件放在 SQLite 而不是 JSONL 文件里，这样事件与投影能在一个事务里更新，重开时不需要扫描文件修复索引；代价是不能直接用文本工具查看会话。理由、替代方案与长会话的实测见[会话事件存 SQLite](../../.agents/notes/implemented/architecture/2026-11-16-session-events-in-sqlite.md)。
 
-## 资源（v0.2 起）
+## 资源
 
 不适合放进数据库的大块内容存成文件：附件（图片、大段粘贴、任意文件）、超长工具输出与 Plan 文档，由 Host 插件 [`resources`](../../plugins/host/resources/README.md) 统一管理。
 
