@@ -63,22 +63,16 @@ internal class SqliteSessionStoreOps(
         return out
     }
 
-    private val indexedMatches = """
-        SELECT rowid FROM items_fts WHERE text MATCH ?
-        UNION
-        SELECT rowid FROM items_fts WHERE instr(lower(text), lower(?)) > 0
-    """.trimIndent()
-
-    private fun phrase(token: String) = "\"" + token.replace("\"", "\"\"") + "\""
-
+    // MATCH tokenizes identifiers and punctuation. A newer "foo bar" would displace
+    // an exact "foo_bar" hit before the limit. Search the stored plain text directly.
     fun searchSessions(query: String): List<SessionSummary> {
         val token = query.replace("\u0000", "").trim()
         val sessions = listSessions()
         if (token.isEmpty()) return sessions
         val matchedIds = mutableSetOf<String>()
         helper.readableDatabase.rawQuery(
-            "SELECT DISTINCT session_id FROM items_fts WHERE rowid IN ($indexedMatches)",
-            arrayOf(phrase(token), token),
+            "SELECT DISTINCT session_id FROM items_fts WHERE instr(lower(text), lower(?)) > 0",
+            arrayOf(token),
         ).use { c ->
             while (c.moveToNext()) matchedIds.add(c.getString(0))
         }
@@ -95,7 +89,7 @@ internal class SqliteSessionStoreOps(
                 FROM items_fts f
                 JOIN items i ON i.id = f.item_id AND i.session_id = f.session_id
                 JOIN sessions s ON s.id = i.session_id
-                WHERE s.archived_at IS NULL AND f.rowid IN ($indexedMatches)
+                WHERE s.archived_at IS NULL AND instr(lower(f.text), lower(?)) > 0
             ), ranked AS (
                 SELECT * FROM messages
                 UNION ALL
@@ -109,7 +103,7 @@ internal class SqliteSessionStoreOps(
             FROM ranked r LEFT JOIN items_fts f ON f.rowid = r.doc
             ORDER BY r.activity DESC, r.sid, r.seq DESC, r.item_id
         """.trimIndent()
-        val args = arrayOf(phrase(token), token, token, limit.toString(), token)
+        val args = arrayOf(token, token, limit.toString(), token)
         return buildList {
             helper.readableDatabase.rawQuery(sql, args).use { c ->
                 while (c.moveToNext()) {
