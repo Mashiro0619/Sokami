@@ -34,6 +34,7 @@ import com.mashiro.sokami.core.WorkspaceFileItem
 import com.mashiro.sokami.ui.navigation.ShellUiEffect
 import com.mashiro.sokami.ui.navigation.SokamiRoute
 import com.mashiro.sokami.vm.MainShellViewModel
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -70,7 +71,7 @@ class AppPhase6UnitTest {
         Dispatchers.resetMain()
     }
 
-    private open class FakeSessionBackend(
+    internal open class FakeSessionBackend(
         override val kind: BackendKind = BackendKind.LOCAL,
     ) : SessionBackend {
         val mutableState = MutableStateFlow(BackendUiState(kind = kind, ready = true))
@@ -378,6 +379,256 @@ class AppPhase6UnitTest {
         assertEquals(listOf("fast", "slow"), cleanups)
         vm.addAttachments(kind, null, listOf(makeAttachment("retry")))
         assertEquals(listOf("fast", "slow-0", "slow-2", "retry"), vm.attachmentsFor(kind, null).map { it.id })
+    }
+
+    private class DelayedDraftBackend(var host: SessionDraft) :
+        FakeSessionBackend(BackendKind.REMOTE), RemoteSessionDrafts, RemoteMessageSender {
+        val accepted = CompletableDeferred<String>()
+        var readGate: CompletableDeferred<Unit>? = null
+        var ackGate: CompletableDeferred<Unit>? = null
+        var sendCount = 0
+        var recoveries = 0
+        var failReads = false
+        val writes = mutableListOf<SessionDraft>()
+
+        init {
+            mutableState.value = mutableState.value.copy(
+                activeSessionId = "s",
+                connection = RemoteConnectionSnapshot(ConnectionPhase.CONNECTED, "https://draft.test"),
+            )
+        }
+
+        override suspend fun readSessionDraft(origin: String, sessionId: String): SessionDraft {
+            if (sessionId != "s") return SessionDraft()
+            check(!failReads) { "Read failed" }
+            readGate?.await()
+            return host
+        }
+
+        override suspend fun writeSessionDraft(origin: String, sessionId: String, draft: SessionDraft): SessionDraft {
+            check(sessionId == "s")
+            if (draft.revision != host.revision) throw DraftConflict(host)
+            writes.add(draft)
+            host = draft.copy(revision = draft.revision + 1)
+            ackGate?.await()
+            return host
+        }
+
+        override suspend fun sendDraft(
+            target: RemoteSendTarget, draft: SessionDraft, first: FirstTurnSettings?, queueMode: QueueMode?,
+        ): Result<String> {
+            sendCount++
+            return Result.success(accepted.await())
+        }
+
+        override suspend fun recoverDraftSend(target: RemoteSendTarget, draft: SessionDraft): String? {
+            recoveries++
+            return null
+        }
+        override suspend fun forgetDraftSend(target: RemoteSendTarget, draft: SessionDraft) = Unit
+    }
+
+    @Test
+    fun lateSendReceiptDoesNotConsumeFilesReusedByANewerRemoteDraft() = runTest {
+        val kind = BackendKind.REMOTE
+        val files = listOf(makeAttachment("a"), makeAttachment("b"))
+        val backend = DelayedDraftBackend(SessionDraft("same", files, revision = 1))
+        val vm = MainShellViewModel(backgroundScope, { kind }, testDispatcher)
+        vm.transitionDraftTarget(kind, "s", backend, "", {}) { _, _, _ -> }
+        runCurrent()
+        assertTrue(vm.sendOrCreateAndSend(kind, backend, "same", null, null, files, onConsumeAttachments = vm::consumeAttachments))
+        runCurrent()
+        vm.transitionDraftTarget(kind, "other", backend, "", {}) { _, _, _ -> }
+        runCurrent()
+        backend.host = backend.host.copy(revision = 3)
+        vm.transitionDraftTarget(kind, "s", backend, "", {}) { _, _, _ -> }
+        runCurrent()
+        assertEquals(files, vm.attachmentsFor(kind, "s"))
+        backend.accepted.complete("s")
+        runCurrent()
+        vm.saveCurrentDraft(kind, "s", backend, "same!")
+        runCurrent()
+        assertEquals(files, vm.attachmentsFor(kind, "s"))
+        assertEquals(SessionDraft("same!", files, revision = 4), backend.host)
+    }
+
+    @Test
+    fun aQueuedAttachmentSaveUsesTheFilesMergedDuringRefresh() = runTest {
+        val kind = BackendKind.REMOTE
+        val backend = DelayedDraftBackend(SessionDraft("old", revision = 1))
+        val vm = MainShellViewModel(backgroundScope, { kind }, testDispatcher)
+        vm.transitionDraftTarget(kind, "s", backend, "", {}) { _, _, _ -> }
+        runCurrent()
+        val remote = listOf(makeAttachment("a"), makeAttachment("b"))
+        val local = makeAttachment("new")
+        backend.host = SessionDraft("desktop", remote, revision = 2)
+        val gate = CompletableDeferred<Unit>()
+        backend.readGate = gate
+        vm.transitionDraftTarget(kind, "s", backend, "old", {}) { _, _, _ -> }
+        runCurrent()
+        vm.addAttachments(kind, "s", listOf(local))
+        runCurrent()
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(remote + local, vm.attachmentsFor(kind, "s"))
+        assertEquals(SessionDraft("desktop", remote + local, revision = 3), backend.host)
+        assertEquals(1, backend.writes.size)
+    }
+
+    @Test
+    fun newerHostDraftWinsIfItArrivesWhileSending() = runTest {
+        val kind = BackendKind.REMOTE
+        val files = listOf(makeAttachment("a"), makeAttachment("b"))
+        val backend = DelayedDraftBackend(SessionDraft("old", files, revision = 1))
+        val vm = MainShellViewModel(backgroundScope, { kind }, testDispatcher)
+        vm.transitionDraftTarget(kind, "s", backend, "", {}) { _, _, _ -> }
+        runCurrent()
+        assertTrue(vm.sendOrCreateAndSend(kind, backend, "old", null, null, files, onConsumeAttachments = vm::consumeAttachments))
+        runCurrent()
+        val newer = SessionDraft("other device", files, revision = 3)
+        backend.host = newer
+        vm.transitionDraftTarget(kind, "s", backend, "", {}) { _, _, _ -> }
+        backend.accepted.complete("s")
+        runCurrent()
+        assertEquals(newer, backend.host)
+        assertEquals(files, vm.attachmentsFor(kind, "s"))
+        assertEquals(null, vm.conflictingDrafts.value)
+        assertTrue(backend.writes.isEmpty())
+    }
+
+    @Test
+    fun failedRemoteReadAllowsNeitherStaleRecoveryNorAnUncheckedSend() = runTest {
+        val kind = BackendKind.REMOTE
+        val backend = DelayedDraftBackend(SessionDraft("old", revision = 1))
+        val vm = MainShellViewModel(backgroundScope, { kind }, testDispatcher)
+        vm.transitionDraftTarget(kind, "s", backend, "", {}) { _, _, _ -> }
+        runCurrent()
+        val recoveries = backend.recoveries
+        backend.host = SessionDraft("new", listOf(makeAttachment("b")), revision = 2)
+        backend.failReads = true
+        vm.transitionDraftTarget(kind, "s", backend, "old", {}) { _, _, _ -> }
+        runCurrent()
+        assertEquals(recoveries, backend.recoveries)
+        backend.failReads = false
+        vm.sendOrCreateAndSend(kind, backend, "old", null, null, emptyList(), onConsumeAttachments = vm::consumeAttachments)
+        runCurrent()
+        assertEquals(0, backend.sendCount)
+        assertEquals(backend.host, vm.conflictingDrafts.value?.host)
+        assertEquals("old", vm.conflictingDrafts.value?.device?.text)
+    }
+
+    @Test
+    fun switchingDuringRefreshNeverReattachesAFileRemovedElsewhere() = runTest {
+        val kind = BackendKind.REMOTE
+        val backend = DelayedDraftBackend(SessionDraft("old", listOf(makeAttachment("a")), revision = 1))
+        val vm = MainShellViewModel(backgroundScope, { kind }, testDispatcher)
+        vm.transitionDraftTarget(kind, "s", backend, "", {}) { _, _, _ -> }
+        runCurrent()
+        val gate = CompletableDeferred<Unit>()
+        backend.readGate = gate
+        backend.host = SessionDraft(revision = 2)
+        vm.transitionDraftTarget(kind, "s", backend, "old", {}) { _, _, _ -> }
+        runCurrent()
+        vm.transitionDraftTarget(kind, "other", backend, "old", {}) { _, _, _ -> }
+        gate.complete(Unit)
+        runCurrent()
+        vm.transitionDraftTarget(kind, "s", backend, "", {}) { _, _, _ -> }
+        runCurrent()
+        assertTrue(vm.attachmentsFor(kind, "s").isEmpty())
+        assertEquals(SessionDraft(revision = 2), backend.host)
+        assertTrue(backend.writes.isEmpty())
+    }
+
+    @Test
+    fun firstSendOpensItsSessionOnlyWhileTheOriginatingComposerRemainsBlank() = runTest {
+        val kind = BackendKind.REMOTE
+        for (stillBlank in listOf(false, true)) {
+            val backend = DelayedDraftBackend(SessionDraft())
+            backend.mutableState.value = backend.state.value.copy(activeSessionId = null, permissionMode = PermissionMode.ASK)
+            val vm = MainShellViewModel(backgroundScope, { kind }, testDispatcher)
+            vm.transitionDraftTarget(kind, null, backend, "", {}) { _, _, _ -> }
+            runCurrent()
+            var blank = true
+            assertTrue(vm.sendOrCreateAndSend(
+                kind, backend, "first", null, ModelConfig("m", "p", "m", "model"), emptyList(),
+                canOpenCreated = { blank }, onConsumeAttachments = vm::consumeAttachments,
+            ))
+            runCurrent()
+            blank = stillBlank
+            backend.accepted.complete("created")
+            runCurrent()
+            assertEquals(1, backend.sendCount)
+            assertEquals(if (stillBlank) "created" else null, backend.state.value.activeSessionId)
+        }
+    }
+
+    @Test
+    fun addingAnotherFileWaitsForACommittedWriteInsteadOfCancellingItsReceipt() = runTest {
+        val kind = BackendKind.REMOTE
+        val backend = DelayedDraftBackend(SessionDraft("old", revision = 1))
+        val vm = MainShellViewModel(backgroundScope, { kind }, testDispatcher)
+        vm.transitionDraftTarget(kind, "s", backend, "", {}) { _, _, _ -> }
+        runCurrent()
+        val gate = CompletableDeferred<Unit>()
+        backend.ackGate = gate
+        val a = makeAttachment("a")
+        val b = makeAttachment("b")
+        vm.addAttachments(kind, "s", listOf(a))
+        runCurrent()
+        assertEquals(2L, backend.host.revision)
+        vm.addAttachments(kind, "s", listOf(b))
+        runCurrent()
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(null, vm.conflictingDrafts.value)
+        assertEquals(SessionDraft("old", listOf(a, b), revision = 3), backend.host)
+    }
+
+    @Test
+    fun queuedTextSaveIncludesTheFileAddedBeforeTheWriterRuns() = runTest {
+        val kind = BackendKind.REMOTE
+        val original = makeAttachment("one")
+        val added = makeAttachment("two")
+        val backend = DelayedDraftBackend(SessionDraft("old", listOf(original), revision = 1))
+        val vm = MainShellViewModel(backgroundScope, { kind }, testDispatcher)
+        vm.transitionDraftTarget(kind, "s", backend, "", {}) { _, _, _ -> }
+        runCurrent()
+        vm.saveCurrentDraft(kind, "s", backend, "edited")
+        vm.addAttachments(kind, "s", listOf(added))
+        runCurrent()
+        assertEquals(listOf(SessionDraft("edited", listOf(original, added), revision = 1)), backend.writes)
+        assertEquals(listOf(original, added), backend.host.attachments)
+    }
+
+    @Test
+    fun failedFirstSendCannotRestoreItsTextIntoAnotherProject() = runTest {
+        val kind = BackendKind.REMOTE
+        val backend = DelayedDraftBackend(SessionDraft())
+        backend.mutableState.value = backend.state.value.copy(activeSessionId = null, permissionMode = PermissionMode.ASK)
+        val vm = MainShellViewModel(backgroundScope, { kind }, testDispatcher)
+        val effects = mutableListOf<ShellUiEffect>()
+        val collector = launch { vm.effects.collect { effects.add(it) } }
+        vm.updatePendingNewSession(kind) { it.copy(projectId = "first") }
+        vm.transitionDraftTarget(kind, null, backend, "", {}) { _, _, _ -> }
+        runCurrent()
+        assertTrue(vm.sendOrCreateAndSend(
+            kind, backend, "private", null, ModelConfig("m", "p", "m", "model"), emptyList(),
+            onConsumeAttachments = vm::consumeAttachments,
+        ))
+        runCurrent()
+        assertEquals(1, backend.sendCount)
+        vm.updatePendingNewSession(kind) { it.copy(projectId = "second") }
+        vm.transitionDraftTarget(kind, null, backend, "", {}) { _, _, _ -> }
+        runCurrent()
+        backend.accepted.completeExceptionally(SendUnconfirmed())
+        runCurrent()
+        assertTrue(effects.none { it is ShellUiEffect.RestoreComposerText })
+        vm.updatePendingNewSession(kind) { it.copy(projectId = "first") }
+        var restored = ""
+        vm.transitionDraftTarget(kind, null, backend, "", {}) { _, _, text -> restored = text }
+        runCurrent()
+        assertEquals("private", restored)
+        collector.cancel()
     }
 
     @Test

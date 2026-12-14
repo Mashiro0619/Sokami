@@ -97,7 +97,7 @@ internal suspend fun RemoteDesktopBackend.sendDraftImpl(
                     if (cur.sessions.any { it.id == summary.id }) cur else cur.copy(sessions = sortSessions(cur.sessions + summary))
                 }
             }
-            selectSession(accepted.sessionId)
+            // The composer decides whether the user is still on the originating blank page.
         }
     }
     accepted.sessionId

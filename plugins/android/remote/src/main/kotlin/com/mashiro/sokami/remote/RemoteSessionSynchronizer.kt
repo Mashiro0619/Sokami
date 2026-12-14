@@ -235,6 +235,10 @@ internal suspend fun RemoteDesktopBackend.hydrateAfterConnect(sock: SokamiRemote
                     sessionChanges = if (keepExisting) cur.sessionChanges else emptyList(),
                 )
             }
+            // Landing on the blank new-session page keeps it pinned across reconnects until a session is selected.
+            if (resolvedTargetId == null && _state.value.activeSessionId == null && pendingSelectTarget == null) {
+                inNewSessionDraft = true
+            }
             if (offlineCache != null) {
                 val epoch = cacheEpoch.get()
                 scope.launch(cacheDispatcher) {

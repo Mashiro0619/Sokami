@@ -34,6 +34,8 @@ sealed interface ShellUiEffect {
         val backendKind: BackendKind,
         val sessionId: String?,
         val text: String,
+        val origin: String?,
+        val projectId: String?,
     ) : ShellUiEffect
 }
 
@@ -124,6 +126,7 @@ interface SokamiShellController {
         queueMode: QueueMode?,
         effectiveModel: ModelConfig?,
         baseAttachments: List<ChatAttachment>,
+        canOpenCreated: () -> Boolean = { true },
         onConsumeAttachments: (BackendKind, String?, List<String>) -> Unit,
     ): Boolean
 }

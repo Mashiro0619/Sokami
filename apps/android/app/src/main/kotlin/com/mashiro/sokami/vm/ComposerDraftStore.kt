@@ -99,6 +99,19 @@ internal class ComposerDraftStore(private val root: File?, private val io: Corou
     }
 }
 
+private fun hasPriorDraftVersion(draft: SessionDraft): Boolean =
+    draft.revision > 0L || draft.text.isNotEmpty() || draft.attachments.isNotEmpty() || draft.quotes.isNotEmpty()
+
+private fun sameAttachment(local: ChatAttachment, remote: ChatAttachment): Boolean =
+    if (local.remote != null && remote.remote != null) local.remote == remote.remote
+    else local == remote
+
+private fun sameDraftContent(local: SessionDraft, remote: SessionDraft): Boolean =
+    local.text == remote.text &&
+        local.quotes == remote.quotes &&
+        local.attachments.size == remote.attachments.size &&
+        local.attachments.indices.all { sameAttachment(local.attachments[it], remote.attachments[it]) }
+
 /** Device-only drafts never invoke the remote draft RPC. Unacknowledged edits retain their original base revision. */
 internal class ComposerDrafts(private val storage: ComposerDraftStore) {
     private var active: Pair<ComposerTarget, StoredDraft>? = null
@@ -125,15 +138,20 @@ internal class ComposerDrafts(private val storage: ComposerDraftStore) {
             return value.value
         }
         val remote = backend.readSessionDraft(target.origin, target.sessionId)
-        if (local?.dirty == true) {
-            if (remote.revision != local.value.revision) throw DraftConflict(remote)
-            return sync(target, backend, local.value)
+        if (local == null) return remember(target, StoredDraft(remote))
+        if (local.dirty) {
+            if (remote.revision == local.value.revision) return sync(target, backend, local.value)
+            if (remote.revision > local.value.revision && sameDraftContent(local.value, remote)) {
+                return remember(target, StoredDraft(remote))
+            }
+            throw DraftConflict(remote)
         }
-        if (local != null && local.value.revision >= remote.revision) {
+        if (remote.revision > local.value.revision) return remember(target, StoredDraft(remote))
+        if (remote.revision == local.value.revision && sameDraftContent(local.value, remote)) {
             active = target to local
             return local.value
         }
-        return remember(target, StoredDraft(remote))
+        throw DraftConflict(remote)
     }
 
     suspend fun local(target: ComposerTarget): SessionDraft = cached(target)?.value ?: SessionDraft()
@@ -152,7 +170,12 @@ internal class ComposerDrafts(private val storage: ComposerDraftStore) {
         } else SessionDraft()
         val additions = files.take((limit - previous.attachments.size).coerceAtLeast(0))
         if (additions.isNotEmpty()) {
-            val draft = previous.copy(attachments = previous.attachments + additions)
+            val revision = if (target.sessionId == null && hasPriorDraftVersion(previous)) {
+                previous.revision + 1
+            } else {
+                previous.revision
+            }
+            val draft = previous.copy(attachments = previous.attachments + additions, revision = revision)
             val dirty = stored?.dirty == true || (target.origin != null && target.sessionId != null)
             val next = StoredDraft(draft, dirty)
             storage.write(target, next)
@@ -174,8 +197,13 @@ internal class ComposerDrafts(private val storage: ComposerDraftStore) {
         val withReferences = attachments.map { item ->
             if (item.remote != null) item else previous.attachments.firstOrNull { it.id == item.id } ?: item
         }
-        val draft = SessionDraft(text, withReferences, expectedRevision ?: previous.revision, quotes ?: previous.quotes)
-        if (draft == previous && expectedRevision == null && stored?.dirty != true) return draft
+        val base = SessionDraft(text, withReferences, expectedRevision ?: previous.revision, quotes ?: previous.quotes)
+        if (base == previous && expectedRevision == null && stored?.dirty != true) return base
+        val draft = if (expectedRevision == null && target.sessionId == null && hasPriorDraftVersion(previous)) {
+            base.copy(revision = previous.revision + 1)
+        } else {
+            base
+        }
         if (backend !is RemoteSessionDrafts) {
             remember(target, StoredDraft(draft))
             backend.saveDraft(target.sessionId, draft.text)

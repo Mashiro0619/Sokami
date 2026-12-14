@@ -188,6 +188,8 @@ fun SokamiAppShell(
 
     val currentBackendKind by rememberUpdatedState(prefs.activeBackend)
     val currentActiveSessionId by rememberUpdatedState(activeSessionId)
+    val currentOrigin by rememberUpdatedState(selection.origin)
+    val currentProject by rememberUpdatedState(pendingNewSession.projectId.takeIf { activeSessionId == null })
 
     fun showNotice(message: String) {
         if (backStack.lastOrNull() == SokamiRoute.Chat) {
@@ -212,7 +214,8 @@ fun SokamiAppShell(
                 is ShellUiEffect.RestoreComposerText -> {
                     if (currentBackendKind == eff.backendKind &&
                         currentActiveSessionId == eff.sessionId &&
-                        composerTextState.text.isBlank() &&
+                        currentOrigin == eff.origin && currentProject == eff.projectId &&
+                        composerTextState.text.isEmpty() &&
                         eff.text.isNotBlank()
                     ) {
                         composerTextState.setTextAndPlaceCursorAtEnd(eff.text)
@@ -620,6 +623,11 @@ fun SokamiAppShell(
                                         queueMode = qMode,
                                         effectiveModel = effModel,
                                         baseAttachments = baseAtts,
+                                        canOpenCreated = {
+                                            currentBackendKind == activeBackend.kind && currentActiveSessionId == null &&
+                                                currentOrigin == selection.origin && currentProject == project &&
+                                                composerTextState.text.isEmpty() && backStack.lastOrNull() == SokamiRoute.Chat
+                                        },
                                         onConsumeAttachments = onConsumeSessionAttachments,
                                     )
                                 },
