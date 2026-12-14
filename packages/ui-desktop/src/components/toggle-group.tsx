@@ -84,7 +84,7 @@ function ToggleGroupItem({
           resolvedSize === "default" &&
           "h-7 px-2.5",
         context.spacing === 0 && (context.variant || variant) === "outline" && resolvedSize === "sm" && "h-6 px-2.5",
-        context.spacing === 0 && (context.variant || variant) === "outline" && resolvedSize === "xs" && "h-5.5 px-2",
+        context.spacing === 0 && (context.variant || variant) === "outline" && resolvedSize === "xs" && "px-2",
         context.spacing === 0 &&
           (context.variant || variant) !== "outline" &&
           "group-data-horizontal/toggle-group:rounded-none group-data-horizontal/toggle-group:first:rounded-l-2xl group-data-horizontal/toggle-group:last:rounded-r-2xl",

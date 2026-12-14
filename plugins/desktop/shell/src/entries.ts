@@ -67,7 +67,9 @@ export interface WorkbenchInjected {
   sources: {
     hasAside: Source<boolean>;
     hasBottom: Source<boolean>;
+    bottomCommand: Source<CommandState>;
   };
+  keyFromEvent(event: KeyboardEvent): string | null;
   /** Called once when a change of the sidebar width ends. */
   onSidebarResize(width: number): void;
   /** Called once when a change of the aside width ends. */

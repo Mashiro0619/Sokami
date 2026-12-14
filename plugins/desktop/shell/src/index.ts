@@ -318,6 +318,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     },
     ShellRoot,
   );
+  const bottomCommand = ctx.commands.state(TOGGLE_BOTTOM);
   ctx.slots.register(
     {
       name: "shell.view",
@@ -328,7 +329,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         sources: {
           hasAside: asidePresence.source,
           hasBottom: bottomPresence.source,
+          bottomCommand,
         },
+        keyFromEvent: (event) => ctx.commands.keyFromEvent(event),
         onSidebarResize: (width) => store.actions.setSidebarWidth(width),
         onAsideResize: (width) => store.actions.setAsideWidth(width),
         onBottomResize: (height) => store.actions.setBottomHeight(height),
@@ -362,7 +365,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   );
 
   const asideCommand = ctx.commands.state(TOGGLE_ASIDE);
-  const bottomCommand = ctx.commands.state(TOGGLE_BOTTOM);
   ctx.slots.register(
     {
       name: "workbench.main.actions",

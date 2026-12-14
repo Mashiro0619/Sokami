@@ -4,6 +4,7 @@
 // Keep docked handles mounted on toggle. Resize preferences only change after user gestures.
 
 import { Button } from "@sokami/ui-desktop/components/button";
+import { Kbd } from "@sokami/ui-desktop/components/kbd";
 import {
   type GroupImperativeHandle,
   type LayoutChangedMeta,
@@ -15,6 +16,7 @@ import {
 import { ScrollArea } from "@sokami/ui-desktop/components/scroll-area";
 import { Separator } from "@sokami/ui-desktop/components/separator";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@sokami/ui-desktop/components/sheet";
+import { shortcutLabel } from "@sokami/ui-desktop/lib/keyboard";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { ArrowLeft } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -50,6 +52,8 @@ export function Workbench({
   useStore,
   useHasAside,
   useHasBottom,
+  useBottomCommand,
+  keyFromEvent,
   onSidebarResize,
   onAsideResize,
   onBottomResize,
@@ -79,6 +83,11 @@ export function Workbench({
 
   const hasAside = useHasAside();
   const hasBottom = useHasBottom();
+  const bottomCommand = useBottomCommand();
+  // Do not take typing, Escape or Shift-only input away from the terminal.
+  const overlayKeys = bottomCommand.enabled
+    ? bottomCommand.keys.filter((key) => /^(?:Ctrl\+|Cmd\+|Alt\+|Option\+|(?:Shift\+)?F\d+$)/.test(key))
+    : [];
 
   const mode = sidebarMode(narrow, collapsed, overlayOpen);
   const sidebarDocked = mode === "docked";
@@ -612,6 +621,23 @@ export function Workbench({
             side="bottom"
             keepMounted
             inert={!bottomOverlayOpen}
+            onKeyDownCapture={(event) => {
+              // xterm consumes keydown before it reaches the window's command dispatcher.
+              if (
+                !bottomOverlayOpen ||
+                event.defaultPrevented ||
+                event.nativeEvent.isComposing ||
+                event.keyCode === 229 ||
+                overlayKeys.length === 0 ||
+                !event.currentTarget.contains(event.target as Node)
+              )
+                return;
+              const key = keyFromEvent(event.nativeEvent);
+              if (!key || !overlayKeys.includes(shortcutLabel(key))) return;
+              event.preventDefault();
+              event.stopPropagation();
+              if (!event.repeat) closeBottom();
+            }}
             finalFocus={() => {
               if (!returnToChat.current) return document.getElementById(BOTTOM_TOGGLE_ID);
               returnToChat.current = false;
@@ -632,7 +658,12 @@ export function Workbench({
                 <ArrowLeft aria-hidden="true" />
                 {t("shell.bottom.backToChat")}
               </Button>
-              <SheetTitle className="text-sm font-medium">{t("shell.bottom.title")}</SheetTitle>
+              <SheetTitle className="truncate text-sm font-medium">{t("shell.bottom.title")}</SheetTitle>
+              {overlayKeys[0] && (
+                <Kbd className="ml-auto shrink-0" title={t("shell.command.toggleBottom")}>
+                  {overlayKeys[0]}
+                </Kbd>
+              )}
             </div>
             <SheetDescription className="sr-only">{t("shell.bottom.backToChat")}</SheetDescription>
             <div
