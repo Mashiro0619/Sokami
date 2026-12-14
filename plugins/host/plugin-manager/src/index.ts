@@ -149,6 +149,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
   const service = new PluginManagerService(ctx, {
     rootCtx: ctx.root,
+    compile: (input) => ctx.platform.compilePlugin(input),
     logger: ctx.logger,
     pluginsDir: paths.plugins,
     ...(paths.bundledExtensions !== undefined ? { bundledExtensionsDir: paths.bundledExtensions } : {}),

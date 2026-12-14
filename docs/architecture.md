@@ -21,7 +21,7 @@
 └──────────────────────────┘          └─────────────────────────┘
 ```
 
-- 主进程只做必须由 Electron 主进程做的事，不含业务逻辑。它拥有窗口和窗口的大小位置（`window-state.json`），启动并监管 Host（启动参数里带上各数据目录的路径和用户补丁），实现平台连接的 `platform/credential/encrypt`、`platform/credential/decrypt`，接收 Host 的启动失败报告，退出时向 Host 发 `host/shutdown` 并等它收尾。代码在 [`apps/desktop`](../apps/desktop/README.md)。
+- 主进程只做必须由 Electron 主进程做的事，不含业务逻辑。它拥有窗口和窗口的大小位置（`window-state.json`），启动并监管 Host（启动参数里带上各数据目录的路径和用户补丁），按需启动短命的插件编译进程，实现平台连接的 `platform/credential/encrypt`、`platform/credential/decrypt`，接收 Host 的启动失败报告，退出时向 Host 发 `host/shutdown` 并等它收尾。代码在 [`apps/desktop`](../apps/desktop/README.md)。
 - Host 是独立的 Node 进程：Electron 的 `utilityProcess`，使用 Electron 内嵌的 Node。全部业务在这里：会话、模型请求、数据库、凭据、日志。窗口重新加载或重建不影响它，运行中的轮次继续，新窗口握手后重新订阅。入口在 [`apps/host`](../apps/host/README.md)。
 - 桌面界面是窗口里的 React 应用，运行在沙箱里（`sandbox: true`、`contextIsolation: true`、`nodeIntegration: false`）。业务只经 GUI 连接上的 JSON-RPC 使用 Host；需要窗口的系统能力（窗口控制、选择文件夹、用系统浏览器打开链接、在文件管理器里显示、系统主题）经 preload 暴露的接口使用主进程。渲染入口在 `apps/desktop`，界面本身在 `plugins/desktop/`。
 

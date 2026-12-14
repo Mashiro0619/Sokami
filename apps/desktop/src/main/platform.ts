@@ -87,7 +87,8 @@ export interface PlatformEndOptions {
   log: MainLog;
   /** Electron's `safeStorage`; tests pass a fake. */
   crypto: CredentialCrypto;
-  /** Optional isolated built-in browser handler for `platform/browser/call`. */
+  /** One private compiler per request. */
+  compilePlugin?(params: unknown, signal?: AbortSignal): Promise<Result<"platform/plugin/compile">>;
   onBrowserCall?(action: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
   /** Optional handler returning Sokami's own PIDs and top-level window HWNDs for anti-self-click. */
   onSelfIdentity?(): { readonly pids: readonly number[]; readonly hwnds: readonly string[] };
@@ -164,6 +165,7 @@ export function createPlatformEnd(transport: Transport, options: PlatformEndOpti
   }
 
   async function handle(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
+    if (method === "platform/plugin/compile" && options.compilePlugin) return options.compilePlugin(params, signal);
     const run =
       method === "platform/credential/encrypt"
         ? () => encrypt(params)

@@ -12,9 +12,11 @@ import { isWithinPath } from "@sokami/text-io";
 import * as semver from "semver";
 import { extractPluginArchive } from "./archive.ts";
 import {
+  buildPlugin,
   compileDesktopPlugin,
   compileHostPlugin,
   nextCompiledRevision,
+  type PluginCompiler,
   type PrecheckResult,
   precheckPlugin,
   pruneCompiledRevisions,
@@ -127,6 +129,7 @@ export interface ExternalInstallDriver {
 }
 
 export interface PluginManagerDeps {
+  readonly compile?: PluginCompiler;
   readonly rootCtx: Context;
   readonly logger: Pick<Context["logger"], "debug" | "info" | "warn" | "error">;
   readonly pluginsDir: string;
@@ -688,7 +691,7 @@ export class PluginManagerService extends Service {
         // Precheck TS/TSX compilation BEFORE placing over an active version (unless deps await build-script approval).
         if (pendingBuilds.length === 0) {
           emit({ pluginId: targetId, phase: "compiling", message: "正在预编译 TS/TSX 插件源码…", percent: 75 });
-          const check = await precheckPlugin(manifest);
+          const check = await precheckPlugin(manifest, this.deps.compile);
           if (!check.ok) {
             throw new SokamiError(PluginErrorCode.compileFailed, check.error ?? "插件编译失败");
           }
@@ -959,7 +962,7 @@ export class PluginManagerService extends Service {
     if (!compat.compatible && !exempt) {
       throw new SokamiError(PluginErrorCode.incompatible, compat.reason ?? `插件 "${id}" 不兼容当前版本`);
     }
-    return await precheckPlugin(manifest);
+    return await precheckPlugin(manifest, this.deps.compile);
   }
 
   /**
@@ -998,7 +1001,7 @@ export class PluginManagerService extends Service {
       }
 
       if (options?.precheckOnly === true) {
-        const check = await precheckPlugin(manifest);
+        const check = await precheckPlugin(manifest, this.deps.compile);
         if (!check.ok) {
           throw new SokamiError(PluginErrorCode.compileFailed, check.error ?? "插件预编译检查失败");
         }
@@ -1021,7 +1024,7 @@ export class PluginManagerService extends Service {
       });
 
       if (!updatedRecord.enabled) {
-        const check = await precheckPlugin(manifest);
+        const check = await precheckPlugin(manifest, this.deps.compile);
         if (!check.ok) {
           throw new SokamiError(PluginErrorCode.compileFailed, check.error ?? "插件预编译检查失败");
         }
@@ -1052,11 +1055,12 @@ export class PluginManagerService extends Service {
       let compiledHost: Awaited<ReturnType<typeof compileHostPlugin>> | undefined;
       let compiledDesktop: Awaited<ReturnType<typeof compileDesktopPlugin>> | undefined;
       try {
+        const built = await buildPlugin(manifest, this.deps.compile);
         if (manifest.hostEntry !== undefined) {
-          compiledHost = await compileHostPlugin(this.deps.pluginsDir, manifest, rev);
+          compiledHost = await compileHostPlugin(this.deps.pluginsDir, manifest, rev, built.host);
         }
         if (manifest.desktopEntry !== undefined) {
-          compiledDesktop = await compileDesktopPlugin(this.deps.pluginsDir, manifest, rev);
+          compiledDesktop = await compileDesktopPlugin(this.deps.pluginsDir, manifest, rev, built.desktop);
         }
       } catch (compileError) {
         removeOrTrashDir(this.deps.pluginsDir, revDir, `${id}-failed-rev-${rev}`);
@@ -1934,6 +1938,14 @@ export class PluginManagerService extends Service {
       return { ok: false };
     }
 
+    let built: Awaited<ReturnType<typeof buildPlugin>>;
+    try {
+      built = await buildPlugin(manifest, this.deps.compile);
+    } catch (error) {
+      this.hostErrors.set(id, { message: errorMessage(error) });
+      this.deps.logger.error("failed to compile external plugin", { id, error });
+      return { ok: false };
+    }
     const rev = this.allocateRevision(id);
     if (manifest.hostEntry !== undefined) {
       try {
@@ -1943,7 +1955,7 @@ export class PluginManagerService extends Service {
           this.removeFromMountOrder(id);
           await prev.dispose();
         }
-        const compiled = await compileHostPlugin(this.deps.pluginsDir, manifest, rev);
+        const compiled = await compileHostPlugin(this.deps.pluginsDir, manifest, rev, built.host);
         const mounted = await importAndMountHostPlugin(this.deps.rootCtx, {
           id,
           rev: compiled.rev,
@@ -1968,7 +1980,7 @@ export class PluginManagerService extends Service {
     let desktopBundle: PluginDesktopBundle | undefined;
     if (manifest.desktopEntry !== undefined) {
       try {
-        const compiled = await compileDesktopPlugin(this.deps.pluginsDir, manifest, rev);
+        const compiled = await compileDesktopPlugin(this.deps.pluginsDir, manifest, rev, built.desktop);
         desktopBundle = {
           id,
           displayName: manifest.displayName,

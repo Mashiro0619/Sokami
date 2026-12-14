@@ -127,6 +127,13 @@ export class PlatformService extends Service {
     this.state.connection.notify("host/bootStable", {});
   }
 
+  /** One compilation per child process. The launcher has a shorter deadline to reap the child. */
+  async compilePlugin(input: PlatformRequests["platform/plugin/compile"]["params"]) {
+    const result = await this.request("platform/plugin/compile", input, 65_000);
+    if (!result.ok) throw new Error(result.error);
+    return result.output;
+  }
+
   /** Asks the platform to encrypt `plaintext`; resolves to base64 ciphertext. */
   async encrypt(plaintext: string): Promise<string> {
     const result = await this.request("platform/credential/encrypt", { plaintext });

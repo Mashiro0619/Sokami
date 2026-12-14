@@ -3,10 +3,11 @@
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { SokamiError } from "@sokami/contracts";
+import type { PluginCompileOutput, PluginCompileRequest } from "@sokami/host-platform/protocol";
 import { isWithinPath, sha256Hex } from "@sokami/text-io";
 import postcss from "postcss";
 import selectorParser from "postcss-selector-parser";
-import { type Plugin as RolldownPlugin, rolldown } from "rolldown";
+import type { Plugin as RolldownPlugin } from "rolldown";
 import type { ParsedPluginManifest } from "./manifest.ts";
 import { PluginErrorCode } from "./protocol.ts";
 
@@ -204,6 +205,7 @@ async function buildHostCode(
     throw new SokamiError(PluginErrorCode.compileFailed, `plugin "${manifest.id}" has no host entry`);
   }
   const warnings: string[] = [];
+  const { rolldown } = await import("rolldown");
   const bundle = await rolldown({
     input: manifest.hostEntry,
     platform: "node",
@@ -249,6 +251,7 @@ async function buildDesktopCode(manifest: ParsedPluginManifest): Promise<{
     if (raw.trim() !== "") cssParts.push(`/* ${basename(styleAbs)} */\n${raw}`);
   }
 
+  const { rolldown } = await import("rolldown");
   const bundle = await rolldown({
     input: manifest.desktopEntry,
     platform: "browser",
@@ -291,14 +294,41 @@ async function buildDesktopCode(manifest: ParsedPluginManifest): Promise<{
   }
 }
 
+export type PluginCompiler = (input: PluginCompileRequest) => Promise<PluginCompileOutput>;
+
+export function compilerInput(manifest: ParsedPluginManifest): PluginCompileRequest {
+  return {
+    id: manifest.id,
+    directory: manifest.realDir,
+    hostEntry: manifest.hostEntry ?? null,
+    desktopEntry: manifest.desktopEntry ?? null,
+    styles: manifest.desktopStyles,
+  };
+}
+
+export async function buildPluginSources(manifest: ParsedPluginManifest): Promise<PluginCompileOutput> {
+  const host = manifest.hostEntry
+    ? await buildHostCode(manifest).catch((error) => {
+        throw new Error(formatCompilerError("host", error), { cause: error });
+      })
+    : undefined;
+  const desktop = manifest.desktopEntry
+    ? await buildDesktopCode(manifest).catch((error) => {
+        throw new Error(formatCompilerError("desktop", error), { cause: error });
+      })
+    : undefined;
+  return { ...(host && { host }), ...(desktop && { desktop }) };
+}
+
 /** Compiles the Host entry of `manifest` into `<pluginsDir>/.compiled/<id>/rev-<rev>/host.mjs`. */
 export async function compileHostPlugin(
   pluginsDir: string,
   manifest: ParsedPluginManifest,
   rev: number,
+  built?: PluginCompileOutput["host"],
 ): Promise<CompiledHostArtifact> {
   try {
-    const { code, hash, warnings } = await buildHostCode(manifest);
+    const { code, hash, warnings } = built ?? (await buildHostCode(manifest));
     const revDir = resolve(pluginsDir, ".compiled", manifest.id, `rev-${rev}`);
     mkdirSync(revDir, { recursive: true });
     const entryPath = join(revDir, "host.mjs");
@@ -315,9 +345,10 @@ export async function compileDesktopPlugin(
   pluginsDir: string,
   manifest: ParsedPluginManifest,
   rev: number,
+  built?: PluginCompileOutput["desktop"],
 ): Promise<CompiledDesktopArtifact> {
   try {
-    const { factoryCode, cssCode, hash, warnings } = await buildDesktopCode(manifest);
+    const { factoryCode, cssCode, hash, warnings } = built ?? (await buildDesktopCode(manifest));
     const revDir = resolve(pluginsDir, ".compiled", manifest.id, `rev-${rev}`);
     mkdirSync(revDir, { recursive: true });
     const entryPath = join(revDir, "desktop.mjs");
@@ -349,36 +380,36 @@ export async function compileDesktopPlugin(
  * Compiles both Host and Desktop entries strictly in memory without mutating `.compiled/` or live fibers.
  * Used before transactional HMR reload and by Agent self-authoring tools to catch syntax/import errors early.
  */
-export async function precheckPlugin(manifest: ParsedPluginManifest): Promise<PrecheckResult> {
-  const warnings: string[] = [];
+export async function precheckPlugin(
+  manifest: ParsedPluginManifest,
+  compiler?: PluginCompiler,
+): Promise<PrecheckResult> {
   const scope = { typeChecked: false, mounted: false } as const;
-  let hostHash: string | undefined;
-  let desktopHash: string | undefined;
   try {
-    if (manifest.hostEntry !== undefined) {
-      const host = await buildHostCode(manifest);
-      hostHash = host.hash;
-      warnings.push(...host.warnings);
-    }
+    const { host, desktop } = await buildPlugin(manifest, compiler);
+    return {
+      ...scope,
+      ok: true,
+      ...(host && { hostHash: host.hash }),
+      ...(desktop && { desktopHash: desktop.hash }),
+      warnings: [...(host?.warnings ?? []), ...(desktop?.warnings ?? [])],
+    };
   } catch (error) {
-    return { ...scope, ok: false, warnings, error: formatCompilerError("host", error) };
+    return { ...scope, ok: false, warnings: [], error: error instanceof Error ? error.message : String(error) };
   }
+}
+
+export async function buildPlugin(
+  manifest: ParsedPluginManifest,
+  compiler?: PluginCompiler,
+): Promise<PluginCompileOutput> {
   try {
-    if (manifest.desktopEntry !== undefined) {
-      const desktop = await buildDesktopCode(manifest);
-      desktopHash = desktop.hash;
-      warnings.push(...desktop.warnings);
-    }
+    return compiler ? await compiler(compilerInput(manifest)) : await buildPluginSources(manifest);
   } catch (error) {
-    return { ...scope, ok: false, warnings, error: formatCompilerError("desktop", error) };
+    throw new SokamiError(PluginErrorCode.compileFailed, error instanceof Error ? error.message : String(error), {
+      cause: error,
+    });
   }
-  return {
-    ...scope,
-    ok: true,
-    ...(hostHash !== undefined ? { hostHash } : {}),
-    ...(desktopHash !== undefined ? { desktopHash } : {}),
-    warnings,
-  };
 }
 
 /** Returns the next monotonic revision number (`rev-1`, `rev-2`, ...) inside `.compiled/<id>/`. */

@@ -9,6 +9,8 @@ Host 进程的入口。桌面上主进程用 `utilityProcess.fork` 运行它：�
 
 ## 无界面启动与退出
 
+无界面入口通过 Node `fork` 运行[独立编译进程](../../plugins/host/plugin-manager/src/compiler-process.ts)，与桌面共用[编译协调器](src/plugin-compiler.ts)。每个请求同时处理插件声明的 Host 与桌面入口，完成后退出。插件本身仍由 Host 和桌面窗口分别挂载。
+
 第一方插件装配完成后，`initialize` 与 `startHeadlessHost` 的 `onAssembled` 即可返回插件列表。此时扩展可能仍在注册 RPC。无界面入口还会等待 `host/bootStable`，确认已启用扩展完成启动尝试，才交付可供 `connectClient()` 使用的句柄。单个扩展失败可在 `plugin/list` 查看，不影响其余插件。插件管理器整体启动失败、启动期间平台连接断开或 120 秒内未完成握手、扩展启动及远程监听检查时，以 `headless.boot_unavailable` 失败并尝试关闭 Host。
 
 显式要求 `--enable-remote` 时，启动会等待实际监听成功。插件未装载、端口占用或 TLS 配置无法启用监听会触发 `headless.remote_unavailable`，关闭 Host 并以 1 退出。单独使用 `--print-pairing-code` 不会擅自开启远程访问，也要求监听已经就绪。命令行仅在完成所请求的启动操作后输出 `sokami-headless: ready`，同时给出远程监听状态。未要求远程访问时，原有远程设置未能监听会单独告警。

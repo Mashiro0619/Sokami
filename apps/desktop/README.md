@@ -395,15 +395,16 @@ Host 意外退出（不是主进程结束它的）时：记 `error`（`host exit
 
 | 消息 | 参数的校验 | 主进程做什么 | 失败 |
 |---|---|---|---|
+| 请求 `platform/plugin/compile` | 校验清单标识及入口绝对路径 | 用 `utilityProcess.fork` 启动 `plugin-compiler.js`，复用[无界面入口的编译协调器](../host/src/plugin-compiler.ts) | 取消、超时、异常退出或缺少产物均返回失败 |
 | 请求 `platform/credential/encrypt` | `z.strictObject`：`plaintext` 是 1–65536 个字符的字符串 | `safeStorage.encryptStringAsync(plaintext)`，结果转成 base64，返回 `{ ciphertext }` | 加密不可用或调用抛错：`-32000`，`data.code` 是 `platform.encryption_unavailable` |
 | 请求 `platform/credential/decrypt` | `z.strictObject`：`ciphertext` 是 1–1048576 个字符的 base64 字符串 | 解出字节，`safeStorage.decryptStringAsync(buffer)`，返回 `{ plaintext: result, reencrypt: shouldReEncrypt }` | 加密不可用：`platform.encryption_unavailable`；解不开：`platform.decrypt_failed` |
 | 通知 `host/startFailed` | 按 `StartFailure` 的形状校验 | 见[结束与重新启动](#结束与重新启动) | 通不过校验时记 `error`，按没有 `failure` 的启动失败处理：照样结束这个 Host |
 | 请求 `host/shutdown`（主进程发出） | — | 见[结束与重新启动](#结束与重新启动) | — |
 
-- 每个请求先校验参数，再调用 `safeStorage.isAsyncEncryptionAvailable()`，为假（或它自己抛错）时返回 `platform.encryption_unavailable`。`safeStorage` 经 `createHostSupervisor` 的 `crypto` 选项传入，类型是 `CredentialCrypto`（用到的三个方法），测试传假的。
-- 返回给 Host 的错误只有固定的一句英文和 `data.code`，不带 `safeStorage` 抛出的原文。
-- 参数通不过校验返回 `-32602`；不认识的方法返回 `-32601`。
-- 主进程是无状态的：不缓存明文，不保存密文，不落盘。明文和密文都不进日志；失败时记一条 `warn`（`platform request failed`，字段 `{ method, code }`）。
+- 两个凭据请求都先校验参数，再调用 `safeStorage.isAsyncEncryptionAvailable()`，为假（或它自己抛错）时返回 `platform.encryption_unavailable`。`safeStorage` 经 `createHostSupervisor` 的 `crypto` 选项传入，类型是 `CredentialCrypto`（用到的三个方法），测试传假的。
+- 返回给 Host 的凭据错误只有固定的一句英文和 `data.code`，不带 `safeStorage` 抛出的原文。
+- 凭据参数通不过校验返回 `-32602`；不认识的方法返回 `-32601`。
+- 主进程不缓存明文，不保存密文，不落盘。明文和密文都不进日志；失败时记一条 `warn`（`platform request failed`，字段 `{ method, code }`）。
 - 平台连接的端口只交给 Host 进程，页面拿不到；主进程不经它调用 Host 的业务方法（[主进程与 Host](../../docs/subsystems/security.md#主进程与-host)）。
 - `safeStorage` 的异步加解密往返在构建出的应用里运行过（v0.1.0 W03：经 Host 的 `credentials` 存入、重启后读出）。`shouldReEncrypt` 为真的情况没有遇到过，Host 一侧的处理见 [`credentials`](../../plugins/host/credentials/README.md)。
 
@@ -680,7 +681,7 @@ const { result } = await assemble(ctx, [...fixed, ...resolveProfile(desktopEntri
 
 | 构建 | 入口与产物 |
 |---|---|
-| `main` | `src/main/index.ts` 和 `../host/src/main.ts` 分别构建为 `out/main/index.js` 与 `host.js`，主进程和 Host 分进程运行。同目录还有文件索引、差异计算两个 Worker 和 Windows 受限执行入口 |
+| `main` | `src/main/index.ts` 和 `../host/src/main.ts` 分别构建为 `out/main/index.js` 与 `host.js`，主进程和 Host 分进程运行。同目录还有 `plugin-compiler.js`、文件索引、差异计算两个 Worker 和 Windows 受限执行入口 |
 | `preload` | `src/preload/index.ts` 输出单文件 `out/preload/index.cjs`，供沙箱内的 preload 加载 |
 | `renderer` | 从 `src/renderer/index.html` 构建到 `out/renderer/`，Diff Worker 使用 ES 模块 |
 

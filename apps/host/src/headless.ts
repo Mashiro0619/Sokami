@@ -3,6 +3,7 @@
 //        [--tls-cert <pem>] [--tls-key <pem>] [--web-dir <dir>] [--no-web]
 //        [--key-file <path>] [--init-key-file] [--print-pairing-code] [--disable-plugins] [--quiet]
 
+import { fork } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -19,6 +20,7 @@ import { z } from "zod";
 import { createHeadlessCredentialCrypto, type HeadlessCredentialCrypto } from "./headless-crypto.ts";
 import { runHost } from "./host.ts";
 import type { StartMessage } from "./messages.ts";
+import { createPluginCompiler } from "./plugin-compiler.ts";
 
 const MAX_PLAINTEXT_LENGTH = 65_536;
 const MAX_CIPHERTEXT_LENGTH = 1_048_576;
@@ -277,8 +279,14 @@ export async function startHeadlessHost(options: HeadlessHostOptions): Promise<H
   const startupFailure = Promise.withResolvers<never>();
 
   const [platformEndTransport, platformHostTransport] = createInProcessTransportPair();
+  const compilePlugin = createPluginCompiler((env) => {
+    const entry = new URL("../../../plugins/host/plugin-manager/src/compiler-process.ts", import.meta.url);
+    const child = fork(entry, [], { env, execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"] });
+    return { child, send: (message) => child.send(message) };
+  });
   const platformConn = createConnection(platformEndTransport, {
-    async onRequest(method, params) {
+    async onRequest(method, params, signal) {
+      if (method === "platform/plugin/compile") return compilePlugin(params, signal);
       if (method === "platform/credential/encrypt") {
         const parsed = encryptParamsSchema.safeParse(params);
         if (!parsed.success) throw new RpcError(RPC_CODE.invalidParams, "Invalid params");

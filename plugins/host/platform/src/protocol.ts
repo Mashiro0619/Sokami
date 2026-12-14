@@ -28,8 +28,25 @@ export interface PlatformSelfIdentity {
   readonly hwnds: readonly string[];
 }
 
+/** The compiler can read the manifest's sources but cannot choose where to publish them. */
+export interface PluginCompileRequest {
+  readonly id: string;
+  readonly directory: string;
+  readonly hostEntry: string | null;
+  readonly desktopEntry: string | null;
+  readonly styles: readonly string[];
+}
+
+export interface PluginCompileOutput {
+  readonly host?: { code: string; hash: string; warnings: readonly string[] };
+  readonly desktop?: { factoryCode: string; cssCode: string; hash: string; warnings: readonly string[] };
+}
+
+export type PluginCompileReply = { ok: true; output: PluginCompileOutput } | { ok: false; error: string };
+
 /** Requests the Host sends to the platform. */
 export interface PlatformRequests {
+  "platform/plugin/compile": { params: PluginCompileRequest; result: PluginCompileReply };
   "platform/credential/encrypt": { params: { plaintext: string }; result: { ciphertext: string } };
   "platform/credential/decrypt": { params: { ciphertext: string }; result: { plaintext: string; reencrypt: boolean } };
   "platform/browser/call": { params: { action: string; params: Record<string, unknown> }; result: unknown };

@@ -5,7 +5,7 @@ import type { HostActivitySummary, StartFailure } from "@sokami/host-platform/pr
 import { type PortLike, portTransport } from "@sokami/rpc/node";
 import type { HostStatus } from "../shared/ipc.ts";
 import type { MainLog } from "./log.ts";
-import { type CredentialCrypto, createPlatformEnd, type PlatformEnd } from "./platform.ts";
+import { type CredentialCrypto, createPlatformEnd, type PlatformEnd, type PlatformEndOptions } from "./platform.ts";
 
 /** How long the main process waits for the answer to `host/shutdown` before it ends the process. */
 export const HOST_SHUTDOWN_TIMEOUT_MS = 10_000;
@@ -37,6 +37,7 @@ export interface HostSupervisorOptions<P extends PortLike> {
   log: MainLog;
   /** Electron's `safeStorage`, for the credential requests of the platform connection. */
   crypto: CredentialCrypto;
+  compilePlugin?: NonNullable<PlatformEndOptions["compilePlugin"]>;
   /** Optional isolated built-in browser handler forwarded to the Host's platform connection. */
   onBrowserCall?(action: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
   /** Optional self-identity provider returning Sokami's PIDs & native window handles. */
@@ -114,6 +115,7 @@ export function createHostSupervisor<P extends PortLike>(options: HostSupervisor
       platform: createPlatformEnd(portTransport(port2), {
         log,
         crypto: options.crypto,
+        ...(options.compilePlugin ? { compilePlugin: options.compilePlugin } : {}),
         ...(options.onBrowserCall !== undefined ? { onBrowserCall: options.onBrowserCall } : {}),
         ...(options.onSelfIdentity !== undefined ? { onSelfIdentity: options.onSelfIdentity } : {}),
         onStartFailed(failure) {

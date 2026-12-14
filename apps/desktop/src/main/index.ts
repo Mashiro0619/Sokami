@@ -4,6 +4,7 @@ import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { createPluginCompiler } from "@sokami/app-host/plugin-compiler";
 import { EMPTY_HOST_ACTIVITY, type HostActivitySummary } from "@sokami/host-platform/protocol";
 import {
   app,
@@ -745,6 +746,14 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
       }),
     createChannel: () => new MessageChannelMain(),
     crypto: safeStorage,
+    compilePlugin: createPluginCompiler((env) => {
+      const child = utilityProcess.fork(join(import.meta.dirname, "plugin-compiler.js"), [], {
+        env,
+        serviceName: "sokami-plugin-compiler",
+        stdio: "ignore",
+      });
+      return { child, send: (message) => child.postMessage(message) };
+    }),
     onBrowserCall: (action, params, signal) => browser.handleCall(action, params, signal),
     onSelfIdentity: () => {
       const pids = new Set<number>([process.pid]);

@@ -1,6 +1,6 @@
 # @sokami/host-platform
 
-平台连接在 Host 一侧的一端。平台是承载 Host 的桌面宿主应用（Electron 主进程）。Host 自己做不了、又不需要窗口的事经它交给平台：凭据的加解密、报告启动失败；平台要求 Host 退出时也从这里进来。它提供 `ctx.platform`。
+`ctx.platform` 封装 Host 与桌面主进程或无界面入口之间的私有连接，处理凭据、插件编译、浏览器调用、启动结果和退出。
 
 - 依赖的服务：无。
 - 使用者：[`storage`](../storage/README.md)、[`logger`](../logger/README.md)、[`credentials`](../credentials/README.md)（目录的路径）；`credentials`（加解密）。
@@ -19,6 +19,7 @@ export interface PlatformPaths {
 
 export interface PlatformService {
   paths(): PlatformPaths;
+  compilePlugin(input: PluginCompileRequest): Promise<PluginCompileOutput>;
   encrypt(plaintext: string): Promise<string>;
   decrypt(ciphertext: string): Promise<{ plaintext: string; reencrypt: boolean }>;
 }
@@ -52,6 +53,7 @@ export interface PlatformService {
 ```ts
 // src/protocol.ts
 export interface PlatformRequests {
+  "platform/plugin/compile": { params: PluginCompileRequest; result: PluginCompileReply };
   "platform/credential/encrypt": { params: { plaintext: string }; result: { ciphertext: string } };
   "platform/credential/decrypt": { params: { ciphertext: string }; result: { plaintext: string; reencrypt: boolean } };
 }
@@ -75,6 +77,7 @@ export interface StartFailure {
 
 | 消息 | 方向 | 语义 |
 |---|---|---|
+| 请求 `platform/plugin/compile` | Host → 平台 | 串行编译插件，排队和执行合计限时 60 秒，Host 请求限时 65 秒。只返回内存产物、哈希和警告或明确的失败原因。类型见 [protocol.ts](src/protocol.ts) |
 | 请求 `platform/credential/encrypt` | Host → 平台 | `plaintext` 是 1–65536 个字符的字符串。返回 base64 的密文 |
 | 请求 `platform/credential/decrypt` | Host → 平台 | `ciphertext` 是 base64 字符串。返回明文与 `reencrypt` |
 | 通知 `host/startFailed` | Host → 平台 | Host 的装配以失败告终，或用户补丁里给 Host 的一段不合法。一次启动至多发一次 |
@@ -108,7 +111,7 @@ export interface StartFailure {
 
 没有表、设置和文件。它拥有平台连接：`apply` 里用 `@sokami/rpc/node` 的 `createConnection(link.transport, { onRequest })` 建立，插件卸载时关闭。
 
-平台连接在 Host 运行期间意外结束（主进程崩溃）时：记 `error`，之后的 `encrypt`、`decrypt` 以 `platform.unavailable` 失败。Host 不自己退出：桌面上主进程结束时 `utilityProcess` 随之被系统结束。
+`ctx.platform` 封装 Host 与桌面主进程或无界面入口之间的私有连接，处理凭据、插件编译、浏览器调用、启动结果和退出。
 
 ## 配置
 
