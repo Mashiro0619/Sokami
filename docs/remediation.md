@@ -123,10 +123,10 @@
 | 111 | W07 | P2 | 源码 | 历史消息中的提及会随当前成员变化 | `apps/web/src/components/swarm-view.tsx:45` | 已修复并验证 | 4841b723 已验证，引用按发言时记录的身份解析，移除成员后仍保留，代码片段不替换 |
 | 112 | W07 | P1 | 源码 | 切换团队或视图会丢失未发送发言 | `plugins/desktop/swarm/src/components/swarm-panel-tab.tsx:375`、`apps/web/src/components/swarm-view.tsx:88` | 已修复并验证 | 4841b723 已验证，切换团队与视图后按窗口恢复草稿。关闭窗口后不保证保留 |
 | 113 | W03 | P2 | 设计 | 团队协作缺少统一工作区占用视图 | 见工作包 | 已修复并验证 | 4841b723、ae2a3073 已验占用展示。fd084296 两团队、普通子会话、作业、终端和文档在同一工作树汇总 6 类 9 项，强制清理被拒，目录保留，非 Git 返回 git.not_repo |
-| 114 | W07 | P1 | 源码 | 草稿跨窗口没有可靠版本协调，慢回包可能覆盖新内容。增加修订号、冲突副本及保存状态。 | `plugins/desktop/composer/src/draft.ts:52` | 开放 | 15d43e47 Web 经真实 Host 与 API 36 往返。fd084296 Web 重试同文旧稿时保留新版并提示上版已发。离线三端合流待测 |
+| 114 | W07 | P1 | 源码 | 草稿跨窗口没有可靠版本协调，慢回包可能覆盖新内容。增加修订号、冲突副本及保存状态。 | `plugins/desktop/composer/src/draft.ts:52` | 开放 | 15d43e47、fd084296 已验证回环与同文旧稿。d4a5a673、cb8b87d5、befc41b1 三个本地 RPC 客户端验证跨连接旧回执、隐藏分栏、双附件批注与第 12 版清空。4a5cafca 断线写先核对再发送，已覆盖后台编辑、失败通知和新会话跨窗口重连。三端实体断网合流待验 |
 | 115 | W07 | P1 | 源码 | 新会话草稿在项目间迁移时，快速往返切换可能让旧请求移动或清除新输入。校验来源版本与导航代次。 | `plugins/desktop/composer/src/draft.ts:153` | 已修复并验证 | b1c4b81 已验证，新会话按项目保留，切换不转移原稿，已测往返和空目标 |
 | 116 | W07 | P1 | 源码 | 附件异步暂存没有完整的 pending 占位，用户立即发送可能遗漏附件。发送前固定附件集合，显示准备中状态。 | `plugins/desktop/composer/src/index.ts:280` | 已修复并验证 | 740f1a7 已验证，模拟选择资料.pdf 时显示准备中且按回车不发送，完成后可发 |
-| 117 | W07 | P1 | 源码 | 发送请求过程中新增的附件可能随旧稿清空。只移除本次实际发送的附件 ID。 | `plugins/desktop/composer/src/view-store.ts:245` | 已修复并验证 | 740f1a7、fd084296 桌面实际 Composer 接延迟的暂存和发送 RPC，上传和选文件两条路径都在准备期间阻止发送，完成后仅发一次。回包前更新同 ID 批注，确认后保留新版并写回草稿 |
+| 117 | W07 | P1 | 源码 | 发送请求过程中新增的附件可能随旧稿清空。只移除本次实际发送的附件 ID。 | `plugins/desktop/composer/src/view-store.ts:245` | 已修复并验证 | 740f1a7、fd084296 桌面实际 Composer 接延迟的暂存和发送 RPC，上传和选文件两条路径都在准备期间阻止发送，完成后仅发一次。回包前更新同 ID 批注，确认后保留新版并写回草稿。4a5cafca 同版补查确认后清空原批注，旧回执不清同文新稿 |
 | 118 | W07 | P2 | 源码 | 断线时大段粘贴可能被拦截后无法暂存。保留原始文本并提示当前无法转换为附件。 | `plugins/desktop/composer/src/components/composer.tsx:425` | 已修复并验证 | 740f1a7 已验证，1 万汉字粘贴离线时保留浏览器原生输入 |
 | 119 | W07 | P2 | 源码 | 缩略图 Data URL 缓存缺少完整的字节预算与引用回收。使用有上限的资源缓存。 | `plugins/desktop/composer/src/index.ts:138` | 已修复并验证 | 740f1a7、dba771ab 共享读取和取消测试通过。fd084296 打包态 20 张 4K 图，峰值并发 2，120 ms 切走后两路均取消，第 21 张冷图就绪 3,969.1→436.5 ms |
 | 120 | W06 | P1 | 源码 | 新会话草稿附件与资源引用生命周期不一致，超过回收期限后可能留下失效附件 ID。建立草稿引用类型。 | `plugins/host/resources/src/index.ts:49` | 已修复并验证 | b04932f4 资源老化后 3 次重启保留草稿附件。80118363 Web 重新加载后从 IndexedDB 取回原件重试 |
@@ -186,7 +186,7 @@
 | 174 | W07 | P0 | 源码 | 远程新会话首发超时可能删除已经开始执行的任务 | `apps/android/app/src/main/kotlin/com/mashiro/sokami/vm/MainShellViewModel.kt:557`、`SokamiRemoteSocketClient.kt:165` | 开放 | 0119e7f、15d43e47、a516ba71、44ae2a10 API 36 回包前断流，空白页恢复、新输入和已切走页面三种情况各新增 1 个会话和 1 轮，保留新输入与新页面。实体机真实断网待验 |
 | 175 | W07 | P0 | 源码 | 本机编辑消息和重试先物理删除历史 | `plugins/android/local-agent/src/main/kotlin/com/mashiro/sokami/localagent/LocalSessionLifecycleOps.kt:382` | 已修复并验证 | 5fc1586a API 36 SQLite v8→v9，原发、两次重试、编辑后分叉请求均 45 条，源保留三次尝试，目标仅含新输入与新回复 |
 | 176 | W07 | P1 | 源码 | 编辑 Steer 气泡时可能操作错误消息 | `MessageTimeline.kt:383–408`、`LocalSessionLifecycleOps.kt:388–446` | 开放 | 1ebecb5、676e4e03 API 36 编辑中途 Steer 后分叉，保留起始消息和被拒工具，仅替换指定条目。附件读取失败保留输入，修复后只发一次。跨设备仍待复验 |
-| 177 | W07 | P0 | 源码 | Android 远程草稿可能清掉桌面草稿附件 | `RemoteSessionRpcOps.kt:373–424`、`plugins/host/sessions/src/store.ts:566` | 开放 | 15d43e47、805b0d4c、a516ba71、fd084296、b65b6ab2 API 36 改稿后双附件及批注完整，旧修订清空被拒。发送后 Host 收到两件与引用正文，草稿清空。跨物理设备离线合并待验 |
+| 177 | W07 | P0 | 源码 | Android 远程草稿可能清掉桌面草稿附件 | `RemoteSessionRpcOps.kt:373–424`、`plugins/host/sessions/src/store.ts:566` | 开放 | 15d43e47、805b0d4c、a516ba71、fd084296、b65b6ab2 API 36 改稿后双附件及批注完整，旧修订清空被拒。发送后 Host 收到两件与引用正文，草稿清空。befc41b1 桌面与 Web 离线合并保留双附件批注。4a5cafca 桌面补查回执与手动重试均保留另一端同文新修订的两件附件与批注。跨物理设备离线合并待验 |
 | 178 | W07 | P1 | 源码 | 快速切换会话可能把空白草稿写回 | `MainShellViewModel.kt:365–383`、`RemoteSessionRpcOps.kt:374–424` | 已修复并验证 | 15d43e47、47397323、805b0d4c 离线重连保留附件与修订，冷分享图文与相册结果分别返回原目标。两个后端来回切换未串入旧 ID |
 | 179 | W07 | P1 | 源码 | 本机排队消息缺少持久化保障 | `LocalSessionLifecycleOps.kt:121–129`、`LocalHistoryRebuilder.kt:153–158` | 已修复并验证 | 1f91e46 API 36 旧库升级，排队后强停，重启暂停且未自动重发，手动仅一次请求。530 轮、1060 条旧消息核对一致，SQLite 完整性正常 |
 | 180 | W12 | P1 | 源码 | 压缩先取最近 40 条、逐条截断，再取前 16,000 字符，可能同时损失早期约束和最近结论。采用分块摘要与近期原文保留。 | `LocalTurnEngine.kt:39–108` | 已修复并验证 | a595f34 API 36 本机 500 轮分两块压缩，首块读第 1 与 257 轮，次块继承摘要并含 499，500 保留原文 |
