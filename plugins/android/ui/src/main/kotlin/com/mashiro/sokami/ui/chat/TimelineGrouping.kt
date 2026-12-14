@@ -175,7 +175,7 @@ internal fun isVisibleTextBlock(item: ConversationItem.AssistantMessage, block: 
 
 private fun isInvisibleToolOnlyAssistant(item: ConversationItem): Boolean {
     if (item !is ConversationItem.AssistantMessage) return false
-    if (item.error != null || item.retrying != null) return false
+    if (item.error != null || item.retrying != null || item.outcome == "truncated") return false
     if (item.completedAt == null && item.blocks.isEmpty()) return false // keep waiting spinner visible!
     return item.blocks.noneIndexed { idx, b -> isVisibleThinkingBlock(item, b, idx) || isVisibleTextBlock(item, b, idx) }
 }
@@ -196,7 +196,7 @@ private inline fun <T> List<T>.anyIndexed(predicate: (Int, T) -> Boolean): Boole
 
 private fun isThinkingOnlyAssistant(item: ConversationItem): Boolean {
     if (item !is ConversationItem.AssistantMessage) return false
-    if (item.error != null || item.retrying != null) return false
+    if (item.error != null || item.retrying != null || item.outcome == "truncated") return false
     return item.blocks.anyIndexed { idx, b -> isVisibleThinkingBlock(item, b, idx) } &&
         item.blocks.noneIndexed { idx, b -> isVisibleTextBlock(item, b, idx) }
 }

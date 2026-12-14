@@ -4,6 +4,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.neverEqualPolicy
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
+import com.mashiro.sokami.core.AssistantBlock
+import com.mashiro.sokami.core.ConversationItem
+import com.mashiro.sokami.core.Turn
+import com.mashiro.sokami.core.TurnEntry
+import com.mashiro.sokami.core.TurnStatus
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
@@ -14,6 +19,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TimelineTailTest {
+    @Test
+    fun outputLimitRemainsVisibleWhenThereIsNoFinalText() {
+        val turn = Turn("t", TurnStatus.COMPLETED, startedAt = 1, completedAt = 3)
+        for (blocks in listOf(emptyList(), listOf(AssistantBlock.Thinking("working")), listOf(AssistantBlock.Text("partial")))) {
+            val answer = ConversationItem.AssistantMessage(
+                id = "a", stepId = "s", startedAt = 1, completedAt = 3, blocks = blocks, outcome = "truncated",
+            )
+            val segments = groupTurnSegments(listOf(TurnEntry(turn, listOf(answer))))
+            val visible = segments.filterIsInstance<TimelineSegment.SingleItem>()
+            assertEquals(listOf(answer), visible.map { it.item })
+        }
+    }
+
     private val below = TimelineTail(count = 5, lastVisible = 3, overflow = 80, viewport = 240, canAdvance = true)
 
     @OptIn(ExperimentalCoroutinesApi::class)

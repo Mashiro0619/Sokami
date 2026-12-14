@@ -535,6 +535,15 @@ internal fun AssistantMessageCard(
             }
         }
 
+        if (item.outcome == "truncated") {
+            Text(
+                text = stringResource(R.string.chat_reply_truncated),
+                style = MaterialTheme.typography.bodySmall,
+                color = semantic.warning,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+
         // Model error card
         AnimatedVisibility(
             visible = item.error != null,

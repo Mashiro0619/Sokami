@@ -255,6 +255,12 @@ export function MessageItemView({ item, t }: ItemViewProps) {
             <span>{item.request.model.name}</span>
           </div>
         ) : null}
+        {item.outcome === "truncated" ? (
+          <div role="status" className="flex items-start gap-2 text-xs text-warn">
+            <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+            <span>{t("chat.replyTruncated")}</span>
+          </div>
+        ) : null}
         {item.retrying ? (
           <div className="text-xs text-warn">
             {t("chat.retrying", { attempt: item.retrying.attempt, max: item.retrying.maxAttempts })}

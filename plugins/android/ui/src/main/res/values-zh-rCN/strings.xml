@@ -133,6 +133,7 @@
     <string name="tool_args_label">参数</string>
     <string name="tool_output_label">输出</string>
     <string name="tool_truncated">输出已截断</string>
+    <string name="chat_reply_truncated">回复达到了输出上限，内容不完整。</string>
     <string name="sensitive_masked_title">已加密保存的 %1$s 内容</string>
     <string name="sensitive_masked_hint">经 Android Keystore 加密 · 点击展开原文</string>
     <string name="sensitive_hide_hint">点击收起</string>

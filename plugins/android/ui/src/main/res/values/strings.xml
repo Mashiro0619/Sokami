@@ -134,6 +134,7 @@
     <string name="tool_args_label">Arguments</string>
     <string name="tool_output_label">Output</string>
     <string name="tool_truncated">Output truncated</string>
+    <string name="chat_reply_truncated">The reply reached the output limit and is incomplete.</string>
     <string name="sensitive_masked_title">Encrypted %1$s output</string>
     <string name="sensitive_masked_hint">Protected with Android Keystore · Tap to reveal</string>
     <string name="sensitive_hide_hint">Tap to hide</string>

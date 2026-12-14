@@ -1,5 +1,7 @@
 # Android 原生模块
 
+本机和远程的模型回复达到输出上限时，消息下方显示截断提示。只有思考内容或没有正文的截断消息仍单独显示，避免提示被折进工具记录。
+
 `plugins/android/` 存放纯原生 Kotlin + Jetpack Compose 库模块，由 [`apps/android/`](../../apps/android/README.md) 的 Gradle 9.8.2 + AGP 9.5.3（Built-in Kotlin）根工程在编译期静态装配。**本目录下不包含任何 `package.json`**，不依赖 Node.js，也不进入 pnpm workspace 或 Cordis。
 
 ## 远程草稿引用
