@@ -41,6 +41,7 @@ const readToolOutputSchema: z.ZodType<ParamsOf<"resource/readToolOutput">> = z.s
 
 export const resourceReadImageDataUrlSchema: z.ZodType<ParamsOf<"resource/readImageDataUrl">> = z.strictObject({
   resourceId,
+  sessionId: z.custom<SessionId>((value) => isId("ses", value)).exactOptional(),
   maxDimension: z.number().int().min(64).max(8192).exactOptional(),
 });
 
@@ -88,7 +89,12 @@ export function registerRpc(ctx: Context, store: ResourceStore): void {
   ctx.rpc.method("resource/readImageDataUrl", {
     params: resourceReadImageDataUrlSchema,
     allowRemote: true,
-    handler: ({ resourceId: id, maxDimension }, call) => {
+    handler: ({ resourceId: id, sessionId, maxDimension }, call) => {
+      if (sessionId !== undefined && !store.isOwnedBySession(id, sessionId)) {
+        throw new SokamiError(ResourceErrorCode.notFound, "Image resource does not belong to this session", {
+          details: { resourceId: id, sessionId },
+        });
+      }
       const effectiveMax = call.origin === "remote" ? Math.min(maxDimension ?? 1024, 1600) : maxDimension;
       return store.readImageDataUrl(id, effectiveMax, call.signal);
     },

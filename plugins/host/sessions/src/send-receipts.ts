@@ -11,6 +11,11 @@ export interface SendTransaction {
   acceptMessage(message: QueuedMessage): void;
 }
 
+/** Receipts older than 7 days (or beyond the 5,000 most recent finished rows) are pruned automatically. */
+const RECEIPT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const RECEIPT_MAX_ROWS = 5_000;
+const RECEIPT_PRUNE_INTERVAL = 200;
+
 /** Only a digest and the original identities survive delivery. Never copy user content to a receipt. */
 export function createSendReceipts(storage: StorageService) {
   storage.prepare("UPDATE sessions_send_receipt SET status='interrupted' WHERE status='pending'").run();
@@ -27,6 +32,16 @@ export function createSendReceipts(storage: StorageService) {
   const fail = storage.prepare(
     "UPDATE sessions_send_receipt SET status='failed' WHERE operation_id=? AND status='pending'",
   );
+  const pruneOlder = storage.prepare("DELETE FROM sessions_send_receipt WHERE status <> 'pending' AND created_at < ?");
+  const pruneExcess = storage.prepare(
+    "DELETE FROM sessions_send_receipt WHERE status <> 'pending' AND operation_id NOT IN (SELECT operation_id FROM sessions_send_receipt ORDER BY created_at DESC LIMIT ?)",
+  );
+  let writesSincePrune = 0;
+  const prune = (nowMs = Date.now()): void => {
+    pruneOlder.run(nowMs - RECEIPT_TTL_MS);
+    pruneExcess.run(RECEIPT_MAX_ROWS);
+  };
+  prune();
   const active = new Map<string, { digest: string; promise: Promise<Stored> }>();
 
   function read(operationId: string, origin: Origin, digest?: string): Stored | null {
@@ -85,7 +100,12 @@ export function createSendReceipts(storage: StorageService) {
     }
     const tx: SendTransaction = {
       reserve(id) {
-        reserve.run(operationId, origin, digest, id, Date.now());
+        const nowMs = Date.now();
+        reserve.run(operationId, origin, digest, id, nowMs);
+        if (++writesSincePrune >= RECEIPT_PRUNE_INTERVAL) {
+          writesSincePrune = 0;
+          prune(nowMs);
+        }
       },
       acceptTurn(id) {
         if (!turn.run(id, operationId).changes) throw conflict();

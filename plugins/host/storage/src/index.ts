@@ -44,6 +44,7 @@ export function apply(ctx: Context): void {
   // Plugins that use the database finish their cleanup before this one runs.
   ctx.effect(() => () => {
     try {
+      db.exec("PRAGMA optimize");
       db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     } catch (error) {
       // The WAL file stays; SQLite recovers from it at the next open.

@@ -662,6 +662,7 @@ export function App() {
         setDeleteTarget((prev) => (prev?.id === sessionId ? null : prev));
         uploads.remove(sessionId);
         drafts.remove(sessionId);
+        sends.remove(sessionId);
         timeline.remove(sessionId);
         historyAnchors.delete(sessionId);
         if (activeSessionRef.current === sessionId) {
@@ -829,6 +830,7 @@ export function App() {
     catalog,
     visits,
     drafts,
+    sends,
     uploads,
     loadSessionDetail,
     readPermissions,

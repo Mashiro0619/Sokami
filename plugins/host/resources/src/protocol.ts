@@ -75,7 +75,7 @@ declare module "@sokami/contracts" {
       result: TextSlice;
     };
     "resource/readImageDataUrl": {
-      params: { resourceId: ResourceId; maxDimension?: number };
+      params: { resourceId: ResourceId; sessionId?: SessionId; maxDimension?: number };
       result: { dataUrl: string; width: number | null; height: number | null; mimeType: string };
     };
     "resource/stageUpload": {

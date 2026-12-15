@@ -129,7 +129,7 @@ export class StorageService extends Service {
       const preVersion = typeof preRow?.version === "number" ? preRow.version : 0;
       if (preVersion > 0 && codeVersion > preVersion) {
         const protectedNames = getProtectedBackupNames(db);
-        this.bootBackupPath = createDatabaseBackup(
+        const backupPath = createDatabaseBackup(
           db,
           this.dataDirectory,
           this.appVersion ?? "pre-migrate",
@@ -137,6 +137,14 @@ export class StorageService extends Service {
           MAX_RETAINED_BACKUPS,
           protectedNames,
         );
+        this.bootBackupPath = backupPath;
+        // Persist backup filename in `storage_meta` so repeated crash-loop retries never prune the clean pre-migrate snapshot.
+        const backupName = backupPath.replaceAll("\\", "/").split("/").at(-1);
+        if (backupName !== undefined && backupName !== "") {
+          db.prepare(
+            "INSERT INTO storage_meta (key, value) VALUES ('upgrade_backup_file', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+          ).run(backupName);
+        }
       }
     }
 

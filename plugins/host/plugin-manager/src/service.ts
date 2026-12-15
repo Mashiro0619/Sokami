@@ -1950,6 +1950,7 @@ export class PluginManagerService extends Service {
       this.deps.logger.error("failed to compile external plugin", { id, error });
       return { ok: false };
     }
+    if (this.disposing) return { ok: false };
     const rev = this.allocateRevision(id);
     if (manifest.hostEntry !== undefined) {
       try {
@@ -1959,7 +1960,9 @@ export class PluginManagerService extends Service {
           this.removeFromMountOrder(id);
           await prev.dispose();
         }
+        if (this.disposing) return { ok: false };
         const compiled = await compileHostPlugin(this.deps.pluginsDir, manifest, rev, built.host);
+        if (this.disposing) return { ok: false };
         const mounted = await importAndMountHostPlugin(this.deps.rootCtx, {
           id,
           rev: compiled.rev,
@@ -1968,6 +1971,10 @@ export class PluginManagerService extends Service {
           pluginRealDir: manifest.realDir,
           hash: compiled.hash,
         });
+        if (this.disposing) {
+          await mounted.dispose().catch(() => {});
+          return { ok: false };
+        }
         this.mountedHosts.set(id, mounted);
         this.mountOrder.push(id);
         this.hostErrors.delete(id);

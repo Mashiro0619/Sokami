@@ -248,3 +248,25 @@ test("a missing receipt must not split an uncertain send when a turn starts or t
   await assert.rejects(journal().send(peer(), "new:", draft, changed, assert.fail), SendUnconfirmed);
   assert.equal(sent[3], sent[4]);
 });
+
+test("F-P2-07: corrupt localStorage send records self-heal instead of bricking sends and remove() clears session entries", async () => {
+  const { journal, sessionId, draft, peer, db } = setup();
+  const storageKey = `sokami.web.sends:http://example.test:${sessionId}`;
+  db.set(storageKey, "{corrupt-json");
+  let delivered = 0;
+  await journal().send(
+    peer("succeeded"),
+    sessionId,
+    draft,
+    { method: "turn/start", params: { sessionId, input: { text: draft.text } } },
+    () => {
+      delivered++;
+    },
+  );
+  assert.equal(delivered, 1);
+  assert.equal(db.has(storageKey), false);
+
+  db.set(storageKey, JSON.stringify([{ operationId: "op_1", source: "x", revision: 1 }]));
+  journal().remove(sessionId);
+  assert.equal(db.has(storageKey), false);
+});

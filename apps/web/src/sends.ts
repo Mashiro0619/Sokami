@@ -16,7 +16,9 @@ interface PendingSend {
   operationId: string;
   source: string;
   revision: number | null;
+  createdAt?: number;
 }
+const STALE_PENDING_SEND_MS = 24 * 60 * 60 * 1000;
 export class SendUnconfirmed extends Error {}
 export class SendInterrupted extends Error {}
 export class PreviousDraftAccepted extends Error {}
@@ -130,13 +132,32 @@ export function createWebSends(
   const read = (key: DraftKey): PendingSend[] => {
     const raw = storage().getItem(keyFor(key));
     if (!raw) return [];
-    const records: PendingSend[] = JSON.parse(raw);
-    if (
-      !Array.isArray(records) ||
-      records.some((r) => !r || typeof r.operationId !== "string" || typeof r.source !== "string")
-    )
-      throw new SendUnconfirmed();
-    return records;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      storage().removeItem(keyFor(key));
+      return [];
+    }
+    if (!Array.isArray(parsed)) {
+      storage().removeItem(keyFor(key));
+      return [];
+    }
+    const valid = parsed.filter(
+      (r): r is PendingSend =>
+        Boolean(r) &&
+        typeof r === "object" &&
+        typeof (r as { operationId?: unknown }).operationId === "string" &&
+        typeof (r as { source?: unknown }).source === "string",
+    );
+    if (valid.length !== parsed.length) {
+      if (valid.length) storage().setItem(keyFor(key), JSON.stringify(valid));
+      else storage().removeItem(keyFor(key));
+    }
+    return valid;
+  };
+  const remove = (key: DraftKey) => {
+    storage().removeItem(keyFor(key));
   };
   const forget = (key: DraftKey, id: string) => {
     const remaining = read(key).filter((r) => r.operationId !== id);
@@ -160,13 +181,20 @@ export function createWebSends(
     return accepted;
   };
   return {
+    remove,
     async recover(peer: Peer, key: DraftKey, draft: WebDraft, confirm: (accepted: AcceptedSend) => void) {
       const records = read(key);
       if (!records.length) return;
       const source = sourceOf(draft);
+      const nowMs = Date.now();
       for (const row of records) {
         const receipt = await checkReceipt(peer, key, row.operationId, wait);
-        if (receipt === null) continue;
+        if (receipt === null) {
+          if (typeof row.createdAt === "number" && nowMs - row.createdAt > STALE_PENDING_SEND_MS) {
+            forget(key, row.operationId);
+          }
+          continue;
+        }
         if (receipt.status === "succeeded" && row.source === source) {
           finish(key, row, draft.revision, receipt, confirm);
         } else {
@@ -195,7 +223,7 @@ export function createWebSends(
       }
       const retrying = row !== undefined;
       if (!row) {
-        row = { operationId: operationId(), source, revision: draft.revision };
+        row = { operationId: operationId(), source, revision: draft.revision, createdAt: Date.now() };
         storage().setItem(keyFor(key), JSON.stringify([...read(key), row]));
       }
       let result: AcceptedSend;

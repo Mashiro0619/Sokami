@@ -376,6 +376,7 @@ export class RemoteService extends Service {
   private totalActive = 0;
   private inFlightPairs = 0;
   private readonly inFlightPairsByIp = new Map<string, number>();
+  private readonly inFlightWsUpgradesByIp = new Map<string, number>();
   private disposed = false;
   private reconcileChain: Promise<void> = Promise.resolve();
 
@@ -430,6 +431,7 @@ export class RemoteService extends Service {
     this.wsAuthIpLimiter.clear();
     this.wsTickets.clear();
     this.inFlightPairsByIp.clear();
+    this.inFlightWsUpgradesByIp.clear();
   }
 
   /** Returns the current public status snapshot of the remote server (`forRemote` strips pairing code hints). */
@@ -1273,12 +1275,14 @@ export class RemoteService extends Service {
 
       const parsed = pairBodySchema.safeParse(rawBody);
       if (!parsed.success) {
+        this.pairIpLimiter.recordFailure(bucket);
         this.sendJson(res, 400, tls, { error: "invalid_params" });
         return;
       }
 
       const deviceName = sanitizeDeviceName(parsed.data.deviceName, RemoteLimits.deviceNameMaxLength);
       if (deviceName === null) {
+        this.pairIpLimiter.recordFailure(bucket);
         this.sendJson(res, 400, tls, { error: "invalid_device_name" });
         return;
       }
@@ -1380,8 +1384,25 @@ export class RemoteService extends Service {
       return;
     }
 
+    const inFlightForBucket = this.inFlightWsUpgradesByIp.get(bucket) ?? 0;
+    if (inFlightForBucket >= 8) {
+      writeHttpRejection(socket, 429, "Too Many Requests", { "Retry-After": "1" });
+      return;
+    }
+    this.inFlightWsUpgradesByIp.set(bucket, inFlightForBucket + 1);
+    let upgradeSlotReleased = false;
+    const releaseUpgradeSlot = (): void => {
+      if (upgradeSlotReleased) return;
+      upgradeSlotReleased = true;
+      const next = (this.inFlightWsUpgradesByIp.get(bucket) ?? 1) - 1;
+      if (next <= 0) this.inFlightWsUpgradesByIp.delete(bucket);
+      else this.inFlightWsUpgradesByIp.set(bucket, next);
+    };
+    socket.once("close", releaseUpgradeSlot);
+
     const auth = extractWsAuth(parsedUrl, req.headers);
     if (!auth.ok) {
+      releaseUpgradeSlot();
       if (auth.status === 401) {
         this.wsAuthIpLimiter.recordFailure(bucket);
       }
@@ -1399,6 +1420,7 @@ export class RemoteService extends Service {
       device = this.deps.store.findActiveByTokenHash(sha256Hex(auth.token));
     }
     if (device === null) {
+      releaseUpgradeSlot();
       this.wsAuthIpLimiter.recordFailure(bucket);
       writeHttpRejection(socket, 401, "Unauthorized");
       return;
@@ -1406,11 +1428,13 @@ export class RemoteService extends Service {
 
     const deviceCount = this.activeByDevice.get(device.id)?.size ?? 0;
     if (this.totalActive >= RemoteLimits.maxConnectionsGlobal || deviceCount >= RemoteLimits.maxConnectionsPerDevice) {
+      releaseUpgradeSlot();
       writeHttpRejection(socket, 503, "Too Many Connections");
       return;
     }
 
     wss.handleUpgrade(req, socket, head, (ws) => {
+      releaseUpgradeSlot();
       // Guard against protocol errors emitted on `ws` even if we immediately close before `wsServerTransport`.
       const earlyErrorGuard = (): void => {};
       ws.on("error", earlyErrorGuard);
@@ -1426,7 +1450,10 @@ export class RemoteService extends Service {
         ws.close(REMOTE_WS_CLOSE_REVOKED, "Device revoked");
         return;
       }
-      this.wsAuthIpLimiter.reset(bucket);
+      // Do not clear a shared IPv6 /64 failure bucket on a single valid upgrade.
+      if (!bucket.includes("/64")) {
+        this.wsAuthIpLimiter.reset(bucket);
+      }
       this.deps.store.touchLastSeen(device.id, ip);
 
       const transport = wsServerTransport(ws, {

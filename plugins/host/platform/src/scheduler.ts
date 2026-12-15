@@ -125,10 +125,14 @@ export function createHostScheduler(options: HostSchedulerOptions = {}): HostSch
   };
 
   const canStartLane = (lane: string): boolean =>
-    !disposed && activeBackground < maxConcurrent && (activeByLane.get(lane) ?? 0) < maxPerLane;
+    !disposed && !isForegroundBusy() && activeBackground < maxConcurrent && (activeByLane.get(lane) ?? 0) < maxPerLane;
 
   const pumpQueue = (): void => {
     if (disposed || queue.length === 0) return;
+    if (isForegroundBusy()) {
+      if (activeForeground === 0) scheduleGraceWake();
+      return;
+    }
     for (let i = 0; i < queue.length; ) {
       const item = queue[i];
       if (item === undefined) break;

@@ -270,6 +270,10 @@ export function openDatabase(directory: string, now: () => number, options?: Ope
     db.exec("PRAGMA journal_mode = WAL");
     db.exec("PRAGMA synchronous = NORMAL");
     db.exec("PRAGMA foreign_keys = ON");
+    db.exec("PRAGMA journal_size_limit = 67108864");
+    if (!existedBeforeOpen) {
+      db.exec("PRAGMA auto_vacuum = INCREMENTAL");
+    }
     const mode = db.prepare("PRAGMA journal_mode").get()?.journal_mode;
     if (mode !== "wal") throw new Error(`the file system does not support WAL (journal_mode is ${String(mode)})`);
     db.exec(CREATE_MIGRATION_TABLE);

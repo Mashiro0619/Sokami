@@ -92,9 +92,14 @@ export function registerHome(root: string, electron: string, createdByMigration 
 
 const TRANSFER_KEY = "home_transfer_id";
 
+const SQLITE_BUSY_TIMEOUT_MS = 5_000;
+
 /** Only the checked staging copy is opened for writing, while both Hosts are stopped. */
 export function stampStagedDatabase(staging: string, transferId: string): void {
-  const db = new DatabaseSync(join(staging, "data", "sokami.db"), { allowExtension: false });
+  const db = new DatabaseSync(join(staging, "data", "sokami.db"), {
+    allowExtension: false,
+    timeout: SQLITE_BUSY_TIMEOUT_MS,
+  });
   try {
     db.prepare(
       "INSERT INTO storage_meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -109,7 +114,7 @@ export function isSokamiDatabase(root: string, verify = false, transferId?: stri
   const file = join(folder, "sokami.db");
   try {
     if (!lstatSync(folder).isDirectory() || !lstatSync(file).isFile()) return false;
-    const db = new DatabaseSync(file, { readOnly: true, allowExtension: false });
+    const db = new DatabaseSync(file, { readOnly: true, allowExtension: false, timeout: SQLITE_BUSY_TIMEOUT_MS });
     try {
       if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='storage_migration'").get())
         return false;

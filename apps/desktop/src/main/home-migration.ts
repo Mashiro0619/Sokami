@@ -271,6 +271,7 @@ async function fingerprint(
       const mutable =
         entry.isFile() &&
         (normalized.startsWith("logs/") ||
+          normalized.startsWith("data/backups/") ||
           normalized === "window-state.json" ||
           /^data\/(?:sokami|search-index)\.db(?:-wal|-shm)?$/.test(normalized));
       const target = check?.target ? join(check.target, path) : undefined;

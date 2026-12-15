@@ -6,9 +6,10 @@ import type {} from "@sokami/desktop-connection";
 import type { PluginDesktopBundle, PluginDesktopSyncPayload } from "@sokami/host-plugin-manager/protocol";
 import { ensureExternalSharedModules, requireSharedModule } from "./shared-modules.ts";
 
-// Cordis 4.1.0 FiberState numeric values (`declare const enum` has no runtime export).
+// Cordis 4.x FiberState numeric values (`declare const enum` has no runtime export).
 const FIBER_PENDING = 0;
 const FIBER_LOADING = 1;
+const FIBER_ACTIVE = 2;
 const FIBER_UNLOADING = 5;
 
 const PLUGIN_URL_PREFIX = "sokami://app/plugins/";
@@ -107,8 +108,13 @@ async function mountDesktopFiber(ctx: Context, plugin: NormalizedDesktopPlugin):
         () => {
           if (fiber.state === FIBER_PENDING) {
             finish({ ok: false, error: undefined, missing: missingServices(ctx, fiber) });
-          } else {
+          } else if (fiber.state === FIBER_ACTIVE) {
             finish({ ok: true });
+          } else {
+            finish({
+              ok: false,
+              error: new Error(`desktop plugin "${plugin.name}" ended in non-active fiber state (${fiber.state})`),
+            });
           }
         },
         (error: unknown) => finish({ ok: false, error }),
@@ -326,10 +332,10 @@ export function attachExternalDesktopPlugins(ctx: Context): () => void {
       } catch (error) {
         newLink?.remove();
         // Transactional rollback: if the previous revision was disposed, restore its fiber & stylesheet.
-        if (disposedPrev && prev !== undefined && !disposed && !safeModeActive) {
+        if (disposedPrev && prev !== undefined && !disposed && !safeModeActive && !isStaleBundle(bundle)) {
           try {
             const restoredFiber = await mountDesktopFiber(ctx, prev.normalized);
-            if (disposed || safeModeActive) {
+            if (disposed || safeModeActive || isStaleBundle(bundle)) {
               await Promise.resolve(restoredFiber.dispose()).catch(() => {});
               prev.cssLink?.remove();
             } else {

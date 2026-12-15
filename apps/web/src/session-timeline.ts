@@ -296,7 +296,8 @@ export class SessionTimeline {
       else this.cancelFrame ??= this.schedule(() => this.flush());
       return true;
     }
-    if (event.data.seq <= content.seq) return true;
+    const allowSameSeq = event.method === "item/completed";
+    if (allowSameSeq ? event.data.seq < content.seq : event.data.seq <= content.seq) return true;
     let next: SessionContent;
     if (event.method === "turn/started") {
       const { turn, seq } = event.data;

@@ -105,3 +105,29 @@ test("queued and yielding background tasks abort cleanly on caller signal and di
   blocker.resolve();
   assert.equal(await running, "done");
 });
+
+test("F-P2-01: pumpQueue defers starting queued background jobs while foreground is busy", async () => {
+  const scheduler = createHostScheduler({ maxConcurrentBackground: 1, foregroundGraceMs: 0, maxYieldMs: 500 });
+  const blocker = Promise.withResolvers<void>();
+  let secondStarted = false;
+
+  const first = scheduler.runBackground("lane-a", async () => {
+    await blocker.promise;
+  });
+  await sleep(5);
+  const second = scheduler.runBackground("lane-b", async () => {
+    secondStarted = true;
+  });
+  await sleep(5);
+
+  const endFg = scheduler.beginForeground();
+  blocker.resolve();
+  await first;
+  await sleep(15);
+  assert.equal(secondStarted, false, "queued background job must not start while foreground is active");
+
+  endFg();
+  await second;
+  assert.equal(secondStarted, true);
+  scheduler.dispose();
+});

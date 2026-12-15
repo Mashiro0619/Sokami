@@ -139,7 +139,7 @@ export const APP_ORIGIN: PageOrigin = { protocol: `${APP_SCHEME}:`, host: "app" 
 /** The address of the packaged page. */
 export const APP_URL = `${APP_SCHEME}://app/index.html`;
 
-const PLUGIN_ID_RE = /^[a-z][a-z0-9-]{2,31}$/;
+const PLUGIN_ID_RE = /^(?!.*--)[a-z][a-z0-9-]{2,31}$/;
 const PLUGIN_REV_RE = /^rev-(\d+)$/;
 
 /** Strict filename allowlist under `.compiled/<id>/rev-<N>/` — never expose `host.mjs` to the renderer. */
@@ -577,13 +577,24 @@ export function installSecurity(options: SecurityOptions): void {
   // Fail-closed outbound SSRF & cookie isolation for ALL renderer-originated requests on `defaultSession`
   // (including `sokami-artifact://` `allowExternal` subframes, workers, and frames with null/empty referrer).
   if (maybeSession.webRequest !== undefined) {
+    const MAX_DNS_CACHE_ENTRIES = 512;
     const dnsCache = new Map<string, { allowed: boolean; expiresAt: number }>();
+    const setDnsCache = (key: string, entry: { allowed: boolean; expiresAt: number }): void => {
+      if (dnsCache.has(key)) dnsCache.delete(key);
+      else if (dnsCache.size >= MAX_DNS_CACHE_ENTRIES) {
+        const oldest = dnsCache.keys().next().value;
+        if (oldest !== undefined) dnsCache.delete(oldest);
+      }
+      dnsCache.set(key, entry);
+    };
     const dnsInflight = new Map<string, Promise<boolean>>();
     const resolveExternalHostAllowed = (hostname: string): Promise<boolean> => {
       const key = hostname.toLowerCase().replace(/\.+$/u, "");
       const now = Date.now();
       const cached = dnsCache.get(key);
       if (cached !== undefined && cached.expiresAt > now) {
+        dnsCache.delete(key);
+        dnsCache.set(key, cached);
         return Promise.resolve(cached.allowed);
       }
       const existing = dnsInflight.get(key);
@@ -598,10 +609,10 @@ export function installSecurity(options: SecurityOptions): void {
             }),
           ]);
           const allowed = addresses.length > 0 && addresses.every((entry) => !isPrivateOrLocalIp(entry.address));
-          dnsCache.set(key, { allowed, expiresAt: Date.now() + EXTERNAL_DNS_CACHE_TTL_MS });
+          setDnsCache(key, { allowed, expiresAt: Date.now() + EXTERNAL_DNS_CACHE_TTL_MS });
           return allowed;
         } catch {
-          dnsCache.set(key, { allowed: false, expiresAt: Date.now() + 2_000 });
+          setDnsCache(key, { allowed: false, expiresAt: Date.now() + 2_000 });
           return false;
         } finally {
           if (timer !== undefined) clearTimeout(timer);

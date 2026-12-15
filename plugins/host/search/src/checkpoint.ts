@@ -7,10 +7,17 @@ import type { SearchIndexDb } from "./index-db.ts";
 const script = `
   const { DatabaseSync } = require("node:sqlite");
   const { parentPort, workerData } = require("node:worker_threads");
-  const db = new DatabaseSync(workerData, { allowExtension: false });
+  const db = new DatabaseSync(workerData, { allowExtension: false, timeout: 5000 });
   db.exec("PRAGMA synchronous=NORMAL");
   const checkpoint = db.prepare("PRAGMA wal_checkpoint(PASSIVE)");
-  parentPort.on("message", () => parentPort.postMessage(checkpoint.get()));
+  parentPort.on("message", (msg) => {
+    if (msg === "close") {
+      try { db.close(); } catch {}
+      parentPort.close();
+      return;
+    }
+    parentPort.postMessage(checkpoint.get());
+  });
 `;
 
 /** Pace long rebuilds. Never let an unbounded WAL accumulate behind a slow checkpoint. */
@@ -79,7 +86,18 @@ export class SearchCheckpoint {
     const worker = this.worker;
     this.worker = undefined;
     this.release();
-    void worker?.terminate();
+    if (worker) {
+      try {
+        worker.postMessage("close");
+      } catch {
+        // Ignore if worker channel is already closed.
+      }
+      const killTimer = setTimeout(() => {
+        void worker.terminate();
+      }, 500);
+      killTimer.unref?.();
+      worker.once("exit", () => clearTimeout(killTimer));
+    }
     this.db.setBackgroundCheckpoint(false);
   }
 }
