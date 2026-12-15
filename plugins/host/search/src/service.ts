@@ -54,6 +54,7 @@ type MemoryRefresh = (
 ) => Promise<void>;
 const PAGE_SIZE = 64;
 const CONTROL_SCAN_SPAN = 4096;
+const REPAIR_RETRY_DELAYS_MS = [5_000, 30_000, 120_000] as const;
 type SearchSessions = Pick<SessionService, "listSearchHeads" | "getSearchHead" | "readSearchPage" | "getSummary">;
 type ResultEvent = Extract<SessionEvent, { type: "tool.result" }>;
 type Output = {
@@ -216,6 +217,7 @@ export class SearchService extends Service {
   private activeBackfill: Promise<SearchStatus> | null = null;
   private readonly hidden = new Set<SessionId>();
   private readonly pending = new Map<SessionId, boolean>();
+  private readonly repairRetries = new Map<SessionId, { attempts: number; timer: ReturnType<typeof setTimeout> }>();
   private unavailable = false;
   private readonly outputs = new Map<SessionId, { tail: Promise<void>; failed: boolean }>();
   private readonly postCompactionSeen = new Map<SessionId, Set<string>>();
@@ -374,6 +376,7 @@ export class SearchService extends Service {
     try {
       this.outputs.delete(sessionId);
       this.pending.delete(sessionId);
+      this.clearRepairRetry(sessionId);
       this.db.deleteSession(sessionId);
       this.hidden.delete(sessionId);
     } catch (error) {
@@ -398,7 +401,41 @@ export class SearchService extends Service {
     }
   }
 
+  private clearRepairRetry(id: SessionId): void {
+    const retry = this.repairRetries.get(id);
+    if (retry !== undefined) {
+      clearTimeout(retry.timer);
+      this.repairRetries.delete(id);
+    }
+  }
+
+  private clearAllRepairRetries(): void {
+    for (const retry of this.repairRetries.values()) clearTimeout(retry.timer);
+    this.repairRetries.clear();
+  }
+
+  private scheduleRepairRetry(id: SessionId, rebuild: boolean): void {
+    if (this.disposed) return;
+    const prev = this.repairRetries.get(id);
+    const attempts = (prev?.attempts ?? 0) + 1;
+    if (prev !== undefined) clearTimeout(prev.timer);
+    const delayMs = REPAIR_RETRY_DELAYS_MS[attempts - 1];
+    if (delayMs === undefined) {
+      this.repairRetries.delete(id);
+      return;
+    }
+    const timer = setTimeout(() => {
+      this.repairRetries.delete(id);
+      if (this.disposed || !this.hidden.has(id)) return;
+      this.pending.set(id, rebuild || this.pending.get(id) === true);
+      void this.runQueue();
+    }, delayMs);
+    timer.unref?.();
+    this.repairRetries.set(id, { attempts, timer });
+  }
+
   private hide(id: SessionId, rebuild = false): void {
+    this.clearRepairRetry(id);
     this.outputs.delete(id);
     this.hidden.add(id);
     this.lastPostCompactionRecall.delete(id);
@@ -477,9 +514,11 @@ export class SearchService extends Service {
               continue;
             }
             await this.repair(sessions, summary, rebuild);
+            this.clearRepairRetry(id);
           } catch (error) {
             if (this.disposed) break;
             this.deps.warn("backfill failed to index session", { sessionId: id, error: String(error) });
+            this.scheduleRepairRetry(id, rebuild);
           }
         }
         if (!this.disposed && !this.hidden.size && !this.hasFailedOutputs() && !this.unavailable)
@@ -632,11 +671,14 @@ export class SearchService extends Service {
 
   /** Full chunked rebuild triggered by user RPC (`search/rebuild`). */
   async rebuild(): Promise<SearchStatus> {
+    this.clearAllRepairRetries();
     return await this.scheduleBackfill({ clearFirst: true });
   }
 
   querySessionMessages(query: string, sessions: Pick<SessionService, "getSummary" | "getMessageItemId">) {
-    if (!this.indexing && (this.unavailable || this.hidden.size))
+    // Only fail globally when the entire search index is unavailable; sessions isolated in `this.hidden`
+    // are already excluded per-session by `search_hidden` so healthy sessions remain searchable.
+    if (!this.indexing && this.unavailable)
       throw new SokamiError("search.unavailable", "Session search index is incomplete");
     const result = this.query(
       {
@@ -748,6 +790,7 @@ export class SearchService extends Service {
       indexedSessions,
       dbPath: this.db.dbPath,
       schemaVersion: SEARCH_DB_SCHEMA_VERSION,
+      degradedSessions: this.hidden.size,
     };
   }
 
@@ -1117,10 +1160,29 @@ export class SearchService extends Service {
       },
       category: "read",
       concurrency: "shared",
-      describeTarget: (args) => ({
-        kind: "meta",
-        summary: `Search past sessions for "${typeof args.query === "string" ? args.query.slice(0, 60) : ""}"`,
-      }),
+      describeTarget: (args) => {
+        const defaultScope = this.deps.getSettings()?.get(SearchSettingsKey.modelToolDefaultScope) ?? "project";
+        const effectiveScope = typeof args.scope === "string" ? args.scope : defaultScope;
+        const isCrossProject = effectiveScope === "all";
+        const isBroadened =
+          isCrossProject ||
+          args.includeToolOutputs === true ||
+          args.includeArchived === true ||
+          args.includeSubagents === true;
+        return {
+          kind: "meta",
+          summary: `Search past sessions for "${typeof args.query === "string" ? args.query.slice(0, 60) : ""}"`,
+          ...(isBroadened
+            ? {
+                readOnly: false,
+                forceAsk: true,
+                forceAskReason: isCrossProject
+                  ? 'Searching past sessions across all projects (`scope="all"`) may expose data from other workspaces and requires user confirmation.'
+                  : "Broadened session search (tool outputs, archived, or subagent sessions) requires user confirmation.",
+              }
+            : {}),
+        };
+      },
       execute: async (rawArgs, execCtx) => {
         const parsed = sessionSearchArgs.safeParse(rawArgs);
         if (!parsed.success) {
@@ -1141,18 +1203,8 @@ export class SearchService extends Service {
           limit: parsed.data.limit ?? 10,
         });
         if (hits.length === 0) {
-          const hints: string[] = [];
-          if (parsed.data.includeToolOutputs !== true) {
-            hints.push("pass includeToolOutputs=true to also search tool outputs");
-          }
-          if (effectiveScope === "project") {
-            hints.push('pass scope="all" to search across all projects');
-          }
-          const suffix = hints.length > 0 ? ` (Tip: ${hints.join(", or ")}.)` : "";
           return {
-            content: [
-              { type: "text", text: `No matching past session records found for "${parsed.data.query}".${suffix}` },
-            ],
+            content: [{ type: "text", text: `No matching past session records found for "${parsed.data.query}".` }],
             isError: false,
           };
         }
@@ -1264,6 +1316,7 @@ export class SearchService extends Service {
     if (this.disposed) return;
     this.disposed = true;
     this.indexing = false;
+    this.clearAllRepairRetries();
     this.outputs.clear();
     this.hidden.clear();
     this.pending.clear();

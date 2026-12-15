@@ -43,6 +43,7 @@ export const MemoryErrorCode = {
   unsafePath: "memory.unsafe_path",
   noModel: "memory.no_model",
   distillFailed: "memory.distill_failed",
+  conflict: "memory.conflict",
 } as const;
 export type MemoryErrorCode = (typeof MemoryErrorCode)[keyof typeof MemoryErrorCode];
 

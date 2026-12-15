@@ -1,6 +1,6 @@
 // Derived SQLite FTS5 index database (`<dataDir>/search-index.db`): self-healing schema, WAL mode, fast CTE BM25 recall.
 
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { isId, type ProjectId, type SessionId, type TurnId } from "@sokami/contracts";
@@ -234,6 +234,34 @@ function unlinkDbFiles(dbPath: string): void {
   }
 }
 
+/** Quarantines a confirmed-corrupt SQLite database (and sidecars) by renaming aside before recreating fresh. */
+function setAsideDbFiles(dbPath: string): void {
+  if (dbPath === ":memory:") return;
+  const stamp = `${Date.now()}-${process.pid}`;
+  for (const suffix of ["", "-wal", "-shm"]) {
+    const file = `${dbPath}${suffix}`;
+    if (!existsSync(file)) continue;
+    try {
+      renameSync(file, `${dbPath}.corrupt.${stamp}${suffix}`);
+    } catch {
+      rmSync(file, { force: true });
+    }
+  }
+}
+
+/**
+ * Distinguishes true on-disk SQLite corruption (`SQLITE_CORRUPT=11`, `SQLITE_NOTADB=26`) from transient
+ * operational errors (`BUSY=5`, `LOCKED=6`, `IOERR=10`, `FULL=13`, `CANTOPEN=14`, `READONLY=8`) so transient
+ * I/O or lock faults NEVER wipe `search_tool_outputs`.
+ */
+export function isSqliteCorruptionError(error: unknown): boolean {
+  const errcode = typeof error === "object" && error !== null ? (error as { errcode?: unknown }).errcode : undefined;
+  if (errcode === 11 || errcode === 26) return true;
+  if (typeof errcode === "number") return false;
+  const msg = error instanceof Error ? error.message : String(error);
+  return /database disk image is malformed|file is not a database|sqlite_corrupt|sqlite_notadb|malformed/i.test(msg);
+}
+
 interface MemoryQueryScope {
   readonly scope?: "global" | "project" | "all";
   readonly projectId?: ProjectId | null;
@@ -306,6 +334,7 @@ export class SearchIndexDb {
     const existed = this.dbPath !== ":memory:" && existsSync(this.dbPath);
     let db: DatabaseSync | undefined;
     let migrating = false;
+    let downgradeError: Error | undefined;
     try {
       db = new DatabaseSync(this.dbPath, { timeout: 1000 });
       if (this.dbPath !== ":memory:") {
@@ -315,7 +344,16 @@ export class SearchIndexDb {
       if (existed) {
         const appRow = db.prepare("PRAGMA application_id").get() as { application_id?: number } | undefined;
         const verRow = db.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined;
-        if (appRow?.application_id === SEARCH_DB_APPLICATION_ID && verRow?.user_version === 7) {
+        const appId = appRow?.application_id;
+        const userVersion = verRow?.user_version ?? 0;
+        if (appId === SEARCH_DB_APPLICATION_ID && userVersion > SEARCH_DB_SCHEMA_VERSION) {
+          // Schema version downgrade: NEVER wipe `search-index.db` (preserves unique legacy `search_tool_outputs`).
+          downgradeError = new Error(
+            `Search index schema version ${userVersion} is newer than supported version ${SEARCH_DB_SCHEMA_VERSION}; refusing to wipe database`,
+          );
+          throw downgradeError;
+        }
+        if (appId === SEARCH_DB_APPLICATION_ID && userVersion === 7) {
           // For v7 some outputs exist only in this table. Never discard it on a failed upgrade.
           migrating = true;
           db.exec(`BEGIN IMMEDIATE;
@@ -329,7 +367,7 @@ export class SearchIndexDb {
             COMMIT;`);
           return db;
         }
-        if (appRow?.application_id !== SEARCH_DB_APPLICATION_ID || verRow?.user_version !== SEARCH_DB_SCHEMA_VERSION) {
+        if (appId !== SEARCH_DB_APPLICATION_ID || userVersion !== SEARCH_DB_SCHEMA_VERSION) {
           db.close();
           db = undefined;
           unlinkDbFiles(this.dbPath);
@@ -351,11 +389,13 @@ export class SearchIndexDb {
           // Ignore close error on corrupt handle.
         }
       }
-      if (migrating || (error as { errcode?: number }).errcode === 5) throw error;
+      if (migrating || downgradeError !== undefined || !isSqliteCorruptionError(error)) {
+        throw error;
+      }
       try {
-        unlinkDbFiles(this.dbPath);
+        setAsideDbFiles(this.dbPath);
       } catch {
-        // Best-effort unlink; createFresh will report if file remains locked.
+        // Best-effort quarantine; createFresh will report if file remains locked.
       }
       return this.createFresh();
     }
@@ -464,7 +504,10 @@ export class SearchIndexDb {
         "LIMIT ?",
     );
     this.stmtQueryVocabByLen = this.db.prepare(
-      "SELECT term, doc FROM search_docs_vocab WHERE length(term) BETWEEN ? AND ? ORDER BY doc DESC LIMIT 400",
+      "SELECT term, doc FROM search_docs_vocab " +
+        "WHERE length(term) BETWEEN ? AND ? " +
+        "  AND term NOT GLOB '*[^a-z0-9_-]*' " +
+        "ORDER BY doc DESC LIMIT 400",
     );
     this.stmtMatchSessionsForClause = this.db.prepare(`SELECT DISTINCT r.session_id ${ftsFilterClause}LIMIT 200`);
     this.stmtQueryTitleCandidates = this.db.prepare(
@@ -803,7 +846,7 @@ export class SearchIndexDb {
     }
   }
 
-  /** Resolves spelling typos (`>= 5` chars, Levenshtein `<= 2`) against `search_docs_vocab` when Porter yields 0 hits. */
+  /** Resolves spelling typos (`>= 5` chars, Levenshtein `<= 2`) against ASCII `search_docs_vocab` while preserving CJK & short clauses. */
   private resolveTypoCorrectedQuery(rawQuery: string): string | null {
     const words = rawQuery
       .toLowerCase()
@@ -819,8 +862,11 @@ export class SearchIndexDb {
     if (vocab.length === 0) return null;
 
     let changed = false;
-    const corrected: string[] = [];
-    for (const word of stemmed) {
+    const replacements = new Map<string, string>();
+    for (let i = 0; i < words.length; i += 1) {
+      const rawWord = words[i];
+      const word = stemmed[i];
+      if (rawWord === undefined || word === undefined) continue;
       let bestTerm: string | null = null;
       let bestDist = TYPO_MAX_DIST + 1;
       let bestDoc = -1;
@@ -844,26 +890,45 @@ export class SearchIndexDb {
       }
       if (bestTerm !== null && bestTerm !== word) {
         changed = true;
-        corrected.push(`"${bestTerm}"*`);
-      } else {
-        corrected.push(`"${word}"*`);
+        replacements.set(rawWord, `"${bestTerm}"*`);
       }
     }
-    return changed ? corrected.join(" ") : null;
+    if (!changed) return null;
+
+    const baseClauses = parseFtsClauses(rawQuery);
+    const merged = baseClauses.map((clause) => {
+      const match = /^"([^"]+)"\*?$/.exec(clause);
+      if (match?.[1] !== undefined) {
+        const key = match[1].toLowerCase().replace(/[^a-z0-9_-]/gu, "");
+        const repl = replacements.get(key);
+        if (repl !== undefined) return repl;
+      }
+      return clause;
+    });
+    return merged.join(" ");
   }
 
-  /** Builds a strict-AND trigram MATCH query for non-stopword substrings (`>= 3` code points). */
-  private buildTrigramQuery(rawQuery: string): string | null {
-    const tokens = rawQuery
+  /**
+   * Builds a strict-AND trigram plan: tokens with `>= 3` code points drive FTS5 trigram lookup, while shorter
+   * tokens (such as 2-char CJK words like `"配置"` in `"配置 worktree"`) are enforced as mandatory substrings.
+   */
+  private buildTrigramPlan(rawQuery: string): { query: string; requiredSubstrings: string[] } | null {
+    const allTokens = rawQuery
       .trim()
+      .replaceAll("\u0000", " ")
       .split(/\s+/u)
       .map((t) => t.replaceAll('"', "").trim())
-      .filter((t) => Array.from(t).length >= 3);
-    if (tokens.length === 0) return null;
-    return tokens
-      .slice(0, 6)
-      .map((t) => `"${t}"`)
-      .join(" ");
+      .filter((t) => t !== "");
+    const trigramTokens = allTokens.filter((t) => Array.from(t).length >= 3);
+    if (trigramTokens.length === 0) return null;
+    const requiredSubstrings = allTokens.filter((t) => Array.from(t).length < 3).map((t) => t.toLowerCase());
+    return {
+      query: trigramTokens
+        .slice(0, 6)
+        .map((t) => `"${t}"`)
+        .join(" "),
+      requiredSubstrings,
+    };
   }
 
   /**
@@ -945,14 +1010,24 @@ export class SearchIndexDb {
       }
 
       // Fuse strict-AND Trigram mid-word / identifier hits via weighted RRF (`porter=2.0`, `trigram=1.0`).
-      const trigramQuery = this.buildTrigramQuery(trimmed);
-      if (trigramQuery !== null && rows.length < limit + 1) {
+      const trigramPlan = this.buildTrigramPlan(trimmed);
+      if (trigramPlan !== null && rows.length < limit + 1) {
         try {
-          const triRows = this.stmtQueryTrigramFiltered.all(
-            trigramQuery,
+          const triFetchLimit = trigramPlan.requiredSubstrings.length > 0 ? Math.max((limit + 1) * 8, 64) : limit + 1;
+          const rawTriRows = this.stmtQueryTrigramFiltered.all(
+            trigramPlan.query,
             ...filterArgs,
-            limit + 1,
+            triFetchLimit,
           ) as unknown as RawHitRow[];
+          const triRows =
+            trigramPlan.requiredSubstrings.length === 0
+              ? rawTriRows
+              : rawTriRows
+                  .filter((r) => {
+                    const hay = (r.kind === "title" ? r.title : r.content).toLowerCase();
+                    return trigramPlan.requiredSubstrings.every((sub) => hay.includes(sub));
+                  })
+                  .slice(0, limit + 1);
           if (triRows.length > 0) {
             if (rows.length === 0) {
               rows = triRows;
@@ -1193,7 +1268,7 @@ export class SearchIndexDb {
     const totalBytes = Buffer.byteLength(input.text, "utf8");
     const shapeDigest = buildStatisticalShapeDigest(input.text, 512);
     const chunks = chunkMarkdownDocument(input.text, { maxBytes: 4096, fallbackTitle: input.toolName });
-    const units = extractIndentLineUnits(input.text, { maxUnitBytes: 2048, ancestorFactor: 8 });
+    const units = extractIndentLineUnits(input.text, { maxUnitBytes: 2048, ancestorFactor: 2, maxUnits: 2000 });
 
     this.runInTx(() => {
       if (

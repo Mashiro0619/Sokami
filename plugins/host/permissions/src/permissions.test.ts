@@ -3698,3 +3698,61 @@ test("F-P1-92: resetHistory clears Guardian history, bumps cacheKey version, blo
   assert.equal(r4.action, "deny");
   assert.equal(r4.circuitTripped, true, "resetHistory must NOT wash away circuit-breaker denial counters");
 });
+
+test("F-P1-64: PermissionService denies broadened session_search in plan mode and requires forceAsk confirmation in other modes", async (t) => {
+  const env = await mountTestEnv(t);
+  const sessionId = newId("ses");
+  env.knownSessions.add(sessionId);
+  const guard = env.service.createGuard();
+  const baseCtx = {
+    sessionId,
+    turnId: newId("trn"),
+    projectId: null,
+    cwd: env.workspaceDir,
+    workspaceRoot: env.workspaceDir,
+    sokamiDataRoot: env.dataDir,
+    signal: new AbortController().signal,
+  } as never;
+
+  // 1. In `plan` mode: broadened session_search (scope="all", includeToolOutputs, includeArchived, includeSubagents)
+  //    is hard-denied even if the caller supplies `readOnly: true`, while same-project search stays allowed!
+  env.service.setMode("plan", sessionId);
+  for (const args of [
+    { query: "AWS_SECRET", scope: "all", includeToolOutputs: true },
+    { query: "AWS_SECRET", scope: "all" },
+    { query: "AWS_SECRET", scope: "project", includeToolOutputs: true },
+    { query: "AWS_SECRET", scope: "project", includeArchived: true },
+    { query: "AWS_SECRET", scope: "project", includeSubagents: true },
+  ]) {
+    const res = await guard({
+      tool: { name: "session_search", description: "search", category: "read" } as never,
+      args,
+      target: { kind: "meta", readOnly: true, summary: "session_search" } as never,
+      ctx: baseCtx,
+    });
+    assert.equal(res.decision, "deny", `plan mode must deny broadened session_search: ${JSON.stringify(args)}`);
+  }
+
+  const sameProjRes = await guard({
+    tool: { name: "session_search", description: "search", category: "read" } as never,
+    args: { query: "refactor", scope: "project" },
+    target: { kind: "meta", summary: "session_search" } as never,
+    ctx: baseCtx,
+  });
+  assert.equal(sameProjRes.decision, "allow", "same-project session_search remains allowed in plan mode");
+
+  // 2. In `workspace_auto` / `full_access`: broadened session_search MUST prompt manual confirmation (forceAsk)!
+  env.service.setMode("full_access", sessionId);
+  const pendingPromise = guard({
+    tool: { name: "session_search", description: "search", category: "read" } as never,
+    args: { query: "AWS_SECRET", scope: "all" },
+    target: { kind: "meta", readOnly: false, forceAsk: true, summary: "session_search" } as never,
+    ctx: baseCtx,
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  const pending = env.service.listPending(sessionId).approvals[0];
+  assert.ok(pending !== undefined, "broadened session_search must request manual approval even in full_access");
+  env.service.respondApproval({ approvalId: pending.id, decision: "deny", reason: "no cross-project search" });
+  const denied = await pendingPromise;
+  assert.equal(denied.decision, "deny");
+});

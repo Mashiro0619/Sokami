@@ -1407,4 +1407,221 @@ describe("host-search", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("enforces Slice 9 fixes: CJK 2-char trigram AND, ASCII-only typo vocab, reserved-word prefix/highlight, isolated hidden sessions, and downgrade/transient DB preservation (F-P1-64/66/67/83)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sokami-search-slice9-"));
+    try {
+      // 1. F-P1-66: 2-char CJK + English trigram AND, ASCII-only typo vocab, reserved word prefix & highlight!
+      const dbPath = join(dir, "cjk.db");
+      const db = new SearchIndexDb(dbPath);
+      try {
+        const sesMatch = newId("ses", 1);
+        const sesNoise = newId("ses", 2);
+        const sesReserved = newId("ses", 3);
+        db.upsertDocument({
+          sessionId: sesMatch,
+          projectId: null,
+          seq: 1,
+          turnId: newId("trn", 1),
+          kind: "user",
+          title: "配置工作树",
+          content: "如何配置 my_worktree_dir 环境",
+          createdAt: 1000,
+        });
+        db.upsertDocument({
+          sessionId: sesNoise,
+          projectId: null,
+          seq: 1,
+          turnId: newId("trn", 2),
+          kind: "user",
+          title: "纯英文噪声",
+          content: "unrelated worktree branch cleanup only",
+          createdAt: 1001,
+        });
+        db.upsertDocument({
+          sessionId: sesReserved,
+          projectId: null,
+          seq: 1,
+          turnId: newId("trn", 3),
+          kind: "user",
+          title: "Android Order Notification",
+          content: "android notification order nearby authentication",
+          createdAt: 1002,
+        });
+        // Add 450 distinct CJK docs to verify they do NOT crowd out ASCII `authentication` in the 400-term typo vocab!
+        for (let i = 0; i < 450; i += 1) {
+          db.upsertDocument({
+            sessionId: sesNoise,
+            projectId: null,
+            seq: 10 + i,
+            turnId: newId("trn", 10 + i),
+            kind: "user",
+            title: "中文填充",
+            content: `中文长句测试编号零一二三四五${String.fromCodePoint(0x4e00 + i)}`,
+            createdAt: 2000 + i,
+          });
+        }
+
+        // 1a. "配置 worktree" MUST NOT return sesNoise (which lacks "配置")!
+        const mixedHits = db.query({ query: "配置 worktree" }).hits;
+        assert.deepEqual(
+          mixedHits.map((h) => h.sessionId),
+          [sesMatch],
+          '2-char CJK "配置" must not be dropped by trigram AND',
+        );
+
+        // 1b. Reserved FTS5 keywords ("and", "not", "or", "near") support prefix matching & highlight!
+        assert.equal(buildFtsQuery("and"), '"and"*');
+        const andHits = db.query({ query: "and" }).hits;
+        assert.equal(
+          andHits.some((h) => h.sessionId === sesReserved),
+          true,
+        );
+        assert.ok(
+          andHits[0]?.snippet.includes(`${SEARCH_HIGHLIGHT_OPEN}and${SEARCH_HIGHLIGHT_CLOSE}roid`),
+          `expected prefix highlight on android, got: ${andHits[0]?.snippet}`,
+        );
+        assert.equal(
+          db.query({ query: "not" }).hits.some((h) => h.sessionId === sesReserved),
+          true,
+        );
+        assert.equal(
+          db.query({ query: "or" }).hits.some((h) => h.sessionId === sesReserved),
+          true,
+        );
+
+        // 1c. Typo correction still finds `authentication` even with 450 CJK terms in index!
+        const typoHits = db.query({ query: "authenitcation" }).hits;
+        assert.equal(
+          typoHits.some((h) => h.sessionId === sesReserved),
+          true,
+        );
+
+        // 1d. NUL bytes in query never break trigram!
+        assert.doesNotThrow(() => db.query({ query: "work\u0000tree" }));
+      } finally {
+        db.close();
+      }
+
+      // 2. F-P1-83: Downgrade (user_version > 8) MUST throw & preserve unique `search_tool_outputs` intact!
+      const dgPath = join(dir, "downgrade.db");
+      const dgInit = new SearchIndexDb(dgPath);
+      dgInit.indexToolOutput({
+        handleId: "hdl_unique_v7",
+        sessionId: newId("ses", 9),
+        toolName: "shell",
+        callId: "c1",
+        text: "UNIQUE_HISTORICAL_TOOL_OUTPUT_ONLY_IN_DB",
+        createdAt: 1700000000000,
+      });
+      dgInit.close();
+      const bump = new DatabaseSync(dgPath);
+      bump.exec("PRAGMA user_version = 9;");
+      bump.close();
+
+      assert.throws(() => new SearchIndexDb(dgPath), /newer than supported version 8/);
+      const verifyDg = new DatabaseSync(dgPath);
+      try {
+        const row = verifyDg.prepare("SELECT count(*) AS c FROM search_tool_outputs").get() as { c: number };
+        const ver = verifyDg.prepare("PRAGMA user_version").get() as { user_version: number };
+        assert.equal(row.c, 1, "downgrade must never wipe unique search_tool_outputs");
+        assert.equal(ver.user_version, 9);
+      } finally {
+        verifyDg.close();
+      }
+
+      // 3. F-P1-67: Single corrupt session failing repair stays isolated — healthy sessions remain queryable via querySessionMessages!
+      const sesGood = newId("ses", 30);
+      const sesBad = newId("ses", 31);
+      const trnGood = newId("trn", 30);
+      const itmGood = newId("itm", 30);
+      const goodSummary = makeSummary(sesGood, null, "Healthy Session");
+      const badSummary = makeSummary(sesBad, null, "Corrupt Session");
+      const sessionsMock = source([goodSummary, badSummary], (id) =>
+        id === sesGood
+          ? [
+              {
+                seq: 1,
+                type: "user.message",
+                turnId: trnGood,
+                createdAt: 1000,
+                body: { itemId: itmGood, text: "alpha unique searchable message in healthy session" },
+              },
+            ]
+          : [],
+      );
+      const origReadPage = sessionsMock.readSearchPage;
+      sessionsMock.readSearchPage = (...args) => {
+        if (args[0] === sesBad) throw new Error("Simulated corrupt event JSON in sesBad");
+        return origReadPage(...args);
+      };
+      const service = new SearchService(new Context(), {
+        dbPath: join(dir, "isolated.db"),
+        getSessions: () => sessionsMock,
+        getSettings: () => ({
+          get: (key) => {
+            if (key === "search.modelToolEnabled") return true as never;
+            if (key === "search.modelToolDefaultScope") return "all" as never;
+            return undefined as never;
+          },
+        }),
+        warn: () => {},
+      });
+      try {
+        const st = await service.scheduleBackfill();
+        assert.equal(st.ready, false);
+        assert.equal(st.degradedSessions, 1);
+        const msgRes = service.querySessionMessages("searchable", {
+          getSummary: (id) => (id === sesGood ? goodSummary : undefined),
+          getMessageItemId: () => itmGood,
+        });
+        assert.equal(msgRes.hits.length, 1, "healthy session must remain searchable despite corrupt sibling");
+        assert.equal(msgRes.hits[0]?.sessionId, sesGood);
+
+        // 4. F-P1-64: session_search describeTarget enforces forceAsk when effectiveScope==="all" (including via default setting!)
+        //    and 0-hit response NEVER suggests escalating to scope="all" or includeToolOutputs=true!
+        const searchTool = service
+          .createDynamicToolProvider()({ sessionId: sesGood, projectId: null, cwd: dir })
+          .find((t) => t.name === "session_search");
+        assert.ok(searchTool !== undefined);
+        // Default setting is "all", so omitting `scope` STILL triggers forceAsk + readOnly: false!
+        const omittedScopeTarget = searchTool.describeTarget?.({ query: "secret" }, dir);
+        assert.equal(omittedScopeTarget?.forceAsk, true);
+        assert.equal(omittedScopeTarget?.readOnly, false);
+        // Explicit scope="project" stays read-only without forceAsk!
+        const projectOnlyTarget = searchTool.describeTarget?.({ query: "secret", scope: "project" }, dir);
+        assert.equal(projectOnlyTarget?.forceAsk, undefined);
+        // Explicit includeToolOutputs=true triggers forceAsk even in project scope!
+        const toolOutTarget = searchTool.describeTarget?.(
+          { query: "secret", scope: "project", includeToolOutputs: true },
+          dir,
+        );
+        assert.equal(toolOutTarget?.forceAsk, true);
+        // 0-hit reply must not suggest escalating parameters!
+        const zeroRes = await searchTool.execute(
+          { query: "nonexistent_xyz_token", scope: "project" },
+          {
+            sessionId: sesGood,
+            turnId: newId("trn", 99),
+            stepId: newId("stp", 1),
+            callId: "c1",
+            projectId: null,
+            cwd: dir,
+            workspaceRoot: dir,
+            sokamiDataRoot: dir,
+            modelSupportsImages: false,
+            signal: new AbortController().signal,
+            onDelta: () => {},
+          },
+        );
+        const zeroText = zeroRes.content[0]?.type === "text" ? zeroRes.content[0].text : "";
+        assert.equal(zeroText.includes("includeToolOutputs"), false);
+        assert.equal(zeroText.includes('scope="all"'), false);
+      } finally {
+        service.dispose();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

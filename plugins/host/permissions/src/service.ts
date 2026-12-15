@@ -1570,20 +1570,34 @@ export class PermissionService extends Service {
         const swarmAction = tool.name === "swarm_manage" && typeof args.action === "string" ? args.action : undefined;
         const isSwarmGitMutation =
           swarmAction === "integrate" || (swarmAction === "kill" && args.cleanupWorktree !== false);
+        const defaultSearchScope =
+          tool.name === "session_search"
+            ? (this.deps.settings.get as (key: string) => unknown)("search.modelToolDefaultScope")
+            : undefined;
+        const effectiveSearchScope = typeof args.scope === "string" ? args.scope : defaultSearchScope;
+        const isBroadenedSessionSearch =
+          tool.name === "session_search" &&
+          (base.forceAsk ||
+            effectiveSearchScope === "all" ||
+            args.includeToolOutputs === true ||
+            args.includeArchived === true ||
+            args.includeSubagents === true);
         const isWrite =
-          isFullscreenDesktopShot || isSwarmGitMutation
+          isFullscreenDesktopShot || isSwarmGitMutation || isBroadenedSessionSearch
             ? true
             : isExecute
               ? target.readOnly !== true
               : tool.category === "write"
                 ? target.readOnly !== true
                 : target.readOnly === false;
-        const effectiveForceAsk = base.forceAsk || isFullscreenDesktopShot;
+        const effectiveForceAsk = base.forceAsk || isFullscreenDesktopShot || isBroadenedSessionSearch;
         const effectiveForceAskReason =
           base.forceAskReason ??
           (isFullscreenDesktopShot
             ? "Full-display screenshot may capture sensitive windows (password managers, credentials, or Sokami itself) outside any bound target window"
-            : undefined);
+            : isBroadenedSessionSearch
+              ? 'Cross-project or broadened "session_search" (scope="all", tool outputs, archived, or subagent sessions) may expose data from other workspaces and requires user confirmation.'
+              : undefined);
         return this.guardInternalMeta({
           ...base,
           forceAsk: effectiveForceAsk,
@@ -1594,21 +1608,27 @@ export class PermissionService extends Service {
           ...(isExecute ||
           isFullscreenDesktopShot ||
           swarmAction === "integrate" ||
-          (swarmAction === "kill" && args.force === true)
+          (swarmAction === "kill" && args.force === true) ||
+          (isBroadenedSessionSearch && effectiveSearchScope === "all")
             ? { forceAskRiskLevel: "high", askRiskLevel: "high" }
-            : isSwarmGitMutation
-              ? { askRiskLevel: "medium" }
+            : isSwarmGitMutation || isBroadenedSessionSearch
+              ? { forceAskRiskLevel: "medium", askRiskLevel: "medium" }
               : {}),
           ...(isFullscreenDesktopShot
             ? {
                 planDenyReason:
                   'Permission denied: full-display "desktop_screenshot" is blocked in Plan mode; specify a target `app` or `windowId`.',
               }
-            : isSwarmGitMutation
+            : isBroadenedSessionSearch
               ? {
-                  planDenyReason: `Permission denied: swarm_manage action "${swarmAction}" modifies Git worktrees/branches and is disabled in Plan mode.`,
+                  planDenyReason:
+                    'Permission denied: cross-project or broadened "session_search" (scope="all", tool outputs, archived, or subagent sessions) is blocked in Plan mode.',
                 }
-              : {}),
+              : isSwarmGitMutation
+                ? {
+                    planDenyReason: `Permission denied: swarm_manage action "${swarmAction}" modifies Git worktrees/branches and is disabled in Plan mode.`,
+                  }
+                : {}),
           ...(target.command === undefined ? {} : { command: target.command }),
         });
       }

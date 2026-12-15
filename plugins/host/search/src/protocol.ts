@@ -44,6 +44,8 @@ export interface SearchStatus {
   readonly indexedSessions: number;
   readonly dbPath: string;
   readonly schemaVersion: number;
+  /** Number of sessions currently isolated in `hidden` due to failed indexing/repair. */
+  readonly degradedSessions?: number;
 }
 
 export interface MemorySearchHit {

@@ -9,9 +9,7 @@ const CJK_RUN_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Scri
 const HAS_CJK_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 const NON_CJK_WORD_CHAR = "[\\p{Script=Latin}\\p{Script=Cyrillic}\\p{Script=Greek}\\p{N}_]";
 const STARTS_WITH_NON_CJK_WORD_RE = /^[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{N}_]/u;
-const ENDS_WITH_NON_CJK_WORD_RE = /[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{N}_]$/u;
 const WORD_TOKEN_RE = /[\p{L}\p{N}_.-]+/gu;
-const FTS_RESERVED_WORDS = new Set(["AND", "OR", "NOT", "NEAR"]);
 
 function slicePrefixBytesSafe(text: string, maxBytes: number): string {
   if (maxBytes <= 0) return "";
@@ -135,9 +133,8 @@ export function parseFtsClauses(raw: string): string[] {
     const rawToken = match[0].replace(/^[._-]+|[._-]+$/g, "").replaceAll('"', "");
     if (rawToken === "") continue;
     // Quote every token so FTS5 reserved keywords (`OR`, `NEAR`, `NOT`, `AND`) are searched literally;
-    // all non-reserved tokens (including 1-char digits/letters like `6` -> `6666`) use prefix matching for live search!
-    const usePrefix = !FTS_RESERVED_WORDS.has(rawToken.toUpperCase());
-    pushClause(usePrefix ? `"${rawToken}"*` : `"${rawToken}"`);
+    // quoted prefix queries (e.g. `"and"*` -> `android`) are valid FTS5 syntax for all tokens including reserved words.
+    pushClause(`"${rawToken}"*`);
   }
 
   return clauses.slice(0, 24);
@@ -184,9 +181,7 @@ function termToHighlightPattern(term: string): string {
   const escaped = escapeRegExp(term);
   if (HAS_CJK_RE.test(term)) return escaped;
   const prefix = STARTS_WITH_NON_CJK_WORD_RE.test(term) ? `(?<!${NON_CJK_WORD_CHAR})` : "";
-  const exactToken = FTS_RESERVED_WORDS.has(term.toUpperCase());
-  const suffix = exactToken && ENDS_WITH_NON_CJK_WORD_RE.test(term) ? `(?!${NON_CJK_WORD_CHAR})` : "";
-  return `${prefix}${escaped}${suffix}`;
+  return `${prefix}${escaped}`;
 }
 
 function buildTermsRegExp(terms: readonly string[]): RegExp | null {
@@ -752,10 +747,11 @@ export interface IndentLineUnit {
  */
 export function extractIndentLineUnits(
   rawText: string,
-  options: { readonly maxUnitBytes?: number; readonly ancestorFactor?: number } = {},
+  options: { readonly maxUnitBytes?: number; readonly ancestorFactor?: number; readonly maxUnits?: number } = {},
 ): IndentLineUnit[] {
   const maxUnitBytes = Math.max(128, options.maxUnitBytes ?? 2048);
   const ancestorFactor = Math.max(1, options.ancestorFactor ?? 8);
+  const maxUnits = options.maxUnits !== undefined ? Math.max(1, options.maxUnits) : Number.POSITIVE_INFINITY;
   const textBytes = Buffer.byteLength(rawText, "utf8");
   const maxAncestorBudget = textBytes * ancestorFactor;
 
@@ -765,6 +761,7 @@ export function extractIndentLineUnits(
   let copiedAncestors = 0;
 
   for (let i = 0; i < lines.length; i += 1) {
+    if (units.length >= maxUnits) break;
     const line = lines[i] ?? "";
     if (line.trim() === "") continue;
     const indent = line.length - line.trimStart().length;

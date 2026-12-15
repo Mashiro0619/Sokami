@@ -173,7 +173,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
 
   ctx.settings.watch(MemorySettingsKey.distillationEnabled, (enabled) => {
     if (!enabled) {
-      service.clearAllIdleTimers();
+      service.cancelBackgroundDistillations();
     }
   });
 

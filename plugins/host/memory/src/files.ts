@@ -622,6 +622,69 @@ export class MemoryIndexViews {
   }
 }
 
+export type MemoryFileStamp =
+  | { readonly exists: false }
+  | { readonly exists: true; readonly mtimeMs: number; readonly sha256: string };
+
+export interface MemoryDocumentWithStamp {
+  readonly doc: MemoryDocument;
+  readonly stamp: Extract<MemoryFileStamp, { readonly exists: true }>;
+}
+
+/** Captures the current disk existence, `mtimeMs`, and raw-file SHA-256 stamp for CAS write checks. */
+export function readMemoryFileStamp(rootDir: string, rawSlug: string, dataDir?: string): MemoryFileStamp {
+  const slug = normalizeMemorySlug(rawSlug);
+  const rootReal = resolveExistingSafeRoot(rootDir, dataDir);
+  if (rootReal === null) return { exists: false };
+  const filePath = join(rootReal, `${slug}.md`);
+  assertSafeMemoryFile(rootReal, filePath);
+  if (!existsSync(filePath)) return { exists: false };
+  const rawBytes = readFileSync(filePath);
+  const st = statSync(filePath);
+  return {
+    exists: true,
+    mtimeMs: st.mtimeMs,
+    sha256: createHash("sha256").update(rawBytes).digest("hex"),
+  };
+}
+
+/** Reads a memory document along with its disk `mtimeMs` + raw-file SHA-256 stamp, or `null` if absent. */
+export function readMemoryDocumentWithStamp(
+  rootDir: string,
+  scope: MemoryScope,
+  projectId: ProjectId | null,
+  rawSlug: string,
+  dataDir?: string,
+): MemoryDocumentWithStamp | null {
+  const slug = normalizeMemorySlug(rawSlug);
+  const rootReal = resolveExistingSafeRoot(rootDir, dataDir);
+  if (rootReal === null) return null;
+  const filePath = join(rootReal, `${slug}.md`);
+  assertSafeMemoryFile(rootReal, filePath);
+  if (!existsSync(filePath)) return null;
+  const rawBytes = readFileSync(filePath);
+  const st = statSync(filePath);
+  const parsed = parseTopicMarkdown(rawBytes.toString("utf8"), slug);
+  return {
+    doc: {
+      scope,
+      projectId,
+      slug,
+      name: parsed.name,
+      description: parsed.description,
+      type: parsed.type,
+      updatedAt: Math.round(st.mtimeMs),
+      filePath,
+      body: parsed.body,
+    },
+    stamp: {
+      exists: true,
+      mtimeMs: st.mtimeMs,
+      sha256: createHash("sha256").update(rawBytes).digest("hex"),
+    },
+  };
+}
+
 export function readMemoryDocument(
   rootDir: string,
   scope: MemoryScope,
@@ -630,29 +693,11 @@ export function readMemoryDocument(
   dataDir?: string,
 ): MemoryDocument {
   const slug = normalizeMemorySlug(rawSlug);
-  const rootReal = resolveExistingSafeRoot(rootDir, dataDir);
-  if (rootReal === null) {
+  const loaded = readMemoryDocumentWithStamp(rootDir, scope, projectId, slug, dataDir);
+  if (loaded === null) {
     throw new SokamiError(MemoryErrorCode.notFound, `Memory "${slug}" not found`);
   }
-  const filePath = join(rootReal, `${slug}.md`);
-  assertSafeMemoryFile(rootReal, filePath);
-  if (!existsSync(filePath)) {
-    throw new SokamiError(MemoryErrorCode.notFound, `Memory "${slug}" not found`);
-  }
-  const raw = readFileSync(filePath, "utf8");
-  const parsed = parseTopicMarkdown(raw, slug);
-  const st = statSync(filePath);
-  return {
-    scope,
-    projectId,
-    slug,
-    name: parsed.name,
-    description: parsed.description,
-    type: parsed.type,
-    updatedAt: Math.round(st.mtimeMs),
-    filePath,
-    body: parsed.body,
-  };
+  return loaded.doc;
 }
 
 /** Rebuilds concise `MEMORY.md` index strictly capped to `MAX_INDEX_LINES` / `MAX_INDEX_BYTES`. */
@@ -677,6 +722,24 @@ export function syncMemoryIndexFile(
   return content;
 }
 
+function assertMemoryFileStampMatches(filePath: string, slug: string, expected: MemoryFileStamp): void {
+  const currentlyExists = existsSync(filePath);
+  if (!expected.exists) {
+    if (currentlyExists) {
+      throw new SokamiError(MemoryErrorCode.conflict, `Memory "${slug}" was created concurrently`);
+    }
+    return;
+  }
+  if (!currentlyExists) {
+    throw new SokamiError(MemoryErrorCode.conflict, `Memory "${slug}" was removed concurrently`);
+  }
+  const st = statSync(filePath);
+  const sha256 = createHash("sha256").update(readFileSync(filePath)).digest("hex");
+  if (st.mtimeMs !== expected.mtimeMs || sha256 !== expected.sha256) {
+    throw new SokamiError(MemoryErrorCode.conflict, `Memory "${slug}" was modified concurrently`);
+  }
+}
+
 export function writeMemoryDocument(
   rootDir: string,
   input: {
@@ -688,6 +751,7 @@ export function writeMemoryDocument(
     type: MemoryType;
     body: string;
     now: number;
+    expectedStamp?: MemoryFileStamp;
   },
   dataDir?: string,
 ): MemoryDocument {
@@ -695,6 +759,9 @@ export function writeMemoryDocument(
   const rootReal = ensureSafeRoot(rootDir, dataDir);
   const filePath = join(rootReal, `${slug}.md`);
   assertSafeMemoryFile(rootReal, filePath);
+  if (input.expectedStamp !== undefined) {
+    assertMemoryFileStampMatches(filePath, slug, input.expectedStamp);
+  }
   const redactedName = redactText(input.name, { maxLength: Number.POSITIVE_INFINITY }).trim() || slug;
   const redactedDescription = redactText(input.description, { maxLength: Number.POSITIVE_INFINITY }).trim();
   const redactedBody = redactText(input.body, { maxLength: Number.POSITIVE_INFINITY });
