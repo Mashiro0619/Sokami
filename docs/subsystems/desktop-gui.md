@@ -249,6 +249,7 @@ ctx.slots.register(
 | `settings.page` | `settings` | 按键选一，带目录项 | 一个设置页 | `theme`（外观）、`notifications`（通知与提示音）、`palette`（快捷键）、`shell`（关于）、`conversation`（对话）、`models`（模型）、`context`（提示词与规则）、`memory`（透明记忆）、`sessions`（归档会话）、`panel`（工作台）、`skills`（技能）、`mcp`（MCP 与网页工具）、`permissions`（权限与安全）、`computer-use`（桌面操控）、`remote`（远程访问）、`hooks`（生命周期 Hooks）、`plugin-manager`（插件）以及外部扩展页（`ext.*`） |
 | `settings.chat.section` | `conversation` | 有序列表 | 设置「对话」页里的设置分组 | `composer`（输入）、`context`（自动标题/自动压缩/辅助模型） |
 | `settings.workbench.section` | `panel` | 有序列表 | 设置「工作台」页里的设置分组 | `changes`（改动审查）、`terminal`（内置终端）、`diagnostics`（代码诊断与 LSP） |
+| `about.section` | `shell` | 有序列表 | 设置「关于」页里的扩展分区 | `updates`（应用更新） |
 
 每个插槽给注册者的数据、条目的 `order` 和 `meta` 写在声明者的 README 的“插槽”一节。启动视图与启动失败视图不在插槽里：它们属于 `apps/desktop` 的渲染入口，插件体系起不来时也要能显示。
 

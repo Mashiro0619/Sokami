@@ -435,9 +435,9 @@ Host `plugin-manager` 暴露的 RPC 方法：
 
 ### OpenCode（提交 `acce96c3`）
 
-- [`opencode/packages/desktop/electron-builder.config.ts`](../../../../.references/opencode/packages/desktop/electron-builder.config.ts)：`electronFuses` 实战配置与 `enableNodeOptionsEnvironmentVariable` 可能剥离 `NODE_EXTRA_CA_CERTS` 的注释提醒。
-- [`opencode/packages/desktop/resources/windows/installer.nsh`](../../../../.references/opencode/packages/desktop/resources/windows/installer.nsh)：`icacls.exe "$INSTDIR" /grant "*S-1-15-2-2:(OI)(CI)(RX)"` 解决 Electron 42+ Chromium 沙箱权限（`electron/electron#49143`）。
-- [`opencode/packages/desktop/src/main/plugin/module.ts`](../../../../.references/opencode/packages/desktop/src/main/plugin/module.ts)、[`packages/plugin/README.md`](../../../../.references/opencode/packages/plugin/README.md)：宿主共享单例映射原则（防止双份运行时实例破坏内部状态）。
+- `opencode/packages/desktop/electron-builder.config.ts`（历史提交 `acce96c3`，OpenCode 桌面端后续已迁至 Rust Rune，见 [`packages/desktop/ARCHITECTURE.md`](../../../../.references/opencode/packages/desktop/ARCHITECTURE.md)）：`electronFuses` 实战配置与 `enableNodeOptionsEnvironmentVariable` 可能剥离 `NODE_EXTRA_CA_CERTS` 的注释提醒。
+- `opencode/packages/desktop/resources/windows/installer.nsh`（历史提交 `acce96c3`，已迁出）：`icacls.exe "$INSTDIR" /grant "*S-1-15-2-2:(OI)(CI)(RX)"` 解决 Electron 42+ Chromium 沙箱权限（`electron/electron#49143`）。
+- `opencode/packages/desktop/src/main/plugin/module.ts`（历史提交 `acce96c3`，已迁出）、[`packages/plugin/README.md`](../../../../.references/opencode/packages/plugin/README.md)：宿主共享单例映射原则（防止双份运行时实例破坏内部状态）。
 
 ### PI-Desktop（提交 `eaabecf2`）
 

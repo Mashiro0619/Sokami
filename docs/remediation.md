@@ -365,3 +365,35 @@
 | 269–275 | 区分现有构建产物、签名配置能力、安装方式和实际发布状态。单次解包目录告警无法证明所有绿色版都故障。 |
 | 278 | 按产品决定保留对话主区，撤销原报告中将编辑器提升为独立主工作区的建议。 |
 | 286–295 | 作为文档一致性、维护流程与产品设计建议处理。 |
+
+## 2026-12-15 全仓开源对标深度审计整改（Wave 0 + Wave 1）
+
+在基线 `33b5ff1e` 之上对照 47 份本地参考仓完成专项安全、可靠性、跨端一致性与供应链审计，新增入账 **7 项 P0（Wave 0）** 与 **18 组 Wave 1 切片（覆盖 `F-P1-*` 与 `F-P2-25/26`）**，现已全部修复并经单测/复测验证：
+
+| 波次/切片 | 审计编号 | 问题与修复摘要 | 提交 | 状态 |
+|---|---|---|---|---|
+| Wave 0 | `F-P0-01`、`F-P0-02` | 封堵 PowerShell 管道参数绑定与 `git blame --contents` / `git cat-file --filters`/`-p`/`--batch` 只读路径绕过 | `359898d0` | 已修复并验证 |
+| Wave 0 | `F-P0-03` | `user.message` 引入 `actor` 溯源，阻断子代理/外部渠道/定时任务伪造 Guardian `<user-instruction>` 授权 | `08dae804` | 已修复并验证 |
+| Wave 0 | `F-P0-04` | Computer Use 门控整屏截屏并为裸坐标与无目标按键补齐 Win32 HWND 反查与防自点/敏感窗口拦截 | `5769b134` | 已修复并验证 |
+| Wave 0 | `F-P0-05` | 交互终端 PTY 接入 `@sokami/process-tree` Win32 Job Object 与 POSIX 进程组强杀，防 OpenConsole 孤儿泄漏 | `58faefa1` | 已修复并验证 |
+| Wave 0 | `F-P0-06` | 透明记忆落盘、自动蒸馏与远端向量化接入全链路脱敏与常见密钥规则覆盖 | `c67ed29f` | 已修复并验证 |
+| Wave 0 | `F-P0-07` | Android `screen_screenshot` / `virtual_display_capture` 完整回传视觉图像、四协议序列化及坐标反映射 | `b4966f57` | 已修复并验证 |
+| Wave 1 · 切片 1 | `F-P1-62`、`F-P1-33` | 修复子进程 `scrubbedChildEnv` 绕过与环境清洗，ripgrep 统一加 `--no-config` | `86dece98` | 已修复并验证 |
+| Wave 1 · 切片 4a | `F-P1-21/23/24/25/26` | 修复 Guardian 拒审熔断死代码与上下文载荷、外目录壳规则隔离及壳感知命令脱转义 | `674e66af` | 已修复并验证 |
+| Wave 1 · 切片 4b | `F-P1-27`、`F-P1-29` | 加固 `full_access` 敏感篡改门禁、全局 hooks 摘要信任与只读包装脚本目录 ACL | `71cd82c4` | 已修复并验证 |
+| Wave 1 · 切片 5 | `F-P1-51/52/53/54` | 补齐 `cleanup_agent_worktree` 等多代理权限门禁、Worktree 隔离硬锁与 Swarm Outbox 持久化确认 | `01471655` | 已修复并验证 |
+| Wave 1 · 切片 18 | `F-P1-91..96` | 加固 Turn 队列与 Rewind 边界、Guardian 回退重置、两阶段停机与 ACP 崩溃恢复 | `4a8dc584` | 已修复并验证 |
+| Wave 1 · 切片 2 | `F-P1-04` | `draft.conflict` 仅返 `currentRevision`，Desktop/Web/Android 统一重拉 `draft/get` 防 `redact()` 损坏草稿 | `0b569781` | 已修复并验证 |
+| Wave 1 · 切片 11 | `F-P1-78`、`F-P1-79` | 桌面 Host 真停机等待（`before-quit` 容错）、Desktop/Headless 家目录独占锁与 Headless 盐值迁移兼容 | `4359e7b3` | 已修复并验证 |
+| Wave 1 · 切片 16 | `F-P1-86`、`F-P1-87`、`F-P1-22` | 补齐 Anthropic 引导区缓存断点、Windows 文件锁退避重试与三平台沙箱保护表 | `8f968ddd` | 已修复并验证 |
+| Wave 1 · 切片 7 | `F-P1-17/18/19` | 修复图像哈希缓存与未闭环思考签名保护、零密钥导出敏感头剥离及探活错误脱敏 | `4e19b011` | 已修复并验证 |
+| Wave 1 · 切片 6 | `F-P1-38/39/40/42` | 修复截图坐标反向映射、`ref` fail-closed 策略、batch 上限与禁止 headed 重放及 `agent-desktop 1.4.1` 对齐 | `42dfacde` | 已修复并验证 |
+| Wave 1 · 切片 8 | `F-P1-30/31/32/37` | 补齐写前 SHA-256 快照校验、隐藏 DOM 过滤与围栏、重定向上下游与 UTF-16/GBK 编码保真 | `3deb03ac` | 已修复并验证 |
+| Wave 1 · 切片 3 | `F-P1-20`、`F-P1-41`、`F-P1-60` | 抽离 `@sokami/safe-net` 统一出站代理与钉死 IP 的 SSRF 传输层并全仓接入 | `a0b5c93f` | 已修复并验证 |
+| Wave 1 · 切片 9 | `F-P1-63..67`、`F-P1-83` | 加固自动蒸馏全局隔离与 CAS 合并、`session_search` 范围审批、中文/保留词检索、隐藏会话隔离及降级防抹库 | `07b778dd` | 已修复并验证 |
+| Wave 1 · 切片 10 | `F-P1-57`、`F-P1-80/81/82` | 修复微信控制面令牌与分片重试、`@session` 跨源隔离、`AGENTS` 有界无损读及 ACP 多源路径合并 | `97097a9b` | 已修复并验证 |
+| Wave 1 · 切片 17 | `F-P1-88/89/90` | 修复桌面浏览器 RPC 错误解码与断连静默、Web/Android 模型报错与 0-token 重试及高危审批语义与无障碍 | `865e61af` | 已修复并验证 |
+| Wave 1 · 切片 13 | `F-P2-25` | Web Markdown 替换为 CommonMark 严格线性 $O(N)$ 反引号扫描器，消除立方级 ReDoS | `541f5e98` | 已修复并验证 |
+| Wave 1 · 切片 12 | `F-P1-72/74/75/76/77` | 统一 Android `SokamiJson`（保留 `encodeDefaults`/`isLenient`）、中文动态压缩与溢出重试、ADB 超时关闭、FGS 悬浮窗复用及 `FULL_ACCESS` 审批守卫 | `5b1849b4` | 已修复并验证 |
+| Wave 1 · 切片 15 | `F-P1-84`、`F-P1-85` | 锁定 `ci.yml`/`release.yml` 全部 26 处外部 Action 为 40 位 Commit SHA 并拆离构建子进程代码签名私钥 | `e1804d77` | 已修复并验证 |
+| Wave 1 · 切片 14 | `F-P2-26` | 同步 47 份参考仓登记与失效链接、将 `extensions/**/*.test.ts` 纳入根 `pnpm test` 并对齐台账与状态页 | 本提交 | 已修复并验证 |

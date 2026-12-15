@@ -26,7 +26,7 @@
   - `service/`：`AgentForegroundService`（合并本机/远程前台租约、Android 16 `NotificationCompat.ProgressStyle` 实况更新与锁屏通知操作）、`ApprovalActionReceiver`、`SokamiAccessibilityService`（无障碍树、点击/输入/滑动/长按/API 34+ 截图）、`SokamiNotificationListenerService`、`AdbPairingNotifier`（Android 无线调试通知直回 6 位配对码）、`FloatingControlOverlayService`（可选 `SYSTEM_ALERT_WINDOW` 悬浮急停与快捷审批胶囊，带 `OverlayVisibilityGuard` 引用计数隐藏守卫）。
 - `app/src/main/res/`：`values/themes.xml`（Light `#ECEEF2` 窗口与原生 Splash 背景）与 `values-night/themes.xml`（Dark `#0E0E11` 窗口与原生 Splash 背景）、`xml/{network_security_config,data_extraction_rules,accessibility_service_config,locales_config,shortcuts}.xml`（含 `New Chat` 与 `Scan Desktop QR` 长按快捷方式）；`app/src/main/{baseline-prof,startup-prof}.txt` 为冷启与 120Hz 聊天热路径提供 29 条 `HSPL` ART Baseline Profile 规则。
 - `app/proguard-rules.pro`：R8 Release 混淆保留规则（覆盖 `kotlinx.serialization`、`SokamiRoute` Navigation 3 路由、`SokamiShellUserService` / `ISokamiShellService` Shizuku AIDL Binder，并在 Release 剔除 `Log.v/d`）。
-- `app/src/test/kotlin/com/mashiro/sokami/`：`StringParityTest.kt`（校验 `values/strings.xml` 与 `values-zh-rCN/strings.xml` 728 项双语键与 `%s`/`%d`/`%f` 占位符 100% 一致）与 `AppPhase6UnitTest.kt`（覆盖 `MainShellViewModel` 草稿竞态、附件限额、`@文件` 引用、防抖搜索与失败恢复）。
+- `app/src/test/kotlin/com/mashiro/sokami/`：`StringParityTest.kt`（校验 `values/strings.xml` 与 `values-zh-rCN/strings.xml` 全部双语键与 `%s`/`%d`/`%f` 占位符 100% 一致）与 `AppPhase6UnitTest.kt`（覆盖 `MainShellViewModel` 草稿竞态、附件限额、`@文件` 引用、防抖搜索与失败恢复）。
 
 ## 构建与测试
 
