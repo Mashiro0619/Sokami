@@ -1653,4 +1653,29 @@ describe("host-search", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("F-P2-20: fetchOpenAiEmbeddings truncates oversized emoji inputs without splitting UTF-16 surrogate pairs", async () => {
+    let sentInput = "";
+    const fakeFetch: typeof fetch = async (_input, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { input?: string[] };
+      sentInput = body.input?.[0] ?? "";
+      return new Response(
+        JSON.stringify({
+          data: [{ index: 0, embedding: [0.5, 0.5] }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+    // Prefix with "a" so index floor(65536/3) - 1 = 21844 lands on the high surrogate of a 2-unit emoji!
+    const emojiInput = `a${"🚀".repeat(20_000)}`;
+    const vectors = await fetchOpenAiEmbeddings(
+      { baseUrl: "https://example.com/v1", model: "text-embedding-3-small" },
+      [emojiInput],
+      undefined,
+      { fetchImpl: fakeFetch },
+    );
+    assert.equal(vectors.length, 1);
+    assert.equal(sentInput.isWellFormed(), true, "truncated embedding input must not leave a lone surrogate");
+    assert.ok(sentInput.length > 0 && sentInput.length <= Math.floor((64 * 1024) / 3));
+  });
 });

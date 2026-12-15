@@ -1472,6 +1472,9 @@ export async function executeBrowserAction(ctx: {
           `Timed out waiting for selector "${waitForSelector}" after ${timeoutMs}ms`,
         );
       }
+      if (signal?.aborted) {
+        throw new BrowserManagerError("platform.browser_timeout", "Browser wait was cancelled");
+      }
       const delay = Math.max(50, Math.min(10_000, Math.round(waitMs ?? 1_000)));
       await new Promise<void>((resolveSleep, rejectSleep) => {
         const timer = setTimeout(() => {

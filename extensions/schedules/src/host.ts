@@ -561,7 +561,9 @@ export function mountSchedulesRuntime(ctx: SokamiHostContext, options: Schedules
         .catch((error) => report(run.job_id, error))
         .finally(() => active.delete(run.id));
     }
+    const MAX_CONCURRENT_SCHEDULE_RUNS = 4;
     for (const { id } of stmtDue.all(now()) as { id: string }[]) {
+      if (active.size >= MAX_CONCURRENT_SCHEDULE_RUNS) break;
       try {
         launch(id, false);
       } catch (error) {

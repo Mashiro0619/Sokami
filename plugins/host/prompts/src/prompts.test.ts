@@ -253,6 +253,16 @@ test("F-P1-81: AGENTS.md bounded fd read prevents OOM/U+FFFD split on oversized 
     const withEmptyOverride = discoverRootRules(repo);
     assert.equal(withEmptyOverride.length, 1);
     assert.equal(withEmptyOverride[0]?.filename, "AGENTS.md");
+
+    // 3. F-P2-19: relative touchedPaths resolve against workspaceRoot, not process.cwd().
+    const subDir = join(repo, "packages", "core");
+    mkdirSync(subDir, { recursive: true });
+    writeFileSync(join(subDir, "AGENTS.md"), "# Core rules\nUse strict types.\n", "utf8");
+    writeFileSync(join(subDir, "index.ts"), "export const x = 1;\n", "utf8");
+    const nested = discoverNestedRules(repo, ["packages/core/index.ts"], new Set());
+    assert.equal(nested.length, 1);
+    assert.equal(nested[0]?.filename, "AGENTS.md");
+    assert.ok(nested[0]?.path.endsWith(join("packages", "core", "AGENTS.md")));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -367,10 +367,21 @@ export async function checkBranchIntegrated(
     }
   }
 
-  // Step 6: PatchIdMatch (combined branch diff patch-id matches a commit in `mergeBase..target`, capped at 500)
+  // Step 6: PatchIdMatch (combined recursive branch diff patch-id matches a commit in `mergeBase..target`, capped at 500)
   if (mergeBase !== "") {
     const branchPatchRes = await runGit(
-      ["--git-dir", commonDir, "diff-tree", "--ignore-submodules=none", "--patch", mergeBase, branchSha],
+      [
+        "--git-dir",
+        commonDir,
+        "diff-tree",
+        "-r",
+        "--no-commit-id",
+        "--no-ext-diff",
+        "--ignore-submodules=none",
+        "--patch",
+        mergeBase,
+        branchSha,
+      ],
       { cwd: commonDir, readOnly: true },
     );
     if (branchPatchRes.code === 0 && branchPatchRes.stdout.trim() !== "") {
@@ -388,6 +399,7 @@ export async function checkBranchIntegrated(
             "log",
             "-n",
             String(MAX_PATCH_ID_COMMITS),
+            "--no-ext-diff",
             "--patch",
             "--ignore-submodules=none",
             `${mergeBase}..${targetSha}`,

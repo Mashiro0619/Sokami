@@ -283,6 +283,8 @@ const readBoardToolSchema = z.strictObject({
   sinceSeq: z.number().int().min(0).optional(),
   limit: z.number().int().min(1).max(200).optional(),
   member: z.string().min(1).max(40).optional(),
+  channel: z.string().min(1).max(64).optional(),
+  threadId: z.string().min(1).max(128).optional(),
 });
 
 const taskToolSchema = z.strictObject({
@@ -3420,6 +3422,8 @@ export class SwarmService extends Service {
           sinceSeq: { type: "number", description: "Return messages strictly after this sequence number (default 0)." },
           limit: { type: "number", description: "Max messages to return (1..200, default 50)." },
           member: { type: "string", description: "Optional sender roster name filter." },
+          channel: { type: "string", description: "Optional board channel filter (e.g. 'general')." },
+          threadId: { type: "string", description: "Optional thread identifier filter." },
         },
       },
       category: "read",
@@ -3434,11 +3438,19 @@ export class SwarmService extends Service {
           const sinceSeq = parsed.data.sinceSeq ?? 0;
           const limit = parsed.data.limit ?? 50;
           const memberFilter = parsed.data.member !== undefined ? normalizeMemberName(parsed.data.member) : null;
-          const rawRows = (memberFilter !== null
-            ? this.stmtListMessagesSinceBySender.all(caller.team.id, sinceSeq, memberFilter, limit + 1)
-            : this.stmtListMessagesSince.all(caller.team.id, sinceSeq, limit + 1)) as unknown as MessageRow[];
-          const hasMore = rawRows.length > limit;
-          const rows = hasMore ? rawRows.slice(0, limit) : rawRows;
+          const channelFilter = parsed.data.channel?.trim() || null;
+          const threadFilter = parsed.data.threadId?.trim() || null;
+          const fetchLimit = channelFilter !== null || threadFilter !== null ? Math.min(limit * 4, 800) + 1 : limit + 1;
+          const fetchedRows = (memberFilter !== null
+            ? this.stmtListMessagesSinceBySender.all(caller.team.id, sinceSeq, memberFilter, fetchLimit)
+            : this.stmtListMessagesSince.all(caller.team.id, sinceSeq, fetchLimit)) as unknown as MessageRow[];
+          const filteredRows = fetchedRows.filter(
+            (r) =>
+              (channelFilter === null || (r.channel ?? "general") === channelFilter) &&
+              (threadFilter === null || r.thread_id === threadFilter),
+          );
+          const hasMore = filteredRows.length > limit || fetchedRows.length >= fetchLimit;
+          const rows = filteredRows.slice(0, limit);
           const latestMeta = this.stmtLatestMessageMeta.get(caller.team.id) as { max_seq?: number } | undefined;
           const latestSeq = typeof latestMeta?.max_seq === "number" ? latestMeta.max_seq : 0;
           if (rows.length === 0) {

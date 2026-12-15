@@ -5,7 +5,7 @@
 
 import { closeSync, constants, existsSync, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, parse, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
 import type { DiscoveredRuleFile } from "./protocol.ts";
 
 const MAX_UPWARD_DEPTH = 12;
@@ -215,7 +215,8 @@ export function discoverNestedRules(
   const seenDirs = new Set<string>([normalizeCompare(rootReal)]);
 
   for (const raw of touchedPaths) {
-    const targetReal = safeRealpath(raw) ?? resolve(raw);
+    const absCandidate = isAbsolute(raw) ? raw : resolve(rootReal, raw);
+    const targetReal = safeRealpath(absCandidate) ?? resolve(absCandidate);
     if (!isInsideDir(targetReal, rootReal)) continue;
     let isDir = false;
     try {

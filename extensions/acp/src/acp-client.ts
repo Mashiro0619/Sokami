@@ -236,9 +236,32 @@ function extractTextFromContent(raw: unknown): string {
   return "";
 }
 
+const MAX_ACP_DIFF_ITEMS = 32;
+const MAX_ACP_DIFF_TOTAL_BYTES = 256 * 1024;
+const MAX_ACP_DIFF_FIELD_BYTES = 64 * 1024;
+
+function clampDiffText(text: string | undefined, budget: { remaining: number }): string | undefined {
+  if (text === undefined || budget.remaining <= 0) return undefined;
+  const cap = Math.min(MAX_ACP_DIFF_FIELD_BYTES, budget.remaining);
+  if (Buffer.byteLength(text, "utf8") <= cap) {
+    budget.remaining -= Buffer.byteLength(text, "utf8");
+    return text;
+  }
+  let end = Math.max(0, Math.floor(cap / 3));
+  if (end > 0) {
+    const lastCode = text.charCodeAt(end - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) end -= 1;
+  }
+  const clipped = text.slice(0, end).toWellFormed();
+  budget.remaining = Math.max(0, budget.remaining - Buffer.byteLength(clipped, "utf8"));
+  return `${clipped}\n... [truncated]`;
+}
+
 function extractDiffs(raw: unknown): AcpDiffItem[] {
   const diffs: AcpDiffItem[] = [];
+  const budget = { remaining: MAX_ACP_DIFF_TOTAL_BYTES };
   const visit = (node: unknown): void => {
+    if (diffs.length >= MAX_ACP_DIFF_ITEMS || budget.remaining <= 0) return;
     if (Array.isArray(node)) {
       for (const item of node) visit(item);
       return;
@@ -249,8 +272,8 @@ function extractDiffs(raw: unknown): AcpDiffItem[] {
       path !== undefined &&
       (node.type === "diff" || typeof node.newText === "string" || typeof node.oldText === "string")
     ) {
-      const oldText = asString(node.oldText);
-      const newText = asString(node.newText);
+      const oldText = clampDiffText(asString(node.oldText), budget);
+      const newText = clampDiffText(asString(node.newText), budget);
       diffs.push({
         path,
         ...(oldText === undefined ? {} : { oldText }),
@@ -263,14 +286,20 @@ function extractDiffs(raw: unknown): AcpDiffItem[] {
         Array.isArray(node.changes) && isRecord(node.changes[0])
           ? (asNonEmptyString(node.changes[0].path) ?? asNonEmptyString(node.changes[0].newPath))
           : undefined;
-      diffs.push({
-        path: path ?? firstChangePath ?? "patch",
-        patch: node.patch.text,
-      });
+      const patch = clampDiffText(node.patch.text, budget);
+      if (patch !== undefined) {
+        diffs.push({
+          path: path ?? firstChangePath ?? "patch",
+          patch,
+        });
+      }
       return;
     }
     if (node.type === "git_patch" && typeof node.text === "string") {
-      diffs.push({ path: path ?? "patch", patch: node.text });
+      const patch = clampDiffText(node.text, budget);
+      if (patch !== undefined) {
+        diffs.push({ path: path ?? "patch", patch });
+      }
       return;
     }
     if (node.diff !== undefined) visit(node.diff);
@@ -1126,10 +1155,21 @@ export class AcpClient {
         }
       }, GRACEFUL_EXIT_TIMEOUT_MS);
       timer.unref?.();
+      let hardTimer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await this.exitPromise;
+        await Promise.race([
+          this.exitPromise,
+          new Promise<void>((resolveHard) => {
+            hardTimer = setTimeout(() => {
+              if (!this.exited) this.guard.terminate();
+              resolveHard();
+            }, GRACEFUL_EXIT_TIMEOUT_MS + 3_000);
+            hardTimer.unref?.();
+          }),
+        ]);
       } finally {
         clearTimeout(timer);
+        if (hardTimer !== undefined) clearTimeout(hardTimer);
       }
     }
     try {

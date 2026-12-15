@@ -465,14 +465,29 @@ export function mountChannelsRuntime(
       if (ctx.permissions.respondApproval === undefined) {
         return control({ accepted: false, reason: "Host permissions.respondApproval API is unavailable." });
       }
-      ctx.permissions.respondApproval(
-        {
+      try {
+        ctx.permissions.respondApproval(
+          {
+            approvalId: approvalMatch.approvalId,
+            decision: approvalMatch.decision === "allow" ? "allow_once" : "deny",
+            reason: `Resolved via ${cfg.platform} channel "${cfg.name}" by ${msg.senderId}`,
+          },
+          { origin: "remote" },
+        );
+      } catch (err) {
+        const msgText = err instanceof Error ? err.message : String(err);
+        ctx.logger.warn("failed to submit channel approval decision", {
+          channelId: cfg.id,
           approvalId: approvalMatch.approvalId,
-          decision: approvalMatch.decision === "allow" ? "allow_once" : "deny",
-          reason: `Resolved via ${cfg.platform} channel "${cfg.name}" by ${msg.senderId}`,
-        },
-        { origin: "remote" },
-      );
+          error: msgText,
+        });
+        await sendReplySafe(cfg, msg.peerId, `Approval ${approvalMatch.shortCode} could not be applied: ${msgText}`, {
+          isGroup: msg.isGroup,
+          ...(msg.messageId !== undefined ? { replyToMessageId: msg.messageId } : {}),
+          ...(msg.contextToken !== undefined ? { contextToken: msg.contextToken } : {}),
+        });
+        return control({ accepted: false, reason: msgText });
+      }
       const resolved = control({ accepted: true, reason: "approval_resolved", approvalResolved: true });
       await sendReplySafe(
         cfg,

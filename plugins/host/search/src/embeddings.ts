@@ -133,9 +133,14 @@ export async function fetchOpenAiEmbeddings(
     const redacted = redactText(raw, { maxLength: Number.POSITIVE_INFINITY });
     const trimmed = redacted.trim();
     const text = trimmed === "" ? " " : trimmed;
-    if (Buffer.byteLength(text, "utf8") <= MAX_INPUT_UTF8_BYTES) return text;
-    // Cap oversized input cleanly on UTF-16 code units.
-    return text.slice(0, Math.floor(MAX_INPUT_UTF8_BYTES / 3));
+    if (Buffer.byteLength(text, "utf8") <= MAX_INPUT_UTF8_BYTES) return text.toWellFormed();
+    // Cap oversized input without splitting UTF-16 surrogate pairs.
+    let end = Math.floor(MAX_INPUT_UTF8_BYTES / 3);
+    if (end > 0) {
+      const lastCode = text.charCodeAt(end - 1);
+      if (lastCode >= 0xd800 && lastCode <= 0xdbff) end -= 1;
+    }
+    return text.slice(0, end).toWellFormed();
   });
 
   const endpoint = base.endsWith("/embeddings") ? base : `${base}/embeddings`;
