@@ -125,9 +125,54 @@ export interface CommandPaletteProps {
   onClose(): void;
 }
 
-export function CommandPalette({
+export function CommandPalette(props: CommandPaletteProps) {
+  const open = props.useOpen();
+  const [rendered, setRendered] = useState(open);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const actionExecutedRef = useRef(false);
+  const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (open) {
+      setRendered(true);
+      wasOpenRef.current = true;
+      actionExecutedRef.current = false;
+      const activeEl = document.activeElement;
+      previousFocusRef.current = activeEl instanceof HTMLElement ? activeEl : null;
+    } else if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      if (!actionExecutedRef.current) {
+        const prev = previousFocusRef.current;
+        previousFocusRef.current = null;
+        if (prev?.isConnected && prev !== document.body) {
+          requestAnimationFrame(() => prev.focus());
+        }
+      } else {
+        previousFocusRef.current = null;
+      }
+    }
+  }, [open]);
+
+  if (!open && !rendered) return null;
+  return (
+    <CommandPaletteContent
+      {...props}
+      open={open}
+      rendered={rendered}
+      onRenderedChange={setRendered}
+      onMarkActionExecuted={() => {
+        actionExecutedRef.current = true;
+      }}
+    />
+  );
+}
+
+function CommandPaletteContent({
   t,
-  useOpen,
+  open,
+  rendered,
+  onRenderedChange,
+  onMarkActionExecuted,
   useOpenCommand,
   useRegistry,
   useSessions,
@@ -150,8 +195,12 @@ export function CommandPalette({
   onOpenSession,
   onNewProjectSession,
   onClose,
-}: CommandPaletteProps) {
-  const open = useOpen();
+}: CommandPaletteProps & {
+  readonly open: boolean;
+  readonly rendered: boolean;
+  onRenderedChange(value: boolean): void;
+  onMarkActionExecuted(): void;
+}) {
   const openCommand = useOpenCommand();
   // Subscribe to registry updates so newly registered commands and updated keybindings show immediately.
   useRegistry();
@@ -164,31 +213,9 @@ export function CommandPalette({
   const permissionMap = usePermissions();
 
   const [query, setQuery] = useState("");
-  const [rendered, setRendered] = useState(open);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
-  const actionExecutedRef = useRef(false);
-  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (open) {
-      setRendered(true);
-      wasOpenRef.current = true;
-      setQuery("");
-      actionExecutedRef.current = false;
-      const activeEl = document.activeElement;
-      previousFocusRef.current = activeEl instanceof HTMLElement ? activeEl : null;
-    } else if (wasOpenRef.current) {
-      wasOpenRef.current = false;
-      if (!actionExecutedRef.current) {
-        const prev = previousFocusRef.current;
-        previousFocusRef.current = null;
-        if (prev?.isConnected && prev !== document.body) {
-          requestAnimationFrame(() => prev.focus());
-        }
-      } else {
-        previousFocusRef.current = null;
-      }
-    }
+    if (open) setQuery("");
   }, [open]);
 
   const populated = open || rendered;
@@ -386,7 +413,7 @@ export function CommandPalette({
       });
   }
   const runSafely = (fn: () => void): void => {
-    actionExecutedRef.current = true;
+    onMarkActionExecuted();
     onClose();
     // Defer execution until after Dialog closes so commands that focus inputs or open another modal keep focus.
     setTimeout(fn, 0);
@@ -397,7 +424,7 @@ export function CommandPalette({
       open={open}
       topLevelOverlay
       onOpenChangeComplete={(nextOpen) => {
-        if (!nextOpen) setRendered(false);
+        if (!nextOpen) onRenderedChange(false);
       }}
       finalFocus={false}
       onOpenChange={(nextOpen) => {

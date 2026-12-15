@@ -96,9 +96,34 @@ export default defineConfig({
     // Keep Shiki grammars as lazy ES modules in the Diff worker.
     worker: { format: "es" },
     build: {
+      minify: true,
       // Never inline font files (e.g. KaTeX_Size3-Regular.woff2) as `data:` URIs so production keeps strict `font-src 'self'`.
       assetsInlineLimit: (filePath) => (/\.(?:woff2?|ttf|otf|eot)(?:\?.*)?$/iu.test(filePath) ? false : undefined),
-      rollupOptions: { input: { index: resolve(import.meta.dirname, "src/renderer/index.html") } },
+      rollupOptions: {
+        input: { index: resolve(import.meta.dirname, "src/renderer/index.html") },
+        output: {
+          manualChunks(id) {
+            const normalized = id.replaceAll("\\", "/");
+            if (!normalized.includes("/node_modules/")) return undefined;
+            if (/\/node_modules\/(?:react|react-dom|scheduler)\//.test(normalized)) return "vendor-react";
+            if (/\/node_modules\/(?:@base-ui|@shadcn|cmdk)\//.test(normalized)) return "vendor-base-ui";
+            if (/\/node_modules\/(?:@codemirror|@lezer)\//.test(normalized)) return "vendor-codemirror";
+            if (
+              /\/node_modules\/(?:streamdown|@streamdown|remark-|rehype-|unified|mdast-|hast-|micromark)/.test(
+                normalized,
+              )
+            ) {
+              return "vendor-markdown";
+            }
+            if (/\/node_modules\/katex\//.test(normalized)) return "vendor-katex";
+            if (/\/node_modules\/(?:recharts|victory-vendor)\//.test(normalized)) return "vendor-recharts";
+            if (/\/node_modules\/@tanstack\//.test(normalized)) return "vendor-tanstack";
+            if (/\/node_modules\/@xterm\//.test(normalized)) return "vendor-xterm";
+            if (/\/node_modules\/@json-render\//.test(normalized)) return "vendor-json-render";
+            return undefined;
+          },
+        },
+      },
     },
     plugins: [react(), tailwindcss(), devContentSecurityPolicy(), devLicensesMiddleware()],
   },

@@ -4,7 +4,7 @@ import type { Context, Fiber } from "@deepseek-ai/cordis";
 import { KeyedMutex } from "@sokami/contracts";
 import type {} from "@sokami/desktop-connection";
 import type { PluginDesktopBundle, PluginDesktopSyncPayload } from "@sokami/host-plugin-manager/protocol";
-import { requireSharedModule } from "./shared-modules.ts";
+import { ensureExternalSharedModules, requireSharedModule } from "./shared-modules.ts";
 
 // Cordis 4.1.0 FiberState numeric values (`declare const enum` has no runtime export).
 const FIBER_PENDING = 0;
@@ -285,7 +285,13 @@ export function attachExternalDesktopPlugins(ctx: Context): () => void {
         }
         const factory = wrapper.default as PluginFactory;
 
-        // 3. Execute the CJS factory against the frozen shared-module table.
+        // 3. Ensure deferred external shared modules (`lucide-react`, `@sokami/ui-desktop/*`) are loaded,
+        //    then execute the CJS factory against the frozen shared-module table.
+        await ensureExternalSharedModules();
+        if (isStaleBundle(bundle)) {
+          newLink?.remove();
+          return;
+        }
         const cjsModule: { exports: Record<string, unknown> } = { exports: {} };
         factory(requireSharedModule, cjsModule, cjsModule.exports);
         const normalized = normalizeDesktopExport(bundle.id, cjsModule.exports);

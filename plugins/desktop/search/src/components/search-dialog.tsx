@@ -146,9 +146,16 @@ function roleLabelOf(kind: SearchDocKind, t: Translate): string {
   }
 }
 
-export function SearchDialog({
+export function SearchDialog(props: SearchDialogProps) {
+  // Subscribe ONLY to overlay open state when closed so background session/project updates never re-render this modal.
+  const overlay = props.useState();
+  if (!overlay.open) return null;
+  return <SearchDialogContent {...props} overlay={overlay} />;
+}
+
+function SearchDialogContent({
   t,
-  useState: useOverlay,
+  overlay,
   useConnected,
   useSessions,
   useProjects,
@@ -162,8 +169,7 @@ export function SearchDialog({
   onOpenSession,
   onOpenInSplit,
   onCopyExcerpt,
-}: SearchDialogProps) {
-  const overlay = useOverlay();
+}: SearchDialogProps & { readonly overlay: SearchOverlayState }) {
   const connected = useConnected();
   const sessions = useSessions();
   const projects = useProjects();

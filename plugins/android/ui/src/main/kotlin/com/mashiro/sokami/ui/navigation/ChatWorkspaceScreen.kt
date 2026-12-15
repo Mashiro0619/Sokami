@@ -646,13 +646,14 @@ private fun ChatTakeoverDockSliceSlot(
     onReleaseVirtualDisplay: () -> Unit,
 ) {
     val vdStatus by runtimeFlows.virtualDisplayStatus.collectAsStateWithLifecycle()
+    val liveVdPreviewPng by runtimeFlows.virtualDisplayPreviewPng.collectAsStateWithLifecycle()
     val takeoverPair by runtimeFlows.takeoverState.collectAsStateWithLifecycle()
     val (takeoverReason, takeoverPackage) = takeoverPair
     TakeoverAndVirtualDisplayDock(
         takeoverReason = takeoverReason,
         takeoverPackage = takeoverPackage,
         vdStatus = vdStatus,
-        previewFramePng = vdPreviewFramePng,
+        previewFramePng = vdPreviewFramePng ?: liveVdPreviewPng,
         onBringToMain = onBringVdToMain,
         onTakeoverDone = onTakeoverDone,
         onReleaseDisplay = onReleaseVirtualDisplay,

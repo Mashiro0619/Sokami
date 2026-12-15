@@ -240,6 +240,48 @@ class LocalToolsPhase6UnitTest {
     }
 
     @Test
+    fun shizukuDriverRoutesUnicodePercentAndNewlinesViaClipboardPaste() {
+        val cmds = mutableListOf<List<String>>()
+        val pastedClips = mutableListOf<String>()
+        val transport = object : ShizukuShellTransport {
+            override val isAlive: Boolean = true
+            override val shellUid: Int = 2000
+            override fun exec(command: Array<String>, timeoutMs: Long): ShellCommandResult {
+                cmds.add(command.toList())
+                return ShellCommandResult(0, ByteArray(0))
+            }
+        }
+        val driver = ShizukuVirtualDisplayDriver(
+            context = null,
+            transport = transport,
+            clipboardWriter = { text ->
+                pastedClips.add(text)
+                true
+            },
+        )
+
+        assertFalse(VirtualDisplayTextInput.requiresClipboardPaste("hello world 123"))
+        assertTrue(VirtualDisplayTextInput.requiresClipboardPaste("你好世界"))
+        assertTrue(VirtualDisplayTextInput.requiresClipboardPaste("100% done"))
+        assertTrue(VirtualDisplayTextInput.requiresClipboardPaste("line1\nline2"))
+
+        // Pure ASCII without `%` continues to use `input -d <id> text` without touching clipboard.
+        assertTrue(driver.injectText(7, "hello world"))
+        assertTrue(pastedClips.isEmpty())
+        assertEquals(listOf("input", "-d", "7", "text", "hello%sworld"), cmds.last())
+
+        // CJK, literal `%`, and multiline inputs MUST use clipboard + KEYCODE_PASTE (279), never `input text`.
+        for (sample in listOf("你好，Sokami", "50% off", "first\nsecond")) {
+            val beforeCmdCount = cmds.size
+            assertTrue(driver.injectText(7, sample))
+            assertEquals(sample, pastedClips.last())
+            val issued = cmds.subList(beforeCmdCount, cmds.size)
+            assertFalse("Must not invoke `input text` for $sample", issued.any { it.contains("text") })
+            assertEquals(listOf("input", "-d", "7", "keyevent", "279"), issued.last())
+        }
+    }
+
+    @Test
     fun formatApprovalTextPreviewHandlesUnicodeAndBoundaries() {
         assertEquals("\"你好世界\"", formatApprovalTextPreview("你好世界", maxChars = 10))
         val exact = "a".repeat(20)

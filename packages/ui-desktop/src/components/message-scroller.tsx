@@ -62,11 +62,15 @@ function MessageScrollerViewport({
 
 function MessageScrollerContent({
   className,
+  role = "group",
+  "aria-live": ariaLive = "off",
   ...props
 }: React.ComponentProps<typeof MessageScrollerPrimitive.Content>) {
   return (
     <MessageScrollerPrimitive.Content
       data-slot="message-scroller-content"
+      role={role}
+      aria-live={ariaLive}
       className={cn("flex h-max min-h-full flex-col gap-8", className)}
       {...props}
     />

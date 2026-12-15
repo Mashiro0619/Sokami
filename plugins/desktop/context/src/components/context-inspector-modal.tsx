@@ -131,8 +131,16 @@ const BUCKET_COLORS: Record<(typeof BUCKET_KEYS)[number], string> = {
   attachments: "var(--muted-foreground)",
 };
 
-export function ContextInspectorModal({
+export function ContextInspectorModal(props: ContextInspectorProps) {
+  // Lazy-mount modal subscriptions only while open so closed overlays never subscribe to sessions/connection updates.
+  const open = props.useStore((s) => s.inspectorOpen);
+  if (!open) return null;
+  return <ContextInspectorModalContent {...props} open={open} />;
+}
+
+function ContextInspectorModalContent({
   t,
+  open,
   useStore,
   useConnection,
   useSessions,
@@ -142,8 +150,7 @@ export function ContextInspectorModal({
   onCompact,
   onRefreshPrompt,
   onRevealPath,
-}: ContextInspectorProps) {
-  const open = useStore((s) => s.inspectorOpen);
+}: ContextInspectorProps & { readonly open: boolean }) {
   const sessionId = useStore((s) => s.inspectorSessionId);
   const inspection = useStore((s) => s.inspection);
   const loading = useStore((s) => s.loadingInspection);

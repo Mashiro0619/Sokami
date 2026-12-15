@@ -40,6 +40,7 @@ import com.mashiro.sokami.core.TodoStatus
 import com.mashiro.sokami.core.TurnEntry
 import com.mashiro.sokami.core.VirtualDisplayStatus
 import com.mashiro.sokami.ui.settings.L2BridgeSnapshotUi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -260,6 +261,7 @@ class SokamiRuntimeFlows(
     val memories: StateFlow<List<MemoryDocument>>,
     val promptSettings: StateFlow<PromptSettingsSnapshot>,
     val virtualDisplayStatus: StateFlow<VirtualDisplayStatus>,
+    val virtualDisplayPreviewPng: StateFlow<ByteArray?> = MutableStateFlow(null),
     val wirelessAdbEndpoints: StateFlow<List<String>>,
     val l2Bridge: StateFlow<L2BridgeSnapshotUi>,
     val takeoverState: StateFlow<Pair<String?, String?>>,

@@ -1,11 +1,15 @@
 package com.mashiro.sokami.localtools
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
@@ -21,6 +25,7 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /** Shell execution transport used by [ShizukuVirtualDisplayDriver] (Wireless ADB or test double). */
@@ -47,6 +52,44 @@ sealed interface ShizukuAccessState {
 }
 
 /**
+ * Pure-Kotlin helper classifying text injection for Android secondary displays (`input -d <id>`).
+ * Android's `input text` only supports basic ASCII key-events and treats `%s` as space, which drops
+ * CJK/Unicode characters and corrupts literal `%`. Non-ASCII, control/newline, and `%` inputs are
+ * routed through clipboard write + `KEYCODE_PASTE` (279) instead.
+ */
+internal object VirtualDisplayTextInput {
+    const val KEYCODE_PASTE = 279
+
+    fun requiresClipboardPaste(text: String): Boolean {
+        for (ch in text) {
+            if (ch.code < 0x20 || ch.code > 0x7E || ch == '%') return true
+        }
+        return false
+    }
+
+    fun encodeAsciiInputArg(text: String): String = text.replace(" ", "%s")
+
+    fun shellQuote(arg: String): String = "'" + arg.replace("'", "'\"'\"'") + "'"
+
+    fun writeAndroidClipboard(context: Context?, text: String): Boolean {
+        if (context == null) return false
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+        val clip = ClipData.newPlainText("sokami_vd_input", text)
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return runCatching { cm.setPrimaryClip(clip); true }.getOrDefault(false)
+        }
+        val mainLooper = Looper.getMainLooper() ?: return runCatching { cm.setPrimaryClip(clip); true }.getOrDefault(false)
+        val latch = CountDownLatch(1)
+        val ok = AtomicBoolean(false)
+        Handler(mainLooper).post {
+            ok.set(runCatching { cm.setPrimaryClip(clip); true }.getOrDefault(false))
+            latch.countDown()
+        }
+        return runCatching { latch.await(2, TimeUnit.SECONDS) && ok.get() }.getOrDefault(false)
+    }
+}
+
+/**
  * Production L2 [VirtualDisplaySidecarDriver] backed directly by Shizuku's `uid=2000` [ISokamiShellService]
  * UserService (bound via official `dev.rikka.shizuku:api` 13.1.5).
  * VirtualDisplays are created inside the shell-UID process using `ShellContext` (`com.android.shell`) so
@@ -55,8 +98,12 @@ sealed interface ShizukuAccessState {
 class ShizukuUserServiceDriver(
     private val context: Context,
     private val service: ISokamiShellService,
+    private val clipboardWriter: (String) -> Boolean = { VirtualDisplayTextInput.writeAndroidClipboard(context, it) },
     private val onUnbind: () -> Unit = {},
 ) : VirtualDisplaySidecarDriver {
+    private class MirrorPump(val stopFlag: AtomicBoolean, val thread: Thread)
+    private val mirrorPumps = ConcurrentHashMap<Int, MirrorPump>()
+
     override val isBinderAlive: Boolean
         get() = runCatching { service.asBinder().pingBinder() }.getOrDefault(false)
 
@@ -67,6 +114,7 @@ class ShizukuUserServiceDriver(
     }
 
     override fun releaseVirtualDisplay(displayId: Int) {
+        stopMirrorPump(displayId)
         runCatching { service.releaseDisplay(displayId) }
     }
 
@@ -94,7 +142,51 @@ class ShizukuUserServiceDriver(
         return runCatching { service.frameBlank(displayId) == 1 }.getOrDefault(false)
     }
 
-    override fun mirrorDisplayToSurface(displayId: Int, surface: Surface?): Boolean = false
+    private fun stopMirrorPump(displayId: Int) {
+        val prev = mirrorPumps.remove(displayId) ?: return
+        prev.stopFlag.set(true)
+        prev.thread.interrupt()
+    }
+
+    override fun mirrorDisplayToSurface(displayId: Int, surface: Surface?): Boolean {
+        stopMirrorPump(displayId)
+        if (surface == null) return true
+        if (!isBinderAlive || !surface.isValid) return false
+        val stop = AtomicBoolean(false)
+        val thread = Thread {
+            while (!stop.get() && isBinderAlive && surface.isValid) {
+                val png = captureDisplayPng(displayId)
+                if (png != null && png.isNotEmpty() && surface.isValid) {
+                    val bmp = runCatching { BitmapFactory.decodeByteArray(png, 0, png.size) }.getOrNull()
+                    if (bmp != null) {
+                        try {
+                            val canvas = runCatching { surface.lockCanvas(null) }.getOrNull()
+                            if (canvas != null) {
+                                try {
+                                    canvas.drawBitmap(bmp, null, Rect(0, 0, canvas.width, canvas.height), null)
+                                } finally {
+                                    runCatching { surface.unlockCanvasAndPost(canvas) }
+                                }
+                            }
+                        } finally {
+                            if (!bmp.isRecycled) bmp.recycle()
+                        }
+                    }
+                }
+                try {
+                    Thread.sleep(MIRROR_FRAME_INTERVAL_MS)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }.apply {
+            name = "sokami-vd-mirror-$displayId"
+            isDaemon = true
+        }
+        mirrorPumps[displayId] = MirrorPump(stop, thread)
+        thread.start()
+        return true
+    }
 
     override fun acquirePowerGroupWakeLock(displayId: Int): Boolean {
         if (!isBinderAlive) return false
@@ -118,7 +210,18 @@ class ShizukuUserServiceDriver(
 
     override fun injectText(displayId: Int, text: String): Boolean {
         if (!isBinderAlive) return false
-        val safe = text.replace(" ", "%s")
+        if (text.isEmpty()) return true
+        if (VirtualDisplayTextInput.requiresClipboardPaste(text)) {
+            val copied = clipboardWriter(text) || runCatching {
+                service.exec("cmd clipboard set-text ${shellQuote(text)}", 5_000L).substringBefore('\n') == "0"
+            }.getOrDefault(false)
+            if (!copied) return false
+            val pasted = runCatching {
+                service.exec("input -d $displayId keyevent ${VirtualDisplayTextInput.KEYCODE_PASTE}", 8_000L)
+            }.getOrNull() ?: return false
+            return pasted.substringBefore('\n') == "0"
+        }
+        val safe = VirtualDisplayTextInput.encodeAsciiInputArg(text)
         val res = runCatching { service.exec("input -d $displayId text ${shellQuote(safe)}", 8_000L) }.getOrNull() ?: return false
         return res.substringBefore('\n') == "0"
     }
@@ -139,23 +242,29 @@ class ShizukuUserServiceDriver(
     }
 
     fun close() {
+        for (id in mirrorPumps.keys.toList()) {
+            stopMirrorPump(id)
+        }
         runCatching { onUnbind() }
     }
 
     companion object {
+        private const val MIRROR_FRAME_INTERVAL_MS = 80L
         private val PACKAGE_NAME_RE = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$")
-        private fun shellQuote(arg: String): String = "'" + arg.replace("'", "'\"'\"'") + "'"
+        private fun shellQuote(arg: String): String = VirtualDisplayTextInput.shellQuote(arg)
     }
 }
 
 /**
- * Shell-transport-backed [VirtualDisplaySidecarDriver] used for Wireless ADB (`LocalAdbManager`)
- * and pure-JVM tests. Uses app-local `DisplayManager` VirtualDisplay + shell `am start --display` /
- * `input -d` / `screencap -d` over the authenticated `uid=2000` transport.
+ * Shell-transport-backed [VirtualDisplaySidecarDriver] fallback used for Wireless ADB (`LocalAdbManager`)
+ * when Shizuku (`uid=2000` [ShizukuUserServiceDriver] sidecar) is unavailable, and for pure-JVM tests.
+ * Uses app-local `DisplayManager` VirtualDisplay + shell `am start --display` / `input -d` / `screencap -d`
+ * over the authenticated `uid=2000` transport, with clipboard-paste fallback for Unicode and literal `%`.
  */
 class ShizukuVirtualDisplayDriver(
     private val context: Context?,
     private val transport: ShizukuShellTransport,
+    private val clipboardWriter: (String) -> Boolean = { VirtualDisplayTextInput.writeAndroidClipboard(context, it) },
 ) : VirtualDisplaySidecarDriver {
 
     private data class DisplaySlot(
@@ -297,7 +406,18 @@ class ShizukuVirtualDisplayDriver(
 
     override fun injectText(displayId: Int, text: String): Boolean {
         if (!isBinderAlive) return false
-        return transport.exec(arrayOf("input", "-d", displayId.toString(), "text", text.replace(" ", "%s"))).exitCode == 0
+        if (text.isEmpty()) return true
+        if (VirtualDisplayTextInput.requiresClipboardPaste(text)) {
+            val copied = clipboardWriter(text) ||
+                transport.exec(arrayOf("cmd", "clipboard", "set-text", text), 5_000L).exitCode == 0
+            if (!copied) return false
+            return transport.exec(
+                arrayOf("input", "-d", displayId.toString(), "keyevent", VirtualDisplayTextInput.KEYCODE_PASTE.toString()),
+            ).exitCode == 0
+        }
+        return transport.exec(
+            arrayOf("input", "-d", displayId.toString(), "text", VirtualDisplayTextInput.encodeAsciiInputArg(text)),
+        ).exitCode == 0
     }
 
     override fun moveTaskToDisplay(taskId: Int, displayId: Int): Boolean {
@@ -439,9 +559,9 @@ class ShizukuVirtualDisplayDriver(
             unbindExisting()
             activeArgs = args
             activeConn = conn
-            val driver = ShizukuUserServiceDriver(appCtx, svc) {
+            val driver = ShizukuUserServiceDriver(appCtx, svc, onUnbind = {
                 mainHandler.post { runCatching { Shizuku.unbindUserService(args, conn, true) } }
-            }
+            })
             VirtualDisplayBridge.driver = driver
             val msg = "Connected to Shizuku Shell UserService (uid=2000)"
             lastProbeDetail = msg

@@ -1,6 +1,6 @@
 // The main area: the new-session view or a session (title bar, transcript and its states), and the input area below.
 
-import type { SessionId } from "@sokami/contracts";
+import type { SessionId, TurnId } from "@sokami/contracts";
 import type { PaneId, PaneState, SessionView as SessionContent } from "@sokami/desktop-sessions";
 import { Alert, AlertDescription } from "@sokami/ui-desktop/components/alert";
 import { Button } from "@sokami/ui-desktop/components/button";
@@ -14,12 +14,14 @@ import { IconActionButton } from "@sokami/ui-desktop/composed/icon-action-button
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { CircleAlert, X } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { MainProps } from "../entries.ts";
 import { loadFailure } from "../errors.ts";
 import { composerLayout, type MainView, mainView } from "../main-view.ts";
 import { paneLayout, paneMinimumHeight } from "../pane-layout.ts";
 import { projectLocation } from "../project-location.ts";
+import type { ConversationItemProps, ConversationTurnFooterProps } from "../slots.ts";
+import type { ScrollState } from "../view-store.ts";
 import { EMPTY_SESSION } from "../view-store.ts";
 import { NewSessionContextBar, NewSessionView } from "./new-session-view.tsx";
 import { SessionHeader } from "./session-header.tsx";
@@ -78,13 +80,72 @@ function SessionView({
   const source = main.useSessions((sessions) =>
     forkedFrom === null ? undefined : sessions.find((entry) => entry.id === forkedFrom.sessionId),
   );
-  const origin =
-    forkedFrom === null
-      ? null
-      : {
-          inheritedTurns: forkedFrom.inheritedTurns,
-          title: source === undefined ? null : source.title === "" ? t("conversation.header.untitled") : source.title,
-        };
+  const origin = useMemo(
+    () =>
+      forkedFrom === null
+        ? null
+        : {
+            inheritedTurns: forkedFrom.inheritedTurns,
+            title: source === undefined ? null : source.title === "" ? t("conversation.header.untitled") : source.title,
+          },
+    [forkedFrom, source, t],
+  );
+  const renderItem = useCallback(
+    (props: ConversationItemProps) =>
+      main.renderSlot("conversation.item", props, {
+        key: props.item.type,
+        fallback:
+          props.item.type === "executorMessage" ? (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border/60 bg-muted/30 p-3 text-sm">
+              <p className="text-xs text-muted-foreground">{t("conversation.executor.pluginUnloaded")}</p>
+              {props.item.text !== "" ? (
+                <div className="whitespace-pre-wrap break-words text-foreground">{props.item.text}</div>
+              ) : null}
+              {props.item.error !== undefined ? <p className="text-xs text-destructive">{props.item.error}</p> : null}
+            </div>
+          ) : props.item.type === "executorActivity" ? (
+            <div className="flex flex-col gap-1 rounded-md border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+              <span className="font-medium text-foreground">
+                {t("conversation.executor.activityFallback", {
+                  title: props.item.title,
+                  status: props.item.status,
+                })}
+              </span>
+              {props.item.output !== undefined && props.item.output !== "" ? (
+                <div className="max-h-32 overflow-auto font-mono whitespace-pre-wrap break-all">
+                  {props.item.output}
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">{t("conversation.item.unknown", { type: props.item.type })}</p>
+          ),
+      }),
+    [main, t],
+  );
+  const renderTurnFooter = useCallback(
+    (props: ConversationTurnFooterProps) => main.renderSlot("conversation.turn.footer", props),
+    [main],
+  );
+  const handleRetry = useCallback((turnId: TurnId) => main.onRetry(sessionId, turnId), [main, sessionId]);
+  const handleFork = useCallback((turnId: TurnId) => main.onFork(sessionId, turnId), [main, sessionId]);
+  const handleTraceOpenChange = useCallback(
+    (traceKey: string, open: boolean) => actions.setTraceOpen(sessionId, traceKey, open),
+    [actions, sessionId],
+  );
+  const forkedFromSessionId = forkedFrom?.sessionId ?? null;
+  const handleOpenOrigin = useCallback(() => {
+    if (forkedFromSessionId !== null) main.onOpenSession(forkedFromSessionId);
+  }, [forkedFromSessionId, main]);
+  const handleSupersededOpenChange = useCallback(
+    (turnId: TurnId, open: boolean) => actions.setSupersededOpen(sessionId, turnId, open),
+    [actions, sessionId],
+  );
+  const handleRevealConsumed = useCallback(
+    (turnId: TurnId) => actions.clearReveal(sessionId, turnId),
+    [actions, sessionId],
+  );
+  const handleLeave = useCallback((scroll: ScrollState) => actions.setScroll(sessionId, scroll), [actions, sessionId]);
   const supersededOpen = main.useStore((state) => state.sessions[sessionId]?.superseded ?? EMPTY_SESSION.superseded);
   const traceOpen = main.useStore((state) => state.sessions[sessionId]?.traceOpen ?? EMPTY_SESSION.traceOpen);
   const pendingReveal = main.useStore((state) =>
@@ -109,8 +170,9 @@ function SessionView({
         : main.renderSlot("workbench.main.actions", { group: actionsGroup });
 
   return (
+    // `useVirtualRows` owns sticky-bottom following; keep `MessageScroller` autoScroll disabled so two scroll engines never fight.
     <MessageScrollerProvider
-      autoScroll={!view?.reading}
+      autoScroll={false}
       scrollEdgeThreshold={SCROLL_EDGE_THRESHOLD}
       defaultScrollPosition={savedScroll?.following === false ? "start" : "end"}
     >
@@ -162,53 +224,17 @@ function SessionView({
               t={t}
               formatDuration={main.formatDuration}
               useItems={main.useItems}
-              renderItem={(props) =>
-                main.renderSlot("conversation.item", props, {
-                  key: props.item.type,
-                  fallback:
-                    props.item.type === "executorMessage" ? (
-                      <div className="flex flex-col gap-1.5 rounded-lg border border-border/60 bg-muted/30 p-3 text-sm">
-                        <p className="text-xs text-muted-foreground">{t("conversation.executor.pluginUnloaded")}</p>
-                        {props.item.text !== "" ? (
-                          <div className="whitespace-pre-wrap break-words text-foreground">{props.item.text}</div>
-                        ) : null}
-                        {props.item.error !== undefined ? (
-                          <p className="text-xs text-destructive">{props.item.error}</p>
-                        ) : null}
-                      </div>
-                    ) : props.item.type === "executorActivity" ? (
-                      <div className="flex flex-col gap-1 rounded-md border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-                        <span className="font-medium text-foreground">
-                          {t("conversation.executor.activityFallback", {
-                            title: props.item.title,
-                            status: props.item.status,
-                          })}
-                        </span>
-                        {props.item.output !== undefined && props.item.output !== "" ? (
-                          <div className="max-h-32 overflow-auto font-mono whitespace-pre-wrap break-all">
-                            {props.item.output}
-                          </div>
-                        ) : null}
-                      </div>
-                    ) : (
-                      <p className="text-sm text-muted-foreground">
-                        {t("conversation.item.unknown", { type: props.item.type })}
-                      </p>
-                    ),
-                })
-              }
-              renderTurnFooter={(props) => main.renderSlot("conversation.turn.footer", props)}
+              renderItem={renderItem}
+              renderTurnFooter={renderTurnFooter}
               onCopy={main.onCopy}
               onOpenExternal={main.onOpenExternal}
-              onRetry={(turnId) => main.onRetry(sessionId, turnId)}
-              onFork={(turnId) => main.onFork(sessionId, turnId)}
-              onTraceOpenChange={(traceKey, open) => actions.setTraceOpen(sessionId, traceKey, open)}
-              onOpenOrigin={() => {
-                if (forkedFrom !== null) main.onOpenSession(forkedFrom.sessionId);
-              }}
-              onSupersededOpenChange={(turnId, open) => actions.setSupersededOpen(sessionId, turnId, open)}
-              onRevealConsumed={(turnId) => actions.clearReveal(sessionId, turnId)}
-              onLeave={(scroll) => actions.setScroll(sessionId, scroll)}
+              onRetry={handleRetry}
+              onFork={handleFork}
+              onTraceOpenChange={handleTraceOpenChange}
+              onOpenOrigin={handleOpenOrigin}
+              onSupersededOpenChange={handleSupersededOpenChange}
+              onRevealConsumed={handleRevealConsumed}
+              onLeave={handleLeave}
             />
           </MessageScroller>
         ) : (

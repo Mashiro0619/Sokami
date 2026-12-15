@@ -29,18 +29,19 @@ import { SubagentOrb } from "@sokami/ui-desktop/composed/subagent-orb";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { cn } from "@sokami/ui-desktop/lib/utils";
 import { ArrowLeft, Bot, ChevronRight, CircleAlert, GitBranch, Square } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { loadFailure } from "../errors.ts";
 import type { TurnItems, TurnItemsKey } from "../items-source.ts";
 import { mainView } from "../main-view.ts";
 import type { PerformanceUsageMode, ThinkingDisplayMode } from "../settings.ts";
+import type { ConversationItemProps, ConversationTurnFooterProps } from "../slots.ts";
 import {
   collectDescendantSubagents,
   type DescendantSubagentEntry,
   resolveRootSessionId,
   resolveSelectedSubagentId,
 } from "../subagent-family.ts";
-import { type ConversationViewStore, EMPTY_SESSION } from "../view-store.ts";
+import { type ConversationViewStore, EMPTY_SESSION, type ScrollState } from "../view-store.ts";
 import { SCROLL_EDGE_THRESHOLD, Transcript } from "./transcript.tsx";
 
 export type EmbeddedConversationSlot = "conversation.item" | "conversation.turn.footer" | "conversation.composer";
@@ -221,20 +222,59 @@ function SubagentSessionDetail({
 
   const forkedFrom = asideView?.forkedFrom ?? null;
   const source = forkedFrom === null ? undefined : sessions.find((s) => s.id === forkedFrom.sessionId);
-  const origin =
-    forkedFrom === null
-      ? null
-      : {
-          inheritedTurns: forkedFrom.inheritedTurns,
-          title: source === undefined ? null : source.title === "" ? t("conversation.header.untitled") : source.title,
-        };
+  const origin = useMemo(
+    () =>
+      forkedFrom === null
+        ? null
+        : {
+            inheritedTurns: forkedFrom.inheritedTurns,
+            title: source === undefined ? null : source.title === "" ? t("conversation.header.untitled") : source.title,
+          },
+    [forkedFrom, source, t],
+  );
+  const renderItem = useCallback(
+    (props: ConversationItemProps) =>
+      deps.renderSlot("conversation.item", props, {
+        key: props.item.type,
+        fallback: (
+          <p className="text-sm text-muted-foreground">{t("conversation.item.unknown", { type: props.item.type })}</p>
+        ),
+      }),
+    [deps, t],
+  );
+  const renderTurnFooter = useCallback(
+    (props: ConversationTurnFooterProps) => deps.renderSlot("conversation.turn.footer", props),
+    [deps],
+  );
+  const handleRetry = useCallback((turnId: TurnId) => deps.onRetry(sessionId, turnId), [deps, sessionId]);
+  const handleFork = useCallback((turnId: TurnId) => deps.onFork(sessionId, turnId), [deps, sessionId]);
+  const handleTraceOpenChange = useCallback(
+    (traceKey: string, open: boolean) => store.actions.setTraceOpen(sessionId, traceKey, open),
+    [store, sessionId],
+  );
+  const forkedFromSessionId = forkedFrom?.sessionId ?? null;
+  const handleOpenOrigin = useCallback(() => {
+    if (forkedFromSessionId !== null) deps.onOpenSession(forkedFromSessionId);
+  }, [deps, forkedFromSessionId]);
+  const handleSupersededOpenChange = useCallback(
+    (turnId: TurnId, open: boolean) => store.actions.setSupersededOpen(sessionId, turnId, open),
+    [store, sessionId],
+  );
+  const handleRevealConsumed = useCallback(
+    (turnId: TurnId) => store.actions.clearReveal(sessionId, turnId),
+    [store, sessionId],
+  );
+  const handleLeave = useCallback(
+    (scroll: ScrollState) => store.actions.setScroll(sessionId, scroll),
+    [store, sessionId],
+  );
 
   const role = entry.role || t("conversation.subagentsPanel.defaultRole");
   const fullTitle = entry.title || role;
 
   return (
     <MessageScrollerProvider
-      autoScroll={!asideView?.reading}
+      autoScroll={false}
       scrollEdgeThreshold={SCROLL_EDGE_THRESHOLD}
       defaultScrollPosition={savedScroll?.following === false ? "start" : "end"}
     >
@@ -311,28 +351,17 @@ function SubagentSessionDetail({
               t={t}
               formatDuration={deps.formatDuration}
               useItems={useItems}
-              renderItem={(props) =>
-                deps.renderSlot("conversation.item", props, {
-                  key: props.item.type,
-                  fallback: (
-                    <p className="text-sm text-muted-foreground">
-                      {t("conversation.item.unknown", { type: props.item.type })}
-                    </p>
-                  ),
-                })
-              }
-              renderTurnFooter={(props) => deps.renderSlot("conversation.turn.footer", props)}
+              renderItem={renderItem}
+              renderTurnFooter={renderTurnFooter}
               onOpenExternal={deps.onOpenExternal}
               onCopy={deps.onCopy}
-              onRetry={(turnId) => deps.onRetry(sessionId, turnId)}
-              onFork={(turnId) => deps.onFork(sessionId, turnId)}
-              onTraceOpenChange={(traceKey, open) => store.actions.setTraceOpen(sessionId, traceKey, open)}
-              onOpenOrigin={() => {
-                if (forkedFrom !== null) deps.onOpenSession(forkedFrom.sessionId);
-              }}
-              onSupersededOpenChange={(turnId, open) => store.actions.setSupersededOpen(sessionId, turnId, open)}
-              onRevealConsumed={(turnId) => store.actions.clearReveal(sessionId, turnId)}
-              onLeave={(scroll) => store.actions.setScroll(sessionId, scroll)}
+              onRetry={handleRetry}
+              onFork={handleFork}
+              onTraceOpenChange={handleTraceOpenChange}
+              onOpenOrigin={handleOpenOrigin}
+              onSupersededOpenChange={handleSupersededOpenChange}
+              onRevealConsumed={handleRevealConsumed}
+              onLeave={handleLeave}
             />
           </MessageScroller>
         ) : (

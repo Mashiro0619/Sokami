@@ -295,14 +295,28 @@ export function Transcript(props: TranscriptProps) {
   });
   // On a cache hit the visible rows are already measured. Defer neighbouring turns until after the reading view.
   const overscan = useDeferredValue(1, initial ? 0 : 1);
+  // Track active pointer interaction (e.g. dragging the scrollbar thumb during streaming) so auto-follow yields immediately.
+  const [pointerDragging, setPointerDragging] = useState(false);
+  useEffect(() => {
+    if (!pointerDragging) return;
+    const release = () => setPointerDragging(false);
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+    window.addEventListener("blur", release);
+    return () => {
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+      window.removeEventListener("blur", release);
+    };
+  }, [pointerDragging]);
   const rows = useVirtualRows({
     ...(initial ? { initial } : {}),
     count: entries.length,
     getScrollElement,
     getKey,
     rowHeight: estimate,
-    anchorEnd: true,
-    followOnAppend: !live.reading,
+    anchorEnd: !pointerDragging,
+    followOnAppend: !live.reading && !pointerDragging,
     gap,
     overscan,
     pinnedIndices: pinned,
@@ -756,6 +770,10 @@ export function Transcript(props: TranscriptProps) {
         aria-label={t("conversation.transcript.label")}
         preserveScrollOnPrepend={false}
         className="[overflow-anchor:none]"
+        onPointerDown={() => {
+          cancelRestoration.current?.();
+          setPointerDragging(true);
+        }}
         onWheel={(event) => {
           if (event.deltaY < 0 && event.currentTarget.scrollTop <= 100 && history.olderCursor && !history.olderError)
             requestOlder();

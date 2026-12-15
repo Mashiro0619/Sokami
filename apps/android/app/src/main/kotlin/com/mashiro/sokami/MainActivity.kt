@@ -47,12 +47,17 @@ import com.mashiro.sokami.ui.theme.SokamiTheme
 import com.mashiro.sokami.vm.MainShellViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
@@ -154,6 +159,7 @@ class MainActivity : ComponentActivity() {
         container.refreshCapabilitiesAsync()
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     private fun buildRuntimeFlows(): SokamiRuntimeFlows {
         val uiScope = lifecycleScope
         val localProvidersFlow = container.localBackend.state
@@ -212,6 +218,26 @@ class MainActivity : ComponentActivity() {
             )
         }.distinctUntilChanged().stateIn(uiScope, SharingStarted.WhileSubscribed(5_000), L2BridgeSnapshotUi())
 
+        val vdPreviewPngFlow = container.virtualDisplayController.status
+            .map { it.active to it.displayId }
+            .distinctUntilChanged()
+            .flatMapLatest { (active, displayId) ->
+                flow {
+                    if (!active || displayId == null) {
+                        emit(null)
+                    } else {
+                        while (true) {
+                            val png = withContext(Dispatchers.IO) {
+                                container.virtualDisplayController.captureFramePng()
+                            }
+                            emit(png)
+                            delay(500L)
+                        }
+                    }
+                }
+            }
+            .stateIn(uiScope, SharingStarted.WhileSubscribed(2_000), null)
+
         return SokamiRuntimeFlows(
             localProviders = localProvidersFlow,
             remoteConnection = remoteConnectionFlow,
@@ -222,6 +248,7 @@ class MainActivity : ComponentActivity() {
             memories = container.localBackend.memories,
             promptSettings = container.localBackend.promptSettings,
             virtualDisplayStatus = container.virtualDisplayController.status,
+            virtualDisplayPreviewPng = vdPreviewPngFlow,
             wirelessAdbEndpoints = wirelessEndpointsFlow,
             l2Bridge = l2BridgeFlow,
             takeoverState = takeoverFlow,
