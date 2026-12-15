@@ -2,7 +2,7 @@
 
 import type { Translate } from "@sokami/desktop-i18n";
 import type { GitBranchInfo, GitFileEntry, GitFileStatusKind, GitStatusResult } from "@sokami/host-git/protocol";
-import { RpcError } from "@sokami/rpc";
+import { businessCode } from "@sokami/rpc";
 
 export interface SelectedGitFile {
   readonly path: string;
@@ -90,18 +90,35 @@ export function sortBranches(branches: readonly GitBranchInfo[]): readonly GitBr
   });
 }
 
-/** Resolves a user-friendly Chinese error message for a failed Git RPC call. */
+/** Resolves a user-friendly localized error message for a failed Git RPC call. */
 export function formatGitError(t: Translate, error: unknown): string {
-  if (error instanceof RpcError) {
-    const data = error.data as { code?: unknown } | undefined;
-    if (data?.code === "git.no_model") return t("git.error.noModel");
-    if (data?.code === "git.nothing_to_commit") return t("git.error.nothingToCommit");
-    if (data?.code === "git.stale_hunk") return t("git.error.staleHunk");
-    if (data?.code === "git.stale_index") return t("git.error.staleIndex");
-    if (data?.code === "git.incomplete_message") return t("git.error.incompleteMessage");
+  const code = businessCode(error);
+  switch (code) {
+    case "git.no_model":
+      return t("git.error.noModel");
+    case "git.nothing_to_commit":
+      return t("git.error.nothingToCommit");
+    case "git.stale_hunk":
+      return t("git.error.staleHunk");
+    case "git.stale_index":
+      return t("git.error.staleIndex");
+    case "git.incomplete_message":
+      return t("git.error.incompleteMessage");
+    case "git.project_not_found":
+      return t("git.error.projectNotFound");
+    case "git.not_repo":
+      return t("git.error.notRepo");
+    case "git.invalid_args":
+      return t("git.error.invalidArgs");
+    case "git.dirty_worktree":
+      return t("git.error.dirtyWorktree");
+    case "git.worktree_busy":
+      return t("git.error.worktreeBusy");
+    default: {
+      const reason = error instanceof Error ? error.message : String(error);
+      return t("git.error.failed", { reason });
+    }
   }
-  const reason = error instanceof Error ? error.message : String(error);
-  return t("git.error.failed", { reason });
 }
 
 /** Validates whether a previously selected file still exists in the refreshed Git status. */

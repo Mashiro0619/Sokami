@@ -106,11 +106,7 @@ function MetricComp({ element }: ComponentRenderProps<Record<string, unknown>>) 
           <span
             className={cn(
               "text-xs font-medium",
-              trend === "up"
-                ? "text-emerald-600 dark:text-emerald-400"
-                : trend === "down"
-                  ? "text-destructive"
-                  : "text-muted-foreground",
+              trend === "up" ? "text-success" : trend === "down" ? "text-destructive" : "text-muted-foreground",
             )}
           >
             {delta}

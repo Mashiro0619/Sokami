@@ -30,7 +30,8 @@ export const MAX_PLUGIN_ARCHIVE_FILES = 5_000;
 
 const FORBIDDEN_BINARY_EXTS = new Set([".node", ".dll", ".exe", ".so", ".dylib"]);
 const SKIPPED_SEGMENTS = new Set(["__macosx", ".git", "node_modules"]);
-const WINDOWS_RESERVED_SEGMENT_RE = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])\s*(\.|$)/i;
+const WINDOWS_RESERVED_SEGMENT_RE =
+  /^(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])\s*(\.|$)/i;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject Windows reserved chars, NTFS ADS (`:`), and control chars.
 const WINDOWS_ILLEGAL_CHARS_RE = /[<>:"|?*\x00-\x1f]/;
 
@@ -85,7 +86,12 @@ function normalizeEntryPath(rawName: string, isDirectory: boolean): string | nul
     if (trimmed === "" || trimmed === ".") return null;
     for (const seg of trimmed.split("/")) {
       if (seg === "..") throw invalidArchive(`archive entry escapes destination: "${rawName}"`);
-      if (WINDOWS_ILLEGAL_CHARS_RE.test(seg)) {
+      if (
+        seg.endsWith(" ") ||
+        seg.endsWith(".") ||
+        WINDOWS_RESERVED_SEGMENT_RE.test(seg) ||
+        WINDOWS_ILLEGAL_CHARS_RE.test(seg)
+      ) {
         throw invalidArchive(`archive directory contains invalid name: "${rawName}"`);
       }
     }

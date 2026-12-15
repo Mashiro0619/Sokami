@@ -123,6 +123,11 @@ export const zhCN = {
   "git.error.noModel": "未配置默认模型，无法自动生成提交说明。",
   "git.error.nothingToCommit": "没有已暂存的更改可供提交。",
   "git.error.staleHunk": "文件差异已发生变化，已自动刷新，请确认后重新选择代码块。",
+  "git.error.projectNotFound": "未找到对应的项目，请确认项目仍存在。",
+  "git.error.notRepo": "当前目录不是有效的 Git 仓库。",
+  "git.error.invalidArgs": "提交给 Git 的参数无效，请检查后重试。",
+  "git.error.dirtyWorktree": "目标工作树存在未提交或未跟踪的修改，请先处理或选择备份后强制移除。",
+  "git.error.worktreeBusy": "目标工作树正被终端、编辑器或运行中的会话占用，请先关闭相关占用。",
   "git.layout.resizeDiff": "调整文件列表与差异预览高度",
 } satisfies Dictionary<"git">;
 

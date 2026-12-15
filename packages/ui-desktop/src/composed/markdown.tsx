@@ -159,7 +159,7 @@ const LINK_SAFETY: LinkSafetyConfig = { enabled: false };
 const CONTROLS: ControlsConfig = { code: false, table: false };
 
 const LINK =
-  "rounded-sm text-link underline underline-offset-2 outline-none focus-visible:ring-3 focus-visible:ring-ring/30";
+  "rounded-sm text-link underline underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 // Shared prose base built on official `shadcn/typeset` (zero-specificity `:where()`, append-safe streaming rhythm,
 // automatic `[data-slot]` and `.not-typeset` opt-out for shadcn CodeBlock/Table and rich artifact blocks).
@@ -324,7 +324,7 @@ function WebLink({ href, children, labels, citation, onOpenExternal, onOpenInBro
   const safeHrefLabel = formatSafeDisplayUrl(href);
 
   const citationPillClass =
-    "inline rounded-2xl border border-border/80 bg-muted/70 px-2 py-0.5 text-xs font-medium text-foreground no-underline box-decoration-clone transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/30";
+    "inline rounded-2xl border border-border/80 bg-muted/70 px-2 py-0.5 text-xs font-medium text-foreground no-underline box-decoration-clone transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
   const triggerElement = canOpenExternal ? (
     // The address is real; the click hands it to the system browser instead of navigating this window.
@@ -354,7 +354,7 @@ function WebLink({ href, children, labels, citation, onOpenExternal, onOpenInBro
       className={
         citation !== undefined
           ? cn(citationPillClass, "cursor-default")
-          : "cursor-default rounded-sm underline decoration-dotted underline-offset-2 outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
+          : "cursor-default rounded-sm underline decoration-dotted underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring"
       }
     />
   );
@@ -725,7 +725,7 @@ function MarkdownLink({ href, children }: ComponentProps<"a"> & ExtraProps) {
             <span
               // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard-focusable tooltip trigger for read-only link preview.
               tabIndex={0}
-              className="cursor-default rounded-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
+              className="cursor-default rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
           }
         >

@@ -42,8 +42,8 @@ html[data-theme="light"] {
   --sw-accent-muted: rgba(24, 24, 27, 0.09);
   --sw-ok: #146c32;
   --sw-warn: #825200;
-  --sw-danger: #dc2626;
-  --sw-danger-solid: #dc2626;
+  --sw-danger: #b91c1c;
+  --sw-danger-solid: #b91c1c;
   --sw-danger-bg: rgba(220, 38, 38, 0.08);
   --sw-warn-bg: rgba(130, 82, 0, 0.1);
   --sw-ok-bg: rgba(20, 108, 50, 0.1);

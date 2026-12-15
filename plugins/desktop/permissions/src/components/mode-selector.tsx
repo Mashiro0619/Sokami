@@ -205,6 +205,7 @@ export function ModeSelector({
                 variant="ghost"
                 size="sm"
                 disabled={!connected || switching}
+                focusableWhenDisabled
                 aria-label={`${t("permissions.mode.label")}: ${t(`permissions.mode.${activeMode}`)}`}
                 className={cn(
                   "gap-1.5 rounded-full px-2.5 text-xs font-normal hover:bg-secondary/85 aria-expanded:bg-secondary/85 dark:hover:bg-secondary/70",

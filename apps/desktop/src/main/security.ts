@@ -397,15 +397,21 @@ export async function serveAsset(
 
   const response = await fetchFile(resolved.path);
   if (!resolved.pluginAsset) {
+    const appHeaders = new Headers(response.headers);
+    appHeaders.set("X-Content-Type-Options", "nosniff");
     if (request.method === "HEAD") {
       void response.body?.cancel();
       return new Response(null, {
         status: response.status,
         statusText: response.statusText,
-        headers: response.headers,
+        headers: appHeaders,
       });
     }
-    return response;
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: appHeaders,
+    });
   }
 
   const headers = new Headers(response.headers);
@@ -739,6 +745,9 @@ export function installSecurity(options: SecurityOptions): void {
     }
 
     contents.on("will-navigate", (event, url) => {
+      if (!isAllowedNavigation(url, origins)) event.preventDefault();
+    });
+    contents.on("will-redirect", (event, url) => {
       if (!isAllowedNavigation(url, origins)) event.preventDefault();
     });
     contents.on("will-frame-navigate", (event) => {

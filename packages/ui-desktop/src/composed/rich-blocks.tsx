@@ -836,7 +836,7 @@ export function MermaidBlock({
                 setLightboxOpen(true);
               }
             }}
-            className="flex w-full cursor-zoom-in items-center justify-center overflow-x-auto bg-background/60 p-4 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/30 [&_svg]:max-h-[28rem] [&_svg]:max-w-full"
+            className="flex w-full cursor-zoom-in items-center justify-center overflow-x-auto bg-background/60 p-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring [&_svg]:max-h-[28rem] [&_svg]:max-w-full"
             // biome-ignore lint/security/noDangerouslySetInnerHtml: Mermaid runs with `securityLevel: "strict"` and passes through fail-closed XML DOM `sanitizeRenderedSvg`.
             dangerouslySetInnerHTML={{ __html: svg }}
           />
@@ -968,7 +968,7 @@ export function MathFenceBlock({
             type="button"
             aria-label={labels.zoom}
             onClick={() => setLightboxOpen(true)}
-            className="w-full cursor-zoom-in overflow-x-auto bg-background/60 px-4 py-4 text-center text-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/30"
+            className="w-full cursor-zoom-in overflow-x-auto bg-background/60 px-4 py-4 text-center text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
             // biome-ignore lint/security/noDangerouslySetInnerHtml: Generated strictly by KaTeX with `trust: false` and `maxExpand: 1000`.
             dangerouslySetInnerHTML={{ __html: renderedHtml }}
           />

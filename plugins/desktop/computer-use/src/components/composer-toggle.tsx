@@ -80,6 +80,7 @@ export function ComputerUseToggle({
             variant="ghost"
             size="sm"
             disabled={disabled}
+            focusableWhenDisabled
             aria-pressed={granted}
             data-testid="composer-computer-use-toggle"
             className={cn(

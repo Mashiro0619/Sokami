@@ -101,6 +101,10 @@
       "node_modules/tree-sitter-powershell/**/*.wasm"
     ],
     "electronDist": "../../node_modules/electron/dist",
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ],
     "extraResources": [
       {
         "from": "build/icon.ico",

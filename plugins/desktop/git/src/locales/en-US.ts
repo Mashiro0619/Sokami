@@ -125,5 +125,11 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"git"> = {
   "git.error.noModel": "No default model configured for generating commit messages.",
   "git.error.nothingToCommit": "No staged changes to commit.",
   "git.error.staleHunk": "File diff changed and was refreshed. Please re-select the hunk.",
+  "git.error.projectNotFound": "Project not found. Confirm the project still exists.",
+  "git.error.notRepo": "The selected directory is not a valid Git repository.",
+  "git.error.invalidArgs": "Invalid Git arguments. Check your input and try again.",
+  "git.error.dirtyWorktree":
+    "Worktree has uncommitted or untracked changes. Resolve them or back up before force-removing.",
+  "git.error.worktreeBusy": "Worktree is currently in use by a terminal, editor, or running session.",
   "git.layout.resizeDiff": "Resize file list and diff preview height",
 };

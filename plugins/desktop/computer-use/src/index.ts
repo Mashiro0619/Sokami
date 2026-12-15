@@ -72,6 +72,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       grantStore.set({ grants: { [res.sessionId]: res } });
       toast(res.granted ? i18n.t("computer-use.toggle.enabledToast") : i18n.t("computer-use.toggle.disabledToast"));
     } catch (error) {
+      if (host.connection.getSnapshot().state !== "connected") return;
       toast.error(i18n.t("computer-use.toggle.failedToast", { message: errText(error) }));
     }
   };
@@ -99,6 +100,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       toast.success(i18n.t("computer-use.settings.installSuccessToast", { version: res.version }));
       await refreshDoctor();
     } catch (error) {
+      if (host.connection.getSnapshot().state !== "connected") return;
       toast.error(i18n.t("computer-use.settings.installFailedToast", { message: errText(error) }));
     } finally {
       doctorStore.set({ ...doctorStore.getSnapshot(), installing: false });
@@ -111,6 +113,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       toast.success(i18n.t("computer-use.settings.pathSavedToast"));
       await refreshDoctor();
     } catch (error) {
+      if (host.connection.getSnapshot().state !== "connected") return;
       toast.error(i18n.t("computer-use.settings.pathSaveFailedToast", { message: errText(error) }));
     }
   };

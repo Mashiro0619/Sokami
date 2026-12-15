@@ -189,6 +189,7 @@ export function ComputerUseSettingsPage({
           <Input
             value={draftPath}
             disabled={!connected}
+            aria-label={t("computer-use.settings.customPathTitle")}
             placeholder={t("computer-use.settings.customPathPlaceholder")}
             onChange={(e) => setDraftPath(e.target.value)}
           />

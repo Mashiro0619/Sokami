@@ -26,12 +26,12 @@ export function RiskOverlay({
   t,
 }: SlotComponentProps<"shell.overlay", Record<never, never>, PermissionsStore>) {
   const confirm = useStore((s) => s.confirm);
-  return confirm === null ? null : (
+  return (
     <RiskConfirmDialog
-      mode={confirm.mode}
+      mode={confirm?.mode ?? null}
       t={t}
-      onClose={() => confirm.finish(false)}
-      onConfirm={() => confirm.finish(true)}
+      onClose={() => confirm?.finish(false)}
+      onConfirm={() => confirm?.finish(true)}
     />
   );
 }
@@ -49,8 +49,10 @@ export function RiskConfirmDialog({ mode, busy = false, t, onClose, onConfirm }:
   const [checked, setChecked] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [prevMode, setPrevMode] = useState(mode);
+  const [shownMode, setShownMode] = useState<HighRiskPermissionMode>(mode ?? "auto_review");
   if (prevMode !== mode) {
     setPrevMode(mode);
+    if (mode !== null) setShownMode(mode);
     if (checked) setChecked(false);
   }
   const cancelRef = useRef<HTMLButtonElement>(null);
@@ -97,10 +99,14 @@ export function RiskConfirmDialog({ mode, busy = false, t, onClose, onConfirm }:
       <AlertDialogContent initialFocus={cancelRef}>
         <AlertDialogHeader>
           <AlertDialogTitle>
-            {mode === "full_access" ? t("permissions.risk.title.full_access") : t("permissions.risk.title.auto_review")}
+            {shownMode === "full_access"
+              ? t("permissions.risk.title.full_access")
+              : t("permissions.risk.title.auto_review")}
           </AlertDialogTitle>
           <AlertDialogDescription>
-            {mode === "full_access" ? t("permissions.risk.body.full_access") : t("permissions.risk.body.auto_review")}
+            {shownMode === "full_access"
+              ? t("permissions.risk.body.full_access")
+              : t("permissions.risk.body.auto_review")}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <div className="flex items-center gap-2.5 rounded-lg border border-border bg-muted px-3 py-2.5">
@@ -119,7 +125,7 @@ export function RiskConfirmDialog({ mode, busy = false, t, onClose, onConfirm }:
             {t("permissions.risk.cancel")}
           </AlertDialogCancel>
           <AlertDialogAction
-            variant={mode === "full_access" ? "destructive-solid" : "default"}
+            variant={shownMode === "full_access" ? "destructive-solid" : "default"}
             disabled={!checked || isBusy}
             onClick={handleConfirm}
           >

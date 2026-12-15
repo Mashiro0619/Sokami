@@ -1,6 +1,6 @@
 // window-state.json: the saved window bounds, maximized flag and last resolved theme; reading, fitting, writing.
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { renameWithRetrySync } from "@sokami/text-io";
 import { z } from "zod";
 import type { AppLocale, CloseBehavior, Theme, ThemeBaseColor } from "../shared/ipc.ts";
@@ -108,7 +108,16 @@ export function readWindowState(path: string): WindowStateRead {
 export function writeWindowState(path: string, state: WindowState): void {
   const temporary = `${path}.tmp`;
   writeFileSync(temporary, `${JSON.stringify(state, null, 2)}\n`, "utf8");
-  renameWithRetrySync(temporary, path);
+  try {
+    renameWithRetrySync(temporary, path);
+  } catch (error) {
+    try {
+      rmSync(temporary, { force: true });
+    } catch {
+      // Best-effort cleanup of abandoned temp file.
+    }
+    throw error;
+  }
 }
 
 function overlap(a: Rect, b: Rect): { width: number; height: number } {
@@ -143,11 +152,15 @@ export function fitBounds(saved: Rect | undefined, workAreas: readonly Rect[], p
     if (best === undefined || width * height > best.visible) best = { area, visible: width * height };
   }
   if (best === undefined) return centered(saved.width, saved.height, primary);
+  const width = Math.min(saved.width, best.area.width);
+  const height = Math.min(saved.height, best.area.height);
+  // Keep the window title bar below the work-area top edge so the user can always drag/close it.
+  const y = Math.max(saved.y, best.area.y);
   return {
     x: saved.x,
-    y: saved.y,
-    width: Math.min(saved.width, best.area.width),
-    height: Math.min(saved.height, best.area.height),
+    y,
+    width,
+    height,
   };
 }
 
