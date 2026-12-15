@@ -21,7 +21,13 @@ import {
   RECOMMENDED_AGENT_DESKTOP_VERSION,
   resolveAgentDesktopBinary,
 } from "./binary-manager.ts";
-import { evaluateTargetPolicy, extractSnapshotIdFromRef, type TargetDescriptor } from "./policy.ts";
+import {
+  evaluateTargetPolicy,
+  extractSnapshotIdFromRef,
+  normalizeSnapshotId,
+  normalizeWindowHandle,
+  type TargetDescriptor,
+} from "./policy.ts";
 import {
   type ComputerUseDoctorReport,
   type ComputerUseErrorCode,
@@ -37,6 +43,55 @@ const MAX_SNAPSHOT_CACHE = 256;
 const MAX_TEXT_OUTPUT_CHARS = 32_000;
 const MAX_TYPE_STDIN_BYTES = 10_000;
 const MAX_SET_VALUE_STDIN_BYTES = 128 * 1024;
+const MAX_BATCH_JSON_BYTES = 24 * 1024;
+
+interface ScreenshotCoordinateMap {
+  readonly origW: number;
+  readonly origH: number;
+  readonly scaledW: number;
+  readonly scaledH: number;
+  readonly capturedAt: number;
+}
+
+interface SessionScreenshotGeometry {
+  screen?: ScreenshotCoordinateMap;
+  readonly windows: Map<string, ScreenshotCoordinateMap>;
+  lastWindow?: ScreenshotCoordinateMap;
+}
+
+function readPngDimensions(buf: Buffer): { readonly width: number; readonly height: number } | null {
+  if (buf.length < 24) return null;
+  // PNG magic `\x89PNG\r\n\x1a\n` followed by length=13 + `IHDR`
+  if (buf.readUInt32BE(0) !== 0x89504e47 || buf.readUInt32BE(4) !== 0x0d0a1a0a || buf.readUInt32BE(12) !== 0x49484452) {
+    return null;
+  }
+  const width = buf.readUInt32BE(16);
+  const height = buf.readUInt32BE(20);
+  if (width <= 0 || height <= 0) return null;
+  return { width, height };
+}
+
+function applyBatchCoordinateMap(
+  stepArgs: Record<string, unknown>,
+  mapped: { readonly x: number; readonly y: number },
+): Record<string, unknown> {
+  const next = { ...stepArgs };
+  if (typeof next.x === "number" && typeof next.y === "number") {
+    next.x = mapped.x;
+    next.y = mapped.y;
+  }
+  if (typeof next.xy === "string") {
+    next.xy = `${mapped.x},${mapped.y}`;
+  } else if (Array.isArray(next.xy) && next.xy.length === 2) {
+    next.xy = [mapped.x, mapped.y];
+  }
+  if (typeof next.window_xy === "string") {
+    next.window_xy = `${mapped.x},${mapped.y}`;
+  } else if (Array.isArray(next.window_xy) && next.window_xy.length === 2) {
+    next.window_xy = [mapped.x, mapped.y];
+  }
+  return next;
+}
 
 /** Explicit safe interactive allowlist for `desktop_batch` (blocks clipboard/notifications/close-app/launch/trace/etc.). */
 const ALLOWED_BATCH_COMMANDS: ReadonlySet<string> = new Set([
@@ -275,8 +330,10 @@ export class ComputerUseService extends Service {
   private readonly backend: ComputerUseBackend;
   /** Pure in-memory session grants (default OFF, NEVER persisted to disk). */
   private readonly sessionGrants = new Map<SessionId, boolean>();
-  /** LRU cache mapping `snapshot_id` -> observed target app/PID/HWND for ref policy checks. */
+  /** LRU cache mapping normalized `snapshot_id` -> observed target app/PID/HWND for ref policy checks. */
   private readonly snapshotTargets = new Map<string, TargetDescriptor>();
+  /** Per-session latest screenshot dimensions for reverse-mapping scaled model coordinates to physical pixels. */
+  private readonly sessionScreenshots = new Map<SessionId, SessionScreenshotGeometry>();
 
   constructor(ctx: Context, deps: ComputerUseServiceDeps) {
     super(ctx, "computerUse");
@@ -346,20 +403,72 @@ export class ComputerUseService extends Service {
 
   handleSessionDeleted(sessionId: SessionId): void {
     this.sessionGrants.delete(sessionId);
+    this.sessionScreenshots.delete(sessionId);
   }
 
   dispose(): void {
     this.sessionGrants.clear();
     this.snapshotTargets.clear();
+    this.sessionScreenshots.clear();
   }
 
   private rememberSnapshotTarget(snapshotId: string, target: TargetDescriptor): void {
-    this.snapshotTargets.delete(snapshotId);
-    this.snapshotTargets.set(snapshotId, target);
+    const normalized = normalizeSnapshotId(snapshotId);
+    if (normalized === "") return;
+    this.snapshotTargets.delete(normalized);
+    this.snapshotTargets.set(normalized, target);
     if (this.snapshotTargets.size > MAX_SNAPSHOT_CACHE) {
       const oldest = this.snapshotTargets.keys().next().value;
       if (oldest !== undefined) this.snapshotTargets.delete(oldest);
     }
+  }
+
+  private rememberScreenshotGeometry(
+    sessionId: SessionId,
+    scope: { readonly windowId?: string | undefined; readonly app?: string | undefined },
+    map: ScreenshotCoordinateMap,
+  ): void {
+    if (map.origW <= 0 || map.origH <= 0 || map.scaledW <= 0 || map.scaledH <= 0) return;
+    let entry = this.sessionScreenshots.get(sessionId);
+    if (entry === undefined) {
+      entry = { windows: new Map() };
+      this.sessionScreenshots.set(sessionId, entry);
+    }
+    if (scope.windowId !== undefined && scope.windowId.trim() !== "") {
+      const key = normalizeWindowHandle(scope.windowId);
+      entry.windows.set(key, map);
+      entry.lastWindow = map;
+      if (entry.windows.size > 32) {
+        const oldest = entry.windows.keys().next().value;
+        if (oldest !== undefined) entry.windows.delete(oldest);
+      }
+    } else if (scope.app !== undefined && scope.app.trim() !== "") {
+      entry.lastWindow = map;
+    } else {
+      entry.screen = map;
+    }
+  }
+
+  private mapScreenshotCoordinates(
+    sessionId: SessionId,
+    x: number,
+    y: number,
+    windowId?: string,
+  ): { readonly x: number; readonly y: number; readonly mapped: boolean } {
+    const entry = this.sessionScreenshots.get(sessionId);
+    if (entry === undefined) return { x, y, mapped: false };
+    const geom =
+      windowId !== undefined && windowId.trim() !== ""
+        ? (entry.windows.get(normalizeWindowHandle(windowId)) ?? entry.lastWindow)
+        : entry.screen;
+    if (geom === undefined || (geom.origW === geom.scaledW && geom.origH === geom.scaledH)) {
+      return { x, y, mapped: false };
+    }
+    return {
+      x: Math.round((x * geom.origW) / geom.scaledW),
+      y: Math.round((y * geom.origH) / geom.scaledH),
+      mapped: true,
+    };
   }
 
   async doctor(): Promise<ComputerUseDoctorReport> {
@@ -475,9 +584,13 @@ export class ComputerUseService extends Service {
   private async checkRefPolicy(refId: string | undefined): Promise<string | null> {
     if (refId === undefined) return null;
     const snapId = extractSnapshotIdFromRef(refId);
-    if (snapId === null) return null;
-    const cached = this.snapshotTargets.get(snapId);
-    if (cached === undefined) return null;
+    if (snapId === null) {
+      return `Blocked desktop ref "${refId}": invalid snapshot ref format (expected \`@<snapshot_id>:eN\`). Capture a fresh \`desktop_snapshot\` first.`;
+    }
+    const cached = this.snapshotTargets.get(normalizeSnapshotId(snapId));
+    if (cached === undefined) {
+      return `Blocked unverified desktop ref "${refId}": snapshot "${snapId}" is not in the active session snapshot cache (expired, evicted, or from a prior host run). Capture a fresh \`desktop_snapshot\` first.`;
+    }
     return this.assertTargetAllowed(cached);
   }
 
@@ -869,25 +982,35 @@ export class ComputerUseService extends Service {
           case "hover":
             if (d.ref !== undefined) cliArgs.push(d.ref);
             else if (d.x !== undefined && d.y !== undefined) {
-              if (d.windowId === undefined || d.windowId.trim() === "") {
-                const ptErr = await this.assertBarePointAllowed(d.x, d.y, "hover");
+              const hasWin = d.windowId !== undefined && d.windowId.trim() !== "";
+              const mapped = this.mapScreenshotCoordinates(
+                execCtx.sessionId,
+                d.x,
+                d.y,
+                hasWin ? d.windowId : undefined,
+              );
+              if (!hasWin) {
+                const ptErr = await this.assertBarePointAllowed(mapped.x, mapped.y, "hover");
                 if (ptErr !== null) return toolErr(ptErr, "denied");
               }
-              cliArgs.push(`--xy=${d.x},${d.y}`);
+              cliArgs.push(`--xy=${mapped.x},${mapped.y}`);
             } else return toolErr('action="hover" requires `ref` or both `x` and `y`.');
             break;
-          case "mouse-click":
+          case "mouse-click": {
             if (d.x === undefined || d.y === undefined) {
               return toolErr('action="mouse-click" requires both `x` and `y`.');
             }
-            if (d.windowId !== undefined && d.windowId.trim() !== "") {
-              cliArgs.push("--window-id", d.windowId, `--window-xy=${d.x},${d.y}`);
+            const hasWin = d.windowId !== undefined && d.windowId.trim() !== "";
+            const mapped = this.mapScreenshotCoordinates(execCtx.sessionId, d.x, d.y, hasWin ? d.windowId : undefined);
+            if (hasWin && d.windowId !== undefined) {
+              cliArgs.push("--window-id", d.windowId, `--window-xy=${mapped.x},${mapped.y}`);
             } else {
-              const ptErr = await this.assertBarePointAllowed(d.x, d.y, "mouse-click");
+              const ptErr = await this.assertBarePointAllowed(mapped.x, mapped.y, "mouse-click");
               if (ptErr !== null) return toolErr(ptErr, "denied");
-              cliArgs.push(`--xy=${d.x},${d.y}`);
+              cliArgs.push(`--xy=${mapped.x},${mapped.y}`);
             }
             break;
+          }
           case "wait":
             cliArgs.push(String(d.ms ?? 500));
             break;
@@ -959,7 +1082,9 @@ export class ComputerUseService extends Service {
         const parsed = batchArgsSchema.safeParse(rawArgs);
         if (!parsed.success) return toolErr(`Invalid desktop_batch arguments: ${parsed.error.message}`);
 
-        // Pre-validate every batch step against the safe command allowlist, `force` ban, and anti-self-click/vault policy!
+        // Pre-validate every batch step against the safe command allowlist, `force` ban, byte caps,
+        // coordinate mapping, and anti-self-click/vault policy!
+        const normalizedCommands: Array<{ command: string; args?: Record<string, unknown> }> = [];
         for (const step of parsed.data.commands) {
           const cmd = step.command.trim();
           if (!ALLOWED_BATCH_COMMANDS.has(cmd)) {
@@ -968,9 +1093,26 @@ export class ComputerUseService extends Service {
               "denied",
             );
           }
-          const stepArgs = step.args ?? {};
+          let stepArgs: Record<string, unknown> = step.args ?? {};
           if (stepArgs.force === true) {
             return toolErr(`Batch step "${step.command}" cannot set \`force: true\`.`, "denied");
+          }
+          if (cmd === "type" || cmd === "set-value") {
+            const textArg =
+              typeof stepArgs.text === "string"
+                ? stepArgs.text
+                : typeof stepArgs.value === "string"
+                  ? stepArgs.value
+                  : undefined;
+            if (textArg !== undefined) {
+              const maxBytes = cmd === "type" ? MAX_TYPE_STDIN_BYTES : MAX_SET_VALUE_STDIN_BYTES;
+              const byteLen = Buffer.byteLength(textArg, "utf8");
+              if (byteLen > maxBytes) {
+                return toolErr(
+                  `Batch step "${step.command}" text exceeds limit (${byteLen} > ${maxBytes} UTF-8 bytes); use \`desktop_act\` instead.`,
+                );
+              }
+            }
           }
           const app = typeof stepArgs.app === "string" && stepArgs.app.trim() !== "" ? stepArgs.app.trim() : undefined;
           const windowTitle =
@@ -999,50 +1141,79 @@ export class ComputerUseService extends Service {
             const refBlock = await this.checkRefPolicy(ref);
             if (refBlock !== null) return toolErr(`Batch step "${step.command}" rejected: ${refBlock}`, "denied");
           }
-          if (cmd === "mouse-click" && windowId === undefined) {
+          if (cmd === "mouse-click") {
             const xy = parseBatchXy(stepArgs);
-            if (xy === null) {
-              return toolErr(
-                `Batch step "${step.command}" rejected: unbound mouse-click requires verifiable (x, y) coordinates or an explicit \`window_id\`.`,
-                "denied",
-              );
+            if (windowId === undefined) {
+              if (xy === null) {
+                return toolErr(
+                  `Batch step "${step.command}" rejected: unbound mouse-click requires verifiable (x, y) coordinates or an explicit \`window_id\`.`,
+                  "denied",
+                );
+              }
+              const mapped = this.mapScreenshotCoordinates(execCtx.sessionId, xy.x, xy.y);
+              const ptErr = await this.assertBarePointAllowed(mapped.x, mapped.y, "desktop_batch mouse-click");
+              if (ptErr !== null) return toolErr(`Batch step "${step.command}" rejected: ${ptErr}`, "denied");
+              if (mapped.mapped) stepArgs = applyBatchCoordinateMap(stepArgs, mapped);
+            } else if (xy !== null) {
+              const mapped = this.mapScreenshotCoordinates(execCtx.sessionId, xy.x, xy.y, windowId);
+              if (mapped.mapped) stepArgs = applyBatchCoordinateMap(stepArgs, mapped);
             }
-            const ptErr = await this.assertBarePointAllowed(xy.x, xy.y, "desktop_batch mouse-click");
-            if (ptErr !== null) return toolErr(`Batch step "${step.command}" rejected: ${ptErr}`, "denied");
-          } else if (cmd === "hover" && refCandidates.length === 0 && windowId === undefined) {
+          } else if (cmd === "hover" && refCandidates.length === 0) {
             const xy = parseBatchXy(stepArgs);
-            if (xy === null) {
-              return toolErr(
-                `Batch step "${step.command}" rejected: unbound hover requires a \`ref\`, \`window_id\`, or verifiable (x, y) coordinates.`,
-                "denied",
-              );
+            if (windowId === undefined) {
+              if (xy === null) {
+                return toolErr(
+                  `Batch step "${step.command}" rejected: unbound hover requires a \`ref\`, \`window_id\`, or verifiable (x, y) coordinates.`,
+                  "denied",
+                );
+              }
+              const mapped = this.mapScreenshotCoordinates(execCtx.sessionId, xy.x, xy.y);
+              const ptErr = await this.assertBarePointAllowed(mapped.x, mapped.y, "desktop_batch hover");
+              if (ptErr !== null) return toolErr(`Batch step "${step.command}" rejected: ${ptErr}`, "denied");
+              if (mapped.mapped) stepArgs = applyBatchCoordinateMap(stepArgs, mapped);
+            } else if (xy !== null) {
+              const mapped = this.mapScreenshotCoordinates(execCtx.sessionId, xy.x, xy.y, windowId);
+              if (mapped.mapped) stepArgs = applyBatchCoordinateMap(stepArgs, mapped);
             }
-            const ptErr = await this.assertBarePointAllowed(xy.x, xy.y, "desktop_batch hover");
-            if (ptErr !== null) return toolErr(`Batch step "${step.command}" rejected: ${ptErr}`, "denied");
           } else if (cmd === "press" && app === undefined && windowId === undefined && refCandidates.length === 0) {
             const fgErr = await this.assertForegroundAllowed("desktop_batch press");
             if (fgErr !== null) return toolErr(`Batch step "${step.command}" rejected: ${fgErr}`, "denied");
           }
+          normalizedCommands.push(step.args !== undefined ? { command: cmd, args: stepArgs } : { command: cmd });
         }
 
-        const cliArgs = ["batch", JSON.stringify(parsed.data.commands)];
+        const serializedBatch = JSON.stringify(normalizedCommands);
+        const batchBytes = Buffer.byteLength(serializedBatch, "utf8");
+        if (batchBytes > MAX_BATCH_JSON_BYTES) {
+          return toolErr(
+            `desktop_batch payload (${batchBytes} bytes) exceeds the ${MAX_BATCH_JSON_BYTES}-byte safe argv limit. Split into smaller batches or use single-step \`desktop_act\` (which pipes text over stdin).`,
+          );
+        }
+
+        const cliArgs = ["batch", serializedBatch];
         if (parsed.data.stopOnError !== false) cliArgs.push("--stop-on-error");
         const timeoutMs = parsed.data.timeoutMs ?? 60_000;
         cliArgs.push("--timeout-ms", String(timeoutMs));
 
-        const env = await this.runWithHeadedEscalation(
-          cliArgs,
-          execCtx,
-          "desktop_batch",
-          `batch (${parsed.data.commands.length} steps)`,
-          { timeoutMs: timeoutMs + 5_000 },
-        );
+        // Never replay an entire batch with `--headed` on POLICY_DENIED: earlier steps may already have executed,
+        // and replaying would duplicate side effects and escalate unrelated steps. Direct the model to `desktop_act`.
+        const env = await this.backend.runCommand<unknown>(cliArgs, {
+          sessionId: execCtx.sessionId,
+          agentId: execCtx.sessionId,
+          headed: false,
+          timeoutMs: timeoutMs + 5_000,
+          signal: execCtx.signal,
+        });
         if (!env.ok) {
-          const outcome =
-            env.error?.code === "HEADED_DENIED" || env.error?.code === "POLICY_DENIED" ? "denied" : "error";
+          const isPolicyDenied = env.error?.code === "HEADED_DENIED" || env.error?.code === "POLICY_DENIED";
+          const hint = isPolicyDenied
+            ? "\nHint: `desktop_batch` does not replay batches with `--headed` because earlier steps may already have run. Re-snapshot if needed and execute the single step requiring physical input via `desktop_act`."
+            : env.error?.suggestion
+              ? `\nHint: ${env.error.suggestion}`
+              : "";
           return toolErr(
-            `desktop_batch failed (${env.error?.code ?? "ERROR"}): ${env.error?.message ?? "unknown"}`,
-            outcome,
+            `desktop_batch failed (${env.error?.code ?? "ERROR"}): ${env.error?.message ?? "unknown"}${hint}`,
+            isPolicyDenied ? "denied" : "error",
           );
         }
         return {
@@ -1138,6 +1309,22 @@ export class ComputerUseService extends Service {
             rawBytes = await readFile(outPath);
           }
 
+          const pngDims = readPngDimensions(rawBytes);
+          const dataOrigW =
+            typeof env.data?.width === "number" && Number.isFinite(env.data.width) && env.data.width > 0
+              ? Math.round(env.data.width)
+              : undefined;
+          const dataOrigH =
+            typeof env.data?.height === "number" && Number.isFinite(env.data.height) && env.data.height > 0
+              ? Math.round(env.data.height)
+              : undefined;
+          const shotScope = {
+            ...(observed.hwnd !== undefined || d.windowId !== undefined
+              ? { windowId: observed.hwnd ?? d.windowId }
+              : {}),
+            ...(observed.app !== undefined || d.app !== undefined ? { app: observed.app ?? d.app } : {}),
+          };
+
           const resSvc = this.deps.getResources();
           if (resSvc !== undefined) {
             const saved = await resSvc.createFromBuffer({
@@ -1147,6 +1334,8 @@ export class ComputerUseService extends Service {
               filename: `desktop-${Date.now()}.png`,
               sessionId: execCtx.sessionId,
             });
+            const origW = dataOrigW ?? pngDims?.width ?? saved.width ?? 0;
+            const origH = dataOrigH ?? pngDims?.height ?? saved.height ?? 0;
             if (!execCtx.modelSupportsImages) {
               return {
                 content: [
@@ -1164,10 +1353,23 @@ export class ComputerUseService extends Service {
               maxDimension: MODEL_IMAGE_MAX_DIMENSION,
               maxBytes: MODEL_IMAGE_MAX_BYTES,
             });
+            const effectiveOrigW = origW > 0 ? origW : variant.width;
+            const effectiveOrigH = origH > 0 ? origH : variant.height;
+            this.rememberScreenshotGeometry(execCtx.sessionId, shotScope, {
+              origW: effectiveOrigW,
+              origH: effectiveOrigH,
+              scaledW: variant.width,
+              scaledH: variant.height,
+              capturedAt: Date.now(),
+            });
+            const wasScaled = effectiveOrigW !== variant.width || effectiveOrigH !== variant.height;
+            const scaleNote = wasScaled
+              ? ` scaled from ${effectiveOrigW}x${effectiveOrigH}; image coordinates are automatically mapped to physical pixels`
+              : "";
             const parts: ModelContentPart[] = [
               {
                 type: "text",
-                text: `Captured desktop screenshot (${variant.width}x${variant.height}, ${variant.mimeType}, resource ${saved.id}).`,
+                text: `Captured desktop screenshot (${variant.width}x${variant.height}${scaleNote}, ${variant.mimeType}, resource ${saved.id}).`,
               },
               {
                 type: "image",
@@ -1179,8 +1381,26 @@ export class ComputerUseService extends Service {
               content: parts,
               isError: false,
               resourceIds: [saved.id],
-              details: { resourceId: saved.id, width: variant.width, height: variant.height },
+              details: {
+                resourceId: saved.id,
+                width: variant.width,
+                height: variant.height,
+                originalWidth: effectiveOrigW,
+                originalHeight: effectiveOrigH,
+              },
             };
+          }
+
+          if ((dataOrigW ?? pngDims?.width) !== undefined && (dataOrigH ?? pngDims?.height) !== undefined) {
+            const w = dataOrigW ?? pngDims?.width ?? 0;
+            const h = dataOrigH ?? pngDims?.height ?? 0;
+            this.rememberScreenshotGeometry(execCtx.sessionId, shotScope, {
+              origW: w,
+              origH: h,
+              scaledW: w,
+              scaledH: h,
+              capturedAt: Date.now(),
+            });
           }
 
           const fallbackParts: ModelContentPart[] = [

@@ -34,6 +34,7 @@ function makeExecCtx(overrides: Partial<ToolExecutionContext> = {}): ToolExecuti
 function setupHarness(options: {
   readonly handler: (action: string, params: Record<string, unknown>) => Promise<unknown>;
   readonly withResources?: boolean;
+  readonly variantSize?: { readonly width: number; readonly height: number; readonly resized?: boolean };
 }) {
   const ctx = new Context();
   const settings = new Map<string, unknown>();
@@ -133,9 +134,9 @@ function setupHarness(options: {
       return {
         buffer: Buffer.from(TINY_PNG_BASE64, "base64"),
         mimeType: "image/png",
-        width: 1,
-        height: 1,
-        resized: false,
+        width: options.variantSize?.width ?? 1,
+        height: options.variantSize?.height ?? 1,
+        resized: options.variantSize?.resized ?? false,
       };
     }
     async delete() {
@@ -520,6 +521,95 @@ describe("@sokami/host-browser", () => {
       assert.equal(minimalDiagRes.isError, false);
       assert.equal(minimalDiagRes.details?.requestId, 8);
       assert.equal(minimalDiagRes.details?.statusCode, 204);
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it("F-P1-42: reverse-maps bare browser_act (x, y) coordinates from scaled HiDPI viewport screenshot back to CSS viewport pixels", async () => {
+    const actPayloads: Array<Record<string, unknown>> = [];
+    const h = setupHarness({
+      variantSize: { width: 1600, height: 900, resized: true },
+      handler: async (action, params) => {
+        if (action === "screenshot") {
+          return {
+            tabId: "brw_hidpi",
+            url: "http://localhost:5173/canvas",
+            title: "Canvas",
+            dataBase64: TINY_PNG_BASE64,
+            mimeType: "image/png",
+            width: 2560,
+            height: 1440,
+            viewportCssWidth: 1280,
+            viewportCssHeight: 720,
+            devicePixelRatio: 2,
+            cached: false,
+          };
+        }
+        if (action === "navigate") {
+          return {
+            tab: {
+              id: "brw_hidpi",
+              url: "http://localhost:5173/other",
+              title: "Other",
+              loading: false,
+              canGoBack: true,
+              canGoForward: false,
+              ephemeral: false,
+              lastError: null,
+              errorCount: 0,
+              warningCount: 0,
+              createdAt: 1,
+              navigationRevision: 2,
+            },
+            activeTabId: "brw_hidpi",
+          };
+        }
+        if (action === "act") {
+          actPayloads.push(params);
+          return { ok: true, kind: params.kind, x: params.x, y: params.y };
+        }
+        return { ok: true };
+      },
+    });
+    await h.ready;
+    try {
+      const sessionId = newId("ses");
+      const tools = h.resolveTools();
+      const shotTool = tools.find((t) => t.name === "browser_screenshot");
+      const actTool = tools.find((t) => t.name === "browser_act");
+      const navTool = tools.find((t) => t.name === "browser_navigate");
+      assert.ok(shotTool && actTool && navTool);
+
+      // 1. Capture HiDPI viewport (1280x720 CSS @2x -> 2560x1440 physical -> 1600x900 model variant).
+      const shotRes = await shotTool.execute({ tabId: "brw_hidpi" }, makeExecCtx({ sessionId }));
+      assert.equal(shotRes.isError, false);
+      const shotText = shotRes.content[0]?.type === "text" ? shotRes.content[0].text : "";
+      assert.match(shotText, /viewport 1280x720 CSS px @2x DPR/);
+
+      // 2. Model reads center of 1600x900 image -> (800, 450) -> reverse-mapped to CSS (640, 360)!
+      const clickRes = await actTool.execute(
+        { tabId: "brw_hidpi", kind: "click", x: 800, y: 450 },
+        makeExecCtx({ sessionId }),
+      );
+      assert.equal(clickRes.isError, false);
+      assert.equal(actPayloads.at(-1)?.x, 640);
+      assert.equal(actPayloads.at(-1)?.y, 360);
+
+      // 3. Full-page screenshot must NOT overwrite viewport geometry.
+      await shotTool.execute({ tabId: "brw_hidpi", fullPage: true }, makeExecCtx({ sessionId }));
+      await actTool.execute({ tabId: "brw_hidpi", kind: "hover", x: 400, y: 225 }, makeExecCtx({ sessionId }));
+      assert.equal(actPayloads.at(-1)?.x, 320);
+      assert.equal(actPayloads.at(-1)?.y, 180);
+
+      // 4. Navigating clears stale screenshot geometry so bare coords pass through unchanged until next screenshot.
+      await navTool.execute(
+        { tabId: "brw_hidpi", action: "goto", url: "http://localhost:5173/other" },
+        makeExecCtx({ sessionId }),
+      );
+      await actTool.execute({ tabId: "brw_hidpi", kind: "click", x: 500, y: 300 }, makeExecCtx({ sessionId }));
+      assert.equal(actPayloads.at(-1)?.x, 500);
+      assert.equal(actPayloads.at(-1)?.y, 300);
     } finally {
       await h.dispose();
     }

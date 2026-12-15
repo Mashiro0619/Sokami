@@ -12,7 +12,7 @@ import { findExecutableOnPath } from "@sokami/process-tree";
 import tarStream from "tar-stream";
 import { type ComputerUseBinarySource, ComputerUseErrorCode, type ComputerUseInstallResult } from "./protocol.ts";
 
-export const RECOMMENDED_AGENT_DESKTOP_VERSION = "1.4.0";
+export const RECOMMENDED_AGENT_DESKTOP_VERSION = "1.4.1";
 const MAX_EXTRACTED_BYTES = 64 * 1024 * 1024;
 
 export interface ResolvedBinary {

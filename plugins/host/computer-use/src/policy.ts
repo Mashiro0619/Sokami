@@ -163,6 +163,11 @@ export function evaluateTargetPolicy(
   return { blocked: false };
 }
 
+/** Normalizes a snapshot identifier (e.g. `@s8f3k2p9` or `s8f3k2p9` -> `s8f3k2p9`). */
+export function normalizeSnapshotId(raw: string): string {
+  return raw.trim().replace(/^@+/, "");
+}
+
 /** Extracts the snapshot prefix (`@s8f3k2p9` from `@s8f3k2p9:e8`) for cached policy verification. */
 export function extractSnapshotIdFromRef(refId: string): string | null {
   const m = /^@([a-zA-Z0-9_-]+):e\d+$/i.exec(refId.trim());

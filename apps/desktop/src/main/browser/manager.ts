@@ -2003,6 +2003,9 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
               mimeType: snapshot.mimeType,
               width: snapshot.width,
               height: snapshot.height,
+              ...(snapshot.viewportCssWidth !== undefined ? { viewportCssWidth: snapshot.viewportCssWidth } : {}),
+              ...(snapshot.viewportCssHeight !== undefined ? { viewportCssHeight: snapshot.viewportCssHeight } : {}),
+              ...(snapshot.devicePixelRatio !== undefined ? { devicePixelRatio: snapshot.devicePixelRatio } : {}),
               cached,
               ...(annotations !== undefined ? { annotations } : {}),
             };

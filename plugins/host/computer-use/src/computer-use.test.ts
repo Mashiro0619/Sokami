@@ -17,7 +17,11 @@ import {
   type ComputerUseBackend,
   parseAgentDesktopEnvelope,
 } from "./backend.ts";
-import { defaultReleaseAssetName, installAgentDesktopBinary } from "./binary-manager.ts";
+import {
+  defaultReleaseAssetName,
+  installAgentDesktopBinary,
+  RECOMMENDED_AGENT_DESKTOP_VERSION,
+} from "./binary-manager.ts";
 import {
   evaluateTargetPolicy,
   extractSnapshotIdFromRef,
@@ -119,7 +123,7 @@ describe("@sokami/host-computer-use", () => {
           return {
             ok: true,
             data: {
-              version: "1.4.0",
+              version: "1.4.1",
               permissions: {
                 accessibility: { state: "granted" },
                 screen_recording: { state: "denied" },
@@ -336,12 +340,13 @@ describe("@sokami/host-computer-use", () => {
       assert.ok(shotRes.content.some((p) => p.type === "image"));
 
       // 8b. Doctor parses upstream `{ state: "granted" | "denied" }` permission objects accurately.
-      const managedDir = join(dataDir, "computer-use", "bin", "1.4.0");
+      const managedDir = join(dataDir, "computer-use", "bin", "1.4.1");
       mkdirSync(managedDir, { recursive: true });
       writeFileSync(join(managedDir, process.platform === "win32" ? "agent-desktop.exe" : "agent-desktop"), "stub");
       const doc = await service.doctor();
       assert.equal(doc.binaryFound, true);
-      assert.equal(doc.binaryVersion, "1.4.0");
+      assert.equal(doc.binaryVersion, "1.4.1");
+      assert.equal(doc.recommendedVersion, "1.4.1");
       assert.equal(doc.accessibilityGranted, true);
       assert.equal(doc.screenRecordingGranted, false);
 
@@ -359,8 +364,8 @@ describe("@sokami/host-computer-use", () => {
     const winExe = Buffer.alloc(128, 0x42);
     const winTarball = await makeTarGz([{ name: "agent-desktop.exe", content: winExe }]);
     const winSha = createHash("sha256").update(winTarball).digest("hex");
-    const winAsset = defaultReleaseAssetName("1.4.0", "win32", "x64");
-    assert.equal(winAsset, "agent-desktop-v1.4.0-x86_64-pc-windows-msvc.tar.gz");
+    const winAsset = defaultReleaseAssetName("1.4.1", "win32", "x64");
+    assert.equal(winAsset, "agent-desktop-v1.4.1-x86_64-pc-windows-msvc.tar.gz");
 
     const macExe = Buffer.alloc(96, 0x33);
     const macHelper = Buffer.alloc(80, 0x44);
@@ -369,8 +374,8 @@ describe("@sokami/host-computer-use", () => {
       { name: "agent-desktop-macos-helper", content: macHelper },
     ]);
     const macSha = createHash("sha256").update(macTarball).digest("hex");
-    const macAsset = defaultReleaseAssetName("1.4.0", "darwin", "arm64");
-    assert.equal(macAsset, "agent-desktop-v1.4.0-aarch64-apple-darwin.tar.gz");
+    const macAsset = defaultReleaseAssetName("1.4.1", "darwin", "arm64");
+    assert.equal(macAsset, "agent-desktop-v1.4.1-aarch64-apple-darwin.tar.gz");
 
     const checksumsText = `${winSha}  ${winAsset}\n${macSha}  ${macAsset}\n`;
 
@@ -388,7 +393,7 @@ describe("@sokami/host-computer-use", () => {
         () =>
           installAgentDesktopBinary({
             dataDir,
-            version: "1.4.0",
+            version: "1.4.1",
             platform: "win32",
             arch: "x64",
             fetchFn: async () => new Response("nope", { status: 404 }),
@@ -401,7 +406,7 @@ describe("@sokami/host-computer-use", () => {
         () =>
           installAgentDesktopBinary({
             dataDir,
-            version: "1.4.0",
+            version: "1.4.1",
             downloadUrl: "https://example.com/agent-desktop.tar.gz",
             fetchFn: mockFetch,
           }),
@@ -413,7 +418,7 @@ describe("@sokami/host-computer-use", () => {
         () =>
           installAgentDesktopBinary({
             dataDir,
-            version: "1.4.0",
+            version: "1.4.1",
             downloadUrl: `https://example.com/${winAsset}`,
             expectedSha256: "0".repeat(64),
             platform: "win32",
@@ -426,7 +431,7 @@ describe("@sokami/host-computer-use", () => {
       // Windows release tarball downloads, verifies checksums.txt, and extracts agent-desktop.exe!
       const winInstalled = await installAgentDesktopBinary({
         dataDir,
-        version: "1.4.0",
+        version: "1.4.1",
         platform: "win32",
         arch: "x64",
         fetchFn: mockFetch,
@@ -441,13 +446,13 @@ describe("@sokami/host-computer-use", () => {
       try {
         const macInstalled = await installAgentDesktopBinary({
           dataDir: macDataDir,
-          version: "1.4.0",
+          version: "1.4.1",
           platform: "darwin",
           arch: "arm64",
           fetchFn: mockFetch,
         });
         assert.ok(existsSync(macInstalled.binaryPath));
-        assert.ok(existsSync(join(macDataDir, "computer-use", "bin", "1.4.0", "agent-desktop-macos-helper")));
+        assert.ok(existsSync(join(macDataDir, "computer-use", "bin", "1.4.1", "agent-desktop-macos-helper")));
       } finally {
         rmSync(macDataDir, { recursive: true, force: true });
       }
@@ -623,6 +628,190 @@ describe("@sokami/host-computer-use", () => {
       else process.env.OPENAI_API_KEY = prevApiKey;
       if (prevSokami === undefined) delete process.env.SOKAMI_TEST_SECRET;
       else process.env.SOKAMI_TEST_SECRET = prevSokami;
+    }
+  });
+
+  it("F-P1-38/39/40: enforces fail-closed ref policy, 24 KiB batch cap, no --headed batch replay, v1.4.1 version, and screenshot coordinate reverse-mapping", async () => {
+    assert.equal(RECOMMENDED_AGENT_DESKTOP_VERSION, "1.4.1");
+    const dataDir = mkdtempSync(join(tmpdir(), "sokami-cu-slice6-"));
+    const sessionId = newId("ses");
+    const calls: Array<{ args: readonly string[]; headed: boolean }> = [];
+    const probedPoints: Array<{ x: number; y: number }> = [];
+    let askCalls = 0;
+
+    const backend: ComputerUseBackend = {
+      runCommand: async (args, opts) => {
+        calls.push({ args, headed: opts.headed === true });
+        const cmd = args[0];
+        if (cmd === "snapshot") {
+          // Verify `@`-prefixed snapshot_id normalizes seamlessly with `@snap:eN` refs.
+          return {
+            ok: true,
+            data: {
+              app: "Notepad",
+              window: { id: "w-34952", title: "Notes - Notepad" },
+              snapshot_id: "@s9999",
+              ref_count: 1,
+            } as never,
+          };
+        }
+        if (cmd === "batch") {
+          return {
+            ok: false,
+            error: {
+              code: "POLICY_DENIED",
+              message: "Step 2 requires physical click (--headed).",
+            },
+          };
+        }
+        if (cmd === "screenshot") {
+          const isWindow = args.includes("--window-id");
+          const pngB64 =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+          return {
+            ok: true,
+            data: {
+              data: pngB64,
+              format: "png",
+              width: isWindow ? 2560 : 3840,
+              height: isWindow ? 1440 : 2160,
+              ...(isWindow ? { window: { id: "w-34952", title: "Notes - Notepad" }, app: "Notepad" } : {}),
+            } as never,
+          };
+        }
+        return { ok: true, data: { ok: true } as never };
+      },
+    };
+
+    const service = new ComputerUseService(new Context(), {
+      dataDir,
+      backend,
+      getSelfIdentity: async () => ({ pids: [5555], hwnds: ["0x5555"] }),
+      getSessions: () => undefined,
+      getPermissions: () => ({
+        askExternal: async () => {
+          askCalls += 1;
+          return { outcome: "selected", choiceId: "allow_once" };
+        },
+      }),
+      getResources: () => ({
+        createFromBuffer: async (input) => ({
+          id: newId("res"),
+          sha256: "abc",
+          kind: input.kind,
+          mimeType: input.mimeType,
+          filename: input.filename ?? null,
+          sizeBytes: input.data.byteLength,
+          width: 3840,
+          height: 2160,
+          sessionId: input.sessionId ?? null,
+          meta: null,
+          createdAt: Date.now(),
+        }),
+        ensureImageVariant: async () => ({
+          mimeType: "image/png",
+          width: 1568,
+          height: 882,
+          sizeBytes: 3,
+          resized: true,
+          buffer: Buffer.from("png"),
+        }),
+        delete: async () => true,
+      }),
+      getSettings: () => undefined,
+      getRpc: () => undefined,
+      probeWindowAtPoint: (x, y) => {
+        probedPoints.push({ x, y });
+        // Physical region around (3000, 1800) belongs to KeePassXC — must block even if scaled coords look innocent!
+        if (x >= 2800 && y >= 1600) {
+          return { hwnd: "0x7777", pid: 7777, app: "KeePassXC.exe", windowTitle: "KeePassXC" };
+        }
+        return { hwnd: "0x8888", pid: 9999, app: "Notepad.exe", windowTitle: "Notes - Notepad" };
+      },
+      probeForegroundWindow: () => ({ hwnd: "0x8888", pid: 9999, app: "Notepad.exe", windowTitle: "Notes - Notepad" }),
+    });
+
+    try {
+      service.setSessionGrant(sessionId, true);
+      const tools = service.buildToolsForSession({ sessionId, projectId: null, cwd: "." });
+      const snapTool = tools.find((t) => t.name === "desktop_snapshot");
+      const actTool = tools.find((t) => t.name === "desktop_act");
+      const batchTool = tools.find((t) => t.name === "desktop_batch");
+      const shotTool = tools.find((t) => t.name === "desktop_screenshot");
+      assert.ok(snapTool && actTool && batchTool && shotTool);
+
+      // 1. F-P1-38: Unverified / stale / malformed refs MUST fail closed (never invoke backend!).
+      const staleRefRes = await actTool.execute({ action: "click", ref: "@s_evicted:e1" }, makeExecCtx(sessionId));
+      assert.equal(staleRefRes.isError, true);
+      assert.equal(staleRefRes.outcome, "denied");
+      const malformedRefRes = await actTool.execute(
+        { action: "click", ref: "@e1_snap_forged" },
+        makeExecCtx(sessionId),
+      );
+      assert.equal(malformedRefRes.isError, true);
+      assert.equal(malformedRefRes.outcome, "denied");
+      assert.equal(calls.length, 0);
+
+      // Valid snapshot with leading `@` in `snapshot_id` allows `@s9999:e1`.
+      assert.equal((await snapTool.execute({ app: "Notepad" }, makeExecCtx(sessionId))).isError, false);
+      assert.equal(
+        (await actTool.execute({ action: "click", ref: "@s9999:e1" }, makeExecCtx(sessionId))).isError,
+        false,
+      );
+
+      // 2. F-P1-38: `desktop_batch` rejects >24 KiB argv payload.
+      const hugeBatch = await batchTool.execute(
+        {
+          commands: Array.from({ length: 5 }, () => ({
+            command: "type",
+            args: { ref_id: "@s9999:e1", text: "X".repeat(6000) },
+          })),
+        },
+        makeExecCtx(sessionId),
+      );
+      assert.equal(hugeBatch.isError, true);
+      assert.match(hugeBatch.content[0]?.type === "text" ? hugeBatch.content[0].text : "", /24576-byte/);
+
+      // 3. F-P1-38: `desktop_batch` POLICY_DENIED NEVER prompts `--headed` or replays the batch!
+      const callsBeforeBatch = calls.length;
+      const deniedBatch = await batchTool.execute(
+        { commands: [{ command: "click", args: { ref_id: "@s9999:e1" } }] },
+        makeExecCtx(sessionId),
+      );
+      assert.equal(deniedBatch.isError, true);
+      assert.equal(deniedBatch.outcome, "denied");
+      assert.equal(askCalls, 0);
+      assert.equal(calls.length, callsBeforeBatch + 1, "desktop_batch must NOT replay with --headed");
+      assert.equal(calls.at(-1)?.headed, false);
+      assert.match(deniedBatch.content[0]?.type === "text" ? deniedBatch.content[0].text : "", /desktop_act/);
+
+      // 4. F-P1-39: 4K fullscreen screenshot (3840x2160 -> 1568x882) reverse-maps model (784, 441) -> physical (1920, 1080).
+      const shotRes = await shotTool.execute({ display: 0 }, makeExecCtx(sessionId));
+      assert.equal(shotRes.isError, false);
+      assert.equal(
+        (await actTool.execute({ action: "mouse-click", x: 784, y: 441 }, makeExecCtx(sessionId))).isError,
+        false,
+      );
+      assert.deepEqual(probedPoints.at(-1), { x: 1920, y: 1080 });
+      assert.deepEqual(calls.at(-1)?.args, ["mouse-click", "--xy=1920,1080"]);
+
+      // Mapped point landing on KeePassXC at physical (3135, 1812) is blocked even though raw scaled (1280, 740) is small!
+      const blockedMapped = await actTool.execute({ action: "mouse-click", x: 1280, y: 740 }, makeExecCtx(sessionId));
+      assert.equal(blockedMapped.isError, true);
+      assert.equal(blockedMapped.outcome, "denied");
+
+      // Window screenshot (2560x1440 -> 1568x882) reverse-maps `--window-xy` accurately.
+      const winShot = await shotTool.execute({ windowId: "w-34952" }, makeExecCtx(sessionId));
+      assert.equal(winShot.isError, false);
+      assert.equal(
+        (await actTool.execute({ action: "mouse-click", windowId: "w-34952", x: 784, y: 441 }, makeExecCtx(sessionId)))
+          .isError,
+        false,
+      );
+      assert.deepEqual(calls.at(-1)?.args, ["mouse-click", "--window-id", "w-34952", "--window-xy=1280,720"]);
+    } finally {
+      service.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
     }
   });
 });

@@ -453,6 +453,18 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   let latestActiveTabId: string | null = null;
   let latestTabsRevision = 0;
   const sessionTabHints = new Map<string, string>();
+  interface ViewportScreenshotGeometry {
+    readonly tabId: string;
+    readonly url: string;
+    readonly origW: number;
+    readonly origH: number;
+    readonly scaledW: number;
+    readonly scaledH: number;
+    readonly dpr: number;
+    readonly cssW: number;
+    readonly cssH: number;
+  }
+  const lastViewportShot = new Map<string, ViewportScreenshotGeometry>();
   const lastActExpectation = new Map<
     string,
     {
@@ -462,6 +474,23 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       readonly readOnly: boolean;
     }
   >();
+
+  const clearViewportShotsForTab = (tabId: string): void => {
+    for (const [k, v] of lastViewportShot) {
+      if (v.tabId === tabId) lastViewportShot.delete(k);
+    }
+  };
+
+  const rememberViewportShot = (sessionId: string, geom: ViewportScreenshotGeometry): void => {
+    if (geom.scaledW <= 0 || geom.scaledH <= 0 || geom.cssW <= 0 || geom.cssH <= 0) return;
+    const key = `${sessionId}:${geom.tabId}`;
+    lastViewportShot.delete(key);
+    lastViewportShot.set(key, geom);
+    if (lastViewportShot.size > 64) {
+      const oldest = lastViewportShot.keys().next().value;
+      if (oldest !== undefined) lastViewportShot.delete(oldest);
+    }
+  };
 
   const originOfBrowserUrl = (raw: string): string | null => {
     if (raw === "" || raw === "about:blank") return "about:blank";
@@ -502,6 +531,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       latestActiveTabId = typeof state.activeTabId === "string" ? state.activeTabId : null;
       for (const [sid, tid] of sessionTabHints) {
         if (!latestTabsById.has(tid)) sessionTabHints.delete(sid);
+      }
+      for (const [key, geom] of lastViewportShot) {
+        const current = latestTabsById.get(geom.tabId);
+        if (current === undefined || (current.url !== "" && current.url !== geom.url)) {
+          lastViewportShot.delete(key);
+        }
       }
       ctx.rpc.notifyOrigin("local", "browser/tabsChanged", state);
     } else if (event === "reveal" && typeof payload === "object" && payload !== null) {
@@ -737,6 +772,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           execCtx.signal,
         );
         sessionTabHints.set(execCtx.sessionId, res.tab.id);
+        clearViewportShotsForTab(res.tab.id);
         return {
           content: [{ type: "text", text: formatTabLine(res.tab, res.activeTabId) }],
           isError: false,
@@ -979,10 +1015,27 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           parsed.data.kind === "hover" ||
           parsed.data.kind === "downloads";
         const resolvedTabId = parsed.data.tabId ?? expectation?.tabId ?? undefined;
+        let mappedX = parsed.data.x;
+        let mappedY = parsed.data.y;
+        if (
+          mappedX !== undefined &&
+          mappedY !== undefined &&
+          parsed.data.ref === undefined &&
+          parsed.data.selector === undefined
+        ) {
+          const shotTabId = resolvedTabId ?? sessionTabHints.get(execCtx.sessionId) ?? latestActiveTabId ?? undefined;
+          const geom = shotTabId !== undefined ? lastViewportShot.get(`${execCtx.sessionId}:${shotTabId}`) : undefined;
+          if (geom !== undefined && (geom.scaledW !== geom.cssW || geom.scaledH !== geom.cssH)) {
+            mappedX = Math.round((mappedX * geom.cssW) / geom.scaledW);
+            mappedY = Math.round((mappedY * geom.cssH) / geom.scaledH);
+          }
+        }
         const res = await callPlatform<Record<string, unknown>>(
           "act",
           {
             ...parsed.data,
+            ...(mappedX !== undefined ? { x: mappedX } : {}),
+            ...(mappedY !== undefined ? { y: mappedY } : {}),
             ...(validatedUploadFiles !== undefined ? { files: validatedUploadFiles } : {}),
             ...(resolvedTabId !== undefined ? { tabId: resolvedTabId } : {}),
             ...(!isReadOnlyAct && expectation !== undefined && expectation.expectedOrigin !== null
@@ -1195,6 +1248,28 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
             : "";
         const resSvc = resources;
 
+        const isViewportShot =
+          parsed.data.fullPage !== true && parsed.data.ref === undefined && parsed.data.selector === undefined;
+        const shotDpr =
+          typeof shot.devicePixelRatio === "number" &&
+          Number.isFinite(shot.devicePixelRatio) &&
+          shot.devicePixelRatio >= 1
+            ? shot.devicePixelRatio
+            : 1;
+        const shotCssW =
+          typeof shot.viewportCssWidth === "number" && shot.viewportCssWidth > 0
+            ? shot.viewportCssWidth
+            : shot.width > 0
+              ? shot.width / shotDpr
+              : 0;
+        const shotCssH =
+          typeof shot.viewportCssHeight === "number" && shot.viewportCssHeight > 0
+            ? shot.viewportCssHeight
+            : shot.height > 0
+              ? shot.height / shotDpr
+              : 0;
+        sessionTabHints.set(execCtx.sessionId, shot.tabId);
+
         if (resSvc !== undefined) {
           const saved = await resSvc.createFromBuffer({
             data: rawBytes,
@@ -1238,10 +1313,30 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
             await resSvc.delete(saved.id).catch(() => {});
             throw variantErr;
           }
+          if (isViewportShot) {
+            rememberViewportShot(execCtx.sessionId, {
+              tabId: shot.tabId,
+              url: shot.url,
+              origW: shot.width,
+              origH: shot.height,
+              scaledW: variant.width,
+              scaledH: variant.height,
+              dpr: shotDpr,
+              cssW: shotCssW,
+              cssH: shotCssH,
+            });
+          }
+          const cssNote =
+            isViewportShot &&
+            shotCssW > 0 &&
+            shotCssH > 0 &&
+            (variant.width !== shotCssW || variant.height !== shotCssH)
+              ? `, viewport ${Math.round(shotCssW)}x${Math.round(shotCssH)} CSS px @${shotDpr}x DPR (bare image coordinates auto-map to CSS viewport)`
+              : "";
           const parts: ModelContentPart[] = [
             {
               type: "text",
-              text: `Browser screenshot of ${shot.url} (${variant.width}x${variant.height}, ${variant.mimeType}${variant.resized ? ", resized for model" : ""}${cachedNote}, resource ${saved.id}).${legend}`,
+              text: `Browser screenshot of ${shot.url} (${variant.width}x${variant.height}, ${variant.mimeType}${variant.resized ? ", resized for model" : ""}${cssNote}${cachedNote}, resource ${saved.id}).${legend}`,
             },
             {
               type: "image",
@@ -1259,11 +1354,34 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
               isImage: true,
               width: variant.width,
               height: variant.height,
+              originalWidth: shot.width,
+              originalHeight: shot.height,
+              ...(isViewportShot && shotCssW > 0 && shotCssH > 0
+                ? {
+                    viewportCssWidth: Math.round(shotCssW),
+                    viewportCssHeight: Math.round(shotCssH),
+                    devicePixelRatio: shotDpr,
+                  }
+                : {}),
               mimeType: variant.mimeType,
               cached: shot.cached,
               resourceId: saved.id,
             },
           };
+        }
+
+        if (isViewportShot) {
+          rememberViewportShot(execCtx.sessionId, {
+            tabId: shot.tabId,
+            url: shot.url,
+            origW: shot.width,
+            origH: shot.height,
+            scaledW: shot.width,
+            scaledH: shot.height,
+            dpr: shotDpr,
+            cssW: shotCssW,
+            cssH: shotCssH,
+          });
         }
 
         const withinBudget = rawBytes.byteLength <= MODEL_IMAGE_MAX_BYTES;

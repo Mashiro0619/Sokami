@@ -174,6 +174,12 @@ export interface BrowserScreenshotResult {
   readonly mimeType: "image/png" | "image/jpeg";
   readonly width: number;
   readonly height: number;
+  /** CSS logical viewport width at capture time (present on unclipped viewport screenshots). */
+  readonly viewportCssWidth?: number;
+  /** CSS logical viewport height at capture time (present on unclipped viewport screenshots). */
+  readonly viewportCssHeight?: number;
+  /** Compositor device pixel ratio at capture time. */
+  readonly devicePixelRatio?: number;
   readonly cached: boolean;
   readonly annotations?: readonly BrowserScreenshotAnnotation[];
 }

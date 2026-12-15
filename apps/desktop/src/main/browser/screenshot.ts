@@ -13,6 +13,9 @@ export interface CachedSnapshot {
   readonly mimeType: "image/png" | "image/jpeg";
   readonly width: number;
   readonly height: number;
+  readonly viewportCssWidth?: number;
+  readonly viewportCssHeight?: number;
+  readonly devicePixelRatio?: number;
   readonly capturedAt: number;
 }
 
@@ -87,18 +90,35 @@ export async function captureBrowserScreenshot(params: {
       let captureBeyondViewport = false;
       let annotations: ScreenshotAnnotation[] | undefined;
 
-      // Query real compositor devicePixelRatio so 16,384px texture clamping protects HiDPI displays accurately.
-      const dprRes = await cdp
-        .send<{ readonly result?: { readonly value?: number } }>(
+      // Query real compositor devicePixelRatio and CSS logical viewport dimensions so both 16,384px texture
+      // clamping and HiDPI screenshot -> CSS coordinate reverse-mapping stay exact.
+      const viewportRes = await cdp
+        .send<{
+          readonly result?: {
+            readonly value?: { readonly dpr?: number; readonly cssW?: number; readonly cssH?: number };
+          };
+        }>(
           "Runtime.evaluate",
-          { expression: "Math.max(1, Number(window.devicePixelRatio) || 1)", returnByValue: true },
+          {
+            expression:
+              "({ dpr: Math.max(1, Number(window.devicePixelRatio) || 1), cssW: Math.max(0, Math.round(window.innerWidth || 0)), cssH: Math.max(0, Math.round(window.innerHeight || 0)) })",
+            returnByValue: true,
+          },
           { ...(signal !== undefined ? { signal } : {}), timeoutMs: 1_500 },
         )
         .catch(() => null);
       const dpr =
-        typeof dprRes?.result?.value === "number" && Number.isFinite(dprRes.result.value)
-          ? Math.max(1, dprRes.result.value)
+        typeof viewportRes?.result?.value?.dpr === "number" && Number.isFinite(viewportRes.result.value.dpr)
+          ? Math.max(1, viewportRes.result.value.dpr)
           : 1;
+      const viewportCssWidth =
+        typeof viewportRes?.result?.value?.cssW === "number" && viewportRes.result.value.cssW > 0
+          ? viewportRes.result.value.cssW
+          : undefined;
+      const viewportCssHeight =
+        typeof viewportRes?.result?.value?.cssH === "number" && viewportRes.result.value.cssH > 0
+          ? viewportRes.result.value.cssH
+          : undefined;
 
       // Element clipping (`ref` or `selector`) via `DOM.getBoxModel`.
       if (params.ref !== undefined || params.selector !== undefined) {
@@ -301,12 +321,17 @@ export async function captureBrowserScreenshot(params: {
           const { nativeImage } = await import("electron");
           const decoded = nativeImage.createFromBuffer(Buffer.from(shot.data, "base64"));
           const size = decoded.getSize();
+          const isViewportShot = clip === undefined && params.fullPage !== true;
           const snapshot: CachedSnapshot = {
             url: params.currentUrl,
             dataBase64: shot.data,
             mimeType: wantedMime,
             width: size.width,
             height: size.height,
+            devicePixelRatio: dpr,
+            ...(isViewportShot && viewportCssWidth !== undefined && viewportCssHeight !== undefined
+              ? { viewportCssWidth, viewportCssHeight }
+              : {}),
             capturedAt: Date.now(),
           };
           return {
@@ -341,16 +366,24 @@ export async function captureBrowserScreenshot(params: {
   if (params.isVisibleOnScreen && !wc.isDestroyed() && !wc.isCrashed()) {
     try {
       const img = await wc.capturePage();
-      const size = img.getSize();
-      if (size.width > 0 && size.height > 0) {
+      const dipSize = img.getSize();
+      if (dipSize.width > 0 && dipSize.height > 0) {
         const buf = format === "jpeg" ? img.toJPEG(quality) : img.toPNG();
+        const { nativeImage } = await import("electron");
+        const encodedSize = nativeImage.createFromBuffer(buf).getSize();
+        const imgW = encodedSize.width > 0 ? encodedSize.width : dipSize.width;
+        const imgH = encodedSize.height > 0 ? encodedSize.height : dipSize.height;
+        const inferredDpr = dipSize.width > 0 ? Math.max(1, imgW / dipSize.width) : 1;
         return {
           snapshot: {
             url: params.currentUrl,
             dataBase64: buf.toString("base64"),
             mimeType: wantedMime,
-            width: size.width,
-            height: size.height,
+            width: imgW,
+            height: imgH,
+            viewportCssWidth: dipSize.width,
+            viewportCssHeight: dipSize.height,
+            devicePixelRatio: inferredDpr,
             capturedAt: Date.now(),
           },
           cached: false,
