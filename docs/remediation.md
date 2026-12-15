@@ -366,9 +366,9 @@
 | 278 | 按产品决定保留对话主区，撤销原报告中将编辑器提升为独立主工作区的建议。 |
 | 286–295 | 作为文档一致性、维护流程与产品设计建议处理。 |
 
-## 2026-12-15 全仓开源对标深度审计整改（Wave 0 + Wave 1）
+## 2026-12-15 全仓开源对标深度审计整改（Wave 0 + Wave 1 + Wave 2 + Wave 3）
 
-在基线 `33b5ff1e` 之上对照 47 份本地参考仓完成专项安全、可靠性、跨端一致性与供应链审计，新增入账 **7 项 P0（Wave 0）** 与 **18 组 Wave 1 切片（覆盖 `F-P1-*` 与 `F-P2-25/26`）**，现已全部修复并经单测/复测验证：
+在基线 `33b5ff1e` 之上对照 47 份本地参考仓完成专项安全、可靠性、跨端一致性与供应链审计，全量收口 **Wave 0（7 项 P0）**、**Wave 1 全部 P1（含 A 组 17 项收尾）**、**Wave 2 全部 21 项 P1（B 组）**，以及 **Wave 2/3 可直接代码落地的 P2/P3 缺陷（C 组）**，均已附回归单测验证：
 
 | 波次/切片 | 审计编号 | 问题与修复摘要 | 提交 | 状态 |
 |---|---|---|---|---|
@@ -396,4 +396,19 @@
 | Wave 1 · 切片 13 | `F-P2-25` | Web Markdown 替换为 CommonMark 严格线性 $O(N)$ 反引号扫描器，消除立方级 ReDoS | `541f5e98` | 已修复并验证 |
 | Wave 1 · 切片 12 | `F-P1-72/74/75/76/77` | 统一 Android `SokamiJson`（保留 `encodeDefaults`/`isLenient`）、中文动态压缩与溢出重试、ADB 超时关闭、FGS 悬浮窗复用及 `FULL_ACCESS` 审批守卫 | `5b1849b4` | 已修复并验证 |
 | Wave 1 · 切片 15 | `F-P1-84`、`F-P1-85` | 锁定 `ci.yml`/`release.yml` 全部 26 处外部 Action 为 40 位 Commit SHA 并拆离构建子进程代码签名私钥 | `e1804d77` | 已修复并验证 |
-| Wave 1 · 切片 14 | `F-P2-26` | 同步 47 份参考仓登记与失效链接、将 `extensions/**/*.test.ts` 纳入根 `pnpm test` 并对齐台账与状态页 | 本提交 | 已修复并验证 |
+| Wave 1 · 切片 14 | `F-P2-26` | 同步 47 份参考仓登记与失效链接、将 `extensions/**/*.test.ts` 纳入根 `pnpm test` 并对齐台账与状态页 | `6a88ca81` | 已修复并验证 |
+| Wave 1 收尾 · A1–A4 | `F-P1-01/02/05/07/08/10..13/34/35/44/45/49/59/61/71` | 补齐 ACP 凭据加密与 Hooks 摘要、Git 环境剥离与 Shell 取消超时、插件路由原子发布与两阶段停机、会话预压缩序/尾部保留/事务隔离、跨卷 Worktree 清理与 Android 推理协议对齐 | `419b57e5`、`93908b32`、`4b00118a`、`909133ff` | 已修复并验证 |
+| Wave 2 · B1 | `F-P1-03/06/09/14..16/22/28/36/43/46..48/50/55/56/58` | 升级 `@deepseek-ai/cordis` 至 4.2.1、WS 短期票据与心跳看门狗、Gemini `thought_signature` 透传、三平台沙箱与 CDP 按键分发、256 目录监听与增量索引、无头 PTY/Worktree/MCP HTTP 自愈 | `ef87b427`、`c292e2f4`、`8c4a1e7d`、`72d63d72` | 已修复并验证 |
+| Wave 2 · B2 | `F-P1-68/69/70/73` | 启用渲染器压缩与 `manualChunks` + 延迟外置共享模块（主入口 `12.51 MiB → 2.26 MiB`，降 81.9%）、单引擎滚动与浮层按需挂载、Android 虚拟屏 CJK 剪贴板粘贴与实时预览流 | `ac1b790a` | 已修复并验证 |
+| Wave 2/3 · C1 | `F-P2-01..10`、`F-P2-28/30/37..40` | 调度前台优先抢占、插件保留名与 DNS 缓存上限、远程 WS 限流与 Web 发送队列自愈、SQLite 维护参数、崩溃恢复闭合悬挂审批/问答、交替死循环检测、休眠预热护栏与 64 条队列上限 | `a7dc31f7`、`84e7fcc9` | 已修复并验证 |
+| Wave 2/3 · C2 | `F-P2-11..20`、`F-P2-23/24/29/31/32` | 路径守卫封堵 `\\.host\`/`\??\`/`\\\`、短选项区分大小写、`text-io` `fsync`、Web Mermaid 链接剥离、绝对路径加载 `wintrust.dll` 与 `realpathSync.native`、Git 嵌套 `patch-id`、Swarm 频道/线程过滤、ACP Diff 预算、`AGENTS` 相对路径基准与嵌入代理对安全截断 | `a8b67e81`、`cf39fd40` | 已修复并验证 |
+| Wave 2/3 · C3 | `F-P2-21/22/27/33..35`、`F-P3-05` | 打包裁剪 `electronLanguages`（`zh-CN`/`en-US`）、Web 浅色 `--sw-danger` 与无边框聚焦环达 WCAG 2.2 AA、`RiskOverlay` 焦点保留、`Git` 全量错误码映射与 `Computer Use` 断连静默、Android Gemini Schema `properties` 保护、Binder 650 KiB 截屏上限、10 分钟有界 WakeLock、MCP `AUTO_REVIEW` 守卫、QR `TRY_HARDER`/`ALSO_INVERTED`、3 处 Kotlin 插值修复、跨端术语统一及 `idx_sessions_list` 复合索引 | `7f26cb22`、`6de0759e` | 已修复并验证 |
+| Wave 3 · C4 | `F-P3-06`、`F-P3-08` | 去除 SVG 沙箱硬编码 `zh-CN`、Windows 大小写无关清除 `ELECTRON_RUN_AS_NODE`、Web Swarm 建队/更新报错会话隔离、Logger 非法时间戳兜底与跨日失败保修剪、Settings `deleteByPrefix` 变更通知、Windows 文件索引大小写前缀匹配、Projects 拒无盘符路径及 `sokami:ide:open` 拦截 CR/LF/BiDi 欺骗字符 | `e993bf5b` | 已修复并验证 |
+
+### 中长期演进与跨平台/发布边界
+
+以下事项属于产品长期路线图、外部发布签名设施或需物理真机环境验收的范围，明确留待后续独立立项，不在本轮代码收口中强行引入变更：
+
+- **协议与生态演进（`F-P2-16` / `F-P3-02` / `F-P3-03` / `F-P3-04`）**：OpenAI Responses WebSocket 持久连接、PTC/Code Mode、MCP Elicitation/Sampling、Web PWA 多 Host 切换与离线图片预览、`skills/src/zip.ts` 替换及 `F-P2-36` Day-0 自动探测引导；另 `remote/src/service.ts` 在 `serveWeb: false` 时保留 `/sandbox/artifact.html` 系反代同源部署的既有契约（见 `remote.test.ts:543`），予以保留。
+- **发布签名与多架构构建（`F-P2-21` / `F-P2-29`）**：Windows Authenticode / macOS 公证、ARM64 构建矩阵、SLSA Provenance 及 `.blockmap` 差分下载。
+- **跨平台真机与大型组件测试债（`F-P2-21` / `F-P2-22` / `F-P2-31`）**：桌面全量 `.test.tsx` 渲染测试、物理 Android 设备（Shizuku / 无线调试 / 相机 / OEM 保活）与 POSIX/macOS 真机实测。
