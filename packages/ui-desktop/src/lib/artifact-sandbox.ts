@@ -192,7 +192,7 @@ export function buildArtifactSrcDoc(options: BuildArtifactSrcDocOptions): string
   if (options.kind === "svg") {
     const safeSvg = stripUnsafeSvgMarkup(options.code);
     return (
-      `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">` +
+      `<!doctype html><html><head><meta charset="utf-8">` +
       `<meta http-equiv="Content-Security-Policy" content="${escapeAttr(SVG_CSP)}">` +
       `<meta name="referrer" content="no-referrer">` +
       `<meta name="color-scheme" content="${colorScheme}">` +

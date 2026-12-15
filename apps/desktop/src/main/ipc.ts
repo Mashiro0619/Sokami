@@ -533,6 +533,10 @@ export function registerIpc(options: IpcOptions): void {
   handle("sokami:ide:open", async (event, request) => {
     if (request.ideId === "custom") {
       const cmd = (request.customCommand ?? "").trim();
+      // Reject CR/LF and Unicode BiDi control characters in custom IDE templates so confirmation text cannot be spoofed (F-P3-08).
+      if (/[\r\n\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/.test(cmd)) {
+        throw new Error("sokami.ide.invalid_custom_command");
+      }
       if (cmd !== "" && !approvedCustomCommands.has(cmd)) {
         if (dialog.showMessageBox === undefined) {
           throw new Error("sokami.ide.invalid_custom_command");

@@ -53,12 +53,21 @@ function isMissing(errno: string): boolean {
   return errno === "ENOENT" || errno === "ENOTDIR";
 }
 
+function isExplicitAbsolutePath(input: string): boolean {
+  if (!path.isAbsolute(input)) return false;
+  if (process.platform === "win32") {
+    // Reject Windows drive-less root-relative paths (`/foo`, `\foo`) that resolve against an ambient cwd drive (F-P3-06).
+    return /^[a-zA-Z]:[\\/]/.test(input) || /^\\\\[^\\/]+[\\/][^\\/]+/.test(input);
+  }
+  return true;
+}
+
 /**
  * Validates and normalizes a path for `add` and `relocate`. Throws the `project.path_*` errors; the file system
  * part as a whole is bounded by `timeoutMs`.
  */
 export async function normalizePath(input: string, options: PathOptions): Promise<NormalizedPath> {
-  if (input.includes("\0") || !path.isAbsolute(input)) {
+  if (input.includes("\0") || !isExplicitAbsolutePath(input)) {
     throw new SokamiError(ProjectErrorCode.pathInvalid, "the path is not an absolute path", {
       details: { path: input.replaceAll("\0", "") },
     });

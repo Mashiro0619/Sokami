@@ -230,6 +230,9 @@ test("paths that are not usable: each has its own code and nothing is written", 
   assert.equal((await add("relative/folder")).code, ProjectErrorCode.pathInvalid);
   assert.equal((await add("")).code, ProjectErrorCode.pathInvalid);
   assert.equal((await add(`${h.folders}\0x`)).code, ProjectErrorCode.pathInvalid);
+  if (windows) {
+    assert.equal((await add("/drive-less-root")).code, ProjectErrorCode.pathInvalid);
+  }
   const missing = await add(join(h.folders, "nowhere"));
   assert.equal(missing.code, ProjectErrorCode.pathNotFound);
   assert.deepEqual(missing.details, { path: join(h.folders, "nowhere") });

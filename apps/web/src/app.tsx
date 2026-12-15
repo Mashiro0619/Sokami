@@ -1623,7 +1623,9 @@ export function App() {
                     setSwarmState("ready");
                   }
                 } catch (error) {
-                  setBannerError(error instanceof Error ? error.message : String(error));
+                  if (clientRef.current === client && activeSessionRef.current === capturedId) {
+                    setBannerError(error instanceof Error ? error.message : String(error));
+                  }
                   throw error;
                 }
               }}
@@ -1670,7 +1672,9 @@ export function App() {
                 try {
                   await client.request("swarm/updateTask", { swarmId, taskId, status });
                 } catch (error) {
-                  setBannerError(error instanceof Error ? error.message : String(error));
+                  if (clientRef.current === client && activeSessionRef.current === capturedId) {
+                    setBannerError(error instanceof Error ? error.message : String(error));
+                  }
                   throw error;
                 }
                 void refreshSwarm(client, capturedId);

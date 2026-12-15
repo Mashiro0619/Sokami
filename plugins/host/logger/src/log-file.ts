@@ -51,6 +51,7 @@ export function openLogFile(options: LogFileOptions): LogFile {
   const writeOut = options.writeSync ?? writeSync;
   let fd: number | undefined;
   let date = "";
+  let lastPrunedDate = "";
   let bytes = 0;
   let full = false;
   let closed = false;
@@ -117,10 +118,13 @@ export function openLogFile(options: LogFileOptions): LogFile {
       return;
     }
     try {
-      if (fd === undefined || localDate(time) !== date) {
-        const changed = date !== localDate(time);
+      const today = localDate(time);
+      if (fd === undefined || today !== date) {
         open(time);
-        if (changed) prune(time);
+        if (today !== lastPrunedDate) {
+          prune(time);
+          lastPrunedDate = today;
+        }
       }
       if (lost !== undefined) {
         if (lost.dropped > 0) notice(time, "log records were dropped", { dropped: lost.dropped, code: lost.code });
@@ -145,6 +149,7 @@ export function openLogFile(options: LogFileOptions): LogFile {
   open(started);
   try {
     prune(started);
+    lastPrunedDate = date;
   } catch (error) {
     release();
     lost = { at: started, dropped: 0, code: errorCode(error) };

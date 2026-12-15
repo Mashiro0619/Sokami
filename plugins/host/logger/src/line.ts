@@ -27,20 +27,25 @@ function pad(value: number, length = 2): string {
   return String(value).padStart(length, "0");
 }
 
+function safeDate(ts: number): Date {
+  const time = Number.isFinite(ts) ? new Date(ts) : new Date();
+  return Number.isNaN(time.getTime()) ? new Date() : time;
+}
+
 /** `YYYY-MM-DD` in local time. */
 export function localDate(ts: number): string {
-  const time = new Date(ts);
+  const time = safeDate(ts);
   return `${time.getFullYear()}-${pad(time.getMonth() + 1)}-${pad(time.getDate())}`;
 }
 
 /** ISO 8601 in local time with milliseconds and the zone offset, e.g. `2026-11-18T14:03:21.123+08:00`. */
 export function localIso(ts: number): string {
-  const time = new Date(ts);
+  const time = safeDate(ts);
   const offset = -time.getTimezoneOffset();
   const sign = offset < 0 ? "-" : "+";
   const zone = `${sign}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}`;
   const clock = `${pad(time.getHours())}:${pad(time.getMinutes())}:${pad(time.getSeconds())}.${pad(time.getMilliseconds(), 3)}`;
-  return `${localDate(ts)}T${clock}${zone}`;
+  return `${localDate(time.getTime())}T${clock}${zone}`;
 }
 
 /** Formats one record as a line without the trailing newline. Never throws. */

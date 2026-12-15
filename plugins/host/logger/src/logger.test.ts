@@ -169,6 +169,9 @@ test("a record becomes one JSON line with the fixed field order", () => {
     name: "x",
     msg: "y",
   });
+  // Non-finite or out-of-range timestamps fall back cleanly instead of producing NaN-NaN-NaN (F-P3-06).
+  assert.equal(localIso(Number.NaN).includes("NaN"), false);
+  assert.equal(localIso(1e18).includes("NaN"), false);
 });
 
 test("the four argument shapes each become the documented msg and fields", async (t) => {

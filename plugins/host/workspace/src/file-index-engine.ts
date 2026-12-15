@@ -300,7 +300,7 @@ export class FileCatalog {
         if (input.kind === "quick") {
           score = scoreFile(lower, page.basenameStart[i] ?? 0, hidden, q);
         } else if (prefix) {
-          if (!path.startsWith(prefix)) continue;
+          if (process.platform === "win32" ? !lower.startsWith(foldedPrefix) : !path.startsWith(prefix)) continue;
           const relative = lower.slice(foldedPrefix.length);
           const slash = relative.lastIndexOf("/");
           score = q

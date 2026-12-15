@@ -249,11 +249,20 @@ export function createStore(options: StoreOptions): SettingsStore {
         deletedChanges = Number(res.changes);
       });
       // Mutate in-memory maps only after SQLite commits successfully.
+      const removed: Record<string, JsonValue> = {};
       for (const key of keysToDelete) {
         saved.delete(key);
+        removed[key] = null;
       }
       for (const key of [...declared.keys()]) {
-        if (key.startsWith(prefix)) declared.delete(key);
+        if (key.startsWith(prefix)) {
+          declared.delete(key);
+          removed[key] = null;
+        }
+      }
+      if (Object.keys(removed).length > 0) {
+        notifyQueue.push(removed);
+        flushNotifications();
       }
       return Math.max(keysToDelete.length, deletedChanges);
     },

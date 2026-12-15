@@ -46,7 +46,10 @@ export function createPluginCompiler(launch: Launch, timeoutMs = 60_000) {
       if (deadline <= performance.now()) return failure("Plugin compiler queue timed out");
       // Rolldown reads the process environment lazily. Do not change the Host's environment.
       const env: NodeJS.ProcessEnv = { ...process.env, RAYON_NUM_THREADS: "1", ROLLDOWN_WORKER_THREADS: "1" };
-      delete env.ELECTRON_RUN_AS_NODE;
+      // Delete case-insensitively so Windows `electron_run_as_node` variants are also scrubbed (F-P3-06).
+      for (const key of Object.keys(env)) {
+        if (key.toUpperCase() === "ELECTRON_RUN_AS_NODE") delete env[key];
+      }
       try {
         return await run(launch(env), input.data, signal, deadline);
       } catch (error) {
