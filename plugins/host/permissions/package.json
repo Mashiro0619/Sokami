@@ -8,7 +8,7 @@
     "./protocol": "./src/protocol.ts"
   },
   "dependencies": {
-    "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/cordis": "4.2.1",
     "@sokami/contracts": "workspace:*",
     "tree-sitter-bash": "0.25.1",
     "tree-sitter-powershell": "0.26.6",

@@ -38,7 +38,7 @@
     "web-tree-sitter": "0.27.2"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/cordis": "4.2.1",
     "@sokami/app-host": "workspace:*",
     "@sokami/contracts": "workspace:*",
     "@sokami/desktop-connection": "workspace:*",

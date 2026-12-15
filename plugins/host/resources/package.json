@@ -8,7 +8,7 @@
     "./protocol": "./src/protocol.ts"
   },
   "dependencies": {
-    "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/cordis": "4.2.1",
     "@silvia-odwyer/photon-node": "0.3.4",
     "@sokami/contracts": "workspace:*",
     "@sokami/text-io": "workspace:*",

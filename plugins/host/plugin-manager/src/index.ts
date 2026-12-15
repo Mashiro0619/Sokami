@@ -1,7 +1,7 @@
 // Host plugin `plugin-manager`: manages zero-build TS/TSX external plugins, dual-side HMR, and safe-mode recovery.
 
 import { isAbsolute } from "node:path";
-import type { Context } from "@deepseek-ai/cordis";
+import { Context } from "@deepseek-ai/cordis";
 import type {} from "@sokami/host-credentials";
 import type {} from "@sokami/host-platform";
 import type {} from "@sokami/host-rpc";
@@ -138,7 +138,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     logger: ctx.logger,
   });
   const service = new PluginManagerService(ctx, {
-    rootCtx: ctx.root,
+    rootCtx: ctx[Context.root],
     compile: (input) => ctx.platform.compilePlugin(input),
     logger: ctx.logger,
     pluginsDir: paths.plugins,

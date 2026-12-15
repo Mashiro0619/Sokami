@@ -9,7 +9,7 @@
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.13.0",
-    "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/cordis": "4.2.1",
     "@sokami/contracts": "workspace:*",
     "@sokami/plugin-sdk": "workspace:*",
     "@sokami/process-tree": "workspace:*",

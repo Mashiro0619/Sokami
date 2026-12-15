@@ -213,8 +213,8 @@ importers:
         version: 0.27.2
     devDependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/app-host':
         specifier: workspace:*
         version: link:../host
@@ -300,8 +300,8 @@ importers:
   apps/host:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
@@ -550,8 +550,8 @@ importers:
   plugins/desktop/artifacts:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/store':
         specifier: workspace:*
         version: link:../../../packages/store
@@ -590,8 +590,8 @@ importers:
   plugins/desktop/browser:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -648,8 +648,8 @@ importers:
   plugins/desktop/changes:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -718,8 +718,8 @@ importers:
   plugins/desktop/commands:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -743,8 +743,8 @@ importers:
   plugins/desktop/composer:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -819,8 +819,8 @@ importers:
   plugins/desktop/computer-use:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -862,8 +862,8 @@ importers:
   plugins/desktop/connection:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -884,8 +884,8 @@ importers:
   plugins/desktop/context:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -951,8 +951,8 @@ importers:
   plugins/desktop/conversation:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -1042,8 +1042,8 @@ importers:
   plugins/desktop/diagnostics:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -1136,8 +1136,8 @@ importers:
         specifier: 6.44.0
         version: 6.44.0
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@lezer/highlight':
         specifier: 1.2.5
         version: 1.2.5
@@ -1200,8 +1200,8 @@ importers:
   plugins/desktop/git:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -1255,8 +1255,8 @@ importers:
   plugins/desktop/hooks:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -1301,8 +1301,8 @@ importers:
   plugins/desktop/i18n:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -1316,8 +1316,8 @@ importers:
   plugins/desktop/logger:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -1338,8 +1338,8 @@ importers:
   plugins/desktop/mcp:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -1393,8 +1393,8 @@ importers:
   plugins/desktop/memory:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -1445,8 +1445,8 @@ importers:
   plugins/desktop/models:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -1503,8 +1503,8 @@ importers:
   plugins/desktop/native:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/store':
         specifier: workspace:*
         version: link:../../../packages/store
@@ -1512,8 +1512,8 @@ importers:
   plugins/desktop/notifications:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -1567,8 +1567,8 @@ importers:
   plugins/desktop/palette:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -1634,8 +1634,8 @@ importers:
   plugins/desktop/panel:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -1719,8 +1719,8 @@ importers:
   plugins/desktop/permissions:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -1795,8 +1795,8 @@ importers:
   plugins/desktop/plugin-manager:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -1844,8 +1844,8 @@ importers:
   plugins/desktop/projects:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -1899,8 +1899,8 @@ importers:
   plugins/desktop/remote:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -1945,8 +1945,8 @@ importers:
   plugins/desktop/search:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -2006,8 +2006,8 @@ importers:
   plugins/desktop/sessions:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -2064,8 +2064,8 @@ importers:
   plugins/desktop/settings:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -2113,8 +2113,8 @@ importers:
   plugins/desktop/shell:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -2162,8 +2162,8 @@ importers:
   plugins/desktop/skills:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -2211,8 +2211,8 @@ importers:
   plugins/desktop/slots:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -2245,8 +2245,8 @@ importers:
   plugins/desktop/subagents:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -2306,8 +2306,8 @@ importers:
   plugins/desktop/swarm:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -2370,8 +2370,8 @@ importers:
   plugins/desktop/terminal:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -2440,8 +2440,8 @@ importers:
   plugins/desktop/theme:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -2480,8 +2480,8 @@ importers:
   plugins/desktop/tools:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -2541,8 +2541,8 @@ importers:
   plugins/host/browser:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -2575,8 +2575,8 @@ importers:
   plugins/host/changes:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -2615,8 +2615,8 @@ importers:
   plugins/host/computer-use:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -2667,8 +2667,8 @@ importers:
   plugins/host/credentials:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -2680,8 +2680,8 @@ importers:
   plugins/host/diagnostics:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -2723,8 +2723,8 @@ importers:
   plugins/host/git:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -2757,8 +2757,8 @@ importers:
   plugins/host/hooks:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -2803,8 +2803,8 @@ importers:
   plugins/host/logger:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -2822,8 +2822,8 @@ importers:
   plugins/host/mcp:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@modelcontextprotocol/client':
         specifier: 2.4.0
         version: 2.4.0
@@ -2880,8 +2880,8 @@ importers:
   plugins/host/memory:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -2926,8 +2926,8 @@ importers:
   plugins/host/model-pi-ai:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@earendil-works/pi-ai':
         specifier: 1.5.2
         version: 1.5.2(@aws-sdk/credential-provider-node@3.972.97)(@smithy/signature-v4@5.7.5)(supports-color@7.2.0)(undici@7.30.2)(ws@8.23.0)(zod@4.6.7)
@@ -2947,8 +2947,8 @@ importers:
   plugins/host/models:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -2972,8 +2972,8 @@ importers:
   plugins/host/permissions:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -3018,8 +3018,8 @@ importers:
   plugins/host/platform:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -3033,8 +3033,8 @@ importers:
         specifier: 2.13.0
         version: 2.13.0(@modelcontextprotocol/server@2.4.0)(zod@4.6.7)
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -3112,8 +3112,8 @@ importers:
   plugins/host/projects:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -3131,8 +3131,8 @@ importers:
   plugins/host/prompts:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -3150,8 +3150,8 @@ importers:
   plugins/host/references:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -3172,8 +3172,8 @@ importers:
   plugins/host/remote:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -3203,8 +3203,8 @@ importers:
   plugins/host/resources:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@silvia-odwyer/photon-node':
         specifier: 0.3.4
         version: 0.3.4
@@ -3231,8 +3231,8 @@ importers:
   plugins/host/rpc:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -3246,8 +3246,8 @@ importers:
   plugins/host/sandbox:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -3274,8 +3274,8 @@ importers:
   plugins/host/search:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -3314,8 +3314,8 @@ importers:
   plugins/host/sessions:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -3360,8 +3360,8 @@ importers:
   plugins/host/settings:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -3379,8 +3379,8 @@ importers:
   plugins/host/skills:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -3425,8 +3425,8 @@ importers:
   plugins/host/storage:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -3441,8 +3441,8 @@ importers:
   plugins/host/subagents:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -3481,8 +3481,8 @@ importers:
   plugins/host/swarm:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -3524,8 +3524,8 @@ importers:
   plugins/host/terminals:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -3567,8 +3567,8 @@ importers:
   plugins/host/tool-files:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -3595,8 +3595,8 @@ importers:
   plugins/host/tool-shell:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -3629,8 +3629,8 @@ importers:
   plugins/host/tool-todo:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -3645,8 +3645,8 @@ importers:
   plugins/host/tool-web:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -3673,8 +3673,8 @@ importers:
   plugins/host/tools:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -3692,8 +3692,8 @@ importers:
   plugins/host/workspace:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
@@ -3729,8 +3729,8 @@ importers:
   profiles/desktop:
     dependencies:
       '@deepseek-ai/cordis':
-        specifier: 4.1.0
-        version: 4.1.0
+        specifier: 4.2.1
+        version: 4.2.1
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
@@ -4349,20 +4349,20 @@ packages:
   '@codemirror/view@6.44.0':
     resolution: {integrity: sha512-kAUekx35l9u64jW/NzdO054l80lz+ri+Z5ZFS+dMpMrCbG5pFiTz58twWcWghzBEInWno0SPaURNSCnHHvipnQ==}
 
-  '@deepseek-ai/cordis@4.1.0':
-    resolution: {integrity: sha512-CJrjNyBkKn1SfvBQUcgFYKFnLjS+uKrhdMsbHU60xabvi12d+xQ+IQSNlME5Z+B+4Zi6n4BDknKY94tEPeo47w==}
+  '@deepseek-ai/cordis@4.2.1':
+    resolution: {integrity: sha512-Rjk4v00CUpqyKhH9jdvK+Y8nPLQs249EiCz363d+rApBuGsPGTreV6zP3UAsS+7D2MAmwhT4S6kk20S2Pv8Irw==}
     hasBin: true
     peerDependencies:
-      '@deepseek-ai/cordis-plugin-include': ~1.1.0
-      '@deepseek-ai/cordis-plugin-loader': ~1.1.0
+      '@deepseek-ai/cordis-plugin-include': ~1.2.1
+      '@deepseek-ai/cordis-plugin-loader': ~1.2.1
     peerDependenciesMeta:
       '@deepseek-ai/cordis-plugin-include':
         optional: true
       '@deepseek-ai/cordis-plugin-loader':
         optional: true
 
-  '@deepseek-ai/cosmokit@1.9.0':
-    resolution: {integrity: sha512-5O1S53mZiJyZYcvxxD0Qv1EY7qFPSxbGyD8CbVK6gw7W9FvcXZj2YIX1ZkOqyQQ3Xt2rFkZDHJv0+V3Zmmp8CA==}
+  '@deepseek-ai/cosmokit@1.10.1':
+    resolution: {integrity: sha512-Bt+qKeTm3T+07KAgycJ4CovtSOBeb3XVxqDGa6tKj/UR7qaw2qFeXvGEzdfziQ2pBNSEO21myoREMI6Yy4XyxA==}
 
   '@dotenvx/dotenvx@1.75.1':
     resolution: {integrity: sha512-/BITOC9dmS/edY2zQwZNicQ059O6RKabtQfyEafV0nGtfYRNHYy1DIPiYVcov40+tob9hfmBnbR963dS+EQ1DQ==}
@@ -9139,12 +9139,12 @@ snapshots:
       style-mod: 4.1.5
       w3c-keyname: 2.2.8
 
-  '@deepseek-ai/cordis@4.1.0':
+  '@deepseek-ai/cordis@4.2.1':
     dependencies:
-      '@deepseek-ai/cosmokit': 1.9.0
+      '@deepseek-ai/cosmokit': 1.10.1
       '@standard-schema/spec': 1.1.0
 
-  '@deepseek-ai/cosmokit@1.9.0': {}
+  '@deepseek-ai/cosmokit@1.10.1': {}
 
   '@dotenvx/dotenvx@1.75.1':
     dependencies:

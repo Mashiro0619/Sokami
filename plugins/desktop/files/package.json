@@ -20,7 +20,7 @@
     "@codemirror/search": "6.7.3",
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.44.0",
-    "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/cordis": "4.2.1",
     "@lezer/highlight": "1.2.5",
     "@sokami/contracts": "workspace:*",
     "@sokami/rpc": "workspace:*",

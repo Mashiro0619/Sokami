@@ -7,7 +7,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/cordis": "4.2.1",
     "@sokami/store": "workspace:*",
     "@sokami/ui-desktop": "workspace:*",
     "lucide-react": "1.73.0",

@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import type { Context } from "@deepseek-ai/cordis";
+import { Context } from "@deepseek-ai/cordis";
 import { PROTOCOL_VERSION, SokamiError } from "@sokami/contracts";
 import type { StartFailure } from "@sokami/host-platform/protocol";
 import { defineProfile, entry, type ProfileEntry } from "@sokami/profile-desktop";
@@ -538,4 +538,27 @@ test("F-P1-02: host shutdown disposes platform scheduler and avoids false 'platf
   await new Promise((r) => setTimeout(r, 20));
   const falseClosedErr = h.lines().filter((line) => line.includes("platform connection closed"));
   assert.deepEqual(falseClosedErr, [], "expected clean shutdown not to log 'platform connection closed'");
+});
+
+test("F-P1-03: Cordis 4.2.1 isolates throwing event listeners via AggregateError and exposes Context.root symbol", () => {
+  const ctx = new Context();
+  const child = ctx.extend();
+  assert.equal(child[Context.root], ctx, "child context must expose root via Context.root symbol");
+
+  const calls: string[] = [];
+  const on = ctx.on.bind(ctx) as (name: string, listener: () => void) => () => void;
+  const emit = ctx.emit.bind(ctx) as (name: string) => void;
+  on("test/fanout", () => {
+    calls.push("first");
+    throw new Error("bad-external-plugin");
+  });
+  on("test/fanout", () => {
+    calls.push("second");
+  });
+
+  assert.throws(
+    () => emit("test/fanout"),
+    (err: unknown) => err instanceof AggregateError && err.errors.length === 1,
+  );
+  assert.deepEqual(calls, ["first", "second"], "subsequent listeners must still run when an earlier listener throws");
 });

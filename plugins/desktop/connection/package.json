@@ -7,7 +7,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/cordis": "4.2.1",
     "@sokami/contracts": "workspace:*",
     "@sokami/rpc": "workspace:*",
     "@sokami/store": "workspace:*"
