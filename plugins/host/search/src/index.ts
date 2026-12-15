@@ -156,6 +156,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     apply(inner: Context) {
       inner.tools.registerDynamicProvider(service.createDynamicToolProvider());
       inner.tools.registerOutputIndexer({
+        isAvailable: (sessionId) => service.isOutputIndexingAvailable(sessionId),
         describeOutput: (text) => buildStatisticalShapeDigest(text, 512),
         hasLostBet: (sessionId, toolKey) => service.hasLostBet(sessionId, toolKey),
         markLostBet: (sessionId, toolKey) => service.markLostBet(sessionId, toolKey),

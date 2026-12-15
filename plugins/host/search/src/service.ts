@@ -1127,6 +1127,16 @@ export class SearchService extends Service {
   }
 
   /** Dynamic tool provider exposing `session_search` and `tool_output_search` when `search.modelToolEnabled` is true. */
+  /** Returns true only when `tool_output_search` is enabled and the FTS5 index is healthy for this session (F-P1-34). */
+  isOutputIndexingAvailable(sessionId?: SessionId): boolean {
+    if (this.disposed || this.unavailable) return false;
+    if (this.deps.getSettings()?.get(SearchSettingsKey.modelToolEnabled) === false) return false;
+    if (sessionId !== undefined && (this.hidden.has(sessionId) || this.outputs.get(sessionId)?.failed === true)) {
+      return false;
+    }
+    return true;
+  }
+
   createDynamicToolProvider(): DynamicToolProvider {
     const tool: ToolDefinition = {
       name: "session_search",

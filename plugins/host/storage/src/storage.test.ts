@@ -10,6 +10,7 @@ import { Context, Service } from "@deepseek-ai/cordis";
 import { SokamiError } from "@sokami/contracts";
 import { BUSY_TIMEOUT_MS, STORAGE_SCHEMA_VERSION } from "./database.ts";
 import { apply, inject, type Migration, name, StorageErrorCode, type StorageService } from "./index.ts";
+import { StorageService as StorageServiceImpl } from "./service.ts";
 
 class FakePlatform extends Service {
   private readonly data: string;
@@ -531,4 +532,42 @@ test("purgeExternalPlugin drops ext_<safeId>__* objects case-insensitively witho
   assert.equal(version(storage, "ext.my-ext"), undefined);
   assert.notEqual(version(storage, "ext.my-ext-pro"), undefined);
   assert.notEqual(version(storage, "sessions"), undefined);
+});
+
+test("F-P1-11: StorageService.transaction poisons connection if COMMIT and ROLLBACK both fail, preventing zombie isTransaction", () => {
+  let txOpen = false;
+  const fakeDb = {
+    get isTransaction() {
+      return txOpen;
+    },
+    exec(sql: string) {
+      if (sql === "BEGIN IMMEDIATE") {
+        txOpen = true;
+        return;
+      }
+      if (sql === "COMMIT") {
+        throw new Error("SQLITE_FULL: database or disk is full");
+      }
+      if (sql === "ROLLBACK") {
+        throw new Error("SQLITE_IOERR: rollback I/O failure");
+      }
+    },
+    prepare() {
+      throw new Error("unused");
+    },
+  } as unknown as DatabaseSync;
+
+  const ctx = new Context();
+  const storage = new StorageServiceImpl(ctx, fakeDb, () => 1);
+  assert.equal(storage.isPoisoned, false);
+
+  assert.throws(
+    () =>
+      storage.transaction(() => {
+        return "written";
+      }),
+    (err) => err instanceof AggregateError && err.message.includes("poisoned"),
+  );
+  assert.equal(storage.isPoisoned, true);
+  assert.throws(() => storage.transaction(() => 1), /database connection is poisoned/);
 });

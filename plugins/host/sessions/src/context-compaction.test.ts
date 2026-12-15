@@ -22,8 +22,9 @@ import type {
 } from "@sokami/host-models/protocol";
 import * as promptsPlugin from "@sokami/host-prompts";
 import * as storagePlugin from "@sokami/host-storage";
-import { transcriptBatches } from "./compaction.ts";
+import { resolveSafeFirstKeptSeq, transcriptBatches } from "./compaction.ts";
 import { estimateProjectedInput, estimateTextTokens, inspectSessionContext } from "./context-inspector.ts";
+import type { SessionEvent } from "./events.ts";
 import * as sessionsPlugin from "./index.ts";
 import { TurnErrorCode } from "./protocol.ts";
 import { recoverTurns } from "./recover-turns.ts";
@@ -452,6 +453,13 @@ test("first dispatch checks the pending user input against anchored usage and on
   const compact = log.find((e) => e.type === "compaction.completed");
   assert.ok(compact?.type === "compaction.completed" && compact.body.status === "completed");
   assert.ok(compact.body.firstKeptSeq <= (log.find((e) => e.turnId === turnId)?.seq ?? 0));
+  // F-P1-10: preflight compaction MUST be persisted strictly BEFORE `step.started` of the new turn!
+  const turn2Step = log.find((e) => e.type === "step.started" && e.turnId === turnId);
+  assert.ok(turn2Step !== undefined);
+  assert.ok(
+    compact.seq < turn2Step.seq,
+    `F-P1-10: compaction.completed (seq=${compact.seq}) must precede step.started (seq=${turn2Step.seq})`,
+  );
 });
 
 test("an unsuccessful first-step threshold summary keeps the current request intact", async (t) => {
@@ -780,4 +788,162 @@ test("remote inspectContext redacts host drive/UNC/POSIX paths while preserving 
   assert.ok(!assistantPreview.includes("10.0.0.5"), assistantPreview);
   assert.ok(!assistantPreview.includes("/Users/alice"), assistantPreview);
   assert.ok(!assistantPreview.includes("/home/bob"), assistantPreview);
+});
+
+test("F-P1-12: resolveSafeFirstKeptSeq preserves recent turns on multi-turn threshold/manual compaction and splits oversized single turns on overflow", () => {
+  const t1 = newId("trn", 1);
+  const t2 = newId("trn", 2);
+  const t3 = newId("trn", 3);
+  const stp1 = newId("stp", 1);
+  const stp2 = newId("stp", 2);
+  const stepBody = {
+    itemId: newId("itm", 1),
+    stepId: stp1,
+    promptVersion: 1,
+    date: "2026-12-15",
+    os: "win32",
+    project: null,
+    provider: { id: newId("mpr"), name: "P", protocol: "openai-completions" as const, baseUrl: "http://local" },
+    model: { id: newId("mdl"), modelId: "m", name: "M" },
+    reasoning: "off" as const,
+    maxOutputTokens: 1024,
+  };
+  const multiTurnEvents: SessionEvent[] = [
+    { seq: 1, type: "turn.started" as const, turnId: t1, createdAt: 1, body: {} },
+    {
+      seq: 2,
+      type: "user.message" as const,
+      turnId: t1,
+      createdAt: 2,
+      body: { itemId: newId("itm"), text: "A".repeat(4000) },
+    },
+    { seq: 3, type: "step.started" as const, turnId: t1, createdAt: 3, body: stepBody },
+    {
+      seq: 4,
+      type: "assistant.message" as const,
+      turnId: t1,
+      createdAt: 4,
+      body: {
+        itemId: newId("itm"),
+        stepId: stp1,
+        output: { blocks: [{ type: "text" as const, text: "B".repeat(4000) }], outcome: "completed" as const },
+      },
+    },
+    { seq: 5, type: "turn.completed" as const, turnId: t1, createdAt: 5, body: { status: "completed" as const } },
+    { seq: 6, type: "turn.started" as const, turnId: t2, createdAt: 6, body: {} },
+    {
+      seq: 7,
+      type: "user.message" as const,
+      turnId: t2,
+      createdAt: 7,
+      body: { itemId: newId("itm"), text: "C".repeat(4000) },
+    },
+    { seq: 8, type: "step.started" as const, turnId: t2, createdAt: 8, body: stepBody },
+    {
+      seq: 9,
+      type: "assistant.message" as const,
+      turnId: t2,
+      createdAt: 9,
+      body: {
+        itemId: newId("itm"),
+        stepId: stp1,
+        output: { blocks: [{ type: "text" as const, text: "D".repeat(4000) }], outcome: "completed" as const },
+      },
+    },
+    { seq: 10, type: "turn.completed" as const, turnId: t2, createdAt: 10, body: { status: "completed" as const } },
+    { seq: 11, type: "turn.started" as const, turnId: t3, createdAt: 11, body: {} },
+    {
+      seq: 12,
+      type: "user.message" as const,
+      turnId: t3,
+      createdAt: 12,
+      body: { itemId: newId("itm"), text: "Recent question" },
+    },
+    { seq: 13, type: "step.started" as const, turnId: t3, createdAt: 13, body: stepBody },
+    {
+      seq: 14,
+      type: "assistant.message" as const,
+      turnId: t3,
+      createdAt: 14,
+      body: {
+        itemId: newId("itm"),
+        stepId: stp1,
+        output: { blocks: [{ type: "text" as const, text: "Recent answer" }], outcome: "completed" as const },
+      },
+    },
+    { seq: 15, type: "turn.completed" as const, turnId: t3, createdAt: 15, body: { status: "completed" as const } },
+  ];
+
+  // Multi-turn threshold/manual compaction keeps recent tail turn(s) verbatim instead of wiping firstKeptSeq = 16!
+  const thresholdCut = resolveSafeFirstKeptSeq(multiTurnEvents, { trigger: "threshold" }, 100_000);
+  assert.ok(
+    thresholdCut.firstKeptSeq <= 11,
+    `expected recent tail preserved (<= 11), got ${thresholdCut.firstKeptSeq}`,
+  );
+  assert.ok(thresholdCut.eventsToSummarize.length > 0);
+
+  // Oversized single turn on overflow splits cleanly at an interior step.started boundary (never splitting toolCall/toolResult)!
+  const singleTurnEvents: SessionEvent[] = [
+    { seq: 1, type: "turn.started" as const, turnId: t1, createdAt: 1, body: {} },
+    {
+      seq: 2,
+      type: "user.message" as const,
+      turnId: t1,
+      createdAt: 2,
+      body: { itemId: newId("itm"), text: "Investigate huge repo" },
+    },
+    { seq: 3, type: "step.started" as const, turnId: t1, createdAt: 3, body: stepBody },
+    {
+      seq: 4,
+      type: "assistant.message" as const,
+      turnId: t1,
+      createdAt: 4,
+      body: {
+        itemId: newId("itm"),
+        stepId: stp1,
+        output: {
+          blocks: [{ type: "toolCall" as const, id: "call_1", name: "read", arguments: { path: "big.ts" } }],
+          outcome: "completed" as const,
+        },
+      },
+    },
+    {
+      seq: 5,
+      type: "tool.result" as const,
+      turnId: t1,
+      createdAt: 5,
+      body: {
+        itemId: newId("itm"),
+        stepId: stp1,
+        callId: "call_1",
+        toolName: "read",
+        content: [{ type: "text" as const, text: "X".repeat(30_000) }],
+        isError: false,
+        durationMs: 5,
+        outcome: "completed" as const,
+      },
+    },
+    { seq: 6, type: "step.started" as const, turnId: t1, createdAt: 6, body: { ...stepBody, stepId: stp2 } },
+    {
+      seq: 7,
+      type: "assistant.message" as const,
+      turnId: t1,
+      createdAt: 7,
+      body: {
+        itemId: newId("itm"),
+        stepId: stp2,
+        output: { blocks: [{ type: "text" as const, text: "Working on step 2" }], outcome: "completed" as const },
+      },
+    },
+  ];
+  const overflowCut = resolveSafeFirstKeptSeq(singleTurnEvents, { trigger: "overflow", activeTurnId: t1 }, 10_000);
+  assert.equal(
+    overflowCut.firstKeptSeq,
+    6,
+    "overflow on oversized single turn must cut at safe interior step.started boundary",
+  );
+  assert.ok(
+    overflowCut.eventsToSummarize.some((e) => e.seq === 5),
+    "prior tool batch must be included in summary prefix",
+  );
 });

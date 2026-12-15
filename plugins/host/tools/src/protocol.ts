@@ -143,6 +143,11 @@ export interface ToolDefinition {
    * skips head/tail truncation and avoids re-offloading paginated output into nested `res_...` blobs.
    */
   selfManagedOutputBudget?: boolean;
+  /**
+   * Optional per-tool execution timeout in milliseconds (`0` disables the uniform fallback timeout for
+   * interactive / self-timed tools such as `shell`, `shell_wait`, `wait_agents`, `ask_user`, `exit_plan_mode`).
+   */
+  timeoutMs?: number;
   /** Optional target extractor invoked before execution for permission/plan checks. */
   describeTarget?(args: JsonObject, cwd: string, sessionId?: SessionId): ToolTargetDescriptor;
   execute(args: JsonObject, ctx: ToolExecutionContext): Promise<ToolResult>;
@@ -206,6 +211,8 @@ export type ToolErrorCode = (typeof ToolErrorCode)[keyof typeof ToolErrorCode];
 
 /** Optional lossless FTS5 tool-output indexer registered by `@sokami/host-search`. */
 export interface ToolOutputIndexer {
+  /** Returns `false` when search indexing or `tool_output_search` is disabled/unavailable (F-P1-34). */
+  isAvailable?(sessionId: SessionId): boolean;
   describeOutput(text: string): string | null;
   hasLostBet(sessionId: SessionId, toolKey: string): boolean;
   markLostBet(sessionId: SessionId, toolKey: string): void;
@@ -219,5 +226,7 @@ export const ToolLimits = {
   defaultMaxOutputLines: 500,
   /** Maximum concurrent `shared` tools executing simultaneously within one step. */
   maxConcurrentShared: 8,
+  /** Uniform fallback execution timeout for tools that do not manage their own timeout (5 minutes, F-P1-13). */
+  defaultExecutionTimeoutMs: 5 * 60 * 1000,
 } as const;
 export type ToolLimits = typeof ToolLimits;

@@ -20,6 +20,7 @@ import {
   type ToolExecutionContext,
   type ToolGuard,
   type ToolHookContextEntry,
+  ToolLimits,
   type ToolOutputIndexer,
   type ToolPostExecuteHook,
   type ToolPreExecuteHook,
@@ -28,6 +29,15 @@ import {
   type ToolScopeContext,
   type ToolTargetDescriptor,
 } from "./protocol.ts";
+
+/** Built-in interactive or self-timed tools that manage their own waiting / cancellation lifecycle. */
+const SELF_TIMED_TOOLS: ReadonlySet<string> = new Set([
+  "shell",
+  "shell_wait",
+  "wait_agents",
+  "ask_user",
+  "exit_plan_mode",
+]);
 
 /** `ctx.tools`: shared tool registry and execution pipeline consumed by `sessions` and tool-providing plugins. */
 export class ToolService extends Service {
@@ -39,10 +49,18 @@ export class ToolService extends Service {
   private readonly postHooks: ToolPostExecuteHook[] = [];
   private resources: Pick<ResourceService, "createFromBuffer" | "getBlobPath"> | undefined;
   private outputIndexer: ToolOutputIndexer | undefined;
+  private defaultExecutionTimeoutMs: number = ToolLimits.defaultExecutionTimeoutMs;
 
-  constructor(ctx: Context, resources?: Pick<ResourceService, "createFromBuffer" | "getBlobPath">) {
+  constructor(
+    ctx: Context,
+    resources?: Pick<ResourceService, "createFromBuffer" | "getBlobPath">,
+    options?: { readonly defaultExecutionTimeoutMs?: number },
+  ) {
     super(ctx, "tools");
     this.resources = resources;
+    if (options?.defaultExecutionTimeoutMs !== undefined) {
+      this.defaultExecutionTimeoutMs = Math.max(0, options.defaultExecutionTimeoutMs);
+    }
   }
 
   /** Attaches or clears the optional resource store used for offloading oversized tool outputs. */
@@ -349,13 +367,51 @@ export class ToolService extends Service {
 
     if (execCtx.signal.aborted) return cancelledResult();
 
+    const effectiveTimeoutMs =
+      tool.timeoutMs !== undefined
+        ? Math.max(0, tool.timeoutMs)
+        : SELF_TIMED_TOOLS.has(name)
+          ? 0
+          : this.defaultExecutionTimeoutMs;
+
     let rawResult: ToolResult;
-    try {
-      rawResult = await tool.execute(effectiveArgs, execCtx);
-    } catch (error) {
-      rawResult = execCtx.signal.aborted
-        ? fail("Tool execution was stopped.", "interrupted", false, false)
-        : fail(`Tool "${name}" failed: ${errorText(error)}`, "error", false, false);
+    if (effectiveTimeoutMs > 0) {
+      const timeoutController = new AbortController();
+      let timedOut = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeoutPromise = new Promise<ToolResult>((resolve) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          timeoutController.abort(new Error(`Tool "${name}" timed out after ${effectiveTimeoutMs}ms`));
+          resolve(fail(`Tool "${name}" timed out after ${effectiveTimeoutMs}ms.`, "error", false, false));
+        }, effectiveTimeoutMs);
+        timer.unref?.();
+      });
+      const combinedSignal = AbortSignal.any([execCtx.signal, timeoutController.signal]);
+      const timedCtx: ToolExecutionContext = { ...execCtx, signal: combinedSignal };
+      try {
+        const execPromise = Promise.resolve()
+          .then(() => tool.execute(effectiveArgs, timedCtx))
+          .catch((error: unknown) => {
+            if (timedOut) {
+              return fail(`Tool "${name}" timed out after ${effectiveTimeoutMs}ms.`, "error", false, false);
+            }
+            return execCtx.signal.aborted
+              ? fail("Tool execution was stopped.", "interrupted", false, false)
+              : fail(`Tool "${name}" failed: ${errorText(error)}`, "error", false, false);
+          });
+        rawResult = await Promise.race([execPromise, timeoutPromise]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    } else {
+      try {
+        rawResult = await tool.execute(effectiveArgs, execCtx);
+      } catch (error) {
+        rawResult = execCtx.signal.aborted
+          ? fail("Tool execution was stopped.", "interrupted", false, false)
+          : fail(`Tool "${name}" failed: ${errorText(error)}`, "error", false, false);
+      }
     }
 
     for (const hook of [...this.postHooks]) {

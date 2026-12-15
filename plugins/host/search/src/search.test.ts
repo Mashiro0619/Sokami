@@ -12,7 +12,7 @@ import type { SessionSummary } from "@sokami/host-sessions/protocol";
 import { fetchOpenAiEmbeddings } from "./embeddings.ts";
 import { sessionMessagesSchema } from "./index.ts";
 import { SearchIndexDb } from "./index-db.ts";
-import { SEARCH_HIGHLIGHT_CLOSE, SEARCH_HIGHLIGHT_OPEN } from "./protocol.ts";
+import { SEARCH_HIGHLIGHT_CLOSE, SEARCH_HIGHLIGHT_OPEN, SearchSettingsKey } from "./protocol.ts";
 import { SearchService } from "./service.ts";
 import {
   buildCjkBigrams,
@@ -1620,6 +1620,35 @@ describe("host-search", () => {
       } finally {
         service.dispose();
       }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("F-P1-34: isOutputIndexingAvailable gates outputIndexer off when modelToolEnabled is false or disposed", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sokami-search-f-p1-34-"));
+    try {
+      let enabled = true;
+      const service = new SearchService(new Context(), {
+        dbPath: join(dir, "search-index.db"),
+        getSessions: () => undefined,
+        getSettings: () =>
+          ({
+            get: (key: string) => (key === SearchSettingsKey.modelToolEnabled ? enabled : undefined),
+          }) as never,
+        warn: () => {},
+      });
+      try {
+        const ses = newId("ses", 34);
+        assert.equal(service.isOutputIndexingAvailable(ses), true);
+        enabled = false;
+        assert.equal(service.isOutputIndexingAvailable(ses), false);
+        enabled = true;
+        assert.equal(service.isOutputIndexingAvailable(ses), true);
+      } finally {
+        service.dispose();
+      }
+      assert.equal(service.isOutputIndexingAvailable(), false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

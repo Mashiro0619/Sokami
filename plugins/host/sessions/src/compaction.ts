@@ -352,15 +352,27 @@ function findLastTurnId(events: readonly SessionEvent[]) {
   return null;
 }
 
+/** Target recent tail token budget kept verbatim on multi-turn `threshold`/`manual` compaction (F-P1-12, Pi parity). */
+export const KEEP_RECENT_COMPACTION_TOKENS = 20_000;
+
 /**
- * Picks a safe `firstKeptSeq` boundary:
- * - On `overflow` during an active turn, keeps the active turn's `user.message` (when earlier history exists to
- *   summarize) so retrying the step still sees the user's current question!
- * - Otherwise summarizes through `lastSeq` (`firstKeptSeq = lastSeq + 1`).
+ * Picks a safe `firstKeptSeq` boundary (F-P1-12):
+ * - If caller supplied explicit `firstKeptSeq`, honors it verbatim.
+ * - On `overflow` during an active turn:
+ *   1. Keeps the active turn's `user.message` when earlier active-window history exists AND the active turn itself
+ *      fits comfortably below context capacity (so Turn 2 Step 1 overflow compacts Turn 1 and preserves Turn 2 verbatim).
+ *   2. Otherwise (oversized single active turn, or 2nd overflow retry after older turns were already compacted),
+ *      splits safely inside the active turn at a `step.started` boundary (never separating `tool.call` from
+ *      `tool.result`), or summarizes the full overflowing turn if no safe interior boundary fits.
+ * - On `threshold` / `manual` compaction:
+ *   Preserves a recent tail of completed turns (up to `min(20_000, 20% of contextWindow)` tokens) when multiple
+ *   turns exist in the active window and meaningful older history remains to compact; otherwise compacts through
+ *   `lastSeq` (`firstKeptSeq = lastSeq + 1`).
  */
-function resolveSafeFirstKeptSeq(
+export function resolveSafeFirstKeptSeq(
   events: readonly SessionEvent[],
-  input: RunCompactionInput,
+  input: Pick<RunCompactionInput, "trigger" | "activeTurnId" | "firstKeptSeq">,
+  contextWindow?: number,
 ): { firstKeptSeq: number; eventsToSummarize: readonly SessionEvent[] } {
   const lastSeq = events.at(-1)?.seq ?? 0;
   if (input.firstKeptSeq !== undefined) {
@@ -370,16 +382,80 @@ function resolveSafeFirstKeptSeq(
       eventsToSummarize: events.filter((e) => e.seq < firstKept),
     };
   }
+
+  const windowFloor = activeWindowBoundarySeq(events);
+  const activeEvents = projectActiveEvents(events).filter((e) => e.seq > windowFloor);
+  const effectiveWindow = contextWindow ?? 128_000;
+  const estimateSliceTokens = (slice: readonly SessionEvent[]): number =>
+    historyMessages(slice).reduce((acc, m) => acc + estimateMessageTokens(m), 0);
+
   if (input.trigger === "overflow" && input.activeTurnId !== undefined) {
-    const firstUserOfTurn = events.find((e) => e.type === "user.message" && e.turnId === input.activeTurnId);
+    const firstUserOfTurn = activeEvents.find((e) => e.type === "user.message" && e.turnId === input.activeTurnId);
     if (firstUserOfTurn !== undefined) {
       const priorEvents = events.filter((e) => e.seq < firstUserOfTurn.seq);
-      // Only keep the active turn's user message when there IS prior history before it to compact!
-      if (historyMessages(priorEvents).length > 0) {
+      const activeWindowPrior = activeEvents.filter((e) => e.seq < firstUserOfTurn.seq);
+      const activeTurnEvents = activeEvents.filter((e) => e.seq >= firstUserOfTurn.seq);
+      const activeTurnSteps = activeTurnEvents.filter((e) => e.type === "step.started");
+      const activeTurnTokens = estimateSliceTokens(activeTurnEvents);
+      // Keep the entire active turn when prior turns exist AND the active turn itself isn't the overflow cause.
+      if (
+        historyMessages(activeWindowPrior).length > 0 &&
+        (activeTurnSteps.length <= 1 || activeTurnTokens < effectiveWindow * 0.65)
+      ) {
         return { firstKeptSeq: firstUserOfTurn.seq, eventsToSummarize: priorEvents };
+      }
+      // Oversized single turn (or 2nd overflow after prior turns were already compacted):
+      // Split at a safe interior `step.started` boundary (strictly after completed tool batches) when one fits!
+      if (activeTurnSteps.length >= 2) {
+        const keepBudget = Math.min(KEEP_RECENT_COMPACTION_TOKENS, Math.floor(effectiveWindow * 0.25));
+        // Scan candidate boundaries from earliest interior step (index 1) toward the latest step.
+        // Pick the earliest boundary whose kept tail fits within `keepBudget` while summarizing non-empty prefix.
+        for (let i = 1; i < activeTurnSteps.length; i += 1) {
+          const boundaryStep = activeTurnSteps[i];
+          if (boundaryStep === undefined) continue;
+          const prefix = events.filter((e) => e.seq < boundaryStep.seq);
+          const kept = activeEvents.filter((e) => e.seq >= boundaryStep.seq);
+          if (historyMessages(prefix).length === 0) continue;
+          // Only keep interior tail if it actually contains meaningful remaining messages AND fits the keep budget.
+          const keptMsgs = historyMessages(kept);
+          const keptTokens = keptMsgs.reduce((acc, m) => acc + estimateMessageTokens(m), 0);
+          if (keptMsgs.length > 0 && keptTokens <= keepBudget) {
+            return { firstKeptSeq: boundaryStep.seq, eventsToSummarize: prefix };
+          }
+        }
+      }
+      // If no interior tail fits safely within budget, compact the full overflowing turn so retry succeeds cleanly.
+      return { firstKeptSeq: lastSeq + 1, eventsToSummarize: events };
+    }
+  }
+
+  if (input.trigger === "threshold" || input.trigger === "manual") {
+    const keepBudget = Math.min(KEEP_RECENT_COMPACTION_TOKENS, Math.floor(effectiveWindow * 0.2));
+    // Collect safe turn-start boundaries (each `turn.started` after the first turn in the active window).
+    const turnStarts = activeEvents.filter((e) => e.type === "turn.started");
+    if (turnStarts.length >= 2 && keepBudget > 0) {
+      let bestBoundary: number | undefined;
+      for (let i = turnStarts.length - 1; i >= 1; i -= 1) {
+        const candidate = turnStarts[i];
+        if (candidate === undefined) continue;
+        const prefix = events.filter((e) => e.seq < candidate.seq);
+        const kept = activeEvents.filter((e) => e.seq >= candidate.seq);
+        const prefixTokens = estimateSliceTokens(activeEvents.filter((e) => e.seq < candidate.seq));
+        const keptTokens = estimateSliceTokens(kept);
+        if (keptTokens > keepBudget) break;
+        if (historyMessages(prefix).length > 0 && prefixTokens >= keptTokens) {
+          bestBoundary = candidate.seq;
+        }
+      }
+      if (bestBoundary !== undefined) {
+        return {
+          firstKeptSeq: bestBoundary,
+          eventsToSummarize: events.filter((e) => e.seq < bestBoundary),
+        };
       }
     }
   }
+
   return { firstKeptSeq: lastSeq + 1, eventsToSummarize: events };
 }
 
@@ -513,7 +589,7 @@ export async function runSessionCompaction(
     return finalEntry;
   }
 
-  const { firstKeptSeq, eventsToSummarize } = resolveSafeFirstKeptSeq(events, input);
+  const { firstKeptSeq, eventsToSummarize } = resolveSafeFirstKeptSeq(events, input, targetModel.contextWindow);
   const baseHydration = deps.resolveBlobPath === undefined ? undefined : { resolveBlobPath: deps.resolveBlobPath };
   const rawProjection = historyProjection(eventsToSummarize, undefined, baseHydration);
   const rawHistory = rawProjection.messages;

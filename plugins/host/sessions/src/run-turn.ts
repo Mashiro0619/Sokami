@@ -236,6 +236,8 @@ export interface TurnRunnerOptions {
   project(summary: SummaryState): { name: string; path: string } | null;
   summaryOf(summary: SummaryState): SessionSummary;
   now(): number;
+  /** Hard upper bound on model steps within a single turn before stopping cleanly (default 200, F-P1-13). */
+  maxStepsPerTurn?: number;
   /** The operating system as the system prompt names it. */
   os(): string;
   /** Optional callback reading whether opt-in adaptive idle cache warming is enabled (`false` by default). */
@@ -1362,6 +1364,119 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       lockedPrompt,
       { text, attachments, snapshots: sessionSnapshots, extra: extraContexts },
     );
+    const cacheKey = resolveSessionCacheKey(sessionId, store);
+    const previousEnd =
+      retryOf === undefined ? activeEvents.findLast((event) => event.type === "turn.completed") : undefined;
+    const preflightFirstKeptSeq =
+      previousEnd !== undefined && previousEnd.seq > boundarySeqForTools ? previousEnd.seq + 1 : undefined;
+    const preflightCfg = options.getCompactionConfig?.() ?? { enabled: true, threshold: 0.8 };
+    const resolveBlobPathSync = resources !== undefined ? (id: ResourceId) => resources.getBlobPath(id) : undefined;
+
+    // F-P1-10: Detect first-step preflight compaction BEFORE committing `step.started` so `compaction.completed`
+    // is ALWAYS persisted at `seq < step.started.seq`, keeping exact `seq < s` request replay invariant intact!
+    let deferFirstStepForPreflight = false;
+    if (preflightFirstKeptSeq !== undefined && preflightCfg.enabled && model.contextWindow !== undefined) {
+      let synthSeq = (events.at(-1)?.seq ?? 0) + 1;
+      const synthEvents: SessionEvent[] = [...events];
+      if (initialSnapshot !== undefined) {
+        synthEvents.push({
+          seq: synthSeq++,
+          type: "system.snapshot",
+          turnId: null,
+          createdAt: time,
+          body: initialSnapshot,
+        });
+      }
+      for (const ctxEntry of initialContextEntries) {
+        synthEvents.push({
+          seq: synthSeq++,
+          type: "context.message",
+          turnId: null,
+          createdAt: time,
+          body: { itemId: newId("itm", time), source: ctxEntry.source, text: ctxEntry.text },
+        });
+      }
+      synthEvents.push({
+        seq: synthSeq++,
+        type: "turn.started",
+        turnId,
+        createdAt: time,
+        body: retryOf === undefined ? {} : { retryOf },
+      });
+      for (const snap of sessionSnapshots) {
+        synthEvents.push({
+          seq: synthSeq++,
+          type: "context.message",
+          turnId,
+          createdAt: time,
+          body: { itemId: newId("itm", time), source: "session-reference", text: snap },
+        });
+      }
+      for (const extra of extraContexts) {
+        synthEvents.push({
+          seq: synthSeq++,
+          type: "context.message",
+          turnId,
+          createdAt: time,
+          body: { itemId: newId("itm", time), source: extra.source, text: extra.text },
+        });
+      }
+      if (text !== undefined) {
+        synthEvents.push({
+          seq: synthSeq++,
+          type: "user.message",
+          turnId,
+          createdAt: time,
+          body: {
+            itemId: userItemId,
+            text,
+            ...(attachments !== undefined && attachments.length > 0 ? { attachments } : {}),
+            ...(delivery === undefined ? {} : { delivery }),
+            ...(actor === undefined ? {} : { actor }),
+          },
+        });
+      }
+      if (needDeclare) {
+        synthEvents.push({
+          seq: synthSeq++,
+          type: "tools.declared",
+          turnId,
+          createdAt: time,
+          body: { tools: declaredTools },
+        });
+      }
+      const hydrationSync = resolveBlobPathSync === undefined ? undefined : { resolveBlobPath: resolveBlobPathSync };
+      const projected = historyProjection(synthEvents, retryOf, hydrationSync);
+      const req = stepRequest(
+        step,
+        projected.messages,
+        declaredTools.length > 0 ? declaredTools : undefined,
+        lockedPrompt,
+        cacheKey,
+        lockedSystemParts,
+        projected.toolTimeline,
+      );
+      const nativeTimeline = nativeToolTimeline(models, req.modelId, req.protocol);
+      let estimate = estimateProjectedInput(req, nativeTimeline);
+      const anchored = estimateAnchoredInput(synthEvents, resolveBlobPathSync);
+      if (anchored !== undefined) estimate = anchored;
+      else if (estimate >= model.contextWindow) {
+        const { usage } = inspectSessionContext({
+          nativeTimeline,
+          events: synthEvents,
+          contextWindow: model.contextWindow,
+          currentSystemPrompt: req.system,
+          currentSystemRevision: null,
+          currentTools: req.tools ?? [],
+          ...(resolveBlobPathSync ? { resolveBlobPath: resolveBlobPathSync } : {}),
+        });
+        if (usage.anchored) estimate = usage.totalTokens;
+      }
+      if (estimate >= model.contextWindow * preflightCfg.threshold) {
+        deferFirstStepForPreflight = true;
+      }
+    }
+
     const appendTurnStart = (
       append: Parameters<SessionStore["write"]>[2] extends (a: infer A) => unknown ? A : never,
     ) => {
@@ -1409,7 +1524,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       if (needDeclare) {
         append({ type: "tools.declared", turnId, body: { tools: declaredTools } });
       }
-      const stepEvt = append({ type: "step.started", turnId, body: step });
+      const stepEvt = deferFirstStepForPreflight ? undefined : append({ type: "step.started", turnId, body: step });
       if ("onTurnPersist" in input) input.onTurnPersist?.(turnId);
       return { started, user, step: stepEvt };
     };
@@ -1425,7 +1540,9 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     const saved = written.result;
 
     const turn = startedTurn(saved.started);
-    const item = startedAssistantItem(saved.step);
+    const item = startedAssistantItem(
+      saved.step ?? { seq: 0, type: "step.started", turnId, createdAt: time, body: step },
+    );
     const controller = new AbortController();
     const stepController = new AbortController();
     const stepSignal = AbortSignal.any([controller.signal, stepController.signal]);
@@ -1442,7 +1559,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       step,
       item: { ...item, blocks: [] },
       runningTools: new Map(),
-      inStreamingStep: true,
+      inStreamingStep: !deferFirstStepForPreflight,
       inToolBatch: false,
       finishing: false,
       postBatchQueue: [],
@@ -1472,18 +1589,31 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       notifyHistoryItem(rpc, topic, "item/started", { sessionId, seq: saved.user.seq, turnId, item: userItem });
       notifyHistoryItem(rpc, topic, "item/completed", { sessionId, seq: saved.user.seq, turnId, item: userItem });
     }
-    notifyHistoryItem(rpc, topic, "item/started", { sessionId, seq: saved.step.seq, turnId, item });
+    if (saved.step !== undefined) {
+      notifyHistoryItem(rpc, topic, "item/started", { sessionId, seq: saved.step.seq, turnId, item });
+    }
     rpc.notify("session/updated", { session: summaryOf(written.summary) });
     if (retryOf !== undefined) {
       emitSessionStats(sessionId);
     }
 
-    const cacheKey = resolveSessionCacheKey(sessionId, store);
-    const stepSeq = saved.step.seq;
     const imageIds = model.input.includes("image") ? collectImageResourceIds(events, attachments) : [];
-    // Keep everything added after the previous turn, including references and hook instructions.
-    const previousEnd =
-      retryOf === undefined ? activeEvents.findLast((event) => event.type === "turn.completed") : undefined;
+    if (deferFirstStepForPreflight && preflightFirstKeptSeq !== undefined) {
+      void runLoop(entry, undefined, {
+        step,
+        stepSignal,
+        declaredTools,
+        lockedPrompt,
+        lockedParts: lockedSystemParts,
+        cacheKey,
+        imageIds,
+        retryOf,
+        firstKeptSeq: preflightFirstKeptSeq,
+      });
+      return turnId;
+    }
+
+    const stepSeq = saved.step?.seq ?? saved.started.seq;
     const firstStream = dispatchStepStream({
       entry,
       step,
@@ -1494,7 +1624,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       cacheKey,
       imageIds,
       retryOf,
-      ...(previousEnd && previousEnd.seq > boundarySeqForTools ? { firstKeptSeq: previousEnd.seq + 1 } : {}),
+      ...(preflightFirstKeptSeq !== undefined ? { firstKeptSeq: preflightFirstKeptSeq } : {}),
       getEvents: () => store.events(sessionId).filter((e) => e.seq <= stepSeq),
     });
     void runLoop(entry, firstStream);
@@ -2911,36 +3041,95 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     }
   }
 
+  const DEFAULT_MAX_STEPS_PER_TURN = 200;
+  const MAX_OVERFLOW_COMPACTIONS = 2;
+
   // Main multi-step loop for one turn. Never rejects; top-level try/catch/finally prevents stuck turns.
-  async function runLoop(entry: RunningTurn, initialStream: AsyncIterable<ModelStreamEvent>): Promise<void> {
+  async function runLoop(
+    entry: RunningTurn,
+    initialStream: AsyncIterable<ModelStreamEvent> | undefined,
+    deferredFirstStep?: {
+      step: StepSnapshot;
+      stepSignal: AbortSignal;
+      declaredTools: ModelToolDefinition[];
+      lockedPrompt: string | undefined;
+      lockedParts: readonly string[] | undefined;
+      cacheKey: string;
+      imageIds: readonly ResourceId[];
+      retryOf?: TurnId | undefined;
+      firstKeptSeq: number;
+    },
+  ): Promise<void> {
     const repeatTracker = { lastKey: "", consecutive: 0 };
+    const maxSteps = Math.max(1, options.maxStepsPerTurn ?? DEFAULT_MAX_STEPS_PER_TURN);
+    let stepCount = 0;
     let currentStream: AsyncIterable<ModelStreamEvent> | undefined = initialStream;
-    let overflowCompacted = false;
+    let overflowCompactions = 0;
     let stopHookActive = false;
 
     try {
-      while (true) {
+      // F-P1-10: Run deferred first-step preflight compaction BEFORE persisting `step.started`
+      // so `compaction.completed.seq < step.started.seq` always holds for exact replay reconstruction.
+      if (deferredFirstStep !== undefined) {
+        entry.preflightCompactionStep = deferredFirstStep.step.stepId;
+        await tryAutoCompact(entry, "threshold", deferredFirstStep.firstKeptSeq);
+        if (entry.interruptReason !== undefined) {
+          await safeFinishTurn(entry, undefined, { status: "interrupted", interruptReason: entry.interruptReason });
+          return;
+        }
+        const stepWrite = store.write(entry.sessionId, now(), (append) =>
+          append({ type: "step.started", turnId: entry.turn.id, body: deferredFirstStep.step }),
+        );
+        const stepEvt = stepWrite.result;
+        const startedItem = startedAssistantItem(stepEvt);
+        entry.item = { ...startedItem, blocks: [] };
+        notifyHistoryItem(rpc, sessionTopic(entry.sessionId), "item/started", {
+          sessionId: entry.sessionId,
+          seq: stepEvt.seq,
+          turnId: entry.turn.id,
+          item: startedItem,
+        });
+        currentStream = dispatchStepStream({
+          entry,
+          step: deferredFirstStep.step,
+          stepSignal: deferredFirstStep.stepSignal,
+          declaredTools: deferredFirstStep.declaredTools,
+          lockedPrompt: deferredFirstStep.lockedPrompt,
+          lockedParts: deferredFirstStep.lockedParts,
+          cacheKey: deferredFirstStep.cacheKey,
+          imageIds: deferredFirstStep.imageIds,
+          retryOf: deferredFirstStep.retryOf,
+          firstKeptSeq: deferredFirstStep.firstKeptSeq,
+          getEvents: () => store.events(entry.sessionId).filter((e) => e.seq <= stepEvt.seq),
+        });
+      }
+
+      while (currentStream !== undefined) {
+        stepCount += 1;
         entry.inStreamingStep = true;
         const { output, completionStatus } = await consumeOneStep(entry, currentStream);
         entry.inStreamingStep = false;
         currentStream = undefined;
 
-        // Emergency 1x auto-compaction on `model.context_overflow`: persist failed step, compact, and retry seamlessly!
+        // Bounded emergency auto-compaction on `model.context_overflow` (F-P1-12):
+        // Allows up to 2 attempts so Attempt 1 compacts older turns while Attempt 2 can split an oversized active turn!
         if (
           output.outcome === "failed" &&
           output.error?.code === "model.context_overflow" &&
-          !overflowCompacted &&
+          overflowCompactions < MAX_OVERFLOW_COMPACTIONS &&
           entry.preflightCompactionStep !== entry.step.stepId &&
           entry.interruptReason === undefined
         ) {
-          overflowCompacted = true;
+          const prevBoundary = activeWindowBoundarySeq(store.events(entry.sessionId));
+          overflowCompactions += 1;
           persistAssistantStep(entry, output, { flushPostBatch: true, includeCacheBreak: false });
           const compacted = await tryAutoCompact(entry, "overflow");
           if (entry.interruptReason !== undefined) {
             await safeFinishTurn(entry, undefined, { status: "interrupted", interruptReason: entry.interruptReason });
             return;
           }
-          if (compacted) {
+          const nextBoundary = activeWindowBoundarySeq(store.events(entry.sessionId));
+          if (compacted && nextBoundary > prevBoundary) {
             const nextStream = await tryBeginNextStep(entry, "failed to resume step after overflow compaction");
             if (nextStream === null) return;
             currentStream = nextStream;
@@ -3107,6 +3296,24 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
         // finish cleanly instead of starting a redundant model step with no new input.
         if (endedTextOnlyStep && pendingStopBlock === undefined && continuationContexts.length === 0 && !steerDrained) {
           await safeFinishTurn(entry, undefined, { status: "completed" });
+          return;
+        }
+
+        // Hard step ceiling guard (F-P1-13): prevent runaway tool/retry loops from burning unbounded tokens.
+        if (stepCount >= maxSteps) {
+          options.info?.("turn reached maximum step ceiling; stopping loop", {
+            sessionId: entry.sessionId,
+            turnId: entry.turn.id,
+            stepCount,
+            maxSteps,
+          });
+          appendContextMessages(entry, [
+            {
+              source: "step-limit",
+              text: `Turn stopped after reaching the maximum limit of ${maxSteps} steps.`,
+            },
+          ]);
+          await safeFinishTurn(entry, undefined, { status: "failed" });
           return;
         }
 

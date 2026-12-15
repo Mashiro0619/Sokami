@@ -39,6 +39,13 @@ export class StorageService extends Service {
   private depth = 0;
   /** The first error thrown by a nested call of the current outermost transaction. */
   private innerFailure: { error: unknown } | undefined;
+  /** True once a failed ROLLBACK or lingering SQLite transaction left the connection unsafe to reuse (F-P1-11). */
+  private poisoned = false;
+
+  /** True once an unrecoverable transaction/rollback failure poisoned this connection. */
+  get isPoisoned(): boolean {
+    return this.poisoned;
+  }
 
   constructor(ctx: Context, db: DatabaseSync, now: () => number, options?: StorageServiceOptions) {
     super(ctx, "storage");
@@ -170,6 +177,11 @@ export class StorageService extends Service {
    * when an outer callback caught the error.
    */
   transaction<T>(fn: () => T): T {
+    if (this.poisoned) {
+      throw new Error(
+        "storage.transaction: database connection is poisoned after an unrecoverable transaction failure",
+      );
+    }
     if (this.depth > 0) {
       this.depth += 1;
       try {
@@ -181,6 +193,10 @@ export class StorageService extends Service {
         this.depth -= 1;
       }
     }
+    if (this.db.isTransaction) {
+      this.poisoned = true;
+      throw new Error("storage.transaction: unexpected open transaction before BEGIN IMMEDIATE; connection poisoned");
+    }
     this.db.exec("BEGIN IMMEDIATE");
     this.depth = 1;
     this.innerFailure = undefined;
@@ -188,23 +204,28 @@ export class StorageService extends Service {
     try {
       result = checked(fn());
     } catch (error) {
-      this.rollback();
+      this.rollbackOrPoison(error);
       throw error;
     } finally {
       this.depth = 0;
     }
     const inner = this.takeInnerFailure();
     if (inner !== undefined) {
-      this.rollback();
-      throw new Error("storage.transaction: an inner failure was caught inside the transaction", {
+      const innerErr = new Error("storage.transaction: an inner failure was caught inside the transaction", {
         cause: inner.error,
       });
+      this.rollbackOrPoison(innerErr);
+      throw innerErr;
     }
     try {
       this.db.exec("COMMIT");
     } catch (error) {
-      this.rollback();
+      this.rollbackOrPoison(error);
       throw error;
+    }
+    if (this.db.isTransaction) {
+      this.poisoned = true;
+      throw new Error("storage.transaction: connection remained in transaction after COMMIT; connection poisoned");
     }
     return result;
   }
@@ -290,7 +311,29 @@ export class StorageService extends Service {
   }
 
   private rollback(): void {
-    if (this.db.isTransaction) this.db.exec("ROLLBACK");
+    if (!this.db.isTransaction) return;
+    try {
+      this.db.exec("ROLLBACK");
+    } catch (error) {
+      this.poisoned = true;
+      throw error;
+    }
+    if (this.db.isTransaction) {
+      this.poisoned = true;
+      throw new Error("storage.transaction: connection remained inside an open transaction after ROLLBACK");
+    }
+  }
+
+  private rollbackOrPoison(primaryError: unknown): void {
+    try {
+      this.rollback();
+    } catch (rollbackError) {
+      this.poisoned = true;
+      throw new AggregateError(
+        [primaryError, rollbackError],
+        "storage.transaction: transaction failed and ROLLBACK failed; database connection poisoned",
+      );
+    }
   }
 }
 

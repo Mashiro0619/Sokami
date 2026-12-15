@@ -18,6 +18,7 @@ import {
   stripWindowsExtendedPrefix,
   validateAndResolvePath,
 } from "./path-guard.ts";
+import { ToolService } from "./service.ts";
 
 test("Windows path-guard blocks NUL, mixed-slash device paths, UNC, drive-relative, ADS, reserved device names and trailing dots", () => {
   const base = "C:\\work\\repo";
@@ -522,4 +523,75 @@ test("applyOutputBudget replaces >4 KiB indexed outputs with compact digest and 
   const passText = passthrough.content[0]?.type === "text" ? passthrough.content[0].text : "";
   assert.ok(passText.includes("row-50:"));
   assert.match(passText, /Lost-Bet passthrough/);
+
+  // F-P1-34: When outputIndexer reports unavailable (search disabled / broken), NEVER compress >4 KiB to 1.5 KiB or advertise tool_output_search!
+  const unavailableIndexer = {
+    ...indexer,
+    isAvailable: () => false,
+  };
+  const unindexed = await applyOutputBudget(
+    { content: [{ type: "text", text: payload }], isError: false },
+    {
+      outputIndexer: unavailableIndexer,
+      resources,
+      turnId: "turn",
+      stepId: "step",
+      sessionId: ses,
+      toolName: "shell",
+      callId: "call_when_search_disabled",
+    },
+  );
+  assert.equal(unindexed.outputRef, undefined);
+  assert.equal(unindexed.truncated, undefined);
+  const unindexedText = unindexed.content[0]?.type === "text" ? unindexed.content[0].text : "";
+  assert.equal(unindexedText, payload, "8 KiB payload within 32 KiB inline budget must pass through untouched");
+  assert.equal(unindexedText.includes("tool_output_search"), false);
+});
+
+test("F-P1-13: ToolService enforces uniform per-tool execution timeout and aborts hung tools cleanly", async () => {
+  const ctx = new Context();
+  const service = new ToolService(ctx, undefined, { defaultExecutionTimeoutMs: 60 });
+  let sawAbort = false;
+  service.register({
+    name: "hung_tool",
+    description: "Never resolves unless aborted",
+    parameters: { type: "object", properties: {} },
+    category: "read",
+    concurrency: "shared",
+    execute: async (_args, execCtx) => {
+      await new Promise<void>((resolve) => {
+        execCtx.signal.addEventListener(
+          "abort",
+          () => {
+            sawAbort = true;
+            resolve();
+          },
+          { once: true },
+        );
+      });
+      return { content: [{ type: "text", text: "late" }], isError: false };
+    },
+  });
+
+  const res = await service.execute(
+    "hung_tool",
+    {},
+    {
+      sessionId: newId("ses"),
+      turnId: newId("trn"),
+      stepId: newId("stp"),
+      callId: "call_timeout_1",
+      cwd: tmpdir(),
+      workspaceRoot: tmpdir(),
+      sokamiDataRoot: tmpdir(),
+      modelSupportsImages: false,
+      signal: new AbortController().signal,
+      onDelta: () => {},
+    },
+  );
+  assert.equal(res.isError, true);
+  assert.equal(sawAbort, true, "timeout must abort the tool execution signal");
+  const text = res.content[0]?.type === "text" ? res.content[0].text : "";
+  assert.match(text, /timed out after 60ms/);
+  await ctx.fiber.dispose();
 });

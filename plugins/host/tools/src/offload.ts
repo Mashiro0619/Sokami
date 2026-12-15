@@ -139,7 +139,10 @@ export async function applyOutputBudget(result: ToolResult, options: OffloadOpti
   const fullBytes = Buffer.byteLength(fullText, "utf8");
 
   const indexer =
-    !INDEX_EXEMPT_TOOLS.has(options.toolName) && fullBytes > FTS_INDEX_TRIGGER_BYTES
+    !INDEX_EXEMPT_TOOLS.has(options.toolName) &&
+    fullBytes > FTS_INDEX_TRIGGER_BYTES &&
+    options.outputIndexer !== undefined &&
+    options.outputIndexer.isAvailable?.(options.sessionId) !== false
       ? options.outputIndexer
       : undefined;
   const ordinary = truncateTextHeadTail(fullText, maxBytes, maxLines);
