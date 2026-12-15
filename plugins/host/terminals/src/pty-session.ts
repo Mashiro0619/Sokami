@@ -6,6 +6,7 @@ import { chmodSync, existsSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { type ProjectId, type SessionId, SokamiError, type TerminalId } from "@sokami/contracts";
+import { attachProcessTreeGuard, type ProcessTreeGuard } from "@sokami/process-tree";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import xtermHeadless, { type Terminal as HeadlessTerminalType } from "@xterm/headless";
 import * as pty from "node-pty";
@@ -112,6 +113,7 @@ export class ManagedPtySession {
   private exitCode: number | null = null;
   private exitedAt: number | null = null;
   private readonly ptyProcess: pty.IPty;
+  private readonly treeGuard: ProcessTreeGuard;
   private readonly headless: HeadlessTerminalType;
   private readonly serializer: SerializeAddon;
   private readonly options: ManagedPtyOptions;
@@ -124,6 +126,7 @@ export class ManagedPtySession {
   private emitTimer: ReturnType<typeof setTimeout> | null = null;
   private paused = false;
   private stopping: Promise<boolean> | null = null;
+  private ptyKilled = false;
   private disposed = false;
 
   constructor(options: ManagedPtyOptions) {
@@ -165,6 +168,10 @@ export class ManagedPtySession {
 
     ensureDarwinSpawnHelperExecutable();
     this.ptyProcess = pty.spawn(options.shell.executable, [...options.shell.args], spawnOpts);
+    this.treeGuard = attachProcessTreeGuard(this.ptyProcess.pid > 0 ? this.ptyProcess.pid : undefined, {
+      warn: (message, fields) => options.logWarn(message, { terminalId: this.id, ...fields }),
+      isExited: () => this.exitedAt !== null,
+    });
 
     // Windows ConPTY datapipe startup guard: queue early writes/resizes until ready_datapipe fires (or 150ms fallback).
     const internalSocket = (this.ptyProcess as unknown as InternalWindowsPty)._socket;
@@ -275,8 +282,15 @@ export class ManagedPtySession {
       else this.safePtyKill();
       await this.waitForExit(KILL_ESCALATE_MS);
       if (this.exitedAt === null) {
-        if (windows) await Promise.race([runTaskkill(pid, true), this.exited.promise]);
-        if (this.exitedAt === null) this.safePtyKill(windows ? undefined : "SIGKILL");
+        if (windows) {
+          this.treeGuard.terminate();
+          this.safePtyKill();
+          if (this.exitedAt === null) {
+            await Promise.race([runTaskkill(pid, true), this.exited.promise]);
+          }
+        } else {
+          this.safePtyKill("SIGKILL");
+        }
         await this.waitForExit(1000);
       }
       if (this.exitedAt === null) {
@@ -292,13 +306,30 @@ export class ManagedPtySession {
 
   /** Kills the process if still running and releases headless terminal memory and Windows ConPTY worker threads. */
   async close(): Promise<void> {
-    if (this.status !== "exited") {
-      await this.kill();
+    try {
+      if (this.status !== "exited") {
+        await this.kill();
+      }
+    } finally {
+      this.treeGuard.close();
+      this.releaseWindowsHandles();
+      this.disposeHeadless();
     }
-    this.disposeHeadless();
   }
 
   private safePtyKill(signal?: string): void {
+    const pid = this.ptyProcess.pid;
+    if (process.platform === "win32") {
+      if (this.ptyKilled) return;
+      this.ptyKilled = true;
+    } else if (this.exitedAt === null && pid > 0) {
+      // Kill the entire POSIX process group (only while shell PID is still un-reaped to avoid recycled-PID kills).
+      try {
+        process.kill(-pid, (signal ?? "SIGTERM") as NodeJS.Signals);
+      } catch {
+        // Ignore ESRCH/EPERM; fall through to `ptyProcess.kill()` so master fd closes cleanly.
+      }
+    }
     try {
       this.ptyProcess.kill(signal);
     } catch (error) {
@@ -427,7 +458,11 @@ export class ManagedPtySession {
     this.drainEmitQueueNow();
     this.ready.resolve();
     this.exited.resolve();
-    this.releaseWindowsHandles();
+    if (process.platform === "win32") {
+      this.safePtyKill();
+      this.releaseWindowsHandles();
+    }
+    this.treeGuard.close();
     this.options.onExit(this.id, this.getInfo());
   }
 
