@@ -211,25 +211,111 @@ export class TabDownloadLedger {
   }
 }
 
-function parseKeyCombo(raw: string): {
-  readonly keyCode: string;
-  readonly modifiers: ("shift" | "control" | "alt" | "meta")[];
-} {
+export interface CdpKeyCombo {
+  readonly key: string;
+  readonly code: string;
+  readonly windowsVirtualKeyCode: number;
+  readonly nativeVirtualKeyCode: number;
+  /** CDP modifier bitmask: Alt=1, Ctrl=2, Meta=4, Shift=8. */
+  readonly modifiers: number;
+  readonly text?: string;
+  readonly unmodifiedText?: string;
+}
+
+const CDP_NAMED_KEYS: Readonly<
+  Record<string, { readonly key: string; readonly code: string; readonly vk: number; readonly text?: string }>
+> = {
+  enter: { key: "Enter", code: "Enter", vk: 13, text: "\r" },
+  return: { key: "Enter", code: "Enter", vk: 13, text: "\r" },
+  tab: { key: "Tab", code: "Tab", vk: 9 },
+  escape: { key: "Escape", code: "Escape", vk: 27 },
+  esc: { key: "Escape", code: "Escape", vk: 27 },
+  backspace: { key: "Backspace", code: "Backspace", vk: 8 },
+  delete: { key: "Delete", code: "Delete", vk: 46 },
+  del: { key: "Delete", code: "Delete", vk: 46 },
+  space: { key: " ", code: "Space", vk: 32, text: " " },
+  " ": { key: " ", code: "Space", vk: 32, text: " " },
+  arrowup: { key: "ArrowUp", code: "ArrowUp", vk: 38 },
+  up: { key: "ArrowUp", code: "ArrowUp", vk: 38 },
+  arrowdown: { key: "ArrowDown", code: "ArrowDown", vk: 40 },
+  down: { key: "ArrowDown", code: "ArrowDown", vk: 40 },
+  arrowleft: { key: "ArrowLeft", code: "ArrowLeft", vk: 37 },
+  left: { key: "ArrowLeft", code: "ArrowLeft", vk: 37 },
+  arrowright: { key: "ArrowRight", code: "ArrowRight", vk: 39 },
+  right: { key: "ArrowRight", code: "ArrowRight", vk: 39 },
+  home: { key: "Home", code: "Home", vk: 36 },
+  end: { key: "End", code: "End", vk: 35 },
+  pageup: { key: "PageUp", code: "PageUp", vk: 33 },
+  pagedown: { key: "PageDown", code: "PageDown", vk: 34 },
+  insert: { key: "Insert", code: "Insert", vk: 45 },
+};
+
+/** Parses a DOM key/chord string (e.g. `"ArrowDown"`, `"Control+a"`, `"Enter"`) into CDP `Input.dispatchKeyEvent` parameters (F-P1-43). */
+export function resolveCdpKeyCombo(raw: string): CdpKeyCombo {
   const parts = raw
     .split("+")
     .map((p) => p.trim())
     .filter((p) => p !== "");
-  const modifiers: ("shift" | "control" | "alt" | "meta")[] = [];
+  let modifiers = 0;
   const main = parts.pop() ?? "Enter";
   for (const mod of parts) {
     const lower = mod.toLowerCase();
-    if (lower === "ctrl" || lower === "control") modifiers.push("control");
-    else if (lower === "shift") modifiers.push("shift");
-    else if (lower === "alt" || lower === "option") modifiers.push("alt");
-    else if (lower === "meta" || lower === "cmd" || lower === "command") modifiers.push("meta");
+    if (lower === "alt" || lower === "option") modifiers |= 1;
+    else if (lower === "ctrl" || lower === "control") modifiers |= 2;
+    else if (lower === "meta" || lower === "cmd" || lower === "command") modifiers |= 4;
+    else if (lower === "shift") modifiers |= 8;
   }
-  const normalized = main === " " || main.toLowerCase() === "space" ? "Space" : main;
-  return { keyCode: normalized, modifiers };
+
+  const lowerMain = main.toLowerCase();
+  const named = CDP_NAMED_KEYS[lowerMain];
+  if (named !== undefined) {
+    const hasCommandMod = (modifiers & (1 | 2 | 4)) !== 0;
+    return {
+      key: named.key,
+      code: named.code,
+      windowsVirtualKeyCode: named.vk,
+      nativeVirtualKeyCode: named.vk,
+      modifiers,
+      ...(!hasCommandMod && named.text !== undefined ? { text: named.text, unmodifiedText: named.text } : {}),
+    };
+  }
+
+  const fMatch = /^f([1-9]|1[0-2])$/i.exec(main);
+  if (fMatch !== null) {
+    const num = Number(fMatch[1]);
+    const vk = 111 + num;
+    const key = `F${num}`;
+    return { key, code: key, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers };
+  }
+
+  if (main.length === 1) {
+    const upper = main.toUpperCase();
+    const charCode = upper.charCodeAt(0);
+    const isLetter = charCode >= 65 && charCode <= 90;
+    const isDigit = charCode >= 48 && charCode <= 57;
+    if (isLetter && main === upper && main !== main.toLowerCase()) {
+      modifiers |= 8;
+    }
+    const code = isLetter ? `Key${upper}` : isDigit ? `Digit${upper}` : "";
+    const vk = isLetter || isDigit ? charCode : main.charCodeAt(0);
+    const hasCommandMod = (modifiers & (1 | 2 | 4)) !== 0;
+    return {
+      key: main,
+      code,
+      windowsVirtualKeyCode: vk,
+      nativeVirtualKeyCode: vk,
+      modifiers,
+      ...(!hasCommandMod ? { text: main, unmodifiedText: main.toLowerCase() } : {}),
+    };
+  }
+
+  return {
+    key: main,
+    code: main,
+    windowsVirtualKeyCode: 0,
+    nativeVirtualKeyCode: 0,
+    modifiers,
+  };
 }
 
 /**
@@ -1075,15 +1161,32 @@ export async function executeBrowserAction(ctx: {
     }
 
     case "press": {
-      const combo = parseKeyCombo(key ?? value ?? "Enter");
+      const combo = resolveCdpKeyCombo(key ?? value ?? "Enter");
       const settled = await withWaitForHelper(
         cdp,
         async () => {
-          wc.sendInputEvent({ type: "keyDown", keyCode: combo.keyCode, modifiers: combo.modifiers });
-          if (combo.keyCode.length === 1 && combo.modifiers.length === 0) {
-            wc.sendInputEvent({ type: "char", keyCode: combo.keyCode });
-          }
-          wc.sendInputEvent({ type: "keyUp", keyCode: combo.keyCode, modifiers: combo.modifiers });
+          const basePayload: Record<string, unknown> = {
+            key: combo.key,
+            code: combo.code,
+            windowsVirtualKeyCode: combo.windowsVirtualKeyCode,
+            nativeVirtualKeyCode: combo.nativeVirtualKeyCode,
+            modifiers: combo.modifiers,
+          };
+          await cdp.send(
+            "Input.dispatchKeyEvent",
+            {
+              ...basePayload,
+              type: combo.text !== undefined ? "keyDown" : "rawKeyDown",
+              ...(combo.text !== undefined ? { text: combo.text } : {}),
+              ...(combo.unmodifiedText !== undefined ? { unmodifiedText: combo.unmodifiedText } : {}),
+            },
+            { ...(signal !== undefined ? { signal } : {}), timeoutMs: 3_000 },
+          );
+          await cdp.send(
+            "Input.dispatchKeyEvent",
+            { ...basePayload, type: "keyUp" },
+            { ...(signal !== undefined ? { signal } : {}), timeoutMs: 3_000 },
+          );
         },
         { ...(signal !== undefined ? { signal } : {}), stableDomTimeoutMs: 1_200 },
       );

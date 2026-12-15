@@ -669,10 +669,21 @@ namespace SokamiWinSandbox
             }
         }
 
+        private static string ToLongPath(string path)
+        {
+            if (string.IsNullOrEmpty(path) || path.StartsWith(@"\\?\")) return path;
+            if (path.Length < 248) return path;
+            if (path.StartsWith(@"\\")) return @"\\?\UNC\" + path.Substring(2);
+            return @"\\?\" + path;
+        }
+
         public static int Main(string[] args)
         {
             try
             {
+                // Opt out of legacy .NET 4.x MAX_PATH=260 blocks so deep workspace paths >260 chars work cleanly (F-P1-22).
+                AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling", false);
+                AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", false);
                 if (args.Length == 1 && args[0] == "--probe")
                 {
                     return RunProbe();
@@ -718,11 +729,11 @@ namespace SokamiWinSandbox
                 {
                     throw new ArgumentException("invalid --mode: " + (mode ?? "<null>"));
                 }
-                if (string.IsNullOrEmpty(workspace) || !Directory.Exists(workspace))
+                if (string.IsNullOrEmpty(workspace) || !Directory.Exists(ToLongPath(workspace)))
                 {
                     throw new ArgumentException("--workspace must be an existing directory");
                 }
-                if (string.IsNullOrEmpty(tempDir) || !Directory.Exists(tempDir))
+                if (string.IsNullOrEmpty(tempDir) || !Directory.Exists(ToLongPath(tempDir)))
                 {
                     throw new ArgumentException("--temp must be an existing directory");
                 }
@@ -791,6 +802,7 @@ namespace SokamiWinSandbox
 
                     PROCESS_INFORMATION pi;
                     StringBuilder cmdLine = new StringBuilder(BuildWindowsCommandLine(childProgram, childArgs));
+                    string launchCwd = ToLongPath(Environment.CurrentDirectory);
                     if (!CreateProcessAsUser(
                         restrictedTok,
                         null,
@@ -800,7 +812,7 @@ namespace SokamiWinSandbox
                         true,
                         CREATE_SUSPENDED,
                         IntPtr.Zero,
-                        Environment.CurrentDirectory,
+                        launchCwd,
                         ref si,
                         out pi))
                     {

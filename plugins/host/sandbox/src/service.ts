@@ -62,6 +62,7 @@ export class SandboxService extends Service {
   private readonly pendingProxies = new Map<string, Promise<SessionEgressProxy>>();
   private readonly scopeEpochs = new Map<string, number>();
   private readonly grantedTempAcls = new Map<string, { readonly dir: string; readonly sid: string }>();
+  private readonly grantedWorkspaceAcls = new Map<string, { readonly dir: string; readonly sid: string }>();
   private readonly grantedReadOnlyAcls = new Map<string, Array<{ readonly dir: string; readonly sid: string }>>();
   private backendStatus: { backend: SandboxBackendKind; available: boolean; reason?: string } | null = null;
   private proxyGeneration = 0;
@@ -343,6 +344,10 @@ export class SandboxService extends Service {
           await grantWindowsWriteAcl(input.workspaceRoot, workspaceSid, lockDir, {
             protectWorkspaceSubpaths: true,
           });
+          this.grantedWorkspaceAcls.set(input.workspaceRoot.toLowerCase(), {
+            dir: input.workspaceRoot,
+            sid: workspaceSid,
+          });
         }
         // Grant isolated private tempDir write ACL in BOTH `workspace-write` and `read-only` modes (matches macOS/Linux).
         const existingTmp = this.grantedTempAcls.get(input.scopeKey);
@@ -510,6 +515,37 @@ export class SandboxService extends Service {
   /** Tears down per-session private temp dir (revoking Windows temp ACL) & egress proxy when a session is deleted. */
   async cleanupSession(sessionId: SessionId): Promise<void> {
     await this.cleanupScope(sessionId);
+  }
+
+  /**
+   * Reclaims Windows workspace capability ACEs + Low Mandatory Integrity Label when a project is removed or relocated
+   * (F-P1-22), leaving unrelated foreign grants intact.
+   */
+  async cleanupWorkspace(workspaceRoot: string): Promise<boolean> {
+    const key = workspaceRoot.toLowerCase();
+    const tracked = this.grantedWorkspaceAcls.get(key);
+    this.grantedWorkspaceAcls.delete(key);
+    if (process.platform !== "win32") return false;
+    const dir = tracked?.dir ?? workspaceRoot;
+    const sid = tracked?.sid ?? computeCapabilitySid("workspace", dir);
+    return await revokeWindowsWriteAcl(dir, sid, this.lockDir(), { protectWorkspaceSubpaths: true }).catch(() => false);
+  }
+
+  /** Reclaims workspace ACLs + Low IL labels for tracked workspaces no longer owned by any active project (F-P1-22). */
+  async reconcileActiveWorkspaces(activeProjectPaths: readonly string[]): Promise<number> {
+    if (process.platform !== "win32" || this.grantedWorkspaceAcls.size === 0) return 0;
+    const activeLower = new Set(activeProjectPaths.map((p) => p.replace(/[\\/]+$/u, "").toLowerCase()));
+    let revoked = 0;
+    for (const [key, entry] of [...this.grantedWorkspaceAcls.entries()]) {
+      const normalized = entry.dir.replace(/[\\/]+$/u, "").toLowerCase();
+      if (activeLower.has(normalized)) continue;
+      this.grantedWorkspaceAcls.delete(key);
+      const ok = await revokeWindowsWriteAcl(entry.dir, entry.sid, this.lockDir(), {
+        protectWorkspaceSubpaths: true,
+      }).catch(() => false);
+      if (ok) revoked += 1;
+    }
+    return revoked;
   }
 
   async dispose(): Promise<void> {

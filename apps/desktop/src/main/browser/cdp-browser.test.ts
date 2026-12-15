@@ -7,7 +7,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { isSafeDownloadPath, pickLargestQuadCenter, toDocumentHitPoint } from "./actionability.ts";
+import { isSafeDownloadPath, pickLargestQuadCenter, resolveCdpKeyCombo, toDocumentHitPoint } from "./actionability.ts";
 import { redactDiagnosticUrl, redactSensitiveHeaders } from "./diagnostics.ts";
 import { computeSafeCaptureScale } from "./screenshot.ts";
 import { buildUnifiedAxOutline, computeDisambiguationSuffixes, computeSnapshotDelta, TabRefStore } from "./snapshot.ts";
@@ -214,5 +214,37 @@ describe("browser CDP 1.3 pure engines", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it("F-P1-43: resolveCdpKeyCombo maps DOM keys, chords, and virtual key codes for CDP Input.dispatchKeyEvent", () => {
+    const down = resolveCdpKeyCombo("ArrowDown");
+    assert.equal(down.key, "ArrowDown");
+    assert.equal(down.code, "ArrowDown");
+    assert.equal(down.windowsVirtualKeyCode, 40);
+    assert.equal(down.modifiers, 0);
+    assert.equal(down.text, undefined);
+
+    const enter = resolveCdpKeyCombo("Enter");
+    assert.equal(enter.key, "Enter");
+    assert.equal(enter.code, "Enter");
+    assert.equal(enter.windowsVirtualKeyCode, 13);
+    assert.equal(enter.text, "\r");
+
+    const ctrlA = resolveCdpKeyCombo("Control+a");
+    assert.equal(ctrlA.key, "a");
+    assert.equal(ctrlA.code, "KeyA");
+    assert.equal(ctrlA.windowsVirtualKeyCode, 65);
+    assert.equal(ctrlA.modifiers, 2);
+    assert.equal(ctrlA.text, undefined, "Ctrl+A chord must omit printable text");
+
+    const shiftA = resolveCdpKeyCombo("A");
+    assert.equal(shiftA.key, "A");
+    assert.equal(shiftA.code, "KeyA");
+    assert.equal(shiftA.modifiers, 8);
+    assert.equal(shiftA.text, "A");
+
+    const f5 = resolveCdpKeyCombo("F5");
+    assert.equal(f5.key, "F5");
+    assert.equal(f5.windowsVirtualKeyCode, 116);
   });
 });

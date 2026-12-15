@@ -39,12 +39,60 @@ test("shell output keeps an exact UTF-8 suffix across growth, wraparound and par
     output.append(part);
     assert.equal(output.totalBytes, Buffer.byteLength(all));
     for (const limit of [4096, 512 * 1024]) {
-      const suffix = output.read(limit);
+      const suffix = output.readTail(limit);
       const length = Buffer.byteLength(suffix);
       assert.ok(all.endsWith(suffix));
-      assert.ok(length <= limit && length >= Math.min(limit - 3, Buffer.byteLength(all)));
-      if (limit === 512 * 1024) assert.equal(output.retainedBytes, length);
+      assert.ok(length <= limit);
+      assert.ok(length >= Math.min(limit - 3, Buffer.byteLength(all), Math.floor(512 * 1024 * 0.75) - 3));
     }
+  }
+});
+
+test("F-P1-36: ShellOutput preserves line-1 root-cause errors beyond 512 KiB and shell injects NO_COLOR/PAGER/POWERSHELL_TELEMETRY_OPTOUT", async () => {
+  const output = new ShellOutput(512 * 1024);
+  const rootCause = "FATAL ROOT CAUSE ERROR: Cannot find module './broken-entry.ts'\n";
+  output.append(rootCause);
+  output.append("noise log line 0123456789abcdef\n".repeat(17_000)); // > 540 KiB
+  output.append("FINAL_TAIL_MARKER_OK\n");
+
+  const combined = output.read();
+  assert.ok(combined.includes(rootCause), "head root-cause error must survive >512 KiB trailing noise");
+  assert.ok(combined.includes("FINAL_TAIL_MARKER_OK"), "tail summary must also survive");
+  assert.ok(combined.includes("omitted"), "omission marker must appear between head and tail");
+
+  // Verify child process receives non-interactive env hygiene vars
+  const ctx = new Context();
+  const fTools = ctx.plugin(toolsPlugin, {});
+  const fShell = ctx.plugin(shellPlugin, {});
+  await Promise.all([fTools, fShell]);
+  try {
+    const active = shellPlugin.describeActiveShell("auto");
+    const isPs = active.kind === "powershell" || active.kind === "pwsh";
+    const cmd = isPs
+      ? 'Write-Output "$env:NO_COLOR|$env:PAGER|$env:GIT_PAGER|$env:POWERSHELL_TELEMETRY_OPTOUT"'
+      : 'printf "%s|%s|%s|%s\\n" "$NO_COLOR" "$PAGER" "$GIT_PAGER" "$POWERSHELL_TELEMETRY_OPTOUT"';
+    const res = await ctx.tools.execute(
+      "shell",
+      { command: cmd },
+      {
+        sessionId: newId("ses"),
+        turnId: newId("trn"),
+        stepId: newId("stp"),
+        callId: "call_env",
+        cwd: tmpdir(),
+        workspaceRoot: tmpdir(),
+        sokamiDataRoot: tmpdir(),
+        modelSupportsImages: false,
+        signal: new AbortController().signal,
+        onDelta: () => {},
+      },
+    );
+    assert.equal(res.isError, false);
+    const outText = res.content[0]?.type === "text" ? res.content[0].text : "";
+    assert.ok(outText.includes("1|cat|cat|1"), `expected non-interactive env vars, got: ${outText}`);
+  } finally {
+    await fShell.dispose();
+    await fTools.dispose();
   }
 });
 

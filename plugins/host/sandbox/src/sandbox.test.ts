@@ -89,6 +89,27 @@ describe("@sokami/host-sandbox", () => {
     assert.ok(toWin32LongApiPath(longPath).startsWith("\\\\?\\C:\\"));
   });
 
+  it("F-P1-28: macOS Seatbelt includes essential mach-lookup services and denies reading ~/.ssh, ~/.aws, ~/.gnupg, ~/.kube, ~/.npmrc", () => {
+    const sbpl = buildMacOsSbplProfile({
+      mode: "workspace-write",
+      workspaceRoot: "/Users/alice/work/app",
+      tempDir: "/tmp/sokami-tmp",
+      homeDir: "/Users/alice",
+    });
+    assert.ok(sbpl.includes("(allow mach-lookup"), "Seatbelt must allow essential mach-lookup services");
+    assert.ok(sbpl.includes('"com.apple.system.opendirectoryd.libinfo"'));
+    assert.ok(sbpl.includes('"com.apple.SecurityServer"'));
+    assert.ok(sbpl.includes('"com.apple.trustd.agent"'));
+    assert.ok(sbpl.includes('"com.apple.SystemConfiguration.DNSConfiguration"'));
+    const readAllowIdx = sbpl.indexOf("(allow file-read*)");
+    const sshDenyIdx = sbpl.indexOf('(deny file-read* (subpath "/Users/alice/.ssh"))');
+    const awsDenyIdx = sbpl.indexOf('(deny file-read* (subpath "/Users/alice/.aws"))');
+    const npmrcDenyIdx = sbpl.indexOf('(deny file-read* (literal "/Users/alice/.npmrc"))');
+    assert.ok(readAllowIdx >= 0 && sshDenyIdx > readAllowIdx, "~/.ssh read deny must follow (allow file-read*)");
+    assert.ok(awsDenyIdx > readAllowIdx, "~/.aws read deny must follow (allow file-read*)");
+    assert.ok(npmrcDenyIdx > readAllowIdx, "~/.npmrc read deny must follow (allow file-read*)");
+  });
+
   it("builds valid macOS Seatbelt SBPL and Linux bwrap invocations locking .git/hooks and .mcp.json", () => {
     const sbpl = buildMacOsSbplProfile({
       mode: "workspace-write",

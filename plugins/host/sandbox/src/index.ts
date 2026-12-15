@@ -2,6 +2,7 @@
 
 import type { Context } from "@deepseek-ai/cordis";
 import type {} from "@sokami/host-platform";
+import type {} from "@sokami/host-projects";
 import type {} from "@sokami/host-rpc";
 import type {} from "@sokami/host-sessions";
 import type {} from "@sokami/host-settings";
@@ -96,6 +97,19 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     apply(inner: Context) {
       inner.on("sessions/deleted", (sessionId) => {
         void service.cleanupSession(sessionId);
+      });
+    },
+  });
+
+  ctx.plugin({
+    name: "sandbox-projects",
+    inject: ["projects"],
+    apply(inner: Context) {
+      inner.on("projects/relocated", (_projectId, previousPath) => {
+        void service.cleanupWorkspace(previousPath);
+      });
+      inner.on("projects/removed", () => {
+        void service.reconcileActiveWorkspaces(inner.projects.list().map((p) => p.path));
       });
     },
   });

@@ -163,7 +163,7 @@ function pathsOverlap(a: string, b: string): boolean {
 function foregroundText(buffer: ShellOutput): string {
   const text = buffer.read();
   return buffer.retainedBytes < buffer.totalBytes
-    ? `[Showing the last ${buffer.retainedBytes} of ${buffer.totalBytes} UTF-8 bytes]\n${text}`
+    ? `[Showing ${buffer.retainedBytes} of ${buffer.totalBytes} UTF-8 bytes (head + tail preserved)]\n${text}`
     : text;
 }
 
@@ -179,7 +179,7 @@ function toJobInfo(job: ManagedJob): BackgroundJobInfo {
     exitSignal: job.exitSignal,
     startedAt: job.startedAt,
     endedAt: job.endedAt,
-    outputTail: job.buffer.read(4096),
+    outputTail: job.buffer.readTail(4096),
     outputBytes: job.buffer.totalBytes,
     retainedBytes: job.buffer.retainedBytes,
   };
@@ -358,7 +358,13 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
       let spawnExecutable = invocation.executable;
       let spawnArgs = invocation.args;
       let sandboxCleanup: (() => void) | undefined;
-      const mergedExtraEnv: Record<string, string> = {};
+      // Non-interactive hygiene env defaults (F-P1-36): suppress ANSI color noise, pagers, and PowerShell telemetry.
+      const mergedExtraEnv: Record<string, string> = {
+        NO_COLOR: "1",
+        PAGER: "cat",
+        GIT_PAGER: "cat",
+        POWERSHELL_TELEMETRY_OPTOUT: "1",
+      };
       if (invocation.env !== undefined) {
         for (const [k, v] of Object.entries(invocation.env)) {
           if (v !== undefined) mergedExtraEnv[k] = v;
