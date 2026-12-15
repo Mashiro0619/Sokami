@@ -22,6 +22,7 @@ export const zhCN = {
   "composer.send.disconnected": "与后台进程的连接已断开",
   "composer.send.modelsFailed": "无法加载模型配置",
   "composer.send.noModel": "先添加一个模型",
+  "composer.send.configureModel": "配置模型",
   "composer.send.modelMissing": "先选择一个模型",
   "composer.send.protocolUnsupported": "先重新选择协议",
   "composer.send.reasoningUnsupported": "先重新选择思考强度",

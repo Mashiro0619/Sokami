@@ -61,6 +61,8 @@ export interface ModelsCommandsOptions {
   names(): DefaultNames;
   /** Runs `settings.open` for the models page. */
   openSettingsPage(): void;
+  /** Optional callback fired once when the very first usable model is added (F-P2-36). */
+  onFirstModelReady?(): void;
   /** Runs `run` after `ms`; returns the cancellation. */
   later(run: () => void, ms: number): () => void;
 }
@@ -433,6 +435,7 @@ export function createModelsCommands(options: ModelsCommandsOptions): ModelsComm
     const models = dialog.phase.models;
     const pending = pendingSelection(models, dialog.selected, dialog.added);
     if (pending.length === 0) return;
+    const hadNoModelsBefore = model.models().length === 0;
     actions.patchRemote(token, {
       adding: { index: 1, count: pending.length },
       stopping: false,
@@ -456,6 +459,9 @@ export function createModelsCommands(options: ModelsCommandsOptions): ModelsComm
       return;
     }
     const left = pendingSelection(models, after.selected, after.added);
+    if (hadNoModelsBefore && Object.keys(after.added).length > 0) {
+      options.onFirstModelReady?.();
+    }
     if (left.length === 0) {
       actions.closeDialog(token);
       actions.requestFocus({ kind: "fetch" });
@@ -499,10 +505,12 @@ export function createModelsCommands(options: ModelsCommandsOptions): ModelsComm
       const result = validateAdd(dialog.form, dialog.providerId);
       if (!result.ok) return invalid(result.errors, result.first);
       actions.patchModelDialog(token, { busy: true, errors: {}, failure: null });
+      const hadNoModelsBefore = model.models().length === 0;
       try {
         const created = await model.createModel(result.input);
         actions.closeDialog(token);
         actions.requestFocus({ kind: "modelRow", modelId: created.id });
+        if (hadNoModelsBefore) options.onFirstModelReady?.();
       } catch (error) {
         failed(error);
       }

@@ -14,7 +14,7 @@ const GROUPS = [
     labelKey: "settings.view.group.conversation",
     keys: ["chat", "models", "prompts", "memory", "archived"],
   },
-  { id: "workspace", labelKey: "settings.view.group.workspace", keys: ["workbench", "skills", "mcp"] },
+  { id: "workspace", labelKey: "settings.view.group.workspace", keys: ["workbench", "browser", "skills", "mcp"] },
   { id: "access", labelKey: "settings.view.group.access", keys: ["permissions", "computer-use", "remote"] },
   { id: "extensions", labelKey: "settings.view.group.extensions", keys: ["hooks", "plugins"] },
 ] as const;

@@ -9,11 +9,13 @@ import type {} from "@sokami/desktop-native";
 import type {} from "@sokami/desktop-panel";
 import type {} from "@sokami/desktop-settings";
 import type {} from "@sokami/desktop-shell";
+import type {} from "@sokami/desktop-slots";
 import type { BrowserDiagnosticsResult, BrowserSettingsKey, BrowserTabsState } from "@sokami/host-browser/protocol";
 import { createStore } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
 import { BrowserPanelTab, type BrowserPanelTabDeps } from "./components/browser-panel-tab.tsx";
+import { type BrowserSettingsInjected, BrowserSettingsPage } from "./components/browser-settings-page.tsx";
 import { isBrowserBlockedError, isBrowserDisconnectedError, isBrowserUnavailableError } from "./errors.ts";
 import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
@@ -149,11 +151,11 @@ function buildDiagnosticQuote(diag: BrowserDiagnosticsResult, t: Translate, tota
 }
 
 export const name = "browser";
-export const inject = ["host", "panel", "shell", "commands", "settings", "native", "i18n"] as const;
+export const inject = ["host", "panel", "shell", "slots", "commands", "settings", "native", "i18n"] as const;
 export const Config = z.strictObject({});
 
 export function apply(ctx: Context, _config: z.output<typeof Config>): void {
-  const { host, panel, shell, commands, settings, native, i18n } = ctx;
+  const { host, panel, shell, slots, commands, settings, native, i18n } = ctx;
   i18n.register("zh-CN", zhCN);
   i18n.register("en-US", enUS);
 
@@ -546,11 +548,61 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     },
   });
 
+  slots.register(
+    {
+      name: "settings.page",
+      key: "browser",
+      order: 42,
+      meta: {
+        title: "browser.settings.title",
+        icon: "Globe",
+        keywords: "browser.settings.keywords",
+      },
+      inject: (): BrowserSettingsInjected => ({
+        sources: {
+          connection: host.connection,
+          toolsEnabled: toolsEnabledSource,
+          autoReveal: autoRevealSource,
+        },
+        onToggleToolsEnabled: deps.onToggleToolsEnabled,
+        onToggleAutoReveal: deps.onToggleAutoReveal,
+        onOpenBrowser: openPanel,
+        onClearData: deps.onClearData,
+      }),
+    },
+    BrowserSettingsPage,
+  );
+
   commands.register({
     id: OPEN_BROWSER_COMMAND,
     title: "browser.command.open",
     run: () => openPanel(),
   });
+
+  slots.register(
+    {
+      name: "settings.page",
+      key: "browser",
+      order: 42,
+      meta: {
+        title: "browser.settings.title",
+        icon: "Globe",
+        keywords: "browser.settings.keywords",
+      },
+      inject: (): BrowserSettingsInjected => ({
+        sources: {
+          connection: host.connection,
+          toolsEnabled: toolsEnabledSource,
+          autoReveal: autoRevealSource,
+        },
+        onToggleToolsEnabled: deps.onToggleToolsEnabled,
+        onToggleAutoReveal: deps.onToggleAutoReveal,
+        onOpenBrowser: openPanel,
+        onClearData: deps.onClearData,
+      }),
+    },
+    BrowserSettingsPage,
+  );
 
   commands.register({
     id: OPEN_BROWSER_URL_COMMAND,

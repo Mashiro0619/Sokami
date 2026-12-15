@@ -78,4 +78,23 @@ export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"browser"> = 
   "browser.toast.actionFailed": "Browser action failed: {message}",
   "browser.toast.blocked": "Blocked unsafe URL: {message}",
   "browser.filter.png": "PNG Image",
+  "browser.settings.title": "Browser",
+  "browser.settings.keywords": "browser webview sandbox diagnostics cache cookies auto reveal agent",
+  "browser.settings.controlsTitle": "Behavior & Agent Tools",
+  "browser.settings.controlsDesc":
+    "Control whether agents can use the isolated built-in browser and whether the panel opens automatically on navigation.",
+  "browser.settings.toolsEnabledLabel": "Enable Agent Browser Tools",
+  "browser.settings.toolsEnabledDesc":
+    "Allow agents to inspect pages, diagnostics, and screenshots inside the isolated session partition.",
+  "browser.settings.autoRevealLabel": "Auto-Reveal Panel on Navigation",
+  "browser.settings.autoRevealDesc":
+    "Automatically open the right workbench browser tab whenever an agent navigates to a URL.",
+  "browser.settings.openPanel": "Open Built-In Browser",
+  "browser.settings.securityTitle": "Isolation & Security Boundaries",
+  "browser.settings.securityPartition":
+    "Pages run in an isolated session partition with zero access to window.sokami app bridges.",
+  "browser.settings.securitySsrf":
+    "Blocks metadata endpoints, unsafe schemes, and risky downloads while redacting protected fields and headers.",
+  "browser.settings.securityApproval":
+    "Navigation and page actions respect the active session permission mode and approval rules.",
 };

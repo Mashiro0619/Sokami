@@ -74,6 +74,19 @@ export const zhCN = {
   "browser.toast.actionFailed": "浏览器操作失败：{message}",
   "browser.toast.blocked": "已拦截不安全的地址：{message}",
   "browser.filter.png": "PNG 图片",
+  "browser.settings.title": "内置浏览器",
+  "browser.settings.keywords": "浏览器 网页 沙箱 WebContentsView 诊断 缓存 Cookie 自动展开 Agent",
+  "browser.settings.controlsTitle": "行为与 Agent 工具",
+  "browser.settings.controlsDesc": "控制 Agent 是否可调用隔离内置浏览器，以及导航时是否自动展开右侧浏览器面板。",
+  "browser.settings.toolsEnabledLabel": "启用 Agent 浏览器工具",
+  "browser.settings.toolsEnabledDesc": "允许 Agent 在隔离会话中浏览页面、查看诊断与截图（高危操作仍按权限模式审批）。",
+  "browser.settings.autoRevealLabel": "Agent 导航时自动展开面板",
+  "browser.settings.autoRevealDesc": "当 Agent 打开或跳转网页时，自动展开右侧工作台的内置浏览器标签页。",
+  "browser.settings.openPanel": "打开内置浏览器",
+  "browser.settings.securityTitle": "隔离与安全边界",
+  "browser.settings.securityPartition": "页面运行在独立会话分区中，不暴露任何 window.sokami 应用桥接权限。",
+  "browser.settings.securitySsrf": "自动拦截元数据地址、非法协议与不安全下载，并对敏感响应头与输入框值脱敏。",
+  "browser.settings.securityApproval": "跨站导航与表单交互均遵循当前会话权限模式与审批规则。",
 } satisfies Dictionary<"browser">;
 
 declare module "@sokami/desktop-i18n" {

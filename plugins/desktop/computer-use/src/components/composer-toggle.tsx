@@ -11,6 +11,8 @@ import { cn } from "@sokami/ui-desktop/lib/utils";
 import { Monitor } from "lucide-react";
 import { useEffect, useState } from "react";
 
+import type { ComputerUseDoctorStoreState } from "./settings-page.tsx";
+
 export interface ComputerUseGrantMap {
   readonly grants: Readonly<Record<string, ComputerUseGrantState>>;
 }
@@ -19,8 +21,10 @@ export interface ComputerUseToggleInjected {
   sources: {
     connection: Source<ConnectionState>;
     grants: Source<ComputerUseGrantMap>;
+    doctor: Source<ComputerUseDoctorStoreState>;
   };
   onEnsureLoaded(sessionId: SessionId): void;
+  onEnsureDoctorLoaded(): void;
   onToggleGrant(sessionId: SessionId, next: boolean): Promise<void>;
 }
 
@@ -36,12 +40,15 @@ export function ComputerUseToggle({
   target,
   useConnection,
   useGrants,
+  useDoctor,
   onEnsureLoaded,
+  onEnsureDoctorLoaded,
   onToggleGrant,
   t,
 }: ComputerUseToggleProps) {
   const conn = useConnection();
   const state = useGrants();
+  const doctor = useDoctor();
   const [busy, setBusy] = useState(false);
 
   const sessionId = target.kind === "session" ? target.sessionId : null;
@@ -52,8 +59,13 @@ export function ComputerUseToggle({
   useEffect(() => {
     if (sessionId !== null && conn.state === "connected") {
       onEnsureLoaded(sessionId);
+      onEnsureDoctorLoaded();
     }
-  }, [sessionId, conn.state, onEnsureLoaded]);
+  }, [sessionId, conn.state, onEnsureLoaded, onEnsureDoctorLoaded]);
+
+  // Progressive disclosure (F-P2-36): do not clutter Day-0 new sessions or setups without agent-desktop installed.
+  if (sessionId === null) return null;
+  if (!granted && doctor.checked && doctor.report?.binarySource === "missing") return null;
 
   const disabled = conn.state !== "connected" || sessionId === null || busy;
   const tooltipKey =

@@ -739,6 +739,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         },
         onQueryMentions,
         onQuerySlash: (input) => composerService.querySlashCommands(input),
+        onOpenModelSettings: () => void ctx.commands.run("models.openSettings", undefined),
       }),
     },
     Composer,

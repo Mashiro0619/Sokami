@@ -638,6 +638,9 @@ importers:
       '@sokami/desktop-shell':
         specifier: workspace:*
         version: link:../shell
+      '@sokami/desktop-slots':
+        specifier: workspace:*
+        version: link:../slots
       '@sokami/host-browser':
         specifier: workspace:*
         version: link:../../host/browser

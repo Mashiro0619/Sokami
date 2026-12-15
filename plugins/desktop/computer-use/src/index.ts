@@ -135,14 +135,22 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     }),
   );
 
+  const ensureDoctorLoaded = (): void => {
+    const snap = doctorStore.getSnapshot();
+    if (!snap.checked && !snap.loading) {
+      void refreshDoctor();
+    }
+  };
+
   slots.register(
     {
       name: "composer.controls",
       id: "computer-use",
       order: 35,
       inject: (): ComputerUseToggleInjected => ({
-        sources: { connection: host.connection, grants: grantStore },
+        sources: { connection: host.connection, grants: grantStore, doctor: doctorStore },
         onEnsureLoaded: ensureGrantLoaded,
+        onEnsureDoctorLoaded: ensureDoctorLoaded,
         onToggleGrant: toggleGrant,
       }),
     },

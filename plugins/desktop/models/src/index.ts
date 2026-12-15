@@ -2,6 +2,7 @@
 // view, and the model picker, the reasoning control and the onboarding notice of the input area.
 
 import type { Context } from "@deepseek-ai/cordis";
+import { toast } from "@sokami/ui-desktop/components/sonner";
 import { type ComponentType, createElement } from "react";
 import { z } from "zod";
 import { createModelsCommands } from "./commands.ts";
@@ -78,6 +79,15 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     connected: () => host.connection.getSnapshot().state === "connected",
     names: () => defaultNames(i18n.t),
     openSettingsPage: () => void ctx.commands.run("settings.open", { page: "models" }),
+    onFirstModelReady: () => {
+      toast.success(i18n.t("models.onboarding.readyToast"), {
+        id: "models-first-ready",
+        action: {
+          label: i18n.t("models.onboarding.startChatting"),
+          onClick: () => void ctx.commands.run("settings.close", undefined),
+        },
+      });
+    },
     later: (run, ms) => {
       const timer = setTimeout(run, ms);
       return () => clearTimeout(timer);

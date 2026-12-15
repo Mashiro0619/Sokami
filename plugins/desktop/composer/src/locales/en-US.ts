@@ -24,6 +24,7 @@ export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"composer"> =
   "composer.send.disconnected": "Disconnected from Host",
   "composer.send.modelsFailed": "Could not load models",
   "composer.send.noModel": "Add a model first",
+  "composer.send.configureModel": "Configure Model",
   "composer.send.modelMissing": "Select a model first",
   "composer.send.protocolUnsupported": "Select a supported protocol",
   "composer.send.reasoningUnsupported": "Select a supported reasoning level",

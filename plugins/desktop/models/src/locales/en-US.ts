@@ -322,6 +322,8 @@ export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"models"> = {
   "models.onboarding.addProvider": "Add Provider",
   "models.onboarding.noModel": "No models added yet",
   "models.onboarding.addModel": "Add Model",
+  "models.onboarding.readyToast": "Model ready. You can start chatting now.",
+  "models.onboarding.startChatting": "Back to Chat",
 
   "models.picker.choose": "Select Model",
   "models.picker.label": "Model: {model}",

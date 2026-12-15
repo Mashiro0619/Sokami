@@ -314,6 +314,8 @@ export const zhCN = {
   "models.onboarding.addProvider": "添加模型服务",
   "models.onboarding.noModel": "尚未添加模型",
   "models.onboarding.addModel": "添加模型",
+  "models.onboarding.readyToast": "模型已就绪，可以开始对话了。",
+  "models.onboarding.startChatting": "返回对话",
 
   "models.picker.choose": "选择模型",
   "models.picker.label": "模型：{model}",

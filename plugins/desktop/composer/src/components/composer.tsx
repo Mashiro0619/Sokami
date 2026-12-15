@@ -451,7 +451,20 @@ export function Composer(props: ComposerProps) {
     if (!event.repeat) {
       if (state.kind === "unavailable" && state.reason !== null) {
         if (text.trim() !== "" || attachments.length > 0 || quotes.length > 0) {
-          toast.warning(t(state.reason), { id: "composer-send-unavailable" });
+          const canConfigureModel =
+            props.onOpenModelSettings !== undefined &&
+            (state.reason === "composer.send.noModel" || state.reason === "composer.send.modelMissing");
+          toast.warning(t(state.reason), {
+            id: "composer-send-unavailable",
+            ...(canConfigureModel && props.onOpenModelSettings !== undefined
+              ? {
+                  action: {
+                    label: t("composer.send.configureModel"),
+                    onClick: props.onOpenModelSettings,
+                  },
+                }
+              : {}),
+          });
         }
         return;
       }

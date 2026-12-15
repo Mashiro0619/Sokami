@@ -25,6 +25,7 @@
     "@sokami/desktop-panel": "workspace:*",
     "@sokami/desktop-settings": "workspace:*",
     "@sokami/desktop-shell": "workspace:*",
+    "@sokami/desktop-slots": "workspace:*",
     "@sokami/host-browser": "workspace:*",
     "@types/react": "19.3.0"
   }

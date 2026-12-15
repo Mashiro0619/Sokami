@@ -71,6 +71,7 @@ export interface ComposerInjected {
     preview(results: MentionResults): void;
   }): Promise<MentionResults>;
   onQuerySlash(input: { target: Target; query: string }): Promise<SlashCommandItem[]>;
+  onOpenModelSettings?(): void;
 }
 
 export interface ComposerSettingsInjected {
