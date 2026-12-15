@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./home-lock": "./src/home-lock.ts",
     "./messages": "./src/messages.ts",
     "./plugin-compiler": "./src/plugin-compiler.ts"
   },

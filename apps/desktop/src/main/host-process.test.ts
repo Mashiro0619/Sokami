@@ -627,3 +627,55 @@ test("stop() bounds waiting for exit after child.kill() and calls forceKillPid f
   assert.deepEqual(forcedPids, [4242]);
   assert.deepEqual(supervisor.status(), { state: "exited", code: null });
 });
+
+test("F-P1-78: stop() awaits async forceKillPid & PID disappearance and rejects if PID stays alive so forceRestart cannot spawn a duplicate Host", async (t) => {
+  const children: FakeChild[] = [];
+  let pidAlive = true;
+  let forceKillCompleted = false;
+  const supervisor = createHostSupervisor<PortLike>({
+    fork() {
+      const child = new FakeChild();
+      child.exitOnKill = undefined;
+      children.push(child);
+      return child;
+    },
+    createChannel() {
+      const [port1, port2] = memoryPortPair();
+      return { port1, port2 };
+    },
+    start: START,
+    crypto: fakeCrypto(),
+    killTimeoutMs: 30,
+    forceKillWaitMs: 120,
+    isPidAlive: () => pidAlive,
+    forceKillPid: async () => {
+      await new Promise((r) => setTimeout(r, 40));
+      forceKillCompleted = true;
+    },
+    log: { info() {}, warn() {}, error() {}, close() {} },
+    onStatus: () => {},
+  });
+  t.after(() => {
+    for (const c of children) {
+      c.exit(0);
+      for (const { ports } of c.messages) for (const p of ports) p.close();
+    }
+  });
+
+  supervisor.start();
+  const child = children[0];
+  assert.ok(child);
+  child.spawn();
+  child.openHost(() => ({}));
+
+  // 1. While PID stays alive after `forceKillPid`, `forceRestart()` MUST reject without launching a 2nd Host!
+  await assert.rejects(() => supervisor.forceRestart(), /did not exit after forced termination/);
+  assert.equal(forceKillCompleted, true);
+  assert.equal(children.length, 1, "must never launch a second Host while first PID is still alive");
+  assert.equal(supervisor.status().state, "running");
+
+  // 2. Once PID disappears after `forceKillPid`, `stop()` succeeds and transitions cleanly to `exited`.
+  pidAlive = false;
+  await supervisor.stop();
+  assert.deepEqual(supervisor.status(), { state: "exited", code: null });
+});

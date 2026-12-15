@@ -10,8 +10,22 @@ import { type CredentialCrypto, createPlatformEnd, type PlatformEnd, type Platfo
 /** How long the main process waits for the answer to `host/shutdown` before it ends the process. */
 export const HOST_SHUTDOWN_TIMEOUT_MS = 10_000;
 
-/** How long `stop()` waits for the `exit` event after `child.kill()` before force-killing & settling. */
+/** How long `stop()` waits for the `exit` event after `child.kill()` before force-killing. */
 export const HOST_KILL_WAIT_TIMEOUT_MS = 3_000;
+
+/** How long `stop()` waits for the PID to vanish after `forceKillPid` completes before failing stop (F-P1-78). */
+export const HOST_FORCE_KILL_WAIT_TIMEOUT_MS = 3_000;
+
+function defaultIsPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    return code === "EPERM";
+  }
+}
 
 const STDERR_LIMIT = 8192;
 
@@ -49,9 +63,13 @@ export interface HostSupervisorOptions<P extends PortLike> {
   /** Called when a Host instance emits `host/activityChanged` (reset to empty on Host exit). */
   onActivityChanged?(summary: HostActivitySummary): void;
   /** Optional OS-level process-tree force kill invoked if `child.kill()` fails to exit within `killTimeoutMs`. */
-  forceKillPid?(pid: number): void;
+  forceKillPid?(pid: number): Promise<void> | void;
+  /** Optional probe checking whether `pid` is still alive after `forceKillPid` (defaults to `process.kill(pid, 0)`). */
+  isPidAlive?(pid: number): boolean;
   /** Optional override for post-kill exit wait timeout (defaults to `HOST_KILL_WAIT_TIMEOUT_MS`). */
   killTimeoutMs?: number;
+  /** Optional override for post-force-kill PID disappearance wait timeout (defaults to `HOST_FORCE_KILL_WAIT_TIMEOUT_MS`). */
+  forceKillWaitMs?: number;
 }
 
 export interface ForceRestartOptions {
@@ -191,16 +209,48 @@ export function createHostSupervisor<P extends PortLike>(options: HostSupervisor
       ]);
       clearTimeout(killTimer);
       if (killOutcome === "timeout") {
+        const pid = running.child.pid;
         log.warn("host", "host did not exit after kill; forcing teardown", {
-          pid: running.child.pid ?? null,
+          pid: pid ?? null,
           timeoutMs: killWaitMs,
         });
-        if (running.child.pid !== undefined) {
+        if (pid !== undefined && options.forceKillPid !== undefined) {
           try {
-            options.forceKillPid?.(running.child.pid);
-          } catch {
-            // Best-effort OS process tree termination.
+            await options.forceKillPid(pid);
+          } catch (error) {
+            log.warn("host", "forceKillPid failed", { pid, error });
           }
+        }
+        const isAlive = options.isPidAlive ?? defaultIsPidAlive;
+        const forceWaitMs = options.forceKillWaitMs ?? HOST_FORCE_KILL_WAIT_TIMEOUT_MS;
+        let exitedConfirmed = false;
+        const onExited = running.exited.then(() => {
+          exitedConfirmed = true;
+        });
+        const deadline = Date.now() + forceWaitMs;
+        while (!exitedConfirmed) {
+          if (pid === undefined || !isAlive(pid)) {
+            exitedConfirmed = true;
+            break;
+          }
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) break;
+          let pollTimer: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([
+            onExited,
+            new Promise<void>((resolvePoll) => {
+              pollTimer = setTimeout(resolvePoll, Math.min(50, remaining));
+            }),
+          ]);
+          clearTimeout(pollTimer);
+        }
+        if (!exitedConfirmed) {
+          log.error("host", "host process still alive after forced termination", {
+            pid: pid ?? null,
+            forceWaitMs,
+          });
+          running.stopping = undefined;
+          throw new Error(`Host process (PID ${pid ?? "unknown"}) did not exit after forced termination`);
         }
         running.platform.close();
         if (current === running) {

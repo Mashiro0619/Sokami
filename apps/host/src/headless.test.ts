@@ -11,6 +11,7 @@ import { CONNECTION_CLOSED, RPC_CODE, RpcError } from "@sokami/rpc";
 import { z } from "zod";
 import { consumeMasterKeyEnv, requestHeadlessShutdown, startHeadlessHost } from "./headless.ts";
 import { createHeadlessCredentialCrypto } from "./headless-crypto.ts";
+import { acquireHomeLock, HOME_LOCK_FILENAME, HomeLockBusyError } from "./home-lock.ts";
 
 const tempRoots: string[] = [];
 
@@ -74,7 +75,8 @@ describe("headless credential crypto (AES-256-GCM fail-closed)", () => {
     const blob = Buffer.from(await c1.encryptStringAsync("api-key-123456"));
     c1.dispose();
 
-    assert.equal(existsSync(join(dir, ".master.salt")), true);
+    assert.equal(existsSync(join(dir, "headless-master.salt")), true);
+    assert.equal(existsSync(join(dir, ".master.salt")), false);
     const c2 = createHeadlessCredentialCrypto({ credentialsDir: dir, masterKeyEnv: "correct-horse-battery-staple" });
     assert.equal((await c2.decryptStringAsync(blob)).result, "api-key-123456");
     c2.dispose();
@@ -82,6 +84,39 @@ describe("headless credential crypto (AES-256-GCM fail-closed)", () => {
     const wrong = createHeadlessCredentialCrypto({ credentialsDir: dir, masterKeyEnv: "wrong-horse-battery-staple" });
     await assert.rejects(() => wrong.decryptStringAsync(blob));
     wrong.dispose();
+
+    // F-P1-79: When `homeDir` is supplied, new salt is placed at `<homeDir>/headless-master.salt` (outside `credentials/`),
+    // while existing legacy `<credentialsDir>/.master.salt` remains backward-compatibly readable!
+    const home = makeTempDir("sokami-hc-home-");
+    const credsDir = join(home, "credentials");
+    const cHome = createHeadlessCredentialCrypto({
+      homeDir: home,
+      credentialsDir: credsDir,
+      masterKeyEnv: "correct-horse-battery-staple",
+    });
+    assert.equal(existsSync(join(home, "headless-master.salt")), true);
+    assert.equal(existsSync(join(credsDir, ".master.salt")), false);
+    cHome.dispose();
+
+    const legacyHome = makeTempDir("sokami-hc-legacy-");
+    const legacyCreds = join(legacyHome, "credentials");
+    mkdirSync(legacyCreds, { recursive: true });
+    writeFileSync(join(legacyCreds, ".master.salt"), randomBytes(32));
+    const cLegacy1 = createHeadlessCredentialCrypto({
+      homeDir: legacyHome,
+      credentialsDir: legacyCreds,
+      masterKeyEnv: "legacy-passphrase-value-123",
+    });
+    const legacyBlob = Buffer.from(await cLegacy1.encryptStringAsync("legacy-secret"));
+    cLegacy1.dispose();
+    assert.equal(existsSync(join(legacyHome, "headless-master.salt")), false);
+    const cLegacy2 = createHeadlessCredentialCrypto({
+      homeDir: legacyHome,
+      credentialsDir: legacyCreds,
+      masterKeyEnv: "legacy-passphrase-value-123",
+    });
+    assert.equal((await cLegacy2.decryptStringAsync(legacyBlob)).result, "legacy-secret");
+    cLegacy2.dispose();
   });
 
   it("initializes key file only when --init-key-file is requested", async () => {
@@ -275,5 +310,36 @@ describe("startHeadlessHost", () => {
       assert.deepEqual(await host.shutdown(), { status: "completed" });
     }
     await assert.rejects(() => startHeadlessHost({ ...options, entries: [] }), /remote plugin not mounted/);
+  });
+
+  it("F-P1-79: enforces shared exclusive <homeDir>/.sokami.lock between Desktop/Headless and reclaims stale dead-PID locks", async () => {
+    const homeDir = makeTempDir("sokami-home-lock-");
+    // 1. Desktop holding lock blocks startHeadlessHost on the same homeDir with HomeLockBusyError.
+    const desktopLock = acquireHomeLock(homeDir, "desktop");
+    assert.equal(existsSync(join(homeDir, HOME_LOCK_FILENAME)), true);
+    await assert.rejects(
+      () => startHeadlessHost({ homeDir, disablePlugins: true, consoleLog: false, entries: [] }),
+      (err: unknown) => err instanceof HomeLockBusyError && err.code === "home.locked",
+    );
+    desktopLock.release();
+    assert.equal(existsSync(join(homeDir, HOME_LOCK_FILENAME)), false);
+
+    // 2. Stale lock from a dead PID is reclaimed automatically.
+    writeFileSync(
+      join(homeDir, HOME_LOCK_FILENAME),
+      JSON.stringify({ pid: 999999, mode: "headless", token: "dead-token", startedAt: 1 }),
+    );
+    const reclaimed = acquireHomeLock(homeDir, "desktop", { isPidAlive: () => false });
+    reclaimed.release();
+
+    // 3. Running startHeadlessHost holds lock until shutdown() releases it.
+    const host = await startHeadlessHost({ homeDir, disablePlugins: true, consoleLog: false, entries: [] });
+    try {
+      assert.throws(() => acquireHomeLock(homeDir, "desktop"), HomeLockBusyError);
+    } finally {
+      assert.deepEqual(await host.shutdown(), { status: "completed" });
+    }
+    const afterShutdown = acquireHomeLock(homeDir, "desktop");
+    afterShutdown.release();
   });
 });

@@ -38,6 +38,7 @@ import {
   writeBootstrap,
 } from "./data-root.ts";
 import {
+  HOME_LOCK_FILE,
   HOME_MARKER,
   isSokamiDatabase,
   registerHome,
@@ -272,7 +273,7 @@ async function fingerprint(
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     for (const entry of entries) {
       const path = join(rel, entry.name);
-      if (path === HOME_MARKER) continue;
+      if (path === HOME_MARKER || path === HOME_LOCK_FILE) continue;
       const from = join(root, path);
       const version = check ? entryVersion(lstatSync(from, { bigint: true })) : undefined;
       const dest = copy ? join(copy.staging, path) : undefined;
@@ -503,11 +504,15 @@ async function recoverOutgoing(source: string, runtime: string, bootstrap: strin
   await unlink(path);
 }
 
+const HEADLESS_SKM1_MAGIC = Buffer.from("SKM1", "ascii");
+
 async function verifyCredentials(root: string, decrypt: (ciphertext: Buffer) => Promise<unknown>) {
   const dir = join(root, "credentials");
   if (!existsSync(dir)) return;
   if (!lstatSync(dir).isDirectory()) throw homeChangeError("verify_failed", "credentials");
   for (const owner of await readdir(dir, { withFileTypes: true })) {
+    // Gracefully tolerate legacy Headless `.master.salt` file left under `credentials/` before F-P1-79 upgrade.
+    if (owner.isFile() && owner.name === ".master.salt") continue;
     if (!owner.isDirectory()) throw homeChangeError("verify_failed", "credentials");
     const folder = join(dir, owner.name);
     for (const credential of await readdir(folder, { withFileTypes: true })) {
@@ -515,6 +520,8 @@ async function verifyCredentials(root: string, decrypt: (ciphertext: Buffer) => 
       const encoded = await readFile(join(folder, credential.name), "utf8");
       const bytes = Buffer.from(encoded, "base64");
       if (!bytes.length || bytes.toString("base64") !== encoded) throw homeChangeError("verify_failed", "credentials");
+      // Skip Headless AES-256-GCM (`SKM1`) credentials gracefully: Electron DPAPI cannot decrypt them (F-P1-79).
+      if (bytes.byteLength >= 4 && bytes.subarray(0, 4).equals(HEADLESS_SKM1_MAGIC)) continue;
       await decrypt(bytes);
     }
   }
@@ -613,6 +620,10 @@ export async function finishHomeMigration(
       }
       if (identity(source, "directory") !== proof.sourceRoot || removableHome(source, runtime)?.id !== sourceId)
         throw homeChangeError("verify_failed", "ownership");
+      const staleLock = join(source, HOME_LOCK_FILE);
+      if (lstatSync(staleLock, { throwIfNoEntry: false })?.isFile()) {
+        await unlink(staleLock);
+      }
       await unlink(join(source, HOME_MARKER));
       await rmdir(source);
     } catch (error) {

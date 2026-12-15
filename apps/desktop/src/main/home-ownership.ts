@@ -16,8 +16,11 @@ import { z } from "zod";
 import { normalizeHomePath, runtimeDirForHome } from "./data-root.ts";
 
 export const HOME_MARKER = ".sokami-owner.json";
+export const HOME_LOCK_FILE = ".sokami.lock";
 const ownedEntries = new Set([
   HOME_MARKER,
+  HOME_LOCK_FILE,
+  "headless-master.salt",
   "data",
   "logs",
   "plugins",
@@ -70,7 +73,7 @@ export function removableHome(root: string, electron: string): Owner | undefined
 export function registerHome(root: string, electron: string, createdByMigration = false): Owner | undefined {
   const marker = join(root, HOME_MARKER);
   if (existsSync(marker)) return verifiedHome(root, electron);
-  const exclusive = createdByMigration || readdirSync(root).length === 0;
+  const exclusive = createdByMigration || readdirSync(root).every((name) => name === HOME_LOCK_FILE);
   if (!exclusive && !isSokamiDatabase(root)) return undefined;
   const owner = { schema: 1, id: randomUUID(), root: normalizeHomePath(root), exclusive } as const;
   const text = JSON.stringify(owner);

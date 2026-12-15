@@ -344,3 +344,26 @@ test("failed bootstrap publication withdraws only the new copy and permits a ret
   await migrateHomeDirectory(options);
   assert.equal(boot().root, options.targetHome);
 });
+
+test("F-P1-79: home migration tolerates .sokami.lock, headless-master.salt, legacy credentials/.master.salt, and Headless SKM1 credentials", async (t) => {
+  const { options, boot } = setup(t);
+  writeFileSync(join(options.sourceHome, ".sokami.lock"), JSON.stringify({ pid: process.pid, mode: "desktop" }));
+  writeFileSync(join(options.sourceHome, "headless-master.salt"), Buffer.alloc(32, 0xaa));
+  writeFileSync(join(options.sourceHome, "credentials", ".master.salt"), Buffer.alloc(32, 0xbb));
+  // Valid base64 payload beginning with `SKM1` magic header (AES-256-GCM headless credential).
+  const skm1Payload = Buffer.concat([Buffer.from("SKM1", "ascii"), Buffer.alloc(40, 0xcc)]).toString("base64");
+  writeFileSync(join(options.sourceHome, "credentials", "models", "crd_headless"), skm1Payload, "utf8");
+
+  await migrateHomeDirectory(options);
+  // Transient lock file must NOT be copied into target home; salt & credentials are migrated cleanly.
+  assert.equal(existsSync(join(options.targetHome, ".sokami.lock")), false);
+  assert.equal(existsSync(join(options.targetHome, "headless-master.salt")), true);
+
+  let decryptedCount = 0;
+  await finishHomeMigration(boot(), async (bytes) => {
+    assert.notEqual(bytes.subarray(0, 4).toString("ascii"), "SKM1", "DPAPI decrypt must skip Headless SKM1 files");
+    decryptedCount += 1;
+  });
+  // Only the DPAPI credential (`crd_1`) was verified by Electron decrypt; SKM1 & legacy `.master.salt` were skipped gracefully!
+  assert.equal(decryptedCount, 1);
+});

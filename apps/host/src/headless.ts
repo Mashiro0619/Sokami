@@ -18,6 +18,7 @@ import { type Connection, isDisconnectedError, RPC_CODE, RpcError, type Transpor
 import { createConnection, type PortLike, portTransport } from "@sokami/rpc/node";
 import { z } from "zod";
 import { createHeadlessCredentialCrypto, type HeadlessCredentialCrypto } from "./headless-crypto.ts";
+import { acquireHomeLock } from "./home-lock.ts";
 import { runHost } from "./host.ts";
 import type { StartMessage } from "./messages.ts";
 import { createPluginCompiler } from "./plugin-compiler.ts";
@@ -206,20 +207,30 @@ export async function startHeadlessHost(options: HeadlessHostOptions): Promise<H
     plugins: join(homeDir, "plugins"),
   };
   mkdirSync(paths.root, { recursive: true });
+  // Acquire shared exclusive `<homeDir>/.sokami.lock` before opening SQLite or deriving credentials (F-P1-79).
+  const homeLock = acquireHomeLock(paths.root, "headless");
 
   const resolvedKeyFile = resolveNonEmptyPath(options.keyFile);
-  const crypto: HeadlessCredentialCrypto = createHeadlessCredentialCrypto({
-    credentialsDir: paths.credentials,
-    ...(options.masterKeyEnv !== undefined ? { masterKeyEnv: options.masterKeyEnv } : {}),
-    ...(resolvedKeyFile !== undefined && resolvedKeyFile.length > 0 ? { keyFile: resolvedKeyFile } : {}),
-    ...(options.initKeyFile !== undefined ? { initKeyFile: options.initKeyFile } : {}),
-  });
+  let crypto: HeadlessCredentialCrypto;
+  try {
+    crypto = createHeadlessCredentialCrypto({
+      credentialsDir: paths.credentials,
+      homeDir: paths.root,
+      ...(options.masterKeyEnv !== undefined ? { masterKeyEnv: options.masterKeyEnv } : {}),
+      ...(resolvedKeyFile !== undefined && resolvedKeyFile.length > 0 ? { keyFile: resolvedKeyFile } : {}),
+      ...(options.initKeyFile !== undefined ? { initKeyFile: options.initKeyFile } : {}),
+    });
+  } catch (error) {
+    homeLock.release();
+    throw error;
+  }
 
   let patch: ProfilePatchSection;
   try {
     patch = readHostPatch(homeDir);
   } catch (error) {
     crypto.dispose();
+    homeLock.release();
     throw error;
   }
 
@@ -412,6 +423,7 @@ export async function startHeadlessHost(options: HeadlessHostOptions): Promise<H
           await platformConn.closed;
         } finally {
           crypto.dispose();
+          homeLock.release();
         }
       }
     })();

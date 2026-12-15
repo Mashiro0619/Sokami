@@ -4,6 +4,7 @@ import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { acquireHomeLock, HomeLockBusyError, type HomeLockHandle } from "@sokami/app-host/home-lock";
 import { createPluginCompiler } from "@sokami/app-host/plugin-compiler";
 import { EMPTY_HOST_ACTIVITY, type HostActivitySummary } from "@sokami/host-platform/protocol";
 import {
@@ -121,7 +122,7 @@ function reasonOf(error: unknown): string {
 }
 
 /** Steps 1 to 5: everything that has to happen before the app is ready. Returns nothing when the app is ending. */
-function prepare(): { paths: DataPaths; log: ManagedMainLog } | undefined {
+function prepare(): { paths: DataPaths; log: ManagedMainLog; homeLock: HomeLockHandle } | undefined {
   // Initialize early boot locale from OS locale so fatal startup dialogs match the user's language.
   try {
     const sysLocale = app.getLocale().toLowerCase();
@@ -171,9 +172,21 @@ function prepare(): { paths: DataPaths; log: ManagedMainLog } | undefined {
   app.setPath("userData", paths.electron);
   app.setPath("sessionData", paths.electron);
 
-  // 3. One instance per data root.
+  // 3. One instance per data root (Electron single-instance lock + shared Desktop/Headless `.sokami.lock`, F-P1-79).
   if (!app.requestSingleInstanceLock()) {
     app.exit(0);
+    return undefined;
+  }
+
+  let homeLock: HomeLockHandle;
+  try {
+    homeLock = acquireHomeLock(paths.root, "desktop");
+  } catch (error) {
+    if (error instanceof HomeLockBusyError) {
+      fatal(error.message);
+      return undefined;
+    }
+    fatal(text("error.dataDirUnusable", { path: paths.root, reason: reasonOf(error) }));
     return undefined;
   }
 
@@ -182,6 +195,7 @@ function prepare(): { paths: DataPaths; log: ManagedMainLog } | undefined {
     completePendingLocalState(paths, pendingLocalStateFrom);
     registerHome(paths.root, paths.electron);
   } catch (error) {
+    homeLock.release();
     fatal(text("error.dataDirUnusable", { path: paths.electron, reason: reasonOf(error) }));
     return undefined;
   }
@@ -202,6 +216,7 @@ function prepare(): { paths: DataPaths; log: ManagedMainLog } | undefined {
         : { directory: paths.logs, writeConsole: (line) => process.stdout.write(line) },
     );
   } catch (error) {
+    homeLock.release();
     fatal(text("error.dataDirUnusable", { path: paths.logs, reason: reasonOf(error) }));
     return undefined;
   }
@@ -209,6 +224,7 @@ function prepare(): { paths: DataPaths; log: ManagedMainLog } | undefined {
 
   const crashed = (error: unknown): void => {
     log.error("main", "main uncaught exception", { error });
+    homeLock.release();
     dialog.showErrorBox(text("error.title"), text("error.mainCrashed"));
     // The Host is not asked to finish: it ends with this process, and the next start repairs what was left open.
     app.exit(1);
@@ -216,10 +232,10 @@ function prepare(): { paths: DataPaths; log: ManagedMainLog } | undefined {
   process.on("uncaughtException", crashed);
   process.on("unhandledRejection", crashed);
 
-  return { paths, log };
+  return { paths, log, homeLock };
 }
 
-async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
+async function run(paths: DataPaths, log: ManagedMainLog, homeLock: HomeLockHandle): Promise<void> {
   const windows = new Map<number, BrowserWindow>();
   const hiddenByTray = new Set<number>();
   const pendingShow = new Set<number>();
@@ -794,14 +810,18 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
       if (process.platform === "win32") {
         const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? process.env.windir ?? "C:\\Windows";
         const taskkill = join(systemRoot, "System32", "taskkill.exe");
-        execFile(taskkill, ["/PID", String(pid), "/T", "/F"], { timeout: 2_000, windowsHide: true }, () => {});
-      } else {
-        try {
-          process.kill(pid, "SIGKILL");
-        } catch {
-          // Process already exited.
-        }
+        return new Promise<void>((resolveKill) => {
+          execFile(taskkill, ["/PID", String(pid), "/T", "/F"], { timeout: 5_000, windowsHide: true }, () => {
+            resolveKill();
+          });
+        });
       }
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // Process already exited.
+      }
+      return undefined;
     },
     start: {
       appVersion,
@@ -1172,15 +1192,18 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
         } catch (error) {
           if (!logClosed) log.warn("browser", "browser dispose failed during quit", { error });
         }
+        let hostQuitFailed = false;
         await host.quit().catch((error: unknown) => {
+          hostQuitFailed = true;
           if (!logClosed) log.warn("host", "host quit rejected during shutdown", { error });
         });
+        homeLock.release();
         try {
           notifications.dispose();
         } catch {
           // Best-effort notification cleanup.
         }
-        if (pendingInstaller !== undefined && existsSync(pendingInstaller.path)) {
+        if (!hostQuitFailed && pendingInstaller !== undefined && existsSync(pendingInstaller.path)) {
           try {
             // Repeat both configured checks at the final handoff after Host shutdown.
             const trusted =
@@ -1242,6 +1265,7 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
           log.info("main", "main exiting");
         }
       } finally {
+        homeLock.release();
         exited = true;
         closeLogOnce();
         app.quit();
@@ -1499,4 +1523,4 @@ async function run(paths: DataPaths, log: ManagedMainLog): Promise<void> {
 }
 
 const prepared = prepare();
-if (prepared !== undefined) void run(prepared.paths, prepared.log);
+if (prepared !== undefined) void run(prepared.paths, prepared.log, prepared.homeLock);

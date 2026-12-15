@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
 import {
   closeSync,
+  existsSync,
   constants as fsConstants,
   fstatSync,
   lstatSync,
@@ -15,7 +16,7 @@ import {
   writeSync,
 } from "node:fs";
 import { userInfo } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 const MAGIC = Buffer.from("SKM1", "ascii");
 const IV_BYTES = 12;
@@ -29,7 +30,8 @@ const SCRYPT_R = 8;
 const SCRYPT_P = 1;
 const SCRYPT_MAXMEM = 128 * 1024 * 1024;
 const HEX_KEY_RE = /^(?:hex:)?([0-9a-fA-F]{64})$/;
-const SALT_FILENAME = ".master.salt";
+const SALT_FILENAME = "headless-master.salt";
+const LEGACY_SALT_FILENAME = ".master.salt";
 const O_NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
 
 export interface HeadlessCredentialCrypto {
@@ -42,8 +44,10 @@ export interface HeadlessCredentialCrypto {
 }
 
 export interface HeadlessCryptoOptions {
-  /** Absolute directory holding encrypted credentials (where `.master.salt` lives for passphrase derivation). */
+  /** Absolute directory holding encrypted credentials. */
   readonly credentialsDir: string;
+  /** Optional Sokami home directory where `headless-master.salt` is stored outside `credentials/` (F-P1-79). */
+  readonly homeDir?: string;
   /** Value of `SOKAMI_MASTER_KEY` when provided. */
   readonly masterKeyEnv?: string;
   /** Explicit path to a master key file (`--key-file`). */
@@ -153,16 +157,7 @@ function writeExclusiveHardened(filePath: string, payload: Buffer, strictAcl: bo
   }
 }
 
-function loadOrCreateSalt(credentialsDir: string): Buffer {
-  mkdirSync(credentialsDir, { recursive: true, mode: 0o700 });
-  const saltPath = join(credentialsDir, SALT_FILENAME);
-  const generated = randomBytes(SALT_BYTES);
-  try {
-    writeExclusiveHardened(saltPath, generated, false);
-    return generated;
-  } catch (error) {
-    if (!isErrno(error, "EEXIST")) throw error;
-  }
+function readSaltOrThrow(saltPath: string): Buffer {
   const existing = readRegularFileBounded(saltPath, "master salt file", SALT_BYTES);
   if (existing.byteLength !== SALT_BYTES) {
     throw new Error(`Invalid master salt file length at ${saltPath} (expected ${SALT_BYTES} bytes)`);
@@ -170,7 +165,34 @@ function loadOrCreateSalt(credentialsDir: string): Buffer {
   return existing;
 }
 
-function parseKeyMaterial(raw: string, credentialsDir: string): Buffer {
+function resolveSaltDirectory(credentialsDir: string, homeDir?: string): string {
+  if (homeDir !== undefined && homeDir.trim().length > 0) return homeDir;
+  return basename(credentialsDir) === "credentials" ? dirname(credentialsDir) : credentialsDir;
+}
+
+function loadOrCreateSalt(credentialsDir: string, homeDir?: string): Buffer {
+  const saltDir = resolveSaltDirectory(credentialsDir, homeDir);
+  mkdirSync(saltDir, { recursive: true, mode: 0o700 });
+  const primaryPath = join(saltDir, SALT_FILENAME);
+  if (existsSync(primaryPath)) {
+    return readSaltOrThrow(primaryPath);
+  }
+  // Backward-compatible read of legacy `<credentialsDir>/.master.salt` (F-P1-79).
+  const legacyPath = join(credentialsDir, LEGACY_SALT_FILENAME);
+  if (existsSync(legacyPath)) {
+    return readSaltOrThrow(legacyPath);
+  }
+  const generated = randomBytes(SALT_BYTES);
+  try {
+    writeExclusiveHardened(primaryPath, generated, false);
+    return generated;
+  } catch (error) {
+    if (!isErrno(error, "EEXIST")) throw error;
+  }
+  return readSaltOrThrow(primaryPath);
+}
+
+function parseKeyMaterial(raw: string, credentialsDir: string, homeDir?: string): Buffer {
   const trimmed = raw.trim();
   if (trimmed.length === 0) {
     throw new Error("Master key must not be empty");
@@ -203,7 +225,7 @@ function parseKeyMaterial(raw: string, credentialsDir: string): Buffer {
       `Passphrase master key must be at least ${MIN_PASSPHRASE_LENGTH} characters (or provide a 64-char hex / base64: 32-byte key)`,
     );
   }
-  const salt = loadOrCreateSalt(credentialsDir);
+  const salt = loadOrCreateSalt(credentialsDir, homeDir);
   return scryptSync(trimmed, salt, KEY_BYTES, {
     N: SCRYPT_N,
     r: SCRYPT_R,
@@ -274,7 +296,7 @@ export function createHeadlessCredentialCrypto(options: HeadlessCryptoOptions): 
   const rawMaterial = hasKeyFile
     ? loadOrInitKeyFile(options.keyFile as string, options.initKeyFile === true)
     : (options.masterKeyEnv as string);
-  const key = parseKeyMaterial(rawMaterial, options.credentialsDir);
+  const key = parseKeyMaterial(rawMaterial, options.credentialsDir, options.homeDir);
   const source: "env" | "key-file" = hasKeyFile ? "key-file" : "env";
   let disposed = false;
 
