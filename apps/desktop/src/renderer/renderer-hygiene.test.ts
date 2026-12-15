@@ -50,4 +50,20 @@ describe("Renderer bundle, transcript scrolling, and overlay subscription invari
     const commandPalette = readRepoFile("plugins/desktop/palette/src/components/command-palette.tsx");
     assert.ok(commandPalette.includes("if (!open && !rendered) return null;"));
   });
+
+  it("preserves RiskOverlay focus restoration, Browser settings registration, and electronLanguages trimming", () => {
+    const riskDialog = readRepoFile("plugins/desktop/permissions/src/components/risk-confirm-dialog.tsx");
+    assert.equal(riskDialog.includes("return confirm === null ? null :"), false);
+    assert.ok(riskDialog.includes("mode={confirm?.mode ?? null}"));
+
+    const modeSelector = readRepoFile("plugins/desktop/permissions/src/components/mode-selector.tsx");
+    assert.ok(modeSelector.includes("focusableWhenDisabled"));
+
+    const browserEntry = readRepoFile("plugins/desktop/browser/src/index.ts");
+    assert.ok(browserEntry.includes('name: "settings.page"'));
+    assert.ok(browserEntry.includes('key: "browser"'));
+
+    const desktopPkg = readRepoFile("apps/desktop/package.json");
+    assert.ok(desktopPkg.includes('"electronLanguages"'));
+  });
 });
