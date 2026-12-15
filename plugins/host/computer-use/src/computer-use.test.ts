@@ -6,15 +6,21 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { gzipSync } from "node:zlib";
 import { Context } from "@deepseek-ai/cordis";
-import { newId, type SessionId } from "@sokami/contracts";
+import { type JsonObject, newId, type SessionId } from "@sokami/contracts";
 import type { ResourceMeta } from "@sokami/host-resources/protocol";
 import type { SessionSummary } from "@sokami/host-sessions/protocol";
-import type { ToolExecutionContext } from "@sokami/host-tools";
+import type { ToolExecutionContext, ToolTargetDescriptor } from "@sokami/host-tools";
 import tarStream from "tar-stream";
 import { buildAgentDesktopArgv, type ComputerUseBackend, parseAgentDesktopEnvelope } from "./backend.ts";
 import { defaultReleaseAssetName, installAgentDesktopBinary } from "./binary-manager.ts";
-import { evaluateTargetPolicy, extractSnapshotIdFromRef, normalizeWindowHandle } from "./policy.ts";
+import {
+  evaluateTargetPolicy,
+  extractSnapshotIdFromRef,
+  normalizeWindowHandle,
+  type TargetDescriptor,
+} from "./policy.ts";
 import { ComputerUseService } from "./service.ts";
+import { probeWin32WindowAtPoint } from "./win32-window-probe.ts";
 
 async function makeTarGz(entries: ReadonlyArray<{ name: string; content: Buffer }>): Promise<Buffer> {
   const pack = tarStream.pack();
@@ -213,6 +219,13 @@ describe("@sokami/host-computer-use", () => {
       }),
       getSettings: () => undefined,
       getRpc: () => undefined,
+      probeWindowAtPoint: () => ({ hwnd: "0x8888", pid: 9999, app: "Notepad.exe", windowTitle: "Untitled - Notepad" }),
+      probeForegroundWindow: () => ({
+        hwnd: "0x8888",
+        pid: 9999,
+        app: "Notepad.exe",
+        windowTitle: "Untitled - Notepad",
+      }),
     });
 
     try {
@@ -434,6 +447,142 @@ describe("@sokami/host-computer-use", () => {
         rmSync(macDataDir, { recursive: true, force: true });
       }
     } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("F-P0-04: gates fullscreen desktop_screenshot and enforces fail-closed HWND lookup on bare coordinates and targetless press in desktop_act & desktop_batch", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "sokami-cu-p0-04-"));
+    const sessionId = newId("ses");
+    let backendCalls = 0;
+    let pointHit: TargetDescriptor | null = null;
+    let fgHit: TargetDescriptor | null = null;
+
+    const backend: ComputerUseBackend = {
+      runCommand: async () => {
+        backendCalls += 1;
+        return { ok: true, data: { ok: true } as never };
+      },
+    };
+
+    const service = new ComputerUseService(new Context(), {
+      dataDir,
+      backend,
+      getSelfIdentity: async () => ({ pids: [5555], hwnds: ["0x5555"] }),
+      getSessions: () => undefined,
+      getPermissions: () => undefined,
+      getResources: () => undefined,
+      getSettings: () => undefined,
+      getRpc: () => undefined,
+      probeWindowAtPoint: () => pointHit,
+      probeForegroundWindow: () => fgHit,
+    });
+
+    try {
+      service.setSessionGrant(sessionId, true);
+      const tools = service.buildToolsForSession({ sessionId, projectId: null, cwd: "." });
+      const actTool = tools.find((t) => t.name === "desktop_act");
+      const batchTool = tools.find((t) => t.name === "desktop_batch");
+      const shotTool = tools.find((t) => t.name === "desktop_screenshot");
+      assert.ok(actTool && batchTool && shotTool);
+
+      // 1. Fullscreen desktop_screenshot variants MUST set readOnly=false, forceAsk=true, and explicit forceAskReason.
+      const describeShot = shotTool.describeTarget;
+      if (describeShot === undefined) throw new Error("expected describeTarget on desktop_screenshot");
+      const fullscreenCases: JsonObject[] = [{ display: 0 }, {}, { app: "" }, { app: "   " }, { windowId: "  " }];
+      for (const args of fullscreenCases) {
+        const target: ToolTargetDescriptor = describeShot(args, ".");
+        assert.equal(target.readOnly, false, `expected readOnly=false for ${JSON.stringify(args)}`);
+        assert.equal(target.forceAsk, true, `expected forceAsk=true for ${JSON.stringify(args)}`);
+        assert.match(target.forceAskReason ?? "", /Full-display screenshot/i);
+      }
+      // Targeted app/window screenshots keep readOnly=true and no forceAsk.
+      const targetedCases: JsonObject[] = [{ app: "Notepad" }, { windowId: "w-34952" }];
+      for (const args of targetedCases) {
+        const target: ToolTargetDescriptor = describeShot(args, ".");
+        assert.equal(target.readOnly, true);
+        assert.equal(target.forceAsk, undefined);
+      }
+
+      // 2. Null probe (off-screen / elevated / secure desktop) -> fail-closed denied in BOTH desktop_act and desktop_batch.
+      pointHit = null;
+      fgHit = null;
+      for (const res of [
+        await actTool.execute({ action: "mouse-click", x: 100, y: 100 }, makeExecCtx(sessionId)),
+        await actTool.execute({ action: "hover", x: 100, y: 100 }, makeExecCtx(sessionId)),
+        await actTool.execute({ action: "press", key: "Return" }, makeExecCtx(sessionId)),
+        await batchTool.execute(
+          { commands: [{ command: "mouse-click", args: { x: 100, y: 100 } }] },
+          makeExecCtx(sessionId),
+        ),
+        await batchTool.execute(
+          { commands: [{ command: "mouse-click", args: { xy: "100,100" } }] },
+          makeExecCtx(sessionId),
+        ),
+        await batchTool.execute({ commands: [{ command: "hover", args: { x: 100, y: 100 } }] }, makeExecCtx(sessionId)),
+        await batchTool.execute({ commands: [{ command: "press", args: { key: "Return" } }] }, makeExecCtx(sessionId)),
+      ]) {
+        assert.equal(res.isError, true);
+        assert.equal(res.outcome, "denied");
+      }
+      assert.equal(backendCalls, 0);
+
+      // 3. Probe hitting Sokami self window/PID or password manager -> hard denied in BOTH desktop_act and desktop_batch.
+      for (const blockedTarget of [
+        { hwnd: "0x5555", pid: 5555, app: "Sokami.exe", windowTitle: "Sokami" },
+        { hwnd: "0x7777", pid: 7777, app: "KeePassXC.exe", windowTitle: "KeePassXC" },
+        { hwnd: "0x8888", pid: 8888, app: "1Password.exe", windowTitle: "1Password" },
+      ]) {
+        pointHit = blockedTarget;
+        fgHit = blockedTarget;
+        for (const res of [
+          await actTool.execute({ action: "mouse-click", x: 200, y: 200 }, makeExecCtx(sessionId)),
+          await actTool.execute({ action: "hover", x: 200, y: 200 }, makeExecCtx(sessionId)),
+          await actTool.execute({ action: "press", key: "Return" }, makeExecCtx(sessionId)),
+          await batchTool.execute(
+            { commands: [{ command: "mouse-click", args: { x: 200, y: 200 } }] },
+            makeExecCtx(sessionId),
+          ),
+          await batchTool.execute(
+            { commands: [{ command: "hover", args: { xy: [200, 200] } }] },
+            makeExecCtx(sessionId),
+          ),
+          await batchTool.execute(
+            { commands: [{ command: "press", args: { combo: "Return" } }] },
+            makeExecCtx(sessionId),
+          ),
+        ]) {
+          assert.equal(res.isError, true);
+          assert.equal(res.outcome, "denied");
+        }
+      }
+      assert.equal(backendCalls, 0);
+
+      // 4. Probe hitting safe Notepad window -> allowed cleanly.
+      pointHit = { hwnd: "0x9999", pid: 9999, app: "Notepad.exe", windowTitle: "Notes - Notepad" };
+      fgHit = pointHit;
+      assert.equal(
+        (await actTool.execute({ action: "mouse-click", x: 50, y: 50 }, makeExecCtx(sessionId))).isError,
+        false,
+      );
+      assert.equal((await actTool.execute({ action: "press", key: "a" }, makeExecCtx(sessionId))).isError, false);
+      assert.equal(
+        (
+          await batchTool.execute(
+            { commands: [{ command: "mouse-click", args: { x: 50, y: 50 } }] },
+            makeExecCtx(sessionId),
+          )
+        ).isError,
+        false,
+      );
+      assert.equal(backendCalls, 3);
+
+      // 5. Real Win32 off-screen coordinate fails closed to null.
+      if (process.platform === "win32") {
+        assert.equal(probeWin32WindowAtPoint(-999999, -999999), null);
+      }
+    } finally {
+      service.dispose();
       rmSync(dataDir, { recursive: true, force: true });
     }
   });

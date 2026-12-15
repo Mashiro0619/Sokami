@@ -2560,3 +2560,72 @@ test("F-P0-02: git blame --contents, git cat-file dumps, and external-file flags
     assert.equal(res.decision, "deny", `plan mode must deny git external-file bypass: ${cmd}`);
   }
 });
+
+test("F-P0-04: PermissionService denies fullscreen desktop_screenshot in plan mode and requires explicit forceAsk confirmation in non-plan modes", async (t) => {
+  const env = await mountTestEnv(t);
+  const sessionId = newId("ses");
+  env.knownSessions.add(sessionId);
+  const guard = env.service.createGuard();
+  const baseCtx = {
+    sessionId,
+    turnId: newId("trn"),
+    projectId: null,
+    cwd: env.workspaceDir,
+    workspaceRoot: env.workspaceDir,
+    sokamiDataRoot: env.dataDir,
+    signal: new AbortController().signal,
+  } as never;
+
+  // 1. In `plan` mode: fullscreen desktop_screenshot (`{ display: 0 }`, `{}`, `{ app: "  " }`) is hard denied,
+  // while a window-bound screenshot (`{ windowId: "w-34952" }`) is allowed.
+  env.service.setMode("plan", sessionId);
+  for (const args of [{ display: 0 }, {}, { app: "  " }]) {
+    const res = await guard({
+      tool: { name: "desktop_screenshot", description: "shot", category: "read" } as never,
+      args,
+      target: {
+        kind: "meta",
+        readOnly: false,
+        forceAsk: true,
+        forceAskReason: "Full-display screenshot may capture sensitive windows",
+        summary: "Desktop screenshot display",
+      } as never,
+      ctx: baseCtx,
+    });
+    assert.equal(res.decision, "deny", `plan mode must deny fullscreen screenshot ${JSON.stringify(args)}`);
+  }
+  const boundRes = await guard({
+    tool: { name: "desktop_screenshot", description: "shot", category: "read" } as never,
+    args: { windowId: "w-34952" },
+    target: { kind: "meta", readOnly: true, summary: "Desktop screenshot w-34952" } as never,
+    ctx: baseCtx,
+  });
+  assert.equal(boundRes.decision, "allow");
+
+  // 2. In `workspace_auto` and `full_access`: fullscreen desktop_screenshot MUST trigger manual confirmation with clear reason (never "Hook requested...").
+  for (const mode of ["workspace_auto", "full_access"] as const) {
+    env.service.setMode(mode, sessionId);
+    const pendingPromise = guard({
+      tool: { name: "desktop_screenshot", description: "shot", category: "read" } as never,
+      args: { display: 0 },
+      target: {
+        kind: "meta",
+        readOnly: false,
+        forceAsk: true,
+        forceAskReason: "Full-display screenshot may capture sensitive windows",
+        summary: "Desktop screenshot display 0",
+      } as never,
+      ctx: baseCtx,
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    const approvals = env.service.listPending(sessionId).approvals;
+    assert.equal(approvals.length, 1, `expected manual approval in ${mode} mode`);
+    const first = approvals[0];
+    assert.ok(first !== undefined);
+    assert.match(first.reason, /Full-display screenshot/i);
+    assert.doesNotMatch(first.reason, /Hook requested/i);
+    assert.equal(first.riskLevel, "high");
+    env.service.respondApproval({ approvalId: first.id, decision: "deny" });
+    assert.equal((await pendingPromise).decision, "deny");
+  }
+});

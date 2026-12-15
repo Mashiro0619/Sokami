@@ -29,6 +29,7 @@ import {
   type ComputerUseInstallResult,
   ComputerUseSettingsKey,
 } from "./protocol.ts";
+import { probeWin32ForegroundWindow, probeWin32WindowAtPoint } from "./win32-window-probe.ts";
 
 const MODEL_IMAGE_MAX_DIMENSION = 1568;
 const MODEL_IMAGE_MAX_BYTES = 1_500_000;
@@ -75,6 +76,10 @@ export interface ComputerUseServiceDeps {
   readonly getRpc: () => Pick<RpcService, "notifyOrigin"> | undefined;
   readonly fetchFn?: typeof fetch;
   readonly allowSokamiNameInPolicy?: boolean;
+  /** Optional test/platform override for screen `(x, y)` -> top-level window lookup (defaults to Win32 `WindowFromPoint`). */
+  readonly probeWindowAtPoint?: (x: number, y: number) => TargetDescriptor | null;
+  /** Optional test/platform override for active foreground window lookup (defaults to Win32 `GetForegroundWindow`). */
+  readonly probeForegroundWindow?: () => TargetDescriptor | null;
 }
 
 const snapshotArgsSchema = z.strictObject({
@@ -138,8 +143,8 @@ const batchArgsSchema = z.strictObject({
 });
 
 const screenshotArgsSchema = z.strictObject({
-  app: z.string().min(1).max(160).optional(),
-  windowId: z.string().min(1).max(160).optional(),
+  app: z.string().trim().min(1).max(160).optional(),
+  windowId: z.string().trim().min(1).max(160).optional(),
   display: z.number().int().min(0).max(16).optional(),
 });
 
@@ -150,6 +155,32 @@ const appsArgsSchema = z.strictObject({
 
 function toolErr(text: string, outcome: "error" | "denied" | "interrupted" = "error"): ToolResult {
   return { content: [{ type: "text", text }], isError: true, outcome };
+}
+
+function parseBatchXy(stepArgs: Record<string, unknown>): { x: number; y: number } | null {
+  const rawX = stepArgs.x;
+  const rawY = stepArgs.y;
+  if (typeof rawX === "number" && Number.isFinite(rawX) && typeof rawY === "number" && Number.isFinite(rawY)) {
+    return { x: rawX, y: rawY };
+  }
+  const rawXy = stepArgs.xy;
+  if (typeof rawXy === "string") {
+    const parts = rawXy.split(",").map((p) => Number(p.trim()));
+    if (parts.length === 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
+      return { x: parts[0] as number, y: parts[1] as number };
+    }
+  }
+  if (
+    Array.isArray(rawXy) &&
+    rawXy.length === 2 &&
+    typeof rawXy[0] === "number" &&
+    Number.isFinite(rawXy[0]) &&
+    typeof rawXy[1] === "number" &&
+    Number.isFinite(rawXy[1])
+  ) {
+    return { x: rawXy[0], y: rawXy[1] };
+  }
+  return null;
 }
 
 function truncateJson(value: unknown): string {
@@ -421,6 +452,24 @@ export class ComputerUseService extends Service {
     return verdict.blocked
       ? (verdict.reason ?? "Target desktop application is blocked by Sokami security policy.")
       : null;
+  }
+
+  private async assertBarePointAllowed(x: number, y: number, actionLabel: string): Promise<string | null> {
+    const probe = this.deps.probeWindowAtPoint ?? probeWin32WindowAtPoint;
+    const hit = probe(x, y);
+    if (hit === null) {
+      return `Blocked bare coordinate ${actionLabel} at (${x}, ${y}): unable to verify owning window (off-screen, elevated/secure desktop, or unavailable window probe). Bind an explicit \`windowId\` or \`ref\`.`;
+    }
+    return this.assertTargetAllowed(hit);
+  }
+
+  private async assertForegroundAllowed(actionLabel: string): Promise<string | null> {
+    const probe = this.deps.probeForegroundWindow ?? probeWin32ForegroundWindow;
+    const hit = probe();
+    if (hit === null) {
+      return `Blocked targetless ${actionLabel}: unable to verify foreground window (elevated/secure desktop or unavailable window probe). Bind an explicit \`app\` or \`windowId\`.`;
+    }
+    return this.assertTargetAllowed(hit);
   }
 
   private async checkRefPolicy(refId: string | undefined): Promise<string | null> {
@@ -804,24 +853,38 @@ export class ComputerUseService extends Service {
             if (d.direction !== undefined) cliArgs.push("--direction", d.direction);
             if (d.amount !== undefined) cliArgs.push("--amount", String(d.amount));
             break;
-          case "press":
+          case "press": {
             if (d.key === undefined) return toolErr('action="press" requires `key`.');
+            const hasPressTarget =
+              (d.app !== undefined && d.app.trim() !== "") || (d.windowId !== undefined && d.windowId.trim() !== "");
+            if (!hasPressTarget) {
+              const fgErr = await this.assertForegroundAllowed("press");
+              if (fgErr !== null) return toolErr(fgErr, "denied");
+            }
             cliArgs.push(d.key);
             if (d.app !== undefined) cliArgs.push("--app", d.app);
             if (d.windowId !== undefined) cliArgs.push("--window-id", d.windowId);
             break;
+          }
           case "hover":
             if (d.ref !== undefined) cliArgs.push(d.ref);
-            else if (d.x !== undefined && d.y !== undefined) cliArgs.push(`--xy=${d.x},${d.y}`);
-            else return toolErr('action="hover" requires `ref` or both `x` and `y`.');
+            else if (d.x !== undefined && d.y !== undefined) {
+              if (d.windowId === undefined || d.windowId.trim() === "") {
+                const ptErr = await this.assertBarePointAllowed(d.x, d.y, "hover");
+                if (ptErr !== null) return toolErr(ptErr, "denied");
+              }
+              cliArgs.push(`--xy=${d.x},${d.y}`);
+            } else return toolErr('action="hover" requires `ref` or both `x` and `y`.');
             break;
           case "mouse-click":
             if (d.x === undefined || d.y === undefined) {
               return toolErr('action="mouse-click" requires both `x` and `y`.');
             }
-            if (d.windowId !== undefined) {
+            if (d.windowId !== undefined && d.windowId.trim() !== "") {
               cliArgs.push("--window-id", d.windowId, `--window-xy=${d.x},${d.y}`);
             } else {
+              const ptErr = await this.assertBarePointAllowed(d.x, d.y, "mouse-click");
+              if (ptErr !== null) return toolErr(ptErr, "denied");
               cliArgs.push(`--xy=${d.x},${d.y}`);
             }
             break;
@@ -909,18 +972,18 @@ export class ComputerUseService extends Service {
           if (stepArgs.force === true) {
             return toolErr(`Batch step "${step.command}" cannot set \`force: true\`.`, "denied");
           }
-          const app = typeof stepArgs.app === "string" ? stepArgs.app : undefined;
+          const app = typeof stepArgs.app === "string" && stepArgs.app.trim() !== "" ? stepArgs.app.trim() : undefined;
           const windowTitle =
-            typeof stepArgs.title === "string"
+            typeof stepArgs.title === "string" && stepArgs.title.trim() !== ""
               ? stepArgs.title
-              : typeof stepArgs.window === "string"
+              : typeof stepArgs.window === "string" && stepArgs.window.trim() !== ""
                 ? stepArgs.window
                 : undefined;
           const windowId =
-            typeof stepArgs.window_id === "string"
-              ? stepArgs.window_id
-              : typeof stepArgs.windowId === "string"
-                ? stepArgs.windowId
+            typeof stepArgs.window_id === "string" && stepArgs.window_id.trim() !== ""
+              ? stepArgs.window_id.trim()
+              : typeof stepArgs.windowId === "string" && stepArgs.windowId.trim() !== ""
+                ? stepArgs.windowId.trim()
                 : undefined;
           const refCandidates = [
             stepArgs.ref_id,
@@ -935,6 +998,30 @@ export class ComputerUseService extends Service {
           for (const ref of refCandidates) {
             const refBlock = await this.checkRefPolicy(ref);
             if (refBlock !== null) return toolErr(`Batch step "${step.command}" rejected: ${refBlock}`, "denied");
+          }
+          if (cmd === "mouse-click" && windowId === undefined) {
+            const xy = parseBatchXy(stepArgs);
+            if (xy === null) {
+              return toolErr(
+                `Batch step "${step.command}" rejected: unbound mouse-click requires verifiable (x, y) coordinates or an explicit \`window_id\`.`,
+                "denied",
+              );
+            }
+            const ptErr = await this.assertBarePointAllowed(xy.x, xy.y, "desktop_batch mouse-click");
+            if (ptErr !== null) return toolErr(`Batch step "${step.command}" rejected: ${ptErr}`, "denied");
+          } else if (cmd === "hover" && refCandidates.length === 0 && windowId === undefined) {
+            const xy = parseBatchXy(stepArgs);
+            if (xy === null) {
+              return toolErr(
+                `Batch step "${step.command}" rejected: unbound hover requires a \`ref\`, \`window_id\`, or verifiable (x, y) coordinates.`,
+                "denied",
+              );
+            }
+            const ptErr = await this.assertBarePointAllowed(xy.x, xy.y, "desktop_batch hover");
+            if (ptErr !== null) return toolErr(`Batch step "${step.command}" rejected: ${ptErr}`, "denied");
+          } else if (cmd === "press" && app === undefined && windowId === undefined && refCandidates.length === 0) {
+            const fgErr = await this.assertForegroundAllowed("desktop_batch press");
+            if (fgErr !== null) return toolErr(`Batch step "${step.command}" rejected: ${fgErr}`, "denied");
           }
         }
 
@@ -980,11 +1067,25 @@ export class ComputerUseService extends Service {
       },
       category: "read",
       concurrency: "shared",
-      describeTarget: (args) => ({
-        kind: "meta",
-        readOnly: true,
-        summary: `Desktop screenshot ${String(args.app ?? args.windowId ?? "display")}`,
-      }),
+      describeTarget: (args) => {
+        const hasApp = typeof args.app === "string" && args.app.trim() !== "";
+        const hasWindow = typeof args.windowId === "string" && args.windowId.trim() !== "";
+        const isFullscreen = !hasApp && !hasWindow;
+        return {
+          kind: "meta",
+          readOnly: !isFullscreen,
+          ...(isFullscreen
+            ? {
+                forceAsk: true,
+                forceAskReason:
+                  "Full-display screenshot may capture sensitive windows (password managers, credentials, or Sokami itself) outside any bound target window",
+              }
+            : {}),
+          summary: isFullscreen
+            ? `Desktop screenshot display${args.display !== undefined ? ` ${String(args.display)}` : ""}`
+            : `Desktop screenshot ${String(hasApp ? args.app : args.windowId)}`,
+        };
+      },
       execute: async (rawArgs, execCtx) => {
         if (!this.getSessionGrant(execCtx.sessionId).granted) {
           return toolErr("Computer Use is not enabled for this session.", "denied");

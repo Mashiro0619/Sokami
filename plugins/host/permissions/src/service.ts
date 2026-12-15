@@ -1356,11 +1356,36 @@ export class PermissionService extends Service {
       }
       if (target.kind === "meta" && (target.paths === undefined || target.paths.length === 0)) {
         const isExecute = tool.category === "execute";
+        const isFullscreenDesktopShot =
+          tool.name === "desktop_screenshot" &&
+          !(typeof args.app === "string" && args.app.trim() !== "") &&
+          !(typeof args.windowId === "string" && args.windowId.trim() !== "");
+        const isWrite = isFullscreenDesktopShot
+          ? true
+          : isExecute
+            ? target.readOnly !== true
+            : tool.category === "write"
+              ? target.readOnly !== true
+              : target.readOnly === false;
+        const effectiveForceAsk = base.forceAsk || isFullscreenDesktopShot;
+        const effectiveForceAskReason =
+          base.forceAskReason ??
+          (isFullscreenDesktopShot
+            ? "Full-display screenshot may capture sensitive windows (password managers, credentials, or Sokami itself) outside any bound target window"
+            : undefined);
         return this.guardInternalMeta({
           ...base,
+          forceAsk: effectiveForceAsk,
+          ...(effectiveForceAskReason === undefined ? {} : { forceAskReason: effectiveForceAskReason }),
           sessionModelId,
-          isWrite: isExecute ? target.readOnly !== true : tool.category === "write" && target.readOnly !== true,
-          ...(isExecute ? { forceAskRiskLevel: "high", askRiskLevel: "high" } : {}),
+          isWrite,
+          ...(isExecute || isFullscreenDesktopShot ? { forceAskRiskLevel: "high", askRiskLevel: "high" } : {}),
+          ...(isFullscreenDesktopShot
+            ? {
+                planDenyReason:
+                  'Permission denied: full-display "desktop_screenshot" is blocked in Plan mode; specify a target `app` or `windowId`.',
+              }
+            : {}),
           ...(target.command === undefined ? {} : { command: target.command }),
         });
       }

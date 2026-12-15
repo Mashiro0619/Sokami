@@ -2609,6 +2609,9 @@ importers:
       '@sokami/process-tree':
         specifier: workspace:*
         version: link:../../../packages/process-tree
+      koffi:
+        specifier: 3.3.8
+        version: 3.3.8
       tar-stream:
         specifier: 3.3.0
         version: 3.3.0(bare-buffer@3.7.4)
