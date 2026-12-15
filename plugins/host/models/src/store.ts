@@ -8,6 +8,7 @@ import {
   type ModelId,
   type ModelProviderId,
   newId,
+  redactText,
   SokamiError,
 } from "@sokami/contracts";
 import type { StorageService } from "@sokami/host-storage";
@@ -274,6 +275,21 @@ function normalizeOptionalString(value: string | null | undefined): string | nul
 
 function isTransientPlatformError(error: unknown): boolean {
   return isSokamiError(error) && error.code === "platform.unavailable";
+}
+
+const SECRET_EXPORT_HEADER_NAME_RE =
+  /^(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|apikey|cf-access-client-secret|x-auth-token|x-access-token|x-goog-api-key|x-amz-security-token)$|(?:^|[-_])(?:secret|token|password|passwd|api[-_]?key|apikey|access[-_]?key|private[-_]?key|credential|credentials|cookie|auth|signature|pat)(?:[-_]|$)/i;
+
+function sanitizeHeadersForExport(headers: Readonly<Record<string, string>>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    // F-P1-18: Omit sensitive/auth headers completely on export (never emit placeholders that trigger 401 on re-import).
+    if (SECRET_EXPORT_HEADER_NAME_RE.test(key.trim())) continue;
+    if (/^\s*(?:Bearer|Basic|Token)\s+\S+/i.test(value)) continue;
+    if (redactText(value, { maxLength: Number.POSITIVE_INFINITY }) !== value) continue;
+    out[key] = value;
+  }
+  return out;
 }
 
 function sanitizeProxyForExport(proxy: ProviderProxy): ProviderProxy {
@@ -872,7 +888,7 @@ export function createConfigStore(options: ConfigStoreOptions): ConfigStore {
           apiKeyEnv: provider.apiKey.envVar,
           authMode: provider.authMode,
           cacheRetention: provider.cacheRetention,
-          headers: { ...provider.headers },
+          headers: sanitizeHeadersForExport(provider.headers),
           compat: provider.compat,
           proxy: sanitizeProxyForExport(provider.proxy),
           models: provider.models.map((model) => ({

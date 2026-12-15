@@ -2103,3 +2103,106 @@ test("model/setDefault validates the complete current selection and clears the e
   assert.deepEqual(defaults(), [null, null, "off"]);
   assert.throws(() => h.call("model/setDefault", selected), { code: "model.not_found" });
 });
+
+test("F-P1-18 & F-P1-19: exportConfig omits secret headers without placeholders and modelProvider/check redacts probeConnection errors", async (t) => {
+  const h = await mount(t);
+  await h.models.createProvider({
+    name: "Gateway",
+    protocol: "openai-completions",
+    baseUrl: "https://gateway.example.com/v1",
+    apiKey: KEY,
+    headers: {
+      Authorization: "Bearer sk-gateway-secret-1234567890",
+      "X-API-Key": "secret-header-key",
+      "CF-Access-Client-Secret": "cf-secret-token",
+      Cookie: "session=abc123",
+      "X-Custom-Bearer": "Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig",
+      "HTTP-Referer": "https://sokami.dev",
+      "X-Title": "Sokami",
+    },
+  });
+
+  const exported = (await h.call("modelProvider/exportConfig", {})) as {
+    config: import("./protocol.ts").ExportedModelsConfig;
+  };
+  const exportedHeaders = exported.config.providers[0]?.headers ?? {};
+  assert.deepEqual(exportedHeaders, {
+    "HTTP-Referer": "https://sokami.dev",
+    "X-Title": "Sokami",
+  });
+  const dumped = JSON.stringify(exported.config);
+  assert.equal(dumped.includes("sk-gateway-secret"), false);
+  assert.equal(dumped.includes("secret-header-key"), false);
+  assert.equal(dumped.includes("cf-secret-token"), false);
+  assert.equal(
+    dumped.includes("[REDACTED]"),
+    false,
+    "exportConfig must omit secret headers instead of emitting placeholders",
+  );
+
+  // Round-trip import into fresh harness preserves non-secret headers and creates no placeholder headers.
+  const imported = (await h.call("modelProvider/importConfig", {
+    config: {
+      ...exported.config,
+      providers: exported.config.providers.map((p) => ({
+        ...p,
+        name: `${p.name} Copy`,
+        baseUrl: "https://gateway2.example.com/v1",
+      })),
+    },
+  })) as { importedProviders: number };
+  assert.equal(imported.importedProviders, 1);
+
+  // F-P1-19: `modelProvider/check` fallback `probeConnection` error MUST pass through `redactError(..., secrets)`.
+  const { createRequests } = await import("./requests.ts");
+  const { createAdapterRegistry } = await import("./adapter.ts");
+  const { ModelErrorCode } = await import("./protocol.ts");
+  const secretToken = "sk-live-secret-9876543210abcdef987654";
+  const customHeaderSecret = "corp-gw-secret-value-xyz";
+  const registry = createAdapterRegistry();
+  let probeCalled = false;
+  registry.register({
+    ...fakeAdapter({
+      listRemoteModels: async () => {
+        throw new SokamiError(ModelErrorCode.notFound, "not found", { details: { rawMessage: "404: no /models" } });
+      },
+    }),
+    probeConnection: async () => {
+      probeCalled = true;
+      throw new SokamiError(ModelErrorCode.unauthorized, "auth failed", {
+        details: { rawMessage: `401: invalid Bearer ${secretToken} and header ${customHeaderSecret}` },
+      });
+    },
+  });
+  const requests = createRequests({
+    store: {
+      getModel: () => undefined,
+      getProviderRecord: () => undefined,
+      markCredentialReadable: () => {},
+      markCredentialUnreadable: () => {},
+    } as never,
+    adapters: registry,
+    credentials: { get: () => Promise.resolve(secretToken) },
+    timeouts: { streamIdleTimeoutMs: 10_000, abortGraceMs: 1_000, checkTimeoutMs: 5_000, listTimeoutMs: 5_000 },
+    clock: () => 0,
+    now: () => 0,
+    retryPolicy: () => ({ maxAttempts: 1, strategy: "fixed", baseDelayMs: 0 }),
+    sleep: async () => true,
+    unloaded: new AbortController().signal,
+    error: () => {},
+  });
+  const checkRes = await requests.check({
+    protocol: "anthropic-messages",
+    baseUrl: "https://gw.example.com/v1",
+    apiKey: secretToken,
+    headers: { "X-Corp-Token": customHeaderSecret },
+  });
+  assert.equal(probeCalled, true);
+  assert.equal(checkRes.type, "failed");
+  if (checkRes.type === "failed") {
+    const msg = `${checkRes.error.message} ${checkRes.error.rawMessage ?? ""}`;
+    assert.equal(msg.includes(secretToken), false, "probeConnection error must redact API key");
+    assert.equal(msg.includes(customHeaderSecret), false, "probeConnection error must redact custom header secrets");
+    assert.match(msg, /\[REDACTED\]/);
+  }
+});

@@ -55,8 +55,83 @@ export type ReplayRead =
   | { type: "none" }
   | { type: "unreadable"; reason: ReplayProblem };
 
-function hashBase64(data: string): string {
-  return createHash("sha256").update(data, "utf8").digest("hex");
+const IMAGE_OBJ_HASH_CACHE = new WeakMap<object, string>();
+const IMAGE_DATA_HASH_CACHE = new Map<string, string>();
+const MAX_IMAGE_DATA_HASH_CACHE = 256;
+
+function hashBase64Cached(part: { readonly data: string }): string {
+  const objHit = IMAGE_OBJ_HASH_CACHE.get(part);
+  if (objHit !== undefined) return objHit;
+
+  const data = part.data;
+  const lruHit = IMAGE_DATA_HASH_CACHE.get(data);
+  if (lruHit !== undefined) {
+    // Refresh recency in bounded LRU map.
+    IMAGE_DATA_HASH_CACHE.delete(data);
+    IMAGE_DATA_HASH_CACHE.set(data, lruHit);
+    IMAGE_OBJ_HASH_CACHE.set(part, lruHit);
+    return lruHit;
+  }
+
+  const digest = createHash("sha256").update(data, "utf8").digest("hex");
+  IMAGE_OBJ_HASH_CACHE.set(part, digest);
+  IMAGE_DATA_HASH_CACHE.set(data, digest);
+  if (IMAGE_DATA_HASH_CACHE.size > MAX_IMAGE_DATA_HASH_CACHE) {
+    const oldest = IMAGE_DATA_HASH_CACHE.keys().next().value;
+    if (oldest !== undefined) IMAGE_DATA_HASH_CACHE.delete(oldest);
+  }
+  return digest;
+}
+
+function serializePrefixMessage(message: ModelMessage): unknown {
+  if (message.role === "user") {
+    if (message.images !== undefined && message.images.length > 0) {
+      return ["user", message.text, message.images.map((img) => [img.mimeType, hashBase64Cached(img)])];
+    }
+    return ["user", message.text];
+  }
+  if (message.role === "assistant") {
+    return [
+      "assistant",
+      message.output.blocks.map((block) =>
+        block.type === "toolCall"
+          ? ["toolCall", block.id, block.name, block.arguments, block.argumentsError ?? null]
+          : block.type === "thinking"
+            ? ["thinking", block.text, block.redacted === true]
+            : [block.type, block.text],
+      ),
+    ];
+  }
+  return [
+    "toolResult",
+    message.toolCallId,
+    message.toolName,
+    message.isError,
+    message.content.map((part) =>
+      part.type === "text" ? ["text", part.text] : ["image", part.mimeType, hashBase64Cached(part)],
+    ),
+  ];
+}
+
+/**
+ * Incremental prefix fingerprinter that produces the exact same SHA-256 hex digest as `prefixFingerprint(system, earlier)`
+ * without $O(N^2)$ image re-hashing across turns (F-P1-17).
+ */
+export function createPrefixFingerprinter(system: string): {
+  push(message: ModelMessage): void;
+  digest(): string;
+} {
+  const encodedChunks: string[] = [JSON.stringify(system)];
+  return {
+    push(message: ModelMessage): void {
+      encodedChunks.push(JSON.stringify(serializePrefixMessage(message)));
+    },
+    digest(): string {
+      return createHash("sha256")
+        .update(`[${encodedChunks.join(",")}]`, "utf8")
+        .digest("hex");
+    },
+  };
 }
 
 /**
@@ -67,38 +142,11 @@ function hashBase64(data: string): string {
  * (e.g. `mcp_load_tools`) never strips signed `thinking` blocks from open `tool_use` chains (HTTP 400).
  */
 export function prefixFingerprint(system: string, earlier: readonly ModelMessage[]): string {
-  const parts: unknown[] = [system];
+  const fp = createPrefixFingerprinter(system);
   for (const message of earlier) {
-    if (message.role === "user") {
-      if (message.images !== undefined && message.images.length > 0) {
-        parts.push(["user", message.text, message.images.map((img) => [img.mimeType, hashBase64(img.data)])]);
-      } else {
-        parts.push(["user", message.text]);
-      }
-    } else if (message.role === "assistant") {
-      parts.push([
-        "assistant",
-        message.output.blocks.map((block) =>
-          block.type === "toolCall"
-            ? ["toolCall", block.id, block.name, block.arguments, block.argumentsError ?? null]
-            : block.type === "thinking"
-              ? ["thinking", block.text, block.redacted === true]
-              : [block.type, block.text],
-        ),
-      ]);
-    } else {
-      parts.push([
-        "toolResult",
-        message.toolCallId,
-        message.toolName,
-        message.isError,
-        message.content.map((part) =>
-          part.type === "text" ? ["text", part.text] : ["image", part.mimeType, hashBase64(part.data)],
-        ),
-      ]);
-    }
+    fp.push(message);
   }
-  return createHash("sha256").update(JSON.stringify(parts), "utf8").digest("hex");
+  return fp.digest();
 }
 
 /** Reads and checks an output's `replay` against its blocks. Saved data: validated once, here. */

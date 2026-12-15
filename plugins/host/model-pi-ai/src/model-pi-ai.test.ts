@@ -2496,3 +2496,63 @@ test("cacheWarming skips non-adaptive Anthropic budget thinking and wraps replay
   assert.equal(warmed.usage?.cacheReadTokens, 25_000);
   assert.deepEqual(seenOptions, [{ maxTokens: 1, disableContinuation: true, maxRetries: 0 }]);
 });
+
+test("F-P1-17: cached image hashing stays O(N) across turns and protects open tool-loop signed thinking from prefix drift", () => {
+  const bigImg = { type: "image" as const, mimeType: "image/png", data: "A".repeat(400_000) };
+  const userWithImg: ModelMessage = { role: "user", text: "inspect screenshot", images: [bigImg] };
+  const openToolAssistant: ModelMessage = {
+    role: "assistant",
+    source: { providerId: PROVIDER, modelId: "claude-sonnet-4-6" },
+    output: {
+      blocks: [
+        { type: "thinking", text: "Need to run tool" },
+        { type: "toolCall", id: "toolu_01", name: "read", arguments: { path: "a.ts" } },
+      ],
+      outcome: "completed",
+      replay: {
+        adapter: ADAPTER_ID,
+        version: 1,
+        data: {
+          protocol: "anthropic-messages",
+          baseUrl: BASE,
+          prefix: prefixFingerprint("original system prompt", [userWithImg]),
+          blocks: [{ type: "thinking", signature: "sig_open_tool" }, { type: "toolCall" }],
+        },
+      },
+    },
+  };
+  const toolResult: ModelMessage = {
+    role: "toolResult",
+    toolCallId: "toolu_01",
+    toolName: "read",
+    content: [{ type: "text", text: "file body" }],
+    isError: false,
+  };
+
+  // Even if `system` drifted slightly during an active open tool-use loop, the signed thinking block MUST stay
+  // on the open tool_use assistant message (stripping it causes mandatory Anthropic HTTP 400).
+  const driftedCall = makeCall({
+    protocol: "anthropic-messages",
+    modelId: "claude-sonnet-4-6",
+    system: "drifted system prompt",
+    messages: [userWithImg, openToolAssistant, toolResult],
+  });
+  const desc = buildModel(driftedCall, undefined);
+  const ctx = buildContext(driftedCall, desc, { warn() {} });
+  const assistantMsg = ctx.messages[1];
+  assert.equal(assistantMsg?.role, "assistant");
+  if (assistantMsg?.role === "assistant") {
+    assert.equal(assistantMsg.content[0]?.type, "thinking");
+    if (assistantMsg.content[0]?.type === "thinking") {
+      assert.equal(assistantMsg.content[0].thinkingSignature, "sig_open_tool");
+    }
+  }
+
+  // Repeated prefixFingerprint / buildContext calls over large images must hit the cache cleanly (well under 50ms).
+  const t0 = performance.now();
+  for (let i = 0; i < 50; i += 1) {
+    prefixFingerprint("sys", [userWithImg]);
+  }
+  const elapsed = performance.now() - t0;
+  assert.ok(elapsed < 250, `expected cached image prefixFingerprint to be fast, got ${elapsed.toFixed(1)}ms`);
+});

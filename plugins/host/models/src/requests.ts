@@ -830,7 +830,8 @@ export function createRequests(options: RequestsOptions): ModelRequests {
             if (controller.signal.aborted) return { type: "failed", error: modelError(ModelErrorCode.timeout) };
             if (isSokamiError(thrown) && isModelErrorCode(thrown.code)) {
               const raw = typeof thrown.details?.rawMessage === "string" ? thrown.details.rawMessage : undefined;
-              return { type: "failed", error: modelError(thrown.code, raw) };
+              const secrets = secretsOf(resolved.endpoint);
+              return { type: "failed", error: redactError(modelError(thrown.code, raw), secrets) };
             }
             return listed;
           } finally {

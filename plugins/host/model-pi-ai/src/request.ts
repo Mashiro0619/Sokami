@@ -26,7 +26,7 @@ import type {
   SupportedReasoningLevel,
 } from "@sokami/host-models/protocol";
 import { bareModelId, type CatalogMatch, hostOf, mergeCompat, nativeLevel } from "./catalog.ts";
-import { prefixFingerprint, type ReplayData, readReplay } from "./replay.ts";
+import { createPrefixFingerprinter, type ReplayData, readReplay } from "./replay.ts";
 
 /** Sent as the key when neither a key nor an auth header is there: pi-ai refuses to send a request without one. */
 export const NO_KEY = "no-key";
@@ -901,6 +901,15 @@ export function buildContext(call: AdapterCall, description: PiModel<Api>, logge
   const activeToolCallIds = new Set<string>();
   const downgradedForeignToolCallIds = new Set<string>();
   const downgradeForeignToolsToText = requiresGoogleThoughtSignature(endpoint.protocol, model.modelId);
+  const anthropicProtocol = endpoint.protocol === "anthropic-messages";
+  const prefixTracker = anthropicProtocol ? createPrefixFingerprinter(request.system) : undefined;
+  let lastUserIndex = -1;
+  for (let i = request.messages.length - 1; i >= 0; i -= 1) {
+    if (request.messages[i]?.role === "user") {
+      lastUserIndex = i;
+      break;
+    }
+  }
 
   const timeline =
     request.toolTimeline !== undefined &&
@@ -945,9 +954,11 @@ export function buildContext(call: AdapterCall, description: PiModel<Api>, logge
       } else {
         messages.push({ role: "user", content: message.text, timestamp: 0 });
       }
+      prefixTracker?.push(message);
       return;
     }
     if (message.role === "toolResult") {
+      prefixTracker?.push(message);
       if (downgradedForeignToolCallIds.has(message.toolCallId)) {
         downgradedForeignToolCallIds.delete(message.toolCallId);
         const parts = toPiContentParts(message.content);
@@ -983,6 +994,8 @@ export function buildContext(call: AdapterCall, description: PiModel<Api>, logge
       return;
     }
 
+    const currentPrefixDigest = prefixTracker?.digest();
+    prefixTracker?.push(message);
     const { output, source } = message;
     // Strip partial/corrupted toolCalls from interrupted, failed, or truncated outputs so pi-ai never replays open toolUse!
     const includeToolCalls = output.outcome === "completed";
@@ -1001,12 +1014,16 @@ export function buildContext(call: AdapterCall, description: PiModel<Api>, logge
       read.data.baseUrl === endpoint.baseUrl
     ) {
       sameNative = true;
-      const anthropic = endpoint.protocol === "anthropic-messages";
-      const samePrefix =
-        !anthropic || read.data.prefix === prefixFingerprint(request.system, request.messages.slice(0, messageIndex));
+      const samePrefix = !anthropicProtocol || read.data.prefix === currentPrefixDigest;
+      // F-P1-17: Never strip Anthropic signed thinking blocks from an in-progress open tool-use chain
+      // after the latest user message (Anthropic requires signed thinking on open tool_use turns, else HTTP 400).
+      const inOpenToolLoop =
+        anthropicProtocol &&
+        messageIndex > lastUserIndex &&
+        output.blocks.some((block) => block.type === "toolCall" && block.id !== "" && block.name !== "");
       content = restoredContent(output, read.data, {
-        keepThinking: samePrefix,
-        requireSignature: anthropic,
+        keepThinking: samePrefix || inOpenToolLoop,
+        requireSignature: anthropicProtocol,
       });
       responseId = read.data.responseId;
     }
