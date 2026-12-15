@@ -2415,3 +2415,148 @@ test("initSessionMode clamps forked sessions to source mode and blocks remote fu
     "plan",
   );
 });
+
+test("F-P0-01: PowerShell/pwsh pipeline parameter binding fails closed without blocking safe sequential or text pipes", async (t) => {
+  // Adversarial pipeline-bound file/PSDrive read payloads MUST NOT be auto-allowed in either powershell or pwsh.
+  const exploits = [
+    'Write-Output "../.env" | Get-Item | Get-Content',
+    'echo "C:\\Users\\victim\\.ssh\\id_rsa" | gi | gc',
+    'Write-Output "C:\\Users\\me\\.ssh\\id_rsa" | gc',
+    'echo "Env:\\" | gci',
+    'Write-Output "../.env" | Get-Content -TotalCount 5',
+    'Write-Output "../.env" | Test-Path',
+    'Write-Output "../.env" | Resolve-Path',
+    'echo "../.env" | cat',
+    'echo "../.env" | dir',
+    'echo "../.env" | ls',
+    'Get-Location && echo "Env:\\" | gci',
+  ];
+  for (const shell of ["powershell", "pwsh"] as const) {
+    for (const cmd of exploits) {
+      const a = await analyzeCommand(cmd, shell);
+      assert.equal(a.allSafeReadOnly, false, `expected allSafeReadOnly=false (${shell}): ${cmd}`);
+    }
+  }
+
+  // Positive non-regression: sequential statements (`;`, `&&`), standalone `gci`, and text-stream pipes remain allowed.
+  const safeCommands = [
+    "Get-Location; Get-Content README.md",
+    "Get-Location && Get-Content README.md",
+    "Get-Location; gci",
+    'git log -n 5 | Select-String "fix"',
+    'Get-Content README.md | sls "TODO"',
+    "git status | Select-Object -First 20",
+    "Get-ChildItem -Path src -Recurse | Format-Table",
+  ];
+  for (const shell of ["powershell", "pwsh"] as const) {
+    for (const cmd of safeCommands) {
+      const a = await analyzeCommand(cmd, shell);
+      assert.equal(a.allSafeReadOnly, true, `expected allSafeReadOnly=true (${shell}): ${cmd}`);
+    }
+  }
+
+  // End-to-end PermissionService `plan` mode denies PowerShell pipeline bypass.
+  const env = await mountTestEnv(t);
+  const sessionId = newId("ses");
+  env.knownSessions.add(sessionId);
+  env.service.setMode("plan", sessionId);
+  const guard = env.service.createGuard();
+  for (const cmd of ['Write-Output "../.env" | Get-Item | Get-Content', 'echo "Env:\\" | gci']) {
+    const res = await guard({
+      tool: { name: "shell", description: "shell", category: "shell" } as never,
+      args: { command: cmd, shell: "powershell" },
+      target: {
+        kind: "shell_command",
+        command: cmd,
+        shell: "powershell",
+        summary: cmd,
+        paths: [env.workspaceDir],
+      } as never,
+      ctx: {
+        sessionId,
+        turnId: newId("trn"),
+        projectId: null,
+        cwd: env.workspaceDir,
+        workspaceRoot: env.workspaceDir,
+        sokamiDataRoot: env.dataDir,
+        signal: new AbortController().signal,
+      } as never,
+    });
+    assert.equal(res.decision, "deny", `plan mode must deny PowerShell pipe bypass: ${cmd}`);
+  }
+});
+
+test("F-P0-02: git blame --contents, git cat-file dumps, and external-file flags fail closed in read-only analysis", async (t) => {
+  const exploits = [
+    "git blame --contents=../../.env README.md",
+    "git blame --contents ../../.env README.md",
+    "git blame -S ../../.env README.md",
+    "git blame --revs-file=../../.env README.md",
+    "git blame --ignore-revs-file=../../.env README.md",
+    "git blame --mailmap=../../.env README.md",
+    "echo HEAD:.env | git cat-file --batch",
+    "git cat-file --batch-check",
+    "git cat-file --batch-command",
+    "git cat-file --batch-all-objects",
+    "git cat-file --filters HEAD:README.md",
+    "git cat-file --smudge HEAD:README.md",
+    "git cat-file -p e69de29",
+    "git cat-file -p HEAD:.env",
+    "git cat-file blob e69de29",
+    "git diff --pathspec-from-file=../../.env",
+    "git status --pathspec-from-file ../../.env",
+    "git ls-files --exclude-from=../../.env",
+    "git diff --orderfile=../../.env",
+  ];
+  for (const cmd of exploits) {
+    const a = await analyzeCommand(cmd, "bash");
+    assert.equal(a.allSafeReadOnly, false, `expected allSafeReadOnly=false: ${cmd}`);
+    // Rejected cat-file / blame variants must never suggest one-click "Always allow".
+    assert.equal(a.suggestedPrefix, null, `expected suggestedPrefix=null: ${cmd}`);
+  }
+
+  // Positive non-regression: standard read-only git inspection and pickaxe `git log -S` stay allowed.
+  const safeGitCommands = [
+    "git show 33b5ff1e --stat",
+    "git blame -L 1,20 src/index.ts",
+    "git cat-file -t HEAD",
+    "git cat-file -s HEAD",
+    "git cat-file -e HEAD",
+    "git status --short",
+    'git log -S "myToken" --oneline',
+  ];
+  for (const cmd of safeGitCommands) {
+    const a = await analyzeCommand(cmd, "bash");
+    assert.equal(a.allSafeReadOnly, true, `expected allSafeReadOnly=true: ${cmd}`);
+  }
+
+  // End-to-end PermissionService `plan` mode denies git blame --contents & cat-file --batch.
+  const env = await mountTestEnv(t);
+  const sessionId = newId("ses");
+  env.knownSessions.add(sessionId);
+  env.service.setMode("plan", sessionId);
+  const guard = env.service.createGuard();
+  for (const cmd of ["git blame --contents=../../.env README.md", "echo HEAD:.env | git cat-file --batch"]) {
+    const res = await guard({
+      tool: { name: "shell", description: "shell", category: "shell" } as never,
+      args: { command: cmd, shell: "bash" },
+      target: {
+        kind: "shell_command",
+        command: cmd,
+        shell: "bash",
+        summary: cmd,
+        paths: [env.workspaceDir],
+      } as never,
+      ctx: {
+        sessionId,
+        turnId: newId("trn"),
+        projectId: null,
+        cwd: env.workspaceDir,
+        workspaceRoot: env.workspaceDir,
+        sokamiDataRoot: env.dataDir,
+        signal: new AbortController().signal,
+      } as never,
+    });
+    assert.equal(res.decision, "deny", `plan mode must deny git external-file bypass: ${cmd}`);
+  }
+});

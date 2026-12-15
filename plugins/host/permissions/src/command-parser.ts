@@ -15,6 +15,8 @@ export interface ParsedCommandSegment {
   /** `[executable, ...args]`. */
   tokens: string[];
   unwrappedFrom?: string[];
+  /** True when this PowerShell/`pwsh` segment sits on the right-hand side of `|` inside the same pipeline. */
+  receivesPipeInput?: boolean;
   safeReadOnly: boolean;
 }
 
@@ -436,28 +438,36 @@ function extractPsStaticLiteral(node: SyntaxNode): { ok: true; value: string } |
 
 function lowerPowerShellTree(
   root: SyntaxNode,
-): { ok: true; commands: Array<{ raw: string; rawTokens: string[] }> } | { ok: false; reason: string } {
+):
+  | { ok: true; commands: Array<{ raw: string; rawTokens: string[]; receivesPipeInput?: boolean }> }
+  | { ok: false; reason: string } {
   if (root.hasError || root.type !== "program") {
     return { ok: false, reason: "powershell_parse_error" };
   }
-  const commands: Array<{ raw: string; rawTokens: string[] }> = [];
+  const commands: Array<{ raw: string; rawTokens: string[]; receivesPipeInput?: boolean }> = [];
 
-  const visit = (node: SyntaxNode): { ok: true } | { ok: false; reason: string } => {
+  const visit = (node: SyntaxNode, receivesPipe: boolean): { ok: true } | { ok: false; reason: string } => {
     if (node.isError || node.isMissing) return { ok: false, reason: "powershell_syntax_error" };
     switch (node.type) {
       case "program":
       case "statement_list":
       case "pipeline":
       case "pipeline_chain": {
+        let sawPipe = false;
+        const isPipelineScope = node.type === "pipeline" || node.type === "pipeline_chain";
         for (let i = 0; i < node.childCount; i++) {
           const child = node.child(i);
           if (child === null) continue;
           if (!child.isNamed) {
             const t = child.text.trim();
-            if (t === "" || t === "|" || t === ";" || t === "&&" || t === "||") continue;
+            if (t === "|") {
+              sawPipe = true;
+              continue;
+            }
+            if (t === "" || t === ";" || t === "&&" || t === "||") continue;
             return { ok: false, reason: `powershell_unsupported_operator:${t}` };
           }
-          const res = visit(child);
+          const res = visit(child, isPipelineScope ? receivesPipe || sawPipe : receivesPipe);
           if (!res.ok) return res;
         }
         return { ok: true };
@@ -476,7 +486,11 @@ function lowerPowerShellTree(
       case "command": {
         const lowered = lowerPowerShellCommand(node);
         if (!lowered.ok) return lowered;
-        commands.push({ raw: node.text, rawTokens: lowered.rawTokens });
+        commands.push({
+          raw: node.text,
+          rawTokens: lowered.rawTokens,
+          ...(receivesPipe ? { receivesPipeInput: true } : {}),
+        });
         return { ok: true };
       }
       default:
@@ -484,7 +498,7 @@ function lowerPowerShellTree(
     }
   };
 
-  const res = visit(root);
+  const res = visit(root, false);
   if (!res.ok) return res;
   if (commands.length === 0) return { ok: false, reason: "empty_command" };
   return { ok: true, commands };
@@ -863,13 +877,32 @@ const SAFE_GIT_SUBCOMMANDS = new Set([
   "describe",
   "ls-files",
   "ls-tree",
-  "cat-file",
   "blame",
   "shortlog",
   "merge-base",
   "check-ignore",
   "rev-list",
   "name-rev",
+]);
+
+const CAT_FILE_SAFE_METADATA_FLAGS = new Set(["-t", "-s", "-e"]);
+
+// PowerShell cmdlets/aliases whose `-Path`/`-LiteralPath` bind from pipeline input (`ValueFromPipeline` / `ByPropertyName`).
+// When on the RHS of `|` without an explicit static path argument, upstream strings (e.g. `echo "../.env" | gi | gc`
+// or `echo "Env:\" | gci`) would otherwise bypass `extractCommandPathArgs`.
+const PS_PIPE_PATH_BINDING_CMDLETS = new Set<string>([
+  "get-content",
+  "gc",
+  "cat",
+  "type",
+  "get-item",
+  "gi",
+  "get-childitem",
+  "gci",
+  "dir",
+  "ls",
+  "test-path",
+  "resolve-path",
 ]);
 
 function isSafeGitCommand(args: readonly string[]): boolean {
@@ -889,21 +922,45 @@ function isSafeGitCommand(args: readonly string[]): boolean {
   const sub = (args[i] ?? "").toLowerCase();
   const rest = args.slice(i + 1);
   if (sub === "") return false;
+  if (sub === "cat-file") {
+    // Strictly allow metadata-only queries (`-t`, `-s`, `-e`) with one non-flag object target.
+    // Rejects `--batch*`, `--filters`, `--smudge`, `--path=`, `-p <oid>`, and arbitrary blob dumps.
+    return rest.length === 2 && CAT_FILE_SAFE_METADATA_FLAGS.has(rest[0] ?? "") && !(rest[1] ?? "").startsWith("-");
+  }
   if (SAFE_GIT_SUBCOMMANDS.has(sub)) {
     return !rest.some((arg) => {
       const lower = arg.toLowerCase();
+      if (sub === "blame" && (arg === "-S" || (arg.startsWith("-S") && !arg.startsWith("--")))) {
+        return true;
+      }
       return (
         lower === "-o" ||
         (lower.startsWith("-o") && !lower.startsWith("--")) ||
         lower === "--output" ||
         lower.startsWith("--output=") ||
+        lower === "--orderfile" ||
+        lower.startsWith("--orderfile=") ||
         lower === "--no-index" ||
         lower === "--ext-diff" ||
         lower === "--textconv" ||
         lower === "--exec" ||
         lower.startsWith("--exec=") ||
         lower === "-x" ||
-        (lower.startsWith("-x") && !lower.startsWith("--"))
+        (lower.startsWith("-x") && !lower.startsWith("--")) ||
+        lower === "--contents" ||
+        lower.startsWith("--contents=") ||
+        lower === "--pathspec-from-file" ||
+        lower.startsWith("--pathspec-from-file=") ||
+        lower === "--exclude-from" ||
+        lower.startsWith("--exclude-from=") ||
+        lower === "--mailmap" ||
+        lower.startsWith("--mailmap=") ||
+        lower === "--mailmap-file" ||
+        lower.startsWith("--mailmap-file=") ||
+        lower === "--revs-file" ||
+        lower.startsWith("--revs-file=") ||
+        lower === "--ignore-revs-file" ||
+        lower.startsWith("--ignore-revs-file=")
       );
     });
   }
@@ -1004,9 +1061,24 @@ function isSafeReadOnlySegment(
   executable: string,
   tokens: readonly string[],
   unwrappedFrom: readonly string[],
+  options?: { readonly isPowerShell?: boolean; readonly receivesPipeInput?: boolean },
 ): boolean {
   // Never auto-allow wrapped commands (`sudo`, `nohup`, `env`, `time`, etc.) as safe read-only.
   if (unwrappedFrom.length > 0) return false;
+  // PowerShell/`pwsh` pipeline parameter binding: fail closed when a path-reading cmdlet sits on the RHS
+  // of `|` without an explicit, static path argument of its own.
+  if (options?.isPowerShell && options.receivesPipeInput && PS_PIPE_PATH_BINDING_CMDLETS.has(executable)) {
+    const extracted = extractCommandPathArgs({
+      raw: "",
+      executable,
+      tokens: [...tokens],
+      receivesPipeInput: true,
+      safeReadOnly: false,
+    });
+    if (extracted.blockedReason !== undefined || extracted.paths.length === 0) {
+      return false;
+    }
+  }
   const args = tokens.slice(1);
 
   if (executable === "git") {
@@ -2017,7 +2089,9 @@ function suggestSafePrefix(segments: readonly ParsedCommandSegment[], danger: Da
   if (exe === "git" || exe === "cargo" || exe === "go" || exe === "dotnet" || exe === "uv" || exe === "docker") {
     const sub = tokens[1];
     if (sub === undefined || !/^[a-z0-9]/i.test(sub)) return null;
-    if (exe === "git" && SAFE_GIT_SUBCOMMANDS.has(sub.toLowerCase())) return null;
+    if (exe === "git" && (SAFE_GIT_SUBCOMMANDS.has(sub.toLowerCase()) || sub.toLowerCase() === "cat-file")) {
+      return null;
+    }
     const candidate = [exe, sub];
     return isBannedPrefix(candidate) ? null : candidate;
   }
@@ -2070,7 +2144,7 @@ export async function analyzeCommand(command: string, shell: ShellFlavor): Promi
     if (PS_STOP_PARSING_RE.test(command)) return makeOpaque("powershell_stop_parsing");
   }
 
-  let rawCommands: Array<{ raw: string; rawTokens: string[] }>;
+  let rawCommands: Array<{ raw: string; rawTokens: string[]; receivesPipeInput?: boolean }>;
   try {
     const rt = await getTreeSitterRuntime();
     const parser = new Parser();
@@ -2095,12 +2169,16 @@ export async function analyzeCommand(command: string, shell: ShellFlavor): Promi
     if (!unwrapped.ok) {
       return makeOpaque(unwrapped.reason);
     }
-    const safeReadOnly = isSafeReadOnlySegment(unwrapped.executable, unwrapped.tokens, unwrapped.unwrappedFrom);
+    const safeReadOnly = isSafeReadOnlySegment(unwrapped.executable, unwrapped.tokens, unwrapped.unwrappedFrom, {
+      isPowerShell,
+      receivesPipeInput: cmd.receivesPipeInput === true,
+    });
     segments.push({
       raw: cmd.raw,
       executable: unwrapped.executable,
       tokens: unwrapped.tokens,
       ...(unwrapped.unwrappedFrom.length > 0 ? { unwrappedFrom: unwrapped.unwrappedFrom } : {}),
+      ...(cmd.receivesPipeInput ? { receivesPipeInput: true } : {}),
       safeReadOnly,
     });
   }
