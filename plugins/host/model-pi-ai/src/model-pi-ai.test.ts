@@ -44,10 +44,12 @@ import { listUrl, RAW_BODY_MAX_LENGTH } from "./list.ts";
 import { ADAPTER_ID, prefixFingerprint, readReplay } from "./replay.ts";
 import {
   applyAnthropicDualSystemBreakpoints,
+  applyAnthropicStaticBootstrapBreakpoint,
   applyQwenCacheControl,
   buildContext,
   buildModel,
   buildOptions,
+  countAnthropicCacheBreakpoints,
   deriveAnthropicUserId,
   enforceAnthropicMonotonicTtl,
   ensureResponsesFunctionCallStatus,
@@ -2191,6 +2193,43 @@ test("prompt cache key routing, Anthropic metadata.user_id, xAI header, OpenRout
       },
       ["global", "proj"],
     ),
+    undefined,
+  );
+
+  // 8. F-P1-86: Anthropic static bootstrap breakpoint caches the last static bootstrap user block (4/4 total),
+  //    leaves volatile `environment`/`permission-mode` outside the prefix, and skips when message-threads caps at 3.
+  const payloadWithBootstrap = {
+    tools: [{ name: "read", cache_control: { type: "ephemeral" } }],
+    system: [{ type: "text", text: "base system", cache_control: { type: "ephemeral" } }],
+    messages: [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: '<system-reminder source="project-rules">\nAGENTS.md\n</system-reminder>' },
+          { type: "text", text: '<system-reminder source="skills-catalog">\nSkills\n</system-reminder>' },
+          { type: "text", text: '<system-reminder source="environment-shell">\npwsh\n</system-reminder>' },
+          { type: "text", text: '<system-reminder source="environment">\nDate: today\n</system-reminder>' },
+          { type: "text", text: "Hello", cache_control: { type: "ephemeral" } },
+        ],
+      },
+    ],
+  };
+  assert.equal(countAnthropicCacheBreakpoints(payloadWithBootstrap), 3);
+  const withBootstrap = applyAnthropicStaticBootstrapBreakpoint(payloadWithBootstrap) as {
+    messages: Array<{ content: Array<{ text: string; cache_control?: unknown }> }>;
+  };
+  assert.ok(withBootstrap !== undefined);
+  assert.equal(countAnthropicCacheBreakpoints(withBootstrap), 4);
+  assert.deepEqual(withBootstrap.messages[0]?.content[2]?.cache_control, { type: "ephemeral" });
+  assert.equal(withBootstrap.messages[0]?.content[3]?.cache_control, undefined);
+  // Once at 4/4, dual-system splitting MUST NOT add a 5th breakpoint!
+  assert.equal(applyAnthropicDualSystemBreakpoints(withBootstrap, ["global", "proj"]), undefined);
+  // When message-threads-2026-08-12 beta is active (cap = 3), skip adding a 4th breakpoint!
+  assert.equal(
+    applyAnthropicStaticBootstrapBreakpoint({
+      ...payloadWithBootstrap,
+      betas: ["message-threads-2026-08-12"],
+    }),
     undefined,
   );
 });

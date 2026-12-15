@@ -149,15 +149,23 @@ export function latestSystemSnapshot(
   return undefined;
 }
 
-/** Static window-bootstrap context sources placed ahead of synthetic compaction / plan-clear reminders for KV-cache reuse. */
-export const WINDOW_BOOTSTRAP_CONTEXT_SOURCES: ReadonlySet<string> = new Set([
+/**
+ * Static window-bootstrap context sources placed FIRST (and hoisted ahead of synthetic compaction / plan-clear reminders)
+ * so cross-session / worktree / fresh-subagent / post-compaction Prompt Cache prefixes stay unbroken (F-P1-86).
+ */
+export const STATIC_WINDOW_BOOTSTRAP_SOURCES: ReadonlySet<string> = new Set([
   "project-rules",
   "skills-catalog",
   "memory-index",
   "mcp-catalog",
-  "environment",
   "environment-shell",
 ]);
+
+/** Volatile tail bootstrap sources that MUST stay after `STATIC_WINDOW_BOOTSTRAP_SOURCES` (F-P1-86). */
+export const VOLATILE_WINDOW_BOOTSTRAP_SOURCES: ReadonlySet<string> = new Set(["environment", "permission-mode"]);
+
+/** Alias preserved for callers checking which bootstrap sources hoist ahead of compaction / plan-clear reminders. */
+export const WINDOW_BOOTSTRAP_CONTEXT_SOURCES: ReadonlySet<string> = STATIC_WINDOW_BOOTSTRAP_SOURCES;
 
 /** Resolves the stable root-session cache key shared by root turns, forks, subagents, and `prefix_replay` compactions. */
 export function resolveSessionCacheKey(

@@ -12,21 +12,9 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
-import {
-  copyFile,
-  mkdir,
-  readdir,
-  readFile,
-  readlink,
-  rename,
-  rm,
-  rmdir,
-  stat,
-  symlink,
-  unlink,
-  writeFile,
-} from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, posix, relative, resolve, win32 } from "node:path";
+import { renameWithRetry as rename, rmdirWithRetry as rmdir, unlinkWithRetry as unlink } from "@sokami/text-io";
 import { z } from "zod";
 import type { HomeChangeMode, HomeTargetInspection } from "../shared/ipc.ts";
 import {

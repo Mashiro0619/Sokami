@@ -50,6 +50,7 @@
     "@sokami/profile-desktop": "workspace:*",
     "@sokami/rpc": "workspace:*",
     "@sokami/store": "workspace:*",
+    "@sokami/text-io": "workspace:*",
     "@sokami/ui-desktop": "workspace:*",
     "@tailwindcss/vite": "4.3.5",
     "@types/react": "19.3.0",

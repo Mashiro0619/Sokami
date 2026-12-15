@@ -6,10 +6,11 @@
 //   idle timeout during downloads, strict SemVer without downgrades, and `.exe`-only containment inside `downloadDir`.
 
 import { createHash, createPrivateKey, createPublicKey, randomUUID, sign, timingSafeEqual, verify } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { InstallMode, UpdateState } from "@sokami/desktop-native/bridge";
+import { renameWithRetry } from "@sokami/text-io";
 import { isPrivateOrLocalHostname } from "./browser-url.ts";
 
 const REQUEST_IDLE_TIMEOUT_MS = 60_000;
@@ -1265,8 +1266,8 @@ export function createUpdateController(options: UpdateControllerOptions): Update
         }
 
         controller.signal.throwIfAborted();
-        // Replace atomically without pre-deleting `finalPath`, then prune any superseded `.exe` files.
-        renameSync(tmpPath, finalPath);
+        // Replace atomically without pre-deleting `finalPath`, retrying transient Windows Defender locks (F-P1-87).
+        await renameWithRetry(tmpPath, finalPath);
         pruneSupersededInstallers(options.downloadDir, finalPath);
         readyFile = {
           revision: target.revision,

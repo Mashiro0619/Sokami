@@ -381,6 +381,112 @@ function sanitizeLoneSurrogates(text: string): string {
   return text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "");
 }
 
+const STATIC_BOOTSTRAP_REMINDER_RE =
+  /^<system-reminder\s+source="(?:project-rules|skills-catalog|memory-index|mcp-catalog|environment-shell)">/;
+
+function hasMessageThreadsCap(payload: Record<string, unknown>): boolean {
+  if (payload.thread !== undefined) return true;
+  return Array.isArray(payload.betas) && payload.betas.includes("message-threads-2026-08-12");
+}
+
+/** Counts total `cache_control` breakpoints currently present across Anthropic `tools`, `system`, and `messages`. */
+export function countAnthropicCacheBreakpoints(payload: unknown): number {
+  if (!isRecord(payload)) return 0;
+  let count = 0;
+  if (Array.isArray(payload.tools)) {
+    for (const tool of payload.tools) {
+      if (isRecord(tool) && tool.cache_control !== undefined) count += 1;
+    }
+  }
+  if (Array.isArray(payload.system)) {
+    for (const block of payload.system) {
+      if (isRecord(block) && block.cache_control !== undefined) count += 1;
+    }
+  }
+  if (Array.isArray(payload.messages)) {
+    for (const msg of payload.messages) {
+      if (!isRecord(msg) || !Array.isArray(msg.content)) continue;
+      for (const block of msg.content) {
+        if (isRecord(block) && block.cache_control !== undefined) count += 1;
+      }
+    }
+  }
+  return count;
+}
+
+/**
+ * Places a `cache_control` breakpoint on the last contiguous static bootstrap context block
+ * (`project-rules`, `skills-catalog`, `memory-index`, `mcp-catalog`, `environment-shell`) inside the leading
+ * user turn so cross-session/worktree/fresh-subagent/post-compaction prefixes reuse the cached 5k-25k token catalog
+ * while respecting Anthropic's 4-breakpoint limit (or 3 when `message-threads-2026-08-12` is active) — F-P1-86.
+ */
+export function applyAnthropicStaticBootstrapBreakpoint(payload: unknown): unknown {
+  if (!isRecord(payload) || !Array.isArray(payload.messages) || payload.messages.length === 0) return undefined;
+  const maxBreakpoints = hasMessageThreadsCap(payload) ? 3 : 4;
+  if (countAnthropicCacheBreakpoints(payload) >= maxBreakpoints) return undefined;
+
+  let targetMsgIdx = -1;
+  let targetBlockIdx = -1;
+  let alreadyCached = false;
+
+  outer: for (let m = 0; m < payload.messages.length; m += 1) {
+    const msg = payload.messages[m];
+    if (!isRecord(msg) || msg.role !== "user") break;
+    if (typeof msg.content === "string") {
+      if (STATIC_BOOTSTRAP_REMINDER_RE.test(msg.content)) {
+        targetMsgIdx = m;
+        targetBlockIdx = -1;
+        alreadyCached = false;
+        continue;
+      }
+      break;
+    }
+    if (!Array.isArray(msg.content)) break;
+    for (let b = 0; b < msg.content.length; b += 1) {
+      const block = msg.content[b];
+      if (
+        isRecord(block) &&
+        block.type === "text" &&
+        typeof block.text === "string" &&
+        STATIC_BOOTSTRAP_REMINDER_RE.test(block.text)
+      ) {
+        targetMsgIdx = m;
+        targetBlockIdx = b;
+        alreadyCached = block.cache_control !== undefined;
+      } else {
+        break outer;
+      }
+    }
+  }
+
+  if (targetMsgIdx === -1 || alreadyCached) return undefined;
+
+  // Inherit `cache_control` shape (e.g. `{ type: "ephemeral", ttl: "1h" }`) from `system[0]` when present.
+  let cc: unknown = { type: "ephemeral" };
+  if (Array.isArray(payload.system) && isRecord(payload.system[0]) && payload.system[0].cache_control !== undefined) {
+    cc = payload.system[0].cache_control;
+  }
+
+  const targetMsg = payload.messages[targetMsgIdx];
+  if (!isRecord(targetMsg)) return undefined;
+  const nextMessages = [...payload.messages];
+  if (targetBlockIdx === -1 && typeof targetMsg.content === "string") {
+    nextMessages[targetMsgIdx] = {
+      ...targetMsg,
+      content: [{ type: "text", text: targetMsg.content, cache_control: cc }],
+    };
+  } else if (Array.isArray(targetMsg.content)) {
+    const targetBlock = targetMsg.content[targetBlockIdx];
+    if (!isRecord(targetBlock)) return undefined;
+    const nextContent = [...targetMsg.content];
+    nextContent[targetBlockIdx] = { ...targetBlock, cache_control: cc };
+    nextMessages[targetMsgIdx] = { ...targetMsg, content: nextContent };
+  } else {
+    return undefined;
+  }
+  return { ...payload, messages: nextMessages };
+}
+
 /**
  * Splits a single Anthropic `system` text block into two cached blocks (`global` + `project/preset`) when
  * `systemParts` has ≥ 2 non-empty segments and message-threads is absent (keeping total breakpoints ≤ 4:
@@ -390,8 +496,8 @@ export function applyAnthropicDualSystemBreakpoints(payload: unknown, systemPart
   const nonEmpty = systemParts.map((part) => sanitizeLoneSurrogates(part).trim()).filter((part) => part !== "");
   if (nonEmpty.length < 2 || !isRecord(payload)) return undefined;
   // Anthropic message-threads reserves 1 of the 4 cache breakpoints server-side (client cap drops to 3).
-  if (payload.thread !== undefined) return undefined;
-  if (Array.isArray(payload.betas) && payload.betas.includes("message-threads-2026-08-12")) return undefined;
+  if (hasMessageThreadsCap(payload)) return undefined;
+  if (countAnthropicCacheBreakpoints(payload) >= 4) return undefined;
   if (!Array.isArray(payload.system) || payload.system.length !== 1) return undefined;
   const single = payload.system[0];
   if (!isRecord(single) || single.type !== "text") return undefined;
@@ -617,6 +723,7 @@ export function buildOptions(
     }
   }
   const systemParts = request.systemParts;
+  const needsAnthropicBootstrapCache = cacheEnabled && endpoint.protocol === "anthropic-messages";
   const needsDualSystem =
     cacheEnabled &&
     endpoint.protocol === "anthropic-messages" &&
@@ -628,10 +735,19 @@ export function buildOptions(
   const needsResponsesStatus = endpoint.protocol === "openai-responses";
   const needsQwenCache =
     cacheEnabled && shouldApplyQwenCacheControl(endpoint.protocol, endpoint.baseUrl, model.modelId, effectiveCompat);
-  if (needsDualSystem || needsMonotonicTtl) {
+  if (needsAnthropicBootstrapCache || needsDualSystem || needsMonotonicTtl) {
     options.onPayload = (payload) => {
       let current = payload;
       let modified = false;
+      // F-P1-86: Prefer spending the 4th Anthropic cache breakpoint on the 5k-25k token static bootstrap user block
+      // (tools + system + static_bootstrap[last] + messages[tail] = 4/4, or capped at 3 when message-threads is active).
+      if (needsAnthropicBootstrapCache) {
+        const withBootstrap = applyAnthropicStaticBootstrapBreakpoint(current);
+        if (withBootstrap !== undefined) {
+          current = withBootstrap;
+          modified = true;
+        }
+      }
       if (needsDualSystem && systemParts !== undefined) {
         const next = applyAnthropicDualSystemBreakpoints(current, systemParts);
         if (next !== undefined) {

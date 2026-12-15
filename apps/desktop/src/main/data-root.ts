@@ -8,11 +8,11 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, posix, win32 } from "node:path";
+import { renameWithRetrySync } from "@sokami/text-io";
 import { z } from "zod";
 
 /** Matches Windows reserved DOS device names (with optional extension after `.`). */
@@ -190,7 +190,7 @@ export function writeBootstrap(path: string, data: BootstrapData): void {
   const temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
   try {
     writeFileSync(temp, `${JSON.stringify(data, null, 2)}\n`, "utf8");
-    renameSync(temp, path);
+    renameWithRetrySync(temp, path);
   } catch (error) {
     try {
       rmSync(temp, { force: true });
@@ -334,7 +334,7 @@ export function completePendingLocalState(paths: DataPaths, pendingFrom: string 
     const tempFile = `${targetFile}.${process.pid}.${randomUUID()}.tmp`;
     try {
       copyFileSync(sourceFile, tempFile);
-      renameSync(tempFile, targetFile);
+      renameWithRetrySync(tempFile, targetFile);
     } catch (error) {
       try {
         rmSync(tempFile, { force: true });

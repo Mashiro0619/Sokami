@@ -8,6 +8,7 @@ import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { PROTECTED_AGENT_CONFIG_NAMES } from "@sokami/contracts";
 import {
   CredentialSentinelRegistry,
   canonicalizeProxyHost,
@@ -26,6 +27,8 @@ import {
   resolveWinAclRunnerPath,
   revokeWindowsReadExecuteAcl,
   revokeWindowsWriteAcl,
+  toWin32LongApiPath,
+  WIN32_PROTECTED_SUBPATHS,
 } from "./windows-acl.ts";
 
 describe("@sokami/host-sandbox", () => {
@@ -45,6 +48,45 @@ describe("@sokami/host-sandbox", () => {
       const probe = await probeWindowsAclSandbox();
       assert.equal(probe.available, true, `Expected Win32 koffi ACL probe to succeed: ${probe.reason ?? ""}`);
     }
+  });
+
+  it("F-P1-22: aligns protected agent config paths (.agents/.claude/.codex/.sokami/.mcp.json) across Win32, macOS Seatbelt & Linux bwrap and namespaces long Win32 paths", () => {
+    for (const name of PROTECTED_AGENT_CONFIG_NAMES) {
+      assert.ok(
+        (WIN32_PROTECTED_SUBPATHS as readonly string[]).includes(name),
+        `WIN32_PROTECTED_SUBPATHS missing ${name}`,
+      );
+    }
+    const sbpl = buildMacOsSbplProfile({
+      mode: "workspace-write",
+      workspaceRoot: "/tmp/ws",
+      tempDir: "/tmp/tmp",
+    });
+    for (const name of PROTECTED_AGENT_CONFIG_NAMES) {
+      assert.ok(sbpl.includes(`/${name}`), `macOS Seatbelt SBPL missing ${name}`);
+    }
+    const root = mkdtempSync(join(tmpdir(), "sokami-bwrap-prot-"));
+    try {
+      for (const name of [".agents", ".claude", ".codex", ".sokami"]) {
+        mkdirSync(join(root, name), { recursive: true });
+      }
+      writeFileSync(join(root, ".mcp.json"), "{}\n", "utf8");
+      const bwrap = buildLinuxBwrapArgs({
+        mode: "workspace-write",
+        workspaceRoot: root,
+        tempDir: join(root, "tmp"),
+        executable: "/bin/echo",
+        args: ["ok"],
+      });
+      const joined = bwrap.args.join(" ");
+      for (const name of PROTECTED_AGENT_CONFIG_NAMES) {
+        assert.ok(joined.includes(name), `Linux bwrap args missing protected entry ${name}`);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+    const longPath = `C:\\${"a".repeat(280)}\\file.txt`;
+    assert.ok(toWin32LongApiPath(longPath).startsWith("\\\\?\\C:\\"));
   });
 
   it("builds valid macOS Seatbelt SBPL and Linux bwrap invocations locking .git/hooks and .mcp.json", () => {

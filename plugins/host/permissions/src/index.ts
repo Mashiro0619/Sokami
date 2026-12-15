@@ -99,7 +99,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       unregisterModeReader = inner.sessions.registerPermissionModeReader((sid) => service.getMode(sid));
       unregisterPlanContext = inner.sessions.registerContextSource({
         id: "permission-mode",
-        order: 5,
+        // F-P1-86: Volatile permission-mode notice sits in the tail group (order 90) after static catalogs.
+        order: 90,
         collect: ({ sessionId }) => {
           if (service.getMode(sessionId) !== "plan") return null;
           return 'Current permission mode is "plan": Plan (read-only planning — file writes and mutating shell commands are blocked; inspect the codebase and call propose_plan when ready rather than substituting todo_write).';

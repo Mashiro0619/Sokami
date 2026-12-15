@@ -16,6 +16,12 @@ export type PermissionMode = (typeof PermissionModes)[number];
 /** String bounds in UTF-16 code units shared by RPC validation and native form controls. */
 export const PromptTextLimits = { denial: 1000, clarification: 4000, plan: 8000 } as const;
 
+/**
+ * Single source of truth for protected agent configuration entries shared by Host path guards and
+ * all three OS sandboxes (Windows ACL, macOS Seatbelt, Linux Bubblewrap) — F-P1-22.
+ */
+export const PROTECTED_AGENT_CONFIG_NAMES = [".sokami", ".agents", ".claude", ".codex", ".mcp.json"] as const;
+
 /** Registry of RPC methods. Host plugins add their methods by declaration merging in `protocol.ts`. */
 // biome-ignore lint/suspicious/noEmptyInterface: filled in by declaration merging.
 export interface Methods {}

@@ -13,13 +13,12 @@ import {
   readFileSync,
   readSync,
   realpathSync,
-  renameSync,
   rmSync,
   statSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
-import { isWithinPath, pathKey } from "@sokami/text-io";
+import { isWithinPath, pathKey, renameWithRetrySync } from "@sokami/text-io";
 import { parseSkillDocument } from "./parser.ts";
 import type {
   ExternalSkillCandidate,
@@ -719,10 +718,10 @@ function swapStagingIntoManagedDir(
   let movedToBackup = false;
   try {
     if (existsSync(destDir)) {
-      renameSync(destDir, backupDir);
+      renameWithRetrySync(destDir, backupDir);
       movedToBackup = true;
     }
-    renameSync(stagingDir, destDir);
+    renameWithRetrySync(stagingDir, destDir);
     if (movedToBackup) {
       try {
         rmSync(backupDir, { recursive: true, force: true });
@@ -734,7 +733,7 @@ function swapStagingIntoManagedDir(
   } catch (error) {
     if (movedToBackup && !existsSync(destDir) && existsSync(backupDir)) {
       try {
-        renameSync(backupDir, destDir);
+        renameWithRetrySync(backupDir, destDir);
       } catch {
         // Ignore rollback failure if destination remains locked.
       }

@@ -2388,9 +2388,11 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     if (prompts?.renderEnvironment !== undefined) {
       const envUpdate = computeEnvironmentContextUpdate(events, prompts.renderEnvironment(envInput));
       if (envUpdate !== undefined) {
-        const shellIdx = entries.findIndex((item) => item.source === "environment-shell");
-        if (shellIdx === -1) entries.push({ source: "environment", text: envUpdate });
-        else entries.splice(shellIdx, 0, { source: "environment", text: envUpdate });
+        // F-P1-86: Keep volatile `environment` AFTER static catalogs & `environment-shell` (only before `permission-mode`),
+        // never splicing it ahead of `environment-shell` where it would break shared static KV cache prefixes.
+        const permIdx = entries.findIndex((item) => item.source === "permission-mode");
+        if (permIdx === -1) entries.push({ source: "environment", text: envUpdate });
+        else entries.splice(permIdx, 0, { source: "environment", text: envUpdate });
       }
     }
     return entries;

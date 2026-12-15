@@ -2,6 +2,7 @@
 
 import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { posix } from "node:path";
+import { PROTECTED_AGENT_CONFIG_NAMES } from "@sokami/contracts";
 import type { SandboxMode } from "./protocol.ts";
 
 const MANDATORY_PROTECTED_SUBPATHS = [
@@ -9,8 +10,7 @@ const MANDATORY_PROTECTED_SUBPATHS = [
   ".git/config",
   ".gitconfig",
   ".gitmodules",
-  ".mcp.json",
-  ".sokami",
+  ...PROTECTED_AGENT_CONFIG_NAMES,
   ".ssh",
   ".aws",
   ".gnupg",
@@ -21,8 +21,7 @@ const PROTECTED_BWRAP_TARGETS: ReadonlyArray<{ readonly rel: string; readonly un
   { rel: ".git/config", underGitDir: true },
   { rel: ".gitconfig" },
   { rel: ".gitmodules" },
-  { rel: ".mcp.json" },
-  { rel: ".sokami" },
+  ...PROTECTED_AGENT_CONFIG_NAMES.map((rel) => ({ rel })),
   { rel: ".ssh" },
   { rel: ".aws" },
   { rel: ".gnupg" },

@@ -11,7 +11,6 @@ import {
   readFileSync,
   realpathSync,
   statSync,
-  unlinkSync,
   watch,
 } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
@@ -22,6 +21,7 @@ import {
   isWithinPath as isWithinDir,
   slicePrefixSafe,
   sliceSuffixSafe,
+  unlinkWithRetrySync,
   atomicWriteUtf8Sync as writeFileAtomicSync,
 } from "@sokami/text-io";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
@@ -733,7 +733,7 @@ export function deleteMemoryDocument(
     throw new SokamiError(MemoryErrorCode.notFound, `Memory "${rawSlug}" not found`);
   }
   assertSafeMemoryFile(rootReal, existing.filePath);
-  unlinkSync(existing.filePath);
+  unlinkWithRetrySync(existing.filePath);
   syncMemoryIndexFile(rootReal, scope, projectId, dataDir);
   return existing;
 }

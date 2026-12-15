@@ -11,7 +11,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { chmod, link, lstat, mkdir, rename, unlink, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 
 const SYNC_RETRY_WAIT_BUF = new Int32Array(new SharedArrayBuffer(4));
@@ -92,6 +92,106 @@ export interface AtomicWriteOptions {
   readonly beforePublish?: () => Promise<void>;
 }
 
+/** Backoff schedule (total 1,075 ms) for transient Windows Defender / AV file locks (`EPERM`/`EBUSY`/`EACCES`, F-P1-87). */
+export const WIN32_LOCK_RETRY_DELAYS_MS = [25, 50, 100, 150, 250, 500] as const;
+
+function isRetryableWin32LockError(error: unknown, platform: NodeJS.Platform = process.platform): boolean {
+  if (platform !== "win32") return false;
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === "EPERM" || code === "EBUSY" || code === "EACCES";
+}
+
+/** Async `rename` with transient Windows file-lock backoff retry (up to 1,075 ms). */
+export async function renameWithRetry(
+  oldPath: string,
+  newPath: string,
+  options?: { readonly beforeAttempt?: () => Promise<void>; readonly delaysMs?: readonly number[] },
+): Promise<void> {
+  const delays = options?.delaysMs ?? WIN32_LOCK_RETRY_DELAYS_MS;
+  for (let attempt = 0; ; attempt++) {
+    // Revalidate before EVERY attempt so TOCTOU checks stay enforced across retries!
+    if (options?.beforeAttempt) await options.beforeAttempt();
+    try {
+      await rename(oldPath, newPath);
+      return;
+    } catch (error) {
+      const waitMs = delays[attempt];
+      if (waitMs === undefined || !isRetryableWin32LockError(error)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
+  }
+}
+
+/** Synchronous `renameSync` with transient Windows file-lock backoff retry (up to 1,075 ms). */
+export function renameWithRetrySync(
+  oldPath: string,
+  newPath: string,
+  options?: { readonly delaysMs?: readonly number[] },
+): void {
+  const delays = options?.delaysMs ?? WIN32_LOCK_RETRY_DELAYS_MS;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      renameSync(oldPath, newPath);
+      return;
+    } catch (error) {
+      const waitMs = delays[attempt];
+      if (waitMs === undefined || !isRetryableWin32LockError(error)) throw error;
+      Atomics.wait(SYNC_RETRY_WAIT_BUF, 0, 0, waitMs);
+    }
+  }
+}
+
+/** Async `unlink` with transient Windows file-lock backoff retry (up to 1,075 ms). */
+export async function unlinkWithRetry(
+  targetPath: string,
+  options?: { readonly delaysMs?: readonly number[] },
+): Promise<void> {
+  const delays = options?.delaysMs ?? WIN32_LOCK_RETRY_DELAYS_MS;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await unlink(targetPath);
+      return;
+    } catch (error) {
+      const waitMs = delays[attempt];
+      if (waitMs === undefined || !isRetryableWin32LockError(error)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
+  }
+}
+
+/** Synchronous `unlinkSync` with transient Windows file-lock backoff retry (up to 1,075 ms). */
+export function unlinkWithRetrySync(targetPath: string, options?: { readonly delaysMs?: readonly number[] }): void {
+  const delays = options?.delaysMs ?? WIN32_LOCK_RETRY_DELAYS_MS;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      unlinkSync(targetPath);
+      return;
+    } catch (error) {
+      const waitMs = delays[attempt];
+      if (waitMs === undefined || !isRetryableWin32LockError(error)) throw error;
+      Atomics.wait(SYNC_RETRY_WAIT_BUF, 0, 0, waitMs);
+    }
+  }
+}
+
+/** Async `rmdir` with transient Windows file-lock backoff retry (up to 1,075 ms). */
+export async function rmdirWithRetry(
+  targetPath: string,
+  options?: { readonly delaysMs?: readonly number[] },
+): Promise<void> {
+  const delays = options?.delaysMs ?? WIN32_LOCK_RETRY_DELAYS_MS;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rmdir(targetPath);
+      return;
+    } catch (error) {
+      const waitMs = delays[attempt];
+      if (waitMs === undefined || !isRetryableWin32LockError(error)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
+  }
+}
+
 /** Replace only by rename. A locked file must stay intact, even if disk space runs out during a retry. */
 export async function atomicWriteBytes(
   targetPath: string,
@@ -119,19 +219,10 @@ export async function atomicWriteBytes(
       await unlink(tempPath);
       return;
     }
-    for (let attempt = 1; ; attempt++) {
-      // Validation errors are final even if they happen to carry a retryable filesystem code.
-      if (options?.beforePublish) await options.beforePublish();
-      try {
-        await rename(tempPath, targetPath);
-        return;
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException)?.code;
-        if (process.platform !== "win32" || attempt >= 4 || (code !== "EPERM" && code !== "EBUSY" && code !== "EACCES"))
-          throw error;
-        await new Promise((resolve) => setTimeout(resolve, 25 * attempt));
-      }
-    }
+    // Preserves `beforePublish` before EVERY retry attempt across the full 1,075 ms Defender lock backoff window!
+    await renameWithRetry(tempPath, targetPath, {
+      ...(options?.beforePublish === undefined ? {} : { beforeAttempt: options.beforePublish }),
+    });
   } catch (error) {
     await unlink(tempPath).catch(() => {});
     throw error;
@@ -156,20 +247,7 @@ export function atomicWriteUtf8Sync(filePath: string, content: string): void {
     const mode = existing?.isFile() ? existing.mode & 0o777 : undefined;
     writeFileSync(tmp, content, { flag: "wx", mode });
     if (mode !== undefined) chmodSync(tmp, mode);
-    const maxAttempts = process.platform === "win32" ? 6 : 2;
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      try {
-        renameSync(tmp, filePath);
-        return;
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException)?.code;
-        if (attempt < maxAttempts && (code === "EPERM" || code === "EBUSY" || code === "EACCES")) {
-          Atomics.wait(SYNC_RETRY_WAIT_BUF, 0, 0, 15 * attempt);
-          continue;
-        }
-        throw error;
-      }
-    }
+    renameWithRetrySync(tmp, filePath);
   } catch (error) {
     try {
       unlinkSync(tmp);

@@ -248,6 +248,9 @@ importers:
       '@sokami/store':
         specifier: workspace:*
         version: link:../../packages/store
+      '@sokami/text-io':
+        specifier: workspace:*
+        version: link:../../packages/text-io
       '@sokami/ui-desktop':
         specifier: workspace:*
         version: link:../../packages/ui-desktop
@@ -3398,6 +3401,9 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
+      '@sokami/text-io':
+        specifier: workspace:*
+        version: link:../../../packages/text-io
     devDependencies:
       '@sokami/host-platform':
         specifier: workspace:*

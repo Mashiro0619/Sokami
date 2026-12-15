@@ -25,10 +25,15 @@ import {
   isLikelyBinary,
   isWithinPath,
   pathKey,
+  renameWithRetry,
+  renameWithRetrySync,
   runWithFileLocks,
   sha256Hex,
   slicePrefixSafe,
   sliceSuffixSafe,
+  unlinkWithRetry,
+  unlinkWithRetrySync,
+  WIN32_LOCK_RETRY_DELAYS_MS,
 } from "./index.ts";
 
 test("isLikelyBinary detects NUL bytes within the sampled prefix and passes UTF-8 text", () => {
@@ -213,4 +218,36 @@ test("slicePrefixSafe and sliceSuffixSafe handle NaN, fractional bounds, and sur
   assert.equal(slicePrefixSafe("a😀", 3), "a😀");
   assert.equal(sliceSuffixSafe("a😀", 3), "a😀");
   assert.equal(sliceSuffixSafe("hello", Number.POSITIVE_INFINITY), "hello");
+});
+
+test("F-P1-87: Windows Defender file-lock retry primitives expose 1,075 ms schedule and invoke beforePublish on publish", async () => {
+  const totalMs = WIN32_LOCK_RETRY_DELAYS_MS.reduce((sum, ms) => sum + ms, 0);
+  assert.equal(totalMs, 1075);
+
+  const dir = mkdtempSync(join(tmpdir(), "sokami-retry-"));
+  try {
+    const a = join(dir, "a.txt");
+    const b = join(dir, "b.txt");
+    writeFileSync(a, "hello", "utf8");
+    let beforeCalls = 0;
+    await renameWithRetry(a, b, {
+      beforeAttempt: async () => {
+        beforeCalls += 1;
+      },
+    });
+    assert.equal(beforeCalls, 1);
+    assert.equal(readFileSync(b, "utf8"), "hello");
+
+    const c = join(dir, "c.txt");
+    renameWithRetrySync(b, c);
+    assert.equal(readFileSync(c, "utf8"), "hello");
+    await unlinkWithRetry(c);
+
+    const d = join(dir, "d.txt");
+    writeFileSync(d, "sync-del", "utf8");
+    unlinkWithRetrySync(d);
+    assert.deepEqual(readdirSync(dir), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

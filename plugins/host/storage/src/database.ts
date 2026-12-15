@@ -2,20 +2,11 @@
 // `VACUUM INTO` backups (retaining the latest 2 copies), and the migration/meta tables.
 
 import { randomBytes } from "node:crypto";
-import {
-  closeSync,
-  existsSync,
-  fsyncSync,
-  mkdirSync,
-  openSync,
-  readdirSync,
-  renameSync,
-  rmSync,
-  statSync,
-} from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, rmSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isSokamiError, SokamiError } from "@sokami/contracts";
+import { renameWithRetrySync } from "@sokami/text-io";
 
 /** How long a statement waits for a lock held by another connection. Only other programs can hold one. */
 export const BUSY_TIMEOUT_MS = 1000;
@@ -174,7 +165,7 @@ export function createDatabaseBackup(
     if (existsSync(tmpPath)) rmSync(tmpPath, { force: true });
     db.prepare("VACUUM INTO ?").run(tmpPath);
     fsyncFileBestEffort(tmpPath);
-    renameSync(tmpPath, finalPath);
+    renameWithRetrySync(tmpPath, finalPath);
   } catch (error) {
     try {
       if (existsSync(tmpPath)) rmSync(tmpPath, { force: true });

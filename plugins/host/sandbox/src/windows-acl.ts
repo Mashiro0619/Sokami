@@ -10,6 +10,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve, win32 } from "node:path";
+import { PROTECTED_AGENT_CONFIG_NAMES } from "@sokami/contracts";
 
 export const WIN32_PROCESS_QUERY_INFORMATION = 0x0400;
 export const WIN32_TOKEN_ASSIGN_PRIMARY = 0x0001;
@@ -36,12 +37,16 @@ export const WIN32_PROTECTED_SUBPATHS = [
   ".git/config",
   ".gitmodules",
   ".gitconfig",
-  ".mcp.json",
-  ".sokami",
+  ...PROTECTED_AGENT_CONFIG_NAMES,
   ".ssh",
   ".aws",
   ".gnupg",
 ] as const;
+
+/** Normalizes any absolute Windows path with `\\?\` / `\\?\UNC\` so Win32 ACL APIs support >260-char paths (F-P1-22). */
+export function toWin32LongApiPath(targetPath: string): string {
+  return win32.toNamespacedPath(targetPath);
+}
 export const WIN32_FILE_ALL_ACCESS = 0x1f01ff;
 export const WIN32_SUB_CONTAINERS_AND_OBJECTS_INHERIT = 0x3;
 export const WIN32_CONTAINER_INHERIT_ACE = 0x2;
@@ -649,7 +654,7 @@ function withPathLock<T>(ffi: Win32AclFfi, targetPath: string, lockDir: string, 
   const lockPath = join(lockDir, `${digest}.lock`);
   mkdirSync(dirname(lockPath), { recursive: true });
   const handle = ffi.CreateFileW(
-    lockPath,
+    toWin32LongApiPath(lockPath),
     GENERIC_READ | GENERIC_WRITE,
     FILE_SHARE_READ | FILE_SHARE_WRITE,
     null,
@@ -689,7 +694,7 @@ function readCurrentSecurity(
   const sdSlot = allocPtrSlot(ffi);
   try {
     const res = ffi.GetNamedSecurityInfoW(
-      targetPath,
+      toWin32LongApiPath(targetPath),
       SE_FILE_OBJECT,
       DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION,
       ownerSlot,
@@ -800,8 +805,9 @@ function applyOwnedAcl(
   if (descriptor !== null) ffi.LocalFree(descriptor);
   const secInfo =
     labelEdit.kind === "keep" ? DACL_SECURITY_INFORMATION : DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
+  const apiTargetPath = toWin32LongApiPath(targetPath);
   let applyRes = ffi.SetNamedSecurityInfoW(
-    targetPath,
+    apiTargetPath,
     SE_FILE_OBJECT,
     secInfo,
     null,
@@ -832,7 +838,7 @@ function applyOwnedAcl(
         ownerAcl = decodePtrSlot(ffi, ownerAclSlot);
         if (ownerAcl !== null) {
           const daclOnlyRes = ffi.SetNamedSecurityInfoW(
-            targetPath,
+            apiTargetPath,
             SE_FILE_OBJECT,
             DACL_SECURITY_INFORMATION,
             null,
@@ -842,7 +848,7 @@ function applyOwnedAcl(
           );
           if (daclOnlyRes === ERROR_SUCCESS) {
             applyRes = ffi.SetNamedSecurityInfoW(
-              targetPath,
+              apiTargetPath,
               SE_FILE_OBJECT,
               LABEL_SECURITY_INFORMATION,
               null,
@@ -977,8 +983,9 @@ function applyExplicitDenyAce(
 }
 
 function clearIntegrityLabelWithOwnerRetry(ffi: Win32AclFfi, targetPath: string, oldAcl: unknown | null): void {
+  const apiTargetPath = toWin32LongApiPath(targetPath);
   let clearRes = ffi.SetNamedSecurityInfoW(
-    targetPath,
+    apiTargetPath,
     SE_FILE_OBJECT,
     LABEL_SECURITY_INFORMATION,
     null,
@@ -1004,7 +1011,7 @@ function clearIntegrityLabelWithOwnerRetry(ffi: Win32AclFfi, targetPath: string,
         ownerAcl = decodePtrSlot(ffi, ownerAclSlot);
         if (ownerAcl !== null) {
           const daclOnlyRes = ffi.SetNamedSecurityInfoW(
-            targetPath,
+            apiTargetPath,
             SE_FILE_OBJECT,
             DACL_SECURITY_INFORMATION,
             null,
@@ -1014,7 +1021,7 @@ function clearIntegrityLabelWithOwnerRetry(ffi: Win32AclFfi, targetPath: string,
           );
           if (daclOnlyRes === ERROR_SUCCESS) {
             clearRes = ffi.SetNamedSecurityInfoW(
-              targetPath,
+              apiTargetPath,
               SE_FILE_OBJECT,
               LABEL_SECURITY_INFORMATION,
               null,

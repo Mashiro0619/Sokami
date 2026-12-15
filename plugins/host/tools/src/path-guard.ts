@@ -5,6 +5,7 @@
 
 import { lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize, parse, posix, resolve, sep, win32 } from "node:path";
+import { PROTECTED_AGENT_CONFIG_NAMES } from "@sokami/contracts";
 
 export type PathRejectReason =
   | "empty"
@@ -49,7 +50,7 @@ export interface ProtectedPathResult {
 const WINDOWS_RESERVED_STEM =
   /^(?:con|prn|aux|nul|clock\$|conin\$|conout\$|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])$/iu;
 const SAFE_ENV_TEMPLATES = new Set([".env.example", ".env.sample", ".env.template", ".env.dist", ".env.schema"]);
-const AGENT_CONFIG_NAMES = new Set([".sokami", ".agents", ".claude", ".codex", ".mcp.json"]);
+const AGENT_CONFIG_NAMES: ReadonlySet<string> = new Set(PROTECTED_AGENT_CONFIG_NAMES);
 const SECRET_DIR_NAMES = new Set([".ssh", ".aws", ".gnupg"]);
 const SECRET_FILE_NAMES = new Set([".npmrc", ".pypirc", ".netrc", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"]);
 const MAX_SYMLINK_DEPTH = 16;
