@@ -3,8 +3,8 @@
 
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { request as httpsRequest } from "node:https";
-import type { LookupFunction } from "node:net";
-import type { Readable } from "node:stream";
+import { isIP, type LookupFunction } from "node:net";
+import { Readable } from "node:stream";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import { htmlToMarkdown, htmlToText } from "./html-to-markdown.ts";
 import type { WebFetchFormat } from "./protocol.ts";
@@ -38,6 +38,97 @@ function normalizeHost(hostname: string): string {
     .replace(/^\[|\]$/g, "")
     .toLowerCase()
     .replace(/\.+$/, "");
+}
+
+function effectivePort(url: URL): string {
+  if (url.port !== "") return url.port;
+  return url.protocol === "https:" ? "443" : "80";
+}
+
+function isSniffedBinaryBody(buffer: Buffer): boolean {
+  if (buffer.byteLength === 0) return false;
+  // Exempt valid UTF-16LE/BE BOM text payloads from NUL-byte sniffing.
+  if (
+    buffer.byteLength >= 2 &&
+    ((buffer[0] === 0xff && buffer[1] === 0xfe && !(buffer.byteLength >= 4 && buffer[2] === 0 && buffer[3] === 0)) ||
+      (buffer[0] === 0xfe && buffer[1] === 0xff))
+  ) {
+    return false;
+  }
+  // Known binary magic headers (PNG, JPEG, GIF, PDF, ZIP/OOXML, ELF, WASM, GZIP, WebP/RIFF).
+  if (
+    (buffer.byteLength >= 8 &&
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47 &&
+      buffer[4] === 0x0d &&
+      buffer[5] === 0x0a &&
+      buffer[6] === 0x1a &&
+      buffer[7] === 0x0a) ||
+    (buffer.byteLength >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) ||
+    (buffer.byteLength >= 6 &&
+      (buffer.subarray(0, 6).toString("ascii") === "GIF87a" || buffer.subarray(0, 6).toString("ascii") === "GIF89a")) ||
+    (buffer.byteLength >= 5 && buffer.subarray(0, 5).toString("ascii") === "%PDF-") ||
+    (buffer.byteLength >= 4 && buffer[0] === 0x50 && buffer[1] === 0x4b && buffer[2] === 0x03 && buffer[3] === 0x04) ||
+    (buffer.byteLength >= 4 && buffer[0] === 0x7f && buffer[1] === 0x45 && buffer[2] === 0x4c && buffer[3] === 0x46) ||
+    (buffer.byteLength >= 4 && buffer[0] === 0x00 && buffer[1] === 0x61 && buffer[2] === 0x73 && buffer[3] === 0x6d) ||
+    (buffer.byteLength >= 2 && buffer[0] === 0x1f && buffer[1] === 0x8b)
+  ) {
+    return true;
+  }
+  const sampleLen = Math.min(buffer.byteLength, 8192);
+  for (let i = 0; i < sampleLen; i++) {
+    if (buffer[i] === 0) return true;
+  }
+  return false;
+}
+
+function decompressBufferCapped(
+  raw: Buffer,
+  encoding: "gzip" | "deflate" | "br",
+  maxBytes: number,
+): Promise<{ buffer: Buffer; truncated: boolean }> {
+  return new Promise((resolve, reject) => {
+    const decoder =
+      encoding === "gzip" ? createGunzip() : encoding === "deflate" ? createInflate() : createBrotliDecompress();
+    const source = Readable.from([raw]);
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let truncated = false;
+    let settled = false;
+    const finish = (val: { buffer: Buffer; truncated: boolean }): void => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const fail = (err: Error): void => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+    decoder.on("data", (chunk: Buffer) => {
+      if (settled) return;
+      if (total + chunk.byteLength > maxBytes) {
+        const remaining = maxBytes - total;
+        if (remaining > 0) {
+          chunks.push(chunk.subarray(0, remaining));
+          total += remaining;
+        }
+        truncated = true;
+        source.destroy();
+        decoder.destroy();
+        finish({ buffer: Buffer.concat(chunks, total), truncated: true });
+        return;
+      }
+      chunks.push(chunk);
+      total += chunk.byteLength;
+    });
+    decoder.once("end", () => finish({ buffer: Buffer.concat(chunks, total), truncated }));
+    decoder.once("error", (err) => fail(err instanceof Error ? err : new Error(String(err))));
+    source.once("error", (err) => fail(err instanceof Error ? err : new Error(String(err))));
+    source.pipe(decoder);
+  });
 }
 
 function isAllowedTextContentType(rawHeader: string): boolean {
@@ -149,7 +240,8 @@ function performPinnedRequest(
           "accept-encoding": "gzip, deflate, br",
         },
         lookup: createPinnedLookup(addresses),
-        ...(url.protocol === "https:" ? { servername } : {}),
+        // RFC 6066 §3 forbids IP literals in TLS SNI `servername`.
+        ...(url.protocol === "https:" && isIP(servername) === 0 ? { servername } : {}),
       },
       (res) => {
         activeRes = res;
@@ -349,16 +441,82 @@ async function consumeFetchResponse(response: Response, maxBytes: number, signal
     await response.body?.cancel().catch(() => {});
     throw new Error(`Unsupported binary/non-text Content-Type: "${contentType}"`);
   }
+  const encoding = (response.headers.get("content-encoding") ?? "").trim().toLowerCase();
+  if (
+    encoding !== "" &&
+    encoding !== "identity" &&
+    encoding !== "gzip" &&
+    encoding !== "x-gzip" &&
+    encoding !== "deflate" &&
+    encoding !== "br"
+  ) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(`Unsupported Content-Encoding: "${encoding}"`);
+  }
+  const maxWireBytes = Math.max(maxBytes * 4, 1024 * 1024);
   const contentLengthHeader = response.headers.get("content-length");
   if (contentLengthHeader !== null) {
     const declared = Number(contentLengthHeader);
-    if (Number.isFinite(declared) && declared > maxBytes * 4) {
+    if (Number.isFinite(declared) && declared > maxWireBytes) {
       await response.body?.cancel().catch(() => {});
       throw new Error(`Response Content-Length (${declared} bytes) far exceeds ${maxBytes}-byte limit`);
     }
   }
-  const { buffer, truncated } = await readStreamCapped(response.body, maxBytes, signal);
-  return { status: response.status, location, contentType, buffer, truncated };
+  const isCompressedHeader = encoding !== "" && encoding !== "identity";
+  const rawRead = await readStreamCapped(response.body, isCompressedHeader ? maxWireBytes : maxBytes, signal);
+  if (!isCompressedHeader) {
+    return { status: response.status, location, contentType, buffer: rawRead.buffer, truncated: rawRead.truncated };
+  }
+  // Standard Fetch (undici) transparently decompresses while retaining `content-encoding` in headers;
+  // custom `fetchImpl` or raw proxy streams may still carry compressed wire bytes. Detect and decompress safely.
+  const buf = rawRead.buffer;
+  if ((encoding === "gzip" || encoding === "x-gzip") && buf.byteLength >= 2 && buf[0] === 0x1f && buf[1] === 0x8b) {
+    const out = await decompressBufferCapped(buf, "gzip", maxBytes);
+    return {
+      status: response.status,
+      location,
+      contentType,
+      buffer: out.buffer,
+      truncated: out.truncated || rawRead.truncated,
+    };
+  }
+  const d0 = buf[0] ?? 0;
+  const d1 = buf[1] ?? 0;
+  if (encoding === "deflate" && buf.byteLength >= 2 && (d0 & 0x0f) === 8 && ((d0 << 8) | d1) % 31 === 0) {
+    const out = await decompressBufferCapped(buf, "deflate", maxBytes);
+    return {
+      status: response.status,
+      location,
+      contentType,
+      buffer: out.buffer,
+      truncated: out.truncated || rawRead.truncated,
+    };
+  }
+  if (encoding === "br" && buf.byteLength > 0) {
+    // Only attempt brotli decompression if the stream was not already transparently decoded into plain text.
+    try {
+      new TextDecoder("utf-8", { fatal: true }).decode(buf.subarray(0, Math.min(buf.byteLength, 4096)));
+    } catch {
+      const out = await decompressBufferCapped(buf, "br", maxBytes);
+      return {
+        status: response.status,
+        location,
+        contentType,
+        buffer: out.buffer,
+        truncated: out.truncated || rawRead.truncated,
+      };
+    }
+  }
+  if (buf.byteLength > maxBytes) {
+    return {
+      status: response.status,
+      location,
+      contentType,
+      buffer: buf.subarray(0, maxBytes),
+      truncated: true,
+    };
+  }
+  return { status: response.status, location, contentType, buffer: buf, truncated: rawRead.truncated };
 }
 
 export async function fetchWebDocument(
@@ -407,6 +565,8 @@ export async function fetchWebDocument(
     let currentUrl = input.url;
     let finalUrl = currentUrl;
     let prevHost: string | undefined;
+    let prevProtocol: string | undefined;
+    let prevPort: string | undefined;
     let result: RawHttpResult | undefined;
 
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
@@ -414,18 +574,30 @@ export async function fetchWebDocument(
       const parsedUrl = validateUrlSyntaxAndHost(currentUrl, { allowLocalhost: options.allowLocalhost });
       finalUrl = parsedUrl.toString();
       const currentHost = normalizeHost(parsedUrl.hostname);
+      const currentProtocol = parsedUrl.protocol;
+      const currentPort = effectivePort(parsedUrl);
 
-      if (hop > 0 && prevHost !== undefined && currentHost !== prevHost && options.onRedirectHost !== undefined) {
-        const verdict = await options.onRedirectHost({
-          url: parsedUrl,
-          hostname: currentHost,
-          hop,
-        });
-        if (!verdict.allow) {
-          throw new Error(verdict.reason);
+      if (hop > 0 && prevHost !== undefined && prevProtocol !== undefined && prevPort !== undefined) {
+        const originChanged = currentHost !== prevHost || currentProtocol !== prevProtocol || currentPort !== prevPort;
+        const isSchemeDowngrade = prevProtocol === "https:" && currentProtocol === "http:";
+        if (originChanged) {
+          if (options.onRedirectHost !== undefined) {
+            const verdict = await options.onRedirectHost({
+              url: parsedUrl,
+              hostname: currentHost,
+              hop,
+            });
+            if (!verdict.allow) {
+              throw new Error(verdict.reason);
+            }
+          } else if (isSchemeDowngrade) {
+            throw new Error(`Blocked insecure HTTPS-to-HTTP redirect downgrade to "${finalUrl}"`);
+          }
         }
       }
       prevHost = currentHost;
+      prevProtocol = currentProtocol;
+      prevPort = currentPort;
 
       const allowTunFakeIp = options.allowTunFakeIp === true;
       if (options.fetchImpl !== undefined) {
@@ -500,6 +672,9 @@ export async function fetchWebDocument(
     }
 
     const lowerMime = (result.contentType.split(";")[0] ?? "").trim().toLowerCase();
+    if (lowerMime === "" && isSniffedBinaryBody(result.buffer)) {
+      throw new Error("Unsupported binary/non-text response body (empty Content-Type sniffed as binary)");
+    }
     const isHtml = lowerMime === "text/html" || lowerMime === "application/xhtml+xml";
     const rawText = decodeResponseText(result.buffer, result.contentType, isHtml);
 

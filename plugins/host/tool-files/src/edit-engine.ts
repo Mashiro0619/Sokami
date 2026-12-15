@@ -107,6 +107,74 @@ function findFuzzyLineSpans(haystack: string, needle: string): { startLine: numb
 
 type DiffOp = { kind: "eq" | "del" | "add"; line: string; oldNum: number; newNum: number };
 
+function computeMyersLineOps(
+  aMid: readonly string[],
+  bMid: readonly string[],
+  prefix: number,
+  maxD: number,
+): DiffOp[] | null {
+  const m = aMid.length;
+  const n = bMid.length;
+  const limit = Math.min(maxD, m + n);
+  const offset = limit;
+  const v = new Int32Array(2 * limit + 1);
+  const trace: Int32Array[] = [];
+
+  for (let d = 0; d <= limit; d++) {
+    trace.push(v.slice(offset - d, offset + d + 1));
+    for (let k = -d; k <= d; k += 2) {
+      let x: number;
+      if (k === -d || (k !== d && (v[offset + k - 1] ?? 0) < (v[offset + k + 1] ?? 0))) {
+        x = v[offset + k + 1] ?? 0;
+      } else {
+        x = (v[offset + k - 1] ?? 0) + 1;
+      }
+      let y = x - k;
+      while (x < m && y < n && aMid[x] === bMid[y]) {
+        x += 1;
+        y += 1;
+      }
+      v[offset + k] = x;
+      if (x >= m && y >= n) {
+        const rev: DiffOp[] = [];
+        let bx = m;
+        let by = n;
+        for (let step = d; step > 0; step--) {
+          const prevV = trace[step];
+          if (prevV === undefined) return null;
+          const curK = bx - by;
+          const prevK =
+            curK === -step || (curK !== step && (prevV[curK - 1 + step] ?? 0) < (prevV[curK + 1 + step] ?? 0))
+              ? curK + 1
+              : curK - 1;
+          const prevX = prevV[prevK + step] ?? 0;
+          const prevY = prevX - prevK;
+          while (bx > prevX && by > prevY) {
+            bx -= 1;
+            by -= 1;
+            rev.push({ kind: "eq", line: aMid[bx] ?? "", oldNum: prefix + bx + 1, newNum: prefix + by + 1 });
+          }
+          if (bx === prevX) {
+            by -= 1;
+            rev.push({ kind: "add", line: bMid[by] ?? "", oldNum: prefix + bx + 1, newNum: prefix + by + 1 });
+          } else {
+            bx -= 1;
+            rev.push({ kind: "del", line: aMid[bx] ?? "", oldNum: prefix + bx + 1, newNum: prefix + by + 1 });
+          }
+        }
+        while (bx > 0 && by > 0) {
+          bx -= 1;
+          by -= 1;
+          rev.push({ kind: "eq", line: aMid[bx] ?? "", oldNum: prefix + bx + 1, newNum: prefix + by + 1 });
+        }
+        rev.reverse();
+        return rev;
+      }
+    }
+  }
+  return null;
+}
+
 function computeLineOps(beforeText: string, afterText: string): DiffOp[] {
   const a = beforeText.split("\n");
   const b = afterText.split("\n");
@@ -155,11 +223,18 @@ function computeLineOps(beforeText: string, afterText: string): DiffOp[] {
       }
     }
   } else {
-    for (let i = 0; i < aMid.length; i++) {
-      ops.push({ kind: "del", line: aMid[i] ?? "", oldNum: prefix + i + 1, newNum: prefix + 1 });
-    }
-    for (let j = 0; j < bMid.length; j++) {
-      ops.push({ kind: "add", line: bMid[j] ?? "", oldNum: prefix + aMid.length + 1, newNum: prefix + j + 1 });
+    // Use bounded Myers O(ND) diff so >500-line mixed-EOL files with localized edits still preserve every untouched
+    // line's exact original CRLF/LF ending instead of collapsing the entire middle span into del+add.
+    const myersOps = computeMyersLineOps(aMid, bMid, prefix, 1500);
+    if (myersOps !== null) {
+      for (const op of myersOps) ops.push(op);
+    } else {
+      for (let i = 0; i < aMid.length; i++) {
+        ops.push({ kind: "del", line: aMid[i] ?? "", oldNum: prefix + i + 1, newNum: prefix + 1 });
+      }
+      for (let j = 0; j < bMid.length; j++) {
+        ops.push({ kind: "add", line: bMid[j] ?? "", oldNum: prefix + aMid.length + 1, newNum: prefix + j + 1 });
+      }
     }
   }
 

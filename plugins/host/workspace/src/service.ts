@@ -456,7 +456,9 @@ export class WorkspaceService extends Service {
             throw new SokamiError(WorkspaceErrorCode.notFile, "Cannot overwrite a binary file in the text editor");
           const diskHash = sha256Hex(diskRead.bytes);
           const detected = detectTextFormat(diskRead.bytes.toString("utf8"));
-          existingFormat = { eol: detected.eol, hasBom: detected.hasBom };
+          if (options.format === undefined) {
+            existingFormat = { eol: detected.eol, hasBom: detected.hasBom };
+          }
 
           if (options.version.kind === "missing" || diskHash !== options.version.hash) {
             const diskContent = detected.body.replaceAll("\r\n", "\n");

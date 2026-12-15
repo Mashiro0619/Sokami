@@ -296,3 +296,108 @@ test("F-P1-33: runRipgrep passes --no-config and ignores malicious RIPGREP_CONFI
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("F-P1-30 & F-P1-37: write/edit enforce read-before-write SHA-256 checks, UTF-16 round-trip, GBK protection, and >250K mixed-EOL preservation", async () => {
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "sokami-slice8-files-")));
+  const ctx = new Context();
+  await ctx.plugin(toolsPlugin, {});
+  await ctx.plugin(fileToolsPlugin, {});
+
+  const execCtx = {
+    sessionId: newId("ses"),
+    turnId: newId("trn"),
+    stepId: newId("stp"),
+    callId: "call_slice8",
+    cwd: dir,
+    workspaceRoot: dir,
+    sokamiDataRoot: join(dir, ".sokami-internal"),
+    modelSupportsImages: false,
+    signal: new AbortController().signal,
+    onDelta: () => {},
+  };
+
+  try {
+    // 1. F-P1-30: `write` and `edit` on an existing unread file MUST fail closed.
+    const existingPath = join(dir, "existing.txt");
+    writeFileSync(existingPath, "original-1234\n", "utf8");
+    const unreadWrite = await ctx.tools.execute("write", { path: "existing.txt", content: "clobbered\n" }, execCtx);
+    assert.equal(unreadWrite.isError, true);
+    assert.equal(readFileSync(existingPath, "utf8"), "original-1234\n");
+
+    const unreadEdit = await ctx.tools.execute(
+      "edit",
+      { path: "existing.txt", oldText: "1234", newText: "5678" },
+      execCtx,
+    );
+    assert.equal(unreadEdit.isError, true);
+
+    // After reading, `write` succeeds.
+    assert.equal((await ctx.tools.execute("read", { path: "existing.txt" }, execCtx)).isError, false);
+    assert.equal(
+      (await ctx.tools.execute("write", { path: "existing.txt", content: "updated-1234\n" }, execCtx)).isError,
+      false,
+    );
+    assert.equal(readFileSync(existingPath, "utf8"), "updated-1234\n");
+
+    // Same-byte-length external edit (even if mtime matches) MUST be rejected by SHA-256 snapshot check!
+    writeFileSync(existingPath, "updated-9999\n", "utf8");
+    const staleWrite = await ctx.tools.execute(
+      "write",
+      { path: "existing.txt", content: "stale-overwrite\n" },
+      execCtx,
+    );
+    assert.equal(staleWrite.isError, true);
+    assert.equal(readFileSync(existingPath, "utf8"), "updated-9999\n");
+
+    // 2. F-P1-37: UTF-16LE BOM file reads and edits cleanly while preserving UTF-16LE BOM on disk!
+    const utf16Path = join(dir, "win16.txt");
+    const utf16Orig = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("hello=1\r\nworld=2\r\n", "utf16le")]);
+    writeFileSync(utf16Path, utf16Orig);
+    const read16 = await ctx.tools.execute("read", { path: "win16.txt" }, execCtx);
+    assert.equal(read16.isError, false);
+    assert.ok(read16.content[0]?.type === "text" && read16.content[0].text.includes("hello=1"));
+    const edit16 = await ctx.tools.execute(
+      "edit",
+      { path: "win16.txt", oldText: "hello=1", newText: "hello=42" },
+      execCtx,
+    );
+    assert.equal(edit16.isError, false);
+    const saved16 = readFileSync(utf16Path);
+    assert.deepEqual(saved16.subarray(0, 2), Buffer.from([0xff, 0xfe]));
+    assert.equal(saved16.subarray(2).toString("utf16le"), "hello=42\r\nworld=2\r\n");
+
+    // 3. F-P1-37: GBK file refuses lossy UTF-8 decode and never writes U+FFFD to disk!
+    const gbkPath = join(dir, "legacy-gbk.txt");
+    const gbkBytes = Buffer.concat([Buffer.from("key="), Buffer.from([0xc4, 0xe3, 0xba, 0xc3]), Buffer.from("\n")]);
+    writeFileSync(gbkPath, gbkBytes);
+    const readGbk = await ctx.tools.execute("read", { path: "legacy-gbk.txt" }, execCtx);
+    assert.equal(readGbk.isError, true);
+    assert.deepEqual(readFileSync(gbkPath), gbkBytes);
+
+    // 4. F-P1-37: >500-line mixed-EOL file (>250,000 DP cells) preserves untouched CRLF/LF via Myers diff!
+    const lines: string[] = [];
+    for (let i = 0; i < 620; i++) {
+      const eol = i % 2 === 0 ? "\r\n" : "\n";
+      lines.push(`row_${String(i).padStart(4, "0")}${eol}`);
+    }
+    const bigMixed = lines.join("");
+    const bigEdit = applyEditsToText(
+      bigMixed,
+      [
+        { oldText: "row_0005", newText: "ROW_FIVE" },
+        { oldText: "row_0615", newText: "ROW_LAST" },
+      ],
+      "big-mixed.txt",
+    );
+    assert.equal(bigEdit.ok, true);
+    if (bigEdit.ok) {
+      // Untouched middle lines MUST retain their exact original alternating CRLF/LF endings!
+      assert.ok(bigEdit.updated.includes("row_0300\r\nrow_0301\nrow_0302\r\nrow_0303\n"));
+      assert.ok(bigEdit.updated.includes("ROW_FIVE"));
+      assert.ok(bigEdit.updated.includes("ROW_LAST"));
+    }
+  } finally {
+    await ctx.fiber.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -25,13 +25,132 @@ export interface TextFormat {
   readonly body: string;
 }
 
-/** Returns `true` if a NUL byte appears within the first `sampleBytes` bytes (default 8 KiB). */
+/** Supported lossless text encodings handled by `@sokami/text-io`. */
+export type TextEncoding = "utf8" | "utf16le" | "utf16be";
+
+/** Result of strict lossless text decoding (never silently inserts `U+FFFD`). */
+export type StrictTextDecodeResult =
+  | {
+      readonly ok: true;
+      readonly text: string;
+      readonly encoding: TextEncoding;
+      readonly hasBom: boolean;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: "binary" | "invalid_utf8";
+      readonly message: string;
+    };
+
+/** Detects a UTF-16LE (`FF FE`, excluding UTF-32LE `FF FE 00 00`) or UTF-16BE (`FE FF`) byte-order mark. */
+export function detectUtf16Bom(buf: Uint8Array): "utf16le" | "utf16be" | null {
+  if (buf.byteLength < 2) return null;
+  if (buf[0] === 0xff && buf[1] === 0xfe) {
+    if (buf.byteLength >= 4 && buf[2] === 0x00 && buf[3] === 0x00) return null;
+    return "utf16le";
+  }
+  if (buf[0] === 0xfe && buf[1] === 0xff) {
+    return "utf16be";
+  }
+  return null;
+}
+
+function isLikelyUtf16Text(buf: Uint8Array, encoding: "utf16le" | "utf16be", sampleBytes: number): boolean {
+  if (buf.byteLength < 2 || buf.byteLength % 2 !== 0) return false;
+  const maxSample = Math.min(buf.byteLength, Math.max(2, sampleBytes & ~1));
+  const isLe = encoding === "utf16le";
+  for (let i = 2; i + 1 < maxSample; i += 2) {
+    const b0 = buf[i] ?? 0;
+    const b1 = buf[i + 1] ?? 0;
+    const unit = isLe ? b0 | (b1 << 8) : (b0 << 8) | b1;
+    // A 16-bit NUL code unit indicates binary content rather than UTF-16 text.
+    if (unit === 0) return false;
+  }
+  // Avoid failing if the sample boundary splits a surrogate pair.
+  let sliceEnd = maxSample;
+  if (sliceEnd >= 4 && sliceEnd < buf.byteLength) {
+    const b0 = buf[sliceEnd - 2] ?? 0;
+    const b1 = buf[sliceEnd - 1] ?? 0;
+    const lastUnit = isLe ? b0 | (b1 << 8) : (b0 << 8) | b1;
+    if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) sliceEnd -= 2;
+  }
+  try {
+    new TextDecoder(encoding === "utf16le" ? "utf-16le" : "utf-16be", { fatal: true }).decode(
+      buf.subarray(2, sliceEnd),
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Returns `true` if the buffer looks like binary data (NUL byte within `sampleBytes`, default 8 KiB),
+ * explicitly exempting valid UTF-16LE / UTF-16BE BOM text files.
+ */
 export function isLikelyBinary(buf: Uint8Array, sampleBytes = 8192): boolean {
+  const utf16 = detectUtf16Bom(buf);
+  if (utf16 !== null) {
+    return !isLikelyUtf16Text(buf, utf16, sampleBytes);
+  }
   const sampleLen = Math.min(buf.byteLength, sampleBytes);
   for (let i = 0; i < sampleLen; i++) {
     if (buf[i] === 0) return true;
   }
   return false;
+}
+
+/**
+ * Decodes text bytes strictly without silent `U+FFFD` replacement: supports UTF-8 (with or without BOM)
+ * and UTF-16LE/UTF-16BE (with BOM), rejecting binary payloads and non-UTF-8 legacy encodings (e.g. GBK/GB18030).
+ */
+export function decodeTextStrict(buf: Uint8Array): StrictTextDecodeResult {
+  const utf16 = detectUtf16Bom(buf);
+  if (utf16 !== null) {
+    if (!isLikelyUtf16Text(buf, utf16, buf.byteLength)) {
+      return { ok: false, reason: "binary", message: "File appears to be binary." };
+    }
+    try {
+      const text = new TextDecoder(utf16 === "utf16le" ? "utf-16le" : "utf-16be", { fatal: true }).decode(
+        buf.subarray(2),
+      );
+      return { ok: true, text, encoding: utf16, hasBom: true };
+    } catch {
+      return { ok: false, reason: "binary", message: "File contains invalid UTF-16 sequences." };
+    }
+  }
+  if (isLikelyBinary(buf)) {
+    return { ok: false, reason: "binary", message: "File appears to be binary." };
+  }
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(buf);
+    return { ok: true, text, encoding: "utf8", hasBom: text.startsWith("\uFEFF") };
+  } catch {
+    return {
+      ok: false,
+      reason: "invalid_utf8",
+      message:
+        "File is not valid UTF-8 (for example GBK/GB18030 or another legacy encoding); refusing lossy decode to avoid U+FFFD corruption.",
+    };
+  }
+}
+
+/** Encodes a JavaScript string into raw bytes in the requested encoding (preserving BOM for UTF-16). */
+export function encodeTextBytes(text: string, encoding: TextEncoding, hasBom = true): Buffer {
+  if (encoding === "utf8") {
+    return Buffer.from(text, "utf8");
+  }
+  const body = text.startsWith("\uFEFF") ? text.slice(1) : text;
+  const le = Buffer.from(body, "utf16le");
+  if (encoding === "utf16le") {
+    return hasBom ? Buffer.concat([Buffer.from([0xff, 0xfe]), le]) : le;
+  }
+  const be = Buffer.allocUnsafe(le.byteLength);
+  for (let i = 0; i + 1 < le.byteLength; i += 2) {
+    be[i] = le[i + 1] ?? 0;
+    be[i + 1] = le[i] ?? 0;
+  }
+  return hasBom ? Buffer.concat([Buffer.from([0xfe, 0xff]), be]) : be;
 }
 
 /** Detects whether a text string starts with UTF-8 BOM, its dominant EOL (`\r\n` vs `\n`), and whether EOLs are mixed. */

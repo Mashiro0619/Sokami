@@ -20,7 +20,9 @@ import {
   atomicWriteUtf8,
   atomicWriteUtf8Sync,
   canonicalPathKey,
+  decodeTextStrict,
   detectTextFormat,
+  encodeTextBytes,
   encodeTextWithFormat,
   isLikelyBinary,
   isWithinPath,
@@ -249,5 +251,37 @@ test("F-P1-87: Windows Defender file-lock retry primitives expose 1,075 ms sched
     assert.deepEqual(readdirSync(dir), []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("F-P1-37: UTF-16LE/BE BOM is exempted from binary sniffing and non-UTF-8 (GBK) refuses lossy decode", () => {
+  const utf16le = encodeTextBytes("Hello 世界\r\nLine 2\r\n", "utf16le", true);
+  assert.equal(isLikelyBinary(utf16le), false);
+  const decLe = decodeTextStrict(utf16le);
+  assert.equal(decLe.ok, true);
+  if (decLe.ok) {
+    assert.equal(decLe.encoding, "utf16le");
+    assert.equal(decLe.text, "Hello 世界\r\nLine 2\r\n");
+  }
+
+  const utf16be = encodeTextBytes("你好 UTF-16BE\n", "utf16be", true);
+  assert.equal(isLikelyBinary(utf16be), false);
+  const decBe = decodeTextStrict(utf16be);
+  assert.equal(decBe.ok, true);
+  if (decBe.ok) {
+    assert.equal(decBe.encoding, "utf16be");
+    assert.equal(decBe.text, "你好 UTF-16BE\n");
+  }
+
+  // Raw PNG binary still detected as binary; UTF-32LE (FF FE 00 00) NOT treated as UTF-16LE.
+  assert.equal(isLikelyBinary(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01])), true);
+  assert.equal(isLikelyBinary(Buffer.from([0xff, 0xfe, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00])), true);
+
+  // GBK bytes ("你好") MUST fail strict decode instead of silently emitting U+FFFD!
+  const gbkBytes = Buffer.from([0xc4, 0xe3, 0xba, 0xc3]);
+  const decGbk = decodeTextStrict(gbkBytes);
+  assert.equal(decGbk.ok, false);
+  if (!decGbk.ok) {
+    assert.equal(decGbk.reason, "invalid_utf8");
   }
 });

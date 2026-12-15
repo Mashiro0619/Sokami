@@ -7,7 +7,15 @@ import { dirname, join, relative } from "node:path";
 import { isId, type JsonObject, type SessionId } from "@sokami/contracts";
 import type { ResourceService } from "@sokami/host-resources";
 import type { ToolDefinition, ToolExecutionContext, ToolResult, ToolService } from "@sokami/host-tools";
-import { atomicWriteUtf8, isLikelyBinary, runWithFileLocks, sha256Hex } from "@sokami/text-io";
+import {
+  atomicWriteBytes,
+  decodeTextStrict,
+  encodeTextBytes,
+  isLikelyBinary,
+  runWithFileLocks,
+  sha256Hex,
+  type TextEncoding,
+} from "@sokami/text-io";
 import { z } from "zod";
 import { applyEditsToText } from "./edit-engine.ts";
 import { grepCollector, runRipgrep } from "./ripgrep.ts";
@@ -159,10 +167,13 @@ const editParamsSchema = z.object({
   replaceAll: z.boolean().optional(),
 });
 
-/** Tracks `(mtimeMs, size)` of files read/written per session so `edit` rejects stale external modifications. */
+/** Tracks `(mtimeMs, size, sha256, encoding)` of files read/written per session so `write` & `edit` protect manual modifications. */
 interface ReadSnapshot {
   mtimeMs: number;
   size: number;
+  sha256: string;
+  encoding: TextEncoding;
+  hasBom: boolean;
 }
 
 /** Creates the 6 built-in file and code-search tool definitions. */
@@ -194,7 +205,7 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
     ctx: ToolExecutionContext,
     apply: (
       target: Extract<ReturnType<typeof resolveTarget>, { ok: true }>,
-      publish: (text: string, base?: Buffer) => Promise<string | null>,
+      publish: (content: string | Uint8Array, base?: Buffer) => Promise<string | null>,
     ) => Promise<ToolResult>,
   ): Promise<ToolResult> => {
     const before = resolveTarget(path, ctx);
@@ -212,9 +223,10 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
       };
       const conflict = new Error(`File "${path}" changed during the operation. Read it again before writing.`);
       try {
-        return await apply(current, async (text, base) => {
+        return await apply(current, async (content, base) => {
           const expected = current.exists ? (base ? sha256Hex(base) : await hashOnDisk()) : null;
-          await atomicWriteUtf8(current.realPath, text, {
+          const bytes = typeof content === "string" ? Buffer.from(content, "utf8") : content;
+          await atomicWriteBytes(current.realPath, bytes, {
             createOnly: !current.exists,
             beforePublish: async () => {
               ctx.signal.throwIfAborted();
@@ -411,13 +423,24 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
         return errResult("Image reading requires the resources service to be active.");
       }
 
-      if (isLikelyBinary(rawBuf)) {
-        return errResult(`"${rel}" appears to be a binary file and cannot be read as text.`);
+      const decoded = decodeTextStrict(rawBuf);
+      if (!decoded.ok) {
+        return errResult(
+          decoded.reason === "binary"
+            ? `"${rel}" appears to be a binary file and cannot be read as text.`
+            : `"${rel}" ${decoded.message}`,
+        );
       }
 
-      const paged = formatPaginatedText(rel, rawBuf.toString("utf8"), offset, limit);
+      const paged = formatPaginatedText(rel, decoded.text, offset, limit);
       if (!paged.ok) return errResult(paged.error);
-      recordReadSnapshot(ctx.sessionId, validated.realPath, { mtimeMs: info.mtimeMs, size: info.size });
+      recordReadSnapshot(ctx.sessionId, validated.realPath, {
+        mtimeMs: info.mtimeMs,
+        size: info.size,
+        sha256: sha256Hex(rawBuf),
+        encoding: decoded.encoding,
+        hasBom: decoded.hasBom,
+      });
 
       return {
         content: [{ type: "text", text: paged.formatted }],
@@ -717,21 +740,47 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
       if (!parsed.success)
         return errResult(`Invalid arguments for write: ${parsed.error.issues[0]?.message ?? "invalid"}`);
       return writeLocked(parsed.data.path, ctx, async (validated, publish) => {
+        let baseBuf: Buffer | undefined;
+        let outEncoding: TextEncoding = "utf8";
+        let outHasBom = parsed.data.content.startsWith("\uFEFF");
         if (validated.exists) {
           const info = await stat(validated.realPath);
           if (info.isDirectory()) return errResult(`Cannot overwrite directory "${parsed.data.path}".`);
           if (!info.isFile()) return errResult(`Cannot overwrite non-regular file "${parsed.data.path}".`);
+
+          const prevSnap = getReadSnapshot(ctx.sessionId, validated.realPath);
+          if (prevSnap === undefined) {
+            return errResult(
+              `Refusing to overwrite existing file "${parsed.data.path}" before reading it in this session. Call read first to inspect its current contents and avoid overwriting manual changes.`,
+            );
+          }
+          baseBuf = await readFile(validated.realPath);
+          if (sha256Hex(baseBuf) !== prevSnap.sha256) {
+            return errResult(
+              `File "${parsed.data.path}" was modified on disk since it was last read in this session. Call read first to inspect the latest contents before overwriting.`,
+            );
+          }
+          outEncoding = prevSnap.encoding;
+          outHasBom = prevSnap.hasBom;
         }
 
-        const beforeWriteHash = await publish(parsed.data.content);
+        const outBytes = encodeTextBytes(parsed.data.content, outEncoding, outHasBom);
+        const beforeWriteHash = await publish(outBytes, baseBuf);
+        const writtenHash = sha256Hex(outBytes);
         const afterInfo = await stat(validated.realPath).catch(() => undefined);
         if (afterInfo !== undefined) {
-          recordReadSnapshot(ctx.sessionId, validated.realPath, { mtimeMs: afterInfo.mtimeMs, size: afterInfo.size });
+          recordReadSnapshot(ctx.sessionId, validated.realPath, {
+            mtimeMs: afterInfo.mtimeMs,
+            size: afterInfo.size,
+            sha256: writtenHash,
+            encoding: outEncoding,
+            hasBom: outHasBom,
+          });
         }
 
         const rel = displayRel(validated.lexicalPath, ctx.cwd);
         const lineCount = parsed.data.content === "" ? 0 : parsed.data.content.split(/\r?\n/).length;
-        const byteCount = Buffer.byteLength(parsed.data.content, "utf8");
+        const byteCount = outBytes.byteLength;
         const action = validated.exists ? "Overwrote" : "Created";
         return {
           content: [{ type: "text", text: `${action} "${rel}" (${lineCount} lines, ${byteCount} bytes).` }],
@@ -743,7 +792,7 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
             lines: lineCount,
             bytes: byteCount,
             beforeWriteHash,
-            writtenHash: sha256Hex(parsed.data.content),
+            writtenHash,
           },
         };
       });
@@ -786,17 +835,31 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
         if (info.size > MAX_TEXT_FILE_BYTES)
           return errResult(`File "${parsed.data.path}" is too large to edit (${info.size} bytes).`);
 
-        // Reject stale edits if the file changed externally after this session previously read it!
+        // Require reading the file first and reject stale edits if disk content changed externally!
         const prevSnap = getReadSnapshot(ctx.sessionId, validated.realPath);
-        if (prevSnap !== undefined && (prevSnap.mtimeMs !== info.mtimeMs || prevSnap.size !== info.size)) {
+        if (prevSnap === undefined) {
+          return errResult(
+            `Refusing to edit "${parsed.data.path}" before reading it in this session. Call read first to inspect its current contents.`,
+          );
+        }
+
+        const rawBuf = await readFile(validated.realPath);
+        const diskHash = sha256Hex(rawBuf);
+        if (diskHash !== prevSnap.sha256) {
           return errResult(
             `File "${parsed.data.path}" was modified on disk since it was last read in this session. Call read first to inspect the latest contents before editing.`,
           );
         }
 
-        const rawBuf = await readFile(validated.realPath);
-        if (isLikelyBinary(rawBuf)) return errResult(`"${parsed.data.path}" appears to be a binary file.`);
-        const originalRaw = rawBuf.toString("utf8");
+        const decoded = decodeTextStrict(rawBuf);
+        if (!decoded.ok) {
+          return errResult(
+            decoded.reason === "binary"
+              ? `"${parsed.data.path}" appears to be a binary file.`
+              : `"${parsed.data.path}" ${decoded.message}`,
+          );
+        }
+        const originalRaw = decoded.text;
         const rel = displayRel(validated.lexicalPath, ctx.cwd);
 
         const hunks = [
@@ -810,10 +873,18 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
         const applied = applyEditsToText(originalRaw, hunks, rel);
         if (!applied.ok) return errResult(applied.error);
 
-        const beforeWriteHash = await publish(applied.updated, rawBuf);
+        const outBytes = encodeTextBytes(applied.updated, decoded.encoding, decoded.hasBom);
+        const beforeWriteHash = await publish(outBytes, rawBuf);
+        const writtenHash = sha256Hex(outBytes);
         const afterInfo = await stat(validated.realPath).catch(() => undefined);
         if (afterInfo !== undefined) {
-          recordReadSnapshot(ctx.sessionId, validated.realPath, { mtimeMs: afterInfo.mtimeMs, size: afterInfo.size });
+          recordReadSnapshot(ctx.sessionId, validated.realPath, {
+            mtimeMs: afterInfo.mtimeMs,
+            size: afterInfo.size,
+            sha256: writtenHash,
+            encoding: decoded.encoding,
+            hasBom: decoded.hasBom,
+          });
         }
 
         const details: JsonObject = {
@@ -821,7 +892,7 @@ export function createFileTools(deps: FileToolsDeps): ToolDefinition[] {
           replacements: applied.replacements,
           fuzzyUsed: applied.fuzzyUsed,
           beforeWriteHash,
-          writtenHash: sha256Hex(applied.updated),
+          writtenHash,
           addedLines: applied.addedLines,
           removedLines: applied.removedLines,
           diff: applied.diff,

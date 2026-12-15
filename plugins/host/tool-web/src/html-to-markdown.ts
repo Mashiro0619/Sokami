@@ -3,6 +3,28 @@
 import { Parser } from "htmlparser2";
 
 const IGNORED_TAGS = new Set(["script", "style", "noscript", "iframe", "svg", "template", "object", "embed"]);
+const HIDDEN_DISPLAY_NONE_RE = /(?:^|;)\s*display\s*:\s*none(?:\s*(?:!important)?\s*(?:;|$))/i;
+const HIDDEN_VISIBILITY_RE = /(?:^|;)\s*visibility\s*:\s*(?:hidden|collapse)(?:\s*(?:!important)?\s*(?:;|$))/i;
+const HIDDEN_OPACITY_ZERO_RE = /(?:^|;)\s*opacity\s*:\s*0(?:\.0+)?(?:\s*(?:!important)?\s*(?:;|$))/i;
+const HIDDEN_FONT_SIZE_ZERO_RE =
+  /(?:^|;)\s*font-size\s*:\s*0(?:\.0+)?(?:px|em|rem|pt|%|ex|ch|vw|vh)?(?:\s*(?:!important)?\s*(?:;|$))/i;
+
+function isHiddenElement(attribs: Record<string, string>): boolean {
+  if (Object.hasOwn(attribs, "hidden")) return true;
+  if ((attribs["aria-hidden"] ?? "").trim().toLowerCase() === "true") return true;
+  const style = attribs.style;
+  if (typeof style === "string" && style.trim() !== "") {
+    if (
+      HIDDEN_DISPLAY_NONE_RE.test(style) ||
+      HIDDEN_VISIBILITY_RE.test(style) ||
+      HIDDEN_OPACITY_ZERO_RE.test(style) ||
+      HIDDEN_FONT_SIZE_ZERO_RE.test(style)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 const BLOCK_TAGS = new Set([
   "p",
   "div",
@@ -42,10 +64,12 @@ function normalizeWhitespace(input: string): string {
     .trim();
 }
 
-/** Converts HTML into clean readable Markdown (stripping executable/noise elements). */
+/** Converts HTML into clean readable Markdown (stripping executable/noise/hidden elements). */
 export function htmlToMarkdown(html: string): { title: string | null; markdown: string } {
   const chunks: string[] = [];
   let ignoredDepth = 0;
+  let domDepth = 0;
+  let hiddenAtDepth: number | null = null;
   let preDepth = 0;
   let inTitle = false;
   let titleText = "";
@@ -84,11 +108,16 @@ export function htmlToMarkdown(html: string): { title: string | null; markdown: 
     {
       onopentag(rawName, attribs) {
         const tag = rawName.toLowerCase();
+        domDepth += 1;
+        if (ignoredDepth > 0 || hiddenAtDepth !== null) return;
+        if (isHiddenElement(attribs)) {
+          hiddenAtDepth = domDepth;
+          return;
+        }
         if (IGNORED_TAGS.has(tag)) {
           ignoredDepth += 1;
           return;
         }
-        if (ignoredDepth > 0) return;
         if (tag === "title") {
           inTitle = true;
           return;
@@ -182,7 +211,7 @@ export function htmlToMarkdown(html: string): { title: string | null; markdown: 
         }
       },
       ontext(text) {
-        if (ignoredDepth > 0) return;
+        if (ignoredDepth > 0 || hiddenAtDepth !== null) return;
         if (inTitle) {
           titleText += text;
           return;
@@ -199,6 +228,12 @@ export function htmlToMarkdown(html: string): { title: string | null; markdown: 
       },
       onclosetag(rawName) {
         const tag = rawName.toLowerCase();
+        const closingDepth = domDepth;
+        domDepth = Math.max(0, domDepth - 1);
+        if (hiddenAtDepth !== null) {
+          if (closingDepth <= hiddenAtDepth) hiddenAtDepth = null;
+          return;
+        }
         if (IGNORED_TAGS.has(tag)) {
           ignoredDepth = Math.max(0, ignoredDepth - 1);
           return;
@@ -276,22 +311,29 @@ export function htmlToMarkdown(html: string): { title: string | null; markdown: 
   };
 }
 
-/** Converts HTML into stripped plain text (without Markdown formatting syntax). */
+/** Converts HTML into stripped plain text (without Markdown formatting syntax or hidden DOM elements). */
 export function htmlToText(html: string): { title: string | null; text: string } {
   const chunks: string[] = [];
   let ignoredDepth = 0;
+  let domDepth = 0;
+  let hiddenAtDepth: number | null = null;
   let inTitle = false;
   let titleText = "";
 
   const parser = new Parser(
     {
-      onopentag(rawName) {
+      onopentag(rawName, attribs) {
         const tag = rawName.toLowerCase();
+        domDepth += 1;
+        if (ignoredDepth > 0 || hiddenAtDepth !== null) return;
+        if (isHiddenElement(attribs)) {
+          hiddenAtDepth = domDepth;
+          return;
+        }
         if (IGNORED_TAGS.has(tag)) {
           ignoredDepth += 1;
           return;
         }
-        if (ignoredDepth > 0) return;
         if (tag === "title") {
           inTitle = true;
           return;
@@ -301,7 +343,7 @@ export function htmlToText(html: string): { title: string | null; text: string }
         }
       },
       ontext(text) {
-        if (ignoredDepth > 0) return;
+        if (ignoredDepth > 0 || hiddenAtDepth !== null) return;
         if (inTitle) {
           titleText += text;
           return;
@@ -310,10 +352,17 @@ export function htmlToText(html: string): { title: string | null; text: string }
       },
       onclosetag(rawName) {
         const tag = rawName.toLowerCase();
+        const closingDepth = domDepth;
+        domDepth = Math.max(0, domDepth - 1);
+        if (hiddenAtDepth !== null) {
+          if (closingDepth <= hiddenAtDepth) hiddenAtDepth = null;
+          return;
+        }
         if (IGNORED_TAGS.has(tag)) {
           ignoredDepth = Math.max(0, ignoredDepth - 1);
           return;
         }
+        if (ignoredDepth > 0) return;
         if (tag === "title") {
           inTitle = false;
           return;

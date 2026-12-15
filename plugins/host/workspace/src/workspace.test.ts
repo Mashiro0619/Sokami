@@ -711,3 +711,28 @@ test("workspace export never removes foreign, edited or replaced staging content
     if (change === "foreign") assert.equal(existsSync(join(staging, "content", "docs", "note")), false);
   }
 });
+
+test("F-P1-37: workspace/writeFile respects explicit options.format when modifying an existing file", async () => {
+  const h = makeHarness();
+  try {
+    const filePath = join(h.projectDir, "src", "fmt.ts");
+    writeFileSync(filePath, "a\nb\n", "utf8");
+    const r = await h.service.readFile(h.projectId, "src/fmt.ts");
+    assert.equal(r.kind, "text");
+    if (r.kind !== "text") return;
+    assert.equal(r.lineEnding, "lf");
+    assert.equal(r.bom, false);
+
+    // Caller explicitly asks to convert to CRLF + UTF-8 BOM on save.
+    const w = await h.service.writeFile(h.projectId, "src/fmt.ts", "a\nb\nc\n", {
+      version: { kind: "file", hash: r.hash },
+      format: { lineEnding: "crlf", bom: true },
+    });
+    assert.equal(w.ok, true);
+    const bytes = readFileSync(filePath);
+    assert.deepEqual(bytes.subarray(0, 3), Buffer.from([0xef, 0xbb, 0xbf]));
+    assert.equal(bytes.subarray(3).toString("utf8"), "a\r\nb\r\nc\r\n");
+  } finally {
+    await h.cleanup();
+  }
+});
