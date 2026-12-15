@@ -52,6 +52,11 @@ import {
   stripCustomAnthropicBetaHeader,
   usesGoogleThinkingLevelModel,
 } from "./request.ts";
+import {
+  collectOutboundThoughtSignatures,
+  createOpenAiThoughtSignatureTap,
+  injectOpenAiThoughtSignaturesJson,
+} from "./thought-signature.ts";
 
 /** Inspects parsed Anthropic request payload blocks so `"ttl":"1h"` inside `tool_use.input` never triggers beta headers. */
 function payloadUsesAnthropicLongCacheTtl(rawBody: string): boolean {
@@ -225,6 +230,8 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
     let started = false;
     let lastRetryAfterMs: number | undefined;
     let lastHttpStatus: number | undefined;
+    const inboundThoughtTap =
+      endpoint.protocol === "openai-completions" ? createOpenAiThoughtSignatureTap() : undefined;
 
     const indexOf = (contentIndex: number, type: OpenBlock["type"]): number => {
       const known = indexes.get(contentIndex);
@@ -281,6 +288,21 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
         }
         const isTruncated = message.stopReason === "length";
         const hasToolCalls = list.some((b) => b.type === "toolCall");
+        let toolCallOrdinal = 0;
+        const nativeBlocks = blocks.map((block) => {
+          const native = message.content[block.contentIndex];
+          if (native?.type === "toolCall") {
+            const ordinal = toolCallOrdinal;
+            toolCallOrdinal += 1;
+            if (native.thoughtSignature === undefined && inboundThoughtTap !== undefined) {
+              const captured = inboundThoughtTap.resolve(native.id, ordinal);
+              if (captured !== undefined) {
+                return { ...native, thoughtSignature: captured };
+              }
+            }
+          }
+          return native;
+        });
         const output: AssistantOutput = {
           blocks: list,
           outcome: isTruncated ? "truncated" : "completed",
@@ -288,19 +310,14 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
           ...(isTruncated && hasToolCalls
             ? {}
             : {
-                replay: writeReplay(
-                  list,
-                  blocks.map((block) => message.content[block.contentIndex]),
-                  message.responseId,
-                  {
-                    protocol: endpoint.protocol,
-                    baseUrl: endpoint.baseUrl,
-                    prefix:
-                      endpoint.protocol === "anthropic-messages"
-                        ? prefixFingerprint(request.system, request.messages)
-                        : undefined,
-                  },
-                ),
+                replay: writeReplay(list, nativeBlocks, message.responseId, {
+                  protocol: endpoint.protocol,
+                  baseUrl: endpoint.baseUrl,
+                  prefix:
+                    endpoint.protocol === "anthropic-messages"
+                      ? prefixFingerprint(request.system, request.messages)
+                      : undefined,
+                }),
               }),
         };
         if (message.rawStopReason !== undefined) output.rawFinishReason = message.rawStopReason;
@@ -425,6 +442,8 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
       const match = findCatalogEntry(endpoint.protocol, endpoint.baseUrl, model.modelId);
       const description = buildModel(call, match);
       const context = normalizeContext(buildContext(call, description, logger));
+      const outboundThoughtSignatures =
+        endpoint.protocol === "openai-completions" ? collectOutboundThoughtSignatures(context.messages) : undefined;
       const baseTransportFetch = createProxyAwareFetch(endpoint.proxy, baseFetch, { readWindowsProxy });
       const hasCustomAuth = Object.keys(endpoint.headers).some((key) => key.toLowerCase() === "authorization");
       const needsBearerRewrite =
@@ -484,13 +503,23 @@ export function createAdapter(options: AdapterOptions): PiAiAdapter {
           }
           nextInit = { ...nextInit, headers };
         }
+        if (
+          outboundThoughtSignatures !== undefined &&
+          outboundThoughtSignatures.size > 0 &&
+          typeof nextInit?.body === "string"
+        ) {
+          const patchedBody = injectOpenAiThoughtSignaturesJson(nextInit.body, outboundThoughtSignatures);
+          if (patchedBody !== undefined) {
+            nextInit = { ...nextInit, body: patchedBody };
+          }
+        }
         const response = await baseTransportFetch(nextInput, nextInit);
         lastHttpStatus = response.status >= 400 ? response.status : undefined;
         lastRetryAfterMs =
           response.status === 429 || response.status === 503
             ? parseRetryAfterMs(response.headers.get("retry-after"))
             : undefined;
-        return response;
+        return inboundThoughtTap !== undefined ? inboundThoughtTap.tapResponse(response) : response;
       };
       const isGoogle = endpoint.protocol === "google-generative-ai";
       const baseOptions = buildOptions(call, controller.signal, isGoogle ? undefined : observedFetch, {

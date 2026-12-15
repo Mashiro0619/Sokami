@@ -4,8 +4,8 @@ import { decodeEvent, type OutlineEvent, type SessionEvent, timing, usage } from
 import { outlineBody, outlineKinds } from "./migrations/0016-event-outline.ts";
 import { createStatsFold } from "./stats.ts";
 
-/** Closed turns need no item bodies until they are paged in. An interrupted projection
- * with an open turn still needs all in-flight items, so use the normal live fold there. */
+/** Closed turns need no item bodies until they are paged in. An open turn at the tail
+ * still exposes its structural boundary here while `history.ts` materializes only that open turn (F-P1-14). */
 export function createOutlineReader(storage: StorageService) {
   const select = storage.prepare(`SELECT seq,type,turn_id,created_at,${outlineBody}
     FROM sessions_event INDEXED BY sessions_event_outline
@@ -58,7 +58,7 @@ export function createOutlineReader(storage: StorageService) {
     type Boundary = Extract<SessionEvent, { type: "turn.started" | "turn.completed" }>;
     const boundaries = new Map<Boundary["type"], { json: string; event: Boundary }>();
     let turnId: TurnId | undefined;
-    let running = false;
+    let openTurnId: TurnId | undefined;
     for (const [seq, type, turn, createdAt, body] of rows(id)) {
       if (typeof seq !== "number" || typeof createdAt !== "number") throw new Error("Malformed outline row");
       if (turn !== turnId) turnId = isId("trn", turn) ? turn : undefined;
@@ -128,13 +128,20 @@ export function createOutlineReader(storage: StorageService) {
           boundaries.set(event.type, { json: body, event });
         }
       }
-      if (event.type === "turn.started") running = true;
-      if (event.type === "turn.completed" || event.type === "session.rewound") running = false;
+      if (event.type === "turn.started") openTurnId = event.turnId;
+      if (event.type === "turn.completed" || event.type === "session.rewound") openTurnId = undefined;
       measure(event);
       tasks.push(event);
       // todo_write details feed the task list, never the turn fold without their paired tool call.
       if (event.type !== "tool.result") structure.push(event);
     }
-    return running ? undefined : { structure, tasks, measurements, withSteps, stats: stats.finish() };
+    return {
+      structure,
+      tasks,
+      measurements,
+      withSteps,
+      stats: stats.finish(),
+      ...(openTurnId === undefined ? {} : { openTurnId }),
+    };
   };
 }

@@ -103,6 +103,12 @@ export interface SessionStore {
     fn: (append: Append, inherited: SummaryState) => T,
   ): { result: T; summary: SummaryState };
   events(sessionId: SessionId): SessionEvent[];
+  /**
+   * Checkpoint-aware active-window event reader (F-P1-14): when a completed compaction checkpoint exists after
+   * the latest rewind (and no warm full log is already cached), loads only `session.created`, `session.forked`,
+   * the latest pre-checkpoint `system.snapshot` & `tools.declared`, and all events `>= firstKeptSeq`.
+   */
+  eventsFromActiveCheckpoint(sessionId: SessionId): SessionEvent[];
   listSearchHeads(): Map<SessionId, number>;
   readSearchPage(
     sessionId: SessionId,
@@ -400,6 +406,21 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
   const selectEvents = storage.prepare(
     `SELECT ${EVENT_COLUMNS} FROM sessions_event WHERE session_id = ? AND seq > ? ORDER BY seq`,
   );
+  const selectLastRewindSeq = storage.prepare(
+    "SELECT max(seq) AS seq FROM sessions_event WHERE session_id = ? AND type = 'session.rewound'",
+  );
+  const selectLatestCompaction = storage.prepare(
+    "SELECT seq, body_json FROM sessions_event WHERE session_id = ? AND type = 'compaction.completed' AND seq > ? ORDER BY seq DESC LIMIT 1",
+  );
+  const selectActiveCheckpointEvents = storage.prepare(
+    `SELECT ${EVENT_COLUMNS} FROM sessions_event WHERE session_id = ? AND (
+      seq >= ?
+      OR type IN ('session.created', 'session.forked')
+      OR seq = (SELECT max(seq) FROM sessions_event WHERE session_id = ? AND seq < ? AND type = 'system.snapshot')
+      OR seq = (SELECT max(seq) FROM sessions_event WHERE session_id = ? AND seq < ? AND type = 'tools.declared')
+    ) ORDER BY seq`,
+  );
+  selectActiveCheckpointEvents.setReturnArrays(true);
   const selectTurnEvent = storage.prepare(
     "SELECT seq FROM sessions_event WHERE session_id = ? AND turn_id = ? LIMIT 1",
   );
@@ -591,6 +612,49 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
     return result;
   }
 
+  function eventsFromActiveCheckpoint(sessionId: SessionId): SessionEvent[] {
+    const slot = activeLogs.get(sessionId);
+    const cached = slot?.ref?.deref();
+    if (cached) {
+      const through = prefixWatermark.get(sessionId)?.through_seq;
+      if (typeof through === "number" && through >= (cached.rows.at(-1)?.seq ?? 0)) {
+        return events(sessionId);
+      }
+    }
+    const rewindRow = selectLastRewindSeq.get(sessionId);
+    const afterRewind = typeof rewindRow?.seq === "number" ? rewindRow.seq : 0;
+    const compRow = selectLatestCompaction.get(sessionId, afterRewind);
+    if (compRow !== undefined && typeof compRow.body_json === "string") {
+      try {
+        const parsed = JSON.parse(compRow.body_json) as { status?: unknown; firstKeptSeq?: unknown };
+        if (
+          parsed.status === "completed" &&
+          typeof parsed.firstKeptSeq === "number" &&
+          Number.isInteger(parsed.firstKeptSeq) &&
+          typeof compRow.seq === "number"
+        ) {
+          const minSeq = Math.min(compRow.seq, parsed.firstKeptSeq);
+          if (minSeq <= 32) return events(sessionId);
+          const out: SessionEvent[] = [];
+          for (const [seq, type, turn_id, created_at, body_json] of selectActiveCheckpointEvents.iterate(
+            sessionId,
+            minSeq,
+            sessionId,
+            minSeq,
+            sessionId,
+            minSeq,
+          ) as unknown as Iterable<unknown[]>) {
+            out.push(decodeEvent(sessionId, { seq, type, turn_id, created_at, body_json }));
+          }
+          return out;
+        }
+      } catch {
+        // Fall through to full event load on malformed body JSON.
+      }
+    }
+    return events(sessionId);
+  }
+
   const history = createHistoryProjection(storage, events, lastSeq, invalidateLog, options);
 
   function appendAfter<T>(
@@ -773,6 +837,7 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
     },
     ...createSearchReader(storage),
     events,
+    eventsFromActiveCheckpoint,
     retainTurnEvents,
     history,
     lastSeq,

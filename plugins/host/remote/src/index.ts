@@ -134,6 +134,12 @@ export function apply(ctx: Context, config: z.output<typeof Config> = {}): void 
     handler: (_params, call) => ({ status: service.getStatus(call.origin === "remote") }),
   });
 
+  rpc.method("remote/ping", {
+    params: emptyParams,
+    allowRemote: true,
+    handler: () => ({ now: Date.now() }),
+  });
+
   rpc.method("remote/updateConfig", {
     params: z.strictObject({
       enabled: z.boolean().exactOptional(),

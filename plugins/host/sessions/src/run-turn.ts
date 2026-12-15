@@ -2357,7 +2357,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
           };
     const inspection = inspectSessionContext({
       nativeTimeline: nativeToolTimeline(models, summary.modelId, summary.protocol),
-      events: store.events(sessionId),
+      events: store.eventsFromActiveCheckpoint(sessionId),
       contextWindow,
       currentSystemPrompt: currentSystem.content,
       currentSystemRevision: currentSystem.revision,
@@ -2399,7 +2399,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
             });
       const inspection = inspectSessionContext({
         nativeTimeline: nativeToolTimeline(models, summary.modelId, summary.protocol),
-        events: store.events(entry.sessionId),
+        events: store.eventsFromActiveCheckpoint(entry.sessionId),
         contextWindow,
         currentSystemPrompt: fallbackSys,
         currentSystemRevision: null,

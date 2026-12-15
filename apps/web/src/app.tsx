@@ -103,6 +103,8 @@ const AUTH_ERROR_KEYS: Record<AuthFailureReason, WebMessageKey> = {
   revoked: "auth.errorRevoked",
   unauthorized: "auth.errorUnauthorized",
   origin: "auth.errorOrigin",
+  version_mismatch: "auth.errorVersionMismatch",
+  forbidden: "auth.errorForbidden",
 };
 
 function defaultServerUrl(): string {

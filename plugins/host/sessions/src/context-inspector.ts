@@ -110,13 +110,121 @@ export function estimateImageTokens(width?: number | null, height?: number | nul
   return Math.min(2500, Math.ceil(width / 32) * Math.ceil(height / 32));
 }
 
+const IMAGE_DIM_CACHE = new WeakMap<object, number>();
+const IMAGE_HEADER_BASE64_CHARS = 8192;
+
+/** Fast header-only dimension decoder for base64-encoded PNG, JPEG, GIF, and WebP images (F-P1-15). */
+export function parseBase64ImageDimensions(data: string): { width: number; height: number } | undefined {
+  if (data.length < 16) return undefined;
+  const sliceLen = Math.min(data.length, IMAGE_HEADER_BASE64_CHARS);
+  const alignedLen = sliceLen - (sliceLen % 4);
+  if (alignedLen < 16) return undefined;
+  let buf: Buffer;
+  try {
+    buf = Buffer.from(data.slice(0, alignedLen), "base64");
+  } catch {
+    return undefined;
+  }
+  if (buf.length < 10) return undefined;
+
+  // PNG: 8-byte signature + IHDR length(4) + "IHDR"(4) + width(4 BE) + height(4 BE)
+  if (
+    buf.length >= 24 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[12] === 0x49 &&
+    buf[13] === 0x48 &&
+    buf[14] === 0x44 &&
+    buf[15] === 0x52
+  ) {
+    const width = buf.readUInt32BE(16);
+    const height = buf.readUInt32BE(20);
+    if (width > 0 && height > 0) return { width, height };
+  }
+
+  // GIF: "GIF87a" / "GIF89a" + width(2 LE) + height(2 LE)
+  if (
+    buf.length >= 10 &&
+    buf[0] === 0x47 &&
+    buf[1] === 0x49 &&
+    buf[2] === 0x46 &&
+    buf[3] === 0x38 &&
+    (buf[4] === 0x37 || buf[4] === 0x39) &&
+    buf[5] === 0x61
+  ) {
+    const width = buf.readUInt16LE(6);
+    const height = buf.readUInt16LE(8);
+    if (width > 0 && height > 0) return { width, height };
+  }
+
+  // WebP: "RIFF" + size(4) + "WEBP" + chunk ("VP8X" | "VP8 " | "VP8L")
+  if (buf.length >= 30 && buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WEBP") {
+    const chunk = buf.toString("ascii", 12, 16);
+    if (chunk === "VP8X" && buf.length >= 30) {
+      const width = 1 + ((buf[24] ?? 0) | ((buf[25] ?? 0) << 8) | ((buf[26] ?? 0) << 16));
+      const height = 1 + ((buf[27] ?? 0) | ((buf[28] ?? 0) << 8) | ((buf[29] ?? 0) << 16));
+      if (width > 0 && height > 0) return { width, height };
+    } else if (chunk === "VP8 " && buf.length >= 30 && buf[23] === 0x9d && buf[24] === 0x01 && buf[25] === 0x2a) {
+      const width = buf.readUInt16LE(26) & 0x3fff;
+      const height = buf.readUInt16LE(28) & 0x3fff;
+      if (width > 0 && height > 0) return { width, height };
+    } else if (chunk === "VP8L" && buf.length >= 25 && buf[20] === 0x2f) {
+      const bits = buf.readUInt32LE(21);
+      const width = (bits & 0x3fff) + 1;
+      const height = ((bits >> 14) & 0x3fff) + 1;
+      if (width > 0 && height > 0) return { width, height };
+    }
+  }
+
+  // JPEG: SOI (FF D8) followed by marker segments until SOF0..SOF3 / SOF5..SOF7 / SOF9..SOF11 / SOF13..SOF15
+  if (buf[0] === 0xff && buf[1] === 0xd8) {
+    let offset = 2;
+    while (offset + 4 <= buf.length) {
+      while (offset < buf.length && buf[offset] === 0xff) offset += 1;
+      if (offset >= buf.length) break;
+      const marker = buf[offset] ?? 0;
+      offset += 1;
+      if (marker === 0xd9 || marker === 0xda) break; // EOI / SOS
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue; // standalone markers
+      if (offset + 2 > buf.length) break;
+      const segLen = buf.readUInt16BE(offset);
+      if (segLen < 2 || offset + segLen > buf.length) break;
+      const isSof =
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf);
+      if (isSof && segLen >= 7) {
+        const height = buf.readUInt16BE(offset + 3);
+        const width = buf.readUInt16BE(offset + 5);
+        if (width > 0 && height > 0) return { width, height };
+      }
+      offset += segLen;
+    }
+  }
+
+  return undefined;
+}
+
+/** Estimates tokens for an inline base64 image part using decoded header dimensions (cached per part object). */
+export function estimateImagePartTokens(part: { readonly data: string }): number {
+  const cached = IMAGE_DIM_CACHE.get(part);
+  if (cached !== undefined) return cached;
+  const dims = parseBase64ImageDimensions(part.data);
+  const tokens = dims !== undefined ? estimateImageTokens(dims.width, dims.height) : estimateImageTokens();
+  IMAGE_DIM_CACHE.set(part, tokens);
+  return tokens;
+}
+
 /** Estimates model tokens for one `ModelMessage` cleanly (without stringifying base64 images or replay metadata). */
 export function estimateMessageTokens(msg: ModelMessage): number {
   let tokens = 4;
   if (msg.role === "user") {
     tokens += estimateTextTokens(msg.text);
     if (msg.images !== undefined) {
-      for (const _img of msg.images) tokens += estimateImageTokens();
+      for (const img of msg.images) tokens += estimateImagePartTokens(img);
     }
   } else if (msg.role === "assistant") {
     for (const block of msg.output.blocks) {
@@ -132,7 +240,7 @@ export function estimateMessageTokens(msg: ModelMessage): number {
     for (const part of msg.content) {
       tokens += 4;
       if (part.type === "text") tokens += estimateTextTokens(part.text);
-      else tokens += estimateImageTokens();
+      else tokens += estimateImagePartTokens(part);
     }
   }
   return tokens;
@@ -429,7 +537,7 @@ function measureEvents(events: readonly SessionEvent[], resolveBlobPath: Inspect
           buckets.toolOutputs.chars += part.text.length;
           t += estimateTextTokens(part.text) + 4;
         } else {
-          const imgTok = estimateImageTokens();
+          const imgTok = estimateImagePartTokens(part);
           buckets.attachments.imageCount += 1;
           buckets.attachments.tokens += imgTok;
           if (isTail) tailEstimatedTokens += imgTok;

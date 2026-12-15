@@ -48,6 +48,7 @@ import {
   extractWsAuth,
   generateBearerToken,
   generatePairingCode,
+  generateWsTicket,
   isHostHeaderTrusted,
   isLoopbackHost,
   isOriginAllowed,
@@ -77,6 +78,8 @@ const PAIR_MAX_FAILURES_PER_IP = 5;
 const PAIR_MAX_FAILURES_GLOBAL = 20;
 const WS_AUTH_WINDOW_MS = 60 * 1000;
 const WS_AUTH_MAX_FAILURES_PER_IP = 15;
+const WS_TICKET_TTL_MS = RemoteLimits.wsTicketTtlSeconds * 1000;
+const WS_TICKET_MAX_PENDING = RemoteLimits.wsTicketMaxPending;
 const REVOKE_TERMINATE_GRACE_MS = 2000;
 const DEFAULT_HEARTBEAT_MS = 30_000;
 const O_NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
@@ -369,6 +372,7 @@ export class RemoteService extends Service {
   private webRootReal: string | null;
   private pairing: PendingPairingCode | null = null;
   private readonly activeByDevice = new Map<RemoteDeviceId, Set<ActiveWsClient>>();
+  private readonly wsTickets = new Map<string, { readonly deviceId: RemoteDeviceId; readonly expiresAt: number }>();
   private totalActive = 0;
   private inFlightPairs = 0;
   private readonly inFlightPairsByIp = new Map<string, number>();
@@ -424,6 +428,7 @@ export class RemoteService extends Service {
     this.pairIpLimiter.clear();
     this.pairGlobalLimiter.clear();
     this.wsAuthIpLimiter.clear();
+    this.wsTickets.clear();
     this.inFlightPairsByIp.clear();
   }
 
@@ -528,6 +533,7 @@ export class RemoteService extends Service {
       throw new SokamiError(RemoteErrorCode.deviceNotFound, `Remote device not found: ${deviceId}`);
     }
     const disconnected = this.disconnectDeviceSockets(deviceId, REMOTE_WS_CLOSE_REVOKED, "Device revoked");
+    this.purgeWsTicketsForDevice(deviceId);
     this.deps.logger.info("remote device revoked", { deviceId, disconnected });
     this.emitUpdated();
     return { device: { ...revoked, activeConnections: 0 }, disconnected };
@@ -542,6 +548,7 @@ export class RemoteService extends Service {
       disconnected += this.disconnectDeviceSockets(id, REMOTE_WS_CLOSE_REVOKED, "All devices revoked");
     }
     this.clearPairingCode(false);
+    this.wsTickets.clear();
     this.deps.logger.info("all remote devices revoked", { revokedCount: ids.length, disconnected });
     this.emitUpdated();
     return { revokedCount: ids.length, disconnected };
@@ -748,6 +755,7 @@ export class RemoteService extends Service {
     for (const deviceId of [...this.activeByDevice.keys()]) {
       this.disconnectDeviceSockets(deviceId, code, reason);
     }
+    this.wsTickets.clear();
 
     if (wss !== null) {
       await new Promise<void>((r) => wss.close(() => r()));
@@ -912,6 +920,28 @@ export class RemoteService extends Service {
         return;
       }
       this.handleAuthCheck(req, res, tls);
+      return;
+    }
+
+    if (pathname === "/api/ws-ticket") {
+      if (!this.applyCorsIfAllowed(req, res, tls)) {
+        this.sendJson(res, 403, tls, { error: "origin_not_allowed" });
+        return;
+      }
+      if (method === "OPTIONS") {
+        applySecurityHeaders(res, tls, "no-store");
+        res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+        res.setHeader("Access-Control-Allow-Headers", "Authorization");
+        res.setHeader("Access-Control-Max-Age", "600");
+        res.statusCode = 204;
+        res.end();
+        return;
+      }
+      if (method !== "POST") {
+        this.sendJson(res, 405, tls, { error: "method_not_allowed" });
+        return;
+      }
+      this.handleWsTicketRequest(req, res, tls);
       return;
     }
 
@@ -1100,6 +1130,82 @@ export class RemoteService extends Service {
     this.sendJson(res, 200, tls, { ok: true, deviceId: device.id });
   }
 
+  private pruneExpiredWsTickets(currentMs: number): void {
+    for (const [hash, entry] of this.wsTickets) {
+      if (entry.expiresAt <= currentMs) {
+        this.wsTickets.delete(hash);
+      }
+    }
+  }
+
+  private purgeWsTicketsForDevice(deviceId: RemoteDeviceId): void {
+    for (const [hash, entry] of this.wsTickets) {
+      if (entry.deviceId === deviceId) {
+        this.wsTickets.delete(hash);
+      }
+    }
+  }
+
+  private issueWsTicket(deviceId: RemoteDeviceId): { readonly ticket: string; readonly expiresAt: number } {
+    const currentMs = this.now();
+    this.pruneExpiredWsTickets(currentMs);
+    while (this.wsTickets.size >= WS_TICKET_MAX_PENDING) {
+      const oldest = this.wsTickets.keys().next().value;
+      if (oldest === undefined) break;
+      this.wsTickets.delete(oldest);
+    }
+    const ticket = generateWsTicket();
+    const expiresAt = currentMs + WS_TICKET_TTL_MS;
+    this.wsTickets.set(sha256Hex(ticket), { deviceId, expiresAt });
+    return { ticket, expiresAt };
+  }
+
+  private consumeWsTicket(ticket: string): RemoteDeviceId | null {
+    const currentMs = this.now();
+    const hash = sha256Hex(ticket);
+    const entry = this.wsTickets.get(hash);
+    if (entry === undefined) return null;
+    // Always delete on first lookup (single-use even if expired).
+    this.wsTickets.delete(hash);
+    if (entry.expiresAt <= currentMs) return null;
+    return entry.deviceId;
+  }
+
+  private handleWsTicketRequest(req: IncomingMessage, res: ServerResponse, tls: boolean): void {
+    const ip = normalizeRemoteIp(req.socket.remoteAddress);
+    const bucket = rateLimitKeyForIp(ip);
+    const retryAfter = this.wsAuthIpLimiter.retryAfterSeconds(bucket);
+    if (retryAfter > 0) {
+      this.sendJson(
+        res,
+        429,
+        tls,
+        { ok: false, error: "rate_limited", retryAfterSeconds: retryAfter },
+        { "Retry-After": String(retryAfter) },
+      );
+      return;
+    }
+    const token = extractAuthorizationBearer(req.headers);
+    if (token === null || token === "invalid") {
+      this.wsAuthIpLimiter.recordFailure(bucket);
+      this.sendJson(res, 401, tls, { ok: false, error: "unauthorized" });
+      return;
+    }
+    const device = this.deps.store.findActiveByTokenHash(sha256Hex(token));
+    if (device === null) {
+      this.wsAuthIpLimiter.recordFailure(bucket);
+      this.sendJson(res, 401, tls, { ok: false, error: "unauthorized" });
+      return;
+    }
+    const deviceCount = this.activeByDevice.get(device.id)?.size ?? 0;
+    if (this.totalActive >= RemoteLimits.maxConnectionsGlobal || deviceCount >= RemoteLimits.maxConnectionsPerDevice) {
+      this.sendJson(res, 503, tls, { ok: false, error: "too_many_connections" });
+      return;
+    }
+    const issued = this.issueWsTicket(device.id);
+    this.sendJson(res, 200, tls, { ok: true, ticket: issued.ticket, expiresAt: issued.expiresAt });
+  }
+
   private async handlePairRequest(req: IncomingMessage, res: ServerResponse, tls: boolean): Promise<void> {
     const ip = normalizeRemoteIp(req.socket.remoteAddress);
     const bucket = rateLimitKeyForIp(ip);
@@ -1283,7 +1389,15 @@ export class RemoteService extends Service {
       return;
     }
 
-    const device = this.deps.store.findActiveByTokenHash(sha256Hex(auth.token));
+    let device: RemoteDevice | null = null;
+    if (auth.kind === "ticket") {
+      const deviceId = this.consumeWsTicket(auth.ticket);
+      if (deviceId !== null) {
+        device = this.deps.store.findActiveById(deviceId);
+      }
+    } else {
+      device = this.deps.store.findActiveByTokenHash(sha256Hex(auth.token));
+    }
     if (device === null) {
       this.wsAuthIpLimiter.recordFailure(bucket);
       writeHttpRejection(socket, 401, "Unauthorized");
@@ -1306,9 +1420,9 @@ export class RemoteService extends Service {
         ws.close(1001, "Host shutting down");
         return;
       }
-      // Re-check device wasn't revoked mid-upgrade.
-      const stillActive = this.deps.store.getById(device.id);
-      if (stillActive === null || stillActive.revokedAt !== null) {
+      // Re-check device wasn't revoked or expired mid-upgrade.
+      const stillActive = this.deps.store.findActiveById(device.id);
+      if (stillActive === null) {
         ws.close(REMOTE_WS_CLOSE_REVOKED, "Device revoked");
         return;
       }

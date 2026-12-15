@@ -2,8 +2,11 @@
 
 import { newId, type RemoteDeviceId } from "@sokami/contracts";
 import type { StorageService } from "@sokami/host-storage";
-import type { RemoteDevice } from "./protocol.ts";
+import { type RemoteDevice, RemoteLimits } from "./protocol.ts";
 import { timingSafeHexEqual } from "./security.ts";
+
+/** Default idle inactivity expiration for paired device tokens (90 days; F-P1-06). */
+export const DEFAULT_TOKEN_IDLE_TTL_MS = RemoteLimits.tokenIdleTtlDays * 24 * 60 * 60 * 1000;
 
 interface DeviceRow {
   readonly id: string;
@@ -18,6 +21,7 @@ interface DeviceRow {
 export interface RemoteDeviceStore {
   create(input: { readonly name: string; readonly tokenHash: string; readonly ip: string }): RemoteDevice;
   findActiveByTokenHash(tokenHash: string): RemoteDevice | null;
+  findActiveById(id: RemoteDeviceId): RemoteDevice | null;
   getById(id: RemoteDeviceId): RemoteDevice | null;
   list(includeRevoked: boolean): RemoteDevice[];
   countActive(): number;
@@ -38,7 +42,17 @@ function toDevice(row: DeviceRow): RemoteDevice {
   };
 }
 
-export function createRemoteDeviceStore(storage: StorageService, now: () => number = Date.now): RemoteDeviceStore {
+function isRowIdleExpired(row: DeviceRow, currentMs: number, idleTtlMs: number): boolean {
+  if (idleTtlMs <= 0) return false;
+  const anchor = row.last_seen_at ?? row.created_at;
+  return currentMs - anchor > idleTtlMs;
+}
+
+export function createRemoteDeviceStore(
+  storage: StorageService,
+  now: () => number = Date.now,
+  tokenIdleTtlMs: number = DEFAULT_TOKEN_IDLE_TTL_MS,
+): RemoteDeviceStore {
   const db = storage;
 
   const insertStmt = db.prepare(
@@ -94,6 +108,14 @@ export function createRemoteDeviceStore(storage: StorageService, now: () => numb
       const row = selectByHashStmt.get(tokenHash) as DeviceRow | undefined;
       if (row === undefined) return null;
       if (!timingSafeHexEqual(row.token_hash, tokenHash)) return null;
+      if (isRowIdleExpired(row, now(), tokenIdleTtlMs)) return null;
+      return toDevice(row);
+    },
+
+    findActiveById(id) {
+      const row = selectByIdStmt.get(id) as DeviceRow | undefined;
+      if (row === undefined || row.revoked_at !== null) return null;
+      if (isRowIdleExpired(row, now(), tokenIdleTtlMs)) return null;
       return toDevice(row);
     },
 

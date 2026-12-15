@@ -215,21 +215,35 @@ export const DEFAULT_IMAGE_HIGH_WATER_BYTES = 25 * 1024 * 1024;
 /** Low-water base64 byte target reached once eviction triggers (15 MiB), amortizing prefix shifts. */
 export const DEFAULT_IMAGE_LOW_WATER_BYTES = 15 * 1024 * 1024;
 
+/** High-water per-request image count cap triggering oldest-image eviction (F-P1-15). */
+export const DEFAULT_IMAGE_HIGH_WATER_COUNT = 20;
+
+/** Low-water per-request image count target reached once count eviction triggers (F-P1-15). */
+export const DEFAULT_IMAGE_LOW_WATER_COUNT = 12;
+
 /**
- * Monotonically replays cumulative inline base64 image bytes from oldest to newest with true hysteresis:
- * only when the surviving byte count crosses `highWaterBytes` does a batch drop oldest surviving images down
- * to `<= lowWaterBytes`. Re-running on an appended prefix produces the exact same earlier eviction set,
- * preserving Prompt Cache prefix bytes between `lowWaterBytes` and `highWaterBytes`.
+ * Monotonically replays cumulative inline base64 image bytes and image count from oldest to newest with true hysteresis:
+ * only when the surviving byte count crosses `highWaterBytes` OR surviving image count crosses `highWaterCount`
+ * does a batch drop oldest surviving images down to `<= lowWaterBytes` AND `<= lowWaterCount`.
+ * Re-running on an appended prefix produces the exact same earlier eviction set, preserving Prompt Cache prefix bytes
+ * between low-water and high-water marks.
  * During an active mid-turn tool loop whose latest assistant message carries a signed replay `thinking` block,
  * new eviction waves triggered by post-user `toolResult` images are deferred to the next turn boundary so
  * `prefixFingerprint` stays intact and Anthropic extended-thinking signatures are never stripped mid-turn.
  */
 export function evictImagesWithHysteresis(
   messages: ModelMessage[],
-  options?: { highWaterBytes?: number; lowWaterBytes?: number },
+  options?: {
+    highWaterBytes?: number;
+    lowWaterBytes?: number;
+    highWaterCount?: number;
+    lowWaterCount?: number;
+  },
 ): ModelMessage[] {
   const highWater = options?.highWaterBytes ?? DEFAULT_IMAGE_HIGH_WATER_BYTES;
   const lowWater = Math.min(highWater, Math.max(0, options?.lowWaterBytes ?? DEFAULT_IMAGE_LOW_WATER_BYTES));
+  const highWaterCount = Math.max(1, options?.highWaterCount ?? DEFAULT_IMAGE_HIGH_WATER_COUNT);
+  const lowWaterCount = Math.min(highWaterCount, Math.max(0, options?.lowWaterCount ?? DEFAULT_IMAGE_LOW_WATER_COUNT));
 
   // Find whether we are mid-turn inside a tool loop with an active replayable thinking block.
   let scanLimit = messages.length;
@@ -270,8 +284,8 @@ export function evictImagesWithHysteresis(
   const pushImage = (msgIndex: number, partIndex: number, bytes: number): void => {
     surviving.push({ msgIndex, partIndex, bytes });
     runningBytes += bytes;
-    if (runningBytes > highWater) {
-      while (surviving.length > 0 && runningBytes > lowWater) {
+    if (runningBytes > highWater || surviving.length > highWaterCount) {
+      while (surviving.length > 0 && (runningBytes > lowWater || surviving.length > lowWaterCount)) {
         const oldest = surviving.shift();
         if (oldest === undefined) break;
         runningBytes -= oldest.bytes;

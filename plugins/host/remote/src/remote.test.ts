@@ -17,6 +17,7 @@ import { memoryTransportPair } from "@sokami/rpc/testing";
 import * as remote from "./index.ts";
 import { REMOTE_WS_CLOSE_REVOKED, REMOTE_WS_PROTOCOL, type RemoteDevice, type RemoteStatus } from "./protocol.ts";
 import {
+  generateBearerToken,
   isHostHeaderTrusted,
   isLoopbackHost,
   isOriginAllowed,
@@ -25,6 +26,7 @@ import {
   rateLimitKeyForIp,
   timingSafeHexEqual,
 } from "./security.ts";
+import { createRemoteDeviceStore } from "./store.ts";
 
 const tempDirs: string[] = [];
 
@@ -640,5 +642,89 @@ describe("@sokami/host-remote integration", () => {
     assert.equal(isOriginAllowed("http://127.0.0.1:7420", "127.0.0.1:7420", httpBehindProxy, [], "cross-site"), false);
     assert.equal(isOriginAllowed("http://127.0.0.1:7420", "127.0.0.1:7420", httpBehindProxy, [], "same-origin"), true);
     assert.equal(isOriginAllowed(undefined, "127.0.0.1:7420", httpBehindProxy, [], undefined), true);
+  });
+
+  it("F-P1-06 & F-P1-09: supports single-use /api/ws-ticket upgrade, rejects ticket replay, enforces idle TTL, and serves remote/ping", async () => {
+    const h = await setupHarness();
+    try {
+      const cfgRes = (await h.localClient.request("remote/updateConfig", {
+        enabled: true,
+        host: "127.0.0.1",
+        port: 0,
+      })) as { status: RemoteStatus };
+      const port = cfgRes.status.port;
+      const baseUrl = `http://127.0.0.1:${port}`;
+
+      const pairCode = (await h.localClient.request("remote/createPairingCode", {})) as { code: string };
+      const pairRes = await fetch(`${baseUrl}/api/pair`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: pairCode.code, deviceName: "Ticket Device" }),
+      });
+      assert.equal(pairRes.status, 200);
+      const { token, deviceId } = (await pairRes.json()) as { token: string; deviceId: RemoteDeviceId };
+
+      // 1. Exchange bearer token for a single-use short-lived WS ticket
+      const ticketRes = await fetch(`${baseUrl}/api/ws-ticket`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(ticketRes.status, 200);
+      const { ticket } = (await ticketRes.json()) as { ticket: string; expiresAt: number };
+      assert.match(ticket, /^wsk_[A-Za-z0-9_-]{43}$/);
+
+      // 2. Connect via `Sec-WebSocket-Protocol: sokami-rpc, ticket.<wsk_...>` (never leaking static `skm_...`!)
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, [REMOTE_WS_PROTOCOL, `ticket.${ticket}`]);
+      await new Promise<void>((resolve, reject) => {
+        ws.addEventListener("open", () => resolve(), { once: true });
+        ws.addEventListener("error", () => reject(new Error("ws open failed")), { once: true });
+      });
+      assert.equal(ws.protocol, REMOTE_WS_PROTOCOL);
+
+      const remoteRpc = createConnection(wsClientTransport(ws));
+      await remoteRpc.request("initialize", {
+        protocolVersion: PROTOCOL_VERSION,
+        client: { name: "web-ticket-test", version: "0.1.0" },
+      });
+
+      // 3. F-P1-09: `remote/ping` succeeds over remote WebSocket for application-level heartbeat
+      const pingRes = (await remoteRpc.request("remote/ping", {})) as { now: number };
+      assert.equal(typeof pingRes.now, "number");
+      assert.ok(pingRes.now > 0);
+
+      // 4. Replaying the already-consumed single-use ticket MUST fail with HTTP 401
+      const replayStatus = await rawUpgradeStatus(`${baseUrl}/ws`, {
+        "Sec-WebSocket-Protocol": `${REMOTE_WS_PROTOCOL}, ticket.${ticket}`,
+      });
+      assert.equal(replayStatus, 401, "replaying a consumed single-use WS ticket must be rejected");
+
+      // 5. Minting another ticket and revoking the device before redemption MUST reject the ticket
+      const ticket2Res = await fetch(`${baseUrl}/api/ws-ticket`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(ticket2Res.status, 200);
+      const { ticket: ticket2 } = (await ticket2Res.json()) as { ticket: string };
+      await h.localClient.request("remote/revokeDevice", { deviceId });
+      await remoteRpc.closed;
+      const revokedTicketStatus = await rawUpgradeStatus(`${baseUrl}/ws`, {
+        "Sec-WebSocket-Protocol": `${REMOTE_WS_PROTOCOL}, ticket.${ticket2}`,
+      });
+      assert.equal(revokedTicketStatus, 401, "revoking device must invalidate unredeemed WS tickets");
+
+      // 6. Idle TTL test on RemoteDeviceStore: device idle past TTL returns null
+      let fakeNow = 1_000_000;
+      const ttlStore = createRemoteDeviceStore(h.ctx.storage, () => fakeNow, 60_000);
+      const fresh = generateBearerToken();
+      const created = ttlStore.create({ name: "TTL Device", tokenHash: fresh.tokenHash, ip: "127.0.0.1" });
+      assert.equal(ttlStore.findActiveByTokenHash(fresh.tokenHash)?.id, created.id);
+      fakeNow += 59_000;
+      assert.equal(ttlStore.findActiveByTokenHash(fresh.tokenHash)?.id, created.id);
+      fakeNow += 2_000;
+      assert.equal(ttlStore.findActiveByTokenHash(fresh.tokenHash), null, "token idle beyond TTL must expire");
+      assert.equal(ttlStore.findActiveById(created.id), null, "findActiveById must also enforce idle TTL");
+    } finally {
+      await h.dispose();
+    }
   });
 });

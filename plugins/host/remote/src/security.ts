@@ -16,8 +16,11 @@ const CODE_LENGTH = 8;
 const TOKEN_PREFIX = "skm_";
 const TOKEN_BYTES = 32;
 const TOKEN_PATTERN = /^skm_[A-Za-z0-9_-]{43}$/;
+const WS_TICKET_PREFIX = "wsk_";
+const WS_TICKET_PATTERN = /^wsk_[A-Za-z0-9_-]{43}$/;
 const HEX_STRICT_RE = /^[0-9a-f]+$/i;
 const BEARER_SUBPROTOCOL_PREFIX = "bearer.";
+const TICKET_SUBPROTOCOL_PREFIX = "ticket.";
 const MAX_RATE_BUCKETS = 1024;
 const CONTROL_CHAR_STRIP_RE = /[\p{Cc}\p{Cf}]/gu;
 const CONTROL_CHAR_TEST_RE = /[\p{Cc}\p{Cf}]/u;
@@ -101,6 +104,16 @@ export function generateBearerToken(): { readonly token: string; readonly tokenH
 /** Validates shape of a bearer token before hashing and DB lookup. */
 export function isValidBearerTokenShape(value: string): boolean {
   return TOKEN_PATTERN.test(value);
+}
+
+/** Generates a 256-bit single-use short-lived WebSocket upgrade ticket (`wsk_<43 base64url chars>`). */
+export function generateWsTicket(): string {
+  return `${WS_TICKET_PREFIX}${randomBytes(TOKEN_BYTES).toString("base64url")}`;
+}
+
+/** Validates shape of a single-use WebSocket upgrade ticket. */
+export function isValidWsTicketShape(value: string): boolean {
+  return WS_TICKET_PATTERN.test(value);
 }
 
 /** Sanitizes a paired device's display name (strips control/format chars, trims, enforces 1..80 chars). */
@@ -341,15 +354,17 @@ export function extractAuthorizationBearer(headers: IncomingHttpHeaders): string
 }
 
 export type WsAuthExtraction =
-  | { readonly ok: true; readonly token: string }
+  | { readonly ok: true; readonly kind: "bearer"; readonly token: string }
+  | { readonly ok: true; readonly kind: "ticket"; readonly ticket: string }
   | { readonly ok: false; readonly status: 400 | 401; readonly reason: string };
 
 /**
- * Extracts a bearer token from a WebSocket upgrade request.
+ * Extracts authentication credentials from a WebSocket upgrade request.
  * Supports:
  *  1. `Authorization: Bearer <token>` (native Android/Node clients)
- *  2. `Sec-WebSocket-Protocol: sokami-rpc, bearer.<token>` (browser WebSocket API; server echoes ONLY `sokami-rpc`!)
- * Explicitly REJECTS tokens passed via URL query string (case-insensitive) and duplicate `bearer.` entries with HTTP 400.
+ *  2. `Sec-WebSocket-Protocol: sokami-rpc, ticket.<wsk_...>` (short-lived single-use browser upgrade ticket; F-P1-06)
+ *  3. `Sec-WebSocket-Protocol: sokami-rpc, bearer.<token>` (legacy browser fallback; server echoes ONLY `sokami-rpc`!)
+ * Explicitly REJECTS tokens passed via URL query string (case-insensitive) and duplicate auth subprotocols with HTTP 400.
  */
 export function extractWsAuth(parsedUrl: URL, headers: IncomingHttpHeaders): WsAuthExtraction {
   for (const key of parsedUrl.searchParams.keys()) {
@@ -368,8 +383,9 @@ export function extractWsAuth(parsedUrl: URL, headers: IncomingHttpHeaders): WsA
       : [];
   const wantsSokamiProtocol = protoList.includes(REMOTE_WS_PROTOCOL);
   const bearerProtos = protoList.filter((item) => item.startsWith(BEARER_SUBPROTOCOL_PREFIX));
-  if (bearerProtos.length > 1) {
-    return { ok: false, status: 400, reason: "Multiple bearer subprotocols are not allowed" };
+  const ticketProtos = protoList.filter((item) => item.startsWith(TICKET_SUBPROTOCOL_PREFIX));
+  if (bearerProtos.length + ticketProtos.length > 1) {
+    return { ok: false, status: 400, reason: "Multiple authentication subprotocols are not allowed" };
   }
 
   const headerBearer = extractAuthorizationBearer(headers);
@@ -377,7 +393,19 @@ export function extractWsAuth(parsedUrl: URL, headers: IncomingHttpHeaders): WsA
     return { ok: false, status: 401, reason: "Invalid Authorization header" };
   }
   if (headerBearer !== null) {
-    return { ok: true, token: headerBearer };
+    return { ok: true, kind: "bearer", token: headerBearer };
+  }
+
+  const ticketProto = ticketProtos[0];
+  if (ticketProto !== undefined) {
+    if (!wantsSokamiProtocol) {
+      return { ok: false, status: 400, reason: `Missing ${REMOTE_WS_PROTOCOL} WebSocket subprotocol` };
+    }
+    const ticket = ticketProto.slice(TICKET_SUBPROTOCOL_PREFIX.length);
+    if (!isValidWsTicketShape(ticket)) {
+      return { ok: false, status: 401, reason: "Invalid WebSocket ticket" };
+    }
+    return { ok: true, kind: "ticket", ticket };
   }
 
   const bearerProto = bearerProtos[0];
@@ -389,7 +417,7 @@ export function extractWsAuth(parsedUrl: URL, headers: IncomingHttpHeaders): WsA
     if (!isValidBearerTokenShape(token)) {
       return { ok: false, status: 401, reason: "Invalid bearer token" };
     }
-    return { ok: true, token };
+    return { ok: true, kind: "bearer", token };
   }
 
   return { ok: false, status: 401, reason: "Missing authentication token" };

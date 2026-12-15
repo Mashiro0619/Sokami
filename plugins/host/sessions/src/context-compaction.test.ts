@@ -22,10 +22,20 @@ import type {
 } from "@sokami/host-models/protocol";
 import * as promptsPlugin from "@sokami/host-prompts";
 import * as storagePlugin from "@sokami/host-storage";
+import { evictImagesWithHysteresis } from "./build-request.ts";
 import { resolveSafeFirstKeptSeq, transcriptBatches } from "./compaction.ts";
-import { estimateProjectedInput, estimateTextTokens, inspectSessionContext } from "./context-inspector.ts";
+import {
+  estimateImagePartTokens,
+  estimateMessageTokens,
+  estimateProjectedInput,
+  estimateTextTokens,
+  inspectSessionContext,
+  parseBase64ImageDimensions,
+} from "./context-inspector.ts";
 import type { SessionEvent } from "./events.ts";
 import * as sessionsPlugin from "./index.ts";
+import { SESSION_MIGRATIONS } from "./migrations.ts";
+import { createOutlineReader } from "./outline.ts";
 import { TurnErrorCode } from "./protocol.ts";
 import { recoverTurns } from "./recover-turns.ts";
 import { createSessionStore } from "./store.ts";
@@ -946,4 +956,188 @@ test("F-P1-12: resolveSafeFirstKeptSeq preserves recent turns on multi-turn thre
     overflowCut.eventsToSummarize.some((e) => e.seq === 5),
     "prior tool batch must be included in summary prefix",
   );
+});
+
+test("F-P1-14: createOutlineReader succeeds on open running turn >512 seq and eventsFromActiveCheckpoint skips pre-compaction turns", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sokami-f-p1-14-"));
+  const ctx = new Context();
+  const fPlatform = ctx.plugin(FakePlatform, dir);
+  const fStorage = ctx.plugin(storagePlugin);
+  try {
+    await Promise.all([fPlatform, fStorage]);
+    ctx.storage.migrate("sessions", SESSION_MIGRATIONS);
+    const store = createSessionStore(ctx.storage);
+    const sid = newId("ses");
+    const pid = newId("prj");
+    const mdlId = newId("mdl");
+    const provId = newId("mpr");
+
+    store.write(sid, 1000, (append) => {
+      append({
+        type: "session.created",
+        turnId: null,
+        body: {
+          projectId: pid,
+          modelId: mdlId,
+          protocol: "openai-completions",
+          reasoning: "off",
+        },
+      });
+      append({
+        type: "system.snapshot",
+        turnId: null,
+        body: { content: "System prompt", revision: "rev-1", source: "initial" },
+      });
+      for (let i = 0; i < 180; i += 1) {
+        const tid = newId("trn");
+        const stp = newId("stp");
+        const stepItemId = newId("itm");
+        append({ type: "turn.started", turnId: tid, body: {} });
+        append({ type: "user.message", turnId: tid, body: { itemId: newId("itm"), text: `msg ${i}` } });
+        append({
+          type: "step.started",
+          turnId: tid,
+          body: {
+            itemId: stepItemId,
+            stepId: stp,
+            promptVersion: 1,
+            date: "2026-12-15",
+            os: "Windows",
+            project: { name: "P", path: dir },
+            provider: { id: provId, name: "P", protocol: "openai-completions", baseUrl: "https://example.test/v1" },
+            model: { id: mdlId, modelId: "m", name: "M" },
+            maxOutputTokens: 4096,
+            reasoning: "off",
+          },
+        });
+        append({
+          type: "assistant.message",
+          turnId: tid,
+          body: {
+            itemId: stepItemId,
+            stepId: stp,
+            output: { blocks: [{ type: "text", text: `reply ${i}` }], outcome: "completed" },
+          },
+        });
+        append({ type: "turn.completed", turnId: tid, body: { status: "completed" } });
+      }
+      // Append compaction boundary near tail, then an OPEN running turn (seq > 512).
+      const openTurn = newId("trn");
+      const compItemId = newId("itm");
+      const firstKept = 1 + 1 + 180 * 5 + 2 + 1;
+      append({
+        type: "compaction.requested",
+        turnId: null,
+        body: {
+          itemId: compItemId,
+          trigger: "threshold",
+          mode: "prefix_replay",
+          modelId: mdlId,
+          firstKeptSeq: firstKept,
+        },
+      });
+      append({
+        type: "compaction.completed",
+        turnId: null,
+        body: {
+          itemId: compItemId,
+          status: "completed",
+          firstKeptSeq: firstKept,
+          summary: "Earlier turns compacted.",
+          readFiles: ["a.ts"],
+          modifiedFiles: ["b.ts"],
+          promptUsed: "default",
+        },
+      });
+      append({ type: "turn.started", turnId: openTurn, body: {} });
+      append({ type: "user.message", turnId: openTurn, body: { itemId: newId("itm"), text: "in-flight question" } });
+    });
+
+    const totalSeq = store.lastSeq(sid);
+    assert.ok(totalSeq > 512, `expected >512 events, got ${totalSeq}`);
+
+    // 1. Outline reader MUST NOT return undefined for an open running turn!
+    const readOutline = createOutlineReader(ctx.storage);
+    const outline = readOutline(sid, (_s, seq) => {
+      const found = store.events(sid).find((e) => e.seq === seq);
+      if (!found) throw new Error(`missing seq ${seq}`);
+      return found;
+    });
+    assert.ok(outline !== undefined, "createOutlineReader must return outline even when tail turn is running");
+    assert.ok(outline.openTurnId !== undefined, "outline must identify the open running turn");
+
+    // 2. Rebuilding history projection on open running turn materializes open turn's items without error.
+    ctx.storage.prepare("DELETE FROM sessions_history WHERE session_id = ?").run(sid);
+    const window = store.history.page(sid, "local");
+    const tailTurn = window.turns.at(-1);
+    assert.equal(tailTurn?.turn.status, "running");
+    assert.equal(tailTurn?.items.length, 1);
+    assert.equal(tailTurn?.items[0]?.type, "userMessage");
+
+    // 3. eventsFromActiveCheckpoint skips pre-compaction turns while retaining session.created & system.snapshot.
+    const windowed = store.eventsFromActiveCheckpoint(sid);
+    assert.ok(
+      windowed.length < 15,
+      `expected checkpoint reader to skip pre-compaction history (<15 events), got ${windowed.length}`,
+    );
+    assert.equal(windowed[0]?.type, "session.created");
+    assert.ok(windowed.some((e) => e.type === "system.snapshot"));
+    assert.ok(windowed.some((e) => e.type === "compaction.completed"));
+    assert.ok(windowed.some((e) => e.type === "user.message" && e.body.text === "in-flight question"));
+  } finally {
+    await fStorage.dispose();
+    await fPlatform.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("F-P1-15: evictImagesWithHysteresis enforces hard count cap and parses PNG/JPEG/GIF/WebP dimensions uniformly", () => {
+  // Build a real minimal PNG header (640 x 480 -> ceil(640/32)*ceil(480/32) = 20*15 = 300 tokens)
+  const pngHeader = Buffer.alloc(24);
+  pngHeader.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  pngHeader.writeUInt32BE(13, 8);
+  pngHeader.write("IHDR", 12, "ascii");
+  pngHeader.writeUInt32BE(640, 16);
+  pngHeader.writeUInt32BE(480, 20);
+  const pngBase64 = pngHeader.toString("base64");
+
+  assert.deepEqual(parseBase64ImageDimensions(pngBase64), { width: 640, height: 480 });
+  assert.equal(estimateImagePartTokens({ data: pngBase64 }), 300);
+
+  // GIF header (1024 x 768 -> 32 * 24 = 768 tokens)
+  const gifHeader = Buffer.alloc(10);
+  gifHeader.write("GIF89a", 0, "ascii");
+  gifHeader.writeUInt16LE(1024, 6);
+  gifHeader.writeUInt16LE(768, 8);
+  const gifBase64 = gifHeader.toString("base64");
+  assert.deepEqual(parseBase64ImageDimensions(gifBase64), { width: 1024, height: 768 });
+  assert.equal(estimateImagePartTokens({ data: gifBase64 }), 768);
+
+  // Verify estimateMessageTokens uses parsed pixel dimensions for BOTH user and toolResult images!
+  const userImgTok = estimateMessageTokens({
+    role: "user",
+    text: "",
+    images: [{ type: "image", mimeType: "image/png", data: pngBase64 }],
+  });
+  const toolImgTok = estimateMessageTokens({
+    role: "toolResult",
+    toolCallId: "c1",
+    toolName: "read",
+    isError: false,
+    content: [{ type: "image", mimeType: "image/png", data: pngBase64 }],
+  });
+  assert.equal(userImgTok, 4 + 300);
+  assert.equal(toolImgTok, 4 + estimateTextTokens("read") + 4 + 300);
+
+  // Verify hard image count cap hysteresis: at 21 tiny images drops to 12; at 25 stays 16 (<=20) without thrashing!
+  const makeShotMsgs = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      role: "user" as const,
+      text: `shot ${i}`,
+      images: [{ type: "image" as const, mimeType: "image/png", data: pngBase64 }],
+    }));
+  const countSurviving = (msgs: ReturnType<typeof evictImagesWithHysteresis>) =>
+    msgs.reduce((sum, m) => sum + (m.role === "user" && m.images ? m.images.length : 0), 0);
+  assert.equal(countSurviving(evictImagesWithHysteresis(makeShotMsgs(21))), 12);
+  assert.equal(countSurviving(evictImagesWithHysteresis(makeShotMsgs(25))), 16);
 });

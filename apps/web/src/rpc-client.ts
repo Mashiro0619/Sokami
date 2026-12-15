@@ -21,6 +21,7 @@ import type { Connection } from "@sokami/rpc";
 import { createConnection, wsClientTransport } from "@sokami/rpc/browser";
 import webPackage from "../package.json" with { type: "json" };
 import { type AuthFailureReason, classifyTerminalHandshakeError } from "./lib/handshake.ts";
+import { ConnectionHeartbeat } from "./lib/heartbeat.ts";
 
 export { type AuthFailureReason, classifyTerminalHandshakeError };
 
@@ -29,6 +30,7 @@ const WS_CLOSE_REVOKED = 4001;
 const RECONNECT_BASE_MS = 1000;
 const RECONNECT_MAX_MS = 15_000;
 export const BEARER_TOKEN_RE = /^skm_[A-Za-z0-9_-]{43}$/;
+const WS_TICKET_RE = /^wsk_[A-Za-z0-9_-]{43}$/;
 
 export type ConnectionPhase = "disconnected" | "connecting" | "connected" | "reconnecting";
 
@@ -198,6 +200,8 @@ export class SokamiRemoteClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   private countdownTimer: ReturnType<typeof setInterval> | undefined;
   private handshakeTimer: ReturnType<typeof setTimeout> | undefined;
+  private heartbeat: ConnectionHeartbeat | null = null;
+  private removeLifecycleListeners: (() => void) | null = null;
   private probeAbort: AbortController | null = null;
   private generation = 0;
   private attempt = 0;
@@ -261,6 +265,7 @@ export class SokamiRemoteClient {
       });
       return;
     }
+    this.installLifecycleListeners();
     this.clearTimers();
     this.openSocket();
   }
@@ -276,11 +281,44 @@ export class SokamiRemoteClient {
 
   dispose(): void {
     this.disposed = true;
+    this.removeLifecycleListeners?.();
+    this.removeLifecycleListeners = null;
     this.clearTimers();
     this.teardownSocket();
     this.statusListeners.clear();
     this.notifListeners.clear();
     this.connectedListeners.clear();
+  }
+
+  private installLifecycleListeners(): void {
+    if (this.removeLifecycleListeners !== null || typeof window === "undefined") return;
+    const onOnline = (): void => {
+      if (this.disposed || this.snapshot.authFailure !== null) return;
+      if (this.snapshot.phase === "connected") {
+        this.heartbeat?.probeNow();
+      } else if (this.snapshot.phase === "reconnecting" || this.snapshot.phase === "disconnected") {
+        this.reconnectNow();
+      }
+    };
+    const onVisibilityChange = (): void => {
+      if (this.disposed || this.snapshot.authFailure !== null) return;
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      if (this.snapshot.phase === "connected") {
+        this.heartbeat?.probeNow();
+      } else if (this.snapshot.phase === "reconnecting") {
+        this.reconnectNow();
+      }
+    };
+    window.addEventListener("online", onOnline);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    this.removeLifecycleListeners = () => {
+      window.removeEventListener("online", onOnline);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+    };
   }
 
   private setSnapshot(next: ConnectionSnapshot): void {
@@ -314,6 +352,8 @@ export class SokamiRemoteClient {
 
   private teardownSocket(): void {
     this.generation += 1;
+    this.heartbeat?.stop();
+    this.heartbeat = null;
     if (this.handshakeTimer !== undefined) {
       clearTimeout(this.handshakeTimer);
       this.handshakeTimer = undefined;
@@ -346,12 +386,102 @@ export class SokamiRemoteClient {
       retryInSeconds: 0,
       lastError: null,
     });
+    void this.connectWithTicket(gen);
+  }
+
+  private async connectWithTicket(gen: number): Promise<void> {
+    // Exchange long-lived bearer token for a single-use 30s WebSocket ticket (F-P1-06) so the static `skm_...`
+    // secret never travels inside `Sec-WebSocket-Protocol` headers or proxy/HAR upgrade logs.
+    this.cancelProbe();
+    const controller = new AbortController();
+    this.probeAbort = controller;
+    const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    let authSubprotocol: string | null = null;
+    let ticketError: string | null = null;
+    try {
+      const res = await fetch(`${this.serverOrigin}/api/ws-ticket`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${this.token}` },
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (this.disposed || gen !== this.generation) return;
+      if (res.status === 200) {
+        const body = (await res.json().catch(() => null)) as { ticket?: unknown } | null;
+        if (typeof body?.ticket === "string" && WS_TICKET_RE.test(body.ticket)) {
+          authSubprotocol = `ticket.${body.ticket}`;
+        } else {
+          ticketError = "Malformed ticket response";
+        }
+      } else if (res.status === 401) {
+        const reason: AuthFailureReason = this.everConnected ? "revoked" : "unauthorized";
+        this.setSnapshot({
+          phase: "disconnected",
+          retryInSeconds: 0,
+          hostVersion: null,
+          plugins: [],
+          authFailure: reason,
+          lastError: reason,
+        });
+        return;
+      } else if (res.status === 403) {
+        this.setSnapshot({
+          phase: "disconnected",
+          retryInSeconds: 0,
+          hostVersion: null,
+          plugins: [],
+          authFailure: "origin",
+          lastError: "origin",
+        });
+        return;
+      } else if (res.status === 429) {
+        const retrySec = await readRetryAfterSeconds(res, 10);
+        if (this.disposed || gen !== this.generation) return;
+        this.scheduleReconnect("Rate limited", Math.min(60_000, retrySec * 1000));
+        return;
+      } else if (res.status === 404 || res.status === 405) {
+        // Older Host without `/api/ws-ticket`: fall back to legacy `bearer.` subprotocol.
+        authSubprotocol = `bearer.${this.token}`;
+      } else {
+        ticketError = `HTTP ${res.status}`;
+      }
+    } catch (error) {
+      if (this.disposed || gen !== this.generation) return;
+      if (controller.signal.aborted) {
+        ticketError = "Host check timed out";
+      } else if (isCrossOriginHost(this.serverOrigin) && error instanceof TypeError) {
+        this.crossOriginPreOpenFailures += 1;
+        ticketError = "Cross-origin connection blocked or Host unreachable (check Allowed Origins)";
+        if (!this.everConnected && this.crossOriginPreOpenFailures >= MAX_CROSS_ORIGIN_PREOPEN_FAILURES) {
+          this.setSnapshot({
+            phase: "disconnected",
+            retryInSeconds: 0,
+            hostVersion: null,
+            plugins: [],
+            authFailure: null,
+            lastError: ticketError,
+          });
+          return;
+        }
+      } else {
+        ticketError = error instanceof Error ? error.message : String(error);
+      }
+    } finally {
+      clearTimeout(timeout);
+      if (this.probeAbort === controller) {
+        this.probeAbort = null;
+      }
+    }
+    if (this.disposed || gen !== this.generation) return;
+    if (authSubprotocol === null) {
+      this.scheduleReconnect(ticketError);
+      return;
+    }
 
     const wsUrl = toWebSocketUrl(this.serverOrigin);
     let ws: WebSocket;
     try {
-      // Pass bearer token via Sec-WebSocket-Protocol subprotocol (never URL query string!).
-      ws = new WebSocket(wsUrl, [WS_PROTOCOL, `bearer.${this.token}`]);
+      ws = new WebSocket(wsUrl, [WS_PROTOCOL, authSubprotocol]);
     } catch (error) {
       // Never wipe a valid device token on client-side WebSocket errors (e.g. mixed-content SecurityError).
       const message = error instanceof Error ? error.message : String(error);
@@ -379,6 +509,7 @@ export class SokamiRemoteClient {
         const conn = createConnection(wsClientTransport(ws), {
           onNotification: (method, payload) => {
             if (this.disposed || gen !== this.generation || this.socket !== ws) return;
+            this.heartbeat?.markActivity();
             for (const listener of this.notifListeners) {
               listener(method, payload);
             }
@@ -425,6 +556,20 @@ export class SokamiRemoteClient {
             this.everConnected = true;
             this.attempt = 0;
             this.crossOriginPreOpenFailures = 0;
+            this.heartbeat?.stop();
+            const hb = new ConnectionHeartbeat({
+              ping: async (pingSignal) => {
+                if (this.disposed || gen !== this.generation || this.conn !== conn) return;
+                await conn.request("remote/ping", {}, { signal: pingSignal });
+              },
+              onDead: (reason) => {
+                if (this.disposed || gen !== this.generation || this.socket !== ws) return;
+                this.teardownSocket();
+                this.scheduleReconnect(reason);
+              },
+            });
+            this.heartbeat = hb;
+            hb.start();
             this.setSnapshot({
               phase: "connected",
               retryInSeconds: 0,
@@ -464,6 +609,8 @@ export class SokamiRemoteClient {
       "close",
       (event) => {
         if (this.disposed || gen !== this.generation || this.socket !== ws) return;
+        this.heartbeat?.stop();
+        this.heartbeat = null;
         if (this.handshakeTimer !== undefined) {
           clearTimeout(this.handshakeTimer);
           this.handshakeTimer = undefined;

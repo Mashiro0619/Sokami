@@ -190,6 +190,9 @@ export function createHistoryProjection(
   const turnEvents = storage.prepare(
     "SELECT seq,type,turn_id,created_at,body_json FROM sessions_event WHERE session_id=? AND turn_id=? AND seq BETWEEN ? AND ? ORDER BY seq",
   );
+  const lastTurnEventSeq = storage.prepare(
+    "SELECT max(seq) AS seq FROM sessions_event INDEXED BY sessions_event_by_turn WHERE session_id=? AND turn_id=?",
+  );
   const toolPositions = storage.prepare(`SELECT seq,type,${outlineBody} AS outline
     FROM sessions_event INDEXED BY sessions_event_outline
     WHERE session_id=? AND turn_id=? AND seq BETWEEN ? AND ? AND ${outlineKinds}
@@ -271,6 +274,13 @@ export function createHistoryProjection(
     for (const [ordinal, { turn, items }] of turns.entries()) {
       const pos = positions.get(turn.id);
       if (!pos) throw new Error(`Missing turn start ${turn.id}`);
+      // Outline scans omit in-flight body events of an open turn; fetch its exact max seq in O(1) via index (F-P1-14).
+      if (turn.status === "running") {
+        const tailSeq = lastTurnEventSeq.get(id, turn.id)?.seq;
+        if (typeof tailSeq === "number" && tailSeq > pos.last) {
+          pos.last = tailSeq;
+        }
+      }
       const step =
         withSteps?.has(turn.id) ?? items.some((i) => i.type === "assistantMessage" && i.completedAt !== undefined);
       const json = JSON.stringify(turn);

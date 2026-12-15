@@ -106,6 +106,9 @@ export const RemoteLimits = {
   maxAllowedOrigins: 32,
   maxConnectionsGlobal: 32,
   maxConnectionsPerDevice: 8,
+  wsTicketTtlSeconds: 30,
+  wsTicketMaxPending: 256,
+  tokenIdleTtlDays: 90,
 } as const;
 
 declare module "@sokami/contracts" {
@@ -147,6 +150,10 @@ declare module "@sokami/contracts" {
     "remote/revokeAll": {
       params: Record<string, never>;
       result: { readonly revokedCount: number; readonly disconnected: number };
+    };
+    "remote/ping": {
+      params: Record<string, never>;
+      result: { readonly now: number };
     };
   }
 
