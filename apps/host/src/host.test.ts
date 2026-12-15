@@ -489,3 +489,53 @@ test("F-P1-94: host/beforeShutdown drains before plugin disposal and isolates li
   ]);
   await h.stop();
 });
+
+test("F-P1-02: host shutdown disposes platform scheduler and avoids false 'platform connection closed' errors", async () => {
+  let bgAborted = false;
+  let bgPromise: Promise<void> | undefined;
+  const startedBg = Promise.withResolvers<void>();
+  const h = boot(
+    manifest(
+      plugin(
+        "bg-worker",
+        (ctx) => {
+          bgPromise = ctx.platform.scheduler
+            .runBackground("test-lane", async (signal) => {
+              startedBg.resolve();
+              await new Promise<void>((_, reject) => {
+                if (signal.aborted) {
+                  bgAborted = true;
+                  reject(signal.reason);
+                  return;
+                }
+                signal.addEventListener(
+                  "abort",
+                  () => {
+                    bgAborted = true;
+                    reject(signal.reason);
+                  },
+                  { once: true },
+                );
+              });
+            })
+            .catch(() => {});
+        },
+        ["platform"],
+      ),
+    ),
+  );
+  const platformPeer = h.start();
+  const gui = h.client();
+  await gui.request("initialize", HELLO);
+  await startedBg.promise;
+
+  assert.deepEqual(await platformPeer.request("host/shutdown", {}), {});
+  await bgPromise;
+  assert.equal(bgAborted, true, "platform.scheduler must abort background jobs during host/shutdown");
+
+  platformPeer.close();
+  await platformPeer.closed;
+  await new Promise((r) => setTimeout(r, 20));
+  const falseClosedErr = h.lines().filter((line) => line.includes("platform connection closed"));
+  assert.deepEqual(falseClosedErr, [], "expected clean shutdown not to log 'platform connection closed'");
+});

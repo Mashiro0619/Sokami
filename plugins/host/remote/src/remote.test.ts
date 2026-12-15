@@ -17,7 +17,9 @@ import { memoryTransportPair } from "@sokami/rpc/testing";
 import * as remote from "./index.ts";
 import { REMOTE_WS_CLOSE_REVOKED, REMOTE_WS_PROTOCOL, type RemoteDevice, type RemoteStatus } from "./protocol.ts";
 import {
+  isHostHeaderTrusted,
   isLoopbackHost,
+  isOriginAllowed,
   isValidBindHost,
   normalizeAllowedOrigin,
   rateLimitKeyForIp,
@@ -608,5 +610,35 @@ describe("@sokami/host-remote integration", () => {
     } finally {
       await h.dispose();
     }
+  });
+
+  it("F-P1-07: normalizes reverse-proxy Host:443, enforces Host check even with allowed Origin, and blocks cross-site Sec-Fetch-Site", () => {
+    const httpBehindProxy = { bindHost: "127.0.0.1", boundPort: 7420, tls: false };
+    const allowed = ["https://sokami.example.com"];
+
+    assert.equal(
+      isHostHeaderTrusted("sokami.example.com:443", httpBehindProxy, allowed),
+      true,
+      "reverse-proxy HTTPS->HTTP Host:443 must match https://sokami.example.com",
+    );
+    assert.equal(isHostHeaderTrusted("sokami.example.com", httpBehindProxy, allowed), true);
+    assert.equal(isHostHeaderTrusted("sokami.example.com:8443", httpBehindProxy, allowed), false);
+    assert.equal(isHostHeaderTrusted("evil.example.com:443", httpBehindProxy, allowed), false);
+
+    // Origin in allowedOrigins MUST NOT bypass untrusted Host header (DNS rebinding guard).
+    assert.equal(
+      isOriginAllowed("https://sokami.example.com", "evil.example.com:7420", httpBehindProxy, allowed),
+      false,
+    );
+    assert.equal(
+      isOriginAllowed("https://sokami.example.com", "sokami.example.com:443", httpBehindProxy, allowed, "cross-site"),
+      true,
+    );
+
+    // Sec-Fetch-Site: cross-site without an explicitly allowed Origin must be rejected!
+    assert.equal(isOriginAllowed(undefined, "127.0.0.1:7420", httpBehindProxy, [], "cross-site"), false);
+    assert.equal(isOriginAllowed("http://127.0.0.1:7420", "127.0.0.1:7420", httpBehindProxy, [], "cross-site"), false);
+    assert.equal(isOriginAllowed("http://127.0.0.1:7420", "127.0.0.1:7420", httpBehindProxy, [], "same-origin"), true);
+    assert.equal(isOriginAllowed(undefined, "127.0.0.1:7420", httpBehindProxy, [], undefined), true);
   });
 });

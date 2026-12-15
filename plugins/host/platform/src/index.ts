@@ -63,6 +63,7 @@ export const name = "platform";
 export function apply(ctx: Context, link: PlatformLink): void {
   const logger = ctx.logger;
   let disposed = false;
+  let shuttingDown = false;
   let shutdown: Promise<void> | undefined;
   const browserEventListeners = new Set<{
     readonly listener: (event: string, payload: unknown) => void;
@@ -149,6 +150,8 @@ export function apply(ctx: Context, link: PlatformLink): void {
         });
       }
       // A repeated request joins the shutdown that is already running.
+      shuttingDown = true;
+      scheduler.dispose();
       shutdown ??= link.shutdown();
       try {
         await shutdown;
@@ -161,7 +164,7 @@ export function apply(ctx: Context, link: PlatformLink): void {
   });
 
   void connection.closed.then(() => {
-    if (!disposed) logger.error("platform connection closed");
+    if (!disposed && !shuttingDown) logger.error("platform connection closed");
   });
 
   void link.startFailure.then((failure) => {
@@ -201,6 +204,10 @@ export function apply(ctx: Context, link: PlatformLink): void {
     collectActivity,
     emitActivityChanged,
     scheduler,
+    onPrepareShutdown: () => {
+      shuttingDown = true;
+      scheduler.dispose();
+    },
   });
 }
 

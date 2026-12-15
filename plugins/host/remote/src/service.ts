@@ -814,17 +814,25 @@ export class RemoteService extends Service {
 
   private applyCorsIfAllowed(req: IncomingMessage, res: ServerResponse, tls: boolean): boolean {
     const origin = req.headers.origin;
-    if (origin === undefined) {
-      return isHostHeaderTrusted(req.headers.host, this.serverIdentity(tls), this.currentConfig.allowedOrigins);
-    }
-    if (!isOriginAllowed(origin, req.headers.host, this.serverIdentity(tls), this.currentConfig.allowedOrigins)) {
+    const secFetchSite = req.headers["sec-fetch-site"];
+    if (
+      !isOriginAllowed(
+        origin,
+        req.headers.host,
+        this.serverIdentity(tls),
+        this.currentConfig.allowedOrigins,
+        secFetchSite,
+      )
+    ) {
       return false;
     }
-    const normalized = normalizeAllowedOrigin(origin);
-    if (normalized !== null) {
-      res.setHeader("Access-Control-Allow-Origin", normalized);
-      res.setHeader("Access-Control-Expose-Headers", "Retry-After");
-      res.setHeader("Vary", "Origin");
+    if (origin !== undefined) {
+      const normalized = normalizeAllowedOrigin(origin);
+      if (normalized !== null) {
+        res.setHeader("Access-Control-Allow-Origin", normalized);
+        res.setHeader("Access-Control-Expose-Headers", "Retry-After");
+        res.setHeader("Vary", "Origin");
+      }
     }
     return true;
   }
@@ -1251,6 +1259,7 @@ export class RemoteService extends Service {
         req.headers.host,
         this.serverIdentity(tls),
         this.currentConfig.allowedOrigins,
+        req.headers["sec-fetch-site"],
       )
     ) {
       this.deps.logger.warn("remote WebSocket rejected due to disallowed Origin", { ip });

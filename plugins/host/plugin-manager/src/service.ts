@@ -1990,9 +1990,19 @@ export class PluginManagerService extends Service {
           ...(compiled.cssUrl !== undefined ? { cssUrl: compiled.cssUrl } : {}),
           hash: compiled.hash,
         };
-        this.desktopBundles.set(id, desktopBundle);
-        if (manifest.desktopAssetsDir !== undefined) {
-          this.assetsRoots.set(id, manifest.desktopAssetsDir);
+        const nextBundle = desktopBundle;
+        const nextAssetsRoot = manifest.desktopAssetsDir;
+        // F-P1-01: publish `routes.json` BEFORE exposing the bundle in `desktopBundles` so any concurrent
+        // renderer requesting `sokami-plugin://` after `getDesktopManifest()` never hits a cold-start 404.
+        this.syncRoutesFile(false, {
+          [id]: {
+            activeRev: nextBundle.rev,
+            ...(nextAssetsRoot !== undefined ? { assetsRoot: nextAssetsRoot } : {}),
+          },
+        });
+        this.desktopBundles.set(id, nextBundle);
+        if (nextAssetsRoot !== undefined) {
+          this.assetsRoots.set(id, nextAssetsRoot);
         } else {
           this.assetsRoots.delete(id);
         }
@@ -2121,7 +2131,7 @@ export class PluginManagerService extends Service {
     writeCompatibilityExemptions(this.deps.pluginsDir, this.exemptions);
   }
 
-  private syncRoutesFile(strict = false): void {
+  private syncRoutesFile(strict = false, staged?: Readonly<Record<string, DesktopAssetRouteEntry>>): void {
     const routes: Record<string, DesktopAssetRouteEntry> = {};
     if (!this.deps.safeMode) {
       for (const [id, bundle] of this.desktopBundles) {
@@ -2133,6 +2143,11 @@ export class PluginManagerService extends Service {
       }
       for (const [id, bundle] of this.candidates) {
         routes[id] = { ...routes[id], candidateRev: bundle.rev };
+      }
+      if (staged !== undefined) {
+        for (const [id, entry] of Object.entries(staged)) {
+          routes[id] = { ...routes[id], ...entry };
+        }
       }
     }
     try {

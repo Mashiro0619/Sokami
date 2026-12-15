@@ -246,6 +246,29 @@ function parseHostHeaderUrl(hostHeader: string | undefined, tls: boolean): URL |
   return hostUrl;
 }
 
+function effectivePortForUrl(url: URL): number {
+  if (url.port !== "") return Number(url.port);
+  return url.protocol === "https:" ? 443 : 80;
+}
+
+function hostMatchesAllowedOrigin(hostUrl: URL, allowedUrl: URL): boolean {
+  if (hostUrl.hostname.toLowerCase() !== allowedUrl.hostname.toLowerCase()) return false;
+  // Reverse-proxy HTTPS->HTTP termination may send `Host: example.com:443` while `allowedOrigins` has
+  // `https://example.com` (default port 443 omitted in `allowedUrl.port`), or `Host: example.com` without port.
+  if (hostUrl.port === "") {
+    return allowedUrl.port === "";
+  }
+  return Number(hostUrl.port) === effectivePortForUrl(allowedUrl);
+}
+
+function normalizeSecFetchSite(header: string | readonly string[] | undefined): string | null {
+  if (header === undefined) return null;
+  const first = Array.isArray(header) ? header[0] : header;
+  if (typeof first !== "string") return null;
+  const trimmed = first.trim().toLowerCase();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 /** Validates HTTP `Host` header against bound server identity or explicitly allowed origins (DNS-rebinding defense). */
 export function isHostHeaderTrusted(
   hostHeader: string | undefined,
@@ -255,12 +278,11 @@ export function isHostHeaderTrusted(
   const hostUrl = parseHostHeaderUrl(hostHeader, identity.tls);
   if (hostUrl === null) return false;
   if (isTrustedHostForServer(hostUrl, identity)) return true;
-  const reqHost = hostUrl.host.toLowerCase();
   for (const entry of allowedOrigins) {
     const allowed = normalizeAllowedOrigin(entry);
     if (allowed === null) continue;
     try {
-      if (new URL(allowed).host.toLowerCase() === reqHost) return true;
+      if (hostMatchesAllowedOrigin(hostUrl, new URL(allowed))) return true;
     } catch {
       // Ignore malformed entry.
     }
@@ -269,21 +291,27 @@ export function isHostHeaderTrusted(
 }
 
 /**
- * Validates the `Origin` header for CSWSH & DNS-rebinding defense.
- * - Absent `Origin`: allowed only when the HTTP `Host` header matches bound identity or `allowedOrigins`
- *   (covers native Android OkHttp, Node CLI, and same-origin GET while blocking DNS rebinding).
+ * Validates the `Origin`, `Host`, and optional `Sec-Fetch-Site` headers for CSWSH & DNS-rebinding defense (F-P1-07).
+ * - HTTP `Host` MUST ALWAYS match bound server identity or an explicitly allowed origin (never bypassed by `Origin`).
+ * - `Sec-Fetch-Site: cross-site` is rejected unless `Origin` explicitly matches an entry in `allowedOrigins`.
+ * - Absent `Origin`: allowed when `Host` is trusted and `Sec-Fetch-Site` is not `"cross-site"`
+ *   (covers native Android OkHttp, Node CLI, and same-origin requests while blocking DNS rebinding & cross-site CSRF).
  * - `"null"` or malformed origin: ALWAYS rejected.
- * - Exact match in `allowedOrigins`: allowed.
- * - Same origin as `http(s)://<Host>` AND `<Host>` matches the server's bound IP/loopback & port: allowed.
+ * - Exact match in `allowedOrigins` (with trusted `Host`): allowed.
+ * - Same authority as `Host` matching bound server identity or reverse-proxy `allowedOrigins`: allowed.
  */
 export function isOriginAllowed(
   originHeader: string | undefined,
   hostHeader: string | undefined,
   identity: BoundServerIdentity,
   allowedOrigins: readonly string[],
+  secFetchSite?: string | readonly string[],
 ): boolean {
+  if (!isHostHeaderTrusted(hostHeader, identity, allowedOrigins)) return false;
+
+  const fetchSite = normalizeSecFetchSite(secFetchSite);
   if (originHeader === undefined) {
-    return isHostHeaderTrusted(hostHeader, identity, allowedOrigins);
+    return fetchSite !== "cross-site";
   }
   const normalized = normalizeAllowedOrigin(originHeader);
   if (normalized === null) return false;
@@ -292,6 +320,8 @@ export function isOriginAllowed(
     const allowed = normalizeAllowedOrigin(entry);
     if (allowed !== null && allowed === normalized) return true;
   }
+
+  if (fetchSite === "cross-site") return false;
 
   const hostUrl = parseHostHeaderUrl(hostHeader, identity.tls);
   if (hostUrl === null) return false;

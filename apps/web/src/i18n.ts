@@ -26,6 +26,8 @@ export const zhCN = {
   "auth.errorInvalidCode": "配对码无效或已过期，请在 Host 端重新生成。",
   "auth.errorRateLimited": "尝试次数过多，请 {seconds} 秒后重试。",
   "auth.errorOrigin": "当前浏览器 Origin 未被 Host 允许，请在远程访问设置中添加。",
+  "auth.errorVersionMismatch": "Web 端与 Host 协议版本不兼容，请刷新页面或更新两端到匹配版本。",
+  "auth.errorForbidden": "Host 拒绝了此远程连接请求，请检查远程访问权限设置。",
   "auth.errorRevoked": "此设备令牌已被撤销，请重新配对。",
   "auth.errorUnauthorized": "设备令牌无效或已被撤销。",
   "auth.errorNetwork": "无法连接到 Host：{message}",
@@ -343,6 +345,9 @@ export const enUS: Record<WebMessageKey, string> = {
   "auth.errorInvalidCode": "Pairing code is invalid or expired. Generate a new one on the Host.",
   "auth.errorRateLimited": "Too many failed attempts. Retry in {seconds}s.",
   "auth.errorOrigin": "This browser origin is not allowed by the Host. Add it in Remote Access settings.",
+  "auth.errorVersionMismatch":
+    "Protocol version mismatch between Web client and Host. Refresh or update both to matching versions.",
+  "auth.errorForbidden": "The Host rejected this remote handshake. Check remote access permissions.",
   "auth.errorRevoked": "This device token was revoked. Please pair again.",
   "auth.errorUnauthorized": "Device token is invalid or revoked.",
   "auth.errorNetwork": "Could not reach Host: {message}",

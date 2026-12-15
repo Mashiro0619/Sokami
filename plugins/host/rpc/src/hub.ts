@@ -55,7 +55,12 @@ export interface HubOptions {
   readonly onDisconnected?: (connection: ConnectionId, origin: ConnectionOrigin) => void;
   /** Optional hook notified around interactive foreground RPC execution so background Host jobs yield. */
   readonly onForegroundCall?: (method: string) => (() => void) | undefined;
+  /** Maximum concurrent in-flight RPC requests per remote connection before rejecting with `protocol.overloaded` (F-P1-05). */
+  readonly maxRemoteInFlight?: number;
 }
+
+/** Default per-connection inbound concurrency limit for remote clients so abusive pipelining cannot starve local desktop IPC. */
+export const DEFAULT_MAX_REMOTE_INFLIGHT = 16;
 
 const BACKGROUND_RPC_METHODS: ReadonlySet<string> = new Set([
   "search/rebuild",
@@ -279,6 +284,18 @@ export class RpcHub {
     if (client.origin === "remote" && !record.allowRemote) {
       this.options.logger.warn("remote rpc method denied", { connection: client.id, method });
       throw protocolError(ProtocolErrorCode.forbidden, `Method "${method}" is only permitted from local connections`);
+    }
+    const remoteLimit = Math.max(1, this.options.maxRemoteInFlight ?? DEFAULT_MAX_REMOTE_INFLIGHT);
+    if (client.origin === "remote" && client.controllers.size >= remoteLimit) {
+      this.options.logger.warn("remote rpc concurrency limit exceeded", {
+        connection: client.id,
+        method,
+        inFlight: client.controllers.size,
+        limit: remoteLimit,
+      });
+      throw protocolError(ProtocolErrorCode.overloaded, "Too many concurrent requests on this connection", {
+        limit: remoteLimit,
+      });
     }
     const checked = record.entry(params);
     if (!checked.ok) {

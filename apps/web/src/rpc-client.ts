@@ -20,6 +20,9 @@ import type {} from "@sokami/host-swarm/protocol";
 import type { Connection } from "@sokami/rpc";
 import { createConnection, wsClientTransport } from "@sokami/rpc/browser";
 import webPackage from "../package.json" with { type: "json" };
+import { type AuthFailureReason, classifyTerminalHandshakeError } from "./lib/handshake.ts";
+
+export { type AuthFailureReason, classifyTerminalHandshakeError };
 
 const WS_PROTOCOL = "sokami-rpc";
 const WS_CLOSE_REVOKED = 4001;
@@ -28,7 +31,6 @@ const RECONNECT_MAX_MS = 15_000;
 export const BEARER_TOKEN_RE = /^skm_[A-Za-z0-9_-]{43}$/;
 
 export type ConnectionPhase = "disconnected" | "connecting" | "connected" | "reconnecting";
-export type AuthFailureReason = "revoked" | "unauthorized" | "origin";
 
 export interface ConnectionSnapshot {
   readonly phase: ConnectionPhase;
@@ -440,6 +442,18 @@ export class SokamiRemoteClient {
             clearOwnHandshakeTimer();
             const msg = error instanceof Error ? error.message : String(error);
             this.teardownSocket();
+            const terminal = classifyTerminalHandshakeError(error);
+            if (terminal !== null) {
+              this.setSnapshot({
+                phase: "disconnected",
+                retryInSeconds: 0,
+                hostVersion: null,
+                plugins: [],
+                authFailure: terminal,
+                lastError: msg,
+              });
+              return;
+            }
             this.scheduleReconnect(msg);
           });
       },

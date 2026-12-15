@@ -693,3 +693,68 @@ test("remote connections are fail-closed by default and ext/* cannot set allowRe
   assert.equal(denied.data?.code, "protocol.forbidden");
   await h.hub.closeAll();
 });
+
+test("F-P1-05: remote connections enforce per-connection concurrency limit without starving local desktop clients", async () => {
+  const closing = new AbortController();
+  const gate = Promise.withResolvers<void>();
+  const slowEntry: MethodEntry = (params) => {
+    const parsed = z.strictObject({ id: z.number() }).safeParse(params);
+    if (!parsed.success) return { ok: false, issues: toParamIssues(parsed.error) };
+    return {
+      ok: true,
+      run: async () => {
+        await gate.promise;
+        return { id: parsed.data.id };
+      },
+    };
+  };
+  const hub = new RpcHub({
+    appVersion: "0.1.0",
+    started: Promise.resolve(["platform", "rpc"]),
+    closing: closing.signal,
+    maxRemoteInFlight: 2,
+    logger: { info: () => {}, warn: () => {}, error: () => {} },
+  });
+  hub.register("test/slow", slowEntry, { allowRemote: true });
+
+  const attachPeer = (origin: "local" | "remote") => {
+    let onRequest: ConnectionOptions["onRequest"];
+    const closed = Promise.withResolvers<void>();
+    hub.attach((opts) => {
+      onRequest = opts.onRequest;
+      return {
+        request: () => Promise.reject(new Error("unused")),
+        notify: () => {},
+        close: () => closed.resolve(),
+        closed: closed.promise,
+      };
+    }, origin);
+    return (method: string, params: unknown) => onRequest?.(method, params, new AbortController().signal);
+  };
+
+  const remoteReq = attachPeer("remote");
+  const localReq = attachPeer("local");
+  await remoteReq("initialize", HELLO);
+  await localReq("initialize", HELLO);
+
+  const p1 = Promise.resolve(remoteReq("test/slow", { id: 1 }));
+  const p2 = Promise.resolve(remoteReq("test/slow", { id: 2 }));
+  const overloaded = rpcError(() => remoteReq("test/slow", { id: 3 }));
+  assert.equal(overloaded.code, RPC_CODE.application);
+  assert.equal(overloaded.data?.code, "protocol.overloaded");
+
+  // Local desktop clients remain completely unaffected while the remote connection is saturated.
+  const local1 = Promise.resolve(localReq("test/slow", { id: 10 }));
+  const local2 = Promise.resolve(localReq("test/slow", { id: 11 }));
+  const local3 = Promise.resolve(localReq("test/slow", { id: 12 }));
+
+  gate.resolve();
+  assert.deepEqual(await Promise.all([p1, p2, local1, local2, local3]), [
+    { id: 1 },
+    { id: 2 },
+    { id: 10 },
+    { id: 11 },
+    { id: 12 },
+  ]);
+  await hub.closeAll();
+});

@@ -11,7 +11,14 @@ import { Context, Service } from "@deepseek-ai/cordis";
 import { isSokamiError, SokamiError } from "@sokami/contracts";
 import type { ConnectionId } from "@sokami/host-rpc";
 import { extractPluginArchive, parseTarEntries, parseZipEntries } from "./archive.ts";
-import { compileDesktopPlugin, compileHostPlugin, precheckPlugin, scopeCssModule, stripAnsi } from "./compiler.ts";
+import {
+  buildPluginSources,
+  compileDesktopPlugin,
+  compileHostPlugin,
+  precheckPlugin,
+  scopeCssModule,
+  stripAnsi,
+} from "./compiler.ts";
 import { DesktopDeployments } from "./desktop-deployments.ts";
 import {
   checkPluginCompatibility,
@@ -649,4 +656,79 @@ test("desktop deployment rejects missing and disconnected participants", async (
     /disconnected/,
   );
   assert.equal(desktop.capture().size, 0);
+});
+
+test("F-P1-01: routes.json is atomically published before desktopBundles exposes a plugin on cold boot", async (t) => {
+  const root = makeTempDir("sokami-pm-f-p1-01-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const pluginsDir = join(root, "plugins");
+  const srcRoot = join(root, "sources");
+  mkdirSync(pluginsDir, { recursive: true });
+  const p1Dir = join(srcRoot, "alpha-demo");
+  const p2Dir = join(srcRoot, "beta-demo");
+  writeSamplePlugin(p1Dir, { id: "alpha-demo", version: "1.0.0", helperValue: "a", withDesktop: true });
+  writeSamplePlugin(p2Dir, { id: "beta-demo", version: "1.0.0", helperValue: "b", withDesktop: true });
+
+  const noopPurge = {
+    purgeStorage: () => ({ droppedObjects: 0, removedMigration: false }),
+    deleteSettingsByPrefix: () => 0,
+    purgeCredentialsOwner: async () => {},
+  };
+
+  const ctx1 = new Context();
+  const pm1 = new PluginManagerService(ctx1, {
+    pluginsDir,
+    appVersion: "0.1.0",
+    safeMode: false,
+    rootCtx: ctx1,
+    logger: ctx1.logger,
+    notifyChanged: () => {},
+    notifyProgress: () => {},
+    notifyDesktopSync: () => {},
+    notifyBootStable: () => {},
+    purgeData: noopPurge,
+  });
+  await pm1.bootExternalPlugins();
+  await pm1.install({ source: { kind: "link", path: p1Dir } });
+  await pm1.install({ source: { kind: "link", path: p2Dir } });
+  await pm1.disposeExternalPlugins();
+
+  // Delete routes.json to simulate cold start before boot loop finishes.
+  const routesPath = join(pluginsDir, ".compiled", "routes.json");
+  rmSync(routesPath, { force: true });
+
+  const ctx2 = new Context();
+  let pm2: PluginManagerService | undefined;
+  let checkedDuringSecondPlugin = false;
+  pm2 = new PluginManagerService(ctx2, {
+    pluginsDir,
+    appVersion: "0.1.0",
+    safeMode: false,
+    rootCtx: ctx2,
+    logger: ctx2.logger,
+    compile: async ({ directory }) => {
+      const manifest = readPluginManifest(directory);
+      if (manifest.id === "beta-demo" && pm2 !== undefined) {
+        const alphaBundle = pm2.getDesktopManifest().bundles.find((b) => b.id === "alpha-demo");
+        assert.ok(alphaBundle !== undefined, "alpha-demo bundle should already be present in manifest");
+        assert.equal(existsSync(routesPath), true, "routes.json MUST already exist before boot loop completes");
+        const routes = JSON.parse(readFileSync(routesPath, "utf8")) as Record<string, { activeRev?: number }>;
+        assert.equal(
+          routes["alpha-demo"]?.activeRev,
+          alphaBundle.rev,
+          "routes.json activeRev must match desktopBundles before bundle is exposed",
+        );
+        checkedDuringSecondPlugin = true;
+      }
+      return buildPluginSources(manifest);
+    },
+    notifyChanged: () => {},
+    notifyProgress: () => {},
+    notifyDesktopSync: () => {},
+    notifyBootStable: () => {},
+    purgeData: noopPurge,
+  });
+  await pm2.bootExternalPlugins();
+  assert.equal(checkedDuringSecondPlugin, true);
+  await pm2.disposeExternalPlugins();
 });

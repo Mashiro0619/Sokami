@@ -210,6 +210,10 @@ export function runHost(io: HostIo, entries: readonly ProfileEntry[]): void {
         },
       });
       try {
+        // Phase 0: Dispose platform background scheduler & mark shutdown expected (F-P1-02) so background
+        // lanes abort immediately while platform stays mounted to reply to `host/shutdown`.
+        ctx.get("platform")?.prepareShutdown();
+
         // Phase 1: Drain active turns/executors while MCP, changes, and external plugins are still mounted (F-P1-94).
         let beforeShutdownTimer: ReturnType<typeof setTimeout> | undefined;
         try {

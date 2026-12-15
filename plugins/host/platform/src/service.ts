@@ -58,6 +58,8 @@ export interface PlatformState {
   readonly emitActivityChanged?: () => void;
   /** Cooperative cross-service foreground-priority scheduler shared across Host plugins. */
   readonly scheduler?: HostScheduler;
+  /** Called during Host two-phase shutdown so platform marks shutdown expected and cancels background tasks. */
+  readonly onPrepareShutdown?: () => void;
 }
 
 const PASSED_THROUGH: ReadonlySet<string> = new Set([
@@ -100,6 +102,17 @@ export class PlatformService extends Service {
   /** The application directories. Their owners create them on first use. */
   paths(): PlatformPaths {
     return this.state.paths;
+  }
+
+  /**
+   * Two-phase shutdown preparation (F-P1-02): marks shutdown in progress so subsequent platform
+   * transport closure is not logged as an unexpected disconnect error, and disposes the shared
+   * background scheduler so pending background jobs receive their abort signal while the platform
+   * connection stays open to answer `host/shutdown`.
+   */
+  prepareShutdown(): void {
+    this.scheduler.dispose();
+    this.state.onPrepareShutdown?.();
   }
 
   /** Registers a callback invoked once when Host startup reaches `bootStable` (fires immediately if already sent). */
