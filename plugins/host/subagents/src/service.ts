@@ -807,6 +807,12 @@ export class SubagentService extends Service {
         if (!parsed.success) return toolError(`Invalid spawn_agent arguments: ${parsed.error.message}`);
         const parent = this.deps.sessions.getSummary(execCtx.sessionId);
         if (parent === undefined) return toolError("Parent session not found.");
+        if (isSwarmOwnedSubagent(parent)) {
+          return toolError(
+            'Swarm workers cannot spawn standalone subagents via "spawn_agent" (which escape Swarm lifecycle and quotas). Use swarm_manage(action="add") to add a helper worker instead.',
+            "denied",
+          );
+        }
         const parentDepth = parent.delegationDepth ?? 0;
         if (parentDepth >= this.getMaxDepth()) {
           return toolError(`Subagent delegation depth limit (${this.getMaxDepth()}) reached.`, "denied");
@@ -1381,6 +1387,12 @@ export class SubagentService extends Service {
         concurrency: "exclusive",
         describeTarget: (args) => ({
           kind: "subagent",
+          ...(args.force === true
+            ? {
+                forceAsk: true,
+                forceAskReason: `Force-cleaning worktree of subagent ${String(args.agentSessionId ?? "")} removes dirty/unmerged edits (after backup) and may delete its branch.`,
+              }
+            : {}),
           summary: `Clean up worktree of subagent ${String(args.agentSessionId ?? "")}`,
         }),
         execute: async (rawArgs, execCtx) => {

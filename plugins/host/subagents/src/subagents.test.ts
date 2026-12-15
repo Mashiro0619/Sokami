@@ -1482,4 +1482,138 @@ describe("host-subagents", () => {
       db.close();
     }
   });
+
+  it("F-P1-54 (MA-3) & F-P1-51: blocks Swarm workers from calling spawn_agent and marks force cleanup_agent_worktree with forceAsk", async () => {
+    const modelId: ModelId = newId("mdl", 2001);
+    const swarmWorkerId: SessionId = newId("ses", 2001);
+    const sessionsMap = new Map<SessionId, SessionSummary>();
+    sessionsMap.set(swarmWorkerId, {
+      id: swarmWorkerId,
+      projectId: null,
+      removedProject: null,
+      title: "Worker 1",
+      kind: "subagent",
+      agentRole: "swarm:worker-1",
+      delegationDepth: 1,
+      modelId,
+      protocol: null,
+      reasoning: "off",
+      createdAt: 1,
+      lastActivityAt: 1,
+      lastTurn: { id: newId("trn", 2001), status: "running" },
+      pinned: false,
+      tags: [],
+    });
+
+    const ctx = new Context();
+    await ctx.plugin(toolsPlugin, {});
+    const service = new SubagentService(ctx, {
+      sessions: {
+        list: () => [...sessionsMap.values()],
+        getSummary: (id) => sessionsMap.get(id),
+        getEvents: () => [],
+        create: () => {
+          throw new Error("spawn_agent must not create a child for a Swarm worker");
+        },
+        rename: () => {
+          throw new Error("unused");
+        },
+        delete: async () => {},
+        startTurn: () => newId("trn"),
+        enqueueTurn: () => {
+          throw new Error("unused");
+        },
+        stopTurn: async () => {},
+        stopExecutionSet: async () => ({ operationId: "op", status: "settled", results: [] }),
+        appendContextMessage: () => {},
+      },
+      getModels: () => undefined,
+      getPermissions: () => undefined,
+      getGit: () =>
+        ({
+          createManagedWorktree: async () => {
+            throw new Error("unused");
+          },
+          cleanupManagedWorktree: async () => ({ ok: true as const, branchDeleted: true }),
+        }) as never,
+      getRpc: () => undefined,
+      getSettings: () => undefined,
+    });
+    const unreg = ctx.tools.registerDynamicProvider((scope) => service.buildToolsForSession(scope));
+    try {
+      const res = await ctx.tools.execute(
+        "spawn_agent",
+        { role: "rogue-helper", task: "escape swarm lifecycle" },
+        {
+          sessionId: swarmWorkerId,
+          turnId: newId("trn", 2002),
+          stepId: newId("stp", 2002),
+          callId: "c_swarm_escape",
+          cwd: "/tmp",
+          workspaceRoot: "/tmp",
+          sokamiDataRoot: "/tmp/sokami-data",
+          modelSupportsImages: false,
+          signal: new AbortController().signal,
+          onDelta: () => {},
+        },
+      );
+      assert.equal(res.isError, true);
+      assert.equal(res.outcome, "denied");
+      const text = res.content.map((p) => (p.type === "text" ? p.text : "")).join("");
+      assert.match(text, /swarm_manage/i);
+
+      // Verify `cleanup_agent_worktree.describeTarget` sets `forceAsk: true` when `force: true`.
+      const rootId: SessionId = newId("ses", 2010);
+      const wtChildId: SessionId = newId("ses", 2011);
+      sessionsMap.set(rootId, {
+        id: rootId,
+        projectId: newId("prj", 2010),
+        removedProject: null,
+        title: "Root",
+        delegationDepth: 0,
+        modelId,
+        protocol: null,
+        reasoning: "off",
+        createdAt: 1,
+        lastActivityAt: 1,
+        lastTurn: null,
+        pinned: false,
+        tags: [],
+      });
+      sessionsMap.set(wtChildId, {
+        id: wtChildId,
+        projectId: newId("prj", 2010),
+        removedProject: null,
+        title: "WT Child",
+        kind: "subagent",
+        parentSessionId: rootId,
+        agentRole: "coder",
+        delegationDepth: 1,
+        worktree: { id: newId("wkt", 2011), path: "/tmp/wt", branch: "sokami/coder", baseBranch: "main" },
+        modelId,
+        protocol: null,
+        reasoning: "off",
+        createdAt: 1,
+        lastActivityAt: 1,
+        lastTurn: null,
+        pinned: false,
+        tags: [],
+      });
+      const rootTools = service.buildToolsForSession({
+        sessionId: rootId,
+        projectId: newId("prj", 2010),
+        cwd: "/tmp",
+        delegationDepth: 0,
+      });
+      const cleanupTool = rootTools.find((t) => t.name === "cleanup_agent_worktree");
+      assert.ok(cleanupTool !== undefined);
+      const forceDesc = cleanupTool.describeTarget?.({ agentSessionId: wtChildId, force: true }, "/tmp");
+      assert.equal(forceDesc?.forceAsk, true);
+      const normalDesc = cleanupTool.describeTarget?.({ agentSessionId: wtChildId, force: false }, "/tmp");
+      assert.equal(normalDesc?.forceAsk, undefined);
+    } finally {
+      unreg();
+      service.dispose();
+    }
+  });
 });

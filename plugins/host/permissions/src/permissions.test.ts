@@ -516,6 +516,7 @@ async function mountTestEnv(
   const contextMessages: Array<{ sessionId: SessionId; source: string; text: string }> = [];
   const adoptedPlans: Array<{ sessionId: SessionId; title: string; clearContext: boolean }> = [];
   const knownSessions = new Set<SessionId>();
+  const sessionOverrides = new Map<SessionId, Record<string, unknown>>();
   const ownedResources = new Map<ResourceId, SessionId>();
   const ownedBlobPaths = new Map<string, SessionId>();
 
@@ -546,6 +547,7 @@ async function mountTestEnv(
               createdAt: 1,
               updatedAt: 1,
               revision: "1",
+              ...(sessionOverrides.get(sid) ?? {}),
             } as unknown as ReturnType<
               NonNullable<ReturnType<ConstructorParameters<typeof PermissionService>[1]["getSessions"]>>["getSummary"]
             >)
@@ -586,6 +588,7 @@ async function mountTestEnv(
     contextMessages,
     adoptedPlans,
     knownSessions,
+    sessionOverrides,
     ownedResources,
     ownedBlobPaths,
   };
@@ -3266,4 +3269,277 @@ test("F-P1-27: full_access guards protected writes and shell tampering of sokami
     ctx: baseCtx,
   });
   assert.equal(optedOut.decision, "allow");
+});
+
+test("F-P1-51 & F-P1-52: cleanup_agent_worktree, spawn_agent(worktree), and swarm_manage(integrate|kill) enforce plan deny, ask prompt, and auto_review Guardian", async (t) => {
+  const capturedPrompts: string[] = [];
+  const modelId = newId("mdl");
+  const providerId = newId("mpr");
+  const model: Model = {
+    id: modelId,
+    providerId,
+    modelId: "guardian-ma",
+    name: "Guardian MA",
+    protocol: "openai-completions",
+    protocols: null,
+    baseUrl: null,
+    fullUrl: false,
+    contextWindow: 128_000,
+    maxOutputTokens: 2048,
+    reasoningLevels: [],
+    reasoningOffParam: null,
+    input: ["text"],
+    compat: null,
+    authMode: null,
+    cacheRetention: null,
+    revision: "1",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const provider: ModelProvider = {
+    id: providerId,
+    name: "Test Provider",
+    protocol: "openai-completions",
+    baseUrl: "https://api.example.com/v1",
+    fullUrl: false,
+    apiKey: { set: true, hint: "1234", envVar: null, envSet: false, unreadable: false },
+    authMode: "bearer",
+    cacheRetention: "short",
+    headers: {},
+    compat: null,
+    proxy: { mode: "inherit" },
+    models: [model],
+    revision: "1",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  const env = await mountTestEnv(t, {
+    models: {
+      getModel: (id: ModelId) => (id === modelId ? model : undefined),
+      getProvider: (id) => (id === providerId ? provider : undefined),
+      resolveProtocols: () => ({ supported: ["openai-completions"], defaultProtocol: "openai-completions" }),
+      stream: async function* (req): AsyncIterable<ModelStreamEvent> {
+        const lastMsg = req.messages[req.messages.length - 1];
+        if (lastMsg?.role === "user") capturedPrompts.push(lastMsg.text);
+        yield {
+          type: "end",
+          output: {
+            blocks: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  risk_level: "high",
+                  user_authorization: "high",
+                  outcome: "allow",
+                  rationale: "Explicitly authorized by user",
+                }),
+              },
+            ],
+            outcome: "completed",
+          },
+        };
+      },
+    },
+  });
+
+  const sessionId = newId("ses");
+  env.knownSessions.add(sessionId);
+  env.settingsMap.set("permissions.guardianModel", modelId);
+  const guard = env.service.createGuard();
+  const baseCtx = {
+    sessionId,
+    turnId: newId("trn"),
+    projectId: null,
+    cwd: env.workspaceDir,
+    workspaceRoot: env.workspaceDir,
+    sokamiDataRoot: env.dataDir,
+    signal: new AbortController().signal,
+  } as never;
+
+  // 1. Plan mode: `cleanup_agent_worktree`, `swarm_manage(integrate)`, and `swarm_manage(kill)` MUST be hard denied,
+  //    while non-filesystem `swarm_manage(kill, cleanupWorktree: false)` stays allowed (P2-14).
+  env.service.setMode("plan", sessionId);
+  const cleanupPlan = await guard({
+    tool: { name: "cleanup_agent_worktree", description: "cleanup", category: "meta" } as never,
+    args: { agentSessionId: newId("ses"), force: true, deleteBranch: true },
+    target: { kind: "subagent", summary: "cleanup_agent_worktree" } as never,
+    ctx: baseCtx,
+  });
+  assert.equal(cleanupPlan.decision, "deny");
+
+  const integratePlan = await guard({
+    tool: { name: "swarm_manage", description: "swarm", category: "write" } as never,
+    args: { action: "integrate", name: "w1", strategy: "squash" },
+    target: { kind: "meta", readOnly: false, summary: "Swarm integrate @w1" } as never,
+    ctx: baseCtx,
+  });
+  assert.equal(integratePlan.decision, "deny");
+
+  const killWorktreePlan = await guard({
+    tool: { name: "swarm_manage", description: "swarm", category: "write" } as never,
+    args: { action: "kill", name: "w1" },
+    target: { kind: "meta", readOnly: false, summary: "Swarm kill @w1" } as never,
+    ctx: baseCtx,
+  });
+  assert.equal(killWorktreePlan.decision, "deny");
+
+  const killNoCleanupPlan = await guard({
+    tool: { name: "swarm_manage", description: "swarm", category: "write" } as never,
+    args: { action: "kill", name: "w1", cleanupWorktree: false },
+    target: { kind: "meta", readOnly: true, summary: "Swarm kill @w1" } as never,
+    ctx: baseCtx,
+  });
+  assert.equal(killNoCleanupPlan.decision, "allow");
+
+  // 2. Ask mode: `cleanup_agent_worktree` & `swarm_manage(integrate)` prompt manual approval (`riskLevel: "high"`).
+  env.service.setMode("ask", sessionId);
+  for (const call of [
+    {
+      tool: { name: "cleanup_agent_worktree", description: "cleanup", category: "meta" },
+      args: { agentSessionId: newId("ses"), force: true, deleteBranch: true },
+      target: { kind: "subagent", summary: "cleanup_agent_worktree" },
+    },
+    {
+      tool: { name: "swarm_manage", description: "swarm", category: "write" },
+      args: { action: "integrate", name: "w1", strategy: "squash" },
+      target: { kind: "meta", readOnly: false, summary: "Swarm integrate @w1" },
+    },
+  ]) {
+    const p = guard({ ...call, ctx: baseCtx } as never);
+    await new Promise((r) => setTimeout(r, 25));
+    const pending = env.service.listPending(sessionId).approvals[0];
+    assert.ok(pending !== undefined, `ask mode must prompt for ${call.tool.name}`);
+    assert.equal(pending.riskLevel, "high");
+    assert.equal(pending.canAlwaysAllow, false);
+    env.service.respondApproval({ approvalId: pending.id, decision: "deny" });
+    assert.equal((await p).decision, "deny");
+  }
+
+  // 3. Auto-review mode: `cleanup_agent_worktree`, `spawn_agent(worktree)`, `swarm_manage(integrate)`, and `swarm_manage(kill)`
+  //    ALL route through Guardian (recording `details.guardian.verdict === "approved"`).
+  env.service.setMode("auto_review", sessionId);
+  const autoReviewCalls = [
+    {
+      tool: { name: "cleanup_agent_worktree", description: "cleanup", category: "meta" },
+      args: { agentSessionId: newId("ses"), force: false, deleteBranch: true },
+      target: { kind: "subagent", summary: "cleanup_agent_worktree" },
+    },
+    {
+      tool: { name: "spawn_agent", description: "spawn", category: "meta" },
+      args: { role: "coder", task: "implement feature", isolation: "worktree" },
+      target: { kind: "subagent", summary: 'Spawn subagent "coder" (worktree)' },
+    },
+    {
+      tool: { name: "swarm_manage", description: "swarm", category: "write" },
+      args: { action: "integrate", name: "w1", strategy: "squash" },
+      target: { kind: "meta", readOnly: false, summary: "Swarm integrate @w1" },
+    },
+    {
+      tool: { name: "swarm_manage", description: "swarm", category: "write" },
+      args: { action: "kill", name: "w1", cleanupWorktree: false },
+      target: { kind: "meta", readOnly: true, summary: "Swarm kill @w1" },
+    },
+  ];
+  const beforeCount = capturedPrompts.length;
+  for (const call of autoReviewCalls) {
+    const res = await guard({ ...call, ctx: baseCtx } as never);
+    assert.equal(res.decision, "allow");
+    const gd = (res.details as { guardian?: { verdict?: string } } | undefined)?.guardian;
+    assert.equal(gd?.verdict, "approved", `auto_review must invoke Guardian for ${call.tool.name}`);
+  }
+  assert.equal(capturedPrompts.length, beforeCount + autoReviewCalls.length);
+});
+
+test("F-P1-53: worktree-bound subagent/worker hard-locks writes and shell cwd inside session.worktree.path even in full_access while preserving external reads", async (t) => {
+  const env = await mountTestEnv(t);
+  const worktreeDir = mkdtempSync(join(tmpdir(), "sokami-worker-wt-"));
+  const depsDir = mkdtempSync(join(tmpdir(), "sokami-shared-deps-"));
+  t.after(() => {
+    rmSync(worktreeDir, { recursive: true, force: true });
+    rmSync(depsDir, { recursive: true, force: true });
+  });
+  writeFileSync(join(depsDir, "pkg.json"), '{"name":"dep"}\n', "utf8");
+  writeFileSync(join(env.workspaceDir, "main.ts"), "export const main = 1;\n", "utf8");
+
+  const workerId = newId("ses");
+  env.knownSessions.add(workerId);
+  env.sessionOverrides.set(workerId, {
+    kind: "subagent",
+    worktree: {
+      id: newId("wkt"),
+      path: worktreeDir,
+      branch: "sokami/worker-1",
+      baseBranch: "main",
+    },
+  });
+  env.service.setMode("full_access", workerId);
+  const guard = env.service.createGuard();
+  const workerCtx = {
+    sessionId: workerId,
+    turnId: newId("trn"),
+    projectId: null,
+    cwd: worktreeDir,
+    workspaceRoot: worktreeDir,
+    sokamiDataRoot: env.dataDir,
+    signal: new AbortController().signal,
+  } as never;
+
+  // 1. Write inside assigned worktree -> ALLOWED in `full_access`.
+  const inWtWrite = await guard({
+    tool: { name: "write", description: "write", category: "write" } as never,
+    args: { path: join(worktreeDir, "feature.ts"), content: "export const f = 1;\n" },
+    target: { kind: "write_file", summary: "write feature.ts", paths: [join(worktreeDir, "feature.ts")] } as never,
+    ctx: workerCtx,
+  });
+  assert.equal(inWtWrite.decision, "allow");
+
+  // 2. Write escaping assigned worktree into main repo -> HARD DENIED even in `full_access`!
+  const escapeWrite = await guard({
+    tool: { name: "write", description: "write", category: "write" } as never,
+    args: { path: join(env.workspaceDir, "main.ts"), content: "pwned\n" },
+    target: { kind: "write_file", summary: "write main.ts", paths: [join(env.workspaceDir, "main.ts")] } as never,
+    ctx: workerCtx,
+  });
+  assert.equal(escapeWrite.decision, "deny");
+  assert.match(escapeWrite.decision === "deny" ? escapeWrite.reason : "", /Worktree isolation boundary/i);
+
+  // 3. Shell cwd inside assigned worktree -> ALLOWED in `full_access`; shell cwd escaping worktree -> HARD DENIED!
+  const inWtShell = await guard({
+    tool: { name: "shell", description: "shell", category: "execute" } as never,
+    args: { command: "pnpm test", shell: "powershell", cwd: worktreeDir },
+    target: {
+      kind: "shell_command",
+      command: "pnpm test",
+      shell: "powershell",
+      summary: "pnpm test",
+      paths: [worktreeDir],
+    } as never,
+    ctx: workerCtx,
+  });
+  assert.equal(inWtShell.decision, "allow");
+
+  const escapeShell = await guard({
+    tool: { name: "shell", description: "shell", category: "execute" } as never,
+    args: { command: "pnpm test", shell: "powershell", cwd: env.workspaceDir },
+    target: {
+      kind: "shell_command",
+      command: "pnpm test",
+      shell: "powershell",
+      summary: "pnpm test",
+      paths: [env.workspaceDir],
+    } as never,
+    ctx: workerCtx,
+  });
+  assert.equal(escapeShell.decision, "deny");
+  assert.match(escapeShell.decision === "deny" ? escapeShell.reason : "", /Worktree isolation boundary/i);
+
+  // 4. Positive non-regression: external READS (e.g. dependency dirs / main repo reference) remain allowed in `full_access`.
+  const depRead = await guard({
+    tool: { name: "read", description: "read", category: "read" } as never,
+    args: { path: join(depsDir, "pkg.json") },
+    target: { kind: "read_file", summary: "read pkg.json", paths: [join(depsDir, "pkg.json")] } as never,
+    ctx: workerCtx,
+  });
+  assert.equal(depRead.decision, "allow");
 });

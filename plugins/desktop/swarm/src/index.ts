@@ -475,10 +475,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         path,
         ...(baseBranch !== undefined ? { baseBranch } : {}),
       }),
-    onIntegrateWorktree: async (projectId, path, targetBranch, strategy) => {
-      const res = await host.request("git/integrateWorktree", {
-        projectId,
-        path,
+    onIntegrateWorktree: async (swarmId, memberName, targetBranch, strategy) => {
+      const res = await host.request("swarm/integrateMember", {
+        swarmId,
+        name: memberName,
         ...(targetBranch !== undefined ? { targetBranch } : {}),
         strategy,
       });

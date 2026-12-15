@@ -200,19 +200,23 @@ function makeHarness(
       appendContextMessage: (id: SessionId, item: { text: string }) => {
         wakeups.push({ sessionId: id, text: item.text, mode: "live" });
       },
-      deliverTurnContext: (id: SessionId, item: { text: string }) => {
+      deliverTurnContext: (id: SessionId, item: { text: string; onPersist?: () => void }) => {
         wakeups.push({ sessionId: id, text: item.text, mode: "live" });
+        item.onPersist?.();
         return true;
       },
-      startSystemTurn: (id: SessionId, items: readonly { text: string }[]) => {
+      startSystemTurn: (id: SessionId, items: readonly { text: string; onPersist?: () => void }[]) => {
         running.add(id);
+        for (const item of items) item.onPersist?.();
         wakeups.push({ sessionId: id, text: items.map((i) => i.text).join("\n"), mode: "system" });
         return newId("trn") as TurnId;
       },
-      startTurn: (id: SessionId, input: { text: string }) => {
+      startTurn: (id: SessionId, input: { text: string; onTurnPersist?: (turnId: TurnId) => void }) => {
         running.add(id);
+        const turnId = newId("trn") as TurnId;
+        input.onTurnPersist?.(turnId);
         wakeups.push({ sessionId: id, text: input.text, mode: "system" });
-        return newId("trn") as TurnId;
+        return turnId;
       },
     } as unknown as ConstructorParameters<typeof SwarmService>[1]["sessions"],
     getPermissions: () => ({
@@ -900,10 +904,13 @@ describe("@sokami/host-swarm service", () => {
           stopExecutionSet: async () => ({ operationId: "test", status: "settled", results: [] }),
           appendContextMessage: () => {},
           startTurn: (id, input) => {
+            const turnId = newId("trn");
+            input.onTurnPersist?.(turnId);
             replayedWakeups.push({ sessionId: id, text: input.text });
-            return newId("trn");
+            return turnId;
           },
           startSystemTurn: (id, contexts) => {
+            for (const c of contexts) c.onPersist?.();
             replayedWakeups.push({ sessionId: id, text: contexts.map((c) => c.text).join("\n") });
             return newId("trn");
           },
@@ -937,7 +944,20 @@ describe("@sokami/host-swarm service", () => {
         const outboxAfter = h.storage.prepare("SELECT * FROM swarm_delivery_outbox").all();
         assert.equal(outboxAfter.length, 0);
 
-        // Coordinator can integrate the worker's worktree branch via `integrateMemberWorktree`.
+        // F-P1-54: Integrating while worker is still `working` MUST be rejected!
+        await assert.rejects(
+          () =>
+            restarted.integrateMemberWorktree({
+              swarmId: snap.team.id,
+              name: "builder",
+              strategy: "squash",
+              callerName: "coordinator",
+            }),
+          /currently working/i,
+        );
+
+        // Once the worker finishes its turn (`waiting`), coordinator can integrate its worktree branch.
+        restarted.handleTurnCompleted(worker.sessionId, "completed");
         const intRes = await restarted.integrateMemberWorktree({
           swarmId: snap.team.id,
           name: "builder",
@@ -952,6 +972,158 @@ describe("@sokami/host-swarm service", () => {
       }
     } finally {
       h.close();
+    }
+  });
+
+  it("F-P1-54 (MA-4): retains swarm_delivery_outbox until onPersist confirms on BOTH running (deliverTurnContext) and idle (startSystemTurn) paths", async () => {
+    const storage = makeInMemoryStorage();
+    const rootId = newId("ses");
+    const workerId = newId("ses");
+    const modelId = newId("mdl");
+    const workerSummary: SessionSummary = {
+      id: workerId,
+      projectId: null,
+      removedProject: null,
+      title: "Worker",
+      kind: "subagent",
+      parentSessionId: rootId,
+      agentRole: "swarm:alpha",
+      delegationDepth: 1,
+      modelId,
+      protocol: null,
+      reasoning: "off",
+      createdAt: 1,
+      lastActivityAt: 1,
+      lastTurn: null,
+      pinned: false,
+      tags: [],
+    };
+    const sessionsMap = new Map<SessionId, SessionSummary>([
+      [
+        rootId,
+        {
+          id: rootId,
+          projectId: null,
+          removedProject: null,
+          title: "Coordinator",
+          modelId,
+          protocol: null,
+          reasoning: "off",
+          createdAt: 1,
+          lastActivityAt: 1,
+          lastTurn: null,
+          pinned: false,
+          tags: [],
+        },
+      ],
+      [workerId, workerSummary],
+    ]);
+
+    const running = new Set<SessionId>();
+    const liveCaptures: Array<{ text: string; onPersist?: () => void; isPending?: () => boolean }> = [];
+    const idleCaptures: Array<{ text: string; onPersist?: () => void }> = [];
+    let allowIdlePersist = false;
+
+    const ctx = new Context();
+    const service = new SwarmService(ctx, {
+      storage,
+      coalesceMs: 10,
+      maxCoalesceMs: 20,
+      watchdogIntervalMs: 60_000,
+      sessions: {
+        getSummary: (id: SessionId) => sessionsMap.get(id),
+        isRunning: (id: SessionId) => running.has(id),
+        create: () => workerSummary,
+        rename: () => {},
+        setModel: () => {},
+        stopTurn: async () => {},
+        stopExecutionSet: async () => ({ operationId: "op", status: "settled", results: [] }),
+        appendContextMessage: () => {},
+        deliverTurnContext: (
+          _id: SessionId,
+          item: { text: string; onPersist?: () => void; isPending?: () => boolean },
+        ) => {
+          liveCaptures.push(item);
+          // Do NOT call item.onPersist yet — simulates in-memory pendingContinuationContexts before SQLite commit!
+          return true;
+        },
+        startSystemTurn: (id: SessionId, items: ReadonlyArray<{ text: string; onPersist?: () => void }>) => {
+          for (const item of items) {
+            idleCaptures.push(item);
+            if (allowIdlePersist) {
+              running.add(id);
+              item.onPersist?.();
+            }
+          }
+          return newId("trn");
+        },
+        startTurn: () => newId("trn"),
+      } as unknown as ConstructorParameters<typeof SwarmService>[1]["sessions"],
+      getPermissions: () => undefined,
+      getModels: () => undefined,
+      getGit: () => undefined,
+      getSettings: () => undefined,
+      getRpc: () => undefined,
+    });
+
+    try {
+      // Create team and add worker `@alpha`.
+      allowIdlePersist = true;
+      const { team } = service.ensureTeam(rootId, "Outbox Durability Test");
+      await service.addMembers({
+        swarmId: team.id,
+        addedBy: "coordinator",
+        callerSessionId: rootId,
+        name: "alpha",
+        brief: "Initial assignment",
+      });
+      // Drain initial assignment cleanly.
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(storage.prepare("SELECT * FROM swarm_delivery_outbox").all().length, 0);
+
+      // 1. Running fast path (`deliverTurnContext` returns true WITHOUT invoking `onPersist` yet):
+      running.add(workerId);
+      allowIdlePersist = false;
+      service.postMessage({
+        swarmId: team.id,
+        senderName: "coordinator",
+        senderKind: "agent",
+        body: "@alpha CRITICAL_RUNNING_MENTION",
+      });
+      assert.equal(liveCaptures.length, 1);
+      assert.match(liveCaptures[0]?.text ?? "", /CRITICAL_RUNNING_MENTION/);
+      assert.equal(liveCaptures[0]?.isPending?.(), true);
+      // Outbox MUST still exist in SQLite because `onPersist` has NOT fired!
+      assert.equal(
+        storage.prepare("SELECT * FROM swarm_delivery_outbox").all().length,
+        1,
+        "outbox row must remain persisted until deliverTurnContext onPersist fires",
+      );
+
+      // Simulate running turn failing BEFORE `onPersist` fires -> must reclaim & retry on idle path!
+      running.delete(workerId);
+      service.handleTurnCompleted(workerId, "failed");
+      await new Promise((r) => setTimeout(r, 35));
+
+      // Attempt 1 on idle path did NOT invoke `onPersist` (`allowIdlePersist = false`) -> outbox STILL retained!
+      assert.ok(idleCaptures.some((c) => c.text.includes("CRITICAL_RUNNING_MENTION")));
+      assert.equal(
+        storage.prepare("SELECT * FROM swarm_delivery_outbox").all().length,
+        1,
+        "idle path must retain outbox when startSystemTurn does not confirm persistence",
+      );
+
+      // Now allow persistence on retry -> outbox is consumed atomically!
+      allowIdlePersist = true;
+      await new Promise((r) => setTimeout(r, 120));
+      assert.equal(
+        storage.prepare("SELECT * FROM swarm_delivery_outbox").all().length,
+        0,
+        "outbox must be consumed once onPersist commits",
+      );
+    } finally {
+      service.dispose();
+      storage.db.close();
     }
   });
 });

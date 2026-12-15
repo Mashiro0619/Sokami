@@ -1,6 +1,6 @@
 // Dialogs for `@sokami/desktop-swarm`: Add Member and Git Worktree Inspect/Integrate.
 
-import type { ModelId, ProjectId } from "@sokami/contracts";
+import type { ModelId, ProjectId, SwarmId } from "@sokami/contracts";
 import type { Translate } from "@sokami/desktop-i18n";
 import type {
   GitIntegrateStrategy,
@@ -367,6 +367,7 @@ export function AddMemberDialog({
 }
 
 export interface WorktreeReviewDialogProps {
+  readonly swarmId: SwarmId | null;
   readonly member: SwarmMember | null;
   readonly projectId: ProjectId | null;
   readonly t: Translate;
@@ -377,8 +378,8 @@ export interface WorktreeReviewDialogProps {
     baseBranch?: string,
   ) => Promise<ManagedWorktreeInspectResult>;
   readonly onIntegrate: (
-    projectId: ProjectId,
-    path: string,
+    swarmId: SwarmId,
+    memberName: string,
     targetBranch: string | undefined,
     strategy: GitIntegrateStrategy,
   ) => Promise<ManagedWorktreeIntegrateResult>;
@@ -400,6 +401,7 @@ function strategyLabel(t: Translate, strategy: GitIntegrateStrategy): string {
 }
 
 export function WorktreeReviewDialog({
+  swarmId,
   member,
   projectId,
   t,
@@ -465,13 +467,14 @@ export function WorktreeReviewDialog({
   }, [open, projectId, wtPath, baseBranch, onInspect, t]);
 
   const handleIntegrate = async (): Promise<void> => {
-    if (projectId === null || wtPath === null || integrating || isMemberWorking) return;
+    if (swarmId === null || member === null || projectId === null || wtPath === null || integrating || isMemberWorking)
+      return;
     const seq = ++opSeqRef.current;
     setIntegrating(true);
     setError(null);
     setResult(null);
     try {
-      const res = await onIntegrate(projectId, wtPath, info?.baseBranch ?? baseBranch, strategy);
+      const res = await onIntegrate(swarmId, member.name, info?.baseBranch ?? baseBranch, strategy);
       if (!mountedRef.current || opSeqRef.current !== seq) return;
       setResult(res);
       if (res.ok) {

@@ -1504,6 +1504,10 @@ export class PermissionService extends Service {
       const mode = this.getMode(execCtx.sessionId);
       const summary = this.deps.getSessions()?.getSummary(execCtx.sessionId);
       const projectId = summary?.projectId ?? null;
+      const lockedWorktreeRoot =
+        summary?.kind === "subagent" && summary.worktree?.path !== undefined && summary.worktree.path.trim() !== ""
+          ? summary.worktree.path
+          : undefined;
       const base = {
         toolName: tool.name,
         summary: target.summary,
@@ -1544,8 +1548,12 @@ export class PermissionService extends Service {
       if (target.kind === "subagent") {
         return this.guardSubagent({
           ...base,
+          sessionModelId,
           isolation: typeof args.isolation === "string" ? args.isolation : undefined,
           workspace: typeof args.workspace === "string" ? args.workspace : undefined,
+          force: args.force === true,
+          deleteBranch: typeof args.deleteBranch === "boolean" ? args.deleteBranch : undefined,
+          toolArgs: args,
         });
       }
       if (target.kind === "meta" && (target.paths === undefined || target.paths.length === 0)) {
@@ -1554,13 +1562,17 @@ export class PermissionService extends Service {
           tool.name === "desktop_screenshot" &&
           !(typeof args.app === "string" && args.app.trim() !== "") &&
           !(typeof args.windowId === "string" && args.windowId.trim() !== "");
-        const isWrite = isFullscreenDesktopShot
-          ? true
-          : isExecute
-            ? target.readOnly !== true
-            : tool.category === "write"
+        const swarmAction = tool.name === "swarm_manage" && typeof args.action === "string" ? args.action : undefined;
+        const isSwarmGitMutation =
+          swarmAction === "integrate" || (swarmAction === "kill" && args.cleanupWorktree !== false);
+        const isWrite =
+          isFullscreenDesktopShot || isSwarmGitMutation
+            ? true
+            : isExecute
               ? target.readOnly !== true
-              : target.readOnly === false;
+              : tool.category === "write"
+                ? target.readOnly !== true
+                : target.readOnly === false;
         const effectiveForceAsk = base.forceAsk || isFullscreenDesktopShot;
         const effectiveForceAskReason =
           base.forceAskReason ??
@@ -1574,13 +1586,24 @@ export class PermissionService extends Service {
           sessionModelId,
           isWrite,
           toolArgs: args,
-          ...(isExecute || isFullscreenDesktopShot ? { forceAskRiskLevel: "high", askRiskLevel: "high" } : {}),
+          ...(isExecute ||
+          isFullscreenDesktopShot ||
+          swarmAction === "integrate" ||
+          (swarmAction === "kill" && args.force === true)
+            ? { forceAskRiskLevel: "high", askRiskLevel: "high" }
+            : isSwarmGitMutation
+              ? { askRiskLevel: "medium" }
+              : {}),
           ...(isFullscreenDesktopShot
             ? {
                 planDenyReason:
                   'Permission denied: full-display "desktop_screenshot" is blocked in Plan mode; specify a target `app` or `windowId`.',
               }
-            : {}),
+            : isSwarmGitMutation
+              ? {
+                  planDenyReason: `Permission denied: swarm_manage action "${swarmAction}" modifies Git worktrees/branches and is disabled in Plan mode.`,
+                }
+              : {}),
           ...(target.command === undefined ? {} : { command: target.command }),
         });
       }
@@ -1592,6 +1615,7 @@ export class PermissionService extends Service {
           // Fail closed as opaque `cmd` whenever a tool omits its shell flavor!
           shell: target.shell ?? "cmd",
           cwdPaths: target.paths ?? [execCtx.cwd],
+          ...(lockedWorktreeRoot === undefined ? {} : { lockedWorktreeRoot }),
         });
       }
       return this.guardFileOrGeneral({
@@ -1600,6 +1624,7 @@ export class PermissionService extends Service {
         isWrite: tool.category === "write" || target.kind === "write_file",
         rawPaths: target.paths ?? [],
         toolArgs: args,
+        ...(lockedWorktreeRoot === undefined ? {} : { lockedWorktreeRoot }),
         ...(target.resourceId === undefined ? {} : { resourceId: target.resourceId }),
       });
     };
@@ -1748,6 +1773,45 @@ export class PermissionService extends Service {
         }),
       });
     }
+    const swarmAction =
+      toolName === "swarm_manage" && typeof input.toolArgs?.action === "string" ? input.toolArgs.action : undefined;
+    if (
+      toolName === "swarm_manage" &&
+      (swarmAction === "integrate" || swarmAction === "kill") &&
+      mode === "auto_review" &&
+      ruleVerdict !== "allow" &&
+      this.resolveGuardianModelId(input.sessionModelId) !== undefined
+    ) {
+      const toolArgumentsPreview = buildToolArgumentsPreview(input.toolArgs);
+      const isForceKill = swarmAction === "kill" && input.toolArgs?.force === true;
+      const dangerReasons =
+        swarmAction === "integrate"
+          ? ["Swarm integrate commits and merges a worker worktree branch into the target Git branch"]
+          : isForceKill
+            ? ["Force-killing a Swarm worker permanently discards uncommitted worktree edits and deletes its branch"]
+            : ["Killing a Swarm worker permanently ends it and may delete its isolated worktree"];
+      const baseRisk: RiskLevel = swarmAction === "integrate" || isForceKill ? "high" : "medium";
+      return this.reviewWithGuardian({
+        execCtx,
+        sessionModelId: input.sessionModelId,
+        toolName,
+        summary,
+        ...(toolArgumentsPreview === undefined ? {} : { toolArgumentsPreview }),
+        dangerReasons,
+        denyPrefix: `Guardian denied swarm_manage (${swarmAction})`,
+        manualApproval: (guardianSummary) => ({
+          execCtx,
+          projectId,
+          toolName,
+          summary,
+          riskLevel: maxRiskLevel(baseRisk, guardianSummary.riskLevel),
+          reason: `Swarm action "${summary}" requires confirmation (${guardianSummary.rationale})`,
+          guardian: guardianSummary,
+          sessionKey,
+          canAlwaysAllow: false,
+        }),
+      });
+    }
     if (isWrite && mode === "ask" && ruleVerdict !== "allow") {
       return this.requestManualApproval({
         execCtx,
@@ -1767,6 +1831,8 @@ export class PermissionService extends Service {
     toolName: string;
     isolation?: string | undefined;
     workspace?: string | undefined;
+    force?: boolean | undefined;
+    deleteBranch?: boolean | undefined;
     summary: string;
     forceAsk: boolean;
     forceAskReason?: string;
@@ -1774,26 +1840,49 @@ export class PermissionService extends Service {
     projectId: ProjectId | null;
     sessionModelId?: ModelId | undefined;
     execCtx: Parameters<ToolGuard>[0]["ctx"];
+    toolArgs?: JsonObject;
   }): Promise<ToolGuardDecision> {
-    const { toolName, isolation, workspace, summary, forceAsk, forceAskReason, mode, projectId, execCtx } = input;
+    const {
+      toolName,
+      isolation,
+      workspace,
+      force,
+      deleteBranch,
+      summary,
+      forceAsk,
+      forceAskReason,
+      mode,
+      projectId,
+      execCtx,
+      toolArgs,
+    } = input;
     const createsWorktree =
       (toolName === "spawn_agent" && isolation === "worktree") ||
       (toolName === "swarm_manage" && (workspace === "worktree" || workspace === "share" || workspace === "branch"));
+    const cleansWorktree = toolName === "cleanup_agent_worktree";
+    const mutatesWorktree = createsWorktree || cleansWorktree;
+    const isDestructiveCleanup = cleansWorktree && (force === true || deleteBranch !== false);
+    const isBatchSwarmAdd =
+      toolName === "swarm_manage" &&
+      ((typeof toolArgs?.n === "number" && toolArgs.n > 1) ||
+        (Array.isArray(toolArgs?.tasks) && toolArgs.tasks.length > 1));
     const sessionKey = `subagent:${toolName}`;
     const readVerdict = this.deps.store.matchPath(toolName, [], "read", projectId, execCtx.sessionId, sessionKey);
     if (readVerdict === "deny") {
       return { decision: "deny", reason: `Blocked by permission deny rule for ${toolName}.` };
     }
-    const writeVerdict = createsWorktree
+    const writeVerdict = mutatesWorktree
       ? this.deps.store.matchPath(toolName, [], "write", projectId, execCtx.sessionId, sessionKey)
       : null;
     if (writeVerdict === "deny") {
       return { decision: "deny", reason: `Blocked by permission write deny rule for ${toolName}.` };
     }
-    if (mode === "plan" && createsWorktree) {
+    if (mode === "plan" && mutatesWorktree) {
       return {
         decision: "deny",
-        reason: `Permission denied: creating a Git worktree via ${toolName} is disabled in Plan mode.`,
+        reason: cleansWorktree
+          ? `Permission denied: removing a Git worktree or branch via ${toolName} is disabled in Plan mode.`
+          : `Permission denied: creating a Git worktree via ${toolName} is disabled in Plan mode.`,
       };
     }
     if (forceAsk) {
@@ -1802,18 +1891,89 @@ export class PermissionService extends Service {
         projectId,
         toolName,
         summary,
+        riskLevel: isDestructiveCleanup ? "high" : "medium",
         reason: forceAskReason ?? `Hook requested confirmation for ${toolName}`,
         sessionKey,
       });
     }
-    if (createsWorktree && mode === "ask" && writeVerdict !== "allow") {
+    if (mode === "full_access") {
+      const dangerConfirm = this.deps.settings.get(PermissionSettingsKey.fullAccessDangerConfirm) !== false;
+      if (cleansWorktree && force === true && dangerConfirm) {
+        return this.requestManualApproval({
+          execCtx,
+          projectId,
+          toolName,
+          summary,
+          riskLevel: "high",
+          dangerousReason: "Force-cleaning a subagent worktree removes dirty/unmerged edits and may delete its branch",
+          reason: `Force worktree cleanup via "${toolName}" requires explicit confirmation even in Full Access mode`,
+          sessionKey,
+          canAlwaysAllow: false,
+        });
+      }
+      return { decision: "allow" };
+    }
+    if (
+      mode === "auto_review" &&
+      (mutatesWorktree || isBatchSwarmAdd) &&
+      writeVerdict !== "allow" &&
+      this.resolveGuardianModelId(input.sessionModelId) !== undefined
+    ) {
+      const toolArgumentsPreview = buildToolArgumentsPreview(toolArgs);
+      const dangerReasons = isDestructiveCleanup
+        ? [
+            force === true
+              ? "Force-cleaning a subagent Git worktree removes dirty/unmerged changes and may delete its branch"
+              : "Cleaning a subagent Git worktree removes the worktree and deletes its branch",
+          ]
+        : createsWorktree
+          ? ["Creates an isolated Git worktree and branch"]
+          : ["Spawns multiple concurrent Swarm workers"];
+      const baseRisk: RiskLevel = isDestructiveCleanup ? "high" : "medium";
+      return this.reviewWithGuardian({
+        execCtx,
+        sessionModelId: input.sessionModelId,
+        toolName,
+        summary,
+        ...(toolArgumentsPreview === undefined ? {} : { toolArgumentsPreview }),
+        dangerReasons,
+        denyPrefix: `Guardian denied ${toolName}`,
+        manualApproval: (guardianSummary) => ({
+          execCtx,
+          projectId,
+          toolName,
+          summary,
+          riskLevel: maxRiskLevel(baseRisk, guardianSummary.riskLevel),
+          reason: `Agent coordination action "${summary}" requires confirmation (${guardianSummary.rationale})`,
+          guardian: guardianSummary,
+          sessionKey,
+          canAlwaysAllow: false,
+        }),
+      });
+    }
+    if (mutatesWorktree && mode === "ask" && writeVerdict !== "allow") {
       return this.requestManualApproval({
         execCtx,
         projectId,
         toolName,
         summary,
-        riskLevel: "medium",
-        reason: `Creating a Git worktree via "${toolName}" requires confirmation in "ask" mode`,
+        riskLevel: isDestructiveCleanup ? "high" : "medium",
+        reason: cleansWorktree
+          ? `Removing a Git worktree${deleteBranch !== false ? " and deleting its branch" : ""} via "${toolName}" requires confirmation in "ask" mode`
+          : `Creating a Git worktree via "${toolName}" requires confirmation in "ask" mode`,
+        sessionKey,
+        canAlwaysAllow: false,
+      });
+    }
+    if (cleansWorktree && force === true && mode === "workspace_auto" && writeVerdict !== "allow") {
+      return this.requestManualApproval({
+        execCtx,
+        projectId,
+        toolName,
+        summary,
+        riskLevel: "high",
+        dangerousReason: "Force-cleaning a subagent worktree removes dirty/unmerged edits and may delete its branch",
+        reason: `Force worktree cleanup via "${toolName}" requires confirmation in "workspace_auto" mode`,
         sessionKey,
         canAlwaysAllow: false,
       });
@@ -2062,6 +2222,7 @@ export class PermissionService extends Service {
     sessionModelId: ModelId | undefined;
     execCtx: Parameters<ToolGuard>[0]["ctx"];
     toolArgs?: JsonObject;
+    lockedWorktreeRoot?: string;
   }): Promise<ToolGuardDecision> {
     const {
       toolName,
@@ -2076,6 +2237,7 @@ export class PermissionService extends Service {
       sessionModelId,
       execCtx,
       toolArgs,
+      lockedWorktreeRoot,
     } = input;
     const access: "read" | "write" = isWrite ? "write" : "read";
 
@@ -2125,6 +2287,17 @@ export class PermissionService extends Service {
         resources?.isBlobOwnedBySession(validated.realPath, execCtx.sessionId) === true
       ) {
         continue;
+      }
+
+      if (
+        lockedWorktreeRoot !== undefined &&
+        isWrite &&
+        !this.deps.tools.isWithinRoot(validated.realPath, lockedWorktreeRoot)
+      ) {
+        return {
+          decision: "deny",
+          reason: `Worktree isolation boundary: subagent/worker write to "${raw}" escapes its assigned worktree ("${lockedWorktreeRoot}").`,
+        };
       }
 
       if (!this.deps.tools.isWithinRoot(validated.realPath, execCtx.workspaceRoot)) {
@@ -2367,6 +2540,7 @@ export class PermissionService extends Service {
     projectId: ProjectId | null;
     sessionModelId: ModelId | undefined;
     execCtx: Parameters<ToolGuard>[0]["ctx"];
+    lockedWorktreeRoot?: string;
   }): Promise<ToolGuardDecision> {
     const {
       toolName,
@@ -2380,6 +2554,7 @@ export class PermissionService extends Service {
       projectId,
       sessionModelId,
       execCtx,
+      lockedWorktreeRoot,
     } = input;
 
     let outsideWorkspaceCwd = false;
@@ -2388,6 +2563,12 @@ export class PermissionService extends Service {
     for (const p of cwdPaths) {
       const v = this.deps.tools.validatePath(p, execCtx.cwd);
       if (!v.ok) return { decision: "deny", reason: `Blocked unsafe working directory: ${v.message}` };
+      if (lockedWorktreeRoot !== undefined && !this.deps.tools.isWithinRoot(v.realPath, lockedWorktreeRoot)) {
+        return {
+          decision: "deny",
+          reason: `Worktree isolation boundary: subagent/worker shell working directory "${p}" escapes its assigned worktree ("${lockedWorktreeRoot}").`,
+        };
+      }
       effectiveCwd = v.realPath;
       if (!this.deps.tools.isWithinRoot(v.realPath, execCtx.workspaceRoot)) {
         outsideWorkspaceCwd = true;

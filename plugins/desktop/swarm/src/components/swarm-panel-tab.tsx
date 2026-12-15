@@ -99,8 +99,8 @@ export interface SwarmPanelTabDeps {
     baseBranch?: string,
   ) => Promise<ManagedWorktreeInspectResult>;
   readonly onIntegrateWorktree: (
-    projectId: ProjectId,
-    path: string,
+    swarmId: SwarmId,
+    memberName: string,
     targetBranch: string | undefined,
     strategy: GitIntegrateStrategy,
   ) => Promise<ManagedWorktreeIntegrateResult>;
@@ -1354,6 +1354,7 @@ export function SwarmPanelTab({
       />
 
       <WorktreeReviewDialog
+        swarmId={team.id}
         member={liveWorktreeMember}
         projectId={team.projectId}
         t={t}

@@ -218,6 +218,13 @@ interface PendingDelivery {
   retries: number;
 }
 
+interface BufferedDelivery {
+  readonly swarmId: SwarmId;
+  readonly memberName: string;
+  readonly messages: SwarmMessage[];
+  readonly introHeader?: string;
+}
+
 function safeJsonStringArray(raw: string): string[] {
   try {
     const parsed = JSON.parse(raw) as unknown;
@@ -300,6 +307,7 @@ export class SwarmService extends Service {
   private readonly coalesceMs: number;
   private readonly maxCoalesceMs: number;
   private readonly pendingDeliveries = new Map<SessionId, PendingDelivery>();
+  private readonly bufferedDeliveries = new Map<SessionId, BufferedDelivery>();
   private readonly deliveryTimers = new Map<SessionId, ReturnType<typeof setTimeout>>();
   private readonly pendingNames = new Map<SwarmId, Set<string>>();
   private readonly closingTeams = new Set<SwarmId>();
@@ -546,6 +554,7 @@ export class SwarmService extends Service {
     for (const timer of this.deliveryTimers.values()) clearTimeout(timer);
     this.deliveryTimers.clear();
     this.pendingDeliveries.clear();
+    this.bufferedDeliveries.clear();
     this.pendingNames.clear();
     this.killingSessions.clear();
     this.lastActivityTouch.clear();
@@ -573,11 +582,14 @@ export class SwarmService extends Service {
 
   /** Reports buffered board wakeup deliveries & in-flight worktree operations to the Host Activity Bus (P2-11). */
   getActivityContribution(): Partial<HostActivitySummary> {
-    const backgroundJobs = this.pendingDeliveries.size + this.inFlightWorktreeOps;
+    const activeWakeups = new Map<SessionId, string>();
+    for (const [sid, pending] of this.pendingDeliveries) activeWakeups.set(sid, pending.memberName);
+    for (const [sid, buffered] of this.bufferedDeliveries) activeWakeups.set(sid, buffered.memberName);
+    const backgroundJobs = activeWakeups.size + this.inFlightWorktreeOps;
     if (backgroundJobs === 0) return {};
     const items: Array<{ readonly kind: "background_job"; readonly label: string }> = [];
-    for (const pending of this.pendingDeliveries.values()) {
-      items.push({ kind: "background_job", label: `Swarm wakeup @${pending.memberName}` });
+    for (const memberName of activeWakeups.values()) {
+      items.push({ kind: "background_job", label: `Swarm wakeup @${memberName}` });
     }
     if (this.inFlightWorktreeOps > 0) {
       items.push({ kind: "background_job", label: `Swarm worktree operation (${this.inFlightWorktreeOps})` });
@@ -1723,6 +1735,13 @@ export class SwarmService extends Service {
         `Member "@${normalized}" does not have an isolated Git worktree to integrate.`,
       );
     }
+    const memberSessionId = mRow.session_id as SessionId;
+    if (this.isSessionRunning(memberSessionId) || mRow.state === "working") {
+      throw new SokamiError(
+        SwarmErrorCode.memberBusy,
+        `Member "@${normalized}" is currently working; wait for it to finish or stop it before integrating its worktree.`,
+      );
+    }
     if (teamRow.project_id === null) {
       throw new SokamiError(SwarmErrorCode.worktreeUnavailable, "Swarm team is not bound to a Git project.");
     }
@@ -1953,20 +1972,32 @@ export class SwarmService extends Service {
   /** Capture the high-water mark, never the mutable length of a coalescing batch. */
   pendingExecutions(): ExecutionTarget[] {
     const targets: ExecutionTarget[] = [];
-    for (const [sessionId, pending] of this.pendingDeliveries) {
-      const through = pending.messages.at(-1)?.seq;
-      if (through === undefined) continue;
-      const { swarmId, memberName } = pending;
+    const sessionIds = new Set<SessionId>([...this.pendingDeliveries.keys(), ...this.bufferedDeliveries.keys()]);
+    for (const sessionId of sessionIds) {
+      const pending = this.pendingDeliveries.get(sessionId);
+      const buffered = this.bufferedDeliveries.get(sessionId);
+      const combined = [...(buffered?.messages ?? []), ...(pending?.messages ?? [])];
+      const through = combined.at(-1)?.seq;
+      const owner = pending ?? buffered;
+      if (through === undefined || owner === undefined) continue;
+      const { swarmId, memberName } = owner;
       targets.push({
         sessionId,
         kind: "job",
         id: `swarm-wakeup/${swarmId}/${sessionId}/${through}`,
         stop: async () => {
-          const current = this.pendingDeliveries.get(sessionId);
-          if (!current || current.swarmId !== swarmId || current.memberName !== memberName) return false;
-          const remaining = current.messages.filter((message) => message.seq > through);
-          if (remaining.length === current.messages.length) return false;
-          this.advanceOutbox(sessionId, current, remaining, true);
+          const curPending = this.pendingDeliveries.get(sessionId);
+          const curBuffered = this.bufferedDeliveries.get(sessionId);
+          const curOwner = curPending ?? curBuffered;
+          if (!curOwner || curOwner.swarmId !== swarmId || curOwner.memberName !== memberName) return false;
+          const prevCount = (curBuffered?.messages.length ?? 0) + (curPending?.messages.length ?? 0);
+          if (curBuffered !== undefined && (curBuffered.messages.at(-1)?.seq ?? 0) <= through) {
+            this.bufferedDeliveries.delete(sessionId);
+          }
+          const remaining = (curPending?.messages ?? []).filter((message) => message.seq > through);
+          const remainingBuffered = this.bufferedDeliveries.get(sessionId)?.messages.length ?? 0;
+          if (remaining.length + remainingBuffered === prevCount) return false;
+          this.advanceOutbox(sessionId, curOwner, remaining, true);
           this.emitUpdated(swarmId, this.requireTeam(swarmId).root_session_id as SessionId);
           return true;
         },
@@ -1975,26 +2006,104 @@ export class SwarmService extends Service {
     return targets;
   }
 
+  /** Synchronizes `swarm_delivery_outbox` with the exact union of in-flight buffered + pending messages. */
+  private syncOutboxRow(sessionId: SessionId): void {
+    const buffered = this.bufferedDeliveries.get(sessionId);
+    const pending = this.pendingDeliveries.get(sessionId);
+    const combined = [...(buffered?.messages ?? []), ...(pending?.messages ?? [])];
+    const owner = buffered ?? pending;
+    if (combined.length === 0 || owner === undefined) {
+      this.stmtDeleteOutbox.run(sessionId);
+      return;
+    }
+    const fromSeq = combined[0]?.seq ?? 0;
+    const toSeq = combined.at(-1)?.seq ?? fromSeq;
+    const introHeader = buffered?.introHeader ?? pending?.introHeader ?? null;
+    const retries = pending?.retries ?? 0;
+    this.stmtUpsertOutbox.run(
+      sessionId,
+      owner.swarmId,
+      owner.memberName,
+      Math.max(0, fromSeq - 1),
+      fromSeq,
+      toSeq,
+      introHeader,
+      retries,
+      this.now(),
+    );
+  }
+
+  /** Invoked inside `SessionStore.write` once a buffered `deliverTurnContext` batch commits to SQLite. */
+  private commitBufferedDelivery(sessionId: SessionId, buffered: BufferedDelivery): void {
+    if (this.bufferedDeliveries.get(sessionId) !== buffered) return;
+    this.bufferedDeliveries.delete(sessionId);
+    this.syncOutboxRow(sessionId);
+    if (!this.pendingDeliveries.has(sessionId)) {
+      this.notifyActivity();
+    } else if (!this.disposed && !this.isKilling(sessionId)) {
+      this.scheduleDeliveryFlush(sessionId, 0);
+    }
+  }
+
+  /** Reclaims an unpersisted buffered batch back onto the head of `pendingDeliveries` in strict FIFO order. */
+  private reclaimBufferedDelivery(sessionId: SessionId): boolean {
+    const buffered = this.bufferedDeliveries.get(sessionId);
+    if (buffered === undefined) return false;
+    this.bufferedDeliveries.delete(sessionId);
+    const existing = this.pendingDeliveries.get(sessionId);
+    const nowMs = this.now();
+    if (existing !== undefined) {
+      existing.messages.unshift(...buffered.messages);
+      if (buffered.introHeader !== undefined && existing.introHeader === undefined) {
+        existing.introHeader = buffered.introHeader;
+      }
+    } else {
+      this.pendingDeliveries.set(sessionId, {
+        swarmId: buffered.swarmId,
+        memberName: buffered.memberName,
+        messages: [...buffered.messages],
+        ...(buffered.introHeader !== undefined ? { introHeader: buffered.introHeader } : {}),
+        firstQueuedAt: nowMs,
+        compactionSince: null,
+        retries: 0,
+      });
+    }
+    this.syncOutboxRow(sessionId);
+    return true;
+  }
+
   /** Both delivery and cancellation consume a prefix. Commit it before releasing the in-memory job. */
   private advanceOutbox(
     sessionId: SessionId,
-    pending: PendingDelivery,
+    pending: Pick<PendingDelivery, "swarmId" | "memberName">,
     remaining: SwarmMessage[],
     stopped: boolean,
   ): void {
     const { swarmId, memberName } = pending;
-    const from = remaining[0]?.seq;
-    const to = remaining.at(-1)?.seq;
     const now = this.now();
     this.deps.storage.transaction(() => {
+      const buffered = this.bufferedDeliveries.get(sessionId);
+      const combined = [...(buffered?.messages ?? []), ...remaining];
+      const from = combined[0]?.seq;
+      const to = combined.at(-1)?.seq;
       this.stmtDeleteOutbox.run(sessionId);
       if (from !== undefined && to !== undefined) {
-        this.stmtUpsertOutbox.run(sessionId, swarmId, memberName, from - 1, from, to, null, 0, now);
+        this.stmtUpsertOutbox.run(
+          sessionId,
+          swarmId,
+          memberName,
+          Math.max(0, from - 1),
+          from,
+          to,
+          buffered?.introHeader ?? null,
+          0,
+          now,
+        );
       }
       if (stopped && !this.isKilling(sessionId)) this.stmtUpdateMemberState.run("stopped", now, swarmId, memberName);
     });
     if (remaining.length === 0) {
-      this.forgetPendingDelivery(sessionId);
+      this.forgetPendingDelivery(sessionId, false);
       return;
     }
     this.pendingDeliveries.set(sessionId, {
@@ -2009,18 +2118,20 @@ export class SwarmService extends Service {
   }
 
   private clearPendingDelivery(sessionId: SessionId): void {
+    this.bufferedDeliveries.delete(sessionId);
     this.stmtDeleteOutbox.run(sessionId);
-    this.forgetPendingDelivery(sessionId);
+    this.forgetPendingDelivery(sessionId, true);
   }
 
-  private forgetPendingDelivery(sessionId: SessionId): void {
+  private forgetPendingDelivery(sessionId: SessionId, clearBuffered = true): void {
     const timer = this.deliveryTimers.get(sessionId);
     if (timer !== undefined) {
       clearTimeout(timer);
       this.deliveryTimers.delete(sessionId);
     }
-    const deleted = this.pendingDeliveries.delete(sessionId);
-    if (deleted) this.notifyActivity();
+    const deletedPending = this.pendingDeliveries.delete(sessionId);
+    const deletedBuffered = clearBuffered ? this.bufferedDeliveries.delete(sessionId) : false;
+    if (deletedPending || deletedBuffered) this.notifyActivity();
   }
 
   private dropDeliveryWithNotice(sessionId: SessionId, pending: PendingDelivery, reason: string): void {
@@ -2047,14 +2158,38 @@ export class SwarmService extends Service {
     const sessionId = member.session_id as SessionId;
     if (this.isKilling(sessionId)) return;
 
-    // Fast path ONLY when there are no earlier buffered messages (preserves strict FIFO seq order!).
-    if (introHeader === undefined && !this.pendingDeliveries.has(sessionId) && this.isSessionRunning(sessionId)) {
+    // Fast path ONLY when there are no earlier buffered or pending messages (preserves strict FIFO seq order!).
+    // Persist the outbox row BEFORE buffering into `deliverTurnContext`, and only consume it inside `onPersist`.
+    if (
+      introHeader === undefined &&
+      !this.pendingDeliveries.has(sessionId) &&
+      !this.bufferedDeliveries.has(sessionId) &&
+      this.isSessionRunning(sessionId)
+    ) {
       try {
         const text = this.formatDeliveryBlock(swarmId, member.name, [message]);
         if (this.deps.sessions.deliverTurnContext !== undefined) {
-          if (this.deps.sessions.deliverTurnContext(sessionId, { source: "swarm-board", text })) {
-            this.stmtDeleteOutbox.run(sessionId);
+          const buffered: BufferedDelivery = {
+            swarmId,
+            memberName: member.name,
+            messages: [message],
+          };
+          this.bufferedDeliveries.set(sessionId, buffered);
+          this.syncOutboxRow(sessionId);
+          const accepted = this.deps.sessions.deliverTurnContext(sessionId, {
+            source: "swarm-board",
+            text,
+            isPending: () => this.bufferedDeliveries.get(sessionId) === buffered,
+            onPersist: () => this.commitBufferedDelivery(sessionId, buffered),
+          });
+          if (accepted) {
+            if (this.bufferedDeliveries.get(sessionId) === buffered) {
+              this.notifyActivity();
+            }
             return;
+          }
+          if (this.bufferedDeliveries.get(sessionId) === buffered) {
+            this.bufferedDeliveries.delete(sessionId);
           }
         } else {
           this.deps.sessions.appendContextMessage(sessionId, { source: "swarm-board", text });
@@ -2062,6 +2197,7 @@ export class SwarmService extends Service {
           return;
         }
       } catch (error) {
+        this.bufferedDeliveries.delete(sessionId);
         this.ctx.logger.warn("swarm live context delivery failed; falling back to mailbox queue", {
           swarmId,
           member: member.name,
@@ -2094,21 +2230,7 @@ export class SwarmService extends Service {
     }
 
     const entry = this.pendingDeliveries.get(sessionId);
-    if (entry !== undefined && entry.messages.length > 0) {
-      const fromSeq = entry.messages[0]?.seq ?? message.seq;
-      const toSeq = entry.messages[entry.messages.length - 1]?.seq ?? message.seq;
-      this.stmtUpsertOutbox.run(
-        sessionId,
-        swarmId,
-        member.name,
-        Math.max(0, fromSeq - 1),
-        fromSeq,
-        toSeq,
-        entry.introHeader ?? null,
-        entry.retries,
-        nowMs,
-      );
-    }
+    this.syncOutboxRow(sessionId);
     const elapsed = entry !== undefined ? Math.max(0, nowMs - entry.firstQueuedAt) : 0;
     const delay = introHeader !== undefined ? 0 : Math.max(0, Math.min(this.coalesceMs, this.maxCoalesceMs - elapsed));
     this.scheduleDeliveryFlush(sessionId, delay);
@@ -2184,19 +2306,52 @@ export class SwarmService extends Service {
     };
 
     if (this.isSessionRunning(sessionId)) {
+      // Wait for any already-buffered running-turn batch to persist (or turn end) to preserve strict FIFO order.
+      if (this.bufferedDeliveries.has(sessionId)) {
+        return;
+      }
       try {
-        let delivered: boolean;
         if (this.deps.sessions.deliverTurnContext !== undefined) {
-          delivered = this.deps.sessions.deliverTurnContext(sessionId, { source: "swarm-board", text });
+          const remaining = pending.messages.slice(batch.length);
+          const buffered: BufferedDelivery = {
+            swarmId: pending.swarmId,
+            memberName: pending.memberName,
+            messages: batch,
+            ...(pending.introHeader !== undefined ? { introHeader: pending.introHeader } : {}),
+          };
+          this.bufferedDeliveries.set(sessionId, buffered);
+          if (remaining.length === 0) {
+            this.pendingDeliveries.delete(sessionId);
+          } else {
+            this.pendingDeliveries.set(sessionId, {
+              swarmId: pending.swarmId,
+              memberName: pending.memberName,
+              messages: remaining,
+              firstQueuedAt: this.now(),
+              compactionSince: null,
+              retries: 0,
+            });
+          }
+          // Outbox row stays intact on disk until `onPersist` commits inside `SessionStore.write`.
+          this.syncOutboxRow(sessionId);
+          const delivered = this.deps.sessions.deliverTurnContext(sessionId, {
+            source: "swarm-board",
+            text,
+            isPending: () => this.bufferedDeliveries.get(sessionId) === buffered,
+            onPersist: () => this.commitBufferedDelivery(sessionId, buffered),
+          });
+          if (delivered) {
+            return;
+          }
+          // Not accepted -> restore batch back onto `pendingDeliveries` and fall through to retry/backoff.
+          this.reclaimBufferedDelivery(sessionId);
         } else {
           this.deps.sessions.appendContextMessage(sessionId, { source: "swarm-board", text });
-          delivered = true;
-        }
-        if (delivered) {
           finalizeDelivered();
           return;
         }
       } catch (error) {
+        this.reclaimBufferedDelivery(sessionId);
         if (isSokamiError(error) && PERMANENT_DELIVERY_ERROR_CODES.has(error.code)) {
           this.ctx.logger.warn("dropping swarm wakeup due to permanent live-delivery error", {
             swarmId: pending.swarmId,
@@ -2226,24 +2381,73 @@ export class SwarmService extends Service {
     } else {
       pending.compactionSince = null;
       try {
+        const remaining = pending.messages.slice(batch.length);
+        let persisted = false;
+        const commitIdleOutbox = (): void => {
+          persisted = true;
+          const nowMs = this.now();
+          const buffered = this.bufferedDeliveries.get(sessionId);
+          const combined = [...(buffered?.messages ?? []), ...remaining];
+          const from = combined[0]?.seq;
+          const to = combined.at(-1)?.seq;
+          this.stmtDeleteOutbox.run(sessionId);
+          if (from !== undefined && to !== undefined) {
+            this.stmtUpsertOutbox.run(
+              sessionId,
+              pending.swarmId,
+              pending.memberName,
+              Math.max(0, from - 1),
+              from,
+              to,
+              buffered?.introHeader ?? null,
+              0,
+              nowMs,
+            );
+          }
+        };
         if (this.deps.sessions.startSystemTurn !== undefined) {
-          this.deps.sessions.startSystemTurn(sessionId, [{ source: "swarm-board", text }]);
+          this.deps.sessions.startSystemTurn(sessionId, [{ source: "swarm-board", text, onPersist: commitIdleOutbox }]);
         } else {
-          this.deps.sessions.startTurn(sessionId, { text, actor: "system" });
-        }
-        // Delete BEFORE touching DB/emitting so a post-start error never retries an already-started turn!
-        finalizeDelivered();
-        try {
-          this.stmtUpdateMemberState.run("working", this.now(), pending.swarmId, pending.memberName);
-          this.emitUpdated(pending.swarmId, tRow.root_session_id as SessionId);
-        } catch (postErr) {
-          this.ctx.logger.warn("swarm post-wakeup state update failed", {
-            swarmId: pending.swarmId,
-            member: pending.memberName,
-            error: postErr,
+          this.deps.sessions.startTurn(sessionId, {
+            text,
+            actor: "system",
+            onTurnPersist: () => commitIdleOutbox(),
           });
         }
-        return;
+        if (persisted) {
+          if (this.pendingDeliveries.get(sessionId) === pending) {
+            if (remaining.length === 0) {
+              this.forgetPendingDelivery(sessionId, false);
+            } else {
+              this.pendingDeliveries.set(sessionId, {
+                swarmId: pending.swarmId,
+                memberName: pending.memberName,
+                messages: remaining,
+                firstQueuedAt: this.now(),
+                compactionSince: null,
+                retries: 0,
+              });
+              this.scheduleDeliveryFlush(sessionId, this.coalesceMs);
+            }
+          }
+          try {
+            this.stmtUpdateMemberState.run("working", this.now(), pending.swarmId, pending.memberName);
+            this.emitUpdated(pending.swarmId, tRow.root_session_id as SessionId);
+          } catch (postErr) {
+            this.ctx.logger.warn("swarm post-wakeup state update failed", {
+              swarmId: pending.swarmId,
+              member: pending.memberName,
+              error: postErr,
+            });
+          }
+          return;
+        }
+        // Persistence hook did not fire -> retain SQLite outbox intact and retry via backoff!
+        this.ctx.logger.warn("swarm idle wakeup returned without persistence confirmation; retaining outbox", {
+          swarmId: pending.swarmId,
+          member: pending.memberName,
+          sessionId,
+        });
       } catch (error) {
         if (isSokamiError(error) && PERMANENT_DELIVERY_ERROR_CODES.has(error.code)) {
           this.ctx.logger.warn("dropping swarm wakeup due to permanent session error", {
@@ -2257,32 +2461,27 @@ export class SwarmService extends Service {
       }
     }
 
-    if (this.pendingDeliveries.get(sessionId) !== pending) return;
-    pending.retries += 1;
-    if (pending.retries >= MAX_DELIVERY_RETRIES) {
-      this.ctx.logger.warn("dropping swarm wakeup after max retries", {
-        swarmId: pending.swarmId,
-        member: pending.memberName,
-        queuedCount: pending.messages.length,
-        retries: pending.retries,
-      });
-      this.dropDeliveryWithNotice(sessionId, pending, `failed after ${pending.retries} attempts`);
+    const curPending = this.pendingDeliveries.get(sessionId);
+    if (
+      curPending === undefined ||
+      curPending.swarmId !== pending.swarmId ||
+      curPending.memberName !== pending.memberName
+    ) {
       return;
     }
-    const fromSeq = pending.messages[0]?.seq ?? 0;
-    const toSeq = pending.messages[pending.messages.length - 1]?.seq ?? fromSeq;
-    this.stmtUpsertOutbox.run(
-      sessionId,
-      pending.swarmId,
-      pending.memberName,
-      Math.max(0, fromSeq - 1),
-      fromSeq,
-      toSeq,
-      pending.introHeader ?? null,
-      pending.retries,
-      this.now(),
-    );
-    const backoff = Math.min(5_000, Math.max(50, this.coalesceMs) * pending.retries);
+    curPending.retries = Math.max(curPending.retries, pending.retries) + 1;
+    if (curPending.retries >= MAX_DELIVERY_RETRIES) {
+      this.ctx.logger.warn("dropping swarm wakeup after max retries", {
+        swarmId: curPending.swarmId,
+        member: curPending.memberName,
+        queuedCount: curPending.messages.length,
+        retries: curPending.retries,
+      });
+      this.dropDeliveryWithNotice(sessionId, curPending, `failed after ${curPending.retries} attempts`);
+      return;
+    }
+    this.syncOutboxRow(sessionId);
+    const backoff = Math.min(5_000, Math.max(50, this.coalesceMs) * curPending.retries);
     this.scheduleDeliveryFlush(sessionId, backoff);
   }
 
@@ -2537,10 +2736,18 @@ export class SwarmService extends Service {
     hasQueuedMessages?: boolean,
   ): void {
     if (this.disposed) return;
+    // Reclaim any running-turn `deliverTurnContext` batch whose `onPersist` never fired before turn end.
+    this.reclaimBufferedDelivery(sessionId);
     const mRow = this.stmtGetActiveMemberBySession.get(sessionId) as unknown as MemberRow | undefined;
-    if (mRow === undefined || mRow.state === "killed") return;
+    if (mRow === undefined || mRow.state === "killed") {
+      this.clearPendingDelivery(sessionId);
+      return;
+    }
     const tRow = this.stmtGetTeamById.get(mRow.swarm_id) as unknown as TeamRow | undefined;
-    if (tRow === undefined || tRow.status !== "active") return;
+    if (tRow === undefined || tRow.status !== "active") {
+      this.clearPendingDelivery(sessionId);
+      return;
+    }
     const time = this.now();
     this.lastActivityTouch.set(sessionId, time);
     if (hasQueuedMessages === true) {
@@ -2551,7 +2758,7 @@ export class SwarmService extends Service {
     this.stmtUpdateMemberState.run(nextState, time, mRow.swarm_id, mRow.name);
     this.emitUpdated(mRow.swarm_id as SwarmId, tRow.root_session_id as SessionId);
 
-    // Kick any queued board messages right away once the session becomes idle.
+    // Kick any queued (or reclaimed unpersisted) board messages right away once the session becomes idle.
     if (this.pendingDeliveries.has(sessionId) && !this.isKilling(sessionId)) {
       this.scheduleDeliveryFlush(sessionId, 0);
     }
