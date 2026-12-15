@@ -12,11 +12,14 @@ import { type SessionEgressProxy, startSessionEgressProxy } from "./network-guar
 import { buildLinuxBwrapArgs, wrapInvocationMacOs } from "./posix-sandbox.ts";
 import { type SandboxBackendKind, type SandboxMode, SandboxSettingsKey, type SandboxStatus } from "./protocol.ts";
 import {
+  assertDisjointSandboxPaths,
   computeCapabilitySid,
   ensurePrivateSessionTempDir,
+  grantWindowsReadExecuteAcl,
   grantWindowsWriteAcl,
   probeWindowsAclSandbox,
   resolveWinAclRunner,
+  revokeWindowsReadExecuteAcl,
   revokeWindowsWriteAcl,
 } from "./windows-acl.ts";
 
@@ -59,6 +62,7 @@ export class SandboxService extends Service {
   private readonly pendingProxies = new Map<string, Promise<SessionEgressProxy>>();
   private readonly scopeEpochs = new Map<string, number>();
   private readonly grantedTempAcls = new Map<string, { readonly dir: string; readonly sid: string }>();
+  private readonly grantedReadOnlyAcls = new Map<string, Array<{ readonly dir: string; readonly sid: string }>>();
   private backendStatus: { backend: SandboxBackendKind; available: boolean; reason?: string } | null = null;
   private proxyGeneration = 0;
   private disposed = false;
@@ -132,6 +136,13 @@ export class SandboxService extends Service {
     const base = this.deps.getTempBaseDir() || tmpdir();
     const dir = ensurePrivateSessionTempDir(base, scopeKey, workspaceRoot);
     this.sessionTempDirs.set(scopeKey, dir);
+    return dir;
+  }
+
+  /** Returns a host-only-writable directory for shell wrapper scripts (disjoint from workspace & sandbox tempDir). */
+  getOrCreateShellWrapperDir(): string {
+    const dir = join(this.deps.getTempBaseDir() || tmpdir(), "shell-wrappers");
+    mkdirSync(dir, { recursive: true });
     return dir;
   }
 
@@ -224,6 +235,7 @@ export class SandboxService extends Service {
     readonly workspaceRoot: string;
     readonly executable: string;
     readonly args: readonly string[];
+    readonly readOnlyDirs?: readonly string[];
     readonly modeOverride?: SandboxMode;
     readonly ephemeral?: boolean;
   }): Promise<PreparedShellExecution> {
@@ -338,6 +350,24 @@ export class SandboxService extends Service {
           await grantWindowsWriteAcl(tempDir, tmpSid, lockDir);
           this.grantedTempAcls.set(input.scopeKey, { dir: tempDir, sid: tmpSid });
         }
+        // Grant strictly read+execute (`RX`, zero write bits, integrity label untouched) on host-owned helper directories
+        // such as `shell-wrappers/` so sandboxed PowerShell can execute wrapper scripts without ever modifying them.
+        if (input.readOnlyDirs !== undefined && input.readOnlyDirs.length > 0) {
+          let grantedList = this.grantedReadOnlyAcls.get(input.scopeKey);
+          if (grantedList === undefined) {
+            grantedList = [];
+            this.grantedReadOnlyAcls.set(input.scopeKey, grantedList);
+          }
+          for (const roDir of input.readOnlyDirs) {
+            if (roDir === "") continue;
+            assertDisjointSandboxPaths(input.workspaceRoot, roDir);
+            assertDisjointSandboxPaths(tempDir, roDir);
+            if (!grantedList.some((entry) => entry.dir === roDir && entry.sid === tmpSid)) {
+              await grantWindowsReadExecuteAcl(roDir, tmpSid, lockDir);
+              grantedList.push({ dir: roDir, sid: tmpSid });
+            }
+          }
+        }
         if (runner.kind === "native-exe") {
           return {
             executable: runner.executable,
@@ -407,6 +437,7 @@ export class SandboxService extends Service {
     readonly workspaceRoot: string;
     readonly executable: string;
     readonly args: readonly string[];
+    readonly readOnlyDirs?: readonly string[];
     readonly modeOverride?: SandboxMode;
   }): Promise<PreparedShellExecution> {
     return await this.prepareScopedExecution({
@@ -414,6 +445,7 @@ export class SandboxService extends Service {
       workspaceRoot: input.workspaceRoot,
       executable: input.executable,
       args: input.args,
+      ...(input.readOnlyDirs !== undefined ? { readOnlyDirs: input.readOnlyDirs } : {}),
       ...(input.modeOverride !== undefined ? { modeOverride: input.modeOverride } : {}),
       ephemeral: false,
     });
@@ -457,6 +489,13 @@ export class SandboxService extends Service {
       this.grantedTempAcls.delete(scopeKey);
       await revokeWindowsWriteAcl(grantedTemp.dir, grantedTemp.sid, this.lockDir()).catch(() => {});
     }
+    const grantedReadOnly = this.grantedReadOnlyAcls.get(scopeKey);
+    if (grantedReadOnly !== undefined) {
+      this.grantedReadOnlyAcls.delete(scopeKey);
+      for (const entry of grantedReadOnly) {
+        await revokeWindowsReadExecuteAcl(entry.dir, entry.sid, this.lockDir()).catch(() => {});
+      }
+    }
     const dir = this.sessionTempDirs.get(scopeKey);
     if (dir !== undefined) {
       this.sessionTempDirs.delete(scopeKey);
@@ -481,6 +520,7 @@ export class SandboxService extends Service {
       ...this.sessionProxies.keys(),
       ...this.sessionTempDirs.keys(),
       ...this.grantedTempAcls.keys(),
+      ...this.grantedReadOnlyAcls.keys(),
     ]);
     await Promise.allSettled([...ids].map((id) => this.cleanupScope(id)));
   }

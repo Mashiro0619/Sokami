@@ -2,6 +2,9 @@
 // delta throttling, foreground+background tracking, bounded job retention, and Win32 Job Object cleanup).
 
 import { type ChildProcess, spawn } from "node:child_process";
+import { mkdirSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { type BackgroundJobId, newId, type SessionId, SokamiError } from "@sokami/contracts";
 import { attachProcessTreeGuard, type ProcessTreeGuard, scrubbedChildEnv } from "@sokami/process-tree";
@@ -116,11 +119,13 @@ export interface ShellJobManager {
 export interface ShellSandboxPreparer {
   getMode?(): string;
   getOrCreateSessionTempDir?(sessionId: SessionId, workspaceRoot?: string): string;
+  getOrCreateShellWrapperDir?(): string;
   prepareShellExecution(input: {
     readonly sessionId: SessionId;
     readonly workspaceRoot: string;
     readonly executable: string;
     readonly args: readonly string[];
+    readonly readOnlyDirs?: readonly string[];
   }): Promise<{
     readonly executable: string;
     readonly args: string[];
@@ -134,7 +139,25 @@ export interface ShellJobManagerOptions {
   onJobUpdated?: (job: BackgroundJobInfo) => void;
   onJobRemoved?: (jobId: BackgroundJobId) => void;
   getSandbox?: () => ShellSandboxPreparer | undefined;
+  getWrapperDir?: () => string | undefined;
   warn?: (message: string, fields: Record<string, unknown>) => void;
+}
+
+function pathsOverlap(a: string, b: string): boolean {
+  const norm = (p: string): string => {
+    let resolved: string;
+    try {
+      resolved = realpathSync.native(p);
+    } catch {
+      resolved = resolve(p);
+    }
+    const clean = resolved.replace(/[\\/]+$/u, "");
+    return process.platform === "win32" ? clean.toLowerCase() : clean;
+  };
+  const na = norm(a);
+  const nb = norm(b);
+  const sep = process.platform === "win32" ? "\\" : "/";
+  return na === nb || na.startsWith(`${nb}${sep}`) || nb.startsWith(`${na}${sep}`);
 }
 
 function foregroundText(buffer: ShellOutput): string {
@@ -300,10 +323,32 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
           // Fall back to default tmpdir if session temp dir overlaps workspaceRoot.
         }
       }
+      // Store PowerShell `-File` wrapper scripts in a dedicated host-only-writable directory (`<runtime>/shell-wrappers`),
+      // NEVER inside the sandbox-writable `sandboxTempDir` (prevents sandboxed child tampering/hijacking of wrapper scripts).
+      let wrapperDir: string | undefined;
+      if (!isWslCwd) {
+        const candidates = [
+          sandbox?.getOrCreateShellWrapperDir?.(),
+          options.getWrapperDir?.(),
+          join(tmpdir(), "sokami-shell-wrappers"),
+        ];
+        for (const candidate of candidates) {
+          if (candidate === undefined || candidate === "") continue;
+          if (pathsOverlap(candidate, effectiveWorkspaceRoot)) continue;
+          if (sandboxTempDir !== undefined && pathsOverlap(candidate, sandboxTempDir)) continue;
+          try {
+            mkdirSync(candidate, { recursive: true });
+            wrapperDir = candidate;
+            break;
+          } catch {
+            // Try next candidate.
+          }
+        }
+      }
       const invocation = resolveShellInvocation(request.preference, request.command, process.platform, {
         loadProfile: request.loadProfile === true,
         cwd: request.cwd,
-        ...(sandboxTempDir !== undefined ? { tempDir: sandboxTempDir } : {}),
+        ...(wrapperDir !== undefined ? { tempDir: wrapperDir } : {}),
       });
       if (request.signal.aborted) {
         invocation.cleanup?.();
@@ -341,6 +386,9 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
             workspaceRoot: effectiveWorkspaceRoot,
             executable: spawnExecutable,
             args: spawnArgs,
+            ...(wrapperDir !== undefined && (invocation.kind === "powershell" || invocation.kind === "pwsh")
+              ? { readOnlyDirs: [wrapperDir] }
+              : {}),
           });
           spawnExecutable = prepared.executable;
           spawnArgs = prepared.args;

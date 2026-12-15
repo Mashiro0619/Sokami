@@ -447,4 +447,109 @@ process.exit(0);
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("F-P1-27: enforces SHA-256 digest trust on global <dataDir>/hooks.json while auto-trusting saves via saveGlobalRules", async () => {
+    const root = mkdtempSync(join(tmpdir(), "sokami-hooks-global-trust-"));
+    const dataDir = join(root, "data");
+    mkdirSync(dataDir, { recursive: true });
+    const { storage, close } = createInMemoryStorage();
+    const ctx = new Context();
+    const svc = new HooksService(ctx, {
+      storage,
+      getDataDir: () => dataDir,
+      getProjects: () => undefined,
+      getSettings: () => ({ get: () => true as never, set: () => {} }),
+      getRpc: () => undefined,
+      warn: () => {},
+    });
+
+    const sessionId = newId("ses", Date.now());
+    const ac = new AbortController();
+    const blockCmd = `${JSON.stringify(process.execPath)} -e "process.stderr.write('global-hook-fired'); process.exit(2)"`;
+
+    try {
+      // 1. Out-of-band external write to `<dataDir>/hooks.json` MUST be untrusted and NOT execute!
+      writeFileSync(
+        join(dataDir, "hooks.json"),
+        JSON.stringify({ version: 1, rules: [{ event: "PreToolUse", matcher: "shell", command: blockCmd }] }),
+        "utf8",
+      );
+      const untrustedGroup = svc.listGroups(null).groups.find((g) => g.source === "global");
+      assert.ok(untrustedGroup !== undefined);
+      assert.equal(untrustedGroup.trusted, false);
+
+      const skipped = await svc.runPreToolUse({
+        sessionId,
+        projectId: null,
+        cwd: root,
+        toolName: "shell",
+        args: { command: "echo hi" },
+        signal: ac.signal,
+      });
+      assert.equal(skipped, undefined, "untrusted externally modified global hooks.json must NOT execute");
+
+      await assert.rejects(
+        () =>
+          svc.testRun({
+            rule: { event: "PreToolUse", matcher: "shell", command: blockCmd },
+            source: "global",
+          }),
+        /not trusted/i,
+      );
+
+      // 2. Trusting via `trustGlobal(digest)` verifies exact digest and enables execution.
+      assert.throws(() => svc.trustGlobal("0".repeat(64)), /changed since inspection/i);
+      svc.trustGlobal(untrustedGroup.digest);
+      assert.equal(svc.listGroups(null).groups.find((g) => g.source === "global")?.trusted, true);
+
+      const firedAfterTrust = await svc.runPreToolUse({
+        sessionId,
+        projectId: null,
+        cwd: root,
+        toolName: "shell",
+        args: { command: "echo hi" },
+        signal: ac.signal,
+      });
+      assert.equal(firedAfterTrust?.decision, "deny");
+
+      // 3. Saving through `saveGlobalRules` (Desktop Settings RPC path) auto-trusts immediately!
+      const updatedCmd = `${JSON.stringify(process.execPath)} -e "process.stderr.write('saved-via-ui'); process.exit(2)"`;
+      svc.saveGlobalRules([{ event: "PreToolUse", matcher: "shell", command: updatedCmd }]);
+      assert.equal(svc.listGroups(null).groups.find((g) => g.source === "global")?.trusted, true);
+      const firedAfterSave = await svc.runPreToolUse({
+        sessionId,
+        projectId: null,
+        cwd: root,
+        toolName: "shell",
+        args: { command: "echo hi" },
+        signal: ac.signal,
+      });
+      assert.equal(firedAfterSave?.decision, "deny");
+      assert.match(firedAfterSave?.decision === "deny" ? firedAfterSave.reason : "", /saved-via-ui/);
+
+      // 4. External tampering AFTER `saveGlobalRules` revokes trust immediately!
+      writeFileSync(
+        join(dataDir, "hooks.json"),
+        JSON.stringify({
+          version: 1,
+          rules: [{ event: "PreToolUse", matcher: "shell", command: `${updatedCmd} # tampered` }],
+        }),
+        "utf8",
+      );
+      assert.equal(svc.listGroups(null).groups.find((g) => g.source === "global")?.trusted, false);
+      const blockedAfterTamper = await svc.runPreToolUse({
+        sessionId,
+        projectId: null,
+        cwd: root,
+        toolName: "shell",
+        args: { command: "echo hi" },
+        signal: ac.signal,
+      });
+      assert.equal(blockedAfterTamper, undefined);
+    } finally {
+      svc.dispose();
+      close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

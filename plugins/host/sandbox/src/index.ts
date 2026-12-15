@@ -30,13 +30,16 @@ export {
   buildWindowsCommandLine,
   computeCapabilitySid,
   ensurePrivateSessionTempDir,
+  grantWindowsReadExecuteAcl,
   grantWindowsWriteAcl,
   probeWindowsAclSandbox,
   quoteWindowsArg,
   resolveWinAclRunner,
   resolveWinAclRunnerPath,
+  revokeWindowsReadExecuteAcl,
   revokeWindowsWriteAcl,
   runWindowsRestrictedChild,
+  WIN32_GRANT_READ_EXECUTE_MASK,
   type WinAclRunnerTarget,
 } from "./windows-acl.ts";
 

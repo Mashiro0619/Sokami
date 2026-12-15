@@ -30,6 +30,7 @@ import {
 import { type HookExecutionPayload, runHookCommand } from "./runner.ts";
 
 const MAX_AUDIT_RUNS = 200;
+const GLOBAL_TRUST_PROJECT_KEY = "__global__";
 
 export interface HooksServiceDeps {
   storage: StorageService;
@@ -92,6 +93,11 @@ export class HooksService extends Service {
     return typeof row?.config_digest === "string" && row.config_digest === digest;
   }
 
+  private isGlobalTrusted(digest: string): boolean {
+    const row = this.stmtGetTrust.get(GLOBAL_TRUST_PROJECT_KEY, "global") as { config_digest?: unknown } | undefined;
+    return typeof row?.config_digest === "string" && row.config_digest === digest;
+  }
+
   private resolveProjectDir(projectId?: ProjectId | null): string | undefined {
     if (projectId === undefined || projectId === null) return undefined;
     const proj = this.deps.getProjects()?.get(projectId);
@@ -111,12 +117,13 @@ export class HooksService extends Service {
     if (dataDir !== undefined && dataDir !== "") {
       const filePath = globalHooksPath(dataDir);
       const parsed = parseHooksFile(filePath);
+      const globalDigest = computeHooksDigest(parsed.rules);
       groups.push({
         source: "global",
         filePath,
         exists: parsed.exists,
-        trusted: true,
-        digest: computeHooksDigest(parsed.rules),
+        trusted: parsed.rules.length === 0 || this.isGlobalTrusted(globalDigest),
+        digest: globalDigest,
         rules: parsed.rules,
       });
     }
@@ -161,8 +168,34 @@ export class HooksService extends Service {
       throw new SokamiError(HookErrorCode.invalidConfig, "Host data directory is unavailable");
     }
     const saved = writeGlobalHooksFile(globalHooksPath(dataDir), rules);
+    if (saved.length > 0) {
+      this.stmtUpsertTrust.run(GLOBAL_TRUST_PROJECT_KEY, "global", computeHooksDigest(saved), Date.now());
+    } else {
+      this.stmtDeleteTrust.run(GLOBAL_TRUST_PROJECT_KEY, "global");
+    }
     this.notifyUpdated();
     return saved;
+  }
+
+  trustGlobal(digest: string): void {
+    const listed = this.listGroups(null);
+    const group = listed.groups.find((g) => g.source === "global");
+    if (group === undefined) {
+      throw new SokamiError(HookErrorCode.invalidConfig, "Global hooks configuration is unavailable");
+    }
+    if (group.digest !== digest) {
+      throw new SokamiError(
+        HookErrorCode.untrusted,
+        "Global hooks configuration changed since inspection; refresh and re-verify before trusting",
+      );
+    }
+    this.stmtUpsertTrust.run(GLOBAL_TRUST_PROJECT_KEY, "global", digest, Date.now());
+    this.notifyUpdated();
+  }
+
+  revokeGlobalTrust(): void {
+    this.stmtDeleteTrust.run(GLOBAL_TRUST_PROJECT_KEY, "global");
+    this.notifyUpdated();
   }
 
   trustProject(projectId: ProjectId, source: "project_sokami" | "project_claude", digest: string): void {
@@ -232,9 +265,23 @@ export class HooksService extends Service {
           `Rule is not part of the trusted "${resolvedSource}" configuration`,
         );
       }
+    } else if (input.source === "global") {
+      const globalGroup = groups.find((g) => g.source === "global");
+      if (globalGroup !== undefined && globalGroup.rules.length > 0 && !globalGroup.trusted) {
+        throw new SokamiError(
+          HookErrorCode.untrusted,
+          "Global hooks configuration has changed on disk and is not trusted; verify and trust it before running test hooks",
+        );
+      }
     } else if (input.source === undefined) {
       const globalGroup = groups.find((g) => g.source === "global");
       const inGlobal = globalGroup?.rules.some((r) => r.event === input.rule.event && r.command === input.rule.command);
+      if (inGlobal && globalGroup !== undefined && !globalGroup.trusted) {
+        throw new SokamiError(
+          HookErrorCode.untrusted,
+          "Global hooks configuration has changed on disk and is not trusted; verify and trust it before running test hooks",
+        );
+      }
       if (!inGlobal) {
         const projMatch = groups.find(
           (g) =>

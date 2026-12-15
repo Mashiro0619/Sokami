@@ -40,6 +40,8 @@ export const zhCN = {
   "hooks.settings.sourceProjectSokami": "项目 .sokami/hooks.json",
   "hooks.settings.sourceProjectClaude": "项目 .claude/settings.json",
   "hooks.settings.trustBanner": "检测到项目级 Hooks（SHA-256: {digest}）。请先审查下方命令确认安全，再授权执行：",
+  "hooks.settings.globalTrustBanner":
+    "检测到全局 hooks.json 在外部发生变更（SHA-256: {digest}），已暂停执行。请先审查下方命令确认安全，再授权信任：",
   "hooks.settings.trustApprove": "信任并启用",
   "hooks.settings.trustRevoke": "撤销信任",
   "hooks.settings.trustedBadge": "已信任",

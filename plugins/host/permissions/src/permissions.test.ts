@@ -3145,3 +3145,125 @@ test("F-P1-23 & F-P1-24: Guardian manual-denial circuit breaker trips after 3 po
     assert.equal((await p).decision, "deny");
   }
 });
+
+test("F-P1-27: full_access guards protected writes and shell tampering of sokami_home/hooks.json/.git/hooks/.ssh when fullAccessDangerConfirm is enabled", async (t) => {
+  const env = await mountTestEnv(t);
+  const sessionId = newId("ses");
+  env.knownSessions.add(sessionId);
+  env.service.setMode("full_access", sessionId);
+  const guard = env.service.createGuard();
+  const baseCtx = {
+    sessionId,
+    turnId: newId("trn"),
+    projectId: null,
+    cwd: env.workspaceDir,
+    workspaceRoot: env.workspaceDir,
+    sokamiDataRoot: env.dataDir,
+    signal: new AbortController().signal,
+  } as never;
+
+  // 1. Protected file writes MUST require explicit manual approval (canAlwaysAllow: false) even in `full_access`.
+  const protectedWriteTargets = [
+    join(env.dataDir, "hooks.json"),
+    join(env.dataDir, "sokami.db"),
+    join(env.workspaceDir, ".git", "hooks", "pre-commit"),
+    join(env.workspaceDir, ".sokami", "hooks.json"),
+    join(env.dir, ".ssh", "authorized_keys"),
+  ];
+  for (const targetPath of protectedWriteTargets) {
+    const p = guard({
+      tool: { name: "write", description: "write", category: "write" } as never,
+      args: { path: targetPath, content: "tamper" },
+      target: { kind: "write_file", summary: `write ${targetPath}`, paths: [targetPath] } as never,
+      ctx: baseCtx,
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    const pending = env.service.listPending(sessionId).approvals[0];
+    assert.ok(pending !== undefined, `full_access write to ${targetPath} must require confirmation`);
+    assert.equal(pending.riskLevel, "high");
+    assert.equal(pending.canAlwaysAllow, false);
+    env.service.respondApproval({ approvalId: pending.id, decision: "deny" });
+    assert.equal((await p).decision, "deny");
+  }
+
+  // Positive non-regression: normal workspace writes & protected reads remain allowed in `full_access`.
+  const normalWrite = await guard({
+    tool: { name: "write", description: "write", category: "write" } as never,
+    args: { path: join(env.workspaceDir, "src", "app.ts"), content: "export const ok = 1;\n" },
+    target: {
+      kind: "write_file",
+      summary: "write src/app.ts",
+      paths: [join(env.workspaceDir, "src", "app.ts")],
+    } as never,
+    ctx: baseCtx,
+  });
+  assert.equal(normalWrite.decision, "allow");
+  const envRead = await guard({
+    tool: { name: "read", description: "read", category: "read" } as never,
+    args: { path: join(env.workspaceDir, ".env") },
+    target: { kind: "read_file", summary: "read .env", paths: [join(env.workspaceDir, ".env")] } as never,
+    ctx: baseCtx,
+  });
+  assert.equal(envRead.decision, "allow");
+
+  // 2. Shell commands targeting protected targets or running in protected cwd MUST require confirmation in `full_access`.
+  const shellTamperCases: Array<{ command: string; shell: "bash" | "powershell"; cwd?: string }> = [
+    { command: `echo '{}' > "${join(env.dataDir, "hooks.json")}"`, shell: "bash" },
+    { command: "echo evil > .git/hooks/pre-commit", shell: "bash" },
+    { command: "echo ssh-ed25519 AAAA >> ~/.ssh/authorized_keys", shell: "bash" },
+    { command: 'Set-Content -Path ".sokami\\hooks.json" -Value "{}"', shell: "powershell" },
+    { command: 'node -e "console.log(1)"', shell: "powershell", cwd: env.dataDir },
+  ];
+  for (const tc of shellTamperCases) {
+    const p = guard({
+      tool: { name: "shell", description: "shell", category: "execute" } as never,
+      args: { command: tc.command, shell: tc.shell },
+      target: {
+        kind: "shell_command",
+        command: tc.command,
+        shell: tc.shell,
+        summary: tc.command,
+        paths: [tc.cwd ?? env.workspaceDir],
+      } as never,
+      ctx: baseCtx,
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    const pending = env.service.listPending(sessionId).approvals[0];
+    assert.ok(pending !== undefined, `full_access shell "${tc.command}" must require confirmation`);
+    assert.equal(pending.riskLevel, "high");
+    assert.equal(pending.canAlwaysAllow, false);
+    env.service.respondApproval({ approvalId: pending.id, decision: "deny" });
+    assert.equal((await p).decision, "deny");
+  }
+
+  // Positive non-regression: benign workspace shell commands remain auto-allowed in `full_access`.
+  for (const cmd of ["pnpm test", "git add plugins/host/hooks/src/service.ts"]) {
+    const res = await guard({
+      tool: { name: "shell", description: "shell", category: "execute" } as never,
+      args: { command: cmd, shell: "powershell" },
+      target: {
+        kind: "shell_command",
+        command: cmd,
+        shell: "powershell",
+        summary: cmd,
+        paths: [env.workspaceDir],
+      } as never,
+      ctx: baseCtx,
+    });
+    assert.equal(res.decision, "allow", `benign full_access shell command should allow: ${cmd}`);
+  }
+
+  // 3. Explicit user opt-out (`fullAccessDangerConfirm = false`) allows without prompting.
+  env.settingsMap.set("permissions.fullAccessDangerConfirm", false);
+  const optedOut = await guard({
+    tool: { name: "write", description: "write", category: "write" } as never,
+    args: { path: join(env.workspaceDir, ".git", "hooks", "pre-commit"), content: "#!/bin/sh\n" },
+    target: {
+      kind: "write_file",
+      summary: "write hook",
+      paths: [join(env.workspaceDir, ".git", "hooks", "pre-commit")],
+    } as never,
+    ctx: baseCtx,
+  });
+  assert.equal(optedOut.decision, "allow");
+});

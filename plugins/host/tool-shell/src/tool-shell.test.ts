@@ -2,7 +2,9 @@
 // and automatic background promotion (`shell_status` / `shell_wait` / `shell_kill`).
 
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { Context } from "@deepseek-ai/cordis";
 import { newId } from "@sokami/contracts";
@@ -480,5 +482,64 @@ test("ShellJobManager supports promoteCall, throttled live job updates, readOutp
     assert.equal(killOutcome.kind, "aborted");
   } finally {
     await manager.killAll();
+  }
+});
+
+test("F-P1-29: ShellJobManager places PowerShell wrappers in host-owned shell-wrappers/ (never sandboxTempDir) and passes readOnlyDirs", async () => {
+  if (process.platform !== "win32") return;
+  const root = mkdtempSync(join(tmpdir(), "sokami-shell-wrapper-iso-"));
+  const wsDir = join(root, "workspace");
+  const sandboxTmpDir = join(root, "sandbox-tmp", "ses_1");
+  const wrapperDir = join(root, "shell-wrappers");
+  mkdirSync(wsDir, { recursive: true });
+  mkdirSync(sandboxTmpDir, { recursive: true });
+
+  let capturedReadOnlyDirs: readonly string[] | undefined;
+  let capturedFileArg: string | undefined;
+  const manager = shellPlugin.createShellJobManager({
+    getSandbox: () => ({
+      getMode: () => "workspace-write",
+      getOrCreateSessionTempDir: () => sandboxTmpDir,
+      getOrCreateShellWrapperDir: () => {
+        mkdirSync(wrapperDir, { recursive: true });
+        return wrapperDir;
+      },
+      prepareShellExecution: async (input) => {
+        capturedReadOnlyDirs = input.readOnlyDirs;
+        const fileIdx = input.args.indexOf("-File");
+        capturedFileArg = fileIdx >= 0 ? input.args[fileIdx + 1] : undefined;
+        return { executable: input.executable, args: [...input.args], extraEnv: {} };
+      },
+    }),
+  });
+
+  try {
+    const res = await manager.run({
+      sessionId: newId("ses"),
+      command: "Write-Output 'HELLO_WRAPPER_DIR'",
+      cwd: wsDir,
+      workspaceRoot: wsDir,
+      preference: "powershell",
+      autoBackgroundMs: 15_000,
+      signal: new AbortController().signal,
+      onDelta: () => {},
+    });
+    assert.equal(res.kind, "exited");
+    assert.equal(res.exitCode, 0);
+    assert.match(res.output, /HELLO_WRAPPER_DIR/);
+    assert.ok(capturedFileArg !== undefined, "expected PowerShell -File wrapper argument");
+    assert.ok(
+      capturedFileArg.toLowerCase().startsWith(wrapperDir.toLowerCase()),
+      `wrapper script must live in ${wrapperDir}, got ${capturedFileArg}`,
+    );
+    assert.equal(
+      capturedFileArg.toLowerCase().startsWith(sandboxTmpDir.toLowerCase()),
+      false,
+      "wrapper script MUST NOT live in sandbox-writable sandboxTempDir",
+    );
+    assert.deepEqual(capturedReadOnlyDirs, [wrapperDir]);
+  } finally {
+    await manager.killAll();
+    rmSync(root, { recursive: true, force: true });
   }
 });

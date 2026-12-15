@@ -20,9 +20,11 @@ import {
   assertDisjointSandboxPaths,
   computeCapabilitySid,
   ensurePrivateSessionTempDir,
+  grantWindowsReadExecuteAcl,
   grantWindowsWriteAcl,
   probeWindowsAclSandbox,
   resolveWinAclRunnerPath,
+  revokeWindowsReadExecuteAcl,
   revokeWindowsWriteAcl,
 } from "./windows-acl.ts";
 
@@ -324,6 +326,71 @@ describe("@sokami/host-sandbox", () => {
           "mcp_project_prj_01234567890123456789012345_server_1700000000002",
         );
         assert.notEqual(d1, d2);
+
+        // 6. F-P1-29: host-owned `shell-wrappers/` granted strictly RX (`0x1200a9`) allows sandboxed execution
+        //    while kernel-denying any tamper/overwrite/delete inside `shell-wrappers/`, and revokes cleanly.
+        const wrapperDir = join(root, "shell-wrappers");
+        mkdirSync(wrapperDir, { recursive: true });
+        const wrapperScript = join(wrapperDir, "sokami-ps-run-probe.ps1");
+        writeFileSync(wrapperScript, "\uFEFFWrite-Output 'WRAPPER_RX_OK'\n", "utf8");
+        const rxWsSid = computeCapabilitySid("workspace", ws);
+        const rxTmpSid = computeCapabilitySid("temp", tmp);
+        await grantWindowsWriteAcl(ws, rxWsSid, locks, { protectWorkspaceSubpaths: true });
+        await grantWindowsWriteAcl(tmp, rxTmpSid, locks);
+        await grantWindowsReadExecuteAcl(wrapperDir, rxTmpSid, locks);
+
+        const icaclsGranted = execFileSync("icacls.exe", [wrapperDir], { encoding: "utf8", windowsHide: true });
+        assert.ok(
+          icaclsGranted.includes(rxTmpSid),
+          `expected RX ACE for ${rxTmpSid} on ${wrapperDir}:\n${icaclsGranted}`,
+        );
+        assert.match(icaclsGranted, /\(OI\)\(CI\)\(RX\)/u);
+
+        // Sandboxed child CAN read/execute the wrapper script...
+        const psExe = `${process.env.SystemRoot ?? "C:\\Windows"}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
+        const runPs = execFileSync(
+          process.execPath,
+          [
+            runner,
+            "--mode",
+            "workspace-write",
+            "--workspace",
+            ws,
+            "--temp",
+            tmp,
+            "--lock-dir",
+            locks,
+            "--skip-dacls",
+            "--",
+            psExe,
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            wrapperScript,
+          ],
+          { cwd: ws, encoding: "utf8", windowsHide: true, timeout: 15_000 },
+        );
+        assert.match(runPs, /WRAPPER_RX_OK/);
+
+        // ...but CANNOT overwrite, delete, or plant files inside `shell-wrappers/`!
+        const tamperExisting = runCmd("workspace-write", `echo pwn>>"${wrapperScript}"`, ["--skip-dacls"]);
+        assert.notEqual(tamperExisting.status, 0);
+        assert.equal(readFileSync(wrapperScript, "utf8").includes("pwn"), false);
+        const plantNew = runCmd("workspace-write", `echo pwn>"${join(wrapperDir, "evil.ps1")}"`, ["--skip-dacls"]);
+        assert.notEqual(plantNew.status, 0);
+        assert.equal(existsSync(join(wrapperDir, "evil.ps1")), false);
+
+        await revokeWindowsReadExecuteAcl(wrapperDir, rxTmpSid, locks);
+        await revokeWindowsWriteAcl(ws, rxWsSid, locks, { protectWorkspaceSubpaths: true });
+        await revokeWindowsWriteAcl(tmp, rxTmpSid, locks);
+        const icaclsRevoked = execFileSync("icacls.exe", [wrapperDir], { encoding: "utf8", windowsHide: true });
+        assert.equal(
+          icaclsRevoked.includes(rxTmpSid),
+          false,
+          `stale RX SID remained on ${wrapperDir}:\n${icaclsRevoked}`,
+        );
       } finally {
         rmSync(root, { recursive: true, force: true });
       }

@@ -49,6 +49,10 @@ const listSchema: z.ZodType<ParamsOf<"hooks/list">> = z.strictObject({
 const saveGlobalSchema: z.ZodType<ParamsOf<"hooks/saveGlobal">> = z.strictObject({
   rules: z.array(hookRuleSchema).max(200),
 });
+const trustGlobalSchema: z.ZodType<ParamsOf<"hooks/trustGlobal">> = z.strictObject({
+  digest: z.string().length(64),
+});
+const revokeGlobalTrustSchema: z.ZodType<ParamsOf<"hooks/revokeGlobalTrust">> = z.strictObject({});
 const trustProjectSchema: z.ZodType<ParamsOf<"hooks/trustProject">> = z.strictObject({
   projectId: projectIdSchema,
   source: z.enum(["project_sokami", "project_claude"]),
@@ -328,6 +332,20 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.rpc.method("hooks/saveGlobal", {
     params: saveGlobalSchema,
     handler: ({ rules }) => ({ rules: service.saveGlobalRules(rules) }),
+  });
+  ctx.rpc.method("hooks/trustGlobal", {
+    params: trustGlobalSchema,
+    handler: ({ digest }) => {
+      service.trustGlobal(digest);
+      return {};
+    },
+  });
+  ctx.rpc.method("hooks/revokeGlobalTrust", {
+    params: revokeGlobalTrustSchema,
+    handler: () => {
+      service.revokeGlobalTrust();
+      return {};
+    },
   });
   ctx.rpc.method("hooks/trustProject", {
     params: trustProjectSchema,

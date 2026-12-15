@@ -155,6 +155,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           await host.request("hooks/saveGlobal", { rules });
           await reload();
         },
+        onTrustGlobal: async (digest: string) => {
+          await host.request("hooks/trustGlobal", { digest });
+          await reload();
+        },
         onTrustProject: async (projectId: ProjectId, source: "project_sokami" | "project_claude", digest: string) => {
           await host.request("hooks/trustProject", { projectId, source, digest });
           await reload(projectId);

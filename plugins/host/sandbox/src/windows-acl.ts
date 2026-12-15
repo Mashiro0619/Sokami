@@ -30,6 +30,7 @@ export const WIN32_WIN_LOW_LABEL_SID = 66;
 export const WIN32_FILE_DELETE_CHILD = 0x40;
 export const WIN32_DELETE = 0x00010000;
 export const WIN32_GRANT_WRITE_MASK = 0x110156; // (FILE_GENERIC_WRITE | DELETE | FILE_DELETE_CHILD) & ~STANDARD_RIGHTS_WRITE
+export const WIN32_GRANT_READ_EXECUTE_MASK = 0x1200a9; // FILE_GENERIC_READ | FILE_GENERIC_EXECUTE (strictly zero write/delete bits)
 export const WIN32_PROTECTED_SUBPATHS = [
   ".git/hooks",
   ".git/config",
@@ -1190,6 +1191,67 @@ export async function grantWindowsWriteAcl(
     ffi.LocalFree(capSid);
     ffi.koffi.free(worldSid);
     ffi.koffi.free(lowLabelSid);
+  }
+}
+
+/**
+ * Grants a capability SID strictly read+execute (`RX`, zero write/delete bits) on `targetPath` without lowering
+ * the object's mandatory integrity label. Used for host-only-writable shell wrapper script directories.
+ */
+export async function grantWindowsReadExecuteAcl(
+  targetPath: string,
+  capabilitySid: string,
+  lockDir: string,
+): Promise<void> {
+  const ffi = await loadWin32AclFfi();
+  if (ffi === null) throw new Error("Windows ACL FFI unavailable");
+  const capSid = convertStringSid(ffi, capabilitySid);
+  try {
+    withPathLock(ffi, targetPath, lockDir, () => {
+      const { oldAcl, descriptor } = readCurrentSecurity(ffi, targetPath);
+      if (
+        oldAcl !== null &&
+        hasExactAce(
+          ffi,
+          oldAcl,
+          ACCESS_ALLOWED_ACE_TYPE,
+          WIN32_SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+          WIN32_GRANT_READ_EXECUTE_MASK,
+          capSid,
+        )
+      ) {
+        if (descriptor !== null) ffi.LocalFree(descriptor);
+        return;
+      }
+      const entry = buildExplicitAccess(
+        ffi,
+        capSid,
+        GRANT_ACCESS,
+        WIN32_GRANT_READ_EXECUTE_MASK,
+        WIN32_SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+      );
+      mergeAndApplyAcl(ffi, targetPath, entry, oldAcl, { kind: "keep" }, descriptor);
+    });
+  } finally {
+    ffi.LocalFree(capSid);
+  }
+}
+
+/** Revokes a previously granted capability-SID read+execute ACE from `targetPath` (leaves integrity label untouched). */
+export async function revokeWindowsReadExecuteAcl(
+  targetPath: string,
+  capabilitySid: string,
+  lockDir: string,
+): Promise<boolean> {
+  const ffi = await loadWin32AclFfi();
+  if (ffi === null) return false;
+  if (!existsSync(targetPath)) return false;
+  const capSid = convertStringSid(ffi, capabilitySid);
+  try {
+    revokeExplicitCapAce(ffi, targetPath, capSid, lockDir);
+    return true;
+  } finally {
+    ffi.LocalFree(capSid);
   }
 }
 

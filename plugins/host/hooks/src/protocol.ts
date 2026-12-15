@@ -93,6 +93,14 @@ declare module "@sokami/contracts" {
       params: { rules: HookRule[] };
       result: { rules: HookRule[] };
     };
+    "hooks/trustGlobal": {
+      params: { digest: string };
+      result: Record<string, never>;
+    };
+    "hooks/revokeGlobalTrust": {
+      params: Record<string, never>;
+      result: Record<string, never>;
+    };
     "hooks/trustProject": {
       params: { projectId: ProjectId; source: "project_sokami" | "project_claude"; digest: string };
       result: Record<string, never>;

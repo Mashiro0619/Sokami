@@ -43,6 +43,8 @@ export const enUS: Record<keyof typeof zhCN, string> & Dictionary<"hooks"> = {
   "hooks.settings.sourceProjectClaude": "Project .claude/settings.json",
   "hooks.settings.trustBanner":
     "Detected project hooks (SHA-256: {digest}). Review the commands below carefully before trusting:",
+  "hooks.settings.globalTrustBanner":
+    "Global hooks.json changed externally (SHA-256: {digest}) and is paused. Review the commands below carefully before trusting:",
   "hooks.settings.trustApprove": "Trust & Enable",
   "hooks.settings.trustRevoke": "Revoke Trust",
   "hooks.settings.trustedBadge": "Trusted",

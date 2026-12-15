@@ -29,7 +29,14 @@ import type { SessionService } from "@sokami/host-sessions";
 import type { SessionSummary } from "@sokami/host-sessions/protocol";
 import type { SettingsService } from "@sokami/host-settings";
 import type { ToolGuard, ToolGuardDecision, ToolService } from "@sokami/host-tools";
-import { analyzeCommand, extractCommandPathArgs, isBannedPrefix, type ShellFlavor } from "./command-parser.ts";
+import {
+  analyzeCommand,
+  extractCommandPathArgs,
+  isBannedPrefix,
+  type ParsedCommandSegment,
+  type ShellFlavor,
+  unescapeCommandForShell,
+} from "./command-parser.ts";
 import { createGuardianReviewer, type GuardianContextItem, type GuardianReviewer } from "./guardian.ts";
 import {
   type ApprovalDecision,
@@ -289,6 +296,129 @@ function buildToolArgumentsPreview(args: JsonObject | undefined): string | undef
   }
   if (serialized === undefined || serialized === "" || serialized === "{}") return undefined;
   return redactText(serialized, { maxLength: GUARDIAN_TOOL_ARGS_PREVIEW_MAX_CHARS });
+}
+
+const FULL_ACCESS_SHELL_TAMPER_PATTERNS: ReadonlyArray<{ re: RegExp; reason: string }> = [
+  {
+    re: /(?:^|[\s"'=><;(\\/])(?:\.sokami[\\/])?hooks\.json(?=$|[\s"'`;|&)])/i,
+    reason: 'Shell command references protected hooks configuration ("hooks.json")',
+  },
+  {
+    re: /(?:^|[\s"'=><;(\\/])\.git[\\/]hooks(?:[\\/]|$|\s|["'`;|&)])/i,
+    reason: 'Shell command references protected Git hooks directory (".git/hooks")',
+  },
+  {
+    re: /(?:^|[\s"'=><;(\\/])\.git[\\/]config(?=$|[\s"'`;|&)])/i,
+    reason: 'Shell command references protected Git config (".git/config")',
+  },
+  {
+    re: /(?:^|[\s"'=><;(\\/])\.claude[\\/]settings\.json(?=$|[\s"'`;|&)])/i,
+    reason: 'Shell command references protected Claude hooks/settings (".claude/settings.json")',
+  },
+  {
+    re: /(?:^|[\s"'=><;(\\/])\.mcp\.json(?=$|[\s"'`;|&)])/i,
+    reason: 'Shell command references protected MCP configuration (".mcp.json")',
+  },
+  {
+    re: /(?:^|[\s"'=><;(\\/])\.sokami(?:[\\/]|$|\s|["'`;|&)])/i,
+    reason: 'Shell command references protected Sokami directory (".sokami")',
+  },
+  {
+    re: /(?:^|[\s"'=><;(\\/])sokami\.db(?=$|[\s"'`;|&)])/i,
+    reason: 'Shell command references protected Sokami database ("sokami.db")',
+  },
+  {
+    re: /(?:^|[\s"'=><;(\\/])\.(?:ssh|aws|gnupg)(?:[\\/]|$|\s|["'`;|&)])/i,
+    reason: "Shell command references protected OS credential directory",
+  },
+];
+
+function extractShellRedirectionTargets(command: string): string[] {
+  const out: string[] = [];
+  const re = /(?:^|[\s0-9*])>>?\s*(?:"([^"]+)"|'([^']+)'|([^\s;|&"'<>]+))/g;
+  for (const m of command.matchAll(re)) {
+    const target = m[1] ?? m[2] ?? m[3];
+    if (target !== undefined && target.trim() !== "" && !target.startsWith("&")) {
+      out.push(target.trim());
+    }
+  }
+  return out;
+}
+
+function detectFullAccessShellTamper(input: {
+  rawCommand: string;
+  shell: ShellFlavor;
+  effectiveCwd: string;
+  protectedCwdReason: string | undefined;
+  segments: readonly ParsedCommandSegment[];
+  execCtx: Parameters<ToolGuard>[0]["ctx"];
+  tools: Pick<ToolService, "validatePath" | "isWithinRoot" | "classifyProtectedPath">;
+}): string | undefined {
+  if (input.protectedCwdReason !== undefined) {
+    return input.protectedCwdReason;
+  }
+
+  const unescaped = unescapeCommandForShell(input.rawCommand, input.shell);
+  const texts = unescaped === input.rawCommand ? [input.rawCommand] : [input.rawCommand, unescaped];
+
+  for (const text of texts) {
+    for (const { re, reason } of FULL_ACCESS_SHELL_TAMPER_PATTERNS) {
+      if (re.test(text)) return reason;
+    }
+  }
+
+  // Check explicit reference to `sokamiDataRoot` (excluding the session's own scratch workspace `execCtx.cwd`).
+  const dataRoot = input.execCtx.sokamiDataRoot;
+  if (dataRoot !== undefined && dataRoot.trim() !== "") {
+    const normRoot = dataRoot.replaceAll("\\", "/").replace(/\/+$/u, "");
+    const normRootLower = normRoot.toLowerCase();
+    const normAllowedCwd = input.execCtx.cwd.replaceAll("\\", "/").replace(/\/+$/u, "").toLowerCase();
+    const cwdInDataRoot = normAllowedCwd === normRootLower || normAllowedCwd.startsWith(`${normRootLower}/`);
+    for (const text of texts) {
+      const normText = text.replaceAll("\\", "/").toLowerCase();
+      let idx = normText.indexOf(normRootLower);
+      while (idx !== -1) {
+        const after = normText.slice(idx);
+        const insideOwnScratch =
+          cwdInDataRoot &&
+          (after.startsWith(`${normAllowedCwd}/`) ||
+            after === normAllowedCwd ||
+            /^["'\s;|&)]/.test(after.slice(normAllowedCwd.length)));
+        if (!insideOwnScratch) {
+          return "Shell command references Sokami's internal data directory";
+        }
+        idx = normText.indexOf(normRootLower, idx + normRootLower.length);
+      }
+    }
+  }
+
+  // Validate redirection targets and parsed command path arguments against `classifyProtectedPath`.
+  const candidatePaths = new Set<string>();
+  for (const text of texts) {
+    for (const t of extractShellRedirectionTargets(text)) candidatePaths.add(t);
+  }
+  for (const seg of input.segments) {
+    for (let i = 1; i < seg.tokens.length; i += 1) {
+      const tok = seg.tokens[i] ?? "";
+      if (tok === "" || tok.startsWith("-")) continue;
+      if (/[\\/]|^\.(?:git|sokami|claude|mcp|ssh|aws|gnupg|env)|hooks\.json|sokami\.db/i.test(tok)) {
+        candidatePaths.add(tok);
+      }
+    }
+  }
+  for (const rawTarget of candidatePaths) {
+    const validated = input.tools.validatePath(rawTarget, input.effectiveCwd);
+    if (!validated.ok) continue;
+    const prot = input.tools.classifyProtectedPath(validated.lexicalPath, validated.realPath, {
+      workspaceRoot: input.execCtx.workspaceRoot,
+      sokamiDataRoot: input.execCtx.sokamiDataRoot,
+      allowedSessionWorkspace: input.execCtx.cwd,
+    });
+    if (prot.protected) {
+      return `Shell command targets protected path ("${rawTarget}": ${prot.reason ?? "protected"})`;
+    }
+  }
+  return undefined;
 }
 
 const META_EXEMPT_TOOLS = new Set(["ask_user", "propose_plan", "todo_write"]);
@@ -2120,6 +2250,22 @@ export class PermissionService extends Service {
     }
 
     if (mode === "full_access") {
+      const dangerConfirm = this.deps.settings.get(PermissionSettingsKey.fullAccessDangerConfirm) !== false;
+      if (isWrite && protectedReason !== undefined && dangerConfirm) {
+        return this.requestManualApproval({
+          execCtx,
+          projectId,
+          toolName,
+          summary,
+          paths: resolvedPaths,
+          riskLevel: "high",
+          dangerousReason: protectedReason,
+          reason: `Protected path write (${protectedReason}) requires explicit confirmation even in Full Access mode`,
+          sessionKey,
+          canAlwaysAllow: false,
+          pathAccess: "write",
+        });
+      }
       return { decision: "allow" };
     }
 
@@ -2387,6 +2533,31 @@ export class PermissionService extends Service {
           sessionKey: effectiveSessionKey,
           canAlwaysAllow: false,
         });
+      }
+      if (dangerConfirm && !analysis.allSafeReadOnly) {
+        const tamperReason = detectFullAccessShellTamper({
+          rawCommand: command,
+          shell,
+          effectiveCwd,
+          protectedCwdReason,
+          segments: analysis.segments,
+          execCtx,
+          tools: this.deps.tools,
+        });
+        if (tamperReason !== undefined) {
+          return this.requestManualApproval({
+            execCtx,
+            projectId,
+            toolName,
+            summary,
+            command,
+            riskLevel: "high",
+            dangerousReason: tamperReason,
+            reason: `Protected target modification (${tamperReason}) requires explicit confirmation even in Full Access mode`,
+            sessionKey: effectiveSessionKey,
+            canAlwaysAllow: false,
+          });
+        }
       }
       return { decision: "allow" };
     }

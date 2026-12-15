@@ -1,6 +1,7 @@
 // Host plugin `tool-shell`: Windows-first shell execution with Win32 Job Object process-tree cleanup and
 // automatic background job promotion. Registers `shell`, `shell_status`, `shell_wait`, `shell_kill` and `shell/*` RPCs.
 
+import { join } from "node:path";
 import type { Context } from "@deepseek-ai/cordis";
 import { type BackgroundJobId, isId, type ParamsOf, type SessionId, SokamiError } from "@sokami/contracts";
 // Type only: brings in injected Host service declarations.
@@ -52,7 +53,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   let notifyJobUpdated = (_job: BackgroundJobInfo): void => {};
   let notifyJobRemoved = (_jobId: BackgroundJobId): void => {};
   let notifyActivity = (): void => {};
-  let sandbox: Pick<SandboxService, "prepareShellExecution" | "getOrCreateSessionTempDir"> | undefined;
+  let sandbox:
+    | Pick<SandboxService, "prepareShellExecution" | "getOrCreateSessionTempDir" | "getOrCreateShellWrapperDir">
+    | undefined;
+  let platformDataDir: string | undefined;
 
   const jobs: ShellJobManager = createShellJobManager({
     now: Date.now,
@@ -65,6 +69,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       notifyActivity();
     },
     getSandbox: () => sandbox,
+    getWrapperDir: () => (platformDataDir !== undefined ? join(platformDataDir, "shell-wrappers") : undefined),
     warn: (message, fields) => ctx.logger.warn(message, fields),
   });
 
@@ -96,6 +101,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     name: "tool-shell-activity",
     inject: ["platform"],
     apply(inner: Context) {
+      platformDataDir = inner.platform.paths().data;
       notifyActivity = () => inner.platform.notifyActivityChanged();
       inner.platform.registerActivityProvider("jobs", () => {
         const active = jobs.list().filter((j) => j.status === "running");
@@ -108,6 +114,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         };
       });
       inner.effect(() => () => {
+        platformDataDir = undefined;
         notifyActivity = () => {};
       });
     },

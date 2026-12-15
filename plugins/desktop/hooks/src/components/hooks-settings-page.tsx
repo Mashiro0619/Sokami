@@ -62,6 +62,7 @@ export interface HooksSettingsProps {
   onSetEnabled(enabled: boolean): Promise<void>;
   onSetCompatClaude(enabled: boolean): Promise<void>;
   onSaveGlobal(rules: HookRule[]): Promise<void>;
+  onTrustGlobal(digest: string): Promise<void>;
   onTrustProject(projectId: ProjectId, source: "project_sokami" | "project_claude", digest: string): Promise<void>;
   onRevokeTrust(projectId: ProjectId, source: "project_sokami" | "project_claude"): Promise<void>;
   onTestRun(rule: HookRule, source: HookSource): Promise<HookRunRecord>;
@@ -77,6 +78,7 @@ export function HooksSettingsPage({
   onSetEnabled,
   onSetCompatClaude,
   onSaveGlobal,
+  onTrustGlobal,
   onTrustProject,
   onRevokeTrust,
   onTestRun,
@@ -554,6 +556,14 @@ export function HooksSettingsPage({
       {/* Global Tab */}
       {tab === "global" ? (
         <div className="flex flex-col gap-4">
+          {globalGroup !== undefined && globalRules.length > 0 && !globalGroup.trusted ? (
+            <TrustBanner
+              message={t("hooks.settings.globalTrustBanner", { digest: globalGroup.digest.slice(0, 12) })}
+              actionLabel={t("hooks.settings.trustApprove")}
+              actionDisabled={!connected}
+              onAction={() => void runAction(() => onTrustGlobal(globalGroup.digest))}
+            />
+          ) : null}
           {adding && !jsonMode ? (
             <SettingGroup title={editingRule !== null ? t("hooks.settings.editRule") : t("hooks.settings.addRule")}>
               <form
@@ -744,7 +754,13 @@ export function HooksSettingsPage({
             <SettingGroup>
               <div className="divide-y divide-border">
                 {globalRules.map((rule, idx) =>
-                  renderRuleRow(rule, idx, "global", true, !connected || testingKey === ruleKeyOf(rule, idx, "global")),
+                  renderRuleRow(
+                    rule,
+                    idx,
+                    "global",
+                    true,
+                    !connected || globalGroup?.trusted === false || testingKey === ruleKeyOf(rule, idx, "global"),
+                  ),
                 )}
               </div>
             </SettingGroup>
