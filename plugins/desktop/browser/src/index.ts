@@ -579,31 +579,6 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     run: () => openPanel(),
   });
 
-  slots.register(
-    {
-      name: "settings.page",
-      key: "browser",
-      order: 42,
-      meta: {
-        title: "browser.settings.title",
-        icon: "Globe",
-        keywords: "browser.settings.keywords",
-      },
-      inject: (): BrowserSettingsInjected => ({
-        sources: {
-          connection: host.connection,
-          toolsEnabled: toolsEnabledSource,
-          autoReveal: autoRevealSource,
-        },
-        onToggleToolsEnabled: deps.onToggleToolsEnabled,
-        onToggleAutoReveal: deps.onToggleAutoReveal,
-        onOpenBrowser: openPanel,
-        onClearData: deps.onClearData,
-      }),
-    },
-    BrowserSettingsPage,
-  );
-
   commands.register({
     id: OPEN_BROWSER_URL_COMMAND,
     title: "browser.command.openUrl",

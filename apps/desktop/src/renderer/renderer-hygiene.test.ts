@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, it } from "node:test";
 
@@ -60,10 +60,40 @@ describe("Renderer bundle, transcript scrolling, and overlay subscription invari
     assert.ok(modeSelector.includes("focusableWhenDisabled"));
 
     const browserEntry = readRepoFile("plugins/desktop/browser/src/index.ts");
-    assert.ok(browserEntry.includes('name: "settings.page"'));
+    const browserSettingsMatches = browserEntry.match(/name:\s*"settings\.page"/gu) ?? [];
+    assert.equal(browserSettingsMatches.length, 1, "browser must register settings.page exactly once");
     assert.ok(browserEntry.includes('key: "browser"'));
 
     const desktopPkg = readRepoFile("apps/desktop/package.json");
     assert.ok(desktopPkg.includes('"electronLanguages"'));
+  });
+
+  it("never registers duplicate slot (name, key) or (name, id) entries across desktop plugins", () => {
+    const desktopDir = resolve(REPO_ROOT, "plugins/desktop");
+    const seen = new Map<string, string>();
+    for (const entry of readdirSync(desktopDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      let source: string;
+      try {
+        source = readRepoFile(`plugins/desktop/${entry.name}/src/index.ts`);
+      } catch {
+        continue;
+      }
+      const pattern = /slots\.register\(\s*\{[\s\S]*?name:\s*"([^"]+)"(?:[\s\S]{0,160}?(?:key|id):\s*"([^"]+)")?/gu;
+      for (const match of source.matchAll(pattern)) {
+        const slotName = match[1];
+        const slotKey = match[2];
+        if (!slotName || !slotKey) continue;
+        const composite = `${slotName}::${slotKey}`;
+        const existing = seen.get(composite);
+        assert.equal(
+          existing,
+          undefined,
+          `Duplicate slot registration ${composite} in ${entry.name} (already registered by ${existing})`,
+        );
+        seen.set(composite, entry.name);
+      }
+    }
+    assert.ok(seen.has("settings.page::browser"), "settings.page::browser must be registered");
   });
 });
