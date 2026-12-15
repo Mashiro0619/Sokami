@@ -43,6 +43,7 @@ import {
   type QueueMode,
   SessionErrorCode,
   type UserAttachment,
+  type UserMessageActor,
 } from "./protocol.ts";
 
 /** Appends one event to the session being written and returns it as saved. */
@@ -144,6 +145,7 @@ export interface SessionStore {
       mode: QueueMode;
       text: string;
       attachments?: UserAttachment[];
+      actor?: UserMessageActor;
       now: number;
       onPersist?: (message: QueuedMessage) => void;
     },
@@ -179,7 +181,7 @@ const SUMMARY_COLUMNS =
   "worktree_id, worktree_path, worktree_branch, worktree_base_branch, worktree_inherited, " +
   "archived_at, pinned, tags_json, executor_json";
 const QUEUE_COLUMNS =
-  "id, session_id, mode, position, text, attachments_json, paused, blocked_reason, created_at, updated_at";
+  "id, session_id, mode, position, text, attachments_json, paused, blocked_reason, actor, created_at, updated_at";
 
 const summaryRow = z.object({
   session_id: z.custom<SessionId>((value) => isId("ses", value)),
@@ -217,6 +219,7 @@ const queueRow = z.object({
   attachments_json: z.string().nullable().optional(),
   paused: z.number().int().optional(),
   blocked_reason: z.string().nullable(),
+  actor: z.enum(["human", "subagent", "schedule", "channel", "system"]).nullable().optional(),
   created_at: z.number(),
   updated_at: z.number(),
 });
@@ -314,6 +317,7 @@ function toQueuedMessage(raw: Record<string, unknown>): QueuedMessage {
     ...(attachments === undefined ? {} : { attachments }),
     ...(row.paused === 1 ? { paused: true } : {}),
     ...(row.blocked_reason !== null ? { blockedReason: row.blocked_reason } : {}),
+    ...(row.actor !== null && row.actor !== undefined ? { actor: row.actor } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -476,7 +480,7 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
     "SELECT COALESCE(MIN(position), 0) AS min_pos FROM sessions_queued_message WHERE session_id = ? AND mode = ?",
   );
   const insertQueue = storage.prepare(
-    "INSERT INTO sessions_queued_message (id, session_id, mode, position, text, attachments_json, paused, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)",
+    "INSERT INTO sessions_queued_message (id, session_id, mode, position, text, attachments_json, paused, actor, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
   );
   const updateQueue = storage.prepare(
     "UPDATE sessions_queued_message SET text = ?, mode = ?, position = ?, updated_at = ? WHERE session_id = ? AND id = ?",
@@ -877,7 +881,17 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
         const attachments =
           input.attachments !== undefined && input.attachments.length > 0 ? input.attachments : undefined;
         const attJson = attachments === undefined ? null : JSON.stringify(attachments);
-        insertQueue.run(id, sessionId, input.mode, position, input.text, attJson, input.now, input.now);
+        insertQueue.run(
+          id,
+          sessionId,
+          input.mode,
+          position,
+          input.text,
+          attJson,
+          input.actor ?? null,
+          input.now,
+          input.now,
+        );
         const message = {
           id,
           sessionId,
@@ -885,6 +899,7 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
           position,
           text: input.text,
           ...(attachments === undefined ? {} : { attachments }),
+          ...(input.actor === undefined ? {} : { actor: input.actor }),
           createdAt: input.now,
           updatedAt: input.now,
         };

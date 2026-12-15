@@ -273,6 +273,7 @@ export function createChannelInbox(ctx: SokamiHostContext, deps: InboxDeps) {
       try {
         const input = {
           text: batch.text,
+          actor: "channel" as const,
           ...(batch.is_group
             ? {
                 extraContexts: [

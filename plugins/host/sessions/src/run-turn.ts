@@ -93,6 +93,7 @@ import {
   type Turn,
   TurnErrorCode,
   type UserAttachment,
+  type UserMessageActor,
   type UserMessageDelivery,
 } from "./protocol.ts";
 import { hasSessionStatsActivity } from "./stats.ts";
@@ -266,6 +267,7 @@ export interface TurnRunner {
           text: string;
           attachments?: UserAttachment[];
           delivery?: UserMessageDelivery;
+          actor?: UserMessageActor;
           extraContexts?: ReadonlyArray<{ source: string; text: string }>;
           onTurnPersist?: (id: TurnId) => void;
           consumeQueued?: QueuedMessage;
@@ -1130,6 +1132,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
           text: string;
           attachments?: UserAttachment[];
           delivery?: UserMessageDelivery;
+          actor?: UserMessageActor;
           extraContexts?: ReadonlyArray<{ source: string; text: string }>;
           onTurnPersist?: (id: TurnId) => void;
           consumeQueued?: QueuedMessage;
@@ -1213,6 +1216,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
         ? input.attachments
         : retriedAttachments(sessionId, activeEvents, input.retryOf);
     const delivery = "text" in input ? input.delivery : undefined;
+    const actor = isSystemTurn ? undefined : "text" in input ? input.actor : retriedActor(activeEvents, input.retryOf);
     const extraContexts: readonly PendingContext[] = isSystemTurn
       ? input.systemContexts
       : "text" in input
@@ -1351,6 +1355,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
                 text,
                 ...(attachments !== undefined && attachments.length > 0 ? { attachments } : {}),
                 ...(delivery === undefined ? {} : { delivery }),
+                ...(actor === undefined ? {} : { actor }),
               },
             });
       if (needDeclare) {
@@ -2090,6 +2095,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
                     ? { attachments: msg.attachments }
                     : {}),
                   delivery: "steer",
+                  ...(msg.actor === undefined ? {} : { actor: msg.actor }),
                 },
               }),
             );
@@ -2842,6 +2848,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
                 text: live.text,
                 ...(live.attachments === undefined ? {} : { attachments: live.attachments }),
                 delivery: "queue",
+                ...(live.actor === undefined ? {} : { actor: live.actor }),
                 consumeQueued: live,
               });
               rpc.notify("session/queueUpdated", { sessionId, messages: store.listQueue(sessionId) });
@@ -3235,6 +3242,13 @@ function retriedAttachments(
 ): UserAttachment[] | undefined {
   for (const event of events) {
     if (event.type === "user.message" && event.turnId === turnId) return event.body.attachments;
+  }
+  return undefined;
+}
+
+function retriedActor(events: readonly SessionEvent[], turnId: TurnId): UserMessageActor | undefined {
+  for (const event of events) {
+    if (event.type === "user.message" && event.turnId === turnId) return event.body.actor;
   }
   return undefined;
 }

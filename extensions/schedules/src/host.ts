@@ -448,7 +448,7 @@ export function mountSchedulesRuntime(ctx: SokamiHostContext, options: Schedules
     );
     timer.unref?.();
     try {
-      const input = { text: job.prompt };
+      const input = { text: job.prompt, actor: "schedule" as const };
       const started =
         ctx.sessions.hasBeforeUserMessageHooks?.() && ctx.sessions.startTurnAsync
           ? await Promise.race([ctx.sessions.startTurnAsync(sessionId, input), completed.promise])

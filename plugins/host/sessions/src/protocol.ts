@@ -41,6 +41,9 @@ export type InterruptReason = "user" | "host_shutdown" | "host_restarted" | "sch
 /** How a user message was delivered into a session. */
 export type UserMessageDelivery = "normal" | "steer" | "queue";
 
+/** Provenance of a `user.message` event; only `"human"` may serve as Guardian `<user-instruction>`. */
+export type UserMessageActor = "human" | "subagent" | "schedule" | "channel" | "system";
+
 /** Queue mode when sending a message while a turn is already running. */
 export type QueueMode = "steer" | "queue";
 
@@ -294,6 +297,8 @@ export interface QueuedMessage {
   paused?: boolean;
   /** Last hook rejection. Editing retains the pause until an explicit retry. */
   blockedReason?: string;
+  /** Provenance recorded when the message was enqueued so drained `user.message` events preserve actor identity. */
+  actor?: UserMessageActor;
   createdAt: number;
   updatedAt: number;
 }

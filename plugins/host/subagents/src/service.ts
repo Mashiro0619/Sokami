@@ -269,6 +269,7 @@ export class SubagentService extends Service {
             this.deps.sessions.startTurn(pid, {
               text: "[Subagent completion]",
               extraContexts: [{ source: "subagent-result", text }],
+              actor: "subagent",
             });
           }
           reasons.delete(pid);
@@ -910,6 +911,7 @@ export class SubagentService extends Service {
           this.deps.sessions.startTurn(child.id, {
             text: parsed.data.task,
             extraContexts: [{ source: "subagent-policy", text: policyLines.join("\n") }],
+            actor: "subagent",
           });
           this.deps.getRpc()?.notifyOrigin("local", "subagents/updated", { parentSessionId: parent.id });
 
@@ -980,7 +982,7 @@ export class SubagentService extends Service {
           const { child } = owned;
           if (this.isSessionRunning(child.id)) {
             const queueMode = parsed.data.mode === "followup" ? "queue" : "steer";
-            this.deps.sessions.enqueueTurn(child.id, { text: parsed.data.message, mode: queueMode });
+            this.deps.sessions.enqueueTurn(child.id, { text: parsed.data.message, mode: queueMode, actor: "subagent" });
             return {
               content: [{ type: "text", text: `Delivered ${queueMode} message to running subagent ${child.id}.` }],
               isError: false,
@@ -995,7 +997,7 @@ export class SubagentService extends Service {
           // Enforce concurrency limits when reactivating a finished subagent.
           const limitErr = checkConcurrencyLimits(execCtx.sessionId);
           if (limitErr !== undefined) return limitErr;
-          this.deps.sessions.startTurn(child.id, { text: parsed.data.message });
+          this.deps.sessions.startTurn(child.id, { text: parsed.data.message, actor: "subagent" });
           this.deps.getRpc()?.notifyOrigin("local", "subagents/updated", { parentSessionId: execCtx.sessionId });
           return {
             content: [{ type: "text", text: `Started follow-up turn on subagent ${child.id}.` }],

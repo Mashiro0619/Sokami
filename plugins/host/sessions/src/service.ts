@@ -76,6 +76,7 @@ import {
   TurnErrorCode,
   type TurnStatus,
   type UserAttachment,
+  type UserMessageActor,
   type UserMessageDelivery,
 } from "./protocol.ts";
 import {
@@ -117,6 +118,7 @@ interface MessageInput {
   text: string;
   attachments?: UserAttachment[];
   extraContexts?: ReadonlyArray<{ source: string; text: string }>;
+  actor?: UserMessageActor;
 }
 
 interface MessageSelection {
@@ -782,17 +784,33 @@ export class SessionService extends Service {
   /**
    * Returns `seq`-cursor-tracked role-tagged context entries for Guardian review (`user-instruction` / `constraint` / `fact`).
    * Uses `event.seq > afterSeq` so long sessions (>24 events) NEVER lose incremental user instructions!
+   * Only genuine human `user.message` entries (`actor === "human"`, or legacy omitted `actor` on root sessions) are
+   * tagged `user-instruction`; delegated subagent/schedule/channel/system messages are always downgraded to `fact`.
+   * Subagent/worker sessions trace `parentSessionId` to the root session on first review (`afterSeq === 0`) so Guardian
+   * evaluates actions against the real human root instruction without advancing past the child session's own seq cursor.
    */
   recentContextForGuardian(
     sessionId: SessionId,
     afterSeq = 0,
   ): Array<{ seq: number; tag: "user-instruction" | "constraint" | "fact"; text: string }> {
+    const isHumanUserMessage = (event: EventOf<"user.message">, sessionKind: "root" | "subagent"): boolean => {
+      if (event.body.actor !== undefined) {
+        return event.body.actor === "human";
+      }
+      // Backward compatibility for legacy on-disk events created before `actor` existed:
+      // only root sessions may treat omitted `actor` as human; subagent sessions always fail closed to `"fact"`.
+      return sessionKind === "root";
+    };
+
+    const summary = this.parts.store.summary(sessionId);
+    const sessionKind: "root" | "subagent" = summary?.kind ?? "root";
     const events = projectActiveEvents(this.parts.store.events(sessionId));
     const items: Array<{ seq: number; tag: "user-instruction" | "constraint" | "fact"; text: string }> = [];
     for (const event of events) {
       if (event.seq <= afterSeq) continue;
       if (event.type === "user.message") {
-        items.push({ seq: event.seq, tag: "user-instruction", text: event.body.text.slice(0, 2000) });
+        const tag = isHumanUserMessage(event, sessionKind) ? "user-instruction" : "fact";
+        items.push({ seq: event.seq, tag, text: event.body.text.slice(0, 2000) });
       } else if (event.type === "context.message") {
         const tag =
           event.body.source === "project-rules" || event.body.source === "permission-mode" ? "constraint" : "fact";
@@ -808,7 +826,48 @@ export class SessionService extends Service {
         }
       }
     }
-    return afterSeq === 0 ? items.slice(-24) : items.slice(-48);
+    const sliced = afterSeq === 0 ? items.slice(-24) : items.slice(-48);
+    if (afterSeq !== 0 || summary?.parentSessionId == null) {
+      return sliced;
+    }
+
+    // Walk up `parentSessionId` chain to locate the top-level root session (with cycle protection).
+    let ancestor: SummaryState | undefined = summary;
+    const visited = new Set<SessionId>([sessionId]);
+    let rootSummary: SummaryState | undefined;
+    for (let depth = 0; depth < 32 && ancestor?.parentSessionId != null; depth++) {
+      const parentId = ancestor.parentSessionId;
+      if (visited.has(parentId)) break;
+      visited.add(parentId);
+      const next = this.parts.store.summary(parentId);
+      if (next === undefined) break;
+      ancestor = next;
+      if (next.kind === "root") {
+        rootSummary = next;
+        if (next.parentSessionId === null) break;
+      }
+    }
+    if (rootSummary === undefined) {
+      return sliced;
+    }
+
+    const existingHumanTexts = new Set(
+      sliced.filter((item) => item.tag === "user-instruction").map((item) => item.text),
+    );
+    const rootHumanItems: Array<{ seq: number; tag: "user-instruction"; text: string }> = [];
+    for (const evt of projectActiveEvents(this.parts.store.events(rootSummary.sessionId))) {
+      if (evt.type !== "user.message") continue;
+      if (!isHumanUserMessage(evt, rootSummary.kind)) continue;
+      const text = evt.body.text.slice(0, 2000);
+      if (existingHumanTexts.has(text)) continue;
+      // Assign `seq: 1` (`session.created` floor) so Guardian's `seq > 0` includes root instructions on initial review
+      // without advancing `lastEventSeq` past any child session event (`seq >= 2`).
+      rootHumanItems.push({ seq: 1, tag: "user-instruction", text });
+    }
+    if (rootHumanItems.length === 0) {
+      return sliced;
+    }
+    return [...rootHumanItems.slice(-8), ...sliced];
   }
 
   /** Protect the first prompt while asynchronous UserPromptSubmit hooks run. */
@@ -834,6 +893,7 @@ export class SessionService extends Service {
     let revision: number | undefined;
     const message = {
       ...input,
+      actor: "human" as const,
       onTurnPersist: (id: TurnId) => {
         tx.acceptTurn(id);
         // A second window may already have edited the draft while a hook was waiting.
@@ -1941,6 +2001,7 @@ export class SessionService extends Service {
       attachments?: UserAttachment[];
       extraContexts?: ReadonlyArray<{ readonly source: string; readonly text: string }>;
       delivery?: UserMessageDelivery;
+      actor?: UserMessageActor;
       onTurnPersist?: (id: TurnId) => void;
       consumeQueued?: QueuedMessage;
     },
@@ -1999,6 +2060,7 @@ export class SessionService extends Service {
             ? { attachments: input.attachments }
             : {}),
           ...(input.delivery === undefined ? {} : { delivery: input.delivery }),
+          ...(input.actor === undefined ? {} : { actor: input.actor }),
         },
       });
       input.onTurnPersist?.(turnId);
@@ -2542,17 +2604,20 @@ export class SessionService extends Service {
       text: string;
       attachments?: UserAttachment[];
       extraContexts?: ReadonlyArray<{ source: string; text: string }>;
+      actor?: UserMessageActor;
     },
   ): TurnId {
     this.assertSessionWritable(sessionId);
     this.assertNotStarting(sessionId);
     const summary = this.parts.store.requireSummary(sessionId);
+    const resolvedActor = input.actor ?? (summary.kind === "subagent" ? "subagent" : undefined);
     if (summary.executor !== null) {
       return this.startExternalTurn(sessionId, {
         text: input.text,
         ...(input.onTurnPersist && { onTurnPersist: input.onTurnPersist }),
         ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
         ...(input.extraContexts === undefined ? {} : { extraContexts: input.extraContexts }),
+        ...(resolvedActor === undefined ? {} : { actor: resolvedActor }),
       });
     }
     return this.parts.runner.start(sessionId, {
@@ -2560,6 +2625,7 @@ export class SessionService extends Service {
       ...(input.onTurnPersist && { onTurnPersist: input.onTurnPersist }),
       ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
       ...(input.extraContexts === undefined ? {} : { extraContexts: input.extraContexts }),
+      ...(resolvedActor === undefined ? {} : { actor: resolvedActor }),
     });
   }
 
@@ -2630,6 +2696,7 @@ export class SessionService extends Service {
       text: string;
       attachments?: UserAttachment[];
       extraContexts?: ReadonlyArray<{ source: string; text: string }>;
+      actor?: UserMessageActor;
     },
     startReplay?: (input: MessageInput) => TurnId,
   ): Promise<TurnId> {
@@ -2668,12 +2735,14 @@ export class SessionService extends Service {
           throw new SokamiError(SessionErrorCode.notFound, "the session does not exist", { details: { sessionId } });
         }
         const collectedContexts = [...(input.extraContexts ?? []), ...evaluated.extraContexts];
+        const resolvedActor = input.actor ?? (liveSummary.kind === "subagent" ? "subagent" : undefined);
         const evaluatedInput = {
           acceptedAt,
           ...(input.onTurnPersist && { onTurnPersist: input.onTurnPersist }),
           text: input.text,
           ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
           ...(collectedContexts.length > 0 ? { extraContexts: collectedContexts } : {}),
+          ...(resolvedActor === undefined ? {} : { actor: resolvedActor }),
         };
         const nextTurnId =
           startReplay !== undefined
@@ -2708,6 +2777,7 @@ export class SessionService extends Service {
       text: string;
       attachments?: UserAttachment[];
       extraContexts?: ReadonlyArray<{ source: string; text: string }>;
+      actor?: UserMessageActor;
     },
   ): Promise<TurnId> {
     return this.runUserTurnAsync(sessionId, input);
@@ -2734,6 +2804,7 @@ export class SessionService extends Service {
             text: live.text,
             ...(live.attachments === undefined ? {} : { attachments: live.attachments }),
             delivery: "queue",
+            ...(live.actor === undefined ? {} : { actor: live.actor }),
             consumeQueued: live,
           });
         } else {
@@ -2741,6 +2812,7 @@ export class SessionService extends Service {
             text: live.text,
             ...(live.attachments === undefined ? {} : { attachments: live.attachments }),
             delivery: "queue",
+            ...(live.actor === undefined ? {} : { actor: live.actor }),
             consumeQueued: live,
           });
         }
@@ -2869,12 +2941,14 @@ export class SessionService extends Service {
                   ...(target.attachments === undefined ? {} : { attachments: target.attachments }),
                   ...(evaluated.extraContexts.length > 0 ? { extraContexts: evaluated.extraContexts } : {}),
                   delivery: "queue",
+                  ...(target.actor === undefined ? {} : { actor: target.actor }),
                   consumeQueued: target,
                 })
               : this.parts.runner.start(sessionId, {
                   text: target.text,
                   ...(target.attachments === undefined ? {} : { attachments: target.attachments }),
                   delivery: "queue",
+                  ...(target.actor === undefined ? {} : { actor: target.actor }),
                   ...(evaluated.extraContexts.length > 0 ? { extraContexts: evaluated.extraContexts } : {}),
                   consumeQueued: target,
                 });
@@ -2987,9 +3061,11 @@ export class SessionService extends Service {
         }
       }
     }
+    const replayActor: UserMessageActor | undefined = edit !== undefined ? "human" : user.body.actor;
     const input: MessageInput = {
       text,
       ...(attachments === undefined ? {} : { attachments }),
+      ...(replayActor === undefined ? {} : { actor: replayActor }),
       extraContexts: extras,
     };
     const lastAttempt = edit === undefined && summary.lastTurn?.id === turnId;
@@ -3286,12 +3362,14 @@ export class SessionService extends Service {
       text: string;
       attachments?: UserAttachment[];
       mode: QueueMode;
+      actor?: UserMessageActor;
       onPersist?: (message: QueuedMessage) => void;
     },
   ): QueuedMessage {
     this.assertSessionWritable(sessionId);
     const { store, runner, models, now, rpc } = this.parts;
     const summary = store.requireSummary(sessionId);
+    const resolvedActor = input.actor ?? (summary.kind === "subagent" ? "subagent" : undefined);
     if (!this.isRunning(sessionId)) {
       throw new SokamiError(TurnErrorCode.notRunning, "cannot enqueue a message when no turn is running", {
         details: { sessionId },
@@ -3315,6 +3393,7 @@ export class SessionService extends Service {
       ...(input.onPersist && { onPersist: input.onPersist }),
       text: input.text,
       ...(attachments !== undefined && attachments.length > 0 ? { attachments } : {}),
+      ...(resolvedActor === undefined ? {} : { actor: resolvedActor }),
       now: now(),
     });
     rpc.notify("session/queueUpdated", { sessionId, messages: store.listQueue(sessionId) });

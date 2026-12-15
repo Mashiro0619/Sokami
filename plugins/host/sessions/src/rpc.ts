@@ -513,7 +513,7 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
         return receipts
           .run("turn/start", params, call.origin, async (tx) => {
             tx.reserve(id);
-            const message = { ...input, onTurnPersist: tx.acceptTurn };
+            const message = { ...input, actor: "human" as const, onTurnPersist: tx.acceptTurn };
             if (sessions.hasBeforeUserMessageHooks()) await sessions.startTurnAsync(id, message);
             else sessions.startTurn(id, message);
           })
@@ -521,9 +521,10 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
             if (!turnId) throw new Error("No accepted turn");
             return { turnId };
           });
+      const humanInput = { ...input, actor: "human" as const };
       return sessions.hasBeforeUserMessageHooks()
-        ? sessions.startTurnAsync(id, input).then((turnId) => ({ turnId }))
-        : { turnId: sessions.startTurn(id, input) };
+        ? sessions.startTurnAsync(id, humanInput).then((turnId) => ({ turnId }))
+        : { turnId: sessions.startTurn(id, humanInput) };
     },
   });
   rpc.method("turn/interrupt", {
@@ -567,7 +568,7 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
         return receipts
           .run("turn/enqueue", params, call.origin, (tx) => {
             tx.reserve(id);
-            sessions.enqueueTurn(id, { ...params, onPersist: tx.acceptMessage });
+            sessions.enqueueTurn(id, { ...params, actor: "human", onPersist: tx.acceptMessage });
           })
           .then(({ messageId, createdAt, position }) => {
             if (!messageId || position === undefined) throw new Error("No accepted queue entry");
@@ -589,6 +590,7 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
           text,
           ...(attachments === undefined ? {} : { attachments }),
           mode,
+          actor: "human",
         }),
       };
     },

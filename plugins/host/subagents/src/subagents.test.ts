@@ -551,7 +551,8 @@ describe("host-subagents", () => {
     const sessionsMap = new Map<SessionId, SessionSummary>();
     const repliesMap = new Map<SessionId, string>();
     const contextMessages: Array<{ sessionId: SessionId; source: string; text: string }> = [];
-    const enqueued: Array<{ sessionId: SessionId; text: string; mode?: string }> = [];
+    const startedTurns: Array<{ sessionId: SessionId; text: string; actor?: string }> = [];
+    const enqueued: Array<{ sessionId: SessionId; text: string; mode?: string; actor?: string }> = [];
     let stopReceipt = await settledStop();
 
     sessionsMap.set(parentId, {
@@ -624,7 +625,12 @@ describe("host-subagents", () => {
           sessionsMap.set(id, next);
           return next;
         },
-        startTurn: (id) => {
+        startTurn: (id, input) => {
+          startedTurns.push({
+            sessionId: id,
+            text: input.text,
+            ...(input.actor === undefined ? {} : { actor: input.actor }),
+          });
           const cur = sessionsMap.get(id);
           const turnId = newId("trn", Date.now() + 700);
           if (cur !== undefined) {
@@ -633,7 +639,12 @@ describe("host-subagents", () => {
           return turnId;
         },
         enqueueTurn: (id, input) => {
-          enqueued.push({ sessionId: id, text: input.text, ...(input.mode === undefined ? {} : { mode: input.mode }) });
+          enqueued.push({
+            sessionId: id,
+            text: input.text,
+            ...(input.mode === undefined ? {} : { mode: input.mode }),
+            ...(input.actor === undefined ? {} : { actor: input.actor }),
+          });
           return { id: "q1" } as never;
         },
         stopExecutionSet: async () => stopReceipt,
@@ -739,7 +750,9 @@ describe("host-subagents", () => {
       assert.equal(sendRes.details?.role, "coder");
       assert.equal(sendRes.details?.mode, "steer");
       assert.equal(sendRes.details?.message, "Add JSON output");
+      assert.equal(startedTurns[0]?.actor, "subagent");
       assert.equal(enqueued.length, 1);
+      assert.equal(enqueued[0]?.actor, "subagent");
 
       // 5. When the still-running child later finishes, mailbox still delivers its receipt because steered wait didn't consume it!
       const childCur = sessionsMap.get(childId);
@@ -767,6 +780,15 @@ describe("host-subagents", () => {
       assert.equal(stopRes.details?.agentSessionId, childId);
       assert.equal(stopRes.details?.role, "coder");
       assert.equal(stopRes.details?.stopped, true);
+
+      // Idle follow-up via send_agent_message MUST also tag actor: "subagent" (F-P0-03).
+      const followupRes = await ctx.tools.execute(
+        "send_agent_message",
+        { agentSessionId: childId, message: "Followup audit", mode: "followup" },
+        baseCtx,
+      );
+      assert.equal(followupRes.isError, false);
+      assert.equal(startedTurns[startedTurns.length - 1]?.actor, "subagent");
     } finally {
       service.dispose();
     }

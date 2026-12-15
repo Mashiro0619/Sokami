@@ -230,6 +230,8 @@ export interface SokamiHostSessionSummary {
   readonly executor?: SokamiExecutorRef | null;
 }
 
+export type SokamiUserMessageActor = "human" | "subagent" | "schedule" | "channel" | "system";
+
 export interface SokamiSessions {
   registerTurnExecutor(executor: SokamiTurnExecutor): () => void;
   getSummary(sessionId: string): SokamiHostSessionSummary | undefined;
@@ -247,6 +249,7 @@ export interface SokamiSessions {
       readonly text: string;
       readonly attachments?: SokamiUserAttachment[];
       readonly extraContexts?: ReadonlyArray<{ readonly source: string; readonly text: string }>;
+      readonly actor?: SokamiUserMessageActor;
     },
   ): string;
   startTurnAsync?(
@@ -255,6 +258,7 @@ export interface SokamiSessions {
       readonly text: string;
       readonly attachments?: SokamiUserAttachment[];
       readonly extraContexts?: ReadonlyArray<{ readonly source: string; readonly text: string }>;
+      readonly actor?: SokamiUserMessageActor;
     },
   ): Promise<string>;
   hasBeforeUserMessageHooks?(): boolean;

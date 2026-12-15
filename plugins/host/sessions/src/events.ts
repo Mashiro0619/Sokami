@@ -36,6 +36,7 @@ import type {
   SessionExecutorRef,
   SessionWorktreeInfo,
   UserAttachment,
+  UserMessageActor,
   UserMessageDelivery,
 } from "./protocol.ts";
 
@@ -144,6 +145,7 @@ export type NewEvent =
         text: string;
         attachments?: UserAttachment[];
         delivery?: UserMessageDelivery;
+        actor?: UserMessageActor;
         missingResourceIds?: ResourceId[];
       };
     }
@@ -691,6 +693,7 @@ const eventSchema: z.ZodType<NewEvent> = z.discriminatedUnion("type", [
       attachments: z.array(userAttachmentSchema).exactOptional(),
       missingResourceIds: z.array(resourceId).nonempty().exactOptional(),
       delivery: z.enum(["normal", "steer", "queue"]).exactOptional(),
+      actor: z.enum(["human", "subagent", "schedule", "channel", "system"]).exactOptional(),
     }),
   }),
   z.strictObject({

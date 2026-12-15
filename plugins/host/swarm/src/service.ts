@@ -2229,7 +2229,7 @@ export class SwarmService extends Service {
         if (this.deps.sessions.startSystemTurn !== undefined) {
           this.deps.sessions.startSystemTurn(sessionId, [{ source: "swarm-board", text }]);
         } else {
-          this.deps.sessions.startTurn(sessionId, { text });
+          this.deps.sessions.startTurn(sessionId, { text, actor: "system" });
         }
         // Delete BEFORE touching DB/emitting so a post-start error never retries an already-started turn!
         finalizeDelivered();

@@ -40,7 +40,7 @@ function createTestHostContext(db: DatabaseSync): {
   emitEvent: (event: string, ...args: unknown[]) => void;
   createdSessions: Array<{ id: string; projectId: string | null; modelId: string }>;
   pinnedModes: Array<{ sessionId: string; mode: string }>;
-  startedTurns: Array<{ sessionId: string; turnId: string; text: string }>;
+  startedTurns: Array<{ sessionId: string; turnId: string; text: string; actor?: string }>;
   approvalResponses: Array<{ approvalId: string; decision: string; origin?: string }>;
   setTranscript: (
     sessionId: string,
@@ -66,7 +66,7 @@ function createTestHostContext(db: DatabaseSync): {
   >();
   const createdSessions: Array<{ id: string; projectId: string | null; modelId: string }> = [];
   const pinnedModes: Array<{ sessionId: string; mode: string }> = [];
-  const startedTurns: Array<{ sessionId: string; turnId: string; text: string }> = [];
+  const startedTurns: Array<{ sessionId: string; turnId: string; text: string; actor?: string }> = [];
   const approvalResponses: Array<{ approvalId: string; decision: string; origin?: string }> = [];
   let seq = 0;
   const workspaceDir = mkdtempSync(join(tmpdir(), "sokami-ch-ws-"));
@@ -156,7 +156,12 @@ function createTestHostContext(db: DatabaseSync): {
       startTurn(sessionId, input) {
         seq += 1;
         const turnId = `trn_test_${seq}`;
-        startedTurns.push({ sessionId, turnId, text: input.text });
+        startedTurns.push({
+          sessionId,
+          turnId,
+          text: input.text,
+          ...(input.actor === undefined ? {} : { actor: input.actor }),
+        });
         return turnId;
       },
       resolveCwd: () => workspaceDir,
@@ -775,6 +780,7 @@ describe("@sokami/ext-channels", () => {
       await new Promise((r) => setTimeout(r, 15));
       assert.equal(env.createdSessions.length, 1);
       assert.equal(env.pinnedModes[0]?.mode, "ask");
+      assert.equal(env.startedTurns[0]?.actor, "channel");
       const boundSessionId = env.createdSessions[0]?.id ?? "";
       const activeTurnId = env.startedTurns[0]?.turnId ?? "";
 

@@ -18,7 +18,7 @@ function createTestHostContext(db: DatabaseSync): {
   emitEvent: (event: string, ...args: unknown[]) => void;
   createdSessions: Array<{ id: string; projectId: string | null; modelId: string }>;
   pinnedModes: Array<{ sessionId: string; mode: string }>;
-  startedTurns: Array<{ sessionId: string; turnId: string; text: string }>;
+  startedTurns: Array<{ sessionId: string; turnId: string; text: string; actor?: string }>;
   setTranscript: (
     sessionId: string,
     entries: Array<{ turnId: string; role: "user" | "assistant"; text: string }>,
@@ -36,7 +36,7 @@ function createTestHostContext(db: DatabaseSync): {
   const listeners = new Map<string, Set<(...args: unknown[]) => unknown>>();
   const createdSessions: Array<{ id: string; projectId: string | null; modelId: string }> = [];
   const pinnedModes: Array<{ sessionId: string; mode: string }> = [];
-  const startedTurns: Array<{ sessionId: string; turnId: string; text: string }> = [];
+  const startedTurns: Array<{ sessionId: string; turnId: string; text: string; actor?: string }> = [];
   const transcripts = new Map<
     string,
     Array<{ turnId: string; role: "user" | "assistant"; text: string; createdAt: number }>
@@ -110,7 +110,12 @@ function createTestHostContext(db: DatabaseSync): {
       startTurn(sessionId, input) {
         seq += 1;
         const turnId = `trn_sched_${seq}`;
-        startedTurns.push({ sessionId, turnId, text: input.text });
+        startedTurns.push({
+          sessionId,
+          turnId,
+          text: input.text,
+          ...(input.actor === undefined ? {} : { actor: input.actor }),
+        });
         return turnId;
       },
       transcript: (sessionId) => transcripts.get(sessionId) ?? [],
@@ -309,6 +314,7 @@ describe("@sokami/ext-schedules", () => {
       runtime.tick();
       runtime.tick();
       assert.equal(env.startedTurns.length, 1);
+      assert.equal(env.startedTurns[0]?.actor, "schedule");
       assert.equal(row()?.next_run_at, Date.parse("2026-12-12T11:00:00Z"));
       assert.equal(
         db.prepare("SELECT scheduled_at FROM ext_schedules__run").get()?.scheduled_at,
@@ -318,6 +324,7 @@ describe("@sokami/ext-schedules", () => {
       clock = Date.parse("2026-12-12T13:25:00Z");
       runtime.tick();
       assert.equal(env.startedTurns.length, 1);
+      assert.equal(env.startedTurns[0]?.actor, "schedule");
       const complete = (i: number) =>
         env.emitEvent("sessions/turnCompleted", { ...env.startedTurns[i], status: "completed" });
       complete(0);
@@ -477,6 +484,7 @@ describe("@sokami/ext-schedules", () => {
       runtime = mountSchedulesRuntime(env.ctx, { now: () => clock });
       runtime.tick();
       assert.equal(env.startedTurns.length, 1);
+      assert.equal(env.startedTurns[0]?.actor, "schedule");
       const row = db.prepare("SELECT status,summary FROM ext_schedules__run").get();
       assert.equal(row?.status, "completed");
       assert.equal(row.summary, "Recovered");

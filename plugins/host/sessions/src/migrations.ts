@@ -16,6 +16,7 @@ import { historyTimeline } from "./migrations/0015-history-timeline.ts";
 import { eventOutline } from "./migrations/0016-event-outline.ts";
 import { executionStop } from "./migrations/0017-execution-stop.ts";
 import { scheduleTimeout } from "./migrations/0018-schedule-timeout.ts";
+import { queueActor } from "./migrations/0019-queue-actor.ts";
 
 export const SESSION_MIGRATIONS = [
   initial,
@@ -36,4 +37,5 @@ export const SESSION_MIGRATIONS = [
   eventOutline,
   executionStop,
   scheduleTimeout,
+  queueActor,
 ] as const;

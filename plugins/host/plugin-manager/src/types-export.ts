@@ -227,6 +227,8 @@ declare module "@sokami/plugin-sdk/host" {
     readonly executor?: SokamiExecutorRef | null;
   }
 
+  export type SokamiUserMessageActor = "human" | "subagent" | "schedule" | "channel" | "system";
+
   export interface SokamiSessions {
     registerTurnExecutor(executor: SokamiTurnExecutor): () => void;
     getSummary(sessionId: string): SokamiHostSessionSummary | undefined;
@@ -244,6 +246,7 @@ declare module "@sokami/plugin-sdk/host" {
         readonly text: string;
         readonly attachments?: SokamiUserAttachment[];
         readonly extraContexts?: ReadonlyArray<{ readonly source: string; readonly text: string }>;
+        readonly actor?: SokamiUserMessageActor;
       },
     ): string;
     startTurnAsync?(
@@ -252,6 +255,7 @@ declare module "@sokami/plugin-sdk/host" {
         readonly text: string;
         readonly attachments?: SokamiUserAttachment[];
         readonly extraContexts?: ReadonlyArray<{ readonly source: string; readonly text: string }>;
+        readonly actor?: SokamiUserMessageActor;
       },
     ): Promise<string>;
     hasBeforeUserMessageHooks?(): boolean;
