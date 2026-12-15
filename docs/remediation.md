@@ -404,11 +404,16 @@
 | Wave 2/3 · C2 | `F-P2-11..20`、`F-P2-23/24/29/31/32` | 路径守卫封堵 `\\.host\`/`\??\`/`\\\`、短选项区分大小写、`text-io` `fsync`、Web Mermaid 链接剥离、绝对路径加载 `wintrust.dll` 与 `realpathSync.native`、Git 嵌套 `patch-id`、Swarm 频道/线程过滤、ACP Diff 预算、`AGENTS` 相对路径基准与嵌入代理对安全截断 | `a8b67e81`、`cf39fd40` | 已修复并验证 |
 | Wave 2/3 · C3 | `F-P2-21/22/27/33..35`、`F-P3-05` | 打包裁剪 `electronLanguages`（`zh-CN`/`en-US`）、Web 浅色 `--sw-danger` 与无边框聚焦环达 WCAG 2.2 AA、`RiskOverlay` 焦点保留、`Git` 全量错误码映射与 `Computer Use` 断连静默、Android Gemini Schema `properties` 保护、Binder 650 KiB 截屏上限、10 分钟有界 WakeLock、MCP `AUTO_REVIEW` 守卫、QR `TRY_HARDER`/`ALSO_INVERTED`、3 处 Kotlin 插值修复、跨端术语统一及 `idx_sessions_list` 复合索引 | `7f26cb22`、`6de0759e` | 已修复并验证 |
 | Wave 3 · C4 | `F-P3-06`、`F-P3-08` | 去除 SVG 沙箱硬编码 `zh-CN`、Windows 大小写无关清除 `ELECTRON_RUN_AS_NODE`、Web Swarm 建队/更新报错会话隔离、Logger 非法时间戳兜底与跨日失败保修剪、Settings `deleteByPrefix` 变更通知、Windows 文件索引大小写前缀匹配、Projects 拒无盘符路径及 `sokami:ide:open` 拦截 CR/LF/BiDi 欺骗字符 | `e993bf5b` | 已修复并验证 |
+| Wave 3 · B1 | `F-P2-36` | 补齐 Day-0 空模型引导可操作 Toast、首模型就绪返回对话 CTA、新增内置浏览器设置页（`browser`）与 `ComputerUseToggle` 渐进披露；随后实境巡检捕获并移除 `browser` 重复注册 `settings.page` 槽位缺陷并加全仓槽位去重回归 | `413ffcaa`、`2e145346` | 已修复并验证 |
+| Wave 3 · B2 | `F-P2-34` | `model.context_overflow` 接入一键 `session/compact` + 新会话动作、MCP 错误横幅内联一键重连，以及 `mcp`/`hooks`/`skills` 非核心插件断连静默 | `3834cfc4` | 已修复并验证 |
+| Wave 3 · B3 | `F-P3-02` | Web 端接入真实图片预览与灯箱缩放（工具输出图 + `resource/readImageDataUrl` 懒加载 40 项 LRU）、一键 `session/fork` 与溢出 `session/compact`、断连抛出规范 `RpcError(CONNECTION_CLOSED)`，并修复桌面 `applyStatsUpdated` 在 `!sub.live` 订阅窗口内丢失问题 | `cbaa7660` | 已修复并验证 |
+| Wave 3 · C1 | `F-P3-04`、`F-P2-16`、`F-P3-03` | 以锁定版本 `yauzl@3.4.0` 替换 485 行手写 ZIP 解析器、补齐向上至 `.git` 根的 Monorepo 技能发现、新增 Hooks `command_windows` 覆写与无 `!` 破坏的 Windows 变量展开、并将 Guardian 多轮重试约束在单次总墙钟超时预算内 | `ff5ac8f6` | 已修复并验证 |
+| Wave 3 · C2 | `F-P2-21` | 为剩余 10 个零测试桌面插件（`artifacts`、`computer-use`、`context`、`hooks`、`mcp`、`memory`、`notifications`、`remote`、`skills`、`swarm`）补齐状态机、安全边界与双语契约单测，实现 37/37 桌面插件全覆盖 | `4e746f9a` | 已修复并验证 |
 
 ### 中长期演进与跨平台/发布边界
 
 以下事项属于产品长期路线图、外部发布签名设施或需物理真机环境验收的范围，明确留待后续独立立项，不在本轮代码收口中强行引入变更：
 
-- **协议与生态演进（`F-P2-16` / `F-P3-02` / `F-P3-03` / `F-P3-04`）**：OpenAI Responses WebSocket 持久连接、PTC/Code Mode、MCP Elicitation/Sampling、Web PWA 多 Host 切换与离线图片预览、`skills/src/zip.ts` 替换及 `F-P2-36` Day-0 自动探测引导；另 `remote/src/service.ts` 在 `serveWeb: false` 时保留 `/sandbox/artifact.html` 系反代同源部署的既有契约（见 `remote.test.ts:543`），予以保留。
+- **协议与生态演进**：OpenAI Responses WebSocket 持久连接、PTC/Code Mode、MCP Elicitation/Sampling、Web PWA 多 Host 切换与离线缓存；另 `remote/src/service.ts` 在 `serveWeb: false` 时保留 `/sandbox/artifact.html` 系反代同源部署的既有契约（见 `remote.test.ts:543`），予以保留。
 - **发布签名与多架构构建（`F-P2-21` / `F-P2-29`）**：Windows Authenticode / macOS 公证、ARM64 构建矩阵、SLSA Provenance 及 `.blockmap` 差分下载。
-- **跨平台真机与大型组件测试债（`F-P2-21` / `F-P2-22` / `F-P2-31`）**：桌面全量 `.test.tsx` 渲染测试、物理 Android 设备（Shizuku / 无线调试 / 相机 / OEM 保活）与 POSIX/macOS 真机实测。
+- **跨平台真机与大型渲染测试债（`F-P2-21` / `F-P2-22` / `F-P2-31`）**：桌面全量 `.test.tsx` DOM 交互渲染测试、物理 Android 设备（Shizuku / 无线调试 / 相机 / OEM 保活）与 POSIX/macOS 真机实测。

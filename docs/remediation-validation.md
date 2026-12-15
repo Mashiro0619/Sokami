@@ -640,3 +640,37 @@ Windows 安装包、便携版与解包主程序均未签名。安装包名称、
 | `apps/web/dist/assets/index-5lZo0yjM.js` | 849,506 | `2026-12-15 00:21:35` | `baf2a2a05d9f7efb577c4ef45416cf52155632e00eb205da0f170bc93a5489df` |
 
 将新打出的 `win-unpacked` 复制至 F 盘独立隔离目录实测启动与关闭：36 个 Host 插件全部就绪（`bootMs = 1,362 ms`），向主窗口发送 `WM_CLOSE` 后 `412 ms` 正常退出（`exit code = 0`，无残留进程）。Windows 产物未配置正式代码签名证书；干净 Windows 虚拟机安装/升级/卸载、macOS/Linux 真机、实体 Android 手机与公网 IM/MCP 仍保留在开放项。
+
+## 2026-12-16 全仓审计收口实境验收与最新产物
+
+应用代码基线推进至 `2e145346`（在 Wave 0–3 之上补齐 B1–B3、C1–C2 及实境巡检捕获的 `browser` 槽位重复注册修复）。本机全仓回归全部通过：`pnpm typecheck` 通过、`pnpm lint`（1,250 文件 + 边界校验）0 错、`pnpm test` **1,843 通过 / 0 失败 / 1 跳过（POSIX 专属）**、`apps/desktop/src/main/main.test.ts` **67/67 通过**、Android 六模块 Gradle 单测与 `:app:assembleDebug` 成功、`generate-licenses.ts --strict`（490 项）通过。
+
+### 三协议真实 API 实境验收（隔离 Headless Host）
+
+在 F 盘独立目录以真实无界面 Host（36 个 Host 插件、AES-256-GCM 密钥文件加密启用）对接真实端点 `deepseek-v4.1-flash`（全程 42 s，不落盘明文密钥，跳过 Gemini），全部断言通过且 `host-2026-12-16.log` 录得 **0 ERROR / 0 WARN**：
+
+- **`openai-completions`（`9,216 ms`）**：多步真实工具链 `read` → `write` 读取 `seed.txt` 并精确写出目标令牌至 `out-completions.txt`（`status = completed`）。
+- **`openai-responses`（`17,219 ms`）**：首轮 `read` 工具读盘并记忆代号 `ALPHA-7749`，随后触发真实 LLM `session/compact`，压缩后次轮问答同时准确召回原始文件令牌与记忆代号（`retainedToken = true`、`retainedCodename = true`）。
+- **`anthropic-messages`（`14,121 ms`）**：多步工具链写出 `out-anthropic.txt` 后执行 `session/fork` 生成独立子会话；在长文生成途中调用 `turn/interrupt` 精确收敛至 `interrupted`（`interruptReason = "user"`），随后发起恢复轮次正常 `completed`。
+- **关闭与 SQLite 重启恢复**：Host 正常 `shutdown`（`completed`）后原地冷启第二个 Host 实例，成功恢复全部 `4` 条持久化会话与 `1` 条上下文压缩检查点。
+
+### 新版打包 `Sokami.exe` 实境 CDP 巡检
+
+对 `2e145346` 重新打包产出的 `apps/desktop/release/win-unpacked/Sokami.exe` 以 `SOKAMI_TEST_ROOT` 隔离启动并连接 CDP 核验（首次巡检直接暴露了 `413ffcaa` 遗留的 `settings.page::browser` 重复注册导致 `browser` 插件启动失败，经 `2e145346` 根治并增补全仓槽位去重单测后复测全绿）：
+
+- **Day-0 与渐进披露**：默认 `1279×800` 深色 `zh-CN` 首屏 `overflowX = 0`，`composer-computer-use-toggle` 按 B1 规则不渲染（`cuTogglePresent = false`）。
+- **内置浏览器设置页**：`Ctrl+,` 打开设置，`内置浏览器` 导航存在且可切入，2 个开关正常渲染，`overflowX = 0`。
+- **`RiskOverlay` 焦点回归（`F-P2-35`）**：切换权限模式至 `自动审查` 弹出 `[role="alertdialog"]` 后点击取消，焦点稳定回到触发按钮（`activeTag = "BUTTON"`，`droppedToBody = false`）。
+- **最小视口与退出清理**：`720×480` 深浅双主题 `overflowX = 0`；全程 `consoleErrors = []`、`pageExceptions = []`；`window.close()` 干净退出（`exitCode = 0`，`0` 残留 `Sokami.exe`）；`host` 与 `main` 两份运行日志均录得 **0 ERROR / 0 WARN**。
+
+### 最新本地构建产物（`2e145346`）
+
+| 产物 | 字节 | SHA-256 |
+|---|---:|---|
+| `Sokami-Setup-0.1.0.exe` | 133,072,906 | `04ccfabfd171a3be8a119e73866697dbae491a95d5fdad4d7459a0920ce71623` |
+| `Sokami-0.1.0-Portable.exe` | 119,383,386 | `ea2e08d94a0c7e6459e7ecf5d8196286fd3dc6cc41e272d3a9304d149d441001` |
+| `Sokami-0.1.0-win.zip` | 167,582,374 | `1e877f65bac60ce0b82719e6ea6872af7b4af5081e2ca6870b02139697b244d1` |
+| `latest.yml` | 341 | `196dda17ddd4b77db13ca2a0edd5f7c70c4d0cac93b2085240ed7d2cf32d7a44` |
+| `app-debug.apk` | 67,085,782 | `135c41b219e30bb3380f60d9bc61a0860af09c14d69e64896a5a07611ccb25c9` |
+
+注：本机 `adb devices` 当前无连接实体 Android 设备；实体 Android 机、受限满盘测试卷、干净 Windows VM 安装向导及正式代码签名仍保留在物理/发布边界。
