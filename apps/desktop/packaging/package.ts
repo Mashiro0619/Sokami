@@ -102,22 +102,56 @@ const BLANK_SIGNING_ENV_KEYS = [
   "WIN_CSC_KEY_PASSWORD",
 ] as const;
 
-export function cleanPackagingEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const cleanEnv: NodeJS.ProcessEnv = { ...baseEnv };
-  delete cleanEnv.ELECTRON_RUN_AS_NODE;
-  // The detached manifest key belongs only to the final signing step.
-  delete cleanEnv.SOKAMI_UPDATE_ED25519_PRIVATE_KEY;
-  delete cleanEnv.npm_execpath;
-  delete cleanEnv.npm_config_user_agent;
+const BUILD_STRIPPED_SIGNING_ENV_KEYS = [
+  ...BLANK_SIGNING_ENV_KEYS,
+  "CSC_NAME",
+  "APPLE_API_KEY",
+  "APPLE_API_KEY_ID",
+  "APPLE_API_ISSUER",
+  "APPLE_ID",
+  "APPLE_APP_SPECIFIC_PASSWORD",
+  "APPLE_TEAM_ID",
+] as const;
+
+/**
+ * Environment passed ONLY to the final `electron-builder` invocation:
+ * preserves real code-signing secrets (`CSC_*` / `WIN_CSC_*` / `APPLE_*`) while stripping blank secret
+ * placeholders (GitHub Actions unset secrets expand to `""`, which makes macOS `app-builder-lib` throw
+ * `InvalidConfigurationError`) and always isolating `SOKAMI_UPDATE_ED25519_PRIVATE_KEY`.
+ */
+export function signingBuilderEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...baseEnv };
+  delete env.ELECTRON_RUN_AS_NODE;
+  // The detached manifest key belongs only to the final in-process `writeLatestYml()` step.
+  delete env.SOKAMI_UPDATE_ED25519_PRIVATE_KEY;
+  delete env.npm_execpath;
+  delete env.npm_config_user_agent;
   // GitHub Actions expands unset secrets to `""`. On macOS, app-builder-lib checks `cscLink == null` rather than
   // `cscLink === ""`, turning an empty `CSC_LINK` into `projectDir` and throwing `InvalidConfigurationError`.
   for (const key of BLANK_SIGNING_ENV_KEYS) {
-    if (cleanEnv[key] !== undefined && cleanEnv[key].trim() === "") {
-      delete cleanEnv[key];
+    if (env[key] !== undefined && env[key].trim() === "") {
+      delete env[key];
     }
   }
-  return cleanEnv;
+  return env;
 }
+
+/**
+ * Environment passed to build/compile/probe child processes (`vite`, `electron-vite`, `csc.exe`,
+ * `sokami-win-sandbox.exe --probe`, `generate-licenses.ts`): strips ALL code-signing secrets and
+ * `SOKAMI_UPDATE_ED25519_PRIVATE_KEY` while preserving public `SOKAMI_UPDATE_*` / `SOKAMI_RELEASE_PAGE_URL`
+ * build-time defines consumed by `apps/desktop/electron.vite.config.ts`.
+ */
+export function cleanBuildEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env = signingBuilderEnv(baseEnv);
+  for (const key of BUILD_STRIPPED_SIGNING_ENV_KEYS) {
+    delete env[key];
+  }
+  return env;
+}
+
+/** @deprecated Use `signingBuilderEnv` (for `electron-builder`) or `cleanBuildEnv` (for build/probe children). */
+export const cleanPackagingEnv = signingBuilderEnv;
 
 function assertElectronDistReady(target: PackageTarget): void {
   const electronBin = electronBinaryPath(repoRoot, target);
@@ -379,14 +413,15 @@ export async function packageDesktop(target: PackageTarget, arch?: PackageArch):
       throw new Error("SOKAMI_UPDATE_PUBLIC_KEY and SOKAMI_UPDATE_ED25519_PRIVATE_KEY must be configured together");
     }
   }
-  const cleanEnv = cleanPackagingEnv(process.env);
+  const buildEnv = cleanBuildEnv(process.env);
+  const builderEnv = signingBuilderEnv(process.env);
 
   assertElectronDistReady(target);
   if (target === "win") assertReleaseNotInUse();
 
-  await runStep("vite", ["build"], cleanEnv, join(repoRoot, "apps", "web"));
-  await runStep("electron-vite", ["build"], cleanEnv);
-  await prepareSandboxResources(target, cleanEnv);
+  await runStep("vite", ["build"], buildEnv, join(repoRoot, "apps", "web"));
+  await runStep("electron-vite", ["build"], buildEnv);
+  await prepareSandboxResources(target, buildEnv);
 
   // Generate and strictly validate third-party open-source license manifest into out/renderer/licenses.json
   // right after `electron-vite build` and before `electron-builder` packs app.asar.
@@ -403,7 +438,7 @@ export async function packageDesktop(target: PackageTarget, arch?: PackageArch):
         "--arch",
         resolvedArch,
       ],
-      { cwd: repoRoot, env: cleanEnv, stdio: "inherit" },
+      { cwd: repoRoot, env: buildEnv, stdio: "inherit" },
     );
     gen.once("error", reject);
     gen.once("exit", (code) => {
@@ -413,7 +448,7 @@ export async function packageDesktop(target: PackageTarget, arch?: PackageArch):
   });
 
   if (target === "win") assertReleaseNotInUse();
-  await runStep("electron-builder", buildElectronBuilderArgs(target, resolvedArch), cleanEnv);
+  await runStep("electron-builder", buildElectronBuilderArgs(target, resolvedArch), builderEnv);
   if (target === "win") await writeLatestYml();
 }
 
