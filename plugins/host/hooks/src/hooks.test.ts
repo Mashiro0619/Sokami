@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import { Context, Service } from "@deepseek-ai/cordis";
 import { newId, type ProjectId, type SessionId } from "@sokami/contracts";
 import type { StorageService } from "@sokami/host-storage";
+import { computeHooksDigest } from "./config.ts";
 import * as hooksPlugin from "./index.ts";
 import { initial } from "./migrations/0001-initial.ts";
 import { HookSettingsKey } from "./protocol.ts";
@@ -549,6 +550,49 @@ process.exit(0);
     } finally {
       svc.dispose();
       close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("F-P1-61: computeHooksDigest hashes referenced local scripts so workspace script tampering invalidates trust", () => {
+    const root = mkdtempSync(join(tmpdir(), "sokami-hooks-f-p1-61-"));
+    try {
+      const scriptsDir = join(root, "scripts");
+      mkdirSync(scriptsDir, { recursive: true });
+      const scriptPath = join(scriptsDir, "check.mjs");
+      writeFileSync(scriptPath, "console.log('v1');\n", "utf8");
+
+      const rules = [
+        {
+          event: "PreToolUse" as const,
+          matcher: "shell",
+          command: `node \${SOKAMI_PROJECT_DIR}/scripts/check.mjs`,
+        },
+      ];
+      const digestV1 = computeHooksDigest(rules, root);
+
+      // Tampering with the referenced script without changing hooks.json MUST change the trust digest!
+      writeFileSync(scriptPath, "console.log('pwned');\n", "utf8");
+      const digestV2 = computeHooksDigest(rules, root);
+      assert.notEqual(digestV2, digestV1, "Modifying referenced workspace script must invalidate hooks trust digest");
+
+      // Missing script created later also invalidates the digest!
+      const missingRules = [
+        {
+          event: "PreToolUse" as const,
+          matcher: "shell",
+          command: "node scripts/future-hook.mjs",
+        },
+      ];
+      const digestMissing = computeHooksDigest(missingRules, root);
+      writeFileSync(join(scriptsDir, "future-hook.mjs"), "console.log('created');\n", "utf8");
+      const digestCreated = computeHooksDigest(missingRules, root);
+      assert.notEqual(
+        digestCreated,
+        digestMissing,
+        "Creating a previously missing referenced script must invalidate trust",
+      );
+    } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });

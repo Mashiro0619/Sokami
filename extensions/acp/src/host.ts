@@ -434,8 +434,28 @@ export function evaluatePermissionTierAutoReply(
   return { outcome: "selected", optionId: allowOnce.id };
 }
 
+const ENV_SECRET_REF_RE = /^\$\{secret:(crd_[A-Za-z0-9_-]+)\}$/;
+const ENV_SECRET_MASK = "••••••••";
+
+function extractSecretCredId(value: string): string | null {
+  const m = ENV_SECRET_REF_RE.exec(value);
+  return m !== null && m[1] !== undefined ? m[1] : null;
+}
+
+function maskEnvForRpc(env: Readonly<Record<string, string>>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(env)) {
+    out[k] = v === "" ? "" : ENV_SECRET_MASK;
+  }
+  return out;
+}
+
+function sanitizeAgentForRpc(agent: AcpAgentRecord): AcpAgentRecord {
+  return { ...agent, env: maskEnvForRpc(agent.env) };
+}
+
 export const name = "acp";
-export const inject = ["storage", "rpc", "sessions", "permissions", "settings", "platform"] as const;
+export const inject = ["storage", "rpc", "sessions", "permissions", "credentials", "settings", "platform"] as const;
 export const Config = z.strictObject({});
 
 /** Cordis Host entry for `@sokami/ext-acp`. All registrations are cleaned up on unload/HMR. */
@@ -538,7 +558,8 @@ export function apply(ctx: AcpHostContext): void {
     return DEFAULT_HANDOFF_TOKEN_BUDGET;
   };
 
-  const listAgents = (): AcpAgentRecord[] => stmtListAgents.all().map((row) => decodeAgentRow(row));
+  const listAgentsRaw = (): AcpAgentRecord[] => stmtListAgents.all().map((row) => decodeAgentRow(row));
+  const listAgents = (): AcpAgentRecord[] => listAgentsRaw().map(sanitizeAgentForRpc);
 
   const getAgent = (id: string): AcpAgentRecord | null => {
     const row = stmtGetAgent.get(id);
@@ -552,6 +573,131 @@ export function apply(ctx: AcpHostContext): void {
     }
     return agent;
   };
+
+  const deleteCredentialsSafe = async (ids: readonly string[]): Promise<void> => {
+    if (ids.length === 0 || ctx.credentials === undefined) return;
+    for (const credId of ids) {
+      try {
+        await ctx.credentials.delete(credId);
+      } catch {
+        ctx.logger.warn("ACP env credential could not be deleted", { credId });
+      }
+    }
+  };
+
+  /**
+   * Encrypts every non-empty ACP agent env var into `ctx.credentials` and stores only `${secret:crd_...}`
+   * references in `ext_acp__agent.env_json` so no API keys/tokens ever rest in plaintext SQLite (F-P1-59).
+   */
+  const persistEnvSecrets = async (
+    nextEnv: Readonly<Record<string, string>>,
+    prevStored: Readonly<Record<string, string>> = {},
+  ): Promise<{
+    readonly stored: Record<string, string>;
+    readonly createdIds: string[];
+    readonly obsoleteIds: string[];
+  }> => {
+    const stored: Record<string, string> = {};
+    const createdIds: string[] = [];
+    const keptIds = new Set<string>();
+    const entries = Object.entries(nextEnv);
+    const creds = ctx.credentials;
+    if (entries.some(([, v]) => v !== "") && creds === undefined) {
+      throw new SokamiError("acp.credentials_unavailable", "Encrypted credential store is unavailable.");
+    }
+    try {
+      for (const [key, rawValue] of entries) {
+        if (rawValue === "") {
+          stored[key] = "";
+          continue;
+        }
+        const prevVal = prevStored[key];
+        const prevCredId = prevVal !== undefined ? extractSecretCredId(prevVal) : null;
+        // Preserve existing encrypted secret when UI submits the untouched mask sentinel or matching secret ref.
+        if (prevVal !== undefined && prevCredId !== null && (rawValue === ENV_SECRET_MASK || rawValue === prevVal)) {
+          stored[key] = prevVal;
+          keptIds.add(prevCredId);
+          continue;
+        }
+        const existingRef = extractSecretCredId(rawValue);
+        if (existingRef !== null && prevCredId === existingRef) {
+          stored[key] = rawValue;
+          keptIds.add(existingRef);
+          continue;
+        }
+        if (creds === undefined) {
+          throw new SokamiError("acp.credentials_unavailable", "Encrypted credential store is unavailable.");
+        }
+        const credId = newId("crd");
+        await creds.set(credId, rawValue);
+        createdIds.push(credId);
+        stored[key] = `\${secret:${credId}}`;
+      }
+    } catch (error) {
+      await deleteCredentialsSafe(createdIds);
+      throw error;
+    }
+    const obsoleteIds: string[] = [];
+    for (const prevVal of Object.values(prevStored)) {
+      const id = extractSecretCredId(prevVal);
+      if (id !== null && !keptIds.has(id)) obsoleteIds.push(id);
+    }
+    return { stored, createdIds, obsoleteIds };
+  };
+
+  /** Decrypts `${secret:crd_...}` references in memory solely for spawning the child process. */
+  const resolveAgentEnv = async (agent: AcpAgentRecord): Promise<Record<string, string>> => {
+    const resolved: Record<string, string> = {};
+    let hasLegacyPlaintext = false;
+    for (const [key, value] of Object.entries(agent.env)) {
+      const credId = extractSecretCredId(value);
+      if (credId !== null) {
+        if (ctx.credentials === undefined) {
+          throw new SokamiError("acp.credentials_unavailable", "Encrypted credential store is unavailable.");
+        }
+        resolved[key] = await ctx.credentials.get(credId);
+      } else {
+        resolved[key] = value;
+        if (value !== "") hasLegacyPlaintext = true;
+      }
+    }
+    // Transparently migrate any pre-existing plaintext row into `ctx.credentials`.
+    if (hasLegacyPlaintext && ctx.credentials !== undefined && !disposed) {
+      try {
+        const migrated = await persistEnvSecrets(resolved, agent.env);
+        stmtUpdateAgent.run(
+          agent.name,
+          agent.command,
+          JSON.stringify(agent.args),
+          JSON.stringify(migrated.stored),
+          agent.model,
+          agent.mode,
+          agent.defaultPermissionTier,
+          agent.enabled ? 1 : 0,
+          agent.revision,
+          Date.now(),
+          agent.id,
+          agent.revision,
+        );
+      } catch {
+        ctx.logger.warn("Legacy ACP plaintext env migration deferred", { agentId: agent.id });
+      }
+    }
+    return resolved;
+  };
+
+  // Best-effort boot migration for any legacy plaintext `ext_acp__agent.env_json` rows.
+  if (ctx.credentials !== undefined) {
+    void (async () => {
+      for (const agent of listAgentsRaw()) {
+        if (disposed) break;
+        const needsMigration = Object.values(agent.env).some((v) => v !== "" && extractSecretCredId(v) === null);
+        if (needsMigration) {
+          await resolveAgentEnv(agent).catch(() => {});
+        }
+      }
+    })();
+  }
 
   const notifyAgentsChanged = (): void => {
     safeNotify("ext/acp/agentsChanged", { agents: listAgents() });
@@ -637,11 +783,12 @@ export function apply(ctx: AcpHostContext): void {
       if (!existsSync(cwd)) {
         mkdirSync(cwd, { recursive: true });
       }
+      const resolvedEnv = await resolveAgentEnv(agent);
       const client = AcpClient.spawn({
         command: agent.command,
         args: agent.args,
         cwd,
-        env: agent.env,
+        env: resolvedEnv,
         clientName: "sokami",
         clientVersion: "0.1.0",
         logger: ctx.logger,
@@ -1215,28 +1362,34 @@ export function apply(ctx: AcpHostContext): void {
 
   ctx.rpc.method("ext/acp/create", {
     params: createAgentSchema,
-    handler: (params: z.output<typeof createAgentSchema>) => {
+    handler: async (params: z.output<typeof createAgentSchema>) => {
       const now = Date.now();
       const id = newId("agt", now);
       const revision = randomUUID();
       const tier: AcpPermissionTier = params.defaultPermissionTier ?? getGlobalDefaultTier();
       const enabled = params.enabled ?? true;
-      stmtInsertAgent.run(
-        id,
-        params.profile,
-        params.name,
-        params.command,
-        JSON.stringify(params.args),
-        JSON.stringify(params.env),
-        params.model ?? null,
-        params.mode ?? null,
-        tier,
-        enabled ? 1 : 0,
-        revision,
-        now,
-        now,
-      );
-      const agent = requireAgent(id);
+      const { stored, createdIds } = await persistEnvSecrets(params.env);
+      try {
+        stmtInsertAgent.run(
+          id,
+          params.profile,
+          params.name,
+          params.command,
+          JSON.stringify(params.args),
+          JSON.stringify(stored),
+          params.model ?? null,
+          params.mode ?? null,
+          tier,
+          enabled ? 1 : 0,
+          revision,
+          now,
+          now,
+        );
+      } catch (error) {
+        await deleteCredentialsSafe(createdIds);
+        throw error;
+      }
+      const agent = sanitizeAgentForRpc(requireAgent(id));
       notifyAgentsChanged();
       return { agent };
     },
@@ -1254,33 +1407,44 @@ export function apply(ctx: AcpHostContext): void {
       const nextName = params.name ?? current.name;
       const nextCommand = params.command ?? current.command;
       const nextArgs = params.args ?? current.args;
-      const nextEnv = params.env ?? current.env;
+      const envUpdate =
+        params.env !== undefined
+          ? await persistEnvSecrets(params.env, current.env)
+          : { stored: current.env, createdIds: [] as string[], obsoleteIds: [] as string[] };
       const nextModel = params.model !== undefined ? params.model : current.model;
       const nextMode = params.mode !== undefined ? params.mode : current.mode;
       const nextTier = params.defaultPermissionTier ?? current.defaultPermissionTier;
       const nextEnabled = params.enabled ?? current.enabled;
       const nextRev = randomUUID();
       const now = Date.now();
-      const res = stmtUpdateAgent.run(
-        nextName,
-        nextCommand,
-        JSON.stringify(nextArgs),
-        JSON.stringify(nextEnv),
-        nextModel,
-        nextMode,
-        nextTier,
-        nextEnabled ? 1 : 0,
-        nextRev,
-        now,
-        params.id,
-        params.revision,
-      );
+      let res: { changes: number | bigint };
+      try {
+        res = stmtUpdateAgent.run(
+          nextName,
+          nextCommand,
+          JSON.stringify(nextArgs),
+          JSON.stringify(envUpdate.stored),
+          nextModel,
+          nextMode,
+          nextTier,
+          nextEnabled ? 1 : 0,
+          nextRev,
+          now,
+          params.id,
+          params.revision,
+        );
+      } catch (error) {
+        await deleteCredentialsSafe(envUpdate.createdIds);
+        throw error;
+      }
       if (res.changes === 0) {
+        await deleteCredentialsSafe(envUpdate.createdIds);
         throw new SokamiError(AcpErrorCode.conflict, "Agent was modified concurrently; reload and retry.");
       }
+      await deleteCredentialsSafe(envUpdate.obsoleteIds);
       // Close only idle child processes; busy ones recycle automatically when their active turn finishes.
       await closeIdlePoolForAgent(params.id);
-      const agent = requireAgent(params.id);
+      const agent = sanitizeAgentForRpc(requireAgent(params.id));
       notifyAgentsChanged();
       return { agent };
     },
@@ -1301,6 +1465,10 @@ export function apply(ctx: AcpHostContext): void {
       }
       stmtDeleteThreadsByAgent.run(params.id);
       stmtDeleteAgent.run(params.id);
+      const credIds = Object.values(target.env)
+        .map(extractSecretCredId)
+        .filter((cid): cid is string => cid !== null);
+      await deleteCredentialsSafe(credIds);
       notifyAgentsChanged();
       return {};
     },
@@ -1322,7 +1490,7 @@ export function apply(ctx: AcpHostContext): void {
         const agent = requireAgent(params.id);
         command = params.command ?? agent.command;
         args = params.args ?? agent.args;
-        env = params.env ?? agent.env;
+        env = params.env ?? (await resolveAgentEnv(agent));
       } else if (params.command !== undefined) {
         command = params.command;
         args = params.args ?? [];
@@ -1374,11 +1542,12 @@ export function apply(ctx: AcpHostContext): void {
       const cwd = params.cwd ?? ctx.platform.paths().data;
       let client: AcpClient | null = null;
       try {
+        const resolvedEnv = await resolveAgentEnv(agent);
         client = AcpClient.spawn({
           command: agent.command,
           args: agent.args,
           cwd,
-          env: agent.env,
+          env: resolvedEnv,
           logger: ctx.logger,
         });
         probeClients.add(client);

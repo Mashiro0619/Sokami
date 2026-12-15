@@ -2,9 +2,9 @@
 // canonical SHA-256 trust digest computation, matcher evaluation, and project-dir variable substitution.
 
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { atomicWriteUtf8Sync } from "@sokami/text-io";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
+import { atomicWriteUtf8Sync, isWithinPath } from "@sokami/text-io";
 import { HOOK_EVENTS, type HookEventName, type HookRule } from "./protocol.ts";
 
 const VALID_EVENT_SET = new Set<string>(HOOK_EVENTS);
@@ -114,19 +114,127 @@ export function writeGlobalHooksFile(filePath: string, rules: readonly HookRule[
   return normalized;
 }
 
-/** Computes a deterministic SHA-256 digest over all hook rules in a project file (used for Trust-by-Digest). */
-export function computeHooksDigest(rules: readonly HookRule[]): string {
-  const canonical = JSON.stringify(
-    rules.map((r) => ({
-      event: r.event,
-      matcher: r.matcher ?? null,
-      command: r.command,
-      timeoutSec: r.timeoutSec ?? null,
-      async: r.async === true,
-      failClosed: r.failClosed === true,
-      enabled: r.enabled !== false,
-    })),
-  );
+const MAX_HOOK_SCRIPT_HASH_FILES = 32;
+const MAX_HOOK_SCRIPT_HASH_BYTES = 2 * 1024 * 1024;
+const SCRIPT_TOKEN_EXT_RE = /\.(?:[cm]?js|[cm]?ts|tsx|jsx|py|sh|bash|zsh|ps1|cmd|bat|rb|pl|php|exe)$/i;
+const PROJECT_DIR_TOKEN_VAR_RE =
+  /(?:\$\{(?:SOKAMI|CLAUDE)_PROJECT_DIR\}|\$(?:SOKAMI|CLAUDE)_PROJECT_DIR\b|%(?:SOKAMI|CLAUDE)_PROJECT_DIR%|!(?:SOKAMI|CLAUDE)_PROJECT_DIR!)/g;
+
+function tokenizeHookCommand(command: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i] ?? "";
+    if (quote !== null) {
+      if (ch === quote) {
+        quote = null;
+      } else if (quote === '"' && ch === "\\" && i + 1 < command.length) {
+        i += 1;
+        current += command[i] ?? "";
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch) || ch === ";" || ch === "|" || ch === "&") {
+      if (current !== "") {
+        tokens.push(current);
+        current = "";
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (current !== "") tokens.push(current);
+  return tokens;
+}
+
+interface ReferencedScriptDigest {
+  readonly token: string;
+  readonly resolved: string;
+  readonly realPath: string | null;
+  readonly sha256: string | null;
+  readonly status: "hashed" | "missing" | "too_large" | "unreadable";
+}
+
+function collectReferencedScriptDigests(rules: readonly HookRule[], baseDir: string): ReferencedScriptDigest[] {
+  const absBase = resolve(baseDir);
+  const seen = new Set<string>();
+  const out: ReferencedScriptDigest[] = [];
+
+  for (const rule of rules) {
+    if (rule.enabled === false) continue;
+    for (const rawToken of tokenizeHookCommand(rule.command)) {
+      if (out.length >= MAX_HOOK_SCRIPT_HASH_FILES) break;
+      const expanded = rawToken.replace(PROJECT_DIR_TOKEN_VAR_RE, absBase).trim();
+      if (expanded === "" || expanded.startsWith("-") || /^[a-z][a-z0-9+.-]*:\/\//i.test(expanded)) continue;
+      // Handle `--flag=path/to/script.mjs` style arguments too.
+      const eqIdx = expanded.indexOf("=");
+      const candidate = eqIdx > 0 && expanded.startsWith("-") ? expanded.slice(eqIdx + 1) : expanded;
+      if (candidate === "") continue;
+      const looksLikePath = candidate.includes("/") || candidate.includes("\\") || SCRIPT_TOKEN_EXT_RE.test(candidate);
+      const resolvedPath = isAbsolute(candidate) ? resolve(candidate) : resolve(absBase, candidate);
+      const withinBase = isWithinPath(resolvedPath, absBase);
+      if (!looksLikePath && !withinBase) continue;
+      if (!existsSync(resolvedPath)) {
+        // Record missing local/script-shaped targets so creating the script later invalidates trust (F-P1-61).
+        if (!looksLikePath) continue;
+        const key = `missing:${resolvedPath}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({ token: rawToken, resolved: resolvedPath, realPath: null, sha256: null, status: "missing" });
+        continue;
+      }
+      const key = `file:${resolvedPath}`;
+      if (seen.has(key)) continue;
+      try {
+        const lstat = lstatSync(resolvedPath);
+        const real = realpathSync(resolvedPath);
+        const targetStat = lstat.isSymbolicLink() ? lstatSync(real) : lstat;
+        if (!targetStat.isFile()) continue;
+        seen.add(key);
+        if (targetStat.size > MAX_HOOK_SCRIPT_HASH_BYTES) {
+          out.push({ token: rawToken, resolved: resolvedPath, realPath: real, sha256: null, status: "too_large" });
+          continue;
+        }
+        const bytes = readFileSync(real);
+        const sha256 = createHash("sha256").update(bytes).digest("hex");
+        out.push({ token: rawToken, resolved: resolvedPath, realPath: real, sha256, status: "hashed" });
+      } catch {
+        seen.add(key);
+        out.push({ token: rawToken, resolved: resolvedPath, realPath: null, sha256: null, status: "unreadable" });
+      }
+    }
+  }
+  out.sort((a, b) => a.resolved.localeCompare(b.resolved) || a.token.localeCompare(b.token));
+  return out;
+}
+
+/**
+ * Computes a deterministic SHA-256 digest over all hook rules AND any referenced local scripts/files
+ * resolved under `baseDir` (Trust-by-Digest: modifying a referenced workspace script invalidates approval, F-P1-61).
+ */
+export function computeHooksDigest(rules: readonly HookRule[], baseDir?: string): string {
+  const normalizedRules = rules.map((r) => ({
+    event: r.event,
+    matcher: r.matcher ?? null,
+    command: r.command,
+    timeoutSec: r.timeoutSec ?? null,
+    async: r.async === true,
+    failClosed: r.failClosed === true,
+    enabled: r.enabled !== false,
+  }));
+  const scripts =
+    baseDir !== undefined && baseDir.trim() !== "" ? collectReferencedScriptDigests(rules, baseDir) : undefined;
+  const canonical =
+    scripts !== undefined && scripts.length > 0
+      ? JSON.stringify({ rules: normalizedRules, scripts })
+      : JSON.stringify(normalizedRules);
   return createHash("sha256").update(canonical).digest("hex");
 }
 

@@ -543,3 +543,29 @@ test("F-P1-29: ShellJobManager places PowerShell wrappers in host-owned shell-wr
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("F-P1-35: foreground onAbort settles cleanly within bounded timeout even when child spawns lingering stdout holder", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sokami-shell-f-p1-35-"));
+  const manager = shellPlugin.createShellJobManager();
+  try {
+    const ac = new AbortController();
+    const runPromise = manager.run({
+      sessionId: newId("ses"),
+      command: `${JSON.stringify(process.execPath)} -e "setInterval(() => {}, 1000)"`,
+      cwd: root,
+      preference: "auto",
+      autoBackgroundMs: 60_000,
+      signal: ac.signal,
+      onDelta: () => {},
+    });
+    setTimeout(() => ac.abort(), 150);
+    const t0 = Date.now();
+    const outcome = await runPromise;
+    const elapsed = Date.now() - t0;
+    assert.equal(outcome.kind, "aborted");
+    assert.ok(elapsed < 5_000, `foreground abort must settle within bounded grace timeout, took ${elapsed}ms`);
+  } finally {
+    await manager.killAll();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

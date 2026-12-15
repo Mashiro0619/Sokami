@@ -25,6 +25,7 @@ interface Win32JobBindings {
   WaitForSingleObject(handle: unknown, ms: number): number;
   TerminateJobObject(job: unknown, exitCode: number): number;
   CloseHandle(handle: unknown): number;
+  GetLastError(): number;
   infoSize: number;
 }
 
@@ -34,6 +35,7 @@ const PROCESS_SET_QUOTA = 0x0100;
 const PROCESS_TERMINATE = 0x0001;
 const SYNCHRONIZE = 0x00100000;
 const WAIT_OBJECT_0 = 0;
+const ERROR_INVALID_PARAMETER = 87;
 
 const SCRUBBED_ENV_KEY_RE =
   /^(?:SOKAMI_|ELECTRON_RUN_AS_NODE$|AWS_ACCESS_KEY_ID$|AWS_SESSION_TOKEN$|SSH_AUTH_SOCK$|GPG_AGENT_INFO$|KUBECONFIG$|DOCKER_AUTH_CONFIG$|DATABASE_URL$|DIRECT_URL$|REDIS_URL$|MONGODB_URI$|NODE_OPTIONS$|NODE_TLS_REJECT_UNAUTHORIZED$|LD_PRELOAD$|LD_LIBRARY_PATH$|LD_AUDIT$|DYLD_INSERT_LIBRARIES$|DYLD_LIBRARY_PATH$|DYLD_FRAMEWORK_PATH$|PYTHONSTARTUP$|PYTHONPATH$|BASH_ENV$|ENV$|PROMPT_COMMAND$|SHELLOPTS$|IFS$|ZDOTDIR$|RUBYOPT$|PERL5OPT$|DOTNET_STARTUP_HOOKS$|COR_PROFILER$|CORECLR_PROFILER$|CORECLR_ENABLE_PROFILING$|JAVA_TOOL_OPTIONS$|_JAVA_OPTIONS$|RIPGREP_CONFIG_PATH$|PGPASSWORD$|MYSQL_PWD$|NPM_CONFIG__AUTH$|AUTHORIZATION$)|(?:^|_)(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|APIKEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIAL|CREDENTIALS|COOKIE|PAT)(?:_|$)/i;
@@ -126,6 +128,7 @@ function loadWin32JobBindings(
         "int __stdcall TerminateJobObject(void* job, uint32 exitCode)",
       ) as Win32JobBindings["TerminateJobObject"],
       CloseHandle: kernel32.func("int __stdcall CloseHandle(void* handle)") as Win32JobBindings["CloseHandle"],
+      GetLastError: kernel32.func("uint32 __stdcall GetLastError()") as Win32JobBindings["GetLastError"],
       infoSize: koffi.sizeof(extendedLimit),
     };
     return cachedBindings;
@@ -265,10 +268,18 @@ export function attachProcessTreeGuard(
       } else if (procHandle) {
         bindings.CloseHandle(procHandle);
       } else {
-        // `OpenProcess` failed (typically because the child already exited before attach):
-        // do NOT return a PID-based fallback killer that could later terminate a recycled PID.
-        bindings.CloseHandle(job);
-        return { terminate() {}, close() {} };
+        const lastError = bindings.GetLastError();
+        // Only return a no-op guard when the process is already gone (`isExited` or `ERROR_INVALID_PARAMETER=87`).
+        // On `ERROR_ACCESS_DENIED` or transient failure for a still-running child, fall through to `fallbackKillTree`
+        // (which still guards against recycled PIDs via `options?.isExited?.()`), preventing an unkillable child (F-P1-35).
+        if (options?.isExited?.() === true || lastError === ERROR_INVALID_PARAMETER) {
+          bindings.CloseHandle(job);
+          return { terminate() {}, close() {} };
+        }
+        options?.warn?.("Win32 OpenProcess failed while attaching Job Object; falling back to taskkill guard", {
+          pid,
+          lastError,
+        });
       }
       bindings.CloseHandle(job);
     }

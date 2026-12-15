@@ -17,6 +17,7 @@
       "shell",
       "network",
       "filesystem",
+      "credentials",
       "sessions",
       "storage",
       "ui"

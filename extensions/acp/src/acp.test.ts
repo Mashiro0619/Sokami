@@ -623,6 +623,16 @@ test("end-to-end bundled plugin load via @sokami/host-plugin-manager: compile ho
       return () => {};
     }
     notifyActivityChanged() {}
+    async encrypt(plaintext: string): Promise<string> {
+      const buf = Buffer.from(plaintext, "utf8");
+      for (let i = 0; i < buf.length; i += 1) buf[i] = (buf[i] ?? 0) ^ 0x5a;
+      return buf.toString("base64");
+    }
+    async decrypt(ciphertext: string): Promise<string> {
+      const buf = Buffer.from(ciphertext, "base64");
+      for (let i = 0; i < buf.length; i += 1) buf[i] = (buf[i] ?? 0) ^ 0x5a;
+      return buf.toString("utf8");
+    }
   }
 
   class TestRpc extends Service {
@@ -706,17 +716,54 @@ test("end-to-end bundled plugin load via @sokami/host-plugin-manager: compile ho
   assert.equal(detected.entries.length, 2);
   assert.equal(detected.entries.find((e) => e.profile === "claude")?.displayName, "Claude Agent");
 
-  // Create custom ACP agent pointing to our real fake-acp-server.mjs in v2 mode!
-  const { agent } = await callRpc<{ agent: { id: string; name: string; revision: string } }>("ext/acp/create", {
+  // Create custom ACP agent with a secret API key to verify F-P1-59 encrypted storage & masked RPC output!
+  const acpSecret = "sk-ant-acp-secret-9999";
+  const { agent } = await callRpc<{
+    agent: { id: string; name: string; revision: string; env: Record<string, string> };
+  }>("ext/acp/create", {
     profile: "custom",
     name: "Local Fake V2",
     command: process.execPath,
     args: [FAKE_SERVER, "--mode", "v2"],
-    env: {},
+    env: { ANTHROPIC_API_KEY: acpSecret },
     defaultPermissionTier: "ask",
     enabled: true,
   });
   assert.ok(agent.id.startsWith("agt_"));
+  assert.equal(agent.env.ANTHROPIC_API_KEY, "••••••••", "ext/acp/create must mask env secrets in RPC reply");
+
+  // Verify SQLite `ext_acp__agent.env_json` holds ONLY `${secret:crd_...}` and ZERO plaintext!
+  const rawRow = ctx.storage.prepare("SELECT env_json FROM ext_acp__agent WHERE id = ?").get(agent.id) as
+    | { env_json?: string }
+    | undefined;
+  assert.ok(rawRow?.env_json !== undefined);
+  assert.equal(rawRow.env_json.includes(acpSecret), false, "SQLite env_json must NEVER store plaintext secrets");
+  assert.match(
+    rawRow.env_json,
+    /\$\{secret:crd_[A-Za-z0-9_-]+\}/,
+    "SQLite env_json must store encrypted credential ref",
+  );
+
+  const listed = await callRpc<{ agents: Array<{ id: string; env: Record<string, string> }> }>("ext/acp/list", {});
+  assert.equal(
+    listed.agents.find((a) => a.id === agent.id)?.env.ANTHROPIC_API_KEY,
+    "••••••••",
+    "ext/acp/list must NEVER expose plaintext secrets",
+  );
+  // Updating with untouched mask sentinel must preserve the underlying encrypted credential reference!
+  const updated = await callRpc<{ agent: { id: string; revision: string; env: Record<string, string> } }>(
+    "ext/acp/update",
+    {
+      id: agent.id,
+      revision: agent.revision,
+      env: { ANTHROPIC_API_KEY: "••••••••" },
+    },
+  );
+  const rawAfterUpdate = ctx.storage.prepare("SELECT env_json FROM ext_acp__agent WHERE id = ?").get(agent.id) as
+    | { env_json?: string }
+    | undefined;
+  assert.equal(rawAfterUpdate?.env_json, rawRow.env_json, "Unchanged mask sentinel must keep existing credential ref");
+  agent.revision = updated.agent.revision;
 
   const invalid = await callRpc<{ ok: boolean; reason?: string }>("ext/acp/check", {});
   assert.equal(invalid.ok, false);

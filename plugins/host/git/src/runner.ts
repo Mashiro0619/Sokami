@@ -44,16 +44,34 @@ function firstGitSubcommand(args: readonly string[]): string {
 
 function hasConfiguredCoreSshCommand(gitBin: string, cwd: string, env: NodeJS.ProcessEnv): boolean {
   try {
-    const res = spawnSync(gitBin, ["config", "--get", "core.sshCommand"], {
-      cwd,
-      env,
-      encoding: "utf8",
-      timeout: 2000,
-      windowsHide: true,
-    });
+    const res = spawnSync(
+      gitBin,
+      ["-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false", "config", "--get", "core.sshCommand"],
+      {
+        cwd,
+        env,
+        encoding: "utf8",
+        timeout: 2000,
+        windowsHide: true,
+      },
+    );
     return res.status === 0 && (res.stdout ?? "").trim() !== "";
   } catch {
     return false;
+  }
+}
+
+/**
+ * Strips ambient `GIT_*` / `SSH_ASKPASS*` environment variables that can hijack repo paths, config, hooks,
+ * or diff/upload helpers (F-P1-49), while preserving legitimate user-configured `GIT_SSH_COMMAND`/`GIT_SSH`.
+ */
+function stripInheritedGitEnv(env: NodeJS.ProcessEnv): void {
+  for (const key of Object.keys(env)) {
+    const upper = key.toUpperCase();
+    if (upper === "GIT_SSH_COMMAND" || upper === "GIT_SSH") continue;
+    if (upper.startsWith("GIT_") || upper === "SSH_ASKPASS" || upper === "SSH_ASKPASS_REQUIRE") {
+      delete env[key];
+    }
   }
 }
 
@@ -66,14 +84,15 @@ export function runGit(args: readonly string[], options: GitRunOptions): Promise
     const gitBin = resolveGitBinary();
     const env: NodeJS.ProcessEnv = scrubbedChildEnv(
       {
-        GIT_TERMINAL_PROMPT: "0",
-        GIT_ASKPASS: "",
         GCM_INTERACTIVE: "never",
         ...(process.platform === "win32" ? { NoDefaultCurrentDirectoryInExePath: "1" } : {}),
         ...(isRemoteSub && process.env.SSH_AUTH_SOCK !== undefined ? { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK } : {}),
       },
       safePath,
     );
+    stripInheritedGitEnv(env);
+    env.GIT_TERMINAL_PROMPT = "0";
+    env.GIT_ASKPASS = "";
     const hasCustomSshEnv =
       (env.GIT_SSH_COMMAND !== undefined && env.GIT_SSH_COMMAND.trim() !== "") ||
       (env.GIT_SSH !== undefined && env.GIT_SSH.trim() !== "");
@@ -93,7 +112,11 @@ export function runGit(args: readonly string[], options: GitRunOptions): Promise
     const fullArgs = [
       "-c",
       "core.quotepath=false",
-      ...(options.readOnly === true ? ["-c", "core.fsmonitor=false"] : []),
+      "-c",
+      "safe.bareRepository=explicit",
+      "-c",
+      "core.fsmonitor=false",
+      ...(process.platform === "win32" ? ["-c", "core.longpaths=true"] : []),
       ...args,
     ];
     const child = spawn(gitBin, fullArgs, {

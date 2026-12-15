@@ -1212,3 +1212,70 @@ test("F-P1-62: runGit scrubs inherited host secrets instead of bypassing scrubbe
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("F-P1-49: runGit strips ambient GIT_* hijacking vars and enforces safe.bareRepository=explicit & core.fsmonitor=false", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sokami-git-f-p1-49-"));
+  const prevGitDir = process.env.GIT_DIR;
+  const prevCfgParams = process.env.GIT_CONFIG_PARAMETERS;
+  const prevCfgCount = process.env.GIT_CONFIG_COUNT;
+  const prevCfgKey0 = process.env.GIT_CONFIG_KEY_0;
+  const prevCfgVal0 = process.env.GIT_CONFIG_VALUE_0;
+  const prevExtDiff = process.env.GIT_EXTERNAL_DIFF;
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    process.env.GIT_DIR = join(dir, "bogus-git-dir");
+    process.env.GIT_CONFIG_PARAMETERS = "'core.fsmonitor=true'";
+    process.env.GIT_CONFIG_COUNT = "1";
+    process.env.GIT_CONFIG_KEY_0 = "safe.bareRepository";
+    process.env.GIT_CONFIG_VALUE_0 = "all";
+    process.env.GIT_EXTERNAL_DIFF = "evil-diff";
+
+    const probe = await runGit(["config", "--get", "core.fsmonitor"], { cwd: dir });
+    assert.equal(probe.code, 0, probe.stderr);
+    assert.equal(probe.stdout.trim(), "false", "core.fsmonitor must be forced false even when readOnly is omitted");
+
+    const bareCfg = await runGit(["config", "--get", "safe.bareRepository"], { cwd: dir });
+    assert.equal(bareCfg.code, 0, bareCfg.stderr);
+    assert.equal(bareCfg.stdout.trim(), "explicit", "safe.bareRepository must be forced explicit");
+
+    const probeScript = join(dir, "check-git-env.mjs");
+    writeFileSync(
+      probeScript,
+      "console.log(JSON.stringify({ extDiff: process.env.GIT_EXTERNAL_DIFF ?? null, cfgParams: process.env.GIT_CONFIG_PARAMETERS ?? null, cfgCount: process.env.GIT_CONFIG_COUNT ?? null }));\n",
+      "utf8",
+    );
+    const res = await runGit(
+      [
+        "-c",
+        `alias.envcheck=!"${process.execPath.replaceAll("\\", "/")}" "${probeScript.replaceAll("\\", "/")}"`,
+        "envcheck",
+      ],
+      { cwd: dir },
+    );
+    assert.equal(res.code, 0, res.stderr);
+    const out = JSON.parse(res.stdout.trim()) as Record<string, string | null>;
+    assert.equal(out.extDiff, null, "GIT_EXTERNAL_DIFF must be stripped");
+    assert.equal(
+      out.cfgParams?.includes("core.fsmonitor=true") ?? false,
+      false,
+      "ambient GIT_CONFIG_PARAMETERS must not leak",
+    );
+    assert.match(out.cfgParams ?? "", /safe\.bareRepository.*explicit/);
+    assert.match(out.cfgParams ?? "", /core\.fsmonitor.*false/);
+    assert.equal(out.cfgCount, null, "ambient GIT_CONFIG_COUNT must not leak");
+  } finally {
+    if (prevGitDir === undefined) delete process.env.GIT_DIR;
+    else process.env.GIT_DIR = prevGitDir;
+    if (prevCfgParams === undefined) delete process.env.GIT_CONFIG_PARAMETERS;
+    else process.env.GIT_CONFIG_PARAMETERS = prevCfgParams;
+    if (prevCfgCount === undefined) delete process.env.GIT_CONFIG_COUNT;
+    else process.env.GIT_CONFIG_COUNT = prevCfgCount;
+    if (prevCfgKey0 === undefined) delete process.env.GIT_CONFIG_KEY_0;
+    else process.env.GIT_CONFIG_KEY_0 = prevCfgKey0;
+    if (prevCfgVal0 === undefined) delete process.env.GIT_CONFIG_VALUE_0;
+    else process.env.GIT_CONFIG_VALUE_0 = prevCfgVal0;
+    if (prevExtDiff === undefined) delete process.env.GIT_EXTERNAL_DIFF;
+    else process.env.GIT_EXTERNAL_DIFF = prevExtDiff;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

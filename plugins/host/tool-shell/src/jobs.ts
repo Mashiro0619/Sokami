@@ -556,12 +556,14 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
       return new Promise<ShellRunOutcome>((resolve) => {
         let fgResolved = false;
         let bgTimer: NodeJS.Timeout | undefined;
+        let abortGraceTimer: NodeJS.Timeout | undefined;
 
         const controlKey = request.callId !== undefined ? fgKey(request.sessionId, request.callId) : undefined;
         const finishForeground = (outcome: ShellRunOutcome): void => {
           if (fgResolved) return;
           fgResolved = true;
           clearTimeout(bgTimer);
+          clearTimeout(abortGraceTimer);
           if (controlKey !== undefined) {
             foregroundControls.delete(controlKey);
           }
@@ -578,7 +580,35 @@ export function createShellJobManager(options: ShellJobManagerOptions = {}): She
           } catch (error) {
             options.warn?.("Could not request shell termination", { jobId, error: String(error) });
           }
-          // The existing done handler settles the foreground tool once exit is observed.
+          // Bounded exit fallback (F-P1-35): if an unkillable child or inherited stdio pipe delays `close`
+          // past `ABORT_EXIT_WAIT_MS`, destroy stdio streams and settle the foreground promise so Stop never hangs.
+          clearTimeout(abortGraceTimer);
+          abortGraceTimer = setTimeout(() => {
+            if (fgResolved) return;
+            try {
+              job.guard.terminate();
+            } catch {
+              // Best-effort re-terminate.
+            }
+            try {
+              child.stdout?.destroy();
+              child.stderr?.destroy();
+            } catch {
+              // Ignore stream teardown errors.
+            }
+            options.warn?.("Foreground shell did not exit within abort grace timeout; forcing abort settlement", {
+              jobId,
+              timeoutMs: ABORT_EXIT_WAIT_MS,
+            });
+            finalizeProcess(child.exitCode, child.signalCode);
+            finishForeground({
+              kind: "aborted",
+              output: foregroundText(job.buffer),
+              shell: job.shell,
+              durationMs: now() - startedAt,
+            });
+          }, ABORT_EXIT_WAIT_MS);
+          abortGraceTimer.unref?.();
         };
 
         const promoteToBackground = (): BackgroundJobInfo | undefined => {

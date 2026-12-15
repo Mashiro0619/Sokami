@@ -117,7 +117,7 @@ export class HooksService extends Service {
     if (dataDir !== undefined && dataDir !== "") {
       const filePath = globalHooksPath(dataDir);
       const parsed = parseHooksFile(filePath);
-      const globalDigest = computeHooksDigest(parsed.rules);
+      const globalDigest = computeHooksDigest(parsed.rules, dataDir);
       groups.push({
         source: "global",
         filePath,
@@ -132,7 +132,7 @@ export class HooksService extends Service {
     if (projectId !== undefined && projectId !== null && projectDir !== undefined) {
       const sokamiFile = projectSokamiHooksPath(projectDir);
       const sokamiParsed = parseHooksFile(sokamiFile);
-      const sokamiDigest = computeHooksDigest(sokamiParsed.rules);
+      const sokamiDigest = computeHooksDigest(sokamiParsed.rules, projectDir);
       groups.push({
         source: "project_sokami",
         filePath: sokamiFile,
@@ -146,7 +146,7 @@ export class HooksService extends Service {
         const claudeFile = projectClaudeSettingsPath(projectDir);
         const claudeParsed = parseHooksFile(claudeFile);
         if (claudeParsed.rules.length > 0) {
-          const claudeDigest = computeHooksDigest(claudeParsed.rules);
+          const claudeDigest = computeHooksDigest(claudeParsed.rules, projectDir);
           groups.push({
             source: "project_claude",
             filePath: claudeFile,
@@ -169,7 +169,7 @@ export class HooksService extends Service {
     }
     const saved = writeGlobalHooksFile(globalHooksPath(dataDir), rules);
     if (saved.length > 0) {
-      this.stmtUpsertTrust.run(GLOBAL_TRUST_PROJECT_KEY, "global", computeHooksDigest(saved), Date.now());
+      this.stmtUpsertTrust.run(GLOBAL_TRUST_PROJECT_KEY, "global", computeHooksDigest(saved, dataDir), Date.now());
     } else {
       this.stmtDeleteTrust.run(GLOBAL_TRUST_PROJECT_KEY, "global");
     }
