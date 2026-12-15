@@ -219,8 +219,11 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   ctx.rpc.method("changes/undo", { params: actionParamsSchema, handler: handleChangeAction(service.undo) });
   ctx.rpc.method("changes/redo", { params: actionParamsSchema, handler: handleChangeAction(service.redo) });
   ctx.rpc.method("changes/prepareRestore", {
-    params: checkpointParamsSchema,
-    handler: ({ sessionId, throughTurnId }) => service.prepareRestore(sessionId, throughTurnId),
+    params: checkpointParamsSchema.extend({
+      includeUnknown: z.boolean().exactOptional(),
+    }),
+    handler: ({ sessionId, throughTurnId, includeUnknown }) =>
+      service.prepareRestore(sessionId, throughTurnId, includeUnknown),
   });
   ctx.rpc.method("changes/getRestoreStatus", {
     params: listSessionParamsSchema,
@@ -246,9 +249,12 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     params: checkpointParamsSchema.extend({
       revision: z.string().regex(/^[a-f0-9]{64}$/),
       force: z.boolean().exactOptional(),
+      includeUnknown: z.boolean().exactOptional(),
     }),
-    handler: ({ sessionId, throughTurnId, revision, force }) =>
-      withRestoreNotifications(sessionId, () => service.restoreCheckpoint(sessionId, throughTurnId, revision, force)),
+    handler: ({ sessionId, throughTurnId, revision, force, includeUnknown }) =>
+      withRestoreNotifications(sessionId, () =>
+        service.restoreCheckpoint(sessionId, throughTurnId, revision, force, includeUnknown),
+      ),
   });
   ctx.rpc.method("changes/recoverPreviousFiles", {
     params: z.strictObject({ sessionId: sessionIdSchema, id: z.uuid() }),

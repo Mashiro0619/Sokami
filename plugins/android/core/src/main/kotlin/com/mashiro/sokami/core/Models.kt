@@ -358,11 +358,12 @@ sealed interface AssistantBlock {
         val durationMs: Long? = null,
         val signature: String? = null,
         val redactedData: String? = null,
+        val replayFingerprint: String? = null,
     ) : AssistantBlock {
         constructor(
             text: String, redacted: Boolean = false, durationMs: Long? = null,
-            signature: String? = null, redactedData: String? = null,
-        ) : this(MessageText.of(text), redacted, durationMs, signature, redactedData)
+            signature: String? = null, redactedData: String? = null, replayFingerprint: String? = null,
+        ) : this(MessageText.of(text), redacted, durationMs, signature, redactedData, replayFingerprint)
         val text: String get() = content.toString()
     }
     data class ToolCallRef(

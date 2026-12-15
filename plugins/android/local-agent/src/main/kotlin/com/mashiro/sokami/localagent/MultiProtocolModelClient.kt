@@ -564,7 +564,10 @@ class MultiProtocolModelClient(
             )
         }
         val call = clientFor(url).newCall(httpReq)
-        return executeCall(call, protocol, secrets, emit)
+        val anthropicReplayFp = if (protocol == ModelProtocol.ANTHROPIC_MESSAGES) {
+            requestBuilder.computeAnthropicReplayFingerprint(req, req.messages.size)
+        } else null
+        return executeCall(call, protocol, secrets, emit, anthropicReplayFp)
     }
 
     private suspend fun executeCall(
@@ -572,6 +575,7 @@ class MultiProtocolModelClient(
         protocol: ModelProtocol,
         secrets: List<String>,
         emit: (LlmStreamEvent) -> Unit,
+        anthropicReplayFp: String? = null,
     ): LlmOutput {
         // StringBuilder-backed accumulator avoids O(N^2) string copying on long streams (P1-30).
         class PartialAcc(
@@ -672,7 +676,22 @@ class MultiProtocolModelClient(
                 val parsed = when (protocol) {
                     ModelProtocol.OPENAI_COMPLETIONS -> parseOpenAiCompletions(reader, secrets, trackingEmit)
                     ModelProtocol.OPENAI_RESPONSES -> parseOpenAiResponses(reader, secrets, trackingEmit)
-                    ModelProtocol.ANTHROPIC_MESSAGES -> parseAnthropicMessages(reader, secrets, trackingEmit)
+                    ModelProtocol.ANTHROPIC_MESSAGES -> {
+                        val rawParsed = parseAnthropicMessages(reader, secrets, trackingEmit)
+                        if (anthropicReplayFp != null) {
+                            rawParsed.copy(
+                                blocks = rawParsed.blocks.map { block ->
+                                    if (block is AssistantBlock.Thinking && (!block.signature.isNullOrEmpty() || !block.redactedData.isNullOrEmpty())) {
+                                        block.copy(replayFingerprint = anthropicReplayFp)
+                                    } else {
+                                        block
+                                    }
+                                },
+                            )
+                        } else {
+                            rawParsed
+                        }
+                    }
                     ModelProtocol.GOOGLE_GENERATIVE_AI -> parseGeminiSse(reader, secrets, trackingEmit)
                 }
                 withTelemetry(parsed)

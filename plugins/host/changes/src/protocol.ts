@@ -164,11 +164,17 @@ declare module "@sokami/contracts" {
       result: ChangeActionResult;
     };
     "changes/prepareRestore": {
-      params: { sessionId: SessionId; throughTurnId: TurnId };
+      params: { sessionId: SessionId; throughTurnId: TurnId; includeUnknown?: boolean };
       result: RestorePlan;
     };
     "changes/restoreCheckpoint": {
-      params: { sessionId: SessionId; throughTurnId: TurnId; revision: string; force?: boolean };
+      params: {
+        sessionId: SessionId;
+        throughTurnId: TurnId;
+        revision: string;
+        force?: boolean;
+        includeUnknown?: boolean;
+      };
       result: { id: string; removedTurnIds: readonly TurnId[]; paths: readonly string[] };
     };
     "changes/getRestoreStatus": {

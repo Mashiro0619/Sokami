@@ -2,7 +2,16 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -1277,5 +1286,63 @@ test("F-P1-49: runGit strips ambient GIT_* hijacking vars and enforces safe.bare
     if (prevExtDiff === undefined) delete process.env.GIT_EXTERNAL_DIFF;
     else process.env.GIT_EXTERNAL_DIFF = prevExtDiff;
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("F-P1-44: removeRegisteredWorktree cleans up backup.json and refs/sokami-backup/* on pre-move failure without leaking metadata", async () => {
+  const { removeRegisteredWorktree } = await import("./worktree-removal.ts");
+  const root = mkdtempSync(join(tmpdir(), "sokami-git-f-p1-44-"));
+  const repoDir = join(root, "repo");
+  const wtDir = join(root, "wt-dirty");
+  try {
+    mkdirSync(repoDir, { recursive: true });
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.email", "test@sokami.local"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.name", "Sokami Test"], { cwd: repoDir });
+    writeFileSync(join(repoDir, "a.txt"), "hello\n", "utf8");
+    execFileSync("git", ["add", "a.txt"], { cwd: repoDir });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repoDir });
+    execFileSync("git", ["worktree", "add", "-q", "-b", "feat-44", wtDir], { cwd: repoDir });
+    writeFileSync(join(wtDir, "untracked.txt"), "dirty\n", "utf8");
+
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: wtDir, encoding: "utf8" }).trim();
+    const commonDir = join(repoDir, ".git");
+    let checkCalls = 0;
+    await assert.rejects(
+      () =>
+        removeRegisteredWorktree(
+          commonDir,
+          {
+            path: wtDir,
+            head,
+            branch: "feat-44",
+            main: false,
+            bare: false,
+            detached: false,
+            locked: false,
+            prunable: false,
+          },
+          true,
+          false,
+          () => {
+            checkCalls += 1;
+            if (checkCalls === 2) throw new Error("simulated pre-move abort");
+          },
+        ),
+      /simulated pre-move abort/,
+    );
+
+    // Original worktree must still be intact AND zero backup directories or refs/sokami-backup/* may leak!
+    assert.equal(readFileSync(join(wtDir, "untracked.txt"), "utf8"), "dirty\n");
+    const backupRoot = join(commonDir, "sokami-worktree-backups");
+    const leakedDirs = existsSync(backupRoot) ? readdirSync(backupRoot) : [];
+    assert.deepEqual(leakedDirs, [], "aborted preserve() must not leak backup.json directories");
+    const leakedRefs = execFileSync("git", ["for-each-ref", "refs/sokami-backup"], {
+      cwd: repoDir,
+      encoding: "utf8",
+    }).trim();
+    assert.equal(leakedRefs, "", "aborted preserve() must not leak refs/sokami-backup/*");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

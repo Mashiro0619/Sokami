@@ -1,6 +1,6 @@
 // Both removal entry points reserve all workspace users before reaching this code.
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { SokamiError } from "@sokami/contracts";
 import { GitErrorCode, type GitWorktreeInfo, type WorktreeRemoval } from "./protocol.ts";
@@ -74,41 +74,94 @@ async function preserve(
   if (!/^[0-9a-f]{40,64}$/.test(tree) || !/^[0-9a-f]{40,64}$/.test(wt.head))
     failed("Missing worktree HEAD or index tree");
   await mkdir(backupPath, { mode: 0o700 });
-  const { path, branch, head } = wt;
-  const metadata = { path, branch, head, backupRef, indexRef, tree };
-  const manifest = join(backupPath, "backup.json");
-  const record = JSON.stringify(metadata, null, 2);
-  await writeFile(manifest, record, { flag: "wx", flush: true });
-  if ((await readFile(manifest, "utf8")) !== record) failed("Could not verify worktree backup metadata");
-  const commands = [
-    ...(branch === null ? [] : [`verify refs/heads/${branch} ${head}`]),
-    `create ${backupRef} ${head}`,
-    `create ${indexRef} ${tree}`,
-  ];
-  await git(common, ["--git-dir", common, "update-ref", "--stdin"], `${commands.join("\n")}\n`);
-  check();
-  await rename(path, files);
+  let refsCreated = false;
+  let moved = false;
+  let copiedFallback = false;
   let unlinked = false;
+
+  const cleanupBackupArtifacts = async (): Promise<void> => {
+    if (refsCreated) {
+      const deletes = [`delete ${backupRef}`, `delete ${indexRef}`].join("\n");
+      await runGit(["--git-dir", common, "update-ref", "--stdin"], {
+        cwd: common,
+        timeoutMs: 15_000,
+        stdin: `${deletes}\n`,
+      }).catch(() => {});
+    }
+    await rm(backupPath, { recursive: true, force: true }).catch(() => {});
+  };
+
   try {
+    const { path, branch, head } = wt;
+    const metadata = { path, branch, head, backupRef, indexRef, tree };
+    const manifest = join(backupPath, "backup.json");
+    const record = JSON.stringify(metadata, null, 2);
+    await writeFile(manifest, record, { flag: "wx", flush: true });
+    if ((await readFile(manifest, "utf8")) !== record) failed("Could not verify worktree backup metadata");
+    const commands = [
+      ...(branch === null ? [] : [`verify refs/heads/${branch} ${head}`]),
+      `create ${backupRef} ${head}`,
+      `create ${indexRef} ${tree}`,
+    ];
+    await git(common, ["--git-dir", common, "update-ref", "--stdin"], `${commands.join("\n")}\n`);
+    refsCreated = true;
+    check();
+    // F-P1-44: Handle cross-volume EXDEV by copying byte-for-byte (preserving symlinks) and verifying before deleting source.
+    try {
+      await rename(path, files);
+      moved = true;
+    } catch (renameErr) {
+      if ((renameErr as NodeJS.ErrnoException).code !== "EXDEV") throw renameErr;
+      await cp(path, files, {
+        recursive: true,
+        verbatimSymlinks: true,
+        preserveTimestamps: true,
+        force: false,
+        errorOnExist: true,
+      });
+      copiedFallback = true;
+    }
     await rename(join(files, ".git"), link);
     unlinked = true;
-    // Recheck the index and HEAD after the move, before deleting Git's per-worktree metadata.
+    // Recheck the index and HEAD after the move/copy, before deleting Git's per-worktree metadata.
     const args = ["--git-dir", admin, "--work-tree", files];
     if (
       (await git(common, [...args, "write-tree"])) !== tree ||
       (await git(common, [...args, "rev-parse", "--verify", "HEAD"])) !== head ||
-      (await exists(path))
+      (!copiedFallback && (await exists(path)))
     )
       failed("Worktree changed while it was being backed up");
     check();
-    if ((await exists(path)) || (await exists(join(admin, "index.lock")))) failed("Worktree path or index became busy");
+    if ((!copiedFallback && (await exists(path))) || (await exists(join(admin, "index.lock")))) {
+      failed("Worktree path or index became busy");
+    }
+    if (copiedFallback) {
+      await rm(path, { recursive: true, force: true });
+    }
     await unregister();
   } catch (error) {
+    // Never leak backup.json or refs/sokami-backup/* if backup failed before taking ownership of `path` (F-P1-44).
+    if (!moved && (!copiedFallback || (await exists(wt.path)))) {
+      await cleanupBackupArtifacts();
+      throw error;
+    }
     // Never overwrite a new occupant of the original location or restore a dangling .git link.
     try {
-      if ((await exists(path)) || !(await exists(admin))) failed("The original registration is no longer available");
+      if ((await exists(wt.path)) || !(await exists(admin))) failed("The original registration is no longer available");
       if (unlinked) await rename(link, join(files, ".git"));
-      await rename(files, path);
+      try {
+        await rename(files, wt.path);
+      } catch (restoreRenameErr) {
+        if ((restoreRenameErr as NodeJS.ErrnoException).code !== "EXDEV") throw restoreRenameErr;
+        await cp(files, wt.path, {
+          recursive: true,
+          verbatimSymlinks: true,
+          preserveTimestamps: true,
+          force: false,
+          errorOnExist: true,
+        });
+      }
+      await cleanupBackupArtifacts();
     } catch (rollbackError) {
       throw new SokamiError(
         GitErrorCode.commandFailed,

@@ -495,17 +495,34 @@ async function captureWorktreeTree(
   const env = hardenedEnv(scratch, overrides);
   const cfg = hardenedConfigArgs(scratch.lfsDir, overrides);
   let bypassedAttrs = false;
+  // F-P1-45: Use `--ignore-errors` so a single Windows-locked log/SQLite file in the worktree degrades only that
+  // path instead of torpedoing the entire turn snapshot and downstream checkpoint restores.
   let addRes = await runGitProcess(
     scratch.repo.topLevel,
-    [...cfg, "-c", `core.attributesFile=${NULL_HOOKS}`, `--attr-source=${scratch.emptyTreeOid}`, "add", "--all"],
+    [
+      ...cfg,
+      "-c",
+      `core.attributesFile=${NULL_HOOKS}`,
+      `--attr-source=${scratch.emptyTreeOid}`,
+      "add",
+      "--all",
+      "--ignore-errors",
+    ],
     env,
   );
-  if (addRes !== null && addRes.code === 0) {
+  const isRecoverablePartialAdd = (res: { code: number; stderr: string }): boolean =>
+    res.code !== 0 &&
+    /(?:error:\s+open|unable to index file|permission denied|cannot stat|failed to insert into database)/i.test(
+      res.stderr,
+    ) &&
+    !/(?:not a git repository|index\.lock|corrupt|bad object)/i.test(res.stderr);
+
+  if (addRes !== null && (addRes.code === 0 || isRecoverablePartialAdd(addRes))) {
     bypassedAttrs = !hasNonEmptyInfoAttributes(scratch.repo.gitDir);
   } else if (addRes !== null && /unknown option.*attr-source/i.test(addRes.stderr)) {
-    addRes = await runGitProcess(scratch.repo.topLevel, [...cfg, "add", "--all"], env);
+    addRes = await runGitProcess(scratch.repo.topLevel, [...cfg, "add", "--all", "--ignore-errors"], env);
   }
-  if (addRes === null || addRes.code !== 0) return null;
+  if (addRes === null || (addRes.code !== 0 && !isRecoverablePartialAdd(addRes))) return null;
   const treeRes = await runGit(scratch.repo.topLevel, [...cfg, "write-tree"], env);
   if (treeRes === null) return null;
   const oid = treeRes.stdout.trim();

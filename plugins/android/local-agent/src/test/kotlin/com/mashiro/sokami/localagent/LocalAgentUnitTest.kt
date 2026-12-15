@@ -1992,4 +1992,104 @@ class LocalAgentUnitTest {
             skDir2.deleteRecursively()
         }
     }
+
+    @Test
+    fun fP171AnthropicFingerprintAndCacheAndDeepSeekAndGeminiIds() {
+        val builder = ProtocolRequestBuilder(com.mashiro.sokami.core.SokamiJson)
+        val anthProv = com.mashiro.sokami.core.ModelProviderConfig("p", "Anthropic", ModelProtocol.ANTHROPIC_MESSAGES, "https://api.anthropic.com")
+        val anthModel = com.mashiro.sokami.core.ModelConfig("m1", "p", "claude-sonnet-4", "Claude", maxOutputTokens = 8_192)
+        val user1 = LlmMessage.User("Hello")
+        val baseReq = LlmRequest(
+            provider = anthProv,
+            model = anthModel,
+            apiKey = "k",
+            systemPrompt = "Static system prompt",
+            messages = listOf(user1),
+        )
+        val fp = builder.computeAnthropicReplayFingerprint(baseReq, 1)
+
+        // 1. Matching fingerprint replays thinking.signature + emits ephemeral cache_control on system, tools, and history boundary.
+        val matchingReq = baseReq.copy(
+            messages = listOf(
+                user1,
+                LlmMessage.Assistant(
+                    listOf(
+                        AssistantBlock.Thinking("step by step", signature = "sig_valid_123", replayFingerprint = fp),
+                        AssistantBlock.Text("Hi!"),
+                    ),
+                ),
+                LlmMessage.User("Follow up"),
+            ),
+            tools = listOf(
+                ToolDeclaration("read_file", "Read", buildJsonObject { put("type", "object") }),
+            ),
+        )
+        val matchingBody = builder.buildRequestBody(ModelProtocol.ANTHROPIC_MESSAGES, matchingReq).toString()
+        assertTrue("matching replayFingerprint must replay signature", matchingBody.contains("sig_valid_123"))
+        assertTrue("Anthropic system/tools/messages must include ephemeral cache_control", matchingBody.contains("\"cache_control\":{\"type\":\"ephemeral\"}"))
+
+        // 2. Switching model or omitting fingerprint MUST strip thinking.signature to prevent HTTP 400!
+        val switchedModelReq = matchingReq.copy(model = anthModel.copy(modelId = "claude-opus-4"))
+        val switchedBody = builder.buildRequestBody(ModelProtocol.ANTHROPIC_MESSAGES, switchedModelReq).toString()
+        assertFalse("switched model MUST NOT replay stale Anthropic signature", switchedBody.contains("sig_valid_123"))
+
+        // 3. Truncating oversized Thinking in LocalStoreCodec MUST strip signature & replayFp!
+        val hugeThinking = AssistantBlock.Thinking("t".repeat(900_000), signature = "sig_truncated_999", replayFingerprint = fp)
+        val (encoded, _) = encodeItemPayload(
+            ConversationItem.AssistantMessage(
+                id = "itm_1",
+                stepId = "stp_1",
+                startedAt = 1L,
+                completedAt = 2L,
+                modelName = "Claude",
+                blocks = listOf(hugeThinking),
+                outcome = "completed",
+            ),
+        )
+        assertFalse("truncated stored thinking must not keep signature", encoded.contains("sig_truncated_999"))
+
+        // 4. DeepSeek openai-completions replays reasoning_content on tool loops.
+        val dsProv = com.mashiro.sokami.core.ModelProviderConfig("p2", "DeepSeek", ModelProtocol.OPENAI_COMPLETIONS, "https://api.deepseek.com/v1")
+        val dsModel = com.mashiro.sokami.core.ModelConfig("m2", "p2", "deepseek-reasoner", "DeepSeek R1", maxOutputTokens = 8_192)
+        val dsBody = builder.buildRequestBody(
+            ModelProtocol.OPENAI_COMPLETIONS,
+            LlmRequest(
+                provider = dsProv,
+                model = dsModel,
+                apiKey = "k",
+                systemPrompt = "sys",
+                messages = listOf(
+                    LlmMessage.User("Solve"),
+                    LlmMessage.Assistant(
+                        listOf(
+                            AssistantBlock.Thinking("deep reasoning trace"),
+                            AssistantBlock.ToolCallRef("call_ds_1", "calc", "{}"),
+                        ),
+                    ),
+                    LlmMessage.ToolResult("call_ds_1", "calc", "42", isError = false),
+                ),
+            ),
+        ).toString()
+        assertTrue("openai-completions must emit reasoning_content: $dsBody", dsBody.contains("\"reasoning_content\":\"deep reasoning trace\""))
+
+        // 5. Gemini outbound functionCall AND functionResponse preserve native call IDs.
+        val gemProv = com.mashiro.sokami.core.ModelProviderConfig("p3", "Gemini", ModelProtocol.GOOGLE_GENERATIVE_AI, "https://generativelanguage.googleapis.com")
+        val gemModel = com.mashiro.sokami.core.ModelConfig("m3", "p3", "gemini-2.5-pro", "Gemini", maxOutputTokens = 8_192)
+        val gemBody = builder.buildRequestBody(
+            ModelProtocol.GOOGLE_GENERATIVE_AI,
+            LlmRequest(
+                provider = gemProv,
+                model = gemModel,
+                apiKey = "k",
+                systemPrompt = "sys",
+                messages = listOf(
+                    LlmMessage.User("Run"),
+                    LlmMessage.Assistant(listOf(AssistantBlock.ToolCallRef("fc_native_77", "web_fetch", "{}"))),
+                    LlmMessage.ToolResult("fc_native_77", "web_fetch", "ok", isError = false),
+                ),
+            ),
+        ).toString()
+        val occurrences = Regex("\"id\":\"fc_native_77\"").findAll(gemBody).count()
+        assertEquals("Gemini functionCall and functionResponse must both carry id", 2, occurrences)
+    }
 }

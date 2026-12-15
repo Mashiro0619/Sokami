@@ -2422,3 +2422,55 @@ test("checkpoint preflight keeps unrelated edits and blocks incomplete snapshots
     h.cleanup();
   }
 });
+
+test("F-P1-45: checkpoint restore keeps unknown-origin changes excluded by default and supports explicit includeUnknown opt-in", async () => {
+  const h = makeHarness();
+  try {
+    const dir = join(h.root, "repo-f-p1-45");
+    mkdirSync(dir, { recursive: true });
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+    execFileSync("git", ["config", "user.email", "test@sokami.local"], { cwd: dir });
+    execFileSync("git", ["config", "user.name", "Sokami Test"], { cwd: dir });
+    execFileSync("git", ["config", "core.autocrlf", "false"], { cwd: dir });
+    const shellFile = join(dir, "shell-touched.txt");
+    writeFileSync(shellFile, "original\n", "utf8");
+    execFileSync("git", ["add", "shell-touched.txt"], { cwd: dir });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: dir });
+
+    const sid = newId("ses");
+    const anchor = newId("trn", 1);
+    const turnId = newId("trn", 2);
+    h.addSession(sid);
+    h.rewind.cwd = dir;
+    h.rewind.turnIds = [turnId];
+
+    const ctx = makeExecCtx(sid, turnId, dir);
+    h.service.onTurnStarted({ sessionId: sid, turnId, cwd: dir });
+    await h.service.onBeforeToolExecute({
+      toolName: "shell",
+      category: "execute",
+      target: { kind: "shell_command", command: "echo modified > shell-touched.txt", summary: "shell" },
+      ctx,
+    });
+    writeFileSync(shellFile, "modified-by-shell\n", "utf8");
+    await h.service.onTurnFinishing({ sessionId: sid, turnId, cwd: dir });
+
+    const defaultPlan = await h.service.prepareRestore(sid, anchor);
+    assert.equal(defaultPlan.files.find((f) => f.display === "shell-touched.txt")?.state, "excluded");
+
+    const optInPlan = await h.service.prepareRestore(sid, anchor, true);
+    assert.equal(optInPlan.files.find((f) => f.display === "shell-touched.txt")?.state, "ready");
+    assert.notEqual(optInPlan.revision, defaultPlan.revision);
+
+    // Mismatched includeUnknown flag against opt-in revision MUST fail with changes.restore_changed!
+    await assert.rejects(h.service.restoreCheckpoint(sid, anchor, optInPlan.revision, false, false), {
+      code: ChangesErrorCode.changed,
+    });
+
+    const restored = await h.service.restoreCheckpoint(sid, anchor, optInPlan.revision, false, true);
+    assert.equal(restored.paths.length, 1);
+    assert.equal(readFileSync(shellFile, "utf8"), "original\n");
+  } finally {
+    h.cleanup();
+  }
+});

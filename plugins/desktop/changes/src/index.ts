@@ -492,9 +492,17 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       );
   };
 
-  const prepareRestore: CheckpointMarkerInjected["onPrepareRestore"] = async (sessionId, throughTurnId) => {
+  const prepareRestore: CheckpointMarkerInjected["onPrepareRestore"] = async (
+    sessionId,
+    throughTurnId,
+    includeUnknown,
+  ) => {
     try {
-      return await host.request("changes/prepareRestore", { sessionId, throughTurnId });
+      return await host.request("changes/prepareRestore", {
+        sessionId,
+        throughTurnId,
+        ...(includeUnknown ? { includeUnknown: true } : {}),
+      });
     } catch (error) {
       reportRestoreError(error);
       return null;
@@ -506,9 +514,16 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     throughTurnId,
     revision,
     force,
+    includeUnknown,
   ) => {
     try {
-      const result = await host.request("changes/restoreCheckpoint", { sessionId, throughTurnId, revision, force });
+      const result = await host.request("changes/restoreCheckpoint", {
+        sessionId,
+        throughTurnId,
+        revision,
+        force,
+        ...(includeUnknown ? { includeUnknown: true } : {}),
+      });
       toast(
         i18n.t("changes.checkpoint.toastRestoredBoth", {
           turns: i18n.t("changes.checkpoint.turnCount", { count: result.removedTurnIds.length }),

@@ -37,12 +37,13 @@ export interface CheckpointMarkerInjected {
     panes: Source<PanesState>;
   };
   onFork(sessionId: SessionId, turnId: TurnId): Promise<void>;
-  onPrepareRestore(sessionId: SessionId, throughTurnId: TurnId): Promise<RestorePlan | null>;
+  onPrepareRestore(sessionId: SessionId, throughTurnId: TurnId, includeUnknown?: boolean): Promise<RestorePlan | null>;
   onRestoreFilesAndRewind(
     sessionId: SessionId,
     throughTurnId: TurnId,
     revision: string,
     force: boolean,
+    includeUnknown?: boolean,
   ): Promise<boolean>;
   onRecoverPreviousFiles(sessionId: SessionId, id: string): Promise<boolean>;
   onRewindDialogueOnly(sessionId: SessionId, throughTurnId: TurnId): Promise<boolean>;

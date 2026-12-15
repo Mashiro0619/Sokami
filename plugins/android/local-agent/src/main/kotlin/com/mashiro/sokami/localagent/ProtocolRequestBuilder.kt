@@ -17,6 +17,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.Request
 import java.net.URLEncoder
+import java.security.MessageDigest
 
 /** Request URL, header, and JSON body builders across all 4 Sokami model protocols. */
 internal class ProtocolRequestBuilder(
@@ -152,11 +153,20 @@ internal class ProtocolRequestBuilder(
                         )
                         is LlmMessage.Assistant -> {
                             val text = msg.blocks.filterIsInstance<AssistantBlock.Text>().joinToString("") { it.text }
+                            val thinking = msg.blocks.filterIsInstance<AssistantBlock.Thinking>()
+                                .filter { !it.redacted && it.text.isNotEmpty() }
+                                .joinToString("") { it.text }
                             val calls = msg.blocks.filterIsInstance<AssistantBlock.ToolCallRef>()
+                            val isDeepSeek = req.model.modelId.contains("deepseek", ignoreCase = true) ||
+                                req.provider.baseUrl.contains("deepseek", ignoreCase = true)
                             add(
                                 buildJsonObject {
                                     put("role", "assistant")
                                     if (text.isNotEmpty() || calls.isEmpty()) put("content", text)
+                                    // F-P1-71: Replay DeepSeek/reasoning_content on openai-completions tool loops.
+                                    if (thinking.isNotEmpty() && (calls.isNotEmpty() || isDeepSeek)) {
+                                        put("reasoning_content", thinking)
+                                    }
                                     if (calls.isNotEmpty()) {
                                         put(
                                             "tool_calls",
@@ -388,11 +398,71 @@ internal class ProtocolRequestBuilder(
         }
     }
 
+    /**
+     * Computes a deterministic SHA-256 fingerprint binding an Anthropic `thinking` signature to the exact
+     * provider endpoint, model ID, system prompt, and preceding conversation prefix (F-P1-71).
+     */
+    internal fun computeAnthropicReplayFingerprint(req: LlmRequest, prefixMessageCount: Int): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        fun feed(s: String) {
+            val bytes = s.toByteArray(Charsets.UTF_8)
+            md.update(bytes.size.toString().toByteArray(Charsets.UTF_8))
+            md.update(':'.code.toByte())
+            md.update(bytes)
+            md.update('\n'.code.toByte())
+        }
+        feed(req.provider.baseUrl.trim().trimEnd('/').lowercase())
+        feed(req.model.modelId.trim())
+        feed(req.systemPrompt)
+        val count = prefixMessageCount.coerceIn(0, req.messages.size)
+        for (i in 0 until count) {
+            when (val m = req.messages[i]) {
+                is LlmMessage.User -> {
+                    feed("U:${m.text}")
+                    for (att in m.attachments) feed("A:${att.filename}:${att.mimeType}:${att.sizeBytes}")
+                }
+                is LlmMessage.Assistant -> {
+                    feed("M:")
+                    for (b in m.blocks) {
+                        when (b) {
+                            is AssistantBlock.Text -> feed("T:${b.text}")
+                            is AssistantBlock.Thinking -> feed("H:${b.redacted}:${b.text.length}")
+                            is AssistantBlock.ToolCallRef -> feed("C:${b.id}:${b.name}:${b.argumentsJson}")
+                        }
+                    }
+                }
+                is LlmMessage.ToolResult -> {
+                    feed("R:${m.callId}:${m.toolName}:${m.isError}:${m.text}:${m.images.size}")
+                }
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun withEphemeralCacheControl(obj: JsonObject): JsonObject = buildJsonObject {
+        for ((k, v) in obj) put(k, v)
+        put("cache_control", buildJsonObject { put("type", "ephemeral") })
+    }
+
     private fun buildAnthropicBody(req: LlmRequest): JsonObject = buildJsonObject {
         put("model", req.model.modelId)
         put("stream", true)
         put("max_tokens", req.maxOutputTokens)
-        if (req.systemPrompt.isNotBlank()) put("system", req.systemPrompt)
+        if (req.systemPrompt.isNotBlank()) {
+            // F-P1-71: Explicit Anthropic ephemeral prompt cache breakpoint on static system prompt.
+            put(
+                "system",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("type", "text")
+                            put("text", req.systemPrompt)
+                            put("cache_control", buildJsonObject { put("type", "ephemeral") })
+                        },
+                    )
+                },
+            )
+        }
         if (req.reasoning != ReasoningLevel.OFF && req.maxOutputTokens > 1280) {
             val desired = when (req.reasoning) {
                 ReasoningLevel.MINIMAL -> 1024
@@ -420,16 +490,20 @@ internal class ProtocolRequestBuilder(
                 mergedAnthropic.add(role to parts.toMutableList())
             }
         }
-        for (cur in req.messages) {
+        for ((msgIdx, cur) in req.messages.withIndex()) {
             when (cur) {
                 is LlmMessage.Assistant -> {
+                    val expectedFp = computeAnthropicReplayFingerprint(req, msgIdx)
                     val contentParts = mutableListOf<JsonObject>()
                     for (b in cur.blocks) {
                         when (b) {
                             is AssistantBlock.Thinking -> {
-                                if (b.redacted && !b.redactedData.isNullOrEmpty()) {
+                                // F-P1-71: Replay thinking signatures ONLY when prefixFingerprint matches AND text was not truncated.
+                                val fpMatches = !b.replayFingerprint.isNullOrEmpty() && b.replayFingerprint == expectedFp
+                                val notTruncated = !b.text.endsWith(LOCAL_STORAGE_TRUNCATION_SUFFIX)
+                                if (fpMatches && b.redacted && !b.redactedData.isNullOrEmpty()) {
                                     contentParts.add(buildJsonObject { put("type", "redacted_thinking"); put("data", b.redactedData) })
-                                } else if (!b.signature.isNullOrEmpty()) {
+                                } else if (fpMatches && notTruncated && !b.signature.isNullOrEmpty()) {
                                     contentParts.add(buildJsonObject { put("type", "thinking"); put("thinking", b.text); put("signature", b.signature) })
                                 }
                             }
@@ -519,6 +593,17 @@ internal class ProtocolRequestBuilder(
                 )
             }
         }
+        // F-P1-71: Place ephemeral prompt cache breakpoint on the penultimate message's last cacheable content block.
+        if (mergedAnthropic.size >= 2) {
+            val targetParts = mergedAnthropic[mergedAnthropic.lastIndex - 1].second
+            val cacheIdx = targetParts.indexOfLast { part ->
+                val typeStr = (part["type"] as? JsonPrimitive)?.content
+                typeStr != "thinking" && typeStr != "redacted_thinking"
+            }
+            if (cacheIdx >= 0) {
+                targetParts[cacheIdx] = withEphemeralCacheControl(targetParts[cacheIdx])
+            }
+        }
         put(
             "messages",
             buildJsonArray {
@@ -536,12 +621,15 @@ internal class ProtocolRequestBuilder(
             put(
                 "tools",
                 buildJsonArray {
-                    for (t in req.tools) {
+                    for ((idx, t) in req.tools.withIndex()) {
                         add(
                             buildJsonObject {
                                 put("name", t.name)
                                 put("description", t.description)
                                 put("input_schema", t.parameters)
+                                if (idx == req.tools.lastIndex) {
+                                    put("cache_control", buildJsonObject { put("type", "ephemeral") })
+                                }
                             },
                         )
                     }
@@ -604,6 +692,7 @@ internal class ProtocolRequestBuilder(
                                     put(
                                         "functionCall",
                                         buildJsonObject {
+                                            if (b.id.isNotBlank()) put("id", b.id)
                                             put("name", b.name)
                                             put("args", parseJsonObjectOrEmpty(b.argumentsJson))
                                         },
@@ -670,6 +759,7 @@ internal class ProtocolRequestBuilder(
                         put(
                             "functionResponse",
                             buildJsonObject {
+                                if (cur.callId.isNotBlank()) put("id", cur.callId)
                                 put("name", cur.toolName)
                                 put("response", buildJsonObject { put("output", responseText); put("isError", cur.isError) })
                                 if (imageParts.isNotEmpty() && !req.geminiToolImagesInUserPart) {

@@ -178,7 +178,12 @@ export class Checkpoints {
     return { chains: Array.from(paths.values()), trackingFailures };
   }
 
-  private async inspect(sessionId: SessionId, cwd: string, chain: Chain): Promise<CheckpointFile> {
+  private async inspect(
+    sessionId: SessionId,
+    cwd: string,
+    chain: Chain,
+    includeUnknown = false,
+  ): Promise<CheckpointFile> {
     const { rows } = chain;
     const first = rows[0];
     const last = rows.at(-1);
@@ -196,7 +201,7 @@ export class Checkpoints {
       diskHash: null,
     };
     if (!chain.cwdMatches) return { ...base, reason: "boundary" };
-    if (origin === "unknown") return { ...base, state: "excluded" };
+    if (origin === "unknown" && !includeUnknown) return { ...base, state: "excluded" };
     let intervening = false;
     for (const [index, row] of rows.entries()) {
       if (!row.stored) return { ...base, reason: row.unstoredReason ?? "incomplete" };
@@ -226,18 +231,21 @@ export class Checkpoints {
     cwd: string,
     turnIds: readonly TurnId[],
     { chains, trackingFailures }: { chains: Chain[]; trackingFailures: TurnId[] },
+    includeUnknown = false,
   ): Promise<RestorePlan> {
     const files: CheckpointFile[] = [];
-    for (const chain of chains) files.push(await this.inspect(sessionId, cwd, chain));
+    for (const chain of chains) files.push(await this.inspect(sessionId, cwd, chain, includeUnknown));
     const hashes = chains.map(({ rows }) => rows.map((row) => [row.turnId, row.beforeHash, row.afterHash]));
-    const revision = sha256Hex(JSON.stringify([sessionId, anchor, cwd, turnIds, files, hashes, trackingFailures]));
+    const revision = sha256Hex(
+      JSON.stringify([sessionId, anchor, cwd, turnIds, files, hashes, trackingFailures, includeUnknown]),
+    );
     return { revision, turnIds, files, trackingFailures };
   }
 
-  prepare(sessionId: SessionId, anchor: TurnId) {
+  prepare(sessionId: SessionId, anchor: TurnId, includeUnknown = false) {
     const turnIds = this.deps.sessions.previewRewind(sessionId, anchor);
     const cwd = this.root(sessionId);
-    return this.plan(sessionId, anchor, cwd, turnIds, this.collect(sessionId, turnIds, cwd));
+    return this.plan(sessionId, anchor, cwd, turnIds, this.collect(sessionId, turnIds, cwd), includeUnknown);
   }
 
   private async current(sessionId: SessionId, cwd: string, file: Pick<RecoveryFile, "path" | "display">) {
@@ -300,7 +308,7 @@ export class Checkpoints {
     return files;
   }
 
-  restore(sessionId: SessionId, anchor: TurnId, revision: string, force: boolean) {
+  restore(sessionId: SessionId, anchor: TurnId, revision: string, force: boolean, includeUnknown = false) {
     const { sessions, store } = this.deps;
     const turnIds = sessions.previewRewind(sessionId, anchor);
     return sessions.withCheckpointLock(sessionId, async (commit) => {
@@ -310,7 +318,7 @@ export class Checkpoints {
       return runWithFileLocks(
         chains.flatMap(({ rows }) => rows.map((row) => row.path)),
         async () => {
-          const plan = await this.plan(sessionId, anchor, cwd, turnIds, { chains, trackingFailures });
+          const plan = await this.plan(sessionId, anchor, cwd, turnIds, { chains, trackingFailures }, includeUnknown);
           if (plan.revision !== revision) throw changed();
           const bad = plan.files.find((file) => file.state === "unavailable");
           if (bad || !plan.files.some((file) => file.state !== "excluded")) throw unavailable(bad?.display);

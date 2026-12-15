@@ -142,6 +142,7 @@ export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"changes"> = 
   "changes.card.command": "Command",
   "changes.checkpoint.checking": "Checking files and snapshots…",
   "changes.checkpoint.excluded": "Unknown origin, keeping",
+  "changes.checkpoint.includeUnknown": "Include unknown-origin changes (e.g. files modified by shell commands)",
   "changes.checkpoint.ready": "Ready",
   "changes.checkpoint.missing": "Unavailable",
   "changes.checkpoint.conflict": "Conflict",

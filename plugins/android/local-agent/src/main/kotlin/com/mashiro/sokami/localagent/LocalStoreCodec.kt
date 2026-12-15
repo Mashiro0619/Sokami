@@ -32,6 +32,7 @@ internal data class StoredBlock(
     val signature: String? = null,
     val redactedData: String? = null,
     val thoughtSig: String? = null,
+    val replayFp: String? = null,
 )
 
 @Serializable
@@ -98,11 +99,13 @@ internal data class StoredItemPayload(
 internal val storeJson = Json(SokamiJson) { encodeDefaults = true }
 private const val MAX_STORED_PAYLOAD_CHARS = 768 * 1024
 
+internal const val LOCAL_STORAGE_TRUNCATION_SUFFIX = "\n… [truncated for local storage]"
+
 private fun clampStoredText(text: String, maxChars: Int = MAX_STORED_PAYLOAD_CHARS): Pair<String, Boolean> {
     if (text.length <= maxChars) return text to false
     var end = maxChars
     if (end > 0 && Character.isHighSurrogate(text[end - 1])) end -= 1
-    return (text.substring(0, end) + "\n… [truncated for local storage]") to true
+    return (text.substring(0, end) + LOCAL_STORAGE_TRUNCATION_SUFFIX) to true
 }
 
 internal fun buildSearchSnippet(source: String, query: String, maxLen: Int = 140): String {
@@ -152,15 +155,17 @@ internal fun encodeItemPayload(item: ConversationItem): Pair<String, String> = w
                     StoredBlock("text", text = t)
                 }
                 is AssistantBlock.Thinking -> {
-                    val (t, _) = clampStoredText(b.text, remainingBudget.coerceAtLeast(1024))
+                    val (t, clamped) = clampStoredText(b.text, remainingBudget.coerceAtLeast(1024))
                     remainingBudget = (remainingBudget - t.length).coerceAtLeast(0)
+                    // F-P1-71: Never retain an Anthropic thinking signature once text was truncated on persist.
                     StoredBlock(
                         type = "thinking",
                         text = t,
                         redacted = b.redacted,
                         durationMs = b.durationMs,
-                        signature = b.signature,
+                        signature = if (clamped) null else b.signature,
                         redactedData = b.redactedData,
+                        replayFp = if (clamped) null else b.replayFingerprint,
                     )
                 }
                 is AssistantBlock.ToolCallRef -> {
@@ -275,13 +280,17 @@ internal fun decodeItem(
         "assistantMessage" -> {
             val blocks = p.blocks.map { b ->
                 when (b.type) {
-                    "thinking" -> AssistantBlock.Thinking(
-                        text = b.text,
-                        redacted = b.redacted,
-                        durationMs = b.durationMs,
-                        signature = b.signature,
-                        redactedData = b.redactedData,
-                    )
+                    "thinking" -> {
+                        val wasTruncated = b.text.endsWith(LOCAL_STORAGE_TRUNCATION_SUFFIX)
+                        AssistantBlock.Thinking(
+                            text = b.text,
+                            redacted = b.redacted,
+                            durationMs = b.durationMs,
+                            signature = if (wasTruncated) null else b.signature,
+                            redactedData = b.redactedData,
+                            replayFingerprint = if (wasTruncated) null else b.replayFp,
+                        )
+                    }
                     "toolCall" -> AssistantBlock.ToolCallRef(
                         id = b.id,
                         name = b.name,

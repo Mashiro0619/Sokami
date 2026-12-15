@@ -127,6 +127,7 @@ export const zhCN = {
   "changes.card.command": "命令改动",
   "changes.checkpoint.checking": "正在核对磁盘文件与快照…",
   "changes.checkpoint.excluded": "来源不明，保留",
+  "changes.checkpoint.includeUnknown": "包含来源不明的改动（如 Shell 命令修改的文件）",
   "changes.checkpoint.ready": "可还原",
   "changes.checkpoint.missing": "无法还原",
   "changes.checkpoint.conflict": "需确认",

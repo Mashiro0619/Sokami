@@ -768,14 +768,22 @@ export class ChangesService extends Service {
     return this.applyAction(sessionId, turnId, "redo", options);
   }
 
-  prepareRestore(sessionId: SessionId, throughTurnId: TurnId) {
+  prepareRestore(sessionId: SessionId, throughTurnId: TurnId, includeUnknown = false) {
     this.requireSession(sessionId);
-    return this.enqueueSession(sessionId, () => this.checkpoints.prepare(sessionId, throughTurnId));
+    return this.enqueueSession(sessionId, () => this.checkpoints.prepare(sessionId, throughTurnId, includeUnknown));
   }
 
-  restoreCheckpoint(sessionId: SessionId, throughTurnId: TurnId, revision: string, force = false) {
+  restoreCheckpoint(
+    sessionId: SessionId,
+    throughTurnId: TurnId,
+    revision: string,
+    force = false,
+    includeUnknown = false,
+  ) {
     this.requireSession(sessionId);
-    return this.enqueueSession(sessionId, () => this.checkpoints.restore(sessionId, throughTurnId, revision, force));
+    return this.enqueueSession(sessionId, () =>
+      this.checkpoints.restore(sessionId, throughTurnId, revision, force, includeUnknown),
+    );
   }
 
   getRestoreStatus(sessionId: SessionId) {

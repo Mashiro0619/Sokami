@@ -14,12 +14,13 @@ import {
   AlertDialogTitle,
 } from "@sokami/ui-desktop/components/alert-dialog";
 import { Button } from "@sokami/ui-desktop/components/button";
+import { Checkbox } from "@sokami/ui-desktop/components/checkbox";
 import { Marker, MarkerContent, MarkerIcon } from "@sokami/ui-desktop/components/marker";
 import { Spinner } from "@sokami/ui-desktop/components/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@sokami/ui-desktop/components/tooltip";
 import { useLasting } from "@sokami/ui-desktop/hooks/use-lasting";
 import { Bookmark, GitFork, History } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import type { CheckpointMarkerProps } from "../entries.ts";
 import { findTurnChanges } from "../store.ts";
 import { ConflictDialog, type ConflictDialogState } from "./conflict-dialog.tsx";
@@ -55,16 +56,19 @@ export function CheckpointMarker({
   const [recovery, setRecovery] = useState<RestoreStatus | null>(null);
   const [plan, setPlan] = useState<RestorePlan | null | undefined>(undefined);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [includeUnknown, setIncludeUnknown] = useState(false);
+  const includeUnknownId = useId();
   useEffect(() => {
     if (!confirmOpen) return;
     let active = true;
-    void onPrepareRestore(sessionId, turn.id).then((result) => {
+    setPlan(undefined);
+    void onPrepareRestore(sessionId, turn.id, includeUnknown).then((result) => {
       if (active) setPlan(result);
     });
     return () => {
       active = false;
     };
-  }, [confirmOpen, sessionId, turn.id, onPrepareRestore]);
+  }, [confirmOpen, sessionId, turn.id, includeUnknown, onPrepareRestore]);
   const [forkBusy, setForkBusy] = useState(false);
   const [restoreBusy, setRestoreBusy] = useState(false);
   const [conflict, setConflict] = useState<ConflictDialogState | null>(null);
@@ -91,6 +95,7 @@ export function CheckpointMarker({
   }, [sessionView, turn.id]);
 
   const included = plan?.files.filter((file) => file.state !== "excluded") ?? [];
+  const hasUnknownOrigin = plan?.files.some((file) => file.origin === "unknown") ?? false;
   const unavailable = Boolean(plan?.trackingFailures.length) || included.some((file) => file.state === "unavailable");
   const showMarker =
     !turn.last &&
@@ -138,8 +143,9 @@ export function CheckpointMarker({
     }
     setRestoreBusy(true);
     try {
-      await onRestoreFilesAndRewind(sessionId, turn.id, plan.revision, force);
+      await onRestoreFilesAndRewind(sessionId, turn.id, plan.revision, force, includeUnknown);
       setConfirmOpen(false);
+      setIncludeUnknown(false);
       setConflict(null);
     } finally {
       setRestoreBusy(false);
@@ -303,7 +309,10 @@ export function CheckpointMarker({
       <AlertDialog
         open={confirmOpen}
         onOpenChange={(next) => {
-          if (!next && !restoreBusy) setConfirmOpen(false);
+          if (!next && !restoreBusy) {
+            setConfirmOpen(false);
+            setIncludeUnknown(false);
+          }
         }}
       >
         <AlertDialogContent className="sm:max-w-md">
@@ -346,6 +355,19 @@ export function CheckpointMarker({
                 </li>
               ))}
             </ul>
+          ) : null}
+          {hasUnknownOrigin ? (
+            <div className="flex items-center gap-2 text-xs text-muted-foreground select-none">
+              <Checkbox
+                id={includeUnknownId}
+                checked={includeUnknown}
+                disabled={restoreBusy}
+                onCheckedChange={(checked) => setIncludeUnknown(checked === true)}
+              />
+              <label htmlFor={includeUnknownId} className="cursor-pointer">
+                {t("changes.checkpoint.includeUnknown")}
+              </label>
+            </div>
           ) : null}
           <AlertDialogFooter className="sm:flex-wrap">
             <AlertDialogCancel disabled={restoreBusy}>{t("changes.checkpoint.cancel")}</AlertDialogCancel>
