@@ -6,6 +6,7 @@ import com.mashiro.sokami.core.consumeResponse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.mashiro.sokami.core.SokamiJson
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -66,7 +67,7 @@ data class AuthCheckResult(
 /** HTTP endpoints of `@sokami/host-remote`: `/api/health`, `/api/auth-check`, `/api/pair`. */
 class RemotePairApi(
     httpClient: OkHttpClient,
-    private val json: Json = Json { ignoreUnknownKeys = true },
+    private val json: Json = SokamiJson,
 ) {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val client: OkHttpClient = httpClient.newBuilder()

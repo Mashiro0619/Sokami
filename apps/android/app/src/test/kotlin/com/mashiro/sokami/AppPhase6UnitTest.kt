@@ -1176,4 +1176,21 @@ class AppPhase6UnitTest {
         assertNull("Zero/negative dimensions must be rejected", AttachmentMediaLoader.computeImageSampleSize(0, 100))
         assertNull("Decompression bomb (65535x65535) must be rejected before bitmap allocation", AttachmentMediaLoader.computeImageSampleSize(65535, 65535))
     }
+
+    @Test
+    fun manifestDeclaresBatteryExemptionAndOverlayReusesForegroundService() {
+        val manifest = java.io.File("src/main/AndroidManifest.xml").readText()
+        assertTrue(
+            "AndroidManifest must declare REQUEST_IGNORE_BATTERY_OPTIMIZATIONS for keep-alive intent (F-P1-76)",
+            manifest.contains("android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"),
+        )
+        assertFalse(
+            "FloatingControlOverlayService must not be declared as a separate background Service (F-P1-76)",
+            manifest.contains(".service.FloatingControlOverlayService"),
+        )
+        assertFalse(
+            "FloatingControlOverlayService must be an in-process controller reusing AgentForegroundService, not android.app.Service",
+            android.app.Service::class.java.isAssignableFrom(com.mashiro.sokami.service.FloatingControlOverlayService::class.java),
+        )
+    }
 }

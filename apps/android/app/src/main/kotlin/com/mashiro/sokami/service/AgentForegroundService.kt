@@ -48,7 +48,7 @@ class AgentForegroundService : Service() {
     @Volatile private var promotedForeground: Boolean = false
 
     private val stopIdleRunnable = Runnable {
-        val shouldStop = synchronized(leaseLock) { currentActiveCount <= 0 }
+        val shouldStop = synchronized(leaseLock) { currentActiveCount <= 0 && !overlayKeepAlive }
         if (!shouldStop) return@Runnable
         val stopped = stopSelfResult(lastStartId)
         if (stopped) {
@@ -60,7 +60,7 @@ class AgentForegroundService : Service() {
                     liveInstance = null
                 }
             }
-        } else if (synchronized(leaseLock) { currentActiveCount <= 0 }) {
+        } else if (synchronized(leaseLock) { currentActiveCount <= 0 && !overlayKeepAlive }) {
             // A newer startId raced in while idle; re-arm idle release so the FGS never leaks.
             scheduleIdleRelease()
         }
@@ -91,8 +91,10 @@ class AgentForegroundService : Service() {
                     try {
                         appContainer?.stopAllRunningAndAwait(2_500L)
                     } finally {
-                        val isIdle = synchronized(leaseLock) { currentActiveCount <= 0 }
-                        if (isIdle) {
+                        val (canStop, keepForOverlay) = synchronized(leaseLock) {
+                            (currentActiveCount <= 0 && !overlayKeepAlive) to (currentActiveCount <= 0 && overlayKeepAlive)
+                        }
+                        if (canStop) {
                             val stopped = stopSelfResult(startId)
                             if (stopped) {
                                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -106,6 +108,8 @@ class AgentForegroundService : Service() {
                             } else {
                                 scheduleIdleRelease()
                             }
+                        } else if (keepForOverlay) {
+                            promoteForeground(getString(UiR.string.notif_run_idle), showStop = false)
                         } else if (promotedForeground) {
                             promoteForeground(synchronized(leaseLock) { latestStatus }, showStop = true)
                         }
@@ -122,17 +126,17 @@ class AgentForegroundService : Service() {
             }
             else -> {
                 handler.removeCallbacks(stopIdleRunnable)
-                val (latest, alreadyIdle) = synchronized(leaseLock) {
+                val (latest, alreadyIdle, keepForOverlay) = synchronized(leaseLock) {
                     liveInstance = this
                     serviceStarted = true
-                    latestStatus to (currentActiveCount <= 0)
+                    Triple(latestStatus, currentActiveCount <= 0, overlayKeepAlive)
                 }
                 val status = if (alreadyIdle) getString(UiR.string.notif_run_idle) else latest.ifBlank {
                     intent?.getStringExtra(EXTRA_STATUS) ?: getString(UiR.string.notif_run_title)
                 }
                 promoteForeground(status, showStop = !alreadyIdle)
-                // If the turn already finished before onStartCommand ran, immediately schedule idle release!
-                if (alreadyIdle) {
+                // If the turn already finished before onStartCommand ran and overlay isn't pinning FGS, schedule idle release.
+                if (alreadyIdle && !keepForOverlay) {
                     scheduleIdleRelease()
                 }
                 return START_NOT_STICKY
@@ -160,16 +164,39 @@ class AgentForegroundService : Service() {
         }
     }
 
+    internal fun refreshOverlayKeepAlive() {
+        handler.post {
+            val (stillNeeded, isActive, body) = synchronized(leaseLock) {
+                if (liveInstance !== this) return@post
+                Triple(overlayKeepAlive, currentActiveCount > 0, latestStatus)
+            }
+            if (stillNeeded) {
+                handler.removeCallbacks(stopIdleRunnable)
+                if (promotedForeground) {
+                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    val text = if (isActive) body else getString(UiR.string.notif_run_idle)
+                    nm.notify(NOTIF_ID_RUN, buildRunningNotification(text, showStop = isActive))
+                }
+            } else if (!isActive) {
+                scheduleIdleRelease()
+            }
+        }
+    }
+
     internal fun scheduleIdleRelease() {
         handler.post {
-            val isIdle = synchronized(leaseLock) { currentActiveCount <= 0 }
+            val (isIdle, keepForOverlay) = synchronized(leaseLock) {
+                (currentActiveCount <= 0) to overlayKeepAlive
+            }
             if (!isIdle) return@post
             if (promotedForeground) {
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 nm.notify(NOTIF_ID_RUN, buildRunningNotification(getString(UiR.string.notif_run_idle), showStop = false))
             }
             handler.removeCallbacks(stopIdleRunnable)
-            handler.postDelayed(stopIdleRunnable, IDLE_RELEASE_MS)
+            if (!keepForOverlay) {
+                handler.postDelayed(stopIdleRunnable, IDLE_RELEASE_MS)
+            }
         }
     }
 
@@ -235,6 +262,7 @@ class AgentForegroundService : Service() {
         const val CHANNEL_ALERT = "sokami_agent_alerts"
         private const val NOTIF_ID_RUN = 1001
         private const val ACTION_ACTIVE = "com.mashiro.sokami.action.FGS_ACTIVE"
+        private const val ACTION_OVERLAY_KEEPALIVE = "com.mashiro.sokami.action.FGS_OVERLAY_KEEPALIVE"
         private const val ACTION_IDLE = "com.mashiro.sokami.action.FGS_IDLE"
         private const val ACTION_STOP_ALL = "com.mashiro.sokami.action.FGS_STOP_ALL"
         private const val EXTRA_STATUS = "status"
@@ -245,6 +273,7 @@ class AgentForegroundService : Service() {
 
         private val leaseLock = Any()
         @Volatile private var currentActiveCount = 0
+        @Volatile private var overlayKeepAlive = false
         @Volatile private var latestStatus: String = ""
         @Volatile private var lastAppliedSeq: Long = -1L
         @Volatile private var serviceStarted = false
@@ -298,6 +327,47 @@ class AgentForegroundService : Service() {
                         description = context.getString(UiR.string.notif_channel_alert_desc)
                     },
                 )
+            }
+        }
+
+        /**
+         * Coordinates the optional floating control capsule with the existing `specialUse`
+         * [AgentForegroundService] so Android 14+ never launches a separate unpromoted background
+         * service (`BackgroundServiceStartNotAllowedException`).
+         */
+        fun syncOverlayKeepAlive(context: Context, enabled: Boolean) {
+            var shouldStartFgs = false
+            var instToRefresh: AgentForegroundService? = null
+            var instToIdle: AgentForegroundService? = null
+            synchronized(leaseLock) {
+                overlayKeepAlive = enabled
+                val inst = liveInstance
+                if (enabled) {
+                    if (inst != null && serviceStarted) {
+                        instToRefresh = inst
+                    } else if (!serviceStarted) {
+                        serviceStarted = true
+                        shouldStartFgs = true
+                    }
+                } else if (currentActiveCount <= 0) {
+                    instToIdle = inst
+                }
+            }
+            if (shouldStartFgs) {
+                val intent = Intent(context.applicationContext, AgentForegroundService::class.java).apply {
+                    action = ACTION_OVERLAY_KEEPALIVE
+                    putExtra(EXTRA_STATUS, context.getString(UiR.string.notif_run_idle))
+                    putExtra(EXTRA_FROM_FGS, true)
+                }
+                val ok = runCatching { ContextCompat.startForegroundService(context.applicationContext, intent) }.isSuccess
+                if (!ok) {
+                    synchronized(leaseLock) {
+                        if (liveInstance == null) serviceStarted = false
+                    }
+                }
+            } else {
+                instToRefresh?.refreshOverlayKeepAlive()
+                instToIdle?.scheduleIdleRelease()
             }
         }
 

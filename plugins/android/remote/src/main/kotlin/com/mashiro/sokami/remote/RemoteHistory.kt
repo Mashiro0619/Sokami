@@ -8,12 +8,12 @@ import com.mashiro.sokami.core.HistoryPositionExpired
 import com.mashiro.sokami.core.SessionContent
 import com.mashiro.sokami.core.SessionHistoryCursor
 import com.mashiro.sokami.core.SessionReducer
+import com.mashiro.sokami.core.SokamiJson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -217,7 +217,7 @@ internal suspend fun readHistoryJson(
         require(points in 1..16_384)
         if (buffer.length.toLong() + chunk.length > maxChars) throw HistoryEntryTooLarge()
         buffer.append(chunk)
-        if (reply["nextOffset"] is JsonNull) return Json.parseToJsonElement(buffer.toString()).jsonObject
+        if (reply["nextOffset"] is JsonNull) return SokamiJson.parseToJsonElement(buffer.toString()).jsonObject
         val next = requireNotNull((reply["nextOffset"] as? JsonPrimitive)?.longOrNull)
         require(next == offset + points || (liveItem && next == offset + chunk.length))
         offset = next

@@ -17,6 +17,7 @@ import kotlinx.serialization.descriptors.element
 import kotlinx.serialization.encoding.CompositeDecoder
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.decodeStructure
+import com.mashiro.sokami.core.SokamiJson
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -94,7 +95,7 @@ internal class LocalGuardian(
         section("review-request", buildJsonObject {
             put("tool", approval.toolName)
             put("summary", approval.summary)
-            put("arguments", Json.parseToJsonElement(arguments))
+            put("arguments", SokamiJson.parseToJsonElement(arguments))
             approval.domain?.let { put("domain", it) }
             approval.mcpServer?.let { put("server", it) }
             approval.dangerousReason?.let { put("danger", it) }
@@ -175,7 +176,7 @@ internal class LocalGuardian(
         }
         val text = out.blocks.filterIsInstance<AssistantBlock.Text>().joinToString("") { it.text }
         val verdict = try {
-            Json.decodeFromString(GuardianResponse, text)
+            SokamiJson.decodeFromString(GuardianResponse, text)
         } catch (_: IllegalArgumentException) {
             return measured().copy(action = GuardianAction.MANUAL, fallbackReason = "invalid")
         }

@@ -5,7 +5,7 @@ import com.mashiro.sokami.core.DraftConflict
 import com.mashiro.sokami.core.DraftQuote
 import com.mashiro.sokami.core.RemoteAttachment
 import com.mashiro.sokami.core.SessionDraft
-import kotlinx.serialization.json.Json
+import com.mashiro.sokami.core.SokamiJson
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
@@ -45,7 +45,7 @@ private fun JsonObject.decodeDraft(origin: String, sessionId: String): SessionDr
             )
         }
     }.orEmpty()
-    val quotes = this["quotes"]?.let { Json.decodeFromJsonElement<List<DraftQuote>>(it) }.orEmpty()
+    val quotes = this["quotes"]?.let { SokamiJson.decodeFromJsonElement<List<DraftQuote>>(it) }.orEmpty()
     return SessionDraft(text, attachments, revision(), quotes)
 }
 
@@ -68,7 +68,7 @@ internal suspend fun RemoteDesktopBackend.writeSessionDraftImpl(
             put("target", target(sessionId))
             put("expectedRevision", draft.revision)
             put("text", draft.text)
-            put("quotes", Json.encodeToJsonElement(draft.quotes))
+            put("quotes", SokamiJson.encodeToJsonElement(draft.quotes))
             put("attachments", JsonArray(staged.map { requireNotNull(it.remote).reference }))
         })
     } catch (error: RemoteRpcException) {

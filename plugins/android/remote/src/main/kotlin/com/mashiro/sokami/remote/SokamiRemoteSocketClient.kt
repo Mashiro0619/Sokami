@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import com.mashiro.sokami.core.SokamiJson
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -67,7 +68,7 @@ class SokamiRemoteSocketClient(
     private val scope: CoroutineScope,
     private val onConnected: () -> Unit,
     private val onNotification: (method: String, params: JsonObject) -> Unit,
-    private val json: Json = Json { ignoreUnknownKeys = true },
+    private val json: Json = SokamiJson,
     private val reconnectBaseMs: Long = 1_000L,
     private val reconnectMaxMs: Long = 15_000L,
 ) {
@@ -195,8 +196,9 @@ class SokamiRemoteSocketClient(
     }
 
     private fun failAllPending(reason: String) {
-        val keys = pending.keys.toList()
-        for (k in keys) {
+        val it = pending.keys.iterator()
+        while (it.hasNext()) {
+            val k = it.next()
             pending.remove(k)?.completeExceptionally(RemoteRpcException(null, reason))
         }
     }

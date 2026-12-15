@@ -247,6 +247,7 @@ internal suspend fun LocalAndroidBackend.runTurnLoop(
 
     try {
         var stepCount = 0
+        var overflowCompacted = false
         val history = LocalRequestHistory(this, sessionId)
         while (stepCount < LocalAndroidBackend.MAX_STEPS_PER_TURN) {
             stepCount++
@@ -449,6 +450,24 @@ internal suspend fun LocalAndroidBackend.runTurnLoop(
             }
 
             if (out.outcome != "completed" && out.outcome != "interrupted") {
+                // Reactive context_overflow recovery: auto-compact once and retry the step cleanly (F-P1-72).
+                if (out.error?.code == "model.context_overflow" && !overflowCompacted &&
+                    history.activeTurns >= 2 &&
+                    sessionId !in deletingSessions && store.sessionExists(sessionId)
+                ) {
+                    overflowCompacted = true
+                    val compacted = runCatching {
+                        compactSessionInternal(
+                            sessionId = sessionId,
+                            instructions = null,
+                            trigger = "overflow",
+                            insideActiveTurn = true,
+                        ).getOrThrow()
+                    }.isSuccess
+                    if (compacted) {
+                        continue
+                    }
+                }
                 turnFinalized = true
                 val reason = if (out.outcome == "truncated") "Model response was truncated" else out.error?.message
                 finishTurn(sessionId, turn.copy(status = TurnStatus.FAILED, error = reason, completedAt = System.currentTimeMillis()))

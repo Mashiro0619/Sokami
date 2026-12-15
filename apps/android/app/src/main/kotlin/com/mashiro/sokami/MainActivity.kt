@@ -28,7 +28,7 @@ import androidx.lifecycle.lifecycleScope
 import com.mashiro.sokami.core.AppLocaleMode
 import com.mashiro.sokami.core.BackendKind
 import com.mashiro.sokami.vm.ComposerTarget
-import kotlinx.serialization.json.Json
+import com.mashiro.sokami.core.SokamiJson
 import com.mashiro.sokami.core.RemoteConnectionSnapshot
 import com.mashiro.sokami.core.SensitiveMeta
 import com.mashiro.sokami.core.ThemeMode
@@ -231,19 +231,25 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        galleryTarget?.let { outState.putString("galleryTarget", Json.encodeToString(it)) }
-        documentTarget?.let { outState.putString("documentTarget", Json.encodeToString(it)) }
+        galleryTarget?.let { outState.putString("galleryTarget", SokamiJson.encodeToString(it)) }
+        documentTarget?.let { outState.putString("documentTarget", SokamiJson.encodeToString(it)) }
         photoTarget?.let {
-            outState.putString("photoTarget", Json.encodeToString(it))
+            outState.putString("photoTarget", SokamiJson.encodeToString(it))
             outState.putString("photoName", pendingPhoto?.name)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        galleryTarget = savedInstanceState?.getString("galleryTarget")?.let { Json.decodeFromString<ComposerTarget>(it) }
-        documentTarget = savedInstanceState?.getString("documentTarget")?.let { Json.decodeFromString<ComposerTarget>(it) }
-        photoTarget = savedInstanceState?.getString("photoTarget")?.let { Json.decodeFromString<ComposerTarget>(it) }
+        galleryTarget = savedInstanceState?.getString("galleryTarget")?.let {
+            runCatching { SokamiJson.decodeFromString<ComposerTarget>(it) }.getOrNull()
+        }
+        documentTarget = savedInstanceState?.getString("documentTarget")?.let {
+            runCatching { SokamiJson.decodeFromString<ComposerTarget>(it) }.getOrNull()
+        }
+        photoTarget = savedInstanceState?.getString("photoTarget")?.let {
+            runCatching { SokamiJson.decodeFromString<ComposerTarget>(it) }.getOrNull()
+        }
         pendingPhoto = savedInstanceState?.getString("photoName")?.takeIf { it.startsWith("capture-") && it == File(it).name }
             ?.let { File(File(cacheDir, "camera"), it) }
         container = (application as SokamiApplication).container

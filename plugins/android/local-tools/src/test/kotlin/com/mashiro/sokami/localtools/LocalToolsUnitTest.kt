@@ -450,4 +450,91 @@ class LocalToolsUnitTest {
             OverlayVisibilityGuard.onToggleHidden = null
         }
     }
+
+    @Test
+    fun adbConnectionExemptsSocketTimeoutFromNotPairedAndSendsClseOnExecTimeout() {
+        val dir = Files.createTempDirectory("sokami-adb-s12").toFile()
+        try {
+            val key = AdbKey.loadOrCreate(File(dir, "adbkey"), "sokami@test")
+
+            // 1. F-P1-75: SocketTimeoutException during TLS handshake MUST NOT be reclassified as AdbNotPairedException.
+            java.net.ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { ss ->
+                val serverThread = Thread {
+                    runCatching {
+                        ss.accept().use { s ->
+                            val inp = DataInputStream(s.getInputStream())
+                            val out = s.getOutputStream()
+                            val cnxn = AdbMessage.read(inp)
+                            if (cnxn.command == AdbMessage.CNXN) {
+                                out.write(AdbMessage(AdbMessage.STLS, AdbMessage.STLS_VERSION, 0).encode())
+                                out.flush()
+                                // Read client STLS echo, then stall without completing TLS ServerHello.
+                                AdbMessage.read(inp)
+                                Thread.sleep(1_500L)
+                            }
+                        }
+                    }
+                }.apply { isDaemon = true; start() }
+                try {
+                    AdbConnection.open("127.0.0.1", ss.localPort, key, timeoutMs = 250)
+                    fail("Expected SocketTimeoutException when TLS peer stalls")
+                } catch (e: java.net.SocketTimeoutException) {
+                    // Expected: preserved as SocketTimeoutException, NOT wrapped as AdbNotPairedException.
+                } catch (e: com.mashiro.sokami.localtools.adb.AdbNotPairedException) {
+                    fail("TLS handshake timeout must NOT be misclassified as AdbNotPairedException: ${e.message}")
+                } finally {
+                    serverThread.interrupt()
+                }
+            }
+
+            // 2. F-P1-75: exec() timeout MUST send CLSE(local, remote) in finally so adbd does not leak the shell stream.
+            val receivedClse = java.util.concurrent.CompletableFuture<AdbMessage>()
+            java.net.ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { ss ->
+                val serverThread = Thread {
+                    runCatching {
+                        ss.accept().use { s ->
+                            val inp = DataInputStream(s.getInputStream())
+                            val out = s.getOutputStream()
+                            val cnxn = AdbMessage.read(inp)
+                            assertEquals(AdbMessage.CNXN, cnxn.command)
+                            out.write(
+                                AdbMessage(
+                                    AdbMessage.CNXN,
+                                    AdbMessage.VERSION,
+                                    AdbMessage.MAX_PAYLOAD,
+                                    "device::features=shell_v2".toByteArray(),
+                                ).encode(),
+                            )
+                            out.flush()
+                            val open = AdbMessage.read(inp)
+                            assertEquals(AdbMessage.OPEN, open.command)
+                            val localId = open.arg0
+                            val remoteId = 77
+                            out.write(AdbMessage(AdbMessage.OKAY, remoteId, localId).encode())
+                            out.flush()
+                            // Drain CLOSE_STDIN WRTE and wait for CLSE triggered by exec() timeout.
+                            while (!Thread.currentThread().isInterrupted) {
+                                val next = AdbMessage.read(inp)
+                                if (next.command == AdbMessage.CLSE) {
+                                    receivedClse.complete(next)
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }.apply { isDaemon = true; start() }
+
+                AdbConnection.open("127.0.0.1", ss.localPort, key, timeoutMs = 2_000).use { conn ->
+                    val res = conn.exec("sleep 60", timeoutMs = 150L)
+                    assertEquals(AdbConnection.TIMED_OUT, res.exitCode)
+                    val clse = receivedClse.get(2, java.util.concurrent.TimeUnit.SECONDS)
+                    assertEquals(AdbMessage.CLSE, clse.command)
+                    assertEquals(77, clse.arg1)
+                }
+                serverThread.interrupt()
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

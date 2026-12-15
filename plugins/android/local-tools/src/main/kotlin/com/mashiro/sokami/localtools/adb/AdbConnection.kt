@@ -8,6 +8,7 @@ import java.io.IOException
 import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
@@ -92,7 +93,7 @@ class AdbConnection private constructor(private var socket: Socket, private val 
         try {
             handshakeSteps(timeoutMs)
         } catch (e: IOException) {
-            if (e is AdbNotPairedException || !tlsStarted) throw e
+            if (e is AdbNotPairedException || e is SocketTimeoutException || !tlsStarted) throw e
             throw AdbNotPairedException("adbd rejected Sokami's key (not paired or pairing removed): ${e.message ?: e.javaClass.simpleName}")
         }
     }
@@ -159,6 +160,8 @@ class AdbConnection private constructor(private var socket: Socket, private val 
         val local = nextId.getAndIncrement()
         val queue = LinkedBlockingQueue<AdbMessage>()
         streams[local] = queue
+        var remoteId: Int? = null
+        var remoteClosed = false
         try {
             if (closed) throw AdbClosedException()
             send(AdbMessage(AdbMessage.OPEN, local, 0, ((if (v2) "shell,v2,raw:" else "shell:") + command + "\u0000").toByteArray()))
@@ -176,16 +179,17 @@ class AdbConnection private constructor(private var socket: Socket, private val 
                 if (dst.size() < maxBytes) dst.write(b, 0, minOf(b.size, maxBytes - dst.size()))
             }
             val first = next() ?: return ShellCommandResult(TIMED_OUT, stdout.toByteArray(), stderr.toString(Charsets.UTF_8.name()))
-            if (first.command == AdbMessage.CLSE) throw IOException("adbd refused shell service")
+            if (first.command == AdbMessage.CLSE) {
+                remoteClosed = true
+                throw IOException("adbd refused shell service")
+            }
             val remote = first.arg0
+            remoteId = remote
             if (v2) send(AdbMessage(AdbMessage.WRTE, local, remote, ShellPacket.encode(ShellPacket.CLOSE_STDIN, AdbMessage.EMPTY)))
             val decoder = ShellPacket.Decoder()
             var exit: Int? = null
             while (true) {
-                val m = next() ?: run {
-                    runCatching { send(AdbMessage(AdbMessage.CLSE, local, remote)) }
-                    return ShellCommandResult(TIMED_OUT, stdout.toByteArray(), stderr.toString(Charsets.UTF_8.name()))
-                }
+                val m = next() ?: return ShellCommandResult(TIMED_OUT, stdout.toByteArray(), stderr.toString(Charsets.UTF_8.name()))
                 when (m.command) {
                     AdbMessage.WRTE -> {
                         send(AdbMessage(AdbMessage.OKAY, local, remote))
@@ -201,15 +205,22 @@ class AdbConnection private constructor(private var socket: Socket, private val 
                             }
                         }
                     }
-                    AdbMessage.CLSE -> return ShellCommandResult(
-                        exit ?: if (v2) -1 else 0,
-                        stdout.toByteArray(),
-                        stderr.toString(Charsets.UTF_8.name()),
-                    )
+                    AdbMessage.CLSE -> {
+                        remoteClosed = true
+                        return ShellCommandResult(
+                            exit ?: if (v2) -1 else 0,
+                            stdout.toByteArray(),
+                            stderr.toString(Charsets.UTF_8.name()),
+                        )
+                    }
                 }
             }
         } finally {
             streams.remove(local)
+            val r = remoteId
+            if (r != null && !remoteClosed && !closed) {
+                runCatching { send(AdbMessage(AdbMessage.CLSE, local, r)) }
+            }
         }
     }
 

@@ -418,12 +418,14 @@ internal fun LocalAndroidBackend.needsApproval(
     riskLevel: RiskLevel,
     mode: PermissionMode,
 ): Boolean {
-    if (mode == PermissionMode.FULL_ACCESS) return false
-    if (readOnly && !requiresExplicitApproval) return false
-    // `always_allow_tools` / session grants MUST NEVER bypass explicit-approval tools, PLAN/ASK, or HIGH/CRITICAL risk (P1-26)!
+    // Explicit-approval tools (e.g. screen_screenshot) and CRITICAL risk MUST NEVER be bypassed even in FULL_ACCESS (F-P1-77).
     if (requiresExplicitApproval) return true
+    if (riskLevel == RiskLevel.CRITICAL) return true
+    if (mode == PermissionMode.FULL_ACCESS) return false
+    if (readOnly) return false
+    // `always_allow_tools` / session grants MUST NEVER bypass PLAN/ASK or HIGH risk (P1-26)!
     if (mode == PermissionMode.PLAN || mode == PermissionMode.ASK) return true
-    if (riskLevel == RiskLevel.HIGH || riskLevel == RiskLevel.CRITICAL) return true
+    if (riskLevel == RiskLevel.HIGH) return true
     if (toolName !in LocalAndroidBackend.NEVER_ALWAYS_ALLOW_TOOLS && toolName in store.listAlwaysAllowTools()) return false
     if (sessionAllowedTools[sessionId]?.contains(toolName) == true) return false
     return when (mode) {

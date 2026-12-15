@@ -7,10 +7,10 @@ import com.mashiro.sokami.core.DraftQuote
 import com.mashiro.sokami.core.RemoteSessionDrafts
 import com.mashiro.sokami.core.SessionBackend
 import com.mashiro.sokami.core.SessionDraft
+import com.mashiro.sokami.core.SokamiJson
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -62,7 +62,7 @@ internal class ComposerDraftStore(private val root: File?, private val io: Corou
             val dir = target.directory(root)
             val manifest = File(dir, "draft.json")
             if (!manifest.isFile) return@withContext null
-            val disk = Json.decodeFromString<DraftManifest>(manifest.readText())
+            val disk = SokamiJson.decodeFromString<DraftManifest>(manifest.readText())
             val saved = disk.draft
             val files = saved.value.attachments.map { item ->
                 val expected = disk.blobLengths[item.id] ?: return@map item
@@ -93,7 +93,7 @@ internal class ComposerDraftStore(private val root: File?, private val io: Corou
                 item.copy(base64Data = "")
             }
             val manifest = DraftManifest(draft.copy(value = draft.value.copy(attachments = refs)), lengths)
-            File(dir, "draft.json").writeAtomically(Json.encodeToString(manifest))
+            File(dir, "draft.json").writeAtomically(SokamiJson.encodeToString(manifest))
             dir.listFiles()?.filter { it.extension == "blob" && it.name !in keep }?.forEach { Files.deleteIfExists(it.toPath()) }
         }
     }

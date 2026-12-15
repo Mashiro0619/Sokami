@@ -16,6 +16,7 @@ import com.mashiro.sokami.core.UserAttachmentRef
 import com.mashiro.sokami.core.UserMessageDelivery
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import com.mashiro.sokami.core.SokamiJson
 import kotlinx.serialization.json.Json
 
 @Serializable
@@ -94,7 +95,7 @@ internal data class StoredItemPayload(
     val guardianAudit: GuardianAudit? = null,
 )
 
-internal val storeJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+internal val storeJson = Json(SokamiJson) { encodeDefaults = true }
 private const val MAX_STORED_PAYLOAD_CHARS = 768 * 1024
 
 private fun clampStoredText(text: String, maxChars: Int = MAX_STORED_PAYLOAD_CHARS): Pair<String, Boolean> {

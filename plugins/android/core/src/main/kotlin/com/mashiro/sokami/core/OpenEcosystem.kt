@@ -176,7 +176,7 @@ data class McpImportResult(
  * are reported in [McpImportResult.skippedStdio] so the UI can explain why they require Remote Desktop Host.
  */
 object McpJsonImporter {
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val json = Json(SokamiJson) { isLenient = true }
 
     fun parse(rawJson: String): Result<McpImportResult> = runCatching {
         val el = json.parseToJsonElement(rawJson.trim())

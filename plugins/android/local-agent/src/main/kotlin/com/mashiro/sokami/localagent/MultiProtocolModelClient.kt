@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.withContext
+import com.mashiro.sokami.core.SokamiJson
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -53,7 +54,7 @@ import java.util.concurrent.TimeUnit
  */
 class MultiProtocolModelClient(
     baseClient: OkHttpClient = OkHttpClient(),
-    private val json: Json = Json { ignoreUnknownKeys = true },
+    private val json: Json = SokamiJson,
     private val maxRetries: Int = 2,
     private val baseRetryDelayMs: Long = 1_500L,
     private val allowCleartextPublic: Boolean = false,

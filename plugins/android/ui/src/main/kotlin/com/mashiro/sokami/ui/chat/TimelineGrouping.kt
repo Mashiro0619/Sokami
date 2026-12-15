@@ -10,13 +10,13 @@ import com.mashiro.sokami.core.ToolCallStatus
 import com.mashiro.sokami.core.TurnEntry
 import com.mashiro.sokami.core.TurnStatus
 import com.mashiro.sokami.core.SearchHit
+import com.mashiro.sokami.core.SokamiJson
 import kotlinx.collections.immutable.persistentHashMapOf
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toPersistentList
-import kotlinx.serialization.json.Json
 import java.util.Locale
 
-internal val lenientJson = Json { ignoreUnknownKeys = true }
+internal val lenientJson = SokamiJson
 
 /** A retry can only be appended to the current last turn, so its predecessor is adjacent. */
 internal fun List<TurnEntry>.canReplayAt(index: Int): Boolean {

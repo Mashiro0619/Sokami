@@ -94,6 +94,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import com.mashiro.sokami.core.SokamiJson
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -165,7 +166,7 @@ class LocalAndroidBackend(
 ) : SessionBackend {
     override val kind: BackendKind = BackendKind.LOCAL
 
-    internal val json = Json { ignoreUnknownKeys = true }
+    internal val json = SokamiJson
     internal val _state = MutableStateFlow(BackendUiState(kind = BackendKind.LOCAL, ready = !asyncInit))
     override val state: StateFlow<BackendUiState> = _state.asStateFlow()
 

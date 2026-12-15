@@ -1732,4 +1732,264 @@ class LocalAgentUnitTest {
         val pdfEstimate = ContextCompactor.estimateMessageTokens(LlmMessage.User("check", listOf(pdfAtt)))
         assertTrue("Binary PDF attachment should estimate compact placeholder tokens (< 100), got $pdfEstimate", pdfEstimate < 100)
     }
+
+    @Test
+    fun slice12HardeningStoreJsonEncodeDefaultsAndFullAccessApprovalGuards() {
+        // F-P1-74 / Red Line #8: storeJson MUST preserve `encodeDefaults = true` AND ignore unknown future keys.
+        val encoded = storeJson.encodeToString(StoredItemPayload(type = "user", text = "hello"))
+        assertTrue("storeJson must preserve encodeDefaults=true for SQLite schema contract: $encoded", encoded.contains("\"isError\":false"))
+        assertTrue("storeJson must encode default delivery: $encoded", encoded.contains("\"delivery\":\"normal\""))
+        val decoded = storeJson.decodeFromString<StoredItemPayload>(
+            """{"type":"user","text":"hello","unknownFutureKey":42}""",
+        )
+        assertEquals("hello", decoded.text)
+        assertFalse(decoded.isError)
+
+        // F-P1-77: FULL_ACCESS must still require approval for `requiresExplicitApproval = true` and `RiskLevel.CRITICAL`,
+        // while ordinary read-only / medium non-explicit tools remain auto-allowed.
+        val wsDir = Files.createTempDirectory("sokami-s12-ws").toFile()
+        val skDir = Files.createTempDirectory("sokami-s12-sk").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val backend = LocalAndroidBackend(
+                store = InMemoryLocalAgentStore(),
+                secrets = InMemorySecretStore(),
+                modelClient = client,
+                toolRegistry = LocalToolRegistry(emptyList()) { true },
+                workspaceEngine = WorkspaceFileEngine(wsDir),
+                safHelper = null,
+                skillsDir = skDir,
+                mcpClient = null,
+                scope = scope,
+            )
+            assertTrue(
+                "FULL_ACCESS must still prompt for requiresExplicitApproval tools",
+                backend.needsApproval(
+                    sessionId = "ses_1",
+                    toolName = "screen_screenshot",
+                    readOnly = true,
+                    requiresExplicitApproval = true,
+                    isWorkspaceLocal = false,
+                    riskLevel = RiskLevel.MEDIUM,
+                    mode = PermissionMode.FULL_ACCESS,
+                ),
+            )
+            assertTrue(
+                "FULL_ACCESS must still prompt for RiskLevel.CRITICAL tools",
+                backend.needsApproval(
+                    sessionId = "ses_1",
+                    toolName = "danger_op",
+                    readOnly = false,
+                    requiresExplicitApproval = false,
+                    isWorkspaceLocal = false,
+                    riskLevel = RiskLevel.CRITICAL,
+                    mode = PermissionMode.FULL_ACCESS,
+                ),
+            )
+            assertFalse(
+                "FULL_ACCESS keeps regular readOnly tools auto-allowed",
+                backend.needsApproval(
+                    sessionId = "ses_1",
+                    toolName = "read_text_file",
+                    readOnly = true,
+                    requiresExplicitApproval = false,
+                    isWorkspaceLocal = true,
+                    riskLevel = RiskLevel.LOW,
+                    mode = PermissionMode.FULL_ACCESS,
+                ),
+            )
+            assertFalse(
+                "FULL_ACCESS keeps regular non-critical tools auto-allowed",
+                backend.needsApproval(
+                    sessionId = "ses_1",
+                    toolName = "write_text_file",
+                    readOnly = false,
+                    requiresExplicitApproval = false,
+                    isWorkspaceLocal = true,
+                    riskLevel = RiskLevel.MEDIUM,
+                    mode = PermissionMode.FULL_ACCESS,
+                ),
+            )
+        } finally {
+            scope.cancel()
+            wsDir.deleteRecursively()
+            skDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun slice12CjkDynamicCompactionAndContextOverflowAutoRetry() = runBlocking {
+        val wsDir = Files.createTempDirectory("sokami-s12-cmp-ws").toFile()
+        val skDir = Files.createTempDirectory("sokami-s12-cmp-sk").toFile()
+        val server = MockWebServer()
+        server.start()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val store = InMemoryLocalAgentStore()
+            val secrets = InMemorySecretStore()
+            val backend = LocalAndroidBackend(
+                store = store,
+                secrets = secrets,
+                modelClient = client,
+                toolRegistry = LocalToolRegistry(emptyList()) { true },
+                workspaceEngine = WorkspaceFileEngine(wsDir),
+                safHelper = null,
+                skillsDir = skDir,
+                mcpClient = null,
+                scope = scope,
+            )
+            val prov = backend.saveProvider(
+                id = null,
+                name = "CompactMock",
+                protocol = ModelProtocol.OPENAI_COMPLETIONS,
+                baseUrl = server.url("/v1").toString().trimEnd('/'),
+            ).getOrThrow()
+
+            // 1. Pure CJK multi-chunk compaction under a 4096-token window (minimum allowed by saveModel) must dynamically
+            // subtract template header + running summary tokens per chunk and cap outputBudget to minOf(4096, maxOut, ctx/4).
+            val tightModel = backend.saveModel(
+                id = null,
+                providerId = prov.id,
+                modelId = "tight-cjk",
+                name = "Tight CJK",
+                contextWindow = 4_096,
+                maxOutputTokens = 8_192,
+            ).getOrThrow()
+            val cjkSession = backend.createSession(modelId = tightModel.id).getOrThrow()
+            val longCjkHistory = (1..8).flatMap { idx ->
+                listOf(
+                    LlmMessage.User("第${idx}轮需求：" + "中文长文本压测校验上下文预算切块不越界".repeat(12)),
+                    LlmMessage.Assistant(listOf(AssistantBlock.Text("第${idx}轮回复：" + "已完成该模块的代码审查与修复确认".repeat(12)))),
+                )
+            }
+            repeat(12) { idx ->
+                server.enqueue(
+                    MockResponse()
+                        .setHeader("Content-Type", "text/event-stream")
+                        .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"阶段摘要${idx + 1}：已保留关键中文上下文决策。\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"),
+                )
+            }
+            val summary = backend.summarizeHistoryForCompaction(cjkSession.id, longCjkHistory, "保留关键决定")
+            assertTrue("Pure CJK compaction should succeed with non-empty summary", summary.contains("阶段摘要"))
+            val recorded = mutableListOf<String>()
+            while (true) {
+                val req = server.takeRequest(100, TimeUnit.MILLISECONDS) ?: break
+                recorded.add(req.body.readUtf8())
+            }
+            assertTrue("Long pure-CJK history must span multiple chunks, got ${recorded.size}", recorded.size >= 2)
+            for (body in recorded) {
+                // contextWindow=4096 -> outputBudget = minOf(4096, 8192, 4096/4 = 1024) = 1024
+                assertTrue("Compaction max_tokens must respect contextWindow/4 cap (1024): $body", body.contains("\"max_tokens\":1024"))
+            }
+        } finally {
+            scope.cancel()
+            server.shutdown()
+            wsDir.deleteRecursively()
+            skDir.deleteRecursively()
+        }
+
+        // 2. Output budget 4096 cap on large contextWindow + reactive `model.context_overflow` auto-compaction retry.
+        val wsDir2 = Files.createTempDirectory("sokami-s12-ovf-ws").toFile()
+        val skDir2 = Files.createTempDirectory("sokami-s12-ovf-sk").toFile()
+        val server2 = MockWebServer()
+        server2.start()
+        val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val store2 = InMemoryLocalAgentStore()
+            val backend2 = LocalAndroidBackend(
+                store = store2,
+                secrets = InMemorySecretStore(),
+                modelClient = client,
+                toolRegistry = LocalToolRegistry(emptyList()) { true },
+                workspaceEngine = WorkspaceFileEngine(wsDir2),
+                safHelper = null,
+                skillsDir = skDir2,
+                mcpClient = null,
+                scope = scope2,
+            )
+            val prov2 = backend2.saveProvider(
+                id = null,
+                name = "OverflowMock",
+                protocol = ModelProtocol.OPENAI_COMPLETIONS,
+                baseUrl = server2.url("/v1").toString().trimEnd('/'),
+            ).getOrThrow()
+            val bigModel = backend2.saveModel(
+                id = null,
+                providerId = prov2.id,
+                modelId = "big-model",
+                name = "Big Model",
+                contextWindow = 128_000,
+                maxOutputTokens = 16_384,
+            ).getOrThrow()
+            val session = backend2.createSession(modelId = bigModel.id).getOrThrow()
+
+            // Turn 1 completes normally so there is prior history to compact.
+            server2.enqueue(
+                MockResponse()
+                    .setHeader("Content-Type", "text/event-stream")
+                    .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"First turn reply.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"),
+            )
+            backend2.sendMessage("Turn 1 question").getOrThrow()
+            withTimeout(8_000L) {
+                while (backend2.state.value.runningTurn != null ||
+                    backend2.state.value.content?.turns?.lastOrNull()?.turn?.status != TurnStatus.COMPLETED
+                ) {
+                    delay(20)
+                }
+            }
+            server2.takeRequest(2, TimeUnit.SECONDS) // Turn 1 request
+
+            // Turn 2: attempt 1 hits HTTP 400 context_length_exceeded -> auto-compaction request -> retry succeeds!
+            server2.enqueue(
+                MockResponse()
+                    .setResponseCode(400)
+                    .setBody("{\"error\":{\"message\":\"This model's maximum context length is 128000 tokens.\"}}"),
+            )
+            server2.enqueue(
+                MockResponse()
+                    .setHeader("Content-Type", "text/event-stream")
+                    .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"Compacted Turn 1 summary.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"),
+            )
+            server2.enqueue(
+                MockResponse()
+                    .setHeader("Content-Type", "text/event-stream")
+                    .setBody("data: {\"choices\":[{\"delta\":{\"content\":\"Recovered after overflow compaction!\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"),
+            )
+
+            backend2.sendMessage("Turn 2 follow-up").getOrThrow()
+            withTimeout(8_000L) {
+                while (backend2.state.value.runningTurn != null ||
+                    backend2.state.value.content?.turns?.size != 2 ||
+                    backend2.state.value.content?.turns?.lastOrNull()?.turn?.status == TurnStatus.RUNNING
+                ) {
+                    delay(20)
+                }
+            }
+
+            val reqOverflow = server2.takeRequest(2, TimeUnit.SECONDS)!!.body.readUtf8()
+            val reqCompact = server2.takeRequest(2, TimeUnit.SECONDS)!!.body.readUtf8()
+            val reqRetry = server2.takeRequest(2, TimeUnit.SECONDS)!!.body.readUtf8()
+            assertTrue("Initial Turn 2 request sent", reqOverflow.contains("Turn 2 follow-up"))
+            assertTrue("Large-window compaction max_tokens must cap at 4096: $reqCompact", reqCompact.contains("\"max_tokens\":4096"))
+            assertTrue("Retry request must carry compacted summary", reqRetry.contains("Compacted Turn 1 summary."))
+
+            val content = store2.loadSessionContent(session.id, InMemorySecretStore())
+            val turn2 = content.turns.last()
+            assertEquals(TurnStatus.COMPLETED, turn2.turn.status)
+            assertTrue(
+                "Overflow compaction checkpoint must be recorded",
+                content.compactions.any { it.trigger == "overflow" && it.summary.contains("Compacted Turn 1 summary.") },
+            )
+            val replyText = turn2.items.filterIsInstance<ConversationItem.AssistantMessage>()
+                .flatMap { it.blocks }
+                .filterIsInstance<AssistantBlock.Text>()
+                .joinToString("") { it.text }
+            assertTrue("Recovered reply must be saved: $replyText", replyText.contains("Recovered after overflow compaction!"))
+        } finally {
+            scope2.cancel()
+            server2.shutdown()
+            wsDir2.deleteRecursively()
+            skDir2.deleteRecursively()
+        }
+    }
 }

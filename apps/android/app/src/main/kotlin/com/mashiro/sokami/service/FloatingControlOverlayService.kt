@@ -1,14 +1,12 @@
 package com.mashiro.sokami.service
 
 import android.animation.ValueAnimator
-import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
-import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
 import android.util.TypedValue
@@ -22,19 +20,21 @@ import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import com.mashiro.sokami.MainActivity
 import com.mashiro.sokami.SokamiApplication
 import com.mashiro.sokami.core.ApprovalDecision
 import com.mashiro.sokami.core.BackendKind
 import com.mashiro.sokami.core.PendingApproval
-import com.mashiro.sokami.core.SecretRedactor
 import com.mashiro.sokami.core.RiskLevel
+import com.mashiro.sokami.core.SecretRedactor
 import com.mashiro.sokami.core.TurnStatus
 import com.mashiro.sokami.localtools.OverlayVisibilityGuard
 import com.mashiro.sokami.localtools.TakeoverBridge
 import com.mashiro.sokami.ui.R as UiR
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -49,13 +49,16 @@ import kotlin.math.abs
 
 /**
  * Optional `SYSTEM_ALERT_WINDOW` edge-docked floating control capsule.
- * Gives the user instant 1-tap Emergency Stop while an agent is running across apps,
- * quick Approve/Deny for low/medium-risk approvals, and hides itself automatically via
- * [OverlayVisibilityGuard] during screenshots so it never contaminates visual frames.
+ *
+ * Hosted in-process via `applicationContext`'s [WindowManager] and lifecycle-coordinated with the
+ * single `specialUse` [AgentForegroundService] instead of launching a separate background Service,
+ * avoiding Android 14+ `BackgroundServiceStartNotAllowedException` and OS background kills.
  */
-class FloatingControlOverlayService : Service() {
+object FloatingControlOverlayService {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var attachedContext: Context? = null
+    private var overlayScope: CoroutineScope? = null
+    private var observeJob: Job? = null
 
     private var windowManager: WindowManager? = null
     private var rootView: LinearLayout? = null
@@ -77,20 +80,45 @@ class FloatingControlOverlayService : Service() {
         val takeoverReason: String?,
     )
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    fun syncRunning(context: Context, enabled: Boolean) {
+        val appContext = context.applicationContext
+        val canAttach = enabled && Settings.canDrawOverlays(appContext)
+        AgentForegroundService.syncOverlayKeepAlive(appContext, canAttach)
+        val task = Runnable {
+            if (canAttach) {
+                attachOverlay(appContext)
+            } else {
+                detachOverlay()
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run()
+        } else {
+            mainHandler.post(task)
+        }
+    }
 
-    override fun onCreate() {
-        super.onCreate()
-        if (!Settings.canDrawOverlays(this)) {
-            stopSelf()
+    private fun attachOverlay(context: Context) {
+        if (!Settings.canDrawOverlays(context)) {
+            detachOverlay()
             return
         }
-        windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-        if (windowManager == null) {
-            stopSelf()
+        if (rootView != null) {
             return
         }
-        createCapsuleView()
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
+        attachedContext = context
+        windowManager = wm
+        overlayScope?.cancel()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        overlayScope = scope
+
+        if (!createCapsuleView(context, wm)) {
+            detachOverlay()
+            AgentForegroundService.syncOverlayKeepAlive(context, false)
+            return
+        }
+
         OverlayVisibilityGuard.onToggleHidden = { hidden ->
             mainHandler.post {
                 rootView?.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
@@ -116,72 +144,74 @@ class FloatingControlOverlayService : Service() {
                 }
             }
         }
-        observeAgentState()
+        observeAgentState(context, scope)
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!Settings.canDrawOverlays(this)) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        return START_NOT_STICKY
-    }
-
-    override fun onDestroy() {
+    private fun detachOverlay() {
         OverlayVisibilityGuard.onToggleHidden = null
         OverlayVisibilityGuard.onToggleHiddenSuspend = null
         snapAnimator?.cancel()
         snapAnimator = null
-        mainHandler.removeCallbacksAndMessages(null)
-        serviceScope.cancel()
+        observeJob?.cancel()
+        observeJob = null
+        overlayScope?.cancel()
+        overlayScope = null
         rootView?.let { view ->
             runCatching { windowManager?.removeViewImmediate(view) }.getOrNull()
         }
         rootView = null
-        super.onDestroy()
+        layoutParams = null
+        statusLabel = null
+        stopButton = null
+        approveButton = null
+        denyButton = null
+        rootBg = null
+        pendingQuickApproval = null
+        windowManager = null
+        attachedContext = null
     }
 
-    private fun dp(value: Float): Int =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics).toInt()
+    private fun dp(context: Context, value: Float): Int =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, context.resources.displayMetrics).toInt()
 
-    private fun createCapsuleView() {
-        val wm = windowManager ?: return
+    private fun createCapsuleView(context: Context, wm: WindowManager): Boolean {
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(24f).toFloat()
+            cornerRadius = dp(context, 24f).toFloat()
             setColor(Color.argb(232, 24, 26, 32))
-            setStroke(dp(1.5f), Color.argb(140, 148, 163, 184))
+            setStroke(dp(context, 1.5f), Color.argb(140, 148, 163, 184))
         }
         rootBg = bg
 
-        val container = LinearLayout(this).apply {
+        val container = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
             background = bg
-            elevation = dp(8f).toFloat()
-            setPadding(dp(12f), dp(8f), dp(12f), dp(8f))
+            elevation = dp(context, 8f).toFloat()
+            setPadding(dp(context, 12f), dp(context, 8f), dp(context, 12f), dp(context, 8f))
         }
 
-        val label = TextView(this).apply {
-            text = getString(UiR.string.overlay_capsule_idle)
+        val label = TextView(context).apply {
+            text = context.getString(UiR.string.overlay_capsule_idle)
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
-            maxWidth = (resources.displayMetrics.widthPixels - dp(48f)).coerceAtLeast(dp(120f))
-            setPadding(dp(2f), 0, dp(6f), 0)
+            maxWidth = (context.resources.displayMetrics.widthPixels - dp(context, 48f)).coerceAtLeast(dp(context, 120f))
+            setPadding(dp(context, 2f), 0, dp(context, 6f), 0)
         }
         statusLabel = label
         container.addView(label)
-        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val actions = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         container.addView(actions)
 
         val stopBtn = createActionPill(
-            text = getString(UiR.string.composer_stop),
+            context = context,
+            text = context.getString(UiR.string.composer_stop),
             bgColor = Color.argb(240, 220, 38, 38),
         ) {
             it.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-            val app = application as? SokamiApplication ?: return@createActionPill
+            val app = context.applicationContext as? SokamiApplication ?: return@createActionPill
             app.container.stopAllRunning()
         }
         stopBtn.visibility = View.GONE
@@ -189,22 +219,24 @@ class FloatingControlOverlayService : Service() {
         actions.addView(stopBtn)
 
         val approveBtn = createActionPill(
-            text = getString(UiR.string.notif_action_approve),
+            context = context,
+            text = context.getString(UiR.string.notif_action_approve),
             bgColor = Color.argb(240, 22, 163, 74),
         ) {
             it.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-            resolvePendingApproval(ApprovalDecision.ALLOW_ONCE)
+            resolvePendingApproval(context, ApprovalDecision.ALLOW_ONCE)
         }
         approveBtn.visibility = View.GONE
         approveButton = approveBtn
         actions.addView(approveBtn)
 
         val denyBtn = createActionPill(
-            text = getString(UiR.string.notif_action_deny),
+            context = context,
+            text = context.getString(UiR.string.notif_action_deny),
             bgColor = Color.argb(240, 185, 28, 28),
         ) {
             it.performHapticFeedback(HapticFeedbackConstants.REJECT)
-            resolvePendingApproval(ApprovalDecision.DENY)
+            resolvePendingApproval(context, ApprovalDecision.DENY)
         }
         denyBtn.visibility = View.GONE
         denyButton = denyBtn
@@ -218,56 +250,56 @@ class FloatingControlOverlayService : Service() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(12f)
-            y = dp(180f)
+            x = dp(context, 12f)
+            y = dp(context, 180f)
         }
         layoutParams = lp
         container.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
             if (!v.isAttachedToWindow) return@addOnLayoutChangeListener
-            val metrics = resources.displayMetrics
+            val metrics = context.resources.displayMetrics
             val newX = lp.x.coerceIn(0, (metrics.widthPixels - v.width).coerceAtLeast(0))
             val newY = lp.y.coerceIn(0, (metrics.heightPixels - v.height).coerceAtLeast(0))
             if (newX != lp.x || newY != lp.y) {
                 snapAnimator?.cancel()
                 lp.x = newX
                 lp.y = newY
-                wm.updateViewLayout(v, lp)
+                runCatching { wm.updateViewLayout(v, lp) }
             }
         }
 
-        attachDragAndTapListener(container, lp)
+        attachDragAndTapListener(context, container, lp)
         rootView = container
-        runCatching { wm.addView(container, lp) }.onFailure { stopSelf() }
+        return runCatching { wm.addView(container, lp) }.isSuccess
     }
 
-    private fun createActionPill(text: String, bgColor: Int, onClick: (View) -> Unit): TextView {
+    private fun createActionPill(context: Context, text: String, bgColor: Int, onClick: (View) -> Unit): TextView {
         val pillBg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(14f).toFloat()
+            cornerRadius = dp(context, 14f).toFloat()
             setColor(bgColor)
         }
-        return TextView(this).apply {
+        return TextView(context).apply {
             this.text = text
             gravity = Gravity.CENTER
-            minHeight = dp(44f)
-            minWidth = dp(48f)
+            minHeight = dp(context, 44f)
+            minWidth = dp(context, 48f)
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             background = pillBg
-            setPadding(dp(10f), dp(4f), dp(10f), dp(4f))
+            setPadding(dp(context, 10f), dp(context, 4f), dp(context, 10f), dp(context, 4f))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
-                marginStart = dp(6f)
+                marginStart = dp(context, 6f)
             }
             setOnClickListener(onClick)
         }
     }
 
-    private fun resolvePendingApproval(decision: ApprovalDecision) {
+    private fun resolvePendingApproval(context: Context, decision: ApprovalDecision) {
         val pair = pendingQuickApproval ?: return
-        val app = application as? SokamiApplication ?: return
+        val app = context.applicationContext as? SokamiApplication ?: return
         app.container.appScope.launch {
             val backend = when (pair.first) {
                 BackendKind.LOCAL -> app.container.localBackend
@@ -275,14 +307,14 @@ class FloatingControlOverlayService : Service() {
             }
             backend.respondApproval(pair.second.id, decision).onFailure {
                 withContext(Dispatchers.Main) {
-                    android.widget.Toast.makeText(this@FloatingControlOverlayService, UiR.string.approval_retry, android.widget.Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, UiR.string.approval_retry, Toast.LENGTH_LONG).show()
                 }
             }
         }
     }
 
-    private fun attachDragAndTapListener(view: View, lp: WindowManager.LayoutParams) {
-        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+    private fun attachDragAndTapListener(context: Context, view: View, lp: WindowManager.LayoutParams) {
+        val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
         var startX = 0
         var startY = 0
         var downRawX = 0f
@@ -309,17 +341,17 @@ class FloatingControlOverlayService : Service() {
                     }
                     if (dragging) {
                         lp.x = startX + dx
-                        lp.y = (startY + dy).coerceAtLeast(dp(48f))
+                        lp.y = (startY + dy).coerceAtLeast(dp(context, 48f))
                         runCatching { windowManager?.updateViewLayout(v, lp) }
                     }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
                     if (dragging) {
-                        snapToHorizontalEdge(v, lp)
+                        snapToHorizontalEdge(context, v, lp)
                     } else {
                         v.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                        openSokamiApp()
+                        openSokamiApp(context)
                     }
                     true
                 }
@@ -328,10 +360,10 @@ class FloatingControlOverlayService : Service() {
         }
     }
 
-    private fun snapToHorizontalEdge(view: View, lp: WindowManager.LayoutParams) {
-        val screenWidth = resources.displayMetrics.widthPixels
-        val margin = dp(10f)
-        val viewWidth = view.width.coerceAtLeast(dp(120f))
+    private fun snapToHorizontalEdge(context: Context, view: View, lp: WindowManager.LayoutParams) {
+        val screenWidth = context.resources.displayMetrics.widthPixels
+        val margin = dp(context, 10f)
+        val viewWidth = view.width.coerceAtLeast(dp(context, 120f))
         val targetX = if (lp.x + viewWidth / 2 < screenWidth / 2) {
             margin
         } else {
@@ -353,20 +385,21 @@ class FloatingControlOverlayService : Service() {
         }
     }
 
-    private fun openSokamiApp() {
-        val intent = Intent(this, MainActivity::class.java).apply {
+    private fun openSokamiApp(context: Context) {
+        val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             pendingQuickApproval?.let { (backend, approval) ->
                 putExtra(AgentForegroundService.EXTRA_NAV_BACKEND, backend.name)
                 putExtra(AgentForegroundService.EXTRA_NAV_SESSION_ID, approval.sessionId)
             }
         }
-        runCatching { startActivity(intent) }
+        runCatching { context.startActivity(intent) }
     }
 
-    private fun observeAgentState() {
-        val app = application as? SokamiApplication ?: return
-        serviceScope.launch {
+    private fun observeAgentState(context: Context, scope: CoroutineScope) {
+        val app = context.applicationContext as? SokamiApplication ?: return
+        observeJob?.cancel()
+        observeJob = scope.launch {
             combine(
                 app.container.localBackend.state,
                 app.container.remoteBackend.state,
@@ -392,12 +425,12 @@ class FloatingControlOverlayService : Service() {
                     takeoverReason = takeover?.reason,
                 )
             }.distinctUntilChanged().collect { st ->
-                renderCapsule(st)
+                renderCapsule(context, st)
             }
         }
     }
 
-    private fun renderCapsule(state: CapsuleState) {
+    private fun renderCapsule(context: Context, state: CapsuleState) {
         val label = statusLabel ?: return
         val stopBtn = stopButton ?: return
         val approveBtn = approveButton ?: return
@@ -411,53 +444,46 @@ class FloatingControlOverlayService : Service() {
         when {
             approvalPair != null -> {
                 val approval = approvalPair.second
-                val backend = getString(if (approvalPair.first == BackendKind.LOCAL) UiR.string.backend_local else UiR.string.backend_remote)
-                val risk = getString(when (approval.riskLevel) {
-                    RiskLevel.LOW -> UiR.string.risk_low
-                    RiskLevel.MEDIUM -> UiR.string.risk_medium
-                    RiskLevel.HIGH -> UiR.string.risk_high
-                    RiskLevel.CRITICAL -> UiR.string.risk_critical
-                })
+                val backend = context.getString(
+                    if (approvalPair.first == BackendKind.LOCAL) UiR.string.backend_local else UiR.string.backend_remote,
+                )
+                val risk = context.getString(
+                    when (approval.riskLevel) {
+                        RiskLevel.LOW -> UiR.string.risk_low
+                        RiskLevel.MEDIUM -> UiR.string.risk_medium
+                        RiskLevel.HIGH -> UiR.string.risk_high
+                        RiskLevel.CRITICAL -> UiR.string.risk_critical
+                    },
+                )
                 val target = approval.command ?: approval.paths.firstOrNull() ?: approval.domain ?: approval.mcpServer ?: approval.summary
-                val heading = getString(UiR.string.approval_capsule_heading, backend, risk, state.approvalSession?.take(36))
-                val detail = getString(UiR.string.approval_capsule_target, approval.toolName, target)
+                val heading = context.getString(UiR.string.approval_capsule_heading, backend, risk, state.approvalSession?.take(36))
+                val detail = context.getString(UiR.string.approval_capsule_target, approval.toolName, target)
                 label.text = SecretRedactor.redact("$heading\n$detail")
                 stopBtn.visibility = View.VISIBLE
                 approveBtn.visibility = if (approval.canQuickApprove) View.VISIBLE else View.GONE
                 denyBtn.visibility = if (approval.permits(ApprovalDecision.DENY)) View.VISIBLE else View.GONE
-                bg.setStroke(dp(2f), Color.argb(235, 245, 158, 11))
+                bg.setStroke(dp(context, 2f), Color.argb(235, 245, 158, 11))
             }
             state.takeoverReason != null -> {
-                label.text = getString(UiR.string.overlay_capsule_takeover)
+                label.text = context.getString(UiR.string.overlay_capsule_takeover)
                 stopBtn.visibility = View.VISIBLE
                 approveBtn.visibility = View.GONE
                 denyBtn.visibility = View.GONE
-                bg.setStroke(dp(2f), Color.argb(235, 251, 146, 60))
+                bg.setStroke(dp(context, 2f), Color.argb(235, 251, 146, 60))
             }
             state.running -> {
-                label.text = getString(UiR.string.overlay_capsule_running, state.activeCount)
+                label.text = context.getString(UiR.string.overlay_capsule_running, state.activeCount)
                 stopBtn.visibility = View.VISIBLE
                 approveBtn.visibility = View.GONE
                 denyBtn.visibility = View.GONE
-                bg.setStroke(dp(2f), Color.argb(235, 99, 102, 241))
+                bg.setStroke(dp(context, 2f), Color.argb(235, 99, 102, 241))
             }
             else -> {
-                label.text = getString(UiR.string.overlay_capsule_idle)
+                label.text = context.getString(UiR.string.overlay_capsule_idle)
                 stopBtn.visibility = View.GONE
                 approveBtn.visibility = View.GONE
                 denyBtn.visibility = View.GONE
-                bg.setStroke(dp(1.5f), Color.argb(140, 148, 163, 184))
-            }
-        }
-    }
-
-    companion object {
-        fun syncRunning(context: Context, enabled: Boolean) {
-            val intent = Intent(context, FloatingControlOverlayService::class.java)
-            if (enabled && Settings.canDrawOverlays(context)) {
-                runCatching { context.startService(intent) }
-            } else {
-                runCatching { context.stopService(intent) }
+                bg.setStroke(dp(context, 1.5f), Color.argb(140, 148, 163, 184))
             }
         }
     }

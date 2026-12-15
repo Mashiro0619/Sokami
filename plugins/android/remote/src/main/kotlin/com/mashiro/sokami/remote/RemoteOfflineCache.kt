@@ -9,6 +9,7 @@ import com.mashiro.sokami.core.SessionContent
 import com.mashiro.sokami.core.SessionHistoryCursor
 import com.mashiro.sokami.core.SessionReducer
 import com.mashiro.sokami.core.SessionSummary
+import com.mashiro.sokami.core.SokamiJson
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -49,7 +50,7 @@ object RemoteOfflineCacheCodec {
     fun mergeSubscribePayload(
         baseRaw: String?,
         delta: JsonObject,
-        json: Json = Json { ignoreUnknownKeys = true },
+        json: Json = SokamiJson,
     ): Pair<Long, String> {
         val baseObj = baseRaw?.let { runCatching { json.parseToJsonElement(it) as? JsonObject }.getOrNull() }
         val baseTruncated = (baseObj?.get("_cacheTruncated") as? JsonPrimitive)?.contentOrNull == "true"
@@ -172,7 +173,7 @@ object RemoteOfflineCacheCodec {
 
     /** Keep the latest coherent window if an earlier page would force the cache to evict newer content. */
     fun prependPage(current: String, cursor: SessionHistoryCursor, page: JsonObject): Pair<Long, String>? {
-        val recent = Json.parseToJsonElement(current).jsonObject
+        val recent = SokamiJson.parseToJsonElement(current).jsonObject
         val expected = recent["olderCursor"] as? JsonObject ?: return null
         if ((expected["generation"] as? JsonPrimitive)?.longOrNull != cursor.generation ||
             (expected["beforeSeq"] as? JsonPrimitive)?.longOrNull != cursor.beforeSeq
@@ -324,7 +325,7 @@ object RemoteOfflineCacheCodec {
 
 /** In-memory [RemoteOfflineCache] implementation for pure JVM unit tests. */
 class InMemoryRemoteOfflineCache(
-    private val json: Json = Json { ignoreUnknownKeys = true },
+    private val json: Json = SokamiJson,
 ) : RemoteOfflineCache {
     private val sessions = ConcurrentHashMap<String, SessionSummary>()
     private val contents = ConcurrentHashMap<String, Pair<Long, String>>()
@@ -378,7 +379,7 @@ class InMemoryRemoteOfflineCache(
  */
 class SqliteRemoteOfflineCache(
     context: Context,
-    private val json: Json = Json { ignoreUnknownKeys = true },
+    private val json: Json = SokamiJson,
 ) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION), RemoteOfflineCache {
     private val dbLock = Any()
 

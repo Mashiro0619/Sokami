@@ -32,7 +32,7 @@ sealed interface ItemDelta {
 object SessionReducer {
     const val MAX_BLOCK_INDEX = 256
     const val MAX_STREAM_PREVIEW_CHARS = 16_384
-    private val todoJson = Json { ignoreUnknownKeys = true }
+    private val todoJson = SokamiJson
 
     /** Parses a completed `todo_write` call's arguments JSON into a normalized checklist snapshot. */
     fun parseTodoArgs(argumentsJson: String): Pair<List<TodoItem>, String?>? {

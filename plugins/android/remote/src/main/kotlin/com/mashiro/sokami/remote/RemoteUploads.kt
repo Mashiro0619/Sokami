@@ -2,12 +2,12 @@ package com.mashiro.sokami.remote
 
 import com.mashiro.sokami.core.ChatAttachment
 import com.mashiro.sokami.core.RemoteAttachment
+import com.mashiro.sokami.core.SokamiJson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -46,7 +46,7 @@ internal suspend fun uploadAttachments(
         check(remote.origin == origin && remote.sessionId == sessionId) { "Attachment belongs to another session" }
     }
     if (attachments.all { it.remote != null }) return attachments
-    val limits = Json.decodeFromJsonElement<UploadLimits>(rpc("resource/uploadLimits", buildJsonObject {}))
+    val limits = SokamiJson.decodeFromJsonElement<UploadLimits>(rpc("resource/uploadLimits", buildJsonObject {}))
     require(limits.chunkBytes in 3..(1024 * 1024) && limits.chunkBytes % 3 == 0)
     require(attachments.size <= limits.maxFiles && attachments.sumOf { it.sizeBytes.toLong() } <= limits.maxTotalBytes) {
         "Attachment count or total size exceeds Host limits"

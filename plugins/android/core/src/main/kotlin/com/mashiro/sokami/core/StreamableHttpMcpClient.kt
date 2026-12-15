@@ -50,7 +50,7 @@ import java.util.concurrent.TimeUnit
 class StreamableHttpMcpClient(
     baseClient: OkHttpClient,
     private val appVersion: String,
-    private val json: Json = Json { ignoreUnknownKeys = true },
+    private val json: Json = SokamiJson,
     private val allowPrivateAddresses: Boolean = false,
     private val allowCleartextPublic: Boolean = false,
 ) {

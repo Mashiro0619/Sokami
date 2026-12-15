@@ -6,6 +6,7 @@ import com.mashiro.sokami.core.QueueMode
 import com.mashiro.sokami.core.RemoteSendTarget
 import com.mashiro.sokami.core.SendUnconfirmed
 import com.mashiro.sokami.core.SessionDraft
+import com.mashiro.sokami.core.SokamiJson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -14,7 +15,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -87,7 +87,7 @@ internal class RemoteSends(
     private fun read(key: String): Pending? {
         if (root == null) return transient[key]
         val file = File(root, key)
-        return if (file.isFile) Json.decodeFromString<Pending>(file.readText()) else null
+        return if (file.isFile) SokamiJson.decodeFromString<Pending>(file.readText()) else null
     }
 
     private fun write(key: String, pending: Pending) {
@@ -99,7 +99,7 @@ internal class RemoteSends(
         val staging = File.createTempFile(".send-", ".tmp", root)
         try {
             staging.outputStream().use {
-                it.write(Json.encodeToString(pending).toByteArray())
+                it.write(SokamiJson.encodeToString(pending).toByteArray())
                 it.fd.sync()
             }
             Files.move(staging.toPath(), File(root, key).toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)

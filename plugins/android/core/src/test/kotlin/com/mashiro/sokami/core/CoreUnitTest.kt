@@ -430,4 +430,20 @@ class CoreUnitTest {
             runCatching { pipedOut.close() }
         }
     }
+
+    @Test
+    fun sokamiJsonIgnoresUnknownKeysAndCoercesDefaultsWhileMcpImporterStaysLenient() {
+        val quote = SokamiJson.decodeFromString<DraftQuote>(
+            """{"id":"q1","kind":"message","label":"Quote","markdown":"hi","detail":null,"futureField":{"nested":123}}""",
+        )
+        assertEquals("q1", quote.id)
+        assertEquals("hi", quote.markdown)
+        assertNull(quote.detail)
+
+        // OpenEcosystem derives `Json(SokamiJson) { isLenient = true }` so unquoted keys / lenient JSON still parse (F-P1-74).
+        val lenientMcp = """{ mcpServers: { docs: { url: "https://mcp.example.com/sse", unknownExtra: true } } }"""
+        val imported = McpJsonImporter.parse(lenientMcp).getOrThrow()
+        assertEquals(1, imported.imported.size)
+        assertEquals("docs", imported.imported.single().name)
+    }
 }
