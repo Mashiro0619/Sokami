@@ -82,7 +82,7 @@ export type {
 export { isId, newId } from "./id.ts";
 export type { LogArgs } from "./log-args.ts";
 export { readLogArgs } from "./log-args.ts";
-export { REDACTED, redact } from "./redact.ts";
+export { REDACTED, redact, redactText } from "./redact.ts";
 export { isSendReceiptFor, type SendReceipt } from "./send-receipt.ts";
 export { isSokamiError, SokamiError } from "./sokami-error.ts";
 

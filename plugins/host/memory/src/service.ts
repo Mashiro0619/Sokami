@@ -9,6 +9,8 @@ import {
   newId,
   type ProjectId,
   projectRewindableLog,
+  REDACTED,
+  redactText,
   type SessionId,
   SokamiError,
 } from "@sokami/contracts";
@@ -153,6 +155,11 @@ const distilledResponseSchema = z.object({
   memories: z.array(distilledEntrySchema).max(10),
 });
 
+function isRedactedOnlyBody(body: string): boolean {
+  const stripped = body.replaceAll(REDACTED, "").replace(/\s+/g, "");
+  return stripped.length === 0;
+}
+
 /** Only acknowledge complete events. A multi-part message is replayed from its start after a failed part. */
 function* distillationBatches(events: readonly SessionEvent[]) {
   const limit = 16_000;
@@ -168,6 +175,8 @@ function* distillationBatches(events: readonly SessionEvent[]) {
         .join("\n")
         .trim();
     }
+    if (content === "") continue;
+    content = redactText(content, { maxLength: Number.POSITIVE_INFINITY }).trim();
     if (content === "") continue;
     const prefix = ev.type === "user.message" ? "USER: " : "ASSISTANT: ";
     if (text && text.length + 2 + prefix.length + content.length > limit) {
@@ -404,14 +413,16 @@ export class MemoryService extends Service {
     this.contextIndexes.forget(rootDir);
     const deleted = deleteMemoryDocument(rootDir, scope, effectiveProject, slug, dataDir);
     const now = Date.now();
-    const summaryText = slicePrefixSafe(deleted.body.replace(/\s+/g, " ").trim(), 400);
+    const safeDeletedName = redactText(deleted.name, { maxLength: Number.POSITIVE_INFINITY }).trim() || deleted.slug;
+    const safeDeletedBody = redactText(deleted.body, { maxLength: Number.POSITIVE_INFINITY });
+    const summaryText = slicePrefixSafe(safeDeletedBody.replace(/\s+/g, " ").trim(), 400);
     const tombstone: MemoryTombstone = {
       id: newId("mem", now),
       scope,
       projectId: effectiveProject,
       slug: deleted.slug,
-      title: deleted.name,
-      contentHash: computeMemoryContentHash(deleted.name, deleted.body),
+      title: safeDeletedName,
+      contentHash: computeMemoryContentHash(safeDeletedName, safeDeletedBody),
       deletedAt: now,
     };
     this.stmtDeleteTombstoneByKey.run(tombstone.scope, tombstone.projectId, tombstone.slug);
@@ -744,7 +755,9 @@ export class MemoryService extends Service {
         : 'Use "scope": "project" for project-specific facts and "scope": "global" for cross-project user preferences.';
 
     const existingIndex = this.renderIndexForContext(projectId);
-    const existingIndexBlock = existingIndex === null ? "(none)" : existingIndex;
+    const existingIndexBlock =
+      existingIndex === null ? "(none)" : redactText(existingIndex, { maxLength: Number.POSITIVE_INFINITY });
+    const safeTombstoneLines = redactText(tombstoneLines, { maxLength: Number.POSITIVE_INFINITY });
 
     const systemPrompt = [
       "You extract durable, long-term user preferences, recurring feedback, and stable project facts into concise Markdown memories.",
@@ -756,7 +769,7 @@ export class MemoryService extends Service {
       'If nothing durable is worth saving, return { "memories": [] }.',
     ].join("\n");
 
-    const userPrompt = `EXISTING MEMORIES (DO NOT DUPLICATE; REUSE SLUG TO UPDATE):\n${existingIndexBlock}\n\nDELETED TOMBSTONES (DO NOT RECREATE):\n${tombstoneLines}\n\nSESSION EXCERPT:\n${transcript}`;
+    const userPrompt = `EXISTING MEMORIES (DO NOT DUPLICATE; REUSE SLUG TO UPDATE):\n${existingIndexBlock}\n\nDELETED TOMBSTONES (DO NOT RECREATE):\n${safeTombstoneLines}\n\nSESSION EXCERPT:\n${transcript}`;
 
     const ac = new AbortController();
     const requestSignal = AbortSignal.any([signal, ac.signal]);
@@ -833,6 +846,11 @@ export class MemoryService extends Service {
       }
       const scope: MemoryScope = item.scope;
       const targetProjectId = scope === "project" ? projectId : null;
+      const redactedBody = redactText(item.body, { maxLength: Number.POSITIVE_INFINITY });
+      if (isRedactedOnlyBody(redactedBody)) {
+        continue;
+      }
+      const redactedName = redactText(item.name, { maxLength: Number.POSITIVE_INFINITY });
       try {
         // Check tombstones across BOTH global and current session's project so cross-scope resurrection is blocked!
         if (
@@ -840,8 +858,8 @@ export class MemoryService extends Service {
             scope,
             projectId: projectId,
             slug: item.slug,
-            name: item.name,
-            body: item.body,
+            name: redactedName,
+            body: redactedBody,
           })
         ) {
           skippedTombstoneCount += 1;
@@ -851,10 +869,10 @@ export class MemoryService extends Service {
           scope,
           projectId: targetProjectId,
           slug: item.slug,
-          name: item.name,
+          name: redactedName,
           description: item.description,
           type: item.type,
-          body: item.body,
+          body: redactedBody,
         });
         savedCount += 1;
       } catch (error) {
@@ -1099,13 +1117,21 @@ export class MemoryService extends Service {
           if (scopeErr !== undefined) return scopeErr;
           try {
             const targetProjectId = parsed.data.scope === "project" ? (execCtx.projectId ?? null) : null;
+            const redactedBody = redactText(parsed.data.body, { maxLength: Number.POSITIVE_INFINITY });
+            if (isRedactedOnlyBody(redactedBody)) {
+              return toolError(
+                `Refused to save "${parsed.data.slug}": memory body contains only redacted secrets and no durable non-secret content.`,
+                "denied",
+              );
+            }
+            const redactedName = redactText(parsed.data.name, { maxLength: Number.POSITIVE_INFINITY });
             if (
               this.matchesTombstone({
                 scope: parsed.data.scope,
                 projectId: execCtx.projectId ?? null,
                 slug: parsed.data.slug,
-                name: parsed.data.name,
-                body: parsed.data.body,
+                name: redactedName,
+                body: redactedBody,
               })
             ) {
               return toolError(
@@ -1117,10 +1143,10 @@ export class MemoryService extends Service {
               scope: parsed.data.scope,
               projectId: targetProjectId,
               slug: parsed.data.slug,
-              name: parsed.data.name,
+              name: redactedName,
               description: parsed.data.description,
               type: parsed.data.type,
-              body: parsed.data.body,
+              body: redactedBody,
             });
             return {
               content: [{ type: "text", text: `Saved memory ${doc.scope}/${doc.slug} ("${doc.name}").` }],

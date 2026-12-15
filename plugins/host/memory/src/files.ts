@@ -17,7 +17,7 @@ import {
 import { readdir, readFile } from "node:fs/promises";
 import { basename, join, parse, relative, resolve } from "node:path";
 import { setImmediate as yieldToHost } from "node:timers/promises";
-import { type ProjectId, SokamiError } from "@sokami/contracts";
+import { type ProjectId, redactText, SokamiError } from "@sokami/contracts";
 import {
   isWithinPath as isWithinDir,
   slicePrefixSafe,
@@ -695,11 +695,14 @@ export function writeMemoryDocument(
   const rootReal = ensureSafeRoot(rootDir, dataDir);
   const filePath = join(rootReal, `${slug}.md`);
   assertSafeMemoryFile(rootReal, filePath);
+  const redactedName = redactText(input.name, { maxLength: Number.POSITIVE_INFINITY }).trim() || slug;
+  const redactedDescription = redactText(input.description, { maxLength: Number.POSITIVE_INFINITY }).trim();
+  const redactedBody = redactText(input.body, { maxLength: Number.POSITIVE_INFINITY });
   const content = formatTopicMarkdown({
-    name: input.name.trim() || slug,
-    description: input.description.trim(),
+    name: redactedName,
+    description: redactedDescription,
     type: input.type,
-    body: input.body,
+    body: redactedBody,
     updatedAt: input.now,
   });
   writeFileAtomicSync(filePath, content);
@@ -708,12 +711,12 @@ export function writeMemoryDocument(
     scope: input.scope,
     projectId: input.projectId,
     slug,
-    name: input.name.trim() || slug,
-    description: input.description.trim(),
+    name: redactedName,
+    description: redactedDescription,
     type: input.type,
     updatedAt: input.now,
     filePath,
-    body: input.body.trim(),
+    body: redactedBody.trim(),
   };
 }
 

@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { Context } from "@deepseek-ai/cordis";
-import { newId, type SessionId } from "@sokami/contracts";
+import { newId, REDACTED, type SessionId } from "@sokami/contracts";
 import type { StorageService } from "@sokami/host-storage";
 import {
   clampMemoryIndexForContext,
@@ -669,6 +669,169 @@ describe("host-memory", () => {
       assert.match(capturedPrompt, /use pnpm/);
       assert.match(capturedPrompt, /prefer dark theme/);
       assert.equal(capturedPrompt.includes("REWOUND_SECRET_NOISE"), false);
+    } finally {
+      service.dispose();
+      close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("redacts secrets across write, memory_save, and distillation without truncating >16 KiB bodies (F-P0-06)", async () => {
+    const root = mkdtempSync(join(tmpdir(), "sokami-mem-redact-"));
+    const dataDir = join(root, "data");
+    mkdirSync(dataDir, { recursive: true });
+    const { storage, close } = createInMemoryStorage();
+    const modelId = newId("mdl", 1);
+    const sessionId: SessionId = newId("ses", 10);
+    const githubPat = "ghp_1234567890abcdef1234567890abcdef1234";
+    const awsKey = "AKIAIOSFODNN7EXAMPLE";
+    const stripeKey = "sk_live_51AbCdEfGhIjKlMnOpQrStUvWxYz";
+    const pgUri = "postgres://admin:SuperSecretPass!2026@db.internal:5432/prod";
+    const capturedDistillPrompts: string[] = [];
+
+    const ctx = new Context();
+    const service = new MemoryService(ctx, {
+      storage,
+      getDataDir: () => dataDir,
+      getSessions: () =>
+        ({
+          getSummary: () => ({ id: sessionId, projectId: null, kind: "root", modelId }),
+          getEvents: () => [
+            {
+              seq: 1,
+              type: "user.message",
+              turnId: "t1",
+              body: {
+                text: `${"x".repeat(15_980)} ${githubPat} and ${pgUri} — always use pnpm.`,
+              },
+            },
+          ],
+        }) as never,
+      getModels: () => ({
+        getModel: () => ({ id: modelId }) as never,
+        stream: async function* (req) {
+          const first = req.messages[0];
+          capturedDistillPrompts.push(first !== undefined && first.role === "user" ? first.text : "");
+          const responseJson = JSON.stringify({
+            memories: [
+              {
+                scope: "global",
+                slug: "secret-only",
+                name: "Secret Only",
+                description: "Should be skipped",
+                type: "reference",
+                body: `${githubPat}\n${awsKey}`,
+              },
+              {
+                scope: "global",
+                slug: "mixed-distilled",
+                name: `Deploy ${awsKey}`,
+                description: `Using ${stripeKey}`,
+                type: "project",
+                body: `Always deploy via pnpm. DB=${pgUri}`,
+              },
+            ],
+          });
+          yield { type: "text.delta", text: responseJson } as never;
+          yield { type: "end", output: { blocks: [], outcome: "completed" } } as never;
+        },
+      }),
+      getSettings: () => ({ get: () => null as never }),
+      getRpc: () => undefined,
+      warn: () => {},
+    });
+
+    try {
+      // 1. Direct MemoryService.write redacts name/description/body and preserves >16 KiB Markdown body.
+      const longBody = `${"Durable project convention line.\n".repeat(600)}AWS=${awsKey}\nStripe=${stripeKey}\nDB=${pgUri}\nTAIL_SENTINEL`;
+      assert.ok(longBody.length > 18_000);
+      const written = service.write({
+        scope: "global",
+        slug: "long-redacted",
+        name: `Notes ${githubPat}`,
+        description: `Desc ${stripeKey}`,
+        type: "reference",
+        body: longBody,
+      });
+      const onDisk = readFileSync(written.filePath, "utf8");
+      const indexOnDisk = readFileSync(join(dataDir, "memory", "MEMORY.md"), "utf8");
+      for (const secret of [githubPat, awsKey, stripeKey, "SuperSecretPass!2026"]) {
+        assert.equal(onDisk.includes(secret), false, `disk leaked ${secret}`);
+        assert.equal(indexOnDisk.includes(secret), false, `MEMORY.md leaked ${secret}`);
+      }
+      assert.ok(onDisk.includes(REDACTED));
+      assert.ok(onDisk.includes("TAIL_SENTINEL"), "long memory body must not be truncated");
+
+      // 2. memory_save tool refuses secret-only body, allows & redacts mixed durable content.
+      const tools = service.buildToolsForSession({
+        sessionId,
+        projectId: null,
+        cwd: root,
+        delegationDepth: 0,
+      });
+      const saveTool = tools.find((t) => t.name === "memory_save");
+      assert.ok(saveTool !== undefined);
+      const execCtx = {
+        sessionId,
+        turnId: newId("trn", 1),
+        stepId: newId("stp", 1),
+        callId: "c1",
+        projectId: null,
+        cwd: root,
+        workspaceRoot: root,
+        sokamiDataRoot: dataDir,
+        delegationDepth: 0,
+        modelSupportsImages: false,
+        signal: new AbortController().signal,
+        onDelta: () => {},
+      };
+
+      const rejected = await saveTool.execute(
+        {
+          scope: "global",
+          slug: "only-token",
+          name: "Token",
+          description: "Token only",
+          type: "reference",
+          body: `  ${githubPat}  `,
+        },
+        execCtx,
+      );
+      assert.equal(rejected.isError, true);
+      assert.equal(existsSync(join(dataDir, "memory", "only-token.md")), false);
+
+      const savedMixed = await saveTool.execute(
+        {
+          scope: "global",
+          slug: "mixed-tool",
+          name: "Build Prefs",
+          description: `Token ${githubPat}`,
+          type: "user",
+          body: `Prefer strict mode. Stripe=${stripeKey}`,
+        },
+        execCtx,
+      );
+      assert.equal(savedMixed.isError, false);
+      const mixedDisk = readFileSync(join(dataDir, "memory", "mixed-tool.md"), "utf8");
+      assert.equal(mixedDisk.includes(githubPat), false);
+      assert.equal(mixedDisk.includes(stripeKey), false);
+      assert.ok(mixedDisk.includes("Prefer strict mode."));
+      assert.ok(mixedDisk.includes(REDACTED));
+
+      // 3. Distillation redacts input transcript (even across 16k chunk boundary) and drops secret-only outputs.
+      const distillRes = await service.distillSession(sessionId);
+      assert.equal(capturedDistillPrompts.length, 2, "expected chunk-straddling message to yield 2 batches");
+      assert.equal(distillRes.savedCount, 2, "each batch should save only mixed-distilled and skip secret-only");
+      const joinedPrompts = capturedDistillPrompts.join("\n");
+      assert.equal(joinedPrompts.includes(githubPat), false);
+      assert.equal(joinedPrompts.includes("SuperSecretPass!2026"), false);
+      assert.ok(joinedPrompts.includes(REDACTED));
+      assert.equal(existsSync(join(dataDir, "memory", "secret-only.md")), false);
+      const distilledDisk = readFileSync(join(dataDir, "memory", "mixed-distilled.md"), "utf8");
+      assert.equal(distilledDisk.includes(awsKey), false);
+      assert.equal(distilledDisk.includes(stripeKey), false);
+      assert.equal(distilledDisk.includes("SuperSecretPass!2026"), false);
+      assert.ok(distilledDisk.includes("Always deploy via pnpm."));
     } finally {
       service.dispose();
       close();

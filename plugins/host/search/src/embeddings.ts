@@ -1,6 +1,7 @@
 // Clean-room MIT OpenAI-compatible remote `/v1/embeddings` client, cosine similarity, and weighted RRF fusion.
 
 import { createHash } from "node:crypto";
+import { redactText } from "@sokami/contracts";
 
 export interface EmbeddingClientConfig {
   readonly baseUrl: string;
@@ -125,7 +126,8 @@ export async function fetchOpenAiEmbeddings(
   }
 
   const sanitizedInputs = inputs.map((raw) => {
-    const trimmed = raw.trim();
+    const redacted = redactText(raw, { maxLength: Number.POSITIVE_INFINITY });
+    const trimmed = redacted.trim();
     const text = trimmed === "" ? " " : trimmed;
     if (Buffer.byteLength(text, "utf8") <= MAX_INPUT_UTF8_BYTES) return text;
     // Cap oversized input cleanly on UTF-16 code units.

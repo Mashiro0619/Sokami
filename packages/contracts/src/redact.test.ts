@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { REDACTED, redact } from "./redact.ts";
+import { REDACTED, redact, redactText } from "./redact.ts";
 import { isSokamiError, SokamiError } from "./sokami-error.ts";
 
 const KEY = "gw-3f9a7c1e5b2d4f60";
@@ -197,4 +197,55 @@ test("isSokamiError recognizes SokamiError instances and cross-realm branded obj
   const redacted = redact(foreign) as Record<string, unknown>;
   assert.equal(redacted.code, "storage.busy");
   assert.deepEqual(redacted.details, { table: "x" });
+});
+
+test("redactText covers cloud/VCS/payment/DB/IM secret shapes without truncating long text by default", () => {
+  const samples = [
+    "ghp_1234567890abcdef1234567890abcdef1234",
+    "github_pat_11ABCDEF0123456789_abcdefghijklmnopqrstuvwxyz0123456789",
+    "AKIAIOSFODNN7EXAMPLE",
+    "xoxb-123456789012-123456789012-AbCdEfGhIjKlMnOpQrStUvWx",
+    "sk_live_51AbCdEfGhIjKlMnOpQrStUvWxYz",
+    "rk_live_51AbCdEfGhIjKlMnOpQrStUvWxYz",
+    "glpat-AbCdEfGhIjKlMnOpQrSt12",
+    "npm_AbCdEfGhIjKlMnOpQrStUvWxYz1234567890",
+    "hf_AbCdEfGhIjKlMnOpQrStUvWxYz1234567890",
+    "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw",
+    "postgresql://admin:SuperSecretPass!2026@db.internal:5432/prod",
+    "mongodb+srv://appuser:MyPass123!@cluster0.example.net/db",
+    "redis://:RedisSecret99@127.0.0.1:6379/0",
+    "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA1234567890\n-----END RSA PRIVATE KEY-----",
+  ];
+  const longProse = `${"Durable architecture note. ".repeat(800)}\n${samples.join("\n")}\nAWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\nTail marker.`;
+  assert.ok(longProse.length > 20_000);
+
+  const out = redactText(longProse);
+  assert.ok(out.length > 18_000, "redactText should not truncate long Markdown by default");
+  assert.ok(out.endsWith("Tail marker."));
+  assert.equal(out.includes("ghp_"), false);
+  assert.equal(out.includes("github_pat_"), false);
+  assert.equal(out.includes("AKIAIOSFODNN7EXAMPLE"), false);
+  assert.equal(out.includes("xoxb-"), false);
+  assert.equal(out.includes("sk_live_"), false);
+  assert.equal(out.includes("rk_live_"), false);
+  assert.equal(out.includes("glpat-"), false);
+  assert.equal(out.includes("npm_"), false);
+  assert.equal(out.includes("hf_"), false);
+  assert.equal(out.includes("AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"), false);
+  assert.equal(out.includes("SuperSecretPass!2026"), false);
+  assert.equal(out.includes("MyPass123!"), false);
+  assert.equal(out.includes("RedisSecret99"), false);
+  assert.equal(out.includes("MIIEpAIBAAKCAQEA1234567890"), false);
+  assert.equal(out.includes("wJalrXUtnFEMI"), false);
+  assert.ok(out.includes(`postgresql://${REDACTED}@db.internal:5432/prod`));
+  assert.ok(out.includes(`mongodb+srv://${REDACTED}@cluster0.example.net/db`));
+  assert.ok(out.includes(`redis://${REDACTED}@127.0.0.1:6379/0`));
+
+  // Benign strings and finite maxLength still behave properly.
+  assert.equal(
+    redactText("Keep https://api.example.com:8443/packages/@scope/pkg untouched"),
+    "Keep https://api.example.com:8443/packages/@scope/pkg untouched",
+  );
+  const capped = redactText("abcdef😀ghij", { maxLength: 7 });
+  assert.equal(capped, "abcdef…");
 });

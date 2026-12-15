@@ -6,9 +6,10 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { Context } from "@deepseek-ai/cordis";
-import { newId, type ProjectId, type SessionId, type TurnId } from "@sokami/contracts";
+import { newId, type ProjectId, REDACTED, type SessionId, type TurnId } from "@sokami/contracts";
 import type { SessionEvent } from "@sokami/host-sessions";
 import type { SessionSummary } from "@sokami/host-sessions/protocol";
+import { fetchOpenAiEmbeddings } from "./embeddings.ts";
 import { sessionMessagesSchema } from "./index.ts";
 import { SearchIndexDb } from "./index-db.ts";
 import { SEARCH_HIGHLIGHT_CLOSE, SEARCH_HIGHLIGHT_OPEN } from "./protocol.ts";
@@ -1321,6 +1322,87 @@ describe("host-search", () => {
       assert.ok(optedInText.includes(sesArchived));
       assert.ok(optedInText.includes(sesSub));
     } finally {
+      service.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("redacts secrets in memory texts and search queries before sending to remote embeddings (F-P0-06)", async () => {
+    const githubPat = "ghp_1234567890abcdef1234567890abcdef1234";
+    const awsKey = "AKIAIOSFODNN7EXAMPLE";
+    const stripeKey = "sk_live_51AbCdEfGhIjKlMnOpQrStUvWxYz";
+    const pgUri = "postgres://admin:SuperSecretPass!2026@db.internal:5432/prod";
+    const capturedBodies: Array<{ input: string[] }> = [];
+    const origFetch = globalThis.fetch;
+
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const parsed = JSON.parse(String(init?.body ?? "{}")) as { input: string[] };
+      capturedBodies.push(parsed);
+      return new Response(
+        JSON.stringify({
+          data: parsed.input.map((_t, index) => ({ index, embedding: [0.5, 0.5, 0.5, 0.5] })),
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof globalThis.fetch;
+
+    const dir = mkdtempSync(join(tmpdir(), "sokami-search-embed-redact-"));
+    const dbPath = join(dir, "search-index.db");
+    const ctx = new Context();
+    const service = new SearchService(ctx, {
+      dbPath,
+      getSessions: () => source([], () => []),
+      getSettings: () => ({
+        get: (key) => {
+          if (key === "search.embeddingBaseUrl") return "https://embed.example.com/v1" as never;
+          if (key === "search.embeddingModel") return "text-embedding-3-small" as never;
+          return undefined as never;
+        },
+      }),
+      warn: () => {},
+    });
+
+    try {
+      // 1. Direct fetchOpenAiEmbeddings redacts every input string before HTTP egress.
+      const vecs = await fetchOpenAiEmbeddings(
+        { baseUrl: "https://embed.example.com/v1", model: "text-embedding-3-small" },
+        [`Legacy note: ${githubPat} ${awsKey}`, `Query for ${stripeKey} and ${pgUri}`],
+      );
+      assert.equal(vecs.length, 2);
+      const directSent = JSON.stringify(capturedBodies[0]?.input ?? []);
+      for (const secret of [githubPat, awsKey, stripeKey, "SuperSecretPass!2026"]) {
+        assert.equal(directSent.includes(secret), false, `fetchOpenAiEmbeddings leaked ${secret}`);
+      }
+      assert.ok(directSent.includes(REDACTED));
+      assert.ok(directSent.includes("Legacy note:"));
+
+      // 2. End-to-end SearchService.queryMemories redacts BOTH legacy unredacted memory text AND query string.
+      capturedBodies.length = 0;
+      service.syncMemoryDocument({
+        scope: "global",
+        projectId: null,
+        slug: "legacy-prod",
+        name: "Legacy Prod",
+        description: `Old ${githubPat}`,
+        type: "reference",
+        body: `Use pnpm deploy. AWS=${awsKey} DB=${pgUri}`,
+        contentHash: "hash-legacy-prod-1",
+        updatedAt: 1000,
+      });
+      const res = await service.queryMemories({
+        query: `pnpm deploy ${stripeKey}`,
+        scope: "global",
+      });
+      assert.ok(res.hits.length >= 1);
+      assert.equal(capturedBodies.length, 2, "expected batch doc embedding call + query embedding call");
+      const allSent = JSON.stringify(capturedBodies);
+      for (const secret of [githubPat, awsKey, stripeKey, "SuperSecretPass!2026"]) {
+        assert.equal(allSent.includes(secret), false, `queryMemories leaked ${secret}`);
+      }
+      assert.ok(allSent.includes("Use pnpm deploy."));
+      assert.ok(allSent.includes(REDACTED));
+    } finally {
+      globalThis.fetch = origFetch;
       service.dispose();
       rmSync(dir, { recursive: true, force: true });
     }
