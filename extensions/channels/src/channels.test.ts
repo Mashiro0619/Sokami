@@ -13,8 +13,10 @@ import {
   type ChannelPlatform,
   ChannelTokenCache,
   ImApprovalRelay,
+  PLATFORM_MAX_MESSAGE_CHARS,
   scrubChannelSecret,
   sendImMessage,
+  splitPlatformMessage,
   TelegramPoller,
   validateChannelBaseUrl,
   verifyDingTalkSignature,
@@ -1112,6 +1114,202 @@ describe("@sokami/ext-channels", () => {
         policy: { ...DEFAULT_ACCESS_POLICY, allowFrom: ["owner"] },
       });
       assert.equal(zhOk.matched && zhOk.authorized && zhOk.decision === "allow", true);
+    } finally {
+      db.close();
+      rmSync(env.workspaceDir, { recursive: true, force: true });
+    }
+  });
+
+  it("F-P1-57: surrogate-safe chunking across platforms, 429/5xx Retry-After backoff, and WeChat iLink control-plane contextToken", async () => {
+    // 1. Surrogate-safe chunking never splits UTF-16 surrogate pairs on Telegram(4096)/Discord(2000) and all 6 platforms.
+    const emojiStr = `${"a".repeat(1999)}🚀${"b".repeat(500)}`;
+    const discordReq = buildOutboundRequest(
+      {
+        id: "ch_d",
+        name: "Discord",
+        platform: "discord",
+        enabled: true,
+        credentialId: "crd_1",
+        appId: "",
+        baseUrl: "https://discord.com/api/v10",
+        accessPolicy: DEFAULT_ACCESS_POLICY,
+        permissionMode: "workspace_auto",
+        projectId: null,
+        updatedAt: 1,
+      },
+      "tok",
+      { peerId: "123", text: emojiStr },
+    );
+    const discordPayload = JSON.parse(discordReq.body ?? "{}") as { content: string };
+    assert.equal(discordPayload.content.isWellFormed(), true, "Discord boundary must never tear surrogate pair");
+    assert.ok(discordPayload.content.length <= PLATFORM_MAX_MESSAGE_CHARS.discord);
+
+    const tgEmojiStr = `${"a".repeat(4095)}🚀${"b".repeat(500)}`;
+    const tgReq = buildOutboundRequest(
+      {
+        id: "ch_t",
+        name: "Telegram",
+        platform: "telegram",
+        enabled: true,
+        credentialId: "crd_1",
+        appId: "",
+        baseUrl: "https://api.telegram.org",
+        accessPolicy: DEFAULT_ACCESS_POLICY,
+        permissionMode: "workspace_auto",
+        projectId: null,
+        updatedAt: 1,
+      },
+      "tok",
+      { peerId: "123", text: tgEmojiStr },
+    );
+    const tgPayload = JSON.parse(tgReq.body ?? "{}") as { text: string };
+    assert.equal(tgPayload.text.isWellFormed(), true, "Telegram boundary must never tear surrogate pair");
+    assert.ok(tgPayload.text.length <= PLATFORM_MAX_MESSAGE_CHARS.telegram);
+
+    for (const platform of ["feishu", "wechat", "dingtalk", "telegram", "discord", "qq"] as const) {
+      const limit = PLATFORM_MAX_MESSAGE_CHARS[platform];
+      const longText = `${"x".repeat(limit - 1)}🚀${"y".repeat(limit + 20)}`;
+      const chunks = splitPlatformMessage(platform, longText);
+      assert.ok(chunks.length >= 2, `expected multi-chunk split for ${platform}`);
+      assert.equal(chunks.join(""), longText, `chunks must reconstruct original text losslessly for ${platform}`);
+      for (const ch of chunks) {
+        assert.equal(ch.isWellFormed(), true, `chunk must be UTF-16 well-formed for ${platform}`);
+        assert.ok(ch.length <= limit, `chunk exceeded ${limit} for ${platform}`);
+      }
+    }
+
+    // 2. sendImMessage retries 429 (honoring Retry-After) & 503 and delivers multi-chunk replies in order!
+    const sentTexts: string[] = [];
+    let attempt = 0;
+    const mockFetch: typeof fetch = async (_url, init) => {
+      attempt += 1;
+      if (attempt === 1) {
+        return new Response(JSON.stringify({ ok: false, parameters: { retry_after: 0.01 } }), {
+          status: 429,
+          headers: { "Retry-After": "0" },
+        });
+      }
+      if (attempt === 2) {
+        return new Response("Service Unavailable", { status: 503 });
+      }
+      const parsed = JSON.parse(String(init?.body ?? "{}")) as { text?: string };
+      sentTexts.push(parsed.text ?? "");
+      return new Response(JSON.stringify({ ok: true, result: { message_id: attempt } }), { status: 200 });
+    };
+    const sendRes = await sendImMessage(
+      {
+        id: "ch_tg",
+        name: "TG",
+        platform: "telegram",
+        enabled: true,
+        credentialId: "crd_1",
+        appId: "",
+        baseUrl: "https://api.telegram.org",
+        accessPolicy: DEFAULT_ACCESS_POLICY,
+        permissionMode: "workspace_auto",
+        projectId: null,
+        updatedAt: 1,
+      },
+      "123:secret",
+      { peerId: "42", text: tgEmojiStr },
+      { fetchFn: mockFetch, skipDnsCheck: true, retryBaseDelayMs: 5, maxSendRetries: 3 },
+    );
+    assert.equal(sendRes.ok, true);
+    assert.equal(sentTexts.length, 2, "expected 2 chunks delivered after 429 + 503 retries");
+    assert.equal(sentTexts.join(""), tgEmojiStr);
+
+    // 3. WeChat iLink control-plane calls (pairing, approval broadcast, approval confirmation, unauthorized rejection)
+    //    ALL forward `context_token` in outbound JSON!
+    const db = new DatabaseSync(":memory:");
+    const env = createTestHostContext(db);
+    const wechatBodies: Array<Record<string, unknown>> = [];
+    try {
+      const runtime = mountChannelsRuntime(env.ctx, {
+        disableAutoPoll: true,
+        coalesceDelayMs: 0,
+        network: {
+          skipDnsCheck: true,
+          retryBaseDelayMs: 1,
+          fetchFn: async (_url, init) => {
+            wechatBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+            return new Response(JSON.stringify({ ret: 0, errcode: 0, message_id: "wx_1" }), { status: 200 });
+          },
+        },
+      });
+      const upsert = env.rpcMethods.get("ext/channels/upsert");
+      assert.ok(upsert !== undefined);
+      const created = (await upsert({
+        name: "WeChat iLink",
+        platform: "wechat",
+        enabled: true,
+        secretToken: "wx_bot_secret_token",
+        accessPolicy: { dmPolicy: "pairing", allowFrom: ["owner_wx"], groupPolicy: "disabled", groupAllowFrom: [] },
+        permissionMode: "workspace_auto",
+      })) as { channel: ChannelConfigRecord };
+
+      // 3a. Pairing reply forwards contextToken!
+      const pairRes = await runtime.handleInbound({
+        channelId: created.channel.id,
+        peerId: "stranger_wx",
+        senderId: "stranger_wx",
+        isGroup: false,
+        text: "hello",
+        contextToken: "ctx_tok_pairing_1",
+      });
+      assert.equal(pairRes.accepted, false);
+      assert.equal((wechatBodies.at(-1)?.msg as { context_token?: string })?.context_token, "ctx_tok_pairing_1");
+
+      // 3b. Owner inbound message creates bound session & caches contextToken; approval broadcast uses it!
+      const ownerIn = await runtime.handleInbound(
+        {
+          channelId: created.channel.id,
+          peerId: "owner_wx",
+          senderId: "owner_wx",
+          isGroup: false,
+          text: "run deploy",
+          contextToken: "ctx_tok_owner_2",
+        },
+        { immediate: true },
+      );
+      assert.equal(ownerIn.accepted, true);
+      assert.ok(ownerIn.sessionId !== undefined);
+
+      env.emitEvent("permissions/approvalRequested", {
+        id: "apr_wx_1",
+        sessionId: ownerIn.sessionId,
+        turnId: "trn_1",
+        toolName: "shell",
+        summary: "Run deploy",
+        riskLevel: "high",
+        reason: "Needs approval",
+      });
+      await eventually(() => wechatBodies.length >= 2);
+      assert.equal((wechatBodies.at(-1)?.msg as { context_token?: string })?.context_token, "ctx_tok_owner_2");
+
+      // 3c. Invalid approval code rejection reply forwards contextToken!
+      await runtime.handleInbound({
+        channelId: created.channel.id,
+        peerId: "owner_wx",
+        senderId: "owner_wx",
+        isGroup: false,
+        text: "/approve BADCODE1",
+        contextToken: "ctx_tok_reject_3",
+      });
+      assert.equal((wechatBodies.at(-1)?.msg as { context_token?: string })?.context_token, "ctx_tok_reject_3");
+
+      // 3d. Valid approval confirmation reply forwards contextToken!
+      const pendingCode = runtime.relay.listPending()[0]?.shortCode;
+      assert.ok(pendingCode !== undefined);
+      await runtime.handleInbound({
+        channelId: created.channel.id,
+        peerId: "owner_wx",
+        senderId: "owner_wx",
+        isGroup: false,
+        text: `/approve ${pendingCode}`,
+        contextToken: "ctx_tok_approve_4",
+      });
+      assert.equal((wechatBodies.at(-1)?.msg as { context_token?: string })?.context_token, "ctx_tok_approve_4");
+      runtime.dispose();
     } finally {
       db.close();
       rmSync(env.workspaceDir, { recursive: true, force: true });

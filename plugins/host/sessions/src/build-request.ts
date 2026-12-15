@@ -25,14 +25,21 @@ import { renderSystemPrompt } from "./system-prompt.ts";
 
 /** Regex extracting frozen `@session` references (`@[Title](sokami-session:<ses_...>)`). */
 export const SESSION_MENTION_RE = /@\[([^\]]*)\]\(sokami-session:(ses_[a-z0-9]+)\)/g;
+export const MAX_SESSION_MENTIONS_PER_MESSAGE = 3;
 
 /** Strips fenced Markdown code blocks so example mentions inside ```...``` do not trigger `@session` snapshots. */
 function stripFencedCodeBlocks(text: string): string {
   return text.replace(/```[\s\S]*?```/g, "");
 }
 
-/** Extracts unique valid `SessionId`s referenced via `@[...](sokami-session:ses_...)` outside fenced code blocks. */
-export function extractValidSessionMentionIds(text: string, excludeSessionId?: SessionId): SessionId[] {
+/** Extracts up to `maxMentions` (default 3) unique valid `SessionId`s referenced via `@[...](sokami-session:ses_...)` outside fenced code blocks. */
+export function extractValidSessionMentionIds(
+  text: string,
+  excludeSessionId?: SessionId,
+  maxMentions = MAX_SESSION_MENTIONS_PER_MESSAGE,
+): SessionId[] {
+  const limit = Math.max(0, maxMentions);
+  if (limit === 0) return [];
   const cleaned = stripFencedCodeBlocks(text);
   const seen = new Set<SessionId>();
   const out: SessionId[] = [];
@@ -43,6 +50,7 @@ export function extractValidSessionMentionIds(text: string, excludeSessionId?: S
     if (seen.has(candidate)) continue;
     seen.add(candidate);
     out.push(candidate);
+    if (out.length >= limit) break;
   }
   return out;
 }

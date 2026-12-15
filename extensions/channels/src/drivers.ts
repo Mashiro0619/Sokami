@@ -71,6 +71,73 @@ export interface DriverNetworkOptions {
   readonly maxResponseBytes?: number;
   /** Optional live outbound proxy resolver (reads Sokami global proxy settings). */
   readonly getProxy?: () => EffectiveProxy;
+  /** Max retries for HTTP 429 / 5xx outbound responses (default 3). */
+  readonly maxSendRetries?: number;
+  /** Base exponential backoff delay in ms for outbound retries when `Retry-After` is absent (default 500ms). */
+  readonly retryBaseDelayMs?: number;
+}
+
+export const PLATFORM_MAX_MESSAGE_CHARS: Readonly<Record<ChannelPlatform, number>> = {
+  feishu: 4000,
+  wechat: 4000,
+  dingtalk: 4000,
+  telegram: 4096,
+  discord: 2000,
+  qq: 2000,
+};
+
+/** Slices at most `maxChars` UTF-16 code units without splitting a UTF-16 surrogate pair. */
+function slicePrefixSafeUtf16(text: string, maxChars: number): string {
+  if (maxChars <= 0) return "";
+  if (text.length <= maxChars) return text;
+  let end = maxChars;
+  const last = text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) {
+    end -= 1;
+  }
+  return text.slice(0, end);
+}
+
+/** Splits an outbound IM message into surrogate-pair-safe chunks within each platform's character limit. */
+export function splitPlatformMessage(platform: ChannelPlatform, text: string): string[] {
+  const limit = PLATFORM_MAX_MESSAGE_CHARS[platform];
+  if (text.length <= limit) return [text];
+  const chunks: string[] = [];
+  let offset = 0;
+  const minNaturalCut = Math.floor(limit * 0.75);
+  while (offset < text.length) {
+    const remaining = text.length - offset;
+    if (remaining <= limit) {
+      chunks.push(text.slice(offset));
+      break;
+    }
+    let end = offset + limit;
+    // Prefer a clean newline or space boundary inside the final 25% of the chunk.
+    const windowSlice = text.slice(offset, end);
+    const lastNl = windowSlice.lastIndexOf("\n");
+    if (lastNl >= minNaturalCut) {
+      end = offset + lastNl + 1;
+    } else {
+      const lastSp = windowSlice.lastIndexOf(" ");
+      if (lastSp >= minNaturalCut) {
+        end = offset + lastSp + 1;
+      }
+    }
+    // Never tear a UTF-16 surrogate pair (high surrogate 0xD800..0xDBFF at end - 1).
+    if (end > offset && end < text.length) {
+      const code = text.charCodeAt(end - 1);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        end -= 1;
+      }
+    }
+    if (end <= offset) {
+      // Degenerate single surrogate pair if limit === 1; advance safely by 2.
+      end = Math.min(text.length, offset + 2);
+    }
+    chunks.push(text.slice(offset, end));
+    offset = end;
+  }
+  return chunks;
 }
 
 const DEFAULT_ENDPOINTS: Readonly<Record<ChannelPlatform, string>> = {
@@ -344,12 +411,74 @@ function buildTimeoutSignal(timeoutMs: number, callerSignal?: AbortSignal): Abor
   return callerSignal === undefined ? timeout : AbortSignal.any([timeout, callerSignal]);
 }
 
+const MAX_RETRY_AFTER_MS = 60_000;
+
+function parseRetryAfterMs(headers: Headers | undefined, rawBody: string): number | undefined {
+  const headerVal = headers?.get("retry-after")?.trim();
+  if (headerVal !== undefined && headerVal !== "") {
+    const seconds = Number(headerVal);
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      return Math.min(MAX_RETRY_AFTER_MS, Math.ceil(seconds * 1000));
+    }
+    const parsedDate = Date.parse(headerVal);
+    if (Number.isFinite(parsedDate)) {
+      return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, parsedDate - Date.now()));
+    }
+  }
+  if (rawBody.trim().startsWith("{")) {
+    try {
+      const parsed = JSON.parse(rawBody) as {
+        readonly retry_after?: unknown;
+        readonly parameters?: { readonly retry_after?: unknown };
+      };
+      const candidate =
+        typeof parsed.parameters?.retry_after === "number"
+          ? parsed.parameters.retry_after
+          : typeof parsed.retry_after === "number"
+            ? parsed.retry_after
+            : undefined;
+      if (candidate !== undefined && Number.isFinite(candidate) && candidate >= 0) {
+        return Math.min(MAX_RETRY_AFTER_MS, Math.ceil(candidate * 1000));
+      }
+    } catch {
+      // Ignore non-JSON body.
+    }
+  }
+  return undefined;
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? Object.assign(new Error("Aborted"), { name: "AbortError" }));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? Object.assign(new Error("Aborted"), { name: "AbortError" }));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 async function safeImFetch(
   url: string,
   init: RequestInit,
   secretToScrub: string,
   options?: DriverNetworkOptions,
-): Promise<{ readonly status: number; readonly ok: boolean; readonly text: string; readonly truncated: boolean }> {
+): Promise<{
+  readonly status: number;
+  readonly ok: boolean;
+  readonly text: string;
+  readonly truncated: boolean;
+  readonly retryAfterMs?: number;
+}> {
   const check = validateChannelBaseUrl(url);
   if (!check.ok) {
     throw new Error(scrubChannelSecret(check.reason ?? "Blocked channel URL.", secretToScrub));
@@ -378,7 +507,14 @@ async function safeImFetch(
       throw new Error(`Refused HTTP ${res.status} redirect from IM endpoint.`);
     }
     const { text, truncated } = await readBoundedText(res, options?.maxResponseBytes ?? MAX_RESPONSE_BYTES);
-    return { status: res.status, ok: res.ok, text, truncated };
+    const retryAfterMs = res.status === 429 || res.status === 503 ? parseRetryAfterMs(res.headers, text) : undefined;
+    return {
+      status: res.status,
+      ok: res.ok,
+      text,
+      truncated,
+      ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+    };
   } catch (error) {
     const raw = error instanceof Error ? error.message : String(error);
     throw new Error(scrubChannelSecret(raw, secretToScrub));
@@ -678,7 +814,7 @@ export function buildOutboundRequest(
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...telegramTarget(msg.peerId),
-          text: msg.text.slice(0, 4096),
+          text: slicePrefixSafeUtf16(msg.text, PLATFORM_MAX_MESSAGE_CHARS.telegram),
           ...(msg.replyToMessageId !== undefined ? { reply_to_message_id: msg.replyToMessageId } : {}),
         }),
       };
@@ -695,7 +831,7 @@ export function buildOutboundRequest(
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          content: msg.text.slice(0, 2000),
+          content: slicePrefixSafeUtf16(msg.text, PLATFORM_MAX_MESSAGE_CHARS.discord),
           ...(msg.replyToMessageId !== undefined ? { message_reference: { message_id: msg.replyToMessageId } } : {}),
         }),
       };
@@ -832,7 +968,7 @@ function parsePlatformSendResponse(platform: ChannelPlatform, rawText: string): 
   }
 }
 
-/** Sends an outbound IM message over native Node `fetch` with SSRF guards, OAuth2 token exchange, and error checks. */
+/** Sends an outbound IM message over native Node `fetch` with SSRF guards, surrogate-safe chunking, and 429/5xx backoff retries. */
 export async function sendImMessage(
   config: ChannelConfigRecord,
   secretToken: string,
@@ -848,31 +984,61 @@ export async function sendImMessage(
     if (config.platform === "discord") {
       resolvedDiscordChannelId = await resolveDiscordTargetChannel(config, accessToken, msg, options);
     }
-    const qqMsgSeq =
-      config.platform === "qq" && msg.replyToMessageId !== undefined
-        ? cache.nextQqMsgSeq(msg.replyToMessageId)
-        : undefined;
-    const req = buildOutboundRequest(config, accessToken, msg, {
-      ...(resolvedDiscordChannelId !== undefined ? { resolvedDiscordChannelId } : {}),
-      ...(qqMsgSeq !== undefined ? { qqMsgSeq } : {}),
-    });
-    const res = await safeImFetch(
-      req.url,
-      {
-        method: req.method,
-        headers: req.headers,
-        ...(req.body !== undefined ? { body: req.body } : {}),
-      },
-      accessToken,
-      options,
-    );
-    if (!res.ok) {
-      return {
-        ok: false,
-        error: scrubChannelSecret(`HTTP ${res.status}: ${res.text.slice(0, 240)}`, accessToken),
+    const chunks = splitPlatformMessage(config.platform, msg.text);
+    const maxRetries = Math.max(0, options.maxSendRetries ?? 3);
+    const baseDelayMs = Math.max(1, options.retryBaseDelayMs ?? 500);
+    let lastResult: DriverSendResult = { ok: true };
+
+    for (let idx = 0; idx < chunks.length; idx += 1) {
+      const chunkText = chunks[idx] ?? "";
+      const { replyToMessageId, ...restMsg } = msg;
+      const chunkMsg: OutboundImMessage = {
+        ...restMsg,
+        text: chunkText,
+        // Keep `replyToMessageId` on QQ (required for passive replies with incrementing `msg_seq`) and chunk 0 elsewhere.
+        ...(replyToMessageId !== undefined && (idx === 0 || config.platform === "qq") ? { replyToMessageId } : {}),
       };
+      const qqMsgSeq =
+        config.platform === "qq" && chunkMsg.replyToMessageId !== undefined
+          ? cache.nextQqMsgSeq(chunkMsg.replyToMessageId)
+          : undefined;
+      const req = buildOutboundRequest(config, accessToken, chunkMsg, {
+        ...(resolvedDiscordChannelId !== undefined ? { resolvedDiscordChannelId } : {}),
+        ...(qqMsgSeq !== undefined ? { qqMsgSeq } : {}),
+      });
+
+      let attempt = 0;
+      for (;;) {
+        const res = await safeImFetch(
+          req.url,
+          {
+            method: req.method,
+            headers: req.headers,
+            ...(req.body !== undefined ? { body: req.body } : {}),
+          },
+          accessToken,
+          options,
+        );
+        const retryable = res.status === 429 || (res.status >= 500 && res.status <= 599);
+        if (retryable && attempt < maxRetries) {
+          const delayMs = res.retryAfterMs ?? Math.min(8_000, baseDelayMs * 2 ** attempt);
+          attempt += 1;
+          await sleepAbortable(delayMs, options.signal);
+          continue;
+        }
+        if (!res.ok) {
+          return {
+            ok: false,
+            error: scrubChannelSecret(`HTTP ${res.status}: ${res.text.slice(0, 240)}`, accessToken),
+          };
+        }
+        const parsed = parsePlatformSendResponse(config.platform, res.text);
+        if (!parsed.ok) return parsed;
+        lastResult = parsed;
+        break;
+      }
     }
-    return parsePlatformSendResponse(config.platform, res.text);
+    return lastResult;
   } catch (error) {
     const raw = error instanceof Error ? error.message : String(error);
     return { ok: false, error: scrubChannelSecret(raw, secretToken) };
@@ -1146,6 +1312,9 @@ export class TelegramPoller {
           throw parseErr;
         }
         if (!res.ok || parsed.ok !== true || !Array.isArray(parsed.result)) {
+          if (res.retryAfterMs !== undefined && res.retryAfterMs > 0) {
+            backoffMs = Math.min(maxBackoffMs, Math.max(baseBackoffMs, res.retryAfterMs));
+          }
           throw new Error(`Telegram getUpdates failed: ${parsed.description ?? `HTTP ${res.status}`}`);
         }
         this.lastError = null;

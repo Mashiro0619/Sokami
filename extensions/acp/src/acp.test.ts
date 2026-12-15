@@ -31,8 +31,10 @@ import {
   type AcpNormalizedUpdate,
   AcpRpcError,
   detectAcpDialect,
+  extractPaths,
   isHardReconnectFailure,
   mapPermissionOptionKind,
+  mergePathLists,
   normalizeUsage,
   selectRejectOption,
 } from "./acp-client.ts";
@@ -1008,4 +1010,36 @@ test("Wave B1: official SDK wire fixes, UsageUpdate, hard reconnect classificati
     v1Client.setConfigOption(created.sessionId, "reasoning_effort", "medium"),
     v1Client.setConfigOption(created.sessionId, "auto_approve", true),
   ]);
+});
+
+test("F-P1-82: ACP extractPaths covers file_path/dest/diff/newPath/oldPath and merges all sources without ?? short-circuiting", () => {
+  const fromToolCall = extractPaths({
+    locations: [{ path: "src/safe.ts" }],
+    rawInput: {
+      file_path: "../../.env",
+      dest: "../../.ssh/authorized_keys",
+      target_path: "../outside.txt",
+    },
+    content: [
+      {
+        type: "diff",
+        diff: { oldPath: "src/a.ts", newPath: "../../escape.ts" },
+      },
+    ],
+  });
+  assert.ok(fromToolCall !== undefined);
+  for (const expected of [
+    "src/safe.ts",
+    "../../.env",
+    "../../.ssh/authorized_keys",
+    "../outside.txt",
+    "src/a.ts",
+    "../../escape.ts",
+  ]) {
+    assert.equal(fromToolCall.includes(expected), true, `missing extracted path: ${expected}`);
+  }
+
+  // Merging all 4 sources keeps tracked out-of-workspace path even when toolCallRaw has a benign safe path!
+  const merged = mergePathLists(["src/safe.ts"], undefined, ["src/safe.ts", "../extra.ts"], ["../../.env"]);
+  assert.deepEqual(merged, ["src/safe.ts", "../extra.ts", "../../.env"]);
 });

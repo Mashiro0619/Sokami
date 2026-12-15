@@ -402,6 +402,25 @@ export function mountChannelsRuntime(
     },
   });
 
+  const latestContextTokens = new Map<string, string>();
+  const rememberContextToken = (channelId: string, peerId: string, contextToken?: string): void => {
+    const trimmed = contextToken?.trim();
+    if (trimmed === undefined || trimmed === "") return;
+    const mapKey = `${channelId}:${peerId}`;
+    latestContextTokens.delete(mapKey);
+    latestContextTokens.set(mapKey, trimmed);
+    if (latestContextTokens.size > 2048) {
+      const oldest = latestContextTokens.keys().next().value;
+      if (oldest !== undefined) latestContextTokens.delete(oldest);
+    }
+  };
+  const clearContextTokensForChannel = (channelId: string): void => {
+    const prefix = `${channelId}:`;
+    for (const key of latestContextTokens.keys()) {
+      if (key.startsWith(prefix)) latestContextTokens.delete(key);
+    }
+  };
+
   const handleInbound = async (
     msg: NormalizedInboundMessage,
     opts?: { readonly immediate?: boolean },
@@ -414,6 +433,7 @@ export function mountChannelsRuntime(
     if (!cfg.enabled) {
       return { accepted: false, reason: "Channel is disabled." };
     }
+    rememberContextToken(cfg.id, msg.peerId, msg.contextToken);
 
     const key = sourceKey(cfg, msg);
     const duplicate = inbox.duplicate(key);
@@ -437,6 +457,7 @@ export function mountChannelsRuntime(
           await sendReplySafe(cfg, msg.peerId, `Approval rejected: ${approvalMatch.reason}`, {
             isGroup: msg.isGroup,
             ...(msg.messageId !== undefined ? { replyToMessageId: msg.messageId } : {}),
+            ...(msg.contextToken !== undefined ? { contextToken: msg.contextToken } : {}),
           });
         }
         return control({ accepted: false, reason: approvalMatch.reason });
@@ -462,6 +483,7 @@ export function mountChannelsRuntime(
         {
           isGroup: msg.isGroup,
           ...(msg.messageId !== undefined ? { replyToMessageId: msg.messageId } : {}),
+          ...(msg.contextToken !== undefined ? { contextToken: msg.contextToken } : {}),
         },
       );
       return resolved;
@@ -489,6 +511,7 @@ export function mountChannelsRuntime(
           {
             isGroup: msg.isGroup,
             ...(msg.messageId !== undefined ? { replyToMessageId: msg.messageId } : {}),
+            ...(msg.contextToken !== undefined ? { contextToken: msg.contextToken } : {}),
           },
         );
         return receipt;
@@ -509,6 +532,7 @@ export function mountChannelsRuntime(
 
   const stopPoller = (channelId: string): void => {
     bumpPollerEpoch(channelId);
+    clearContextTokensForChannel(channelId);
     const existing = pollers.get(channelId);
     if (existing !== undefined) {
       existing.stop();
@@ -627,7 +651,11 @@ export function mountChannelsRuntime(
         : []),
       `Reply "/approve ${record.shortCode}" or "/deny ${record.shortCode}" to decide.`,
     ];
-    void sendReplySafe(cfg, binding.peer_id, detailLines.join("\n"), { isGroup: binding.is_group === 1 });
+    const contextToken = latestContextTokens.get(`${cfg.id}:${binding.peer_id}`);
+    void sendReplySafe(cfg, binding.peer_id, detailLines.join("\n"), {
+      isGroup: binding.is_group === 1,
+      ...(contextToken !== undefined ? { contextToken } : {}),
+    });
   });
 
   const unsubPendingChanged = ctx.on?.("permissions/pendingChanged", (rawSessionId: unknown) => {
@@ -908,6 +936,7 @@ export function mountChannelsRuntime(
     disposed = true;
     for (const poller of pollers.values()) poller.stop();
     pollers.clear();
+    latestContextTokens.clear();
     inbox.dispose();
     disposeInbox?.();
     unsubTurnCompleted?.();

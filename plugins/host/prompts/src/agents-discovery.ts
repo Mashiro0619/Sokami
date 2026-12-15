@@ -3,7 +3,7 @@
 // - Nested on-demand: given file paths touched by tools, checks directories strictly between file parent and project root.
 // - `AGENTS.override.md` overrides same-directory `AGENTS.md` instead of concatenating both.
 
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, parse, relative, resolve } from "node:path";
 import type { DiscoveredRuleFile } from "./protocol.ts";
@@ -52,32 +52,65 @@ function decodeUtf8Bounded(raw: Buffer, maxBytes: number): { text: string; trunc
   return { text: raw.subarray(0, end).toString("utf8"), truncated: true };
 }
 
+type ReadRuleOutcome =
+  | { readonly kind: "missing" }
+  | { readonly kind: "seen" }
+  | { readonly kind: "empty"; readonly path: string }
+  | { readonly kind: "file"; readonly file: DiscoveredRuleFile };
+
 function readRuleFileIfSafe(
   dirPath: string,
   filename: "AGENTS.md" | "AGENTS.override.md" | "CLAUDE.md",
   boundaryRoot: string,
   remainingBytes: number,
-): DiscoveredRuleFile | null {
-  if (remainingBytes <= 0) return null;
+  seen: ReadonlySet<string>,
+): ReadRuleOutcome {
+  if (remainingBytes <= 0) return { kind: "missing" };
   const candidate = join(dirPath, filename);
-  if (!existsSync(candidate)) return null;
+  if (!existsSync(candidate)) return { kind: "missing" };
   const real = safeRealpath(candidate);
-  if (real === null) return null;
+  if (real === null) return { kind: "missing" };
   // Always enforce boundary containment (stops BOTH file symlinks and directory junctions pointing outside the repo!).
   if (!isInsideDir(real, boundaryRoot)) {
-    return null;
+    return { kind: "missing" };
   }
+  if (seen.has(normalizeCompare(real))) {
+    return { kind: "seen" };
+  }
+  const openFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+  let fd: number | undefined;
   try {
-    const stat = lstatSync(real);
-    if (!stat.isFile()) return null;
-    const raw = readFileSync(real);
+    fd = openSync(real, openFlags);
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return { kind: "missing" };
     const limit = Math.min(MAX_FILE_BYTES, remainingBytes);
+    // Read up to `limit + 1` bytes so `decodeUtf8Bounded` can inspect the trailing continuation byte
+    // and never split a 3-byte CJK or 4-byte emoji code point into U+FFFD!
+    const readCap = limit + 1;
+    const buf = Buffer.allocUnsafe(readCap);
+    let bytesRead = 0;
+    while (bytesRead < readCap) {
+      const n = readSync(fd, buf, bytesRead, readCap - bytesRead, null);
+      if (n <= 0) break;
+      bytesRead += n;
+    }
+    const raw = buf.subarray(0, bytesRead);
     const { text, truncated } = decodeUtf8Bounded(raw, limit);
     const content = text.trim();
-    if (content === "") return null;
-    return { path: real, filename, content, truncated };
+    if (content === "") {
+      return { kind: "empty", path: real };
+    }
+    return { kind: "file", file: { path: real, filename, content, truncated } };
   } catch {
-    return null;
+    return { kind: "missing" };
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close failure.
+      }
+    }
   }
 }
 
@@ -92,13 +125,19 @@ function collectDirectoryRules(
   let consumedBytes = 0;
 
   const tryAdd = (filename: "AGENTS.md" | "AGENTS.override.md" | "CLAUDE.md"): boolean => {
-    const found = readRuleFileIfSafe(dir, filename, boundaryRoot, remaining - consumedBytes);
-    if (found === null) return false;
-    const key = normalizeCompare(found.path);
-    if (seen.has(key)) return true;
+    const outcome = readRuleFileIfSafe(dir, filename, boundaryRoot, remaining - consumedBytes, seen);
+    if (outcome.kind === "missing") return false;
+    if (outcome.kind === "seen") return true;
+    if (outcome.kind === "empty") {
+      // Record whitespace-only files in `seen` so huge blank files aren't re-read repeatedly,
+      // while keeping `tryAdd` returning `false` so empty `AGENTS.override.md` doesn't suppress `AGENTS.md`.
+      seen.add(normalizeCompare(outcome.path));
+      return false;
+    }
+    const key = normalizeCompare(outcome.file.path);
     seen.add(key);
-    consumedBytes += Buffer.byteLength(found.content, "utf8");
-    files.push(found);
+    consumedBytes += Buffer.byteLength(outcome.file.content, "utf8");
+    files.push(outcome.file);
     return true;
   };
 

@@ -230,3 +230,30 @@ test("renderSystem splits static global and project/preset segments while format
   assert.match(day1, /- Date: 2026-12-04/);
   assert.match(day2, /- Date: 2026-12-05/);
 });
+
+test("F-P1-81: AGENTS.md bounded fd read prevents OOM/U+FFFD split on oversized CJK files and handles whitespace-only overrides", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sokami-agents-bounded-"));
+  try {
+    const repo = join(dir, "repo");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+
+    // 1. Oversized (> 64 KiB) CJK file (3-byte UTF-8 chars straddling 65536 boundary):
+    //    - Must read boundedly and truncate cleanly with ZERO U+FFFD replacement chars!
+    const prefix = "a"; // 1 byte + 25000 * 3 bytes = 75001 bytes -> 65536 lands inside a 3-byte Han char!
+    const hugeCjk = `${prefix}${"汉".repeat(25_000)}`;
+    writeFileSync(join(repo, "AGENTS.md"), hugeCjk, "utf8");
+    const cjkRules = discoverRootRules(repo);
+    assert.equal(cjkRules.length, 1);
+    assert.equal(cjkRules[0]?.truncated, true);
+    assert.equal(cjkRules[0]?.content.includes("\uFFFD"), false, "bounded UTF-8 read must never emit U+FFFD");
+    assert.ok(Buffer.byteLength(cjkRules[0]?.content ?? "", "utf8") <= 64 * 1024);
+
+    // 2. Huge whitespace-only `AGENTS.override.md` does NOT suppress same-dir `AGENTS.md` and does not OOM!
+    writeFileSync(join(repo, "AGENTS.override.md"), " \n\t".repeat(100_000), "utf8");
+    const withEmptyOverride = discoverRootRules(repo);
+    assert.equal(withEmptyOverride.length, 1);
+    assert.equal(withEmptyOverride[0]?.filename, "AGENTS.md");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

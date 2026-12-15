@@ -1009,7 +1009,15 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
    */
   function buildFrozenSessionSnapshot(targetSessionId: SessionId): string | null {
     const targetSummary = store.summary(targetSessionId);
-    if (targetSummary === undefined) return null;
+    // Reject missing, archived, or delegated subagent sessions from `@session` expansion.
+    if (
+      targetSummary === undefined ||
+      targetSummary.archivedAt != null ||
+      targetSummary.kind === "subagent" ||
+      targetSummary.parentSessionId != null
+    ) {
+      return null;
+    }
     const targetEvents = projectActiveEvents(store.events(targetSessionId));
     const boundarySeq = activeWindowBoundarySeq(targetEvents);
     const superseded = new Set<string>();
@@ -1069,7 +1077,19 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     return chunks.join("\n\n");
   }
 
-  function extractSessionMentions(text: string, currentSessionId: SessionId): string[] {
+  function extractSessionMentions(
+    text: string,
+    currentSessionId: SessionId,
+    actor?: "human" | "subagent" | "schedule" | "channel" | "system",
+  ): string[] {
+    // Never expand `@session` mentions from untrusted IM channels, automated schedules, subagent delegations, or system messages.
+    if (actor === "channel" || actor === "schedule" || actor === "subagent" || actor === "system") {
+      return [];
+    }
+    const currentSummary = store.summary(currentSessionId);
+    if (currentSummary?.kind === "subagent") {
+      return [];
+    }
     const refIds = extractValidSessionMentionIds(text, currentSessionId);
     const snapshots: string[] = [];
     for (const refId of refIds) {
@@ -1329,7 +1349,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     );
 
     // Freeze any `@session` mentions into immutable `context.message(source: "session-reference")` events.
-    const sessionSnapshots = text === undefined ? [] : extractSessionMentions(text, sessionId);
+    const sessionSnapshots = text === undefined ? [] : extractSessionMentions(text, sessionId, actor);
 
     const initialContextEntries = fitBootstrap(
       initialCandidates,
@@ -2097,7 +2117,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
             if (msg.attachments?.length) {
               options.getResources?.()?.attachToSession(msg.attachments, entry.sessionId);
             }
-            const snapshots = extractSessionMentions(msg.text, entry.sessionId);
+            const snapshots = extractSessionMentions(msg.text, entry.sessionId, msg.actor);
             for (const snap of snapshots) {
               append({
                 type: "context.message",

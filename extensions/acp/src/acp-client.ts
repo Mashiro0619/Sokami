@@ -280,8 +280,29 @@ function extractDiffs(raw: unknown): AcpDiffItem[] {
   return diffs;
 }
 
-function extractPaths(raw: unknown, depth = 0): string[] | undefined {
-  if (depth > 3) return undefined;
+const DIRECT_PATH_KEYS = [
+  "path",
+  "filePath",
+  "file_path",
+  "targetPath",
+  "target_path",
+  "dest",
+  "destination",
+  "destPath",
+  "dest_path",
+  "newPath",
+  "new_path",
+  "oldPath",
+  "old_path",
+  "source",
+  "src",
+  "srcPath",
+  "src_path",
+  "uri",
+] as const;
+
+export function extractPaths(raw: unknown, depth = 0): string[] | undefined {
+  if (depth > 5) return undefined;
   const out = new Set<string>();
   const add = (value: unknown): void => {
     if (typeof value === "string" && value.trim() !== "") out.add(value);
@@ -295,34 +316,32 @@ function extractPaths(raw: unknown, depth = 0): string[] | undefined {
   if (Array.isArray(raw)) {
     for (const item of raw) {
       if (typeof item === "string") add(item);
-      else if (isRecord(item)) {
-        add(item.path);
-        add(item.filePath);
-        add(item.uri);
-      }
+      else if (isRecord(item)) addFrom(item);
     }
   } else if (isRecord(raw)) {
-    add(raw.path);
-    add(raw.filePath);
-    add(raw.uri);
-    if (Array.isArray(raw.paths)) {
-      for (const p of raw.paths) add(p);
+    for (const key of DIRECT_PATH_KEYS) add(raw[key]);
+    for (const listKey of ["paths", "files", "locations", "changes"] as const) {
+      const list = raw[listKey];
+      if (Array.isArray(list)) addFrom(list);
     }
-    if (Array.isArray(raw.locations)) {
-      for (const loc of raw.locations) {
-        if (typeof loc === "string") add(loc);
-        else if (isRecord(loc)) {
-          add(loc.path);
-          add(loc.filePath);
-          add(loc.uri);
-        }
-      }
-    }
+    if (raw.diff !== undefined) addFrom(raw.diff);
+    if (raw.content !== undefined) addFrom(raw.content);
     if (isRecord(raw.rawInput)) addFrom(raw.rawInput);
     if (isRecord(raw.input)) addFrom(raw.input);
     if (isRecord(raw.arguments)) addFrom(raw.arguments);
   }
   return out.size > 0 ? [...out] : undefined;
+}
+
+export function mergePathLists(...sources: ReadonlyArray<readonly string[] | undefined>): string[] | undefined {
+  const merged = new Set<string>();
+  for (const list of sources) {
+    if (list === undefined) continue;
+    for (const p of list) {
+      if (p.trim() !== "") merged.add(p);
+    }
+  }
+  return merged.size > 0 ? [...merged] : undefined;
 }
 
 function extractCommand(raw: unknown): string | undefined {
@@ -1285,7 +1304,12 @@ export class AcpClient {
       asNonEmptyString(params.description) ?? asNonEmptyString(toolCallRaw?.description) ?? tracked?.detail;
     const command =
       extractCommand(toolCallRaw) ?? extractCommand(subjectObj) ?? extractCommand(params) ?? tracked?.command;
-    const paths = extractPaths(toolCallRaw) ?? extractPaths(subjectObj) ?? extractPaths(params) ?? tracked?.paths;
+    const paths = mergePathLists(
+      extractPaths(toolCallRaw),
+      extractPaths(subjectObj),
+      extractPaths(params),
+      tracked?.paths,
+    );
     const toolName = asNonEmptyString(toolCallRaw?.name) ?? `acp.${kind}`;
 
     if (toolCallId !== undefined && tracked === undefined) {
@@ -1441,7 +1465,7 @@ export class AcpClient {
         if ((update.locations === null || update.paths === null) && isV2) {
           delete tracked.paths;
         } else {
-          const paths = extractPaths(update);
+          const paths = mergePathLists(tracked.paths, extractPaths(update));
           if (paths !== undefined) tracked.paths = paths;
         }
 

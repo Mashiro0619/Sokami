@@ -682,3 +682,73 @@ test("P2-2: @session mention ignores fenced code blocks", async (t) => {
     "mentions inside fenced code blocks must not inject session snapshots",
   );
 });
+
+test("F-P1-80: @session mentions cap at 3 per message, reject archived/subagent targets, and disable expansion for channel/schedule actors", async (t) => {
+  const { ctx, models, waitCompleted } = await mountEnv(t);
+
+  // Create 5 distinct root sessions, 1 archived session, and 1 subagent session
+  const roots = Array.from({ length: 5 }, (_, i) => {
+    const s = ctx.sessions.create({ projectId: null, modelId: models.textOnlyId, reasoning: "off" });
+    ctx.sessions.startTurn(s.id, { text: `ROOT_SECRET_${i}` });
+    return s;
+  });
+  for (const s of roots) await waitCompleted(s.id, 1);
+
+  const archived = ctx.sessions.create({ projectId: null, modelId: models.textOnlyId, reasoning: "off" });
+  ctx.sessions.startTurn(archived.id, { text: "ARCHIVED_SECRET_VALUE" });
+  await waitCompleted(archived.id, 1);
+  ctx.sessions.updateMeta(archived.id, { archived: true });
+
+  const root0 = roots[0];
+  assert.ok(root0 !== undefined);
+  const sub = ctx.sessions.create({
+    projectId: null,
+    modelId: models.textOnlyId,
+    reasoning: "off",
+    kind: "subagent",
+    parentSessionId: root0.id,
+  });
+  ctx.sessions.startTurn(sub.id, { text: "SUBAGENT_SECRET_VALUE", actor: "subagent" });
+  await waitCompleted(sub.id, 1);
+
+  // 1. Human message mentioning 5 root sessions expands at most 3!
+  const capTarget = ctx.sessions.create({ projectId: null, modelId: models.textOnlyId, reasoning: "off" });
+  const fiveMentions = roots.map((s, i) => `@[R${i}](sokami-session:${s.id})`).join(" ");
+  ctx.sessions.startTurn(capTarget.id, { text: `Review ${fiveMentions}`, actor: "human" });
+  await waitCompleted(capTarget.id, 1);
+  const capReq = models.requests.at(-1);
+  assert.ok(capReq !== undefined);
+  const capCombined = capReq.messages.map((m) => (m.role === "user" ? m.text : "")).join("\n");
+  assert.equal(capCombined.includes("ROOT_SECRET_0"), true);
+  assert.equal(capCombined.includes("ROOT_SECRET_1"), true);
+  assert.equal(capCombined.includes("ROOT_SECRET_2"), true);
+  assert.equal(capCombined.includes("ROOT_SECRET_3"), false, "4th @session mention must be capped");
+  assert.equal(capCombined.includes("ROOT_SECRET_4"), false, "5th @session mention must be capped");
+
+  // 2. Archived & subagent targets MUST NOT expand even for human turns!
+  const filterTarget = ctx.sessions.create({ projectId: null, modelId: models.textOnlyId, reasoning: "off" });
+  ctx.sessions.startTurn(filterTarget.id, {
+    text: `Check @[Arch](sokami-session:${archived.id}) and @[Sub](sokami-session:${sub.id})`,
+    actor: "human",
+  });
+  await waitCompleted(filterTarget.id, 1);
+  const filterReq = models.requests.at(-1);
+  assert.ok(filterReq !== undefined);
+  const filterCombined = filterReq.messages.map((m) => (m.role === "user" ? m.text : "")).join("\n");
+  assert.equal(filterCombined.includes("ARCHIVED_SECRET_VALUE"), false, "archived session must not expand");
+  assert.equal(filterCombined.includes("SUBAGENT_SECRET_VALUE"), false, "subagent session must not expand");
+
+  // 3. IM (`channel`) and automated (`schedule`) inbound turns MUST NEVER expand `@session` mentions!
+  for (const actor of ["channel", "schedule"] as const) {
+    const extTarget = ctx.sessions.create({ projectId: null, modelId: models.textOnlyId, reasoning: "off" });
+    ctx.sessions.startTurn(extTarget.id, {
+      text: `Leak @[R0](sokami-session:${roots[0]?.id})`,
+      actor,
+    });
+    await waitCompleted(extTarget.id, 1);
+    const extReq = models.requests.at(-1);
+    assert.ok(extReq !== undefined);
+    const extCombined = extReq.messages.map((m) => (m.role === "user" ? m.text : "")).join("\n");
+    assert.equal(extCombined.includes("ROOT_SECRET_0"), false, `actor="${actor}" must not expand @session`);
+  }
+});
