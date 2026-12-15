@@ -848,16 +848,17 @@ internal class ProtocolRequestBuilder(
         return cleaned.ifEmpty { "call_anon" }
     }
 
-    /** Recursively removes JSON Schema keywords rejected by Gemini `functionDeclarations.parameters` (P2-35). */
-    internal fun sanitizeGeminiSchema(element: JsonElement): JsonElement = when (element) {
+    /** Recursively removes JSON Schema keywords rejected by Gemini `functionDeclarations.parameters` without stripping user parameter names under `properties` (F-P2-27). */
+    internal fun sanitizeGeminiSchema(element: JsonElement, insidePropertiesMap: Boolean = false): JsonElement = when (element) {
         is JsonObject -> buildJsonObject {
             for ((k, v) in element) {
-                if (k in GEMINI_UNSUPPORTED_SCHEMA_KEYS) continue
-                put(k, sanitizeGeminiSchema(v))
+                if (!insidePropertiesMap && k in GEMINI_UNSUPPORTED_SCHEMA_KEYS) continue
+                val childInsideProperties = !insidePropertiesMap && k == "properties"
+                put(k, sanitizeGeminiSchema(v, insidePropertiesMap = childInsideProperties))
             }
         }
         is JsonArray -> buildJsonArray {
-            for (item in element) add(sanitizeGeminiSchema(item))
+            for (item in element) add(sanitizeGeminiSchema(item, insidePropertiesMap = false))
         }
         else -> element
     }

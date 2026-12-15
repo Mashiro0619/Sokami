@@ -4,7 +4,7 @@ import android.database.sqlite.SQLiteDatabase
 
 /** SQLite DDL & idempotent migrations for [SqliteLocalAgentStore]. */
 internal object LocalStoreSchema {
-    const val SCHEMA_VERSION = 9
+    const val SCHEMA_VERSION = 10
 
     fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -66,6 +66,7 @@ internal object LocalStoreSchema {
             """.trimIndent(),
         )
         db.execSQL("CREATE INDEX idx_models_provider ON models(provider_id)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_sessions_list ON sessions(archived_at, pinned DESC, last_activity_at DESC)")
         db.execSQL(
             """
             CREATE TABLE turns (
@@ -282,6 +283,9 @@ internal object LocalStoreSchema {
         if (oldVersion < 9) {
             if (!hasColumn(db, "turns", "retry_of")) db.execSQL("ALTER TABLE turns ADD COLUMN retry_of TEXT")
             if (!hasColumn(db, "pending_inputs", "retry_of")) db.execSQL("ALTER TABLE pending_inputs ADD COLUMN retry_of TEXT")
+        }
+        if (oldVersion < 10) {
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_sessions_list ON sessions(archived_at, pinned DESC, last_activity_at DESC)")
         }
     }
 }

@@ -523,7 +523,7 @@ internal suspend fun LocalAndroidBackend.runTurnLoop(
             sessionId,
             turn.copy(
                 status = TurnStatus.FAILED,
-                error = "Reached maximum step limit ($LocalAndroidBackend.MAX_STEPS_PER_TURN) for one turn.",
+                error = "Reached maximum step limit (${LocalAndroidBackend.MAX_STEPS_PER_TURN}) for one turn.",
                 completedAt = System.currentTimeMillis(),
             ),
         )

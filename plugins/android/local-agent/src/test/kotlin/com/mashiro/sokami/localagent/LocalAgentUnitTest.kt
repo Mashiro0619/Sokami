@@ -601,6 +601,13 @@ class LocalAgentUnitTest {
                             put("\$schema", "https://json-schema.org/draft/2020-12/schema")
                             put("type", "object")
                             put("additionalProperties", false)
+                            put(
+                                "properties",
+                                buildJsonObject {
+                                    put("definitions", buildJsonObject { put("type", "string") })
+                                    put("additionalProperties", buildJsonObject { put("type", "boolean") })
+                                },
+                            )
                         },
                     ),
                 ),
@@ -609,7 +616,9 @@ class LocalAgentUnitTest {
         ).toString()
         assertTrue("Gemini thinkingBudget must be clamped to 6144", gemBody.contains("6144"))
         assertFalse("Gemini schema must strip \$schema", gemBody.contains("\$schema"))
-        assertFalse("Gemini schema must strip additionalProperties", gemBody.contains("additionalProperties"))
+        assertFalse("Gemini schema must strip top-level additionalProperties=false", gemBody.contains("\"additionalProperties\":false"))
+        assertTrue("Gemini schema must preserve user parameter named definitions under properties (F-P2-27)", gemBody.contains("\"definitions\":{\"type\":\"string\"}"))
+        assertTrue("Gemini schema must preserve user parameter named additionalProperties under properties (F-P2-27)", gemBody.contains("\"additionalProperties\":{\"type\":\"boolean\"}"))
 
         val oaiBody = client.buildRequestBody(
             ModelProtocol.OPENAI_COMPLETIONS,

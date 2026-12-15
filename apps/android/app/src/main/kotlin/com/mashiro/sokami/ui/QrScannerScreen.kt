@@ -208,7 +208,11 @@ fun ComposeQrScannerScreen(
                         setSurfaceProvider { req -> surfaceRequest = req }
                     }
                     val reader = QRCodeReader()
-                    val hints = mapOf(DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE))
+                    val hints = mapOf(
+                        DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+                        DecodeHintType.TRY_HARDER to true,
+                        DecodeHintType.ALSO_INVERTED to true,
+                    )
                     // Reuse a single luminance buffer across camera frames on analyzerExecutor (zero per-frame GC churn!)
                     var yuvBuffer = ByteArray(0)
                     val analysis = ImageAnalysis.Builder()
@@ -525,7 +529,11 @@ private fun decodeQrFromImageUri(context: android.content.Context, uri: Uri): St
         val pixels = IntArray(bmp.width * bmp.height)
         bmp.getPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
         val source = RGBLuminanceSource(bmp.width, bmp.height, pixels)
-        val hints = mapOf(DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE))
+        val hints = mapOf(
+            DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+            DecodeHintType.TRY_HARDER to true,
+            DecodeHintType.ALSO_INVERTED to true,
+        )
         QRCodeReader().decode(BinaryBitmap(HybridBinarizer(source)), hints).text
     } finally {
         bmp.recycle()

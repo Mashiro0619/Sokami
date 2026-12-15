@@ -220,7 +220,8 @@ internal suspend fun LocalAndroidBackend.executeSingleToolCall(
                 completeToolItem(sessionId, turnId, initial, "Blocked in Plan mode.", isError = true, status = ToolCallStatus.DENIED)
                 return
             }
-            val mcpNeedsApproval = if (!server.askBeforeCall && mode != PermissionMode.ASK) {
+            // In AUTO_REVIEW (Guardian) or ASK mode, remote MCP calls must still route through approval/Guardian even when askBeforeCall is false (F-P2-27).
+            val mcpNeedsApproval = if (!server.askBeforeCall && (mode == PermissionMode.WORKSPACE_AUTO || mode == PermissionMode.FULL_ACCESS)) {
                 false
             } else {
                 needsApproval(sessionId, call.name, readOnly = false, requiresExplicitApproval = false, isWorkspaceLocal = false, riskLevel = RiskLevel.MEDIUM, mode = mode)

@@ -151,11 +151,18 @@ class SokamiShellUserService : ISokamiShellService.Stub() {
         val out = ByteArrayOutputStream()
         synchronized(frame) {
             if (frame.isRecycled) return null
-            val scaled = if (maxWidth in 1 until frame.width) {
-                Bitmap.createScaledBitmap(frame, maxWidth, (frame.height * maxWidth / frame.width).coerceAtLeast(1), true)
-            } else frame
-            scaled.compress(Bitmap.CompressFormat.PNG, 100, out)
-            if (scaled !== frame) scaled.recycle()
+            var targetWidth = if (maxWidth in 1 until frame.width) maxWidth else frame.width
+            // Keep IPC payload well below Android's 1 MiB Binder transaction cap (F-P2-22/27).
+            repeat(4) {
+                out.reset()
+                val scaled = if (targetWidth in 1 until frame.width) {
+                    Bitmap.createScaledBitmap(frame, targetWidth, (frame.height * targetWidth / frame.width).coerceAtLeast(1), true)
+                } else frame
+                scaled.compress(Bitmap.CompressFormat.PNG, 100, out)
+                if (scaled !== frame) scaled.recycle()
+                if (out.size() <= MAX_BINDER_CAPTURE_BYTES || targetWidth <= 320) return out.toByteArray()
+                targetWidth = (targetWidth * 3 / 4).coerceAtLeast(320)
+            }
         }
         return out.toByteArray()
     }
@@ -288,7 +295,6 @@ class SokamiShellUserService : ISokamiShellService.Stub() {
             .invoke(taskManager, taskInfo.getField("taskId").getInt(top))
     }
 
-    @SuppressLint("WakelockTimeout")
     private fun keepAwake(displayId: Int): PowerManager.WakeLock? = runCatching {
         val pm = shellContext.getSystemService(PowerManager::class.java) ?: error("no PowerManager")
         @Suppress("DEPRECATION")
@@ -296,7 +302,7 @@ class SokamiShellUserService : ISokamiShellService.Stub() {
         val m = PowerManager::class.java.getMethod("newWakeLock", Int::class.java, String::class.java, Int::class.java)
         (m.invoke(pm, flags, "sokami:agent-screen", displayId) as PowerManager.WakeLock).apply {
             setReferenceCounted(false)
-            acquire()
+            acquire(WAKE_LOCK_TIMEOUT_MS)
         }
     }.onFailure { Log.w(TAG, "agent display wake lock failed", it) }.getOrNull()
 
@@ -313,5 +319,7 @@ class SokamiShellUserService : ISokamiShellService.Stub() {
         private const val MAX_OUTPUT_CHARS = 64_000
         private const val MAX_TASKS = 64
         private const val FOCUS_POLL_MS = 350L
+        private const val MAX_BINDER_CAPTURE_BYTES = 650 * 1024
+        private const val WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 1000L
     }
 }

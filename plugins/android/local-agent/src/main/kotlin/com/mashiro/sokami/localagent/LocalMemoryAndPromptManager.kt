@@ -64,7 +64,7 @@ internal suspend fun LocalAndroidBackend.saveMemoryImpl(
         val finalSlug = resolveMemorySlug(slug, cleanName, allExisting)
         val existing = allExisting.firstOrNull { it.slug == finalSlug }
         require(existing != null || allExisting.size < LocalAndroidBackend.MAX_MEMORIES) {
-            "Memory limit ($LocalAndroidBackend.MAX_MEMORIES) reached; delete or update an existing memory first."
+            "Memory limit (${LocalAndroidBackend.MAX_MEMORIES}) reached; delete or update an existing memory first."
         }
         val doc = MemoryDocument(
             slug = finalSlug,
@@ -128,7 +128,7 @@ internal fun LocalAndroidBackend.handleMemoryTool(toolName: String, args: JsonOb
             val slug = resolveMemorySlug(explicitSlug, name, allExisting)
             val existing = allExisting.firstOrNull { it.slug == slug }
             if (existing == null && allExisting.size >= LocalAndroidBackend.MAX_MEMORIES) {
-                "Memory limit ($LocalAndroidBackend.MAX_MEMORIES) reached; delete or update an existing memory first." to false
+                "Memory limit (${LocalAndroidBackend.MAX_MEMORIES}) reached; delete or update an existing memory first." to false
             } else {
                 val desc = (args["description"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
                     ?.replace(Regex("""[\r\n]+"""), " ")?.trim().orEmpty()
