@@ -466,6 +466,34 @@ export function planRewind(sessionId: SessionId, throughTurnId: TurnId, rawEvent
       turnId: throughTurnId,
     });
   }
+  // F-P1-93: Dual-class rewind boundary guard:
+  // 1) Non-metadata window resets (`compaction.completed`, `plan.adopted(clearContext)`) must NEVER be sliced off by `keepThroughSeq` (`targetEnd.seq < evt.seq`).
+  // 2) Metadata fork markers (`session.forked`) sit right after the last inherited turn, so post-fork turns MAY rewind to the fork baseline;
+  //    only removing inherited pre-fork turns (`firstRemovedSeq < evt.seq`) is blocked so `SessionContent.forkedFrom.turnId` never dangles.
+  for (const evt of activeEvents) {
+    if (
+      (evt.type === "compaction.completed" && evt.body.status === "completed") ||
+      (evt.type === "plan.adopted" && evt.body.clearContext)
+    ) {
+      if (targetEnd.seq < evt.seq) {
+        throw turnError(TurnErrorCode.notEditable, "cannot rewind across a compaction or plan reset boundary", {
+          sessionId,
+          turnId: throughTurnId,
+        });
+      }
+    } else if (evt.type === "session.forked") {
+      if (firstRemovedSeq < evt.seq) {
+        throw turnError(
+          TurnErrorCode.notEditable,
+          "cannot rewind into turns inherited before this session was forked",
+          {
+            sessionId,
+            turnId: throughTurnId,
+          },
+        );
+      }
+    }
+  }
   return { removedTurnIds, firstRemovedTurnId, keepThroughSeq: targetEnd.seq };
 }
 

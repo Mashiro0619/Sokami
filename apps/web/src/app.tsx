@@ -1059,7 +1059,11 @@ export function App() {
     if (!client || item.sessionId !== activeSessionRef.current || queueBusy || !activeCan(method)) return;
     setQueueBusy(item.id);
     try {
-      await client.request(method, { sessionId: item.sessionId, messageId: item.id });
+      await client.request(method, {
+        sessionId: item.sessionId,
+        messageId: item.id,
+        ...(method === "turn/queuePromote" && runningTurn === null ? { mode: "steer" } : {}),
+      });
       const rev = auxiliary.current.queue;
       const result = await client.request("turn/queueList", { sessionId: item.sessionId });
       if (

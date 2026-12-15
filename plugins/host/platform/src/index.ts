@@ -29,6 +29,11 @@ declare module "@deepseek-ai/cordis" {
   interface Events {
     /** Emitted once by `apps/host` after every Host plugin has mounted and `started` has resolved. */
     "host/ready"(): void;
+    /**
+     * Awaited by `apps/host` before external plugins and built-in plugins are disposed so active turns,
+     * change snapshots, MCP tools, and external executors drain cleanly while their dependencies are still live.
+     */
+    "host/beforeShutdown"(): Promise<void> | void;
   }
 }
 

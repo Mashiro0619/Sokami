@@ -3543,3 +3543,158 @@ test("F-P1-53: worktree-bound subagent/worker hard-locks writes and shell cwd in
   });
   assert.equal(depRead.decision, "allow");
 });
+
+test("F-P1-92: resetHistory clears Guardian history, bumps cacheKey version, blocks stale in-flight writeback & preserves circuit breaker", async () => {
+  const sessionId = newId("ses");
+  const modelId = newId("mdl");
+  const providerId = newId("mpr");
+  const capturedCacheKeys: string[] = [];
+  const capturedMessageCounts: number[] = [];
+  let inFlightGate: PromiseWithResolvers<void> | undefined;
+  let callIdx = 0;
+
+  const fakeModels = {
+    getModel: () => ({
+      id: modelId,
+      providerId,
+      modelId: "guardian-test",
+      name: "Guardian Test",
+      protocol: "openai-completions",
+      protocols: null,
+      baseUrl: null,
+      fullUrl: false,
+      contextWindow: 128_000,
+      maxOutputTokens: 2048,
+      reasoningLevels: [],
+      reasoningOffParam: null,
+      input: ["text"],
+      compat: null,
+      authMode: null,
+      cacheRetention: null,
+      revision: "1",
+      createdAt: 1,
+      updatedAt: 1,
+    }),
+    getProvider: () => ({
+      id: providerId,
+      name: "Provider",
+      protocol: "openai-completions",
+      baseUrl: "https://api.example.com",
+      fullUrl: false,
+      apiKey: { set: true, hint: "1234", envVar: null, envSet: false, unreadable: false },
+      authMode: "bearer",
+      cacheRetention: "short",
+      headers: {},
+      compat: null,
+      proxy: { mode: "inherit" },
+      models: [],
+      revision: "1",
+      createdAt: 1,
+      updatedAt: 1,
+    }),
+    resolveProtocols: () => ({ supported: ["openai-completions"], defaultProtocol: "openai-completions" }),
+    stream: async function* (req: { cacheKey?: string; messages: unknown[] }) {
+      callIdx += 1;
+      capturedCacheKeys.push(req.cacheKey ?? "");
+      capturedMessageCounts.push(req.messages.length);
+      if (callIdx === 2 && inFlightGate !== undefined) {
+        await inFlightGate.promise;
+      }
+      yield {
+        type: "end" as const,
+        output: {
+          blocks: [
+            {
+              type: "text" as const,
+              text: JSON.stringify({
+                risk_level: "low",
+                user_authorization: "high",
+                outcome: "allow",
+                rationale: "Safe",
+              }),
+            },
+          ],
+          outcome: "completed" as const,
+        },
+      };
+    },
+  };
+
+  const reviewer = createGuardianReviewer({ getModels: () => fakeModels as never });
+
+  // 1. Review #1 commits history with seq=10 under cacheKey v0.
+  const r1 = await reviewer.review({
+    sessionId,
+    turnId: newId("trn"),
+    toolName: "write",
+    summary: "write a.ts",
+    contextItems: [{ seq: 10, tag: "user-instruction", text: "REWOUND_INSTRUCTION" }],
+    guardianModelId: modelId,
+    sessionModelId: modelId,
+    timeoutMs: 5_000,
+    signal: new AbortController().signal,
+  });
+  assert.equal(r1.action, "allow");
+  assert.equal(capturedCacheKeys[0], `guardian:${sessionId}:v0`);
+  assert.equal(reviewer.getLastEventSeq(sessionId), 10);
+
+  // 2. Record 2 manual denials, then simulate a rewind mid-flight on Review #2!
+  assert.equal(reviewer.recordManualDenial(sessionId), false);
+  assert.equal(reviewer.recordManualDenial(sessionId), false);
+  inFlightGate = Promise.withResolvers<void>();
+  const r2Promise = reviewer.review({
+    sessionId,
+    turnId: newId("trn"),
+    toolName: "write",
+    summary: "write b.ts",
+    contextItems: [{ seq: 12, tag: "user-instruction", text: "IN_FLIGHT_PRE_REWIND" }],
+    guardianModelId: modelId,
+    sessionModelId: modelId,
+    timeoutMs: 5_000,
+    signal: new AbortController().signal,
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  // Rewind fires while r2 is in flight -> bumps historyVersion to v1, resets history/lastEventSeq, preserves denials!
+  reviewer.resetHistory(sessionId);
+  inFlightGate.resolve();
+  await r2Promise;
+
+  // Stale r2 MUST NOT overwrite reset watermark back to 12!
+  assert.equal(reviewer.getLastEventSeq(sessionId), 0);
+
+  // 3. Review #3 starts fresh under v1 with ONLY 1 message (no leaked REWOUND_INSTRUCTION from history),
+  //    AND one more manual denial (3rd total) MUST still trip the circuit breaker (not washed away by rewind)!
+  const r3 = await reviewer.review({
+    sessionId,
+    turnId: newId("trn"),
+    toolName: "write",
+    summary: "write c.ts",
+    contextItems: [{ seq: 5, tag: "user-instruction", text: "FRESH_POST_REWIND" }],
+    guardianModelId: modelId,
+    sessionModelId: modelId,
+    timeoutMs: 5_000,
+    signal: new AbortController().signal,
+  });
+  assert.equal(r3.action, "allow");
+  assert.equal(capturedCacheKeys[2], `guardian:${sessionId}:v1`);
+  assert.equal(capturedMessageCounts[2], 1, "post-rewind review must start from empty Guardian history");
+
+  // Trigger 3 consecutive denials, rewind, then verify circuit breaker stays tripped on the next review!
+  assert.equal(reviewer.recordManualDenial(sessionId), false);
+  assert.equal(reviewer.recordManualDenial(sessionId), false);
+  assert.equal(reviewer.recordManualDenial(sessionId), true);
+  reviewer.resetHistory(sessionId);
+  const r4 = await reviewer.review({
+    sessionId,
+    turnId: newId("trn"),
+    toolName: "write",
+    summary: "write d.ts",
+    contextItems: [],
+    guardianModelId: modelId,
+    sessionModelId: modelId,
+    timeoutMs: 5_000,
+    signal: new AbortController().signal,
+  });
+  assert.equal(r4.action, "deny");
+  assert.equal(r4.circuitTripped, true, "resetHistory must NOT wash away circuit-breaker denial counters");
+});

@@ -882,9 +882,59 @@ test("end-to-end bundled plugin load via @sokami/host-plugin-manager: compile ho
 
   // Verify permission tier survived Turn 2 & Turn 4 runtime thread upserts!
   const threadRowAfter = ctx.storage
-    .prepare("SELECT permission_tier FROM ext_acp__thread WHERE session_id = ? AND agent_id = ?")
-    .get(session.id, agent.id) as { permission_tier: string };
+    .prepare(
+      "SELECT permission_tier, handoff_state, native_thread_id FROM ext_acp__thread WHERE session_id = ? AND agent_id = ?",
+    )
+    .get(session.id, agent.id) as { permission_tier: string; handoff_state: string; native_thread_id: string };
   assert.equal(threadRowAfter.permission_tier, "auto_all");
+  assert.equal(threadRowAfter.handoff_state, "delivered");
+
+  // F-P1-95: Steady-state Turn 5 MUST persist `handoff_state = "inline"` BEFORE prompt dispatch,
+  // so a mid-turn failure leaves `handoff_state = "inline"` (never `"delivered"`) and Turn 6 creates a fresh native thread!
+  ctx.sessions.startTurn(session.id, { text: "Steady-state failing turn [fail]" });
+  for (let i = 0; i < 60; i += 1) {
+    if (!ctx.sessions.isRunning(session.id)) break;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(ctx.sessions.isRunning(session.id), false);
+  const threadRowFailed = ctx.storage
+    .prepare("SELECT handoff_state FROM ext_acp__thread WHERE session_id = ? AND agent_id = ?")
+    .get(session.id, agent.id) as { handoff_state: string };
+  assert.equal(
+    threadRowFailed.handoff_state,
+    "inline",
+    "F-P1-95: failed steady-state turn must remain handoff_state='inline' so recovery does not reuse a dirty thread",
+  );
+
+  // Turn 6 MUST create a brand-new native thread (`native_thread_id` changed) with full initial portable handoff
+  // (NOT reusing the dirty Turn 5 thread or sending a delta handoff!). Note: `fake-acp-server.mjs` sees `[fail]`
+  // echoed inside Turn 5's portable handoff text so Turn 6 also fails as expected after opening the fresh thread.
+  ctx.sessions.startTurn(session.id, { text: "Recover after failed steady turn" });
+  for (let i = 0; i < 60; i += 1) {
+    if (!ctx.sessions.isRunning(session.id)) break;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(ctx.sessions.isRunning(session.id), false);
+  const threadRowRecovered = ctx.storage
+    .prepare("SELECT handoff_state, native_thread_id FROM ext_acp__thread WHERE session_id = ? AND agent_id = ?")
+    .get(session.id, agent.id) as { handoff_state: string; native_thread_id: string };
+  assert.notEqual(
+    threadRowRecovered.native_thread_id,
+    threadRowAfter.native_thread_id,
+    "F-P1-95: recovery after failed steady turn must open a brand-new native thread",
+  );
+  const turn6InputEvt = ctx.sessions
+    .getEvents(session.id)
+    .filter((e) => e.type === "executor.input")
+    .at(-1);
+  assert.equal(turn6InputEvt?.type, "executor.input");
+  if (turn6InputEvt?.type === "executor.input") {
+    assert.equal(turn6InputEvt.body.handoffUsed, true);
+    assert.ok(
+      turn6InputEvt.body.prompt.startsWith("[Portable conversation handoff"),
+      "F-P1-95: recovery prompt must start with full portable handoff header, not delta",
+    );
+  }
 
   // HMR hot-reload compiles rev-2 and cleanly re-registers `ext.acp` with zero errors!
   const reloadRes = await ctx.pluginManager.reload("acp");

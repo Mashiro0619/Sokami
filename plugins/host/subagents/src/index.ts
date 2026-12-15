@@ -133,6 +133,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.on("sessions/turnCompleted", ({ summary, status, turnId, hasQueuedMessages }) => {
     service.handleTurnCompleted(summary, status, turnId, hasQueuedMessages);
   });
+  ctx.on("sessions/rewound", ({ sessionId }) => {
+    service.handleSessionRewound(sessionId);
+  });
   ctx.on("sessions/deleted", async (sessionId, deletedSummary) => {
     await service.handleSessionDeleted(sessionId, deletedSummary);
   });

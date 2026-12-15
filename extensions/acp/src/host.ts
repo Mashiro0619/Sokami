@@ -884,15 +884,10 @@ export function apply(ctx: AcpHostContext): void {
           }
         }
 
-        // Persist 3-state transition to `"inline"` BEFORE dispatching prompt so a mid-flight crash triggers a fresh thread!
+        // Persist 3-state transition to `"inline"` BEFORE dispatching prompt (including steady-state Turn >= 2)
+        // so a mid-flight crash/cancel/failure always rebuilds a fresh native thread instead of duplicating via delta (F-P1-95).
         // Uses `stmtUpsertThreadRuntime` so mid-turn `setSessionPermissionTier` updates are never overwritten.
-        const nextPrePromptState: AcpHandoffState = handoffUsed
-          ? "inline"
-          : handoffDeferred
-            ? handoffState
-            : handoffState === "delivered"
-              ? "delivered"
-              : "inline";
+        const nextPrePromptState: AcpHandoffState = handoffDeferred ? handoffState : "inline";
         stmtUpsertThreadRuntime.run(
           runCtx.sessionId,
           agent.id,

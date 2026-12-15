@@ -1158,6 +1158,11 @@ export class PermissionService extends Service {
   }
 
   /** Cancels every pending prompt for `sessionId` and cleans up its mode, session allowlist, and Guardian cache. */
+  /** Clears Guardian conversation history on session rewind while preserving circuit-breaker counters (F-P1-92). */
+  resetGuardianHistory(sessionId: SessionId): void {
+    this.guardian.resetHistory(sessionId);
+  }
+
   clearSession(sessionId: SessionId): void {
     const controller = this.sessionAbortControllers.get(sessionId);
     if (controller !== undefined) {

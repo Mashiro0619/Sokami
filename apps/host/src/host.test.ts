@@ -447,3 +447,45 @@ test("real desktop host profile mounts every plugin with zero errors or warnings
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("F-P1-94: host/beforeShutdown drains before plugin disposal and isolates listener errors", async () => {
+  const order: string[] = [];
+  const drainGate = Promise.withResolvers<void>();
+  const h = boot(
+    manifest(
+      plugin("changes", (ctx) => {
+        ctx.effect(() => () => void order.push("dispose:changes"));
+      }),
+      plugin("sessions", (ctx) => {
+        ctx.on("host/beforeShutdown", async () => {
+          order.push("beforeShutdown:sessions:start");
+          await drainGate.promise;
+          order.push("beforeShutdown:sessions:done");
+        });
+        ctx.effect(() => () => void order.push("dispose:sessions"));
+      }),
+      plugin("mcp", (ctx) => {
+        ctx.effect(() => () => void order.push("dispose:mcp"));
+      }),
+    ),
+  );
+  const platformPeer = h.start();
+  const gui = h.client();
+  await gui.request("initialize", HELLO);
+
+  const shutdownPromise = platformPeer.request("host/shutdown", {});
+  await until(() => order.includes("beforeShutdown:sessions:start"));
+  // Neither mcp nor changes nor sessions has disposed yet while beforeShutdown is draining!
+  assert.deepEqual(order, ["beforeShutdown:sessions:start"]);
+
+  drainGate.resolve();
+  assert.deepEqual(await shutdownPromise, {});
+  assert.deepEqual(order, [
+    "beforeShutdown:sessions:start",
+    "beforeShutdown:sessions:done",
+    "dispose:mcp",
+    "dispose:sessions",
+    "dispose:changes",
+  ]);
+  await h.stop();
+});

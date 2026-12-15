@@ -399,7 +399,9 @@ export function registerRpc(ctx: Context, sessions: SessionService): void {
     allowRemote: true,
     handler: ({ sessionId: id, throughTurnId }, call) => {
       assertRemoteAction(call, sessions, id, "session/rewind");
-      return sessions.rewind(id, throughTurnId, { origin: call.origin });
+      return sessions.hasActiveDescendantExecution(id)
+        ? sessions.rewindAsync(id, throughTurnId, { origin: call.origin })
+        : sessions.rewind(id, throughTurnId, { origin: call.origin });
     },
   });
   rpc.method("session/prepareDelete", {

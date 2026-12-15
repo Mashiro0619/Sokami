@@ -397,6 +397,14 @@ export class SubagentMailbox {
   }
 
   purgeParent(parentSessionId: SessionId): void {
+    for (const set of [this.failed, this.buffered]) {
+      for (const [key, r] of set) {
+        if (r.parentSessionId === parentSessionId) set.delete(key);
+      }
+    }
+    for (const [key, r] of this.queued) {
+      if (r.parentSessionId === parentSessionId) this.queued.delete(key);
+    }
     this.clearParent(parentSessionId);
     this.deps.persistence?.purgeParent(parentSessionId);
   }

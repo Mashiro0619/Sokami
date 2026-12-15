@@ -168,6 +168,7 @@ export interface SessionServiceParts {
     meta?: { origin?: "local" | "remote"; sourceSessionId?: SessionId },
   ) => void;
   emitDeleted?: (sessionId: SessionId, deletedSummary?: SessionSummary) => Promise<void> | void;
+  onRewound?: (info: { sessionId: SessionId; throughTurnId: TurnId; removedTurnIds: TurnId[]; seq: number }) => void;
   onPreCompact?: (info: {
     sessionId: SessionId;
     cwd: string;
@@ -1178,6 +1179,19 @@ export class SessionService extends Service {
         details: { sessionId },
       });
     }
+    if (
+      patch.archived === true &&
+      (this.isRunning(sessionId) ||
+        this.isCompacting(sessionId) ||
+        store.peekNextQueued(sessionId) !== undefined ||
+        this.hasActiveDescendantExecution(sessionId))
+    ) {
+      throw new SokamiError(
+        TurnErrorCode.alreadyRunning,
+        "cannot archive a session while a turn, compaction, active queue, or descendant execution is running",
+        { details: { sessionId } },
+      );
+    }
     const time = now();
     const nextArchivedAt =
       patch.archived === undefined ? undefined : patch.archived ? (current.archivedAt ?? time) : null;
@@ -1929,6 +1943,7 @@ export class SessionService extends Service {
       if (this.inflightCompactions.get(sessionId) === record) {
         this.inflightCompactions.delete(sessionId);
       }
+      this.advanceQueuedTurnIfIdle(sessionId);
     }
   }
 
@@ -3215,6 +3230,27 @@ export class SessionService extends Service {
     return planRewind(sessionId, throughTurnId, this.getEvents(sessionId)).removedTurnIds;
   }
 
+  /** Checks synchronously whether any descendant subagent/Swarm session or background job is active. */
+  hasActiveDescendantExecution(sessionId: SessionId): boolean {
+    const descendants = executionTree(sessionId, this.parts.store.summaries());
+    descendants.delete(sessionId);
+    if (descendants.size === 0) return false;
+    for (const id of descendants) {
+      if (this.isRunning(id) || this.isCompacting(id) || this.parts.store.peekNextQueued(id) !== undefined) {
+        return true;
+      }
+    }
+    return this.executions.hasPending(descendants);
+  }
+
+  private async drainDescendantExecutions(sessionId: SessionId): Promise<void> {
+    const descendants = executionTree(sessionId, this.parts.store.summaries());
+    descendants.delete(sessionId);
+    if (descendants.size === 0) return;
+    if (!this.hasActiveDescendantExecution(sessionId)) return;
+    await this.stopExecutionSet(descendants, undefined, "user");
+  }
+
   /** Hold across asynchronous file writes. Only this callback may commit the associated rewind. */
   async withCheckpointLock<T>(
     sessionId: SessionId,
@@ -3225,6 +3261,7 @@ export class SessionService extends Service {
     if (this.isRunning(sessionId) || this.isCompacting(sessionId)) {
       throw new SokamiError(TurnErrorCode.alreadyRunning, "cannot restore a busy session", { details: { sessionId } });
     }
+    await this.drainDescendantExecutions(sessionId);
     const workspace = workspaceKey(this.resolveCwd(sessionId));
     const busy = this.listRunningSessionIds().find((id) => workspaceKey(this.resolveCwd(id)) === workspace);
     if (busy)
@@ -3241,6 +3278,38 @@ export class SessionService extends Service {
       this.checkpointLocks.delete(sessionId);
       lock.resolve();
     }
+  }
+
+  /** Async rewind path used by RPC: pre-validates boundary, drains active descendant executions, then commits rewind. */
+  async rewindAsync(
+    sessionId: SessionId,
+    throughTurnId: TurnId,
+    options?: { origin?: "local" | "remote" },
+  ): Promise<{ removedTurnIds: TurnId[]; seq: number }> {
+    this.assertSessionWritable(sessionId);
+    this.assertNotStarting(sessionId);
+    if (this.inflightCompactions.has(sessionId)) {
+      throw new SokamiError(SessionErrorCode.compactionRunning, "cannot rewind while a compaction is running", {
+        details: { sessionId, turnId: throughTurnId },
+      });
+    }
+    if (this.isRunning(sessionId)) {
+      throw new SokamiError(TurnErrorCode.alreadyRunning, "cannot rewind while a turn is running", {
+        details: { sessionId, turnId: throughTurnId },
+      });
+    }
+    const plan = planRewind(sessionId, throughTurnId, this.parts.store.events(sessionId));
+    if (options?.origin === "remote") {
+      const rewoundExternalKinds = this.collectExternalExecutorKindsFrom(sessionId, plan.firstRemovedTurnId);
+      if (rewoundExternalKinds.size > 0) {
+        throw new SokamiError(
+          "permission.forbidden",
+          "External executor turns can only be rewound from local connections",
+        );
+      }
+    }
+    await this.drainDescendantExecutions(sessionId);
+    return this.commitRewind(sessionId, throughTurnId, options?.origin);
   }
 
   /** Rewinds the session in-place keeping `throughTurnId` and removing every subsequent turn (append-only `session.rewound`). */
@@ -3270,6 +3339,13 @@ export class SessionService extends Service {
         details: { sessionId, turnId: throughTurnId },
       });
     }
+    if (this.hasActiveDescendantExecution(sessionId)) {
+      throw new SokamiError(
+        TurnErrorCode.alreadyRunning,
+        "cannot rewind while descendant subagents or background jobs are still running",
+        { details: { sessionId, turnId: throughTurnId } },
+      );
+    }
     const rawEvents = this.parts.store.events(sessionId);
     const activeEvents = projectActiveEvents(rawEvents);
     const targetEnd = activeEvents.find((evt) => evt.type === "turn.completed" && evt.turnId === throughTurnId);
@@ -3289,9 +3365,21 @@ export class SessionService extends Service {
     }
     this.parts.titles.abort(sessionId);
     const result = this.parts.runner.rewindAfter(sessionId, throughTurnId, onCommit);
+    if (this.parts.store.pauseQueue(sessionId)) {
+      this.parts.rpc.notify("session/queueUpdated", {
+        sessionId,
+        messages: this.parts.store.listQueue(sessionId),
+      });
+    }
     if (rewoundExternalKinds.size > 0) {
       this.forgetExternalExecutors(sessionId, rewoundExternalKinds);
     }
+    this.parts.onRewound?.({
+      sessionId,
+      throughTurnId,
+      removedTurnIds: result.removedTurnIds,
+      seq: result.seq,
+    });
     return result;
   }
 
@@ -3569,7 +3657,8 @@ export class SessionService extends Service {
     }
     const promoted = messages.find((m) => m.id === messageId);
     if (
-      promoted?.mode === "steer" &&
+      promoted !== undefined &&
+      promoted.paused !== true &&
       !this.shuttingDown &&
       !this.inflightDeletes.has(sessionId) &&
       !this.isRunning(sessionId) &&

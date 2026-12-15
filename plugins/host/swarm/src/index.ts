@@ -155,6 +155,7 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   ctx.on("sessions/eventAppended", ({ sessionId, event }) => {
     service.handleSessionEvent(sessionId, event.type);
   });
+  ctx.on("sessions/rewound", ({ sessionId }) => service.handleSessionRewound(sessionId));
   ctx.on("sessions/deleted", (sessionId) => service.handleSessionDeleted(sessionId));
   ctx.on("projects/removed", (projectId) => service.handleProjectRemoved(projectId));
 

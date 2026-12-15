@@ -49,6 +49,13 @@ declare module "@deepseek-ai/cordis" {
     "sessions/created"(sessionId: SessionId, meta?: { origin?: "local" | "remote"; sourceSessionId?: SessionId }): void;
     /** Emitted after a session's rows have been removed so downstream plugins clean up jobs/resources/worktrees. */
     "sessions/deleted"(sessionId: SessionId, deletedSummary?: SessionSummary): Promise<void> | void;
+    /** Emitted synchronously after `session.rewound` commits so subagents/swarm invalidate stale pending wakeups. */
+    "sessions/rewound"(info: {
+      sessionId: SessionId;
+      throughTurnId: TurnId;
+      removedTurnIds: TurnId[];
+      seq: number;
+    }): void;
     /** Emitted after one or more immutable session events commit (for incremental FTS5 search & memory watermarks). */
     "sessions/eventAppended"(info: { sessionId: SessionId; event: SessionEvent; summary: SessionSummary }): void;
     /** Emitted synchronously when a turn starts so change tracking can prepare its workspace baseline. */
@@ -363,6 +370,9 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
         logger.error("event listeners failed", { event: "sessions/deleted", error });
       }
     },
+    onRewound: (info) => {
+      ctx.emit("sessions/rewound", info);
+    },
     onPreCompact: async (info) => {
       try {
         await ctx.parallel("sessions/preCompact", info);
@@ -450,11 +460,18 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
     },
   });
 
-  ctx.effect(() => async () => {
-    titles.close();
-    const turnsOver = runner.shutdown();
-    const titlesOver = titles.shutdown();
-    const compactionsOver = sessions.shutdown();
-    await Promise.all([turnsOver, titlesOver, compactionsOver]);
-  });
+  let drainPromise: Promise<void> | undefined;
+  const drainSessions = (): Promise<void> => {
+    drainPromise ??= (async () => {
+      titles.close();
+      const turnsOver = runner.shutdown();
+      const titlesOver = titles.shutdown();
+      const compactionsOver = sessions.shutdown();
+      await Promise.all([turnsOver, titlesOver, compactionsOver]);
+    })();
+    return drainPromise;
+  };
+
+  ctx.on("host/beforeShutdown", () => drainSessions());
+  ctx.effect(() => () => drainSessions());
 }

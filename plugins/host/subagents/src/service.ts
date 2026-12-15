@@ -672,6 +672,11 @@ export class SubagentService extends Service {
   }
 
   /** Cascade-stops and deletes all descendants concurrently and cleans up clean managed worktrees on session deletion. */
+  /** Invalidates pending/buffered subagent completion wakeups targeting a rewound parent session (F-P1-96). */
+  handleSessionRewound(sessionId: SessionId): void {
+    this.mailbox.purgeParent(sessionId);
+  }
+
   async handleSessionDeleted(sessionId: SessionId, deletedSummary?: SessionSummary): Promise<void> {
     this.mailbox.purgeSession(sessionId);
     this.latestTerminalTurn.delete(sessionId);

@@ -66,6 +66,12 @@ export class ExecutionCoordinator {
   stopping(id: SessionId) {
     return this.locks.has(id);
   }
+  hasPending(scope: ReadonlySet<SessionId>): boolean {
+    for (const provider of this.providers) {
+      if (provider().some((target) => scope.has(target.sessionId))) return true;
+    }
+    return false;
+  }
   async stop(
     turns: ExecutionTarget[],
     scope?: ReadonlySet<SessionId>,

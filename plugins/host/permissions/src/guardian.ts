@@ -343,6 +343,8 @@ interface SessionCircuitState {
   lastEventSeq: number;
   /** Fallback count when callers pass synthetic contextItems without `seq`. */
   sentContextCount: number;
+  /** Monotonic counter bumped on session rewind to isolate cache keys & discard stale in-flight writebacks (F-P1-92). */
+  historyVersion: number;
   lastTurnId: TurnId | null;
   history: ModelMessage[];
   queue: Promise<void>;
@@ -358,6 +360,8 @@ export interface GuardianReviewer {
   getLastEventSeq(sessionId: SessionId): number;
   recordManualApproval(sessionId: SessionId): void;
   recordManualDenial(sessionId: SessionId): boolean;
+  /** Resets conversation history & event watermarks on rewind while preserving circuit-breaker denial counters. */
+  resetHistory(sessionId: SessionId): void;
   clearSession(sessionId: SessionId): void;
 }
 
@@ -376,6 +380,7 @@ export function createGuardianReviewer(deps: {
         recentDenies: [],
         lastEventSeq: 0,
         sentContextCount: 0,
+        historyVersion: 0,
         lastTurnId: null,
         history: [],
         queue: Promise.resolve(),
@@ -430,6 +435,16 @@ export function createGuardianReviewer(deps: {
 
     recordManualDenial(sessionId) {
       return recordOutcome(getState(sessionId), true);
+    },
+
+    resetHistory(sessionId) {
+      const state = circuits.get(sessionId);
+      if (state === undefined) return;
+      state.historyVersion += 1;
+      state.history = [];
+      state.lastEventSeq = 0;
+      state.sentContextCount = 0;
+      state.lastTurnId = null;
     },
 
     clearSession(sessionId) {
@@ -506,6 +521,7 @@ export function createGuardianReviewer(deps: {
 
         // Incremental context slicing by monotonic event seq (never goes blind after 24 events!),
         // with array-index fallback for synthetic callers without `seq`.
+        const startHistoryVersion = state.historyVersion;
         const hasSeq = input.contextItems.some((item) => item.seq !== undefined);
         const newItems = hasSeq
           ? input.contextItems.filter((item) => (item.seq ?? 0) > state.lastEventSeq)
@@ -565,7 +581,7 @@ export function createGuardianReviewer(deps: {
                 protocol,
                 system: GUARDIAN_REVIEW_POLICY,
                 messages: candidateMessages,
-                cacheKey: `guardian:${input.sessionId}`,
+                cacheKey: `guardian:${input.sessionId}:v${startHistoryVersion}`,
                 reasoning: effectiveReasoning,
                 // Omit `temperature: 0` on reasoning-capable models (some OpenAI/Anthropic reasoning endpoints reject temperature).
                 ...(model.reasoningLevels.length === 0 ? { temperature: 0 } : {}),
@@ -621,16 +637,19 @@ export function createGuardianReviewer(deps: {
             break;
           }
 
-          // Commit append-only history so subsequent Guardian calls reuse the prefix cache.
-          if (hasSeq) {
-            state.lastEventSeq = maxSeq;
-          } else {
-            state.sentContextCount = input.contextItems.length;
+          // Commit append-only history so subsequent Guardian calls reuse the prefix cache,
+          // unless a session rewind bumped `historyVersion` while this review was in flight (F-P1-92).
+          if (state.historyVersion === startHistoryVersion) {
+            if (hasSeq) {
+              state.lastEventSeq = maxSeq;
+            } else {
+              state.sentContextCount = input.contextItems.length;
+            }
+            state.history = trimGuardianHistory([
+              ...candidateMessages,
+              { role: "assistant", output, source: { providerId: model.providerId, modelId: model.modelId } },
+            ]);
           }
-          state.history = trimGuardianHistory([
-            ...candidateMessages,
-            { role: "assistant", output, source: { providerId: model.providerId, modelId: model.modelId } },
-          ]);
 
           const decision = evaluateGuardianMatrix(parsed.data);
           // Only hard Guardian denials (`critical` -> `"deny"`) strike the circuit breaker immediately;

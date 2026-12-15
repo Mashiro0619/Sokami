@@ -2809,6 +2809,12 @@ export class SwarmService extends Service {
    * - Deletes team row(s) immediately upfront to close async race windows.
    * - Stops all worker turns concurrently before non-forced (`force: false`) worktree cleanup so dirty edits are never silently wiped.
    */
+  /** Clears pending/buffered board wakeups for a rewound session so stale mentions never auto-wake it (F-P1-96). */
+  handleSessionRewound(sessionId: SessionId): void {
+    if (this.disposed) return;
+    this.clearPendingDelivery(sessionId);
+  }
+
   async handleSessionDeleted(sessionId: SessionId): Promise<void> {
     if (this.disposed) return;
     this.clearPendingDelivery(sessionId);

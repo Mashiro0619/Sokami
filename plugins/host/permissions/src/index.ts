@@ -188,6 +188,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     service.clearSession(sessionId);
   });
 
+  ctx.on("sessions/eventAppended", ({ sessionId, event }) => {
+    if (event.type === "session.rewound") {
+      service.resetGuardianHistory(sessionId);
+    }
+  });
+
   ctx.on("projects/removed", (projectId: ProjectId) => {
     service.deleteProjectRules(projectId);
   });

@@ -210,6 +210,26 @@ export function runHost(io: HostIo, entries: readonly ProfileEntry[]): void {
         },
       });
       try {
+        // Phase 1: Drain active turns/executors while MCP, changes, and external plugins are still mounted (F-P1-94).
+        let beforeShutdownTimer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            Promise.resolve(ctx.parallel("host/beforeShutdown")).catch((error: unknown) => {
+              logger.error("host pre-shutdown hook failed", { error });
+            }),
+            new Promise<void>((resolve) => {
+              beforeShutdownTimer = setTimeout(() => {
+                logger.warn("host pre-shutdown drain timed out; proceeding with plugin disposal");
+                resolve();
+              }, 15_000);
+              beforeShutdownTimer.unref?.();
+            }),
+          ]);
+        } finally {
+          if (beforeShutdownTimer !== undefined) clearTimeout(beforeShutdownTimer);
+        }
+
+        // Phase 2: Unload external plugins and built-in plugins in reverse mount order.
         const manager = getPluginManager(ctx);
         if (manager) {
           try {

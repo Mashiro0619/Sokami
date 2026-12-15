@@ -4589,6 +4589,181 @@ test("F-P1-24: recentContextForGuardian includes plan.adopted as constraint and 
   );
 });
 
+test("F-P1-91: promoteQueue starts idle mode='queue' items and compact() finally advances queued turns", async (t) => {
+  const h = await mount(t);
+  const model = h.addModel();
+  const session = h.create(model);
+
+  // 1. Start turn 1, enqueue a mode='queue' message, interrupt turn 1 so the queued message becomes paused.
+  const first = h.send(session.id, "turn 1");
+  const queued = h.ctx.sessions.enqueueTurn(session.id, { mode: "queue", text: "queued follow-up" });
+  const stopPromise = h.ctx.sessions.stopTurn(session.id);
+  first.stream.end({ blocks: [], outcome: "interrupted" });
+  await stopPromise;
+  await flush();
+  assert.equal(h.ctx.sessions.isRunning(session.id), false);
+  assert.equal(h.ctx.sessions.listQueue(session.id)[0]?.paused, true);
+
+  // 2. Call `promoteQueue` WITHOUT specifying `mode` (exactly what Web `turn/queuePromote` does):
+  //    must unpause AND immediately start the queued turn on an idle session!
+  h.ctx.sessions.promoteQueue(session.id, queued.id);
+  await flush();
+  assert.equal(h.ctx.sessions.isRunning(session.id), true, "idle promoteQueue without mode must start the queued turn");
+  h.stream().end(TEXT_OUTPUT("follow-up done"));
+  await flush();
+  assert.equal(h.ctx.sessions.isRunning(session.id), false);
+
+  // 3. Create a paused queued item, then during manual `compact()` promote it:
+  //    must NOT start during compaction, then MUST auto-start in `compact()` finally!
+  const turnBeforeCompact = h.send(session.id, "turn before compact");
+  const pausedForCompact = h.ctx.sessions.enqueueTurn(session.id, { mode: "queue", text: "after compaction" });
+  const stop2 = h.ctx.sessions.stopTurn(session.id);
+  turnBeforeCompact.stream.end({ blocks: [], outcome: "interrupted" });
+  await stop2;
+  await flush();
+  assert.equal(h.ctx.sessions.listQueue(session.id)[0]?.paused, true);
+
+  const compactPromise = h.ctx.sessions.compact(session.id);
+  await flush();
+  assert.equal(h.ctx.sessions.isCompacting(session.id), true);
+  h.ctx.sessions.promoteQueue(session.id, pausedForCompact.id, "steer");
+  assert.equal(h.ctx.sessions.isRunning(session.id), false);
+  h.stream().end(TEXT_OUTPUT("compacted summary"));
+  await compactPromise;
+  await flush();
+  assert.equal(
+    h.ctx.sessions.isRunning(session.id),
+    true,
+    "compact() finally must advance queued turns via advanceQueuedTurnIfIdle",
+  );
+  h.stream().end(TEXT_OUTPUT("post-compaction reply"));
+  await flush();
+  assert.equal(h.ctx.sessions.isRunning(session.id), false);
+});
+
+test("F-P1-93: planRewind blocks slicing compaction.completed & plan.adopted(clearContext) and inherited fork turns while allowing post-fork rewind", async (t) => {
+  const h = await mount(t);
+  const model = h.addModel();
+  const session = h.create(model);
+
+  // Turn 1 -> manual compaction -> Turn 2 -> Turn 3
+  const t1 = h.send(session.id, "turn 1");
+  t1.stream.end(TEXT_OUTPUT("reply 1"));
+  await flush();
+
+  const compactPromise = h.ctx.sessions.compact(session.id);
+  await flush();
+  h.stream().end(TEXT_OUTPUT("summary after turn 1"));
+  await compactPromise;
+  await flush();
+
+  const t2 = h.send(session.id, "turn 2 after compact");
+  t2.stream.end(TEXT_OUTPUT("reply 2"));
+  await flush();
+
+  const t3 = h.send(session.id, "turn 3 after compact");
+  t3.stream.end(TEXT_OUTPUT("reply 3"));
+  await flush();
+
+  // Rewinding to t1 would slice off `compaction.completed` (targetEnd.seq < evt.seq) -> MUST throw notEditable!
+  assert.throws(() => h.ctx.sessions.rewind(session.id, t1.turnId), code("turn.not_editable"));
+  // Rewinding to t2 stays strictly AFTER `compaction.completed` -> ALLOWED!
+  const rwCompact = h.ctx.sessions.rewind(session.id, t2.turnId);
+  assert.deepEqual(rwCompact.removedTurnIds, [t3.turnId]);
+
+  // Same for `plan.adopted(clearContext: true)`:
+  h.ctx.sessions.adoptPlan(session.id, {
+    planId: newId("apr"),
+    title: "Reset Plan",
+    markdown: "Fresh context plan",
+    clearContext: true,
+    turnId: t2.turnId,
+  });
+  const t4 = h.send(session.id, "turn 4 after plan reset");
+  t4.stream.end(TEXT_OUTPUT("reply 4"));
+  await flush();
+  assert.throws(() => h.ctx.sessions.rewind(session.id, t2.turnId), code("turn.not_editable"));
+
+  // Fork test: fork a 2-turn root session, run 1st post-fork turn (`f1`) -> MUST allow rewinding `f1` back to fork baseline,
+  // while blocking rewinding into inherited pre-fork turn `rootT1`!
+  const root = h.create(model);
+  const rootT1 = h.send(root.id, "root turn 1");
+  rootT1.stream.end(TEXT_OUTPUT("root reply 1"));
+  await flush();
+  const rootT2 = h.send(root.id, "root turn 2");
+  rootT2.stream.end(TEXT_OUTPUT("root reply 2"));
+  await flush();
+
+  const forked = h.ctx.sessions.fork(root.id, rootT2.turnId, "after");
+  const postFork1 = h.send(forked.id, "post fork turn 1");
+  postFork1.stream.end(TEXT_OUTPUT("post fork reply 1"));
+  await flush();
+  const postFork2 = h.send(forked.id, "post fork turn 2");
+  postFork2.stream.end(TEXT_OUTPUT("post fork reply 2"));
+  await flush();
+
+  // Rewinding into inherited turn (`rootT1`) has `firstRemovedSeq < session.forked.seq` -> BLOCKED!
+  assert.throws(() => h.ctx.sessions.rewind(forked.id, rootT1.turnId), code("turn.not_editable"));
+  // Rewinding to the fork baseline (`rootT2`) removes ONLY post-fork turns (`firstRemovedSeq > session.forked.seq`) -> ALLOWED!
+  const rwFork = h.ctx.sessions.rewind(forked.id, rootT2.turnId);
+  assert.deepEqual(rwFork.removedTurnIds, [postFork1.turnId, postFork2.turnId]);
+});
+
+test("F-P1-96: updateMeta blocks archiving active/queued/descendant sessions, and rewindAsync drains descendants, pauses queue & emits sessions/rewound", async (t) => {
+  const h = await mount(t);
+  const model = h.addModel();
+  const parent = h.create(model);
+
+  const p1 = h.send(parent.id, "parent turn 1");
+  // Cannot archive while running:
+  assert.throws(() => h.ctx.sessions.updateMeta(parent.id, { archived: true }), code("turn.already_running"));
+  p1.stream.end(TEXT_OUTPUT("parent reply 1"));
+  await flush();
+
+  const p2 = h.send(parent.id, "parent turn 2");
+  const qItem = h.ctx.sessions.enqueueTurn(parent.id, { mode: "queue", text: "stale queued follow-up" });
+  const stopP2 = h.ctx.sessions.stopTurn(parent.id);
+  p2.stream.end({ blocks: [], outcome: "interrupted" });
+  await stopP2;
+  await flush();
+
+  // Create a running child subagent under `parent`:
+  const child = h.ctx.sessions.create({
+    projectId: null,
+    modelId: model.id,
+    reasoning: "off",
+    kind: "subagent",
+    parentSessionId: parent.id,
+  });
+  const childTurn = h.send(child.id, "child background task");
+
+  // Cannot archive parent while descendant child is running:
+  assert.throws(() => h.ctx.sessions.updateMeta(parent.id, { archived: true }), code("turn.already_running"));
+  // Synchronous `rewind` rejects while descendant is running:
+  assert.throws(() => h.ctx.sessions.rewind(parent.id, p1.turnId), code("turn.already_running"));
+
+  // Mark the valid queued item unpaused (e.g. stranded unpaused queue) and verify `rewindAsync`
+  // drains the active child, pauses the queue, and emits `sessions/rewound`!
+  h.exec(`UPDATE sessions_queued_message SET paused = 0 WHERE id = '${qItem.id}'`);
+  const rewoundEvents: Array<{ sessionId: SessionId; throughTurnId: TurnId; removedTurnIds: TurnId[] }> = [];
+  h.ctx.on("sessions/rewound", (info) => rewoundEvents.push(info));
+
+  const rewindPromise = h.ctx.sessions.rewindAsync(parent.id, p1.turnId);
+  await flush();
+  childTurn.stream.end({ blocks: [], outcome: "interrupted" });
+  const res = await rewindPromise;
+  assert.deepEqual(res.removedTurnIds, [p2.turnId]);
+  assert.equal(h.ctx.sessions.isRunning(child.id), false);
+  assert.equal(h.ctx.sessions.listQueue(parent.id)[0]?.paused, true, "rewind must pause pending queue items");
+  assert.equal(rewoundEvents.length, 1);
+  assert.equal(rewoundEvents[0]?.sessionId, parent.id);
+  assert.equal(rewoundEvents[0]?.throughTurnId, p1.turnId);
+
+  // Now that parent is idle, child is stopped, and queue is paused -> archive succeeds!
+  const archived = h.ctx.sessions.updateMeta(parent.id, { archived: true });
+  assert.ok(archived.archivedAt !== undefined);
+});
+
 function fail(): never {
   throw new Error("missing value");
 }
