@@ -8,6 +8,7 @@ import type {} from "@sokami/host-rpc";
 import type {} from "@sokami/host-settings";
 import type {} from "@sokami/host-storage";
 import type {} from "@sokami/host-tools";
+import { resolveGlobalProxyFromSettings } from "@sokami/safe-net";
 import { z } from "zod";
 import { registerPluginAgentTools } from "./agent-tools.ts";
 import { createExternalInstallDriver, type ProxyConfig } from "./installer.ts";
@@ -130,19 +131,7 @@ const buildPackageListSchema = z.array(z.string().min(1).max(256)).max(128);
 
 export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   const paths = ctx.platform.paths();
-  const readProxy = (): ProxyConfig => {
-    try {
-      const mode = (ctx.settings as unknown as { get(k: string): unknown }).get("models.proxyMode");
-      const url = (ctx.settings as unknown as { get(k: string): unknown }).get("models.proxyUrl");
-      if (mode === "direct") return { mode: "direct" };
-      if (mode === "custom" && typeof url === "string" && url.trim() !== "") {
-        return { mode: "custom", url: url.trim() };
-      }
-    } catch {
-      // `models` plugin may be disabled in a custom profile patch; fall back to system env.
-    }
-    return { mode: "system" };
-  };
+  const readProxy = (): ProxyConfig => resolveGlobalProxyFromSettings(ctx.settings);
   const installDriver = createExternalInstallDriver({
     pluginsDir: paths.plugins,
     getProxy: readProxy,

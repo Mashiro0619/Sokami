@@ -8,6 +8,7 @@ import { isIP } from "node:net";
 import { join } from "node:path";
 import { SokamiError } from "@sokami/contracts";
 import { attachProcessTreeGuard, buildSafePathEnv, findExecutableOnPath, scrubbedChildEnv } from "@sokami/process-tree";
+import { type EffectiveProxy, resolveProxyEnvVars } from "@sokami/safe-net";
 import { SkillErrorCode } from "./protocol.ts";
 
 const SCRUBBED_REMOTE_GIT_ENV_KEYS: ReadonlySet<string> = new Set([
@@ -328,6 +329,7 @@ export async function cloneRemoteSkillsRepo(options: {
   readonly host: string;
   readonly ref?: string;
   readonly dataDir: string;
+  readonly proxy?: EffectiveProxy;
   readonly signal?: AbortSignal;
 }): Promise<{ readonly stagingDir: string; readonly repoDir: string; readonly cleanup: () => void }> {
   await assertPublicRemoteHost(options.host);
@@ -376,6 +378,25 @@ export async function cloneRemoteSkillsRepo(options: {
   ];
 
   const env = buildRemoteSkillCloneEnv();
+  if (options.proxy !== undefined) {
+    const resolvedProxy = await resolveProxyEnvVars(options.proxy, { env });
+    if (resolvedProxy.mode === "direct" || resolvedProxy.mode === "custom") {
+      for (const key of Object.keys(env)) {
+        const upper = key.toUpperCase();
+        if (upper === "HTTP_PROXY" || upper === "HTTPS_PROXY" || upper === "ALL_PROXY" || upper === "NO_PROXY") {
+          delete env[key];
+        }
+      }
+    }
+    const setVar = (name: string, val: string): void => {
+      env[name] = val;
+      if (process.platform !== "win32") env[name.toLowerCase()] = val;
+    };
+    if (resolvedProxy.httpProxy !== undefined) setVar("HTTP_PROXY", resolvedProxy.httpProxy);
+    if (resolvedProxy.httpsProxy !== undefined) setVar("HTTPS_PROXY", resolvedProxy.httpsProxy);
+    if (resolvedProxy.allProxy !== undefined) setVar("ALL_PROXY", resolvedProxy.allProxy);
+    if (resolvedProxy.noProxy !== undefined) setVar("NO_PROXY", resolvedProxy.noProxy);
+  }
 
   try {
     await new Promise<void>((resolvePromise, rejectPromise) => {

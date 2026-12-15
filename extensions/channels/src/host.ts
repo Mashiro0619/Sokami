@@ -3,6 +3,7 @@
 
 import { newId, SokamiError } from "@sokami/contracts";
 import { defineHostPlugin, type SokamiHostContext, type SokamiPendingApproval } from "@sokami/plugin-sdk/host";
+import { resolveGlobalProxyFromSettings } from "@sokami/safe-net";
 import { z } from "zod";
 import {
   type ChannelConfigRecord,
@@ -245,7 +246,11 @@ export function mountChannelsRuntime(
   const stmtSetTelegramOffset = ctx.storage.prepare("UPDATE ext_channels__config SET telegram_offset = ? WHERE id = ?");
 
   const tokenCache = options.network?.tokenCache ?? new ChannelTokenCache();
-  const netOpts: DriverNetworkOptions = { ...options.network, tokenCache };
+  const netOpts: DriverNetworkOptions = {
+    getProxy: () => resolveGlobalProxyFromSettings(ctx.settings),
+    ...options.network,
+    tokenCache,
+  };
   const relay = new ImApprovalRelay();
   const pollers = new Map<string, TelegramPoller>();
   let disposed = false;

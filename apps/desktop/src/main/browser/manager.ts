@@ -10,6 +10,7 @@ import { basename, join } from "node:path";
 import { Script } from "node:vm";
 import { newId } from "@sokami/contracts";
 import type { BrowserViewportRequest, BrowserViewportResult } from "@sokami/desktop-native/bridge";
+import { buildElectronProxyConfig, type EffectiveProxy } from "@sokami/safe-net";
 import { type BrowserWindow, type Session, session, WebContentsView } from "electron";
 import {
   isAllowedBrowserRequest,
@@ -54,7 +55,7 @@ const MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024;
 const LIVE_CAPTURE_TIMEOUT_MS = 4_000;
 const OCCLUSION_CAPTURE_TIMEOUT_MS = 1_200;
 const DNS_RESOLVE_TIMEOUT_MS = 3_000;
-const DNS_CACHE_ALLOW_TTL_MS = 15_000;
+const DNS_CACHE_ALLOW_TTL_MS = 2_000;
 const DNS_CACHE_BLOCK_TTL_MS = 2_000;
 const DEFAULT_VIEW_BOUNDS = { x: 0, y: 0, width: 1280, height: 800 } as const;
 const WIN_STATUS_BREAKPOINT_EXIT_CODE = -2147483645;
@@ -123,6 +124,7 @@ export interface BrowserManagerOptions {
   readonly installMode?: string;
   readonly downloadRoot?: string;
   readonly onEvent: (event: string, payload: unknown) => void;
+  readonly onProxyChanged?: (proxy: EffectiveProxy) => void;
 }
 
 function normalizeConsoleLevel(raw: unknown): BrowserConsoleEntry["level"] {
@@ -189,6 +191,8 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
   const tabByWebContentsId = new Map<number, TabEntry>();
   const guardedSessions = new WeakSet<Session>();
   const isolatedSessions = new WeakSet<Session>();
+  const liveSessions = new Set<Session>();
+  let currentProxy: EffectiveProxy = { mode: "system" };
   const sessionDnsCaches = new WeakMap<Session, Map<string, { reason: string | null; expiresAt: number }>>();
   const sessionDnsInflight = new WeakMap<Session, Map<string, Promise<string | null>>>();
   const windowActiveTab = new WeakMap<BrowserWindow, string>();
@@ -432,10 +436,22 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
     return pending;
   }
 
+  function applyProxyToSession(targetSession: Session): Promise<void> {
+    const cfg = buildElectronProxyConfig(currentProxy);
+    return targetSession
+      .setProxy(cfg)
+      .then(() => targetSession.clearHostResolverCache().catch(() => {}))
+      .catch((err: unknown) => {
+        log.warn("browser", "failed to apply proxy configuration to browser session", { error: err });
+      });
+  }
+
   function ensureSessionGuards(targetSession: Session): void {
     isolatedSessions.add(targetSession);
+    liveSessions.add(targetSession);
     if (guardedSessions.has(targetSession)) return;
     guardedSessions.add(targetSession);
+    void applyProxyToSession(targetSession);
 
     const cleanUa = sanitizeBrowserUserAgent(targetSession.getUserAgent());
     if (cleanUa !== "") {
@@ -577,6 +593,57 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
             () => safeCallback({ cancel: true }),
           );
           return;
+        }
+      }
+      safeCallback({});
+    });
+
+    // F-P1-41 (BR-3): Cancelable `onHeadersReceived` defense-in-depth verifying the actual connected `details.ip`
+    // (defeating DNS-rebinding TOCTOU) and blocking 3xx `Location` redirects to metadata or disallowed schemes.
+    targetSession.webRequest.onHeadersReceived((details, callback) => {
+      const safeCallback = (resp: Electron.HeadersReceivedResponse): void => {
+        try {
+          callback(resp);
+        } catch {
+          // Ignore callback invocation after teardown.
+        }
+      };
+      const owner = details.webContentsId !== undefined ? tabByWebContentsId.get(details.webContentsId) : undefined;
+      const isMain = details.resourceType === "mainFrame";
+      const remoteIp = (details as Electron.OnHeadersReceivedListenerDetails & { readonly ip?: string }).ip;
+      if (typeof remoteIp === "string" && remoteIp !== "" && isBlockedMetadataIp(remoteIp)) {
+        const dnsCache = sessionDnsCaches.get(targetSession);
+        try {
+          const parsedHost = new URL(details.url).hostname.trim().toLowerCase().replace(/\.+$/u, "");
+          dnsCache?.delete(parsedHost);
+        } catch {
+          // Ignore malformed URL.
+        }
+        recordBlocked(owner, details.url, `Blocked response from cloud metadata / link-local IP ${remoteIp}`, isMain);
+        log.warn("browser", "blocked response from metadata IP in onHeadersReceived", { ip: remoteIp });
+        safeCallback({ cancel: true });
+        return;
+      }
+      if (details.statusCode >= 300 && details.statusCode < 400 && details.responseHeaders !== undefined) {
+        const locationEntry = Object.entries(details.responseHeaders).find(([k]) => k.toLowerCase() === "location");
+        const rawLocation = Array.isArray(locationEntry?.[1]) ? locationEntry[1][0] : undefined;
+        if (typeof rawLocation === "string" && rawLocation.trim() !== "") {
+          try {
+            const resolvedLocation = new URL(rawLocation, details.url).href;
+            if (!isAllowedBrowserRequest(resolvedLocation, details.resourceType)) {
+              recordBlocked(
+                owner,
+                resolvedLocation,
+                `Blocked ${details.statusCode} redirect to ${sanitizeDisplayUrl(resolvedLocation, 200)}`,
+                isMain,
+              );
+              safeCallback({ cancel: true });
+              return;
+            }
+          } catch {
+            safeCallback({ cancel: true });
+            return;
+          }
         }
       }
       safeCallback({});
@@ -2010,6 +2077,30 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
               ...(annotations !== undefined ? { annotations } : {}),
             };
           });
+        }
+
+        case "setProxy": {
+          const rawMode = parseOptionalString(params, "mode");
+          const rawUrl = parseOptionalString(params, "url")?.trim() ?? "";
+          const rawNoProxy = parseOptionalString(params, "noProxy")?.trim() ?? "";
+          if (rawMode === "direct") {
+            currentProxy = { mode: "direct" };
+          } else if (rawMode === "custom" && rawUrl !== "") {
+            currentProxy =
+              rawNoProxy !== ""
+                ? { mode: "custom", url: rawUrl, noProxy: rawNoProxy }
+                : { mode: "custom", url: rawUrl };
+          } else {
+            currentProxy = rawNoProxy !== "" ? { mode: "system", noProxy: rawNoProxy } : { mode: "system" };
+          }
+          options.onProxyChanged?.(currentProxy);
+          await Promise.all(
+            [...liveSessions].map((sess) => {
+              sessionDnsCaches.get(sess)?.clear();
+              return applyProxyToSession(sess);
+            }),
+          );
+          return { ok: true, mode: currentProxy.mode };
         }
 
         default:

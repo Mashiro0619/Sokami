@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { acquireHomeLock, HomeLockBusyError, type HomeLockHandle } from "@sokami/app-host/home-lock";
 import { createPluginCompiler } from "@sokami/app-host/plugin-compiler";
 import { EMPTY_HOST_ACTIVITY, type HostActivitySummary } from "@sokami/host-platform/protocol";
+import { buildElectronProxyConfig } from "@sokami/safe-net";
 import {
   app,
   BrowserWindow,
@@ -447,6 +448,11 @@ async function run(paths: DataPaths, log: ManagedMainLog, homeLock: HomeLockHand
     downloadRoot: join(paths.data, "tmp", "browser-downloads"),
     onEvent: (event, payload) => {
       hostNotifyBrowserEvent?.(event, payload);
+    },
+    onProxyChanged: (proxy) => {
+      void session.defaultSession.setProxy(buildElectronProxyConfig(proxy)).catch((err: unknown) => {
+        log.warn("main", "failed to sync global proxy to defaultSession", { error: err });
+      });
     },
   });
 

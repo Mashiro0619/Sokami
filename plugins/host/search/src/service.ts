@@ -19,6 +19,7 @@ import type { SessionEvent, SessionService } from "@sokami/host-sessions";
 import type { SessionSummary } from "@sokami/host-sessions/protocol";
 import type { SettingsService } from "@sokami/host-settings";
 import type { DynamicToolProvider, ToolDefinition } from "@sokami/host-tools";
+import { resolveGlobalProxyFromSettings } from "@sokami/safe-net";
 import { z } from "zod";
 
 import { SearchCheckpoint } from "./checkpoint.ts";
@@ -1041,6 +1042,7 @@ export class SearchService extends Service {
     if (embConfig !== null) {
       vectorSpace = computeVectorSpaceFingerprint(embConfig);
       try {
+        const proxy = resolveGlobalProxyFromSettings(this.deps.getSettings());
         // Only send memories visible to this query in batches of <= 32 before scoring.
         const missing = this.db.listMemoriesMissingEmbeddings(vectorSpace, options, 32);
         if (missing.length > 0) {
@@ -1048,6 +1050,7 @@ export class SearchService extends Service {
             embConfig,
             missing.map((m) => m.text),
             options.signal,
+            { proxy },
           );
           check();
           for (let i = 0; i < missing.length; i += 1) {
@@ -1058,7 +1061,7 @@ export class SearchService extends Service {
             }
           }
         }
-        const [qVec] = await fetchOpenAiEmbeddings(embConfig, [options.query.trim()], options.signal);
+        const [qVec] = await fetchOpenAiEmbeddings(embConfig, [options.query.trim()], options.signal, { proxy });
         check();
         queryVector = qVec;
       } catch (error) {

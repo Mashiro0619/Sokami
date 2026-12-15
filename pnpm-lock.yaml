@@ -245,6 +245,9 @@ importers:
       '@sokami/rpc':
         specifier: workspace:*
         version: link:../../packages/rpc
+      '@sokami/safe-net':
+        specifier: workspace:*
+        version: link:../../packages/safe-net
       '@sokami/store':
         specifier: workspace:*
         version: link:../../packages/store
@@ -437,6 +440,8 @@ importers:
       ws:
         specifier: 8.23.0
         version: 8.23.0
+
+  packages/safe-net: {}
 
   packages/store: {}
 
@@ -2538,6 +2543,9 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
+      '@sokami/safe-net':
+        specifier: workspace:*
+        version: link:../../../packages/safe-net
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -2612,6 +2620,9 @@ importers:
       '@sokami/process-tree':
         specifier: workspace:*
         version: link:../../../packages/process-tree
+      '@sokami/safe-net':
+        specifier: workspace:*
+        version: link:../../../packages/safe-net
       koffi:
         specifier: 3.3.8
         version: 3.3.8
@@ -2819,6 +2830,9 @@ importers:
       '@sokami/process-tree':
         specifier: workspace:*
         version: link:../../../packages/process-tree
+      '@sokami/safe-net':
+        specifier: workspace:*
+        version: link:../../../packages/safe-net
       '@sokami/text-io':
         specifier: workspace:*
         version: link:../../../packages/text-io
@@ -2920,6 +2934,9 @@ importers:
       '@sokami/host-models':
         specifier: workspace:*
         version: link:../models
+      '@sokami/safe-net':
+        specifier: workspace:*
+        version: link:../../../packages/safe-net
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -3024,6 +3041,9 @@ importers:
       '@sokami/process-tree':
         specifier: workspace:*
         version: link:../../../packages/process-tree
+      '@sokami/safe-net':
+        specifier: workspace:*
+        version: link:../../../packages/safe-net
       '@sokami/text-io':
         specifier: workspace:*
         version: link:../../../packages/text-io
@@ -3256,6 +3276,9 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
+      '@sokami/safe-net':
+        specifier: workspace:*
+        version: link:../../../packages/safe-net
       '@sokami/text-io':
         specifier: workspace:*
         version: link:../../../packages/text-io
@@ -3361,6 +3384,9 @@ importers:
       '@sokami/process-tree':
         specifier: workspace:*
         version: link:../../../packages/process-tree
+      '@sokami/safe-net':
+        specifier: workspace:*
+        version: link:../../../packages/safe-net
       '@sokami/text-io':
         specifier: workspace:*
         version: link:../../../packages/text-io

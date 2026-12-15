@@ -20,6 +20,7 @@ import type { SessionService } from "@sokami/host-sessions";
 import type { SettingsService } from "@sokami/host-settings";
 import type { StorageService } from "@sokami/host-storage";
 import type { ToolDefinition, ToolScopeContext } from "@sokami/host-tools";
+import { resolveGlobalProxyFromSettings } from "@sokami/safe-net";
 import { z } from "zod";
 import { McpConnection } from "./client-manager.ts";
 import {
@@ -563,6 +564,7 @@ export class McpService extends Service {
             callbacks: {
               getCredentials: this.deps.getCredentials,
               ...(this.deps.getSandbox === undefined ? {} : { getSandbox: this.deps.getSandbox }),
+              getProxy: () => resolveGlobalProxyFromSettings(this.deps.getSettings()),
               isSecretAuthorized: (sk, cid) => this.isSecretAuthorized(sk, cid),
               onCatalogChanged: () => this.notifyUpdated(),
               warn: this.deps.warn,
@@ -990,6 +992,7 @@ export class McpService extends Service {
         oauthProvider,
         callbacks: {
           getCredentials: this.deps.getCredentials,
+          getProxy: () => resolveGlobalProxyFromSettings(this.deps.getSettings()),
           isSecretAuthorized: (sk, cid) => this.isSecretAuthorized(sk, cid),
           onCatalogChanged: () => this.notifyUpdated(),
           warn: this.deps.warn,

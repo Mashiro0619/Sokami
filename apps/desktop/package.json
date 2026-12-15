@@ -49,6 +49,7 @@
     "@sokami/plugin-sdk": "workspace:*",
     "@sokami/profile-desktop": "workspace:*",
     "@sokami/rpc": "workspace:*",
+    "@sokami/safe-net": "workspace:*",
     "@sokami/store": "workspace:*",
     "@sokami/text-io": "workspace:*",
     "@sokami/ui-desktop": "workspace:*",

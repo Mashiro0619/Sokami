@@ -14,6 +14,7 @@ import { SokamiError } from "@sokami/contracts";
 import * as pluginSdk from "@sokami/plugin-sdk";
 import * as pluginSdkHost from "@sokami/plugin-sdk/host";
 import * as processTree from "@sokami/process-tree";
+import * as safeNet from "@sokami/safe-net";
 import * as textIo from "@sokami/text-io";
 import { pathKey } from "@sokami/text-io";
 import * as zodMod from "zod";
@@ -49,6 +50,7 @@ function getSingletons(): SingletonTable {
       "@sokami/plugin-sdk/host": pluginSdkHost as unknown as Record<string, unknown>,
       zod: zodMod as unknown as Record<string, unknown>,
       "@sokami/process-tree": processTree as unknown as Record<string, unknown>,
+      "@sokami/safe-net": safeNet as unknown as Record<string, unknown>,
       "@sokami/text-io": textIo as unknown as Record<string, unknown>,
     };
     g[SINGLETON_GLOBAL_KEY] = table;

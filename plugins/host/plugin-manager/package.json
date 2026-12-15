@@ -13,6 +13,7 @@
     "@sokami/contracts": "workspace:*",
     "@sokami/plugin-sdk": "workspace:*",
     "@sokami/process-tree": "workspace:*",
+    "@sokami/safe-net": "workspace:*",
     "@sokami/text-io": "workspace:*",
     "chokidar": "6.0.0",
     "postcss": "8.5.34",

@@ -1207,4 +1207,43 @@ describe("host-mcp", () => {
       { serverName: "db", uri: "schema://users" },
     ]);
   });
+
+  it("F-P1-60 & F-P1-20: MCP fetch fails closed on DNS errors and routes via configured global proxy while blocking metadata SSRF", async () => {
+    const { assertSafeMcpTargetUrl, createOriginScopedFetch } = await import("./client-manager.ts");
+    // 1. Unresolvable DNS MUST fail closed (never fail open!).
+    await assert.rejects(
+      () =>
+        assertSafeMcpTargetUrl(
+          new URL("https://definitely-nonexistent-mcp-host.invalid/mcp"),
+          new URL("https://definitely-nonexistent-mcp-host.invalid/mcp"),
+          false,
+        ),
+      /ENOTFOUND|EAI_AGAIN|EAI_NONAME|DNS/i,
+    );
+
+    // 2. Scoped MCP fetch routes through trusted 127.0.0.1 global proxy while still rejecting metadata targets.
+    const seen: string[] = [];
+    const proxySrv = createServer((req, res) => {
+      seen.push(req.url ?? "");
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end('{"jsonrpc":"2.0","id":1,"result":{}}');
+    });
+    await new Promise<void>((r) => proxySrv.listen(0, "127.0.0.1", () => r()));
+    const proxyPort = (proxySrv.address() as AddressInfo).port;
+    try {
+      const serverUrl = new URL("http://remote-mcp.invalid/mcp");
+      const scoped = createOriginScopedFetch(serverUrl, { Authorization: "Bearer tok" }, undefined, () => ({
+        mode: "custom",
+        url: `http://127.0.0.1:${proxyPort}`,
+      }));
+      const res = await scoped("http://remote-mcp.invalid/mcp", { method: "POST", body: "{}" });
+      assert.equal(res.status, 200);
+      assert.deepEqual(seen, ["http://remote-mcp.invalid/mcp"]);
+
+      await assert.rejects(() => scoped("http://169.254.169.254/latest/meta-data/", { method: "GET" }), /metadata/i);
+      assert.equal(seen.length, 1);
+    } finally {
+      await new Promise<void>((r) => proxySrv.close(() => r()));
+    }
+  });
 });

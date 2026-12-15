@@ -17,6 +17,7 @@ import {
   resolveSafeSubprocessLaunch,
   scrubbedChildEnv,
 } from "@sokami/process-tree";
+import { createWindowsProxyReader, type EffectiveProxy, safeFetch } from "@sokami/safe-net";
 import type { SokamiMcpOAuthProvider } from "./oauth.ts";
 import type {
   McpConnectionStatus,
@@ -44,6 +45,7 @@ export interface McpConnectionCallbacks {
   readonly getSandbox?: () =>
     | Pick<SandboxService, "getMode" | "getOrCreateEmptyReadOnlyRoot" | "prepareProcessExecution">
     | undefined;
+  readonly getProxy?: () => EffectiveProxy;
   readonly isSecretAuthorized: (serverKey: string, credentialId: CredentialId) => boolean;
   readonly onCatalogChanged: () => void;
   readonly warn: (message: string, fields: Record<string, unknown>) => void;
@@ -171,7 +173,7 @@ function isLocalhostName(hostname: string): boolean {
   return lower === "localhost" || lower.endsWith(".localhost") || classifyIpAddress(lower) === "loopback";
 }
 
-async function assertSafeMcpTargetUrl(
+export async function assertSafeMcpTargetUrl(
   targetUrl: URL,
   configuredServerUrl: URL,
   isRedirectHop: boolean,
@@ -218,11 +220,10 @@ async function assertSafeMcpTargetUrl(
     return;
   }
   // Resolve DNS to block public hostnames or redirects pointing at loopback / private / metadata IPs.
-  let records: Array<{ address: string }>;
-  try {
-    records = await dnsLookup(host, { all: true, verbatim: true });
-  } catch {
-    return; // Let fetch report DNS failure cleanly.
+  // Fail closed on DNS lookup error (never let fetch re-resolve unvalidated addresses).
+  const records = await dnsLookup(host, { all: true, verbatim: true });
+  if (records.length === 0) {
+    throw new Error(`DNS resolution returned no addresses for MCP host "${host}"`);
   }
   for (const rec of records) {
     checkKind(classifyIpAddress(rec.address), rec.address);
@@ -242,12 +243,16 @@ function isStaticHeaderAllowedTarget(serverUrl: URL, targetUrl: URL): boolean {
  * ONLY to the exact configured MCP endpoint origin & path — never to third-party, `/.well-known/*`, `/register`,
  * or `/token` endpoints — and stripped immediately on any redirect leaving that scope.
  */
-function createOriginScopedFetch(
+export function createOriginScopedFetch(
   serverUrl: URL,
   staticHeaders: Readonly<Record<string, string>>,
   flowSignal?: AbortSignal,
+  getProxy?: () => EffectiveProxy,
 ): FetchLike {
   const staticEntries = Object.entries(staticHeaders);
+  const readWindowsProxy = createWindowsProxyReader();
+  const configuredHost = stripIpBrackets(serverUrl.hostname).toLowerCase();
+  const configuredIsLoopback = isLocalhostName(configuredHost);
   return async (input, init) => {
     const rawUrl = typeof input === "string" ? input : input.toString();
     let currentUrl = new URL(rawUrl, serverUrl);
@@ -288,7 +293,12 @@ function createOriginScopedFetch(
     let prevProtocol: string | undefined;
 
     for (let hop = 0; hop <= MAX_SCOPED_REDIRECTS; hop += 1) {
-      await assertSafeMcpTargetUrl(currentUrl, serverUrl, hop > 0, prevProtocol);
+      if (prevProtocol === "https:" && currentUrl.protocol === "http:") {
+        throw new Error(`Blocked insecure HTTPS-to-HTTP redirect for MCP request (${currentUrl.toString()})`);
+      }
+      const isRedirectHop = hop > 0;
+      const targetHost = stripIpBrackets(currentUrl.hostname).toLowerCase();
+      const sameConfiguredHost = targetHost === configuredHost;
       const allowStatic = staticEntries.length > 0 && isStaticHeaderAllowedTarget(serverUrl, currentUrl);
       const nextInit: RequestInit = {
         ...restInit,
@@ -302,7 +312,33 @@ function createOriginScopedFetch(
             ? {}
             : { redirect: callerRedirect }),
       };
-      const res = await fetch(currentUrl, nextInit);
+      // Pinned-IP direct fetch (eliminating DNS-rebinding TOCTOU + DNS fail-open) AND global proxy routing!
+      const res = await safeFetch(currentUrl, nextInit, {
+        ...(getProxy !== undefined ? { proxy: getProxy() } : {}),
+        readWindowsProxy,
+        allowProxyDnsFallback: true,
+        checkIpClass: (ipClass, address) => {
+          const mcpKind =
+            ipClass === "metadata"
+              ? "metadata"
+              : ipClass === "loopback"
+                ? "loopback"
+                : ipClass === "public"
+                  ? "public"
+                  : "private";
+          if (mcpKind === "metadata") {
+            throw new Error(`Blocked MCP request to link-local/metadata address (${address})`);
+          }
+          if (mcpKind === "loopback") {
+            if (sameConfiguredHost || configuredIsLoopback) return;
+            throw new Error(`Blocked MCP SSRF request to loopback address (${address})`);
+          }
+          if (mcpKind === "private") {
+            if (sameConfiguredHost && !isRedirectHop) return;
+            throw new Error(`Blocked MCP SSRF request to private network address (${address})`);
+          }
+        },
+      });
       const declaredLen = res.headers.get("content-length");
       if (declaredLen !== null && /^\d+$/.test(declaredLen.trim())) {
         if (Number(declaredLen.trim()) > MAX_MCP_RESPONSE_BYTES) {
@@ -586,7 +622,7 @@ export class McpConnection {
           this.callbacks.isSecretAuthorized,
         );
         const serverUrl = new URL(urlStr);
-        const scopedFetch = createOriginScopedFetch(serverUrl, resolvedHeaders);
+        const scopedFetch = createOriginScopedFetch(serverUrl, resolvedHeaders, undefined, this.callbacks.getProxy);
         const httpTransport = new StreamableHTTPClientTransport(serverUrl, {
           fetch: scopedFetch,
           ...(this.oauthProvider !== undefined ? { authProvider: this.oauthProvider.createPassiveAuthProvider() } : {}),
@@ -661,7 +697,7 @@ export class McpConnection {
     const { waitForCallback, flowId, signal } = await provider.openLoopbackCallback();
     const finishTimeoutController = new AbortController();
     const transportSignal = AbortSignal.any([signal, finishTimeoutController.signal]);
-    const scopedFetch = createOriginScopedFetch(serverUrl, resolvedHeaders, transportSignal);
+    const scopedFetch = createOriginScopedFetch(serverUrl, resolvedHeaders, transportSignal, this.callbacks.getProxy);
     const transport = new StreamableHTTPClientTransport(serverUrl, {
       fetch: scopedFetch,
       authProvider: provider,

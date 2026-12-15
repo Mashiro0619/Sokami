@@ -2,6 +2,9 @@
 
 import { createHash } from "node:crypto";
 import { redactText } from "@sokami/contracts";
+import { type EffectiveProxy, safeFetch } from "@sokami/safe-net";
+
+const NATIVE_FETCH = globalThis.fetch;
 
 export interface EmbeddingClientConfig {
   readonly baseUrl: string;
@@ -111,6 +114,7 @@ export async function fetchOpenAiEmbeddings(
   config: EmbeddingClientConfig,
   inputs: readonly string[],
   signal?: AbortSignal,
+  options?: { readonly proxy?: EffectiveProxy; readonly fetchImpl?: typeof fetch },
 ): Promise<Float32Array[]> {
   const base = normalizeEmbeddingBaseUrl(config.baseUrl);
   if (base === null) {
@@ -157,13 +161,26 @@ export async function fetchOpenAiEmbeddings(
   signal?.addEventListener("abort", onParentAbort, { once: true });
 
   try {
-    const response = await fetch(endpoint, {
-      method: "POST",
-      headers,
-      body,
-      redirect: "error",
-      signal: ac.signal,
-    });
+    const patchedGlobalFetch =
+      options?.fetchImpl === undefined && globalThis.fetch !== NATIVE_FETCH ? globalThis.fetch : undefined;
+    const effectiveFetchImpl = options?.fetchImpl ?? patchedGlobalFetch;
+    const response = await safeFetch(
+      endpoint,
+      {
+        method: "POST",
+        headers,
+        body,
+        redirect: "error",
+        signal: ac.signal,
+      },
+      {
+        allowLoopback: true,
+        allowPrivate: true,
+        allowProxyDnsFallback: true,
+        ...(options?.proxy !== undefined ? { proxy: options.proxy } : {}),
+        ...(effectiveFetchImpl !== undefined ? { fetchImpl: effectiveFetchImpl, skipDnsCheck: true } : {}),
+      },
+    );
     if (!response.ok) {
       throw new Error(`Embeddings request failed with HTTP ${response.status}`);
     }

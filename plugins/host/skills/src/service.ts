@@ -8,6 +8,7 @@ import type { ProjectService } from "@sokami/host-projects";
 import type { RpcService } from "@sokami/host-rpc";
 import type { SessionService } from "@sokami/host-sessions";
 import type { SettingsService } from "@sokami/host-settings";
+import { resolveGlobalProxyFromSettings } from "@sokami/safe-net";
 import { canonicalPathKey as canonicalDirKey, isWithinPath, pathKey } from "@sokami/text-io";
 import { searchSkills as searchRegistryViaSkillsSdk } from "skills";
 import {
@@ -451,6 +452,7 @@ export class SkillsService extends Service {
       host: validated.host,
       ...(effectiveRef !== undefined ? { ref: effectiveRef } : {}),
       dataDir,
+      proxy: resolveGlobalProxyFromSettings(this.deps.getSettings()),
       ...(params.signal !== undefined ? { signal: params.signal } : {}),
     });
     try {
@@ -511,6 +513,7 @@ export class SkillsService extends Service {
       host: validated.host,
       ...(effectiveRef !== undefined ? { ref: effectiveRef } : {}),
       dataDir,
+      proxy: resolveGlobalProxyFromSettings(this.deps.getSettings()),
       ...(params.signal !== undefined ? { signal: params.signal } : {}),
     });
 

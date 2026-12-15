@@ -9,6 +9,7 @@ import type {} from "@sokami/host-rpc";
 import type { SessionService } from "@sokami/host-sessions";
 import type {} from "@sokami/host-settings";
 import type {} from "@sokami/host-tools";
+import { createSafeProxyFetch, resolveGlobalProxyFromSettings } from "@sokami/safe-net";
 import { z } from "zod";
 import {
   AgentDesktopCliBackend,
@@ -109,6 +110,9 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     getResources: () => resources,
     getSettings: () => ctx.settings,
     getRpc: () => ctx.rpc,
+    fetchFn: createSafeProxyFetch(() => resolveGlobalProxyFromSettings(ctx.settings), {
+      allowProxyDnsFallback: true,
+    }),
   });
 
   ctx.tools.registerDynamicProvider((scope) => service.buildToolsForSession(scope));

@@ -10,6 +10,7 @@ import type { ResourceService } from "@sokami/host-resources";
 import type {} from "@sokami/host-rpc";
 import type {} from "@sokami/host-settings";
 import type { ToolDefinition, ToolResult } from "@sokami/host-tools";
+import { resolveGlobalProxyFromSettings } from "@sokami/safe-net";
 import { z } from "zod";
 import {
   type BrowserDiagnosticsResult,
@@ -430,6 +431,30 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       inner.effect(() => () => {
         resources = undefined;
       });
+    },
+  });
+
+  // Sync Sokami's global outbound proxy settings (`models.proxyMode`/`proxyUrl`/`noProxy`) to Electron's built-in
+  // browser sessions & desktop updater on startup and whenever proxy settings change (F-P1-20 / BR-1).
+  ctx.plugin({
+    name: "browser-proxy-sync",
+    inject: ["models"],
+    apply(inner: Context) {
+      const pushProxy = (): void => {
+        if (ctx.platform.supportsBrowser === false) return;
+        const proxy = resolveGlobalProxyFromSettings(inner.settings);
+        void ctx.platform
+          .browserCall("setProxy", {
+            mode: proxy.mode,
+            ...(proxy.mode === "custom" ? { url: proxy.url } : {}),
+            ...(proxy.mode !== "direct" && proxy.noProxy !== undefined ? { noProxy: proxy.noProxy } : {}),
+          })
+          .catch(() => {});
+      };
+      pushProxy();
+      inner.settings.watch("models.proxyMode", pushProxy);
+      inner.settings.watch("models.proxyUrl", pushProxy);
+      inner.settings.watch("models.noProxy", pushProxy);
     },
   });
 

@@ -17,6 +17,7 @@
     "packages/contracts/src/**/*.test.ts",
     "packages/plugin-sdk/src",
     "packages/rpc/src/**/*.test.ts",
+    "packages/safe-net/src",
     "packages/text-io/src",
     "scripts"
   ]

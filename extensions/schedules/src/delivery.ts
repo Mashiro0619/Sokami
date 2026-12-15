@@ -1,6 +1,7 @@
 // Durable delivery is independent from Agent execution. Retrying a POST never starts another turn.
 import type { SokamiHostContext } from "@sokami/plugin-sdk/host";
-import { assertWebhookUrlSafe } from "./cron.ts";
+import { resolveGlobalProxyFromSettings, safeFetch } from "@sokami/safe-net";
+import { validateWebhookUrl } from "./cron.ts";
 import type { SchedulesRuntimeOptions } from "./host.ts";
 
 const RETRY_AFTER_MS = [30_000, 120_000, 600_000];
@@ -43,36 +44,59 @@ export function createWebhookDelivery(ctx: SokamiHostContext, options: Schedules
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
     let failure = "target";
     try {
-      await assertWebhookUrlSafe(row.webhook_url, {
-        ...(options.lookupFn ? { lookupFn: options.lookupFn } : {}),
-        ...(options.skipDnsCheck === true ? { skipDnsCheck: true } : {}),
-      });
+      const check = validateWebhookUrl(row.webhook_url);
+      if (!check.ok) {
+        throw new Error(check.reason ?? "Blocked webhook URL.");
+      }
       signal.throwIfAborted();
+      // Atomic DNS validation + pinned-IP socket (or trusted global proxy) via `@sokami/safe-net` (F-P1-20 & F-P1-60).
+      const proxy = resolveGlobalProxyFromSettings(ctx.settings);
+      const response = await safeFetch(
+        row.webhook_url,
+        {
+          method: "POST",
+          redirect: "manual",
+          signal,
+          headers: { "Content-Type": "application/json", "Idempotency-Key": row.id },
+          body: JSON.stringify({
+            jobId: row.job_id,
+            jobName: row.name,
+            runId: row.id,
+            sessionId: row.session_id,
+            permissionMode: row.permission_mode,
+            status: row.status,
+            summary: row.summary,
+            scheduledAt: row.scheduled_at === null ? null : new Date(row.scheduled_at).toISOString(),
+            triggeredAt: new Date(row.started_at).toISOString(),
+          }),
+        },
+        {
+          httpsOnly: true,
+          proxy,
+          allowProxyDnsFallback: true,
+          ...(options.lookupFn !== undefined ? { lookup: options.lookupFn } : {}),
+          ...(options.skipDnsCheck === true ? { skipDnsCheck: true } : {}),
+          ...(options.fetchFn !== undefined ? { fetchImpl: options.fetchFn } : {}),
+        },
+      );
       failure = "transport";
-      const response = await (options.fetchFn ?? fetch)(row.webhook_url, {
-        method: "POST",
-        redirect: "manual",
-        signal,
-        headers: { "Content-Type": "application/json", "Idempotency-Key": row.id },
-        body: JSON.stringify({
-          jobId: row.job_id,
-          jobName: row.name,
-          runId: row.id,
-          sessionId: row.session_id,
-          permissionMode: row.permission_mode,
-          status: row.status,
-          summary: row.summary,
-          scheduledAt: row.scheduled_at === null ? null : new Date(row.scheduled_at).toISOString(),
-          triggeredAt: new Date(row.started_at).toISOString(),
-        }),
-      });
       await response.body?.cancel().catch(() => {});
+      if (response.status >= 300 && response.status < 400) {
+        failure = `http_${response.status}`;
+        throw new Error(failure);
+      }
       if (!response.ok) {
         failure = `http_${response.status}`;
         throw new Error(failure);
       }
-    } catch {
+    } catch (err) {
       if (controller.signal.aborted) return;
+      if (failure === "target") {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!/Blocked|Invalid|DNS|embedded credentials|https:\/\//i.test(msg)) {
+          failure = "transport";
+        }
+      }
       const delay = RETRY_AFTER_MS[row.delivery_attempts];
       settle.run(
         delay === undefined ? "failed" : "pending",

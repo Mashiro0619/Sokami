@@ -4,6 +4,7 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import { type EffectiveProxy, safeFetch } from "@sokami/safe-net";
 import { type ChannelAccessPolicy, evaluateAccessPolicy } from "./policy.ts";
 
 export type ChannelPlatform = "feishu" | "wechat" | "dingtalk" | "telegram" | "discord" | "qq";
@@ -68,6 +69,8 @@ export interface DriverNetworkOptions {
   readonly skipDnsCheck?: boolean;
   readonly tokenCache?: ChannelTokenCache;
   readonly maxResponseBytes?: number;
+  /** Optional live outbound proxy resolver (reads Sokami global proxy settings). */
+  readonly getProxy?: () => EffectiveProxy;
 }
 
 const DEFAULT_ENDPOINTS: Readonly<Record<ChannelPlatform, string>> = {
@@ -347,15 +350,29 @@ async function safeImFetch(
   secretToScrub: string,
   options?: DriverNetworkOptions,
 ): Promise<{ readonly status: number; readonly ok: boolean; readonly text: string; readonly truncated: boolean }> {
-  await assertPublicChannelUrl(url, options);
-  const fetchFn = options?.fetchFn ?? fetch;
+  const check = validateChannelBaseUrl(url);
+  if (!check.ok) {
+    throw new Error(scrubChannelSecret(check.reason ?? "Blocked channel URL.", secretToScrub));
+  }
   const signal = buildTimeoutSignal(options?.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS, options?.signal);
   try {
-    const res = await fetchFn(url, {
-      ...init,
-      redirect: "manual",
-      signal,
-    });
+    const proxy = options?.getProxy?.();
+    const res = await safeFetch(
+      url,
+      {
+        ...init,
+        redirect: "manual",
+        signal,
+      },
+      {
+        httpsOnly: true,
+        allowProxyDnsFallback: true,
+        ...(proxy !== undefined ? { proxy } : {}),
+        ...(options?.lookupFn !== undefined ? { lookup: options.lookupFn } : {}),
+        ...(options?.skipDnsCheck === true ? { skipDnsCheck: true } : {}),
+        ...(options?.fetchFn !== undefined ? { fetchImpl: options.fetchFn } : {}),
+      },
+    );
     if (res.status >= 300 && res.status < 400) {
       await res.body?.cancel().catch(() => {});
       throw new Error(`Refused HTTP ${res.status} redirect from IM endpoint.`);

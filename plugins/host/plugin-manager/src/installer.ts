@@ -24,6 +24,12 @@ import {
   resolveSafeSubprocessLaunch,
   scrubbedChildEnv,
 } from "@sokami/process-tree";
+import {
+  createWindowsProxyReader,
+  type EffectiveProxy,
+  resolveProxyEnvVars,
+  type WindowsProxySettings,
+} from "@sokami/safe-net";
 import { isWithinPath } from "@sokami/text-io";
 import {
   FORBIDDEN_PNPM_CONFIG_KEYS,
@@ -95,6 +101,7 @@ const PROXY_ENV_KEYS_UPPER = new Set([
   "HTTP_PROXY",
   "HTTPS_PROXY",
   "ALL_PROXY",
+  "NO_PROXY",
   "NPM_CONFIG_PROXY",
   "NPM_CONFIG_HTTPS_PROXY",
 ]);
@@ -102,7 +109,8 @@ const UNTRUSTED_PM_FILES = [".pnpmfile.cjs", ".pnpmfile.mjs", "pnpmfile.js", ".n
 
 export interface ProxyConfig {
   readonly mode: "system" | "direct" | "custom";
-  readonly url?: string;
+  readonly url?: string | undefined;
+  readonly noProxy?: string | undefined;
 }
 
 export interface InstallerOptions {
@@ -181,26 +189,68 @@ function deleteEnvCaseInsensitive(env: Record<string, string>, keysUpper: Readon
   }
 }
 
+function setProxyVar(env: Record<string, string>, upperName: string, value: string): void {
+  env[upperName] = value;
+  if (process.platform !== "win32") {
+    env[upperName.toLowerCase()] = value;
+  }
+}
+
 function applyProxyEnv(env: Record<string, string>, proxy: ProxyConfig | undefined): void {
-  if (proxy === undefined || proxy.mode === "system") return;
+  if (proxy === undefined) return;
+  if (proxy.mode === "direct") {
+    deleteEnvCaseInsensitive(env, PROXY_ENV_KEYS_UPPER);
+    return;
+  }
+  const noProxy = proxy.noProxy?.trim() ?? "";
+  if (proxy.mode === "system") {
+    if (noProxy !== "") {
+      const existing = (env.NO_PROXY ?? env.no_proxy ?? "").trim();
+      const merged = [existing, noProxy].filter((s) => s !== "").join(",");
+      setProxyVar(env, "NO_PROXY", merged);
+    }
+    return;
+  }
   deleteEnvCaseInsensitive(env, PROXY_ENV_KEYS_UPPER);
-  if (proxy.mode === "direct") return;
   if (proxy.mode === "custom") {
     const url = proxy.url?.trim() ?? "";
     if (url === "") return;
-    if (process.platform === "win32") {
-      env.HTTP_PROXY = url;
-      env.HTTPS_PROXY = url;
-      env.ALL_PROXY = url;
-    } else {
-      env.HTTP_PROXY = url;
-      env.HTTPS_PROXY = url;
-      env.ALL_PROXY = url;
-      env.http_proxy = url;
-      env.https_proxy = url;
-      env.all_proxy = url;
-    }
+    setProxyVar(env, "HTTP_PROXY", url);
+    setProxyVar(env, "HTTPS_PROXY", url);
+    setProxyVar(env, "ALL_PROXY", url);
+    if (noProxy !== "") setProxyVar(env, "NO_PROXY", noProxy);
   }
+}
+
+function toEffectiveProxy(proxy: ProxyConfig | undefined): EffectiveProxy | undefined {
+  if (proxy === undefined) return undefined;
+  if (proxy.mode === "direct") return { mode: "direct" };
+  if (proxy.mode === "custom") {
+    const url = proxy.url?.trim() ?? "";
+    if (url === "") return { mode: "direct" };
+    return proxy.noProxy ? { mode: "custom", url, noProxy: proxy.noProxy } : { mode: "custom", url };
+  }
+  return proxy.noProxy ? { mode: "system", noProxy: proxy.noProxy } : { mode: "system" };
+}
+
+async function applyResolvedProxyEnvAsync(
+  env: Record<string, string>,
+  proxy: ProxyConfig | undefined,
+  readWindowsProxy: () => Promise<WindowsProxySettings>,
+): Promise<void> {
+  if (proxy === undefined) return;
+  const resolved = await resolveProxyEnvVars(toEffectiveProxy(proxy), { env, readWindowsProxy });
+  if (resolved.mode === "direct") {
+    deleteEnvCaseInsensitive(env, PROXY_ENV_KEYS_UPPER);
+    return;
+  }
+  if (resolved.mode === "custom") {
+    deleteEnvCaseInsensitive(env, PROXY_ENV_KEYS_UPPER);
+  }
+  if (resolved.httpProxy !== undefined) setProxyVar(env, "HTTP_PROXY", resolved.httpProxy);
+  if (resolved.httpsProxy !== undefined) setProxyVar(env, "HTTPS_PROXY", resolved.httpsProxy);
+  if (resolved.allProxy !== undefined) setProxyVar(env, "ALL_PROXY", resolved.allProxy);
+  if (resolved.noProxy !== undefined) setProxyVar(env, "NO_PROXY", resolved.noProxy);
 }
 
 function stripGitEnvVars(env: Record<string, string>): void {
@@ -680,6 +730,7 @@ export function createExternalInstallDriver(options: InstallerOptions): External
   const lockDir = join(options.pluginsDir, ".locks");
   const gitProbeTimeoutMs = options.gitProbeTimeoutMs ?? GIT_CONNECTIVITY_TIMEOUT_MS;
   const idleTimeoutMs = options.idleTimeoutMs ?? INSTALL_IDLE_TIMEOUT_MS;
+  const readWindowsProxy = createWindowsProxyReader();
   const warn = options.logger
     ? (msg: string, fields: Record<string, unknown>) => options.logger?.warn(msg, fields)
     : undefined;
@@ -693,9 +744,11 @@ export function createExternalInstallDriver(options: InstallerOptions): External
 
       mkdirSync(stagingDir, { recursive: true });
       const repoDir = join(stagingDir, "repo");
-      const env = buildGitEnv(process.env, options.getProxy?.(), {
+      const proxy = options.getProxy?.();
+      const env = buildGitEnv(process.env, proxy, {
         knownHostsFile: join(stagingDir, ".known_hosts"),
       });
+      await applyResolvedProxyEnvAsync(env, proxy, readWindowsProxy);
 
       // 1. 5s connectivity & ref existence preflight via `git ls-remote`.
       emit({ phase: "fetching", message: "正在检查 Git 仓库连通性…", percent: 12 });
@@ -840,7 +893,9 @@ export function createExternalInstallDriver(options: InstallerOptions): External
         };
       }
       const gitBin = resolveGitBinary();
-      const env = buildGitEnv(process.env, options.getProxy?.());
+      const proxy = options.getProxy?.();
+      const env = buildGitEnv(process.env, proxy);
+      await applyResolvedProxyEnvAsync(env, proxy, readWindowsProxy);
       const res = await runGuardedProcess({
         command: gitBin,
         args: [...gitHardeningArgs(), "ls-remote", "--exit-code", "--", safeUrl, safeRef ?? "HEAD"],
@@ -910,7 +965,9 @@ export function createExternalInstallDriver(options: InstallerOptions): External
         env.npm_config_audit = "false";
         env.npm_config_fund = "false";
         env.CI = "true";
-        applyProxyEnv(env, options.getProxy?.());
+        const proxy = options.getProxy?.();
+        applyProxyEnv(env, proxy);
+        await applyResolvedProxyEnvAsync(env, proxy, readWindowsProxy);
 
         let pendingBuilds: string[] = [];
 
