@@ -337,6 +337,24 @@ export function PromptsBar({
   const [armedIds, setArmedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [errorsById, setErrorsById] = useState<Readonly<Record<string, string>>>({});
   const busyRef = useRef<Set<string>>(new Set());
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const hadPromptsRef = useRef(false);
+  const hasPrompts = approvals.length > 0 || clarifications.length > 0 || plans.length > 0;
+
+  // Capture focus before prompts appear and restore focus cleanly when the last prompt closes.
+  useEffect(() => {
+    if (hasPrompts && !hadPromptsRef.current) {
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      previousFocusRef.current = active instanceof HTMLElement ? active : null;
+    } else if (!hasPrompts && hadPromptsRef.current) {
+      const target = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (target?.isConnected && typeof target.focus === "function") {
+        target.focus();
+      }
+    }
+    hadPromptsRef.current = hasPrompts;
+  }, [hasPrompts]);
 
   // Always disarm critical confirmation states when the socket disconnects.
   useEffect(() => {
@@ -372,10 +390,14 @@ export function PromptsBar({
     });
   }, [approvals]);
 
-  if (approvals.length === 0 && clarifications.length === 0 && plans.length === 0) return null;
+  if (!hasPrompts) return null;
 
   return (
-    <div className="sw-prompts mx-auto flex max-h-[48dvh] w-full max-w-3xl shrink-0 flex-col gap-2 overflow-y-auto px-3 py-2 sm:px-4">
+    <section
+      aria-live="polite"
+      aria-label={t("prompts.regionLabel")}
+      className="sw-prompts mx-auto flex max-h-[48dvh] w-full max-w-3xl shrink-0 flex-col gap-2 overflow-y-auto px-3 py-2 sm:px-4"
+    >
       {approvals.map((item) => {
         const busy = busyIds.has(item.id);
         const cardError = errorsById[item.id];
@@ -488,78 +510,69 @@ export function PromptsBar({
               {isExternal && !remoteChoices?.length ? (
                 <p className="text-muted">{t("approval.desktopOnly")}</p>
               ) : remoteChoices && remoteChoices.length > 0 ? (
-                (() => {
-                  const anyChoiceArmed = remoteChoices.some(
-                    (c) => c.kind !== "reject" && armedIds.has(`${item.id}:${c.id}`),
-                  );
-                  return remoteChoices.map((ch) => {
-                    const armKey = `${item.id}:${ch.id}`;
-                    const choiceArmed = armedIds.has(armKey);
-                    const isReject = ch.kind === "reject";
-                    return (
-                      <button
-                        key={ch.id}
-                        type="button"
-                        disabled={busy || !connected}
-                        onClick={() => {
-                          if (isReject) {
-                            setArmedIds((prev) => {
-                              let changed = false;
-                              const next = new Set(prev);
-                              for (const key of prev) {
-                                if (key === item.id || key.startsWith(`${item.id}:`)) {
-                                  next.delete(key);
-                                  changed = true;
-                                }
-                              }
-                              return changed ? next : prev;
-                            });
-                            void respond("deny", ch.id);
-                            return;
-                          }
-                          if (isCritical && !choiceArmed) {
-                            // Disarm any sibling armed choice on the same approval card before arming this choice.
-                            setArmedIds((prev) => {
-                              const next = new Set<string>();
-                              for (const key of prev) {
-                                if (key !== item.id && !key.startsWith(`${item.id}:`)) {
-                                  next.add(key);
-                                }
-                              }
-                              next.add(armKey);
-                              return next;
-                            });
-                            return;
-                          }
+                remoteChoices.map((ch) => {
+                  const armKey = `${item.id}:${ch.id}`;
+                  const choiceArmed = armedIds.has(armKey);
+                  const isReject = ch.kind === "reject";
+                  return (
+                    <button
+                      key={ch.id}
+                      type="button"
+                      disabled={busy || !connected}
+                      onClick={() => {
+                        if (isReject) {
                           setArmedIds((prev) => {
-                            if (!prev.has(armKey)) return prev;
+                            let changed = false;
                             const next = new Set(prev);
-                            next.delete(armKey);
+                            for (const key of prev) {
+                              if (key === item.id || key.startsWith(`${item.id}:`)) {
+                                next.delete(key);
+                                changed = true;
+                              }
+                            }
+                            return changed ? next : prev;
+                          });
+                          void respond("deny", ch.id);
+                          return;
+                        }
+                        if (isCritical && !choiceArmed) {
+                          // Disarm any sibling armed choice on the same approval card before arming this choice.
+                          setArmedIds((prev) => {
+                            const next = new Set<string>();
+                            for (const key of prev) {
+                              if (key !== item.id && !key.startsWith(`${item.id}:`)) {
+                                next.add(key);
+                              }
+                            }
+                            next.add(armKey);
                             return next;
                           });
-                          void respond("allow_once", ch.id);
-                        }}
-                        className={`max-w-full rounded-full px-3 py-1 wrap-anywhere whitespace-pre-wrap disabled:opacity-50 ${
-                          isReject
-                            ? isCritical
-                              ? anyChoiceArmed
-                                ? "bg-surface-2 text-fg hover:opacity-90"
-                                : "bg-danger-solid text-white hover:opacity-90"
+                          return;
+                        }
+                        setArmedIds((prev) => {
+                          if (!prev.has(armKey)) return prev;
+                          const next = new Set(prev);
+                          next.delete(armKey);
+                          return next;
+                        });
+                        void respond("allow_once", ch.id);
+                      }}
+                      className={`max-w-full rounded-full px-3 py-1 wrap-anywhere whitespace-pre-wrap disabled:opacity-50 ${
+                        isReject
+                          ? "bg-surface-2 text-fg hover:opacity-90"
+                          : isCritical
+                            ? choiceArmed
+                              ? "bg-danger-solid text-white hover:opacity-90"
                               : "bg-danger-bg text-danger hover:opacity-90"
-                            : isCritical
-                              ? choiceArmed
-                                ? "bg-danger-solid text-white hover:opacity-90"
-                                : "border border-border text-fg hover:bg-surface-2"
-                              : "bg-accent text-accent-fg hover:opacity-90"
-                        }`}
-                      >
-                        {!isReject && isCritical && choiceArmed
-                          ? `${t("approval.confirmCriticalAllow")} · ${ch.label}`
-                          : ch.label}
-                      </button>
-                    );
-                  });
-                })()
+                            : "bg-accent text-accent-fg hover:opacity-90"
+                      }`}
+                    >
+                      {!isReject && isCritical && choiceArmed
+                        ? `${t("approval.confirmCriticalAllow")} · ${ch.label}`
+                        : ch.label}
+                    </button>
+                  );
+                })
               ) : (
                 <>
                   <button
@@ -574,13 +587,7 @@ export function PromptsBar({
                       });
                       void respond("deny");
                     }}
-                    className={`inline-flex items-center gap-1 rounded-full px-3 py-1 disabled:opacity-50 ${
-                      isCritical
-                        ? isArmed
-                          ? "bg-surface-2 text-fg hover:opacity-90"
-                          : "bg-danger-solid text-white hover:opacity-90"
-                        : "bg-danger-bg text-danger hover:opacity-90"
-                    }`}
+                    className="inline-flex items-center gap-1 rounded-full bg-surface-2 px-3 py-1 text-fg hover:opacity-90 disabled:opacity-50"
                   >
                     <X className="size-3" aria-hidden="true" />
                     <span>{t("approval.deny")}</span>
@@ -615,7 +622,7 @@ export function PromptsBar({
                       isCritical
                         ? isArmed
                           ? "bg-danger-solid text-white hover:opacity-90"
-                          : "border border-border text-fg hover:bg-surface-2"
+                          : "bg-danger-bg text-danger hover:opacity-90"
                         : "bg-accent text-accent-fg hover:opacity-90"
                     }`}
                   >
@@ -649,6 +656,6 @@ export function PromptsBar({
           onRespond={(decision, feedback) => onRespondPlan(plan.id, decision, feedback)}
         />
       ))}
-    </div>
+    </section>
   );
 }

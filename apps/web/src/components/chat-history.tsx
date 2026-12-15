@@ -1,7 +1,7 @@
 import type { SessionId, TurnId } from "@sokami/contracts";
 import type { Item, SessionContent, Turn } from "@sokami/host-sessions/protocol";
 import { useVirtualRows } from "@sokami/ui-desktop/hooks/use-virtual-rows";
-import { ArrowDown, ChevronUp, Loader2 } from "lucide-react";
+import { ArrowDown, ChevronUp, Loader2, RotateCcw } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { WebMessageKey } from "../i18n.ts";
 import type { SessionTimeline } from "../session-timeline.ts";
@@ -28,11 +28,15 @@ const HistoryItem = memo(function HistoryItem({
   item,
   turnId,
   timeline,
+  canRetry,
+  onRetry,
   t,
 }: {
   item: Item;
   turnId: TurnId;
   timeline: SessionTimeline;
+  canRetry?: boolean | undefined;
+  onRetry?: (() => void) | undefined;
   t: Translate;
 }) {
   const subscribe = useCallback((notify: () => void) => timeline.observe(item.id, notify), [timeline, item.id]);
@@ -62,7 +66,7 @@ const HistoryItem = memo(function HistoryItem({
   };
   return (
     <>
-      <MessageItemView item={full ?? live} t={t} />
+      <MessageItemView item={full ?? live} t={t} canRetry={canRetry} onRetry={onRetry} />
       {item.deferred && !full ? (
         <button
           type="button"
@@ -89,6 +93,8 @@ export const ChatHistory = memo(function ChatHistory({
   sessionId,
   anchors,
   followRequest,
+  canRetryTurn,
+  onRetryTurn,
   t,
 }: {
   content: SessionContent;
@@ -96,6 +102,8 @@ export const ChatHistory = memo(function ChatHistory({
   sessionId: SessionId;
   anchors: Map<SessionId, HistoryAnchor>;
   followRequest: number;
+  canRetryTurn?: boolean | undefined;
+  onRetryTurn?: ((turnId: TurnId) => void) | undefined;
   t: Translate;
 }) {
   const root = useRef<HTMLDivElement | null>(null);
@@ -116,6 +124,21 @@ export const ChatHistory = memo(function ChatHistory({
   const [unread, setUnread] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
+  const [liveNotice, setLiveNotice] = useState("");
+  const lastTurnStatus = content.turns.at(-1)?.turn.status;
+  const lastTurnId = content.turns.at(-1)?.turn.id;
+  const prevTurnState = useRef<{ id: TurnId | undefined; status: Turn["status"] | undefined }>({
+    id: lastTurnId,
+    status: lastTurnStatus,
+  });
+  useEffect(() => {
+    const prev = prevTurnState.current;
+    prevTurnState.current = { id: lastTurnId, status: lastTurnStatus };
+    if (prev.id === lastTurnId && prev.status === "running" && lastTurnStatus !== "running") {
+      if (lastTurnStatus === "completed") setLiveNotice(t("chat.replyCompleted"));
+      else if (lastTurnStatus === "failed") setLiveNotice(t("chat.turnFailed"));
+    }
+  }, [lastTurnId, lastTurnStatus, t]);
   const total = virtual.getTotalSize();
   const lastKey = rows.at(-1)?.key;
   const previousTail = useRef(lastKey);
@@ -268,6 +291,8 @@ export const ChatHistory = memo(function ChatHistory({
                     turnId={row.turnId}
                     item={row.item}
                     timeline={timeline}
+                    canRetry={canRetryTurn}
+                    onRetry={onRetryTurn ? () => onRetryTurn(row.turnId) : undefined}
                     t={t}
                   />
                 ) : row.turn.status === "interrupted" ? (
@@ -279,14 +304,32 @@ export const ChatHistory = memo(function ChatHistory({
                         : t("chat.turnInterrupted")}
                   </div>
                 ) : (
-                  <div className="break-words rounded-lg border border-danger/40 bg-danger-bg px-3 py-2 text-xs text-danger">
-                    {t("chat.turnFailed")} {row.turn.error}
+                  <div
+                    role="alert"
+                    className="flex flex-wrap items-center justify-between gap-2 break-words rounded-lg border border-danger/40 bg-danger-bg px-3 py-2 text-xs text-danger"
+                  >
+                    <span className="min-w-0 flex-1">
+                      {t("chat.turnFailed")} {row.turn.error}
+                    </span>
+                    {canRetryTurn && onRetryTurn ? (
+                      <button
+                        type="button"
+                        onClick={() => onRetryTurn(row.turn.id)}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-surface px-2.5 py-1 text-[11px] text-fg ring-1 ring-border transition hover:bg-surface-2"
+                      >
+                        <RotateCcw className="size-3" aria-hidden="true" />
+                        <span>{t("chat.retry")}</span>
+                      </button>
+                    ) : null}
                   </div>
                 )}
               </div>
             );
           })}
         </div>
+      </div>
+      <div className="sr-only" aria-live="polite" aria-atomic="true">
+        {liveNotice}
       </div>
       {unread ? (
         <button

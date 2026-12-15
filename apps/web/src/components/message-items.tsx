@@ -9,16 +9,20 @@ import {
   FileText,
   ListTodo,
   Loader2,
+  RotateCcw,
   Wrench,
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { WebMessageKey } from "../i18n.ts";
+import { formatModelErrorKey } from "../lib/model-error.ts";
 import { extractTodoFromItem } from "../session-reducer.ts";
 import { MarkdownView } from "./markdown-view.tsx";
 
 interface ItemViewProps {
   readonly item: Item;
   readonly t: (key: WebMessageKey, params?: Record<string, string | number>) => string;
+  readonly canRetry?: boolean | undefined;
+  readonly onRetry?: (() => void) | undefined;
 }
 
 const PLAN_STATUS_KEY: Record<PlanProposalStatus, WebMessageKey> = {
@@ -195,7 +199,7 @@ function MissingResources({ count, t }: { count: number; t: ItemViewProps["t"] }
   );
 }
 
-export function MessageItemView({ item, t }: ItemViewProps) {
+export function MessageItemView({ item, t, canRetry, onRetry }: ItemViewProps) {
   if (item.type === "userMessage") {
     // Deferred previews omit attachments. Only count resources that can't be labelled on a file yet.
     const unlabelled = item.missingResourceIds?.filter((id) => !item.attachments?.some((a) => a.resourceId === id));
@@ -267,9 +271,34 @@ export function MessageItemView({ item, t }: ItemViewProps) {
           </div>
         ) : null}
         {item.error ? (
-          <div className="flex items-start gap-2 rounded-lg border border-danger/40 bg-danger-bg px-3 py-2 text-xs text-danger">
-            <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-            <span className="break-words">{item.error.rawMessage ?? item.error.message}</span>
+          <div
+            role="alert"
+            className="flex flex-col gap-1.5 rounded-lg border border-danger/40 bg-danger-bg px-3 py-2 text-xs text-danger"
+          >
+            <div className="flex items-start gap-2">
+              <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+              <div className="min-w-0 flex-1">
+                <p className="font-medium text-danger">{t(formatModelErrorKey(item.error.code))}</p>
+                <details className="mt-1">
+                  <summary className="cursor-pointer text-[11px] text-muted hover:text-fg">
+                    {t("chat.modelError.details")} ({item.error.code})
+                  </summary>
+                  <p className="mt-1 break-words font-mono text-[11px] text-fg/80">
+                    {item.error.rawMessage ?? item.error.message}
+                  </p>
+                </details>
+              </div>
+              {canRetry && onRetry ? (
+                <button
+                  type="button"
+                  onClick={onRetry}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-surface px-2.5 py-1 text-[11px] text-fg ring-1 ring-border transition hover:bg-surface-2"
+                >
+                  <RotateCcw className="size-3" aria-hidden="true" />
+                  <span>{t("chat.retry")}</span>
+                </button>
+              ) : null}
+            </div>
           </div>
         ) : null}
         {item.usage ? (

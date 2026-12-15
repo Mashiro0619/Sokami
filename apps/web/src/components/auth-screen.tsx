@@ -1,6 +1,6 @@
 import { OTPInput, type SlotProps } from "input-otp";
 import { KeyRound, Languages, Minus, Moon, ShieldCheck, Sun } from "lucide-react";
-import { type ClipboardEvent, type FormEvent, useEffect, useRef, useState } from "react";
+import { type ClipboardEvent, type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
 import type { WebLocale, WebMessageKey } from "../i18n.ts";
 import { isValidTokenFormat, normalizeServerUrl, pairWithHost } from "../rpc-client.ts";
 import { SokamiLogo } from "./sokami-logo.tsx";
@@ -148,6 +148,28 @@ export function AuthScreen({
     }
   };
 
+  const pairTabRef = useRef<HTMLButtonElement | null>(null);
+  const tokenTabRef = useRef<HTMLButtonElement | null>(null);
+  const selectTab = (next: "pair" | "token", moveFocus = false): void => {
+    setMode(next);
+    setError(null);
+    if (moveFocus) {
+      (next === "pair" ? pairTabRef : tokenTabRef).current?.focus();
+    }
+  };
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>): void => {
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      event.preventDefault();
+      selectTab(mode === "pair" ? "token" : "pair", true);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      selectTab("pair", true);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      selectTab("token", true);
+    }
+  };
+
   return (
     <div className="relative flex min-h-dvh flex-col bg-bg px-3 py-4 sm:px-4">
       <div className="sw-safe-top flex w-full items-center justify-end gap-2 pb-4">
@@ -179,13 +201,13 @@ export function AuthScreen({
 
           <div role="tablist" className="mb-5 grid grid-cols-2 gap-1 rounded-2xl bg-[var(--sw-seg-track)] p-1">
             <button
+              ref={pairTabRef}
               type="button"
               role="tab"
               aria-selected={mode === "pair"}
-              onClick={() => {
-                setMode("pair");
-                setError(null);
-              }}
+              tabIndex={mode === "pair" ? 0 : -1}
+              onKeyDown={handleTabKeyDown}
+              onClick={() => selectTab("pair")}
               className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs transition ${
                 mode === "pair" ? "bg-[var(--sw-seg-active)] text-fg shadow-xs" : "text-muted hover:text-fg"
               }`}
@@ -194,13 +216,13 @@ export function AuthScreen({
               <span>{t("auth.tabPair")}</span>
             </button>
             <button
+              ref={tokenTabRef}
               type="button"
               role="tab"
               aria-selected={mode === "token"}
-              onClick={() => {
-                setMode("token");
-                setError(null);
-              }}
+              tabIndex={mode === "token" ? 0 : -1}
+              onKeyDown={handleTabKeyDown}
+              onClick={() => selectTab("token")}
               className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs transition ${
                 mode === "token" ? "bg-[var(--sw-seg-active)] text-fg shadow-xs" : "text-muted hover:text-fg"
               }`}

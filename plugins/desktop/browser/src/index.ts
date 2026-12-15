@@ -1,7 +1,6 @@
 // Desktop plugin `browser`: right workbench panel hosting the isolated built-in WebContentsView browser.
 
 import { type Context, Service } from "@deepseek-ai/cordis";
-import { isSokamiError } from "@sokami/contracts";
 import type {} from "@sokami/desktop-commands";
 import type { ComposerService } from "@sokami/desktop-composer";
 import type {} from "@sokami/desktop-connection";
@@ -10,16 +9,12 @@ import type {} from "@sokami/desktop-native";
 import type {} from "@sokami/desktop-panel";
 import type {} from "@sokami/desktop-settings";
 import type {} from "@sokami/desktop-shell";
-import type {
-  BrowserDiagnosticsResult,
-  BrowserErrorCode,
-  BrowserSettingsKey,
-  BrowserTabsState,
-} from "@sokami/host-browser/protocol";
+import type { BrowserDiagnosticsResult, BrowserSettingsKey, BrowserTabsState } from "@sokami/host-browser/protocol";
 import { createStore } from "@sokami/store";
 import { toast } from "@sokami/ui-desktop/components/sonner";
 import { z } from "zod";
 import { BrowserPanelTab, type BrowserPanelTabDeps } from "./components/browser-panel-tab.tsx";
+import { isBrowserBlockedError, isBrowserDisconnectedError, isBrowserUnavailableError } from "./errors.ts";
 import { enUS } from "./locales/en-US.ts";
 import { zhCN } from "./locales/zh-CN.ts";
 import { activePage, createBrowserViewStore } from "./store.ts";
@@ -84,16 +79,6 @@ function errorMessage(error: unknown): string {
 }
 
 const BROWSER_TOOLS_ENABLED_SETTING: BrowserSettingsKey = "browser.enabled";
-const BROWSER_ERR_UNAVAILABLE: BrowserErrorCode = "browser.unavailable";
-const BROWSER_ERR_BLOCKED: BrowserErrorCode = "browser.blocked";
-
-function isUnavailableError(error: unknown): boolean {
-  return isSokamiError(error) && error.code === BROWSER_ERR_UNAVAILABLE;
-}
-
-function isBlockedError(error: unknown): boolean {
-  return isSokamiError(error) && error.code === BROWSER_ERR_BLOCKED;
-}
 
 /** Returns a backtick fence strictly longer than any backtick run inside `body` (prevents Markdown fence breakout). */
 function safeBacktickFence(body: string): string {
@@ -219,11 +204,12 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
   });
 
   const reportError = (error: unknown): void => {
-    if (isUnavailableError(error)) {
+    if (isBrowserDisconnectedError(error)) return;
+    if (isBrowserUnavailableError(error)) {
       store.setUnavailable();
       return;
     }
-    if (isBlockedError(error)) {
+    if (isBrowserBlockedError(error)) {
       toast.error(i18n.t("browser.toast.blocked", { message: errorMessage(error) }));
       return;
     }
@@ -265,7 +251,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       }
       store.setDiagnostics(result);
     } catch (error) {
-      if (seq === diagSeq) store.setDiagnosticsError(errorMessage(error));
+      if (seq === diagSeq) {
+        if (isBrowserDisconnectedError(error)) store.setDiagnosticsLoading(false);
+        else store.setDiagnosticsError(errorMessage(error));
+      }
     } finally {
       if (seq === diagSeq && queuedDiagnostics) scheduleDiagnostics();
     }
@@ -303,7 +292,8 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
       if (generation === epoch) acceptTabs(next);
     } catch (error) {
       if (generation !== epoch || seq !== tabsSeq || store.get().tabsRevision !== before) return;
-      if (isUnavailableError(error)) store.setUnavailable();
+      if (isBrowserDisconnectedError(error)) return;
+      if (isBrowserUnavailableError(error)) store.setUnavailable();
       else store.setTabsError(errorMessage(error));
     }
   };

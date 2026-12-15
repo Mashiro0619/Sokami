@@ -6,6 +6,7 @@ import type {
   SessionId,
   SwarmId,
   SwarmTaskId,
+  TurnId,
 } from "@sokami/contracts";
 import type {
   ModelProtocol,
@@ -1054,6 +1055,20 @@ export function App() {
     clarifications.filter((c) => c.sessionId === sid).length +
     plans.filter((p) => p.sessionId === sid).length;
 
+  const handleRetryTurn = async (turnId: TurnId): Promise<void> => {
+    const client = clientRef.current;
+    const sessionId = activeSessionRef.current;
+    if (!client || !sessionId || !connected || runningTurn !== null || !activeCan("turn/retry")) return;
+    setBannerError(null);
+    try {
+      await client.request("turn/retry", { sessionId, turnId });
+    } catch (error) {
+      if (clientRef.current === client && activeSessionRef.current === sessionId) {
+        setBannerError(sendErrorText(error, tRef.current));
+      }
+    }
+  };
+
   const actOnQueue = async (item: QueuedMessage, method: "turn/queueRemove" | "turn/queuePromote") => {
     const client = clientRef.current;
     if (!client || item.sessionId !== activeSessionRef.current || queueBusy || !activeCan(method)) return;
@@ -1667,6 +1682,8 @@ export function App() {
                   sessionId={activeSession.id}
                   anchors={historyAnchors}
                   followRequest={followRequest}
+                  canRetryTurn={connected && runningTurn === null && activeCan("turn/retry")}
+                  onRetryTurn={(tid) => void handleRetryTurn(tid)}
                   t={t}
                 />
               ) : (

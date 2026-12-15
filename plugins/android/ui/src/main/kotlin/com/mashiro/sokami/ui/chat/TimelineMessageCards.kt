@@ -1,5 +1,6 @@
 package com.mashiro.sokami.ui.chat
 
+import androidx.annotation.StringRes
 import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.compose.animation.AnimatedContent
@@ -482,6 +483,7 @@ internal fun AssistantMessageCard(
     }
     var copied by remember(item.id) { mutableStateOf(false) }
     var moreMenuOpen by remember(item.id) { mutableStateOf(false) }
+    var showErrorDetails by remember(item.id) { mutableStateOf(false) }
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -503,7 +505,12 @@ internal fun AssistantMessageCard(
             ) {
                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = stringResource(R.string.retrying_label, r.attempt, r.maxAttempts, r.errorCode),
+                        text = stringResource(
+                            R.string.retrying_label,
+                            r.attempt,
+                            r.maxAttempts,
+                            stringResource(modelErrorTitleRes(r.errorCode)),
+                        ),
                         style = MaterialTheme.typography.labelMedium.tabularNums(),
                         color = semantic.warning,
                     )
@@ -586,18 +593,45 @@ internal fun AssistantMessageCard(
                         .fillMaxWidth()
                         .semantics { liveRegion = LiveRegionMode.Polite },
                 ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(err.code, style = MaterialTheme.typography.labelMedium, color = semantic.danger, fontWeight = FontWeight.Bold)
-                        Text(err.message, style = MaterialTheme.typography.bodySmall, color = cs.onSurface)
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = stringResource(modelErrorTitleRes(err.code)),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = semantic.danger,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        val detailToggleLabel = stringResource(
+                            if (showErrorDetails) R.string.model_error_hide_details else R.string.model_error_show_details,
+                        )
+                        Text(
+                            text = "$detailToggleLabel (${err.code})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                            modifier = Modifier
+                                .clickable { showErrorDetails = !showErrorDetails }
+                                .padding(vertical = 2.dp),
+                        )
+                        AnimatedVisibility(visible = showErrorDetails) {
+                            Text(
+                                text = err.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurface,
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Persistent low-noise bottom action row on completed assistant replies (optically flush with prose edge)
+        // Persistent low-noise bottom action row on completed assistant replies (including 0-token errors with retry)
         val reducedMotion = LocalReducedMotion.current
         AnimatedVisibility(
-            visible = !isStreaming && fullText.isNotEmpty(),
+            visible = assistantActionRowVisible(
+                isStreaming = isStreaming,
+                fullText = fullText,
+                hasError = item.error != null,
+                canRetry = canRetry,
+            ),
             enter = fadeIn(SokamiMotion.quickFloat(reducedMotion)),
             exit = fadeOut(SokamiMotion.quickFloat(reducedMotion)),
         ) {
@@ -609,30 +643,32 @@ internal fun AssistantMessageCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(0.dp),
             ) {
-                SokamiIconButton(
-                    onClick = {
-                        haptics.confirm()
-                        if (copyToClipboard(context, "sokami_reply", fullText)) {
-                            copied = true
-                        }
-                    },
-                    hapticClick = false,
-                    modifier = Modifier.size(44.dp),
-                ) {
-                    AnimatedContent(
-                        targetState = copied,
-                        transitionSpec = {
-                            (fadeIn(SokamiMotion.quickFloat(reducedMotion)) + scaleIn(initialScale = 0.8f)) togetherWith
-                                fadeOut(SokamiMotion.quickFloat(reducedMotion))
+                if (fullText.isNotEmpty()) {
+                    SokamiIconButton(
+                        onClick = {
+                            haptics.confirm()
+                            if (copyToClipboard(context, "sokami_reply", fullText)) {
+                                copied = true
+                            }
                         },
-                        label = "replyCopyIcon",
-                    ) { isCopied ->
-                        Icon(
-                            imageVector = if (isCopied) SokamiIcons.Check else SokamiIcons.Copy,
-                            contentDescription = stringResource(R.string.action_copy),
-                            tint = if (isCopied) semantic.success else actionTint,
-                            modifier = Modifier.size(17.dp),
-                        )
+                        hapticClick = false,
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        AnimatedContent(
+                            targetState = copied,
+                            transitionSpec = {
+                                (fadeIn(SokamiMotion.quickFloat(reducedMotion)) + scaleIn(initialScale = 0.8f)) togetherWith
+                                    fadeOut(SokamiMotion.quickFloat(reducedMotion))
+                            },
+                            label = "replyCopyIcon",
+                        ) { isCopied ->
+                            Icon(
+                                imageVector = if (isCopied) SokamiIcons.Check else SokamiIcons.Copy,
+                                contentDescription = stringResource(R.string.action_copy),
+                                tint = if (isCopied) semantic.success else actionTint,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
                     }
                 }
                 if (canRetry) SokamiIconButton(
@@ -646,16 +682,18 @@ internal fun AssistantMessageCard(
                         modifier = Modifier.size(17.dp),
                     )
                 }
-                SokamiIconButton(
-                    onClick = { onSelectText(fullText) },
-                    modifier = Modifier.size(44.dp),
-                ) {
-                    Icon(
-                        imageVector = SokamiIcons.SelectText,
-                        contentDescription = stringResource(R.string.chat_action_select),
-                        tint = actionTint,
-                        modifier = Modifier.size(17.dp),
-                    )
+                if (fullText.isNotEmpty()) {
+                    SokamiIconButton(
+                        onClick = { onSelectText(fullText) },
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        Icon(
+                            imageVector = SokamiIcons.SelectText,
+                            contentDescription = stringResource(R.string.chat_action_select),
+                            tint = actionTint,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
                 }
                 if (canFork || canRewind) Box {
                     SokamiIconButton(
@@ -703,4 +741,27 @@ internal fun AssistantMessageCard(
 }
 
 // ---- Official MD3E 1.6 Mobile Trace Pills & Full-Width ModalBottomSheet Inspector ----
+
+@StringRes
+internal fun modelErrorTitleRes(code: String): Int = when (code) {
+    "model.unauthorized", "model.missing_api_key" -> R.string.model_error_unauthorized
+    "model.forbidden" -> R.string.model_error_forbidden
+    "model.rate_limited" -> R.string.model_error_rate_limited
+    "model.quota_exceeded" -> R.string.model_error_quota_exceeded
+    "model.context_overflow" -> R.string.model_error_context_overflow
+    "model.network" -> R.string.model_error_network
+    "model.timeout" -> R.string.model_error_timeout
+    "model.server_error" -> R.string.model_error_server
+    "model.invalid_request" -> R.string.model_error_invalid_request
+    "model.not_found" -> R.string.model_error_not_found
+    else -> R.string.model_error_generic
+}
+
+internal fun assistantActionRowVisible(
+    isStreaming: Boolean,
+    fullText: String,
+    hasError: Boolean,
+    canRetry: Boolean,
+): Boolean = !isStreaming && (fullText.isNotEmpty() || (hasError && canRetry))
+
 

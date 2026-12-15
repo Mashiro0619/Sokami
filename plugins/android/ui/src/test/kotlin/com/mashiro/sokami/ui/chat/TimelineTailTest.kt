@@ -64,4 +64,20 @@ class TimelineTailTest {
         assertTrue(below.copy(lastVisible = 4, overflow = 5).needsScroll())
         assertTrue(below.needsScroll())
     }
+
+    @Test
+    fun modelErrorTitleResMapsKnownCodesAndZeroTokenFailedRepliesExposeRetryRow() {
+        assertEquals(com.mashiro.sokami.ui.R.string.model_error_rate_limited, modelErrorTitleRes("model.rate_limited"))
+        assertEquals(com.mashiro.sokami.ui.R.string.model_error_unauthorized, modelErrorTitleRes("model.unauthorized"))
+        assertEquals(com.mashiro.sokami.ui.R.string.model_error_network, modelErrorTitleRes("model.network"))
+        assertEquals(com.mashiro.sokami.ui.R.string.model_error_context_overflow, modelErrorTitleRes("model.context_overflow"))
+        assertEquals(com.mashiro.sokami.ui.R.string.model_error_generic, modelErrorTitleRes("model.unknown_custom"))
+
+        // 0-token failed reply shows action row when retry is available (Copy/SelectText remain guarded by fullText.isNotEmpty()).
+        assertTrue(assistantActionRowVisible(isStreaming = false, fullText = "", hasError = true, canRetry = true))
+        assertFalse(assistantActionRowVisible(isStreaming = false, fullText = "", hasError = true, canRetry = false))
+        assertFalse(assistantActionRowVisible(isStreaming = false, fullText = "", hasError = false, canRetry = true))
+        assertFalse(assistantActionRowVisible(isStreaming = true, fullText = "", hasError = true, canRetry = true))
+        assertTrue(assistantActionRowVisible(isStreaming = false, fullText = "ok", hasError = false, canRetry = false))
+    }
 }
