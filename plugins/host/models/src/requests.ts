@@ -82,15 +82,20 @@ export function computeRetryDelayMs(
   strategy: RetryStrategy,
   baseDelayMs: number,
   retryAfterMs?: number,
+  jitterFactor = 0,
+  random: () => number = Math.random,
 ): number {
   const computed =
     strategy === "fixed"
       ? baseDelayMs
       : Math.min(baseDelayMs * 2 ** Math.max(0, attempt - 1), Math.max(MAX_BACKOFF_DELAY_MS, baseDelayMs));
+  const jitter =
+    jitterFactor > 0 && computed > 0 ? Math.round(computed * Math.min(1, jitterFactor) * Math.max(0, random())) : 0;
+  const withJitter = computed + jitter;
   if (retryAfterMs !== undefined && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
-    return Math.max(computed, Math.round(retryAfterMs));
+    return Math.max(withJitter, Math.round(retryAfterMs));
   }
-  return Math.max(0, Math.round(computed));
+  return Math.max(0, Math.round(withJitter));
 }
 
 /** Combines a provider's proxy override with the global proxy setting into one effective directive. */
@@ -779,6 +784,7 @@ export function createRequests(options: RequestsOptions): ModelRequests {
             policy.strategy,
             policy.baseDelayMs,
             terminal.error.retryAfterMs,
+            0.25,
           );
           yield {
             type: "retrying",

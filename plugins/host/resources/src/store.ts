@@ -2,7 +2,7 @@
 
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, realpathSync, type Stats } from "node:fs";
-import { mkdir, open, readdir, readFile, rename, stat, unlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, rename, stat, unlink, utimes } from "node:fs/promises";
 import { basename, isAbsolute, join, normalize, parse, sep, win32 } from "node:path";
 import {
   isId,
@@ -432,7 +432,13 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
     await mkdir(join(targetPath, ".."), { recursive: true });
     await mkdir(tmpDir, { recursive: true });
     const tempPath = join(tmpDir, `${randomBytes(12).toString("hex")}.tmp`);
-    await writeFile(tempPath, bytes);
+    const fh = await open(tempPath, "wx");
+    try {
+      await fh.writeFile(bytes);
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
     try {
       await rename(tempPath, targetPath);
     } catch (error) {
@@ -1129,6 +1135,23 @@ export function createResourceStore(options: ResourceStoreOptions): ResourceStor
         };
         await sweepDir(blobsDir, "blob", liveBlobs);
         await sweepDir(variantsDir, "variant", liveVariants);
+        // Sweep orphaned `.tmp` staging files older than `cutoff` left behind by interrupted writes.
+        if (existsSync(tmpDir)) {
+          const tmpEntries = await readdir(tmpDir, { withFileTypes: true }).catch(() => []);
+          for (const entry of tmpEntries) {
+            if (!entry.isFile() || !entry.name.endsWith(".tmp")) continue;
+            const filePath = join(tmpDir, entry.name);
+            try {
+              const st = await stat(filePath);
+              if (st.mtimeMs <= cutoff) {
+                await unlinkQuietly(filePath);
+                removedFiles += 1;
+              }
+            } catch {
+              // Ignore vanished or locked temp file.
+            }
+          }
+        }
         return { removedResources: outcome.removedResources, removedFiles };
       };
       if (scheduler !== undefined) {

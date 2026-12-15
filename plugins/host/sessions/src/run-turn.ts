@@ -100,8 +100,75 @@ import { hasSessionStatsActivity } from "./stats.ts";
 import { queuedMessageMatchesVersion, queuedMessageVersionKey, type SessionStore } from "./store.ts";
 import { localDate, renderSystemPrompt, SYSTEM_PROMPT_VERSION } from "./system-prompt.ts";
 
-/** Consecutive identical `(toolName, canonicalArgs)` counts that inject an advisory reminder. */
+/** Consecutive identical or 2-cycle alternating `(toolName, canonicalArgs)` counts that inject an advisory reminder. */
 const REPEAT_TOOL_THRESHOLDS = new Set([3, 5, 8]);
+/** Read-only polling tools that legitimately repeat with identical arguments while waiting on background work. */
+const REPEAT_POLLING_EXEMPT_TOOLS = new Set(["shell_status", "shell_wait", "wait_agents"]);
+
+export interface RepeatToolTracker {
+  lastKey: string;
+  consecutive: number;
+  recentKeys: string[];
+  altCycleCount: number;
+}
+
+export function createRepeatToolTracker(): RepeatToolTracker {
+  return { lastKey: "", consecutive: 0, recentKeys: [], altCycleCount: 0 };
+}
+
+export function resetRepeatToolTracker(tracker: RepeatToolTracker): void {
+  tracker.lastKey = "";
+  tracker.consecutive = 0;
+  tracker.recentKeys.length = 0;
+  tracker.altCycleCount = 0;
+}
+
+/**
+ * Updates `tracker` for one completed tool call and returns an advisory reminder when the model enters
+ * either a consecutive identical-call loop (`A, A, A`) or an alternating 2-cycle doom loop (`A, B, A, B, A, B`).
+ * Exempts passive polling tools (`shell_status`, `shell_wait`, `wait_agents`).
+ */
+export function recordRepeatToolCall(tracker: RepeatToolTracker, toolName: string, callKey: string): string | null {
+  if (REPEAT_POLLING_EXEMPT_TOOLS.has(toolName)) return null;
+  if (callKey === tracker.lastKey) {
+    tracker.consecutive += 1;
+    tracker.altCycleCount = 0;
+    tracker.recentKeys.push(callKey);
+    if (tracker.recentKeys.length > 16) tracker.recentKeys.shift();
+    if (REPEAT_TOOL_THRESHOLDS.has(tracker.consecutive)) {
+      return `You have called "${toolName}" with identical arguments ${tracker.consecutive} times in a row. Stop repeating the same call; change your approach or explain what is blocking progress to the user.`;
+    }
+    return null;
+  }
+
+  tracker.lastKey = callKey;
+  tracker.consecutive = 1;
+  tracker.recentKeys.push(callKey);
+  if (tracker.recentKeys.length > 16) tracker.recentKeys.shift();
+
+  // Detect A-B-A-B alternating 2-cycle loops (each full A->B pair increments `altCycleCount`).
+  const len = tracker.recentKeys.length;
+  if (len >= 4) {
+    const a = tracker.recentKeys[len - 2];
+    const b = tracker.recentKeys[len - 1];
+    if (a !== undefined && b !== undefined && a !== b) {
+      let pairs = 0;
+      for (let i = len - 2; i >= 0; i -= 2) {
+        if (tracker.recentKeys[i] === a && tracker.recentKeys[i + 1] === b) pairs += 1;
+        else break;
+      }
+      tracker.altCycleCount = pairs;
+      if (REPEAT_TOOL_THRESHOLDS.has(pairs)) {
+        return `You are repeating an alternating 2-step tool loop (${pairs} cycles ending in "${toolName}"). Break the cycle, try a different strategy, or ask the user for clarification.`;
+      }
+    } else {
+      tracker.altCycleCount = 0;
+    }
+  } else {
+    tracker.altCycleCount = 0;
+  }
+  return null;
+}
 const MAX_CONCURRENT_SHARED_TOOLS = 8;
 const TOOL_DELTA_THROTTLE_MS = 50;
 const MAX_TOOL_PREVIEW_CHARS = 8192;
@@ -1477,6 +1544,11 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       }
     }
 
+    const hasPreTurnSteer = store
+      .listQueue(sessionId, "steer", { excludePaused: true })
+      .some((msg) => msg.id !== consumeQueued?.id);
+    const deferFirstStep = deferFirstStepForPreflight || hasPreTurnSteer;
+
     const appendTurnStart = (
       append: Parameters<SessionStore["write"]>[2] extends (a: infer A) => unknown ? A : never,
     ) => {
@@ -1524,7 +1596,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       if (needDeclare) {
         append({ type: "tools.declared", turnId, body: { tools: declaredTools } });
       }
-      const stepEvt = deferFirstStepForPreflight ? undefined : append({ type: "step.started", turnId, body: step });
+      const stepEvt = deferFirstStep ? undefined : append({ type: "step.started", turnId, body: step });
       if ("onTurnPersist" in input) input.onTurnPersist?.(turnId);
       return { started, user, step: stepEvt };
     };
@@ -1547,7 +1619,6 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     const stepController = new AbortController();
     const stepSignal = AbortSignal.any([controller.signal, stepController.signal]);
     const steerController = new AbortController();
-    if (store.listQueue(sessionId, "steer", { excludePaused: true }).length > 0) steerController.abort();
     const { promise: ended, resolve, reject } = Promise.withResolvers<void>();
     ended.catch(() => {});
     const entry: RunningTurn = {
@@ -1559,7 +1630,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       step,
       item: { ...item, blocks: [] },
       runningTools: new Map(),
-      inStreamingStep: !deferFirstStepForPreflight,
+      inStreamingStep: !deferFirstStep,
       inToolBatch: false,
       finishing: false,
       postBatchQueue: [],
@@ -1598,7 +1669,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     }
 
     const imageIds = model.input.includes("image") ? collectImageResourceIds(events, attachments) : [];
-    if (deferFirstStepForPreflight && preflightFirstKeptSeq !== undefined) {
+    if (deferFirstStep) {
       void runLoop(entry, undefined, {
         step,
         stepSignal,
@@ -1608,7 +1679,9 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
         cacheKey,
         imageIds,
         retryOf,
-        firstKeptSeq: preflightFirstKeptSeq,
+        needsPreflightCompaction: deferFirstStepForPreflight && preflightFirstKeptSeq !== undefined,
+        hasPreTurnSteer,
+        firstKeptSeq: preflightFirstKeptSeq ?? saved.started.seq,
       });
       return turnId;
     }
@@ -1717,7 +1790,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
   async function executeToolBatch(
     entry: RunningTurn,
     toolCalls: readonly ToolCallBlock[],
-    repeatTracker: { lastKey: string; consecutive: number },
+    repeatTracker: RepeatToolTracker,
   ): Promise<void> {
     const toolService = options.getTools?.();
     const { sessionId, step } = entry;
@@ -1962,20 +2035,13 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
         workspaceMutated = true;
       }
 
-      // Track consecutive identical calls to prevent silent infinite tool loops.
-      // Passive waits that yielded early for a user steer are user-driven, not model loops.
+      // Track consecutive identical and alternating 2-cycle calls to prevent silent infinite tool loops.
+      // Passive waits that yielded early for a user steer and polling tools are exempt.
       if (result.details?.steered !== true) {
         const key = canonicalCallKey(item.toolName, item.arguments);
-        if (key === repeatTracker.lastKey) {
-          repeatTracker.consecutive += 1;
-        } else {
-          repeatTracker.lastKey = key;
-          repeatTracker.consecutive = 1;
-        }
-        if (REPEAT_TOOL_THRESHOLDS.has(repeatTracker.consecutive)) {
-          pendingRepeatReminders.push(
-            `You have called "${item.toolName}" with identical arguments ${repeatTracker.consecutive} times in a row. Stop repeating the same call; change your approach or explain what is blocking progress to the user.`,
-          );
+        const reminder = recordRepeatToolCall(repeatTracker, item.toolName, key);
+        if (reminder !== null) {
+          pendingRepeatReminders.push(reminder);
         }
       }
     };
@@ -3057,10 +3123,12 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
       cacheKey: string;
       imageIds: readonly ResourceId[];
       retryOf?: TurnId | undefined;
+      needsPreflightCompaction: boolean;
+      hasPreTurnSteer: boolean;
       firstKeptSeq: number;
     },
   ): Promise<void> {
-    const repeatTracker = { lastKey: "", consecutive: 0 };
+    const repeatTracker = createRepeatToolTracker();
     const maxSteps = Math.max(1, options.maxStepsPerTurn ?? DEFAULT_MAX_STEPS_PER_TURN);
     let stepCount = 0;
     let currentStream: AsyncIterable<ModelStreamEvent> | undefined = initialStream;
@@ -3068,14 +3136,24 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
     let stopHookActive = false;
 
     try {
-      // F-P1-10: Run deferred first-step preflight compaction BEFORE persisting `step.started`
-      // so `compaction.completed.seq < step.started.seq` always holds for exact replay reconstruction.
+      // F-P1-10 & F-P2-38: Drain pre-turn steers (arrived during `startingTurns`) and run deferred preflight compaction
+      // BEFORE persisting `step.started` so step 1 includes the steer cleanly without skipping step-1 tools.
       if (deferredFirstStep !== undefined) {
-        entry.preflightCompactionStep = deferredFirstStep.step.stepId;
-        await tryAutoCompact(entry, "threshold", deferredFirstStep.firstKeptSeq);
-        if (entry.interruptReason !== undefined) {
-          await safeFinishTurn(entry, undefined, { status: "interrupted", interruptReason: entry.interruptReason });
-          return;
+        if (deferredFirstStep.hasPreTurnSteer) {
+          await drainSteerIntoTurn(entry);
+          if (entry.interruptReason !== undefined) {
+            await safeFinishTurn(entry, undefined, { status: "interrupted", interruptReason: entry.interruptReason });
+            return;
+          }
+          resetRepeatToolTracker(repeatTracker);
+        }
+        if (deferredFirstStep.needsPreflightCompaction) {
+          entry.preflightCompactionStep = deferredFirstStep.step.stepId;
+          await tryAutoCompact(entry, "threshold", deferredFirstStep.firstKeptSeq);
+          if (entry.interruptReason !== undefined) {
+            await safeFinishTurn(entry, undefined, { status: "interrupted", interruptReason: entry.interruptReason });
+            return;
+          }
         }
         const stepWrite = store.write(entry.sessionId, now(), (append) =>
           append({ type: "step.started", turnId: entry.turn.id, body: deferredFirstStep.step }),
@@ -3164,6 +3242,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
             .filter((msg) => msg.isPending?.() !== false);
           appendContextMessages(entry, continuationContexts);
           const steerDrained = await drainSteerIntoTurn(entry);
+          if (steerDrained) resetRepeatToolTracker(repeatTracker);
           if (entry.interruptReason !== undefined) {
             await safeFinishTurn(entry, undefined, { status: "interrupted", interruptReason: entry.interruptReason });
             return;
@@ -3286,6 +3365,7 @@ export function createTurnRunner(options: TurnRunnerOptions): TurnRunner {
 
         // Drain any Steer messages that arrived during step/tool/compaction before calling the model again.
         const steerDrained = await drainSteerIntoTurn(entry);
+        if (steerDrained) resetRepeatToolTracker(repeatTracker);
 
         if (entry.interruptReason !== undefined) {
           await safeFinishTurn(entry, undefined, { status: "interrupted", interruptReason: entry.interruptReason });

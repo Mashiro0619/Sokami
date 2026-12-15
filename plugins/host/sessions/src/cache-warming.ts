@@ -15,6 +15,9 @@ export const CACHE_WARMING_DEFAULT_DELAY_MS = 270_000;
 /** Hard upper bound on consecutive idle warming pings per idle gap. */
 export const CACHE_WARMING_MAX_PINGS = 2;
 
+/** Maximum allowed wall-clock skew past the scheduled ping window (e.g. OS sleep/hibernate) before skipping cold-write. */
+export const CACHE_WARMING_MAX_SKEW_MS = 30_000;
+
 export interface CacheWarmerDeps {
   isEnabled(): boolean;
   /** Optional live retention lookup evaluated right before firing so edits to `"long"`/`"none"` cancel pending pings. */
@@ -22,6 +25,8 @@ export interface CacheWarmerDeps {
   stream(request: ModelRequest, signal: AbortSignal): AsyncIterable<ModelStreamEvent>;
   delayMs?: number;
   maxPings?: number;
+  maxSkewMs?: number;
+  now?: () => number;
   recordUsage?(sessionId: SessionId, usage: ModelUsage): void;
   minPromptTokens?: number;
   onPing?(info: {
@@ -52,6 +57,7 @@ export interface CacheWarmer {
 interface ArmedEntry {
   readonly request: ModelRequest;
   pingsSent: number;
+  refreshDeadlineAt: number;
   timer: ReturnType<typeof setTimeout> | undefined;
   controller: AbortController | undefined;
   disposed: boolean;
@@ -61,6 +67,8 @@ interface ArmedEntry {
 export function createCacheWarmer(deps: CacheWarmerDeps): CacheWarmer {
   const delayMs = deps.delayMs ?? CACHE_WARMING_DEFAULT_DELAY_MS;
   const maxPings = deps.maxPings ?? CACHE_WARMING_MAX_PINGS;
+  const maxSkewMs = deps.maxSkewMs ?? CACHE_WARMING_MAX_SKEW_MS;
+  const wallNow = deps.now ?? Date.now;
   const minPromptTokens = deps.minPromptTokens ?? CACHE_WARMING_MIN_PROMPT_TOKENS;
   const entries = new Map<SessionId, ArmedEntry>();
 
@@ -83,6 +91,7 @@ export function createCacheWarmer(deps: CacheWarmerDeps): CacheWarmer {
       entries.delete(sessionId);
       return;
     }
+    entry.refreshDeadlineAt = wallNow() + delayMs + maxSkewMs;
     const timer = setTimeout(() => {
       entry.timer = undefined;
       void runPing(sessionId, entry);
@@ -103,6 +112,13 @@ export function createCacheWarmer(deps: CacheWarmerDeps): CacheWarmer {
       deps.getCurrentCacheRetention !== undefined &&
       deps.getCurrentCacheRetention(sessionId, entry.request) !== "short"
     ) {
+      cancel(sessionId);
+      return;
+    }
+    // Sleep/suspend guardrail: if wall-clock jumped past `refreshDeadlineAt`, the upstream 5m cache already expired;
+    // skip instead of paying Anthropic 1.25x cold-write fees on wake.
+    if (wallNow() > entry.refreshDeadlineAt) {
+      deps.onPing?.({ sessionId, ping: entry.pingsSent + 1, outcome: "skipped" });
       cancel(sessionId);
       return;
     }
@@ -180,6 +196,7 @@ export function createCacheWarmer(deps: CacheWarmerDeps): CacheWarmer {
       const entry: ArmedEntry = {
         request,
         pingsSent: 0,
+        refreshDeadlineAt: wallNow() + delayMs + maxSkewMs,
         timer: undefined,
         controller: undefined,
         disposed: false,

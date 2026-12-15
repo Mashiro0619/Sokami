@@ -610,6 +610,15 @@ export class PermissionService extends Service {
     if (effective !== "plan") {
       this.previousNonPlanModes.set(sessionId, effective);
     }
+    // When a remote fork clamps an inherited `full_access` mode down to `workspace_auto`,
+    // record the transition in the forked session's event history so timeline & model stay aligned.
+    if (options?.sourceSessionId !== undefined && effective !== desired) {
+      this.deps.getSessions()?.recordPermissionModeChanged?.(sessionId, {
+        previousMode: desired,
+        mode: effective,
+        reason: options.remoteOrigin === true ? "remote_fork_clamp" : "ancestor_ceiling",
+      });
+    }
     return effective;
   }
 

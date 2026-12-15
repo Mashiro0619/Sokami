@@ -1515,6 +1515,10 @@ export class SessionService extends Service {
     checkClaims();
     checkSessionFileChoice(scratchDir, workspace);
     signal?.throwIfAborted();
+    // Register in `inflightDeletes` synchronously BEFORE running the async body so even pre-await callbacks
+    // (such as `externalTurn.pendingSave()`) observe `inflightDeletes.has(sessionId) === true` without yielding a tick.
+    const { promise: deleteDone, resolve: resolveDelete } = Promise.withResolvers<void>();
+    this.inflightDeletes.set(sessionId, deleteDone);
     const run = (async () => {
       for (;;) {
         store.requireSummary(sessionId);
@@ -1593,13 +1597,13 @@ export class SessionService extends Service {
       rpc.notify("session/removed", { sessionId });
       rpc.clearTopic(sessionTopic(sessionId));
     })();
-    this.inflightDeletes.set(sessionId, run);
     try {
       await run;
     } finally {
-      if (this.inflightDeletes.get(sessionId) === run) {
+      if (this.inflightDeletes.get(sessionId) === deleteDone) {
         this.inflightDeletes.delete(sessionId);
       }
+      resolveDelete();
     }
   }
 
@@ -2057,17 +2061,6 @@ export class SessionService extends Service {
     this.abortedStartingTurns.add(entry);
     starting.controller.abort();
     return true;
-  }
-
-  private isSessionConfigStartError(error: unknown): boolean {
-    if (!(error instanceof SokamiError)) return false;
-    return (
-      error.code === TurnErrorCode.modelUnavailable ||
-      error.code === TurnErrorCode.protocolUnsupported ||
-      error.code === TurnErrorCode.reasoningUnsupported ||
-      error.code === TurnErrorCode.executorUnavailable ||
-      error.code === SessionErrorCode.notFound
-    );
   }
 
   private advanceQueuedTurnIfIdle(
@@ -2653,7 +2646,8 @@ export class SessionService extends Service {
           );
           // After the commit, a notification error must not cause a second completion.
           delete record.pendingSave;
-          if (status !== "completed" && store.pauseQueue(sessionId)) {
+          const interruptedDuringFinalize = record.interruptReason !== undefined;
+          if ((status !== "completed" || interruptedDuringFinalize) && store.pauseQueue(sessionId)) {
             rpc.notify("session/queueUpdated", { sessionId, messages: store.listQueue(sessionId) });
           }
           if (this.activeExternalTurns.get(sessionId) === record) {
@@ -2672,7 +2666,7 @@ export class SessionService extends Service {
             summary: endWritten.summary,
             hasQueuedMessages,
           });
-          if (status === "completed" && hasQueuedMessages) {
+          if (status === "completed" && !interruptedDuringFinalize && hasQueuedMessages) {
             this.advanceQueuedTurnIfIdle(sessionId);
           }
         };
@@ -2849,7 +2843,11 @@ export class SessionService extends Service {
         started = true;
         return nextTurnId;
       } catch (error) {
-        if (this.isSessionConfigStartError(error)) skipAutoAdvance = true;
+        // Pre-turn failures consistently pause any queued follow-ups instead of auto-advancing out of order.
+        skipAutoAdvance = true;
+        if (this.parts.store.pauseQueue(sessionId)) {
+          this.parts.rpc.notify("session/queueUpdated", { sessionId, messages: this.parts.store.listQueue(sessionId) });
+        }
         throw error;
       }
     })();
@@ -3495,7 +3493,11 @@ export class SessionService extends Service {
         stop: async () => {
           if (this.inflightCompactions.get(sessionId) !== entry) return false;
           entry.controller.abort();
-          await entry.promise;
+          try {
+            await entry.promise;
+          } catch (error) {
+            if (!entry.controller.signal.aborted) throw error;
+          }
           return true;
         },
       });

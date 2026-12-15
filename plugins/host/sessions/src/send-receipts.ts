@@ -18,7 +18,6 @@ const RECEIPT_PRUNE_INTERVAL = 200;
 
 /** Only a digest and the original identities survive delivery. Never copy user content to a receipt. */
 export function createSendReceipts(storage: StorageService) {
-  storage.prepare("UPDATE sessions_send_receipt SET status='interrupted' WHERE status='pending'").run();
   const find = storage.prepare("SELECT * FROM sessions_send_receipt WHERE operation_id=?");
   const reserve = storage.prepare(
     "INSERT INTO sessions_send_receipt(operation_id,origin,digest,session_id,status,created_at) VALUES(?,?,?,?,'pending',?)",
@@ -41,7 +40,10 @@ export function createSendReceipts(storage: StorageService) {
     pruneOlder.run(nowMs - RECEIPT_TTL_MS);
     pruneExcess.run(RECEIPT_MAX_ROWS);
   };
+  // Prune old settled rows BEFORE marking crashed in-flight `pending` rows as `interrupted`
+  // so newly recovered interrupted receipts always remain readable after restart.
   prune();
+  storage.prepare("UPDATE sessions_send_receipt SET status='interrupted' WHERE status='pending'").run();
   const active = new Map<string, { digest: string; promise: Promise<Stored> }>();
 
   function read(operationId: string, origin: Origin, digest?: string): Stored | null {

@@ -54,6 +54,9 @@ export function planFork(
   if (cut === "after") return completedSeq === undefined ? "not_ended" : { throughSeq: completedSeq };
   if (itemId !== undefined && firstUserMsg === undefined) return "not_found";
   if (firstUserMsg?.body.delivery === "steer") {
+    if (maxCompactedFirstKeptSeq > 0 && firstUserMsg.seq < maxCompactedFirstKeptSeq) {
+      return "not_forkable";
+    }
     // Session mentions and hook context directly preceding a steer belong to the replaced message.
     let end = activeEvents.indexOf(firstUserMsg);
     while (end > 0 && activeEvents[end - 1]?.type === "context.message" && activeEvents[end - 1]?.turnId === turnId)
@@ -103,6 +106,10 @@ export function findLatestBalancedPrefixSeq(
   let currentOpenTurnId: TurnId | null = null;
   let pendingCallIds = new Set<string>();
   const activeCallIds = new Set<string>();
+  const openExecutorMessages = new Set<string>();
+  const openExecutorActivities = new Set<string>();
+  const isBalanced = (): boolean =>
+    pendingCallIds.size === 0 && openExecutorMessages.size === 0 && openExecutorActivities.size === 0;
 
   for (const event of activeEvents) {
     if (event.turnId !== null && supersededTurns.has(event.turnId)) {
@@ -117,7 +124,31 @@ export function findLatestBalancedPrefixSeq(
     }
     if (event.type === "turn.completed") {
       if (currentOpenTurnId === event.turnId) currentOpenTurnId = null;
-      if (pendingCallIds.size === 0) {
+      if (isBalanced()) {
+        lastBalancedSeq = event.seq;
+        lastBalancedOpenTurnId = currentOpenTurnId;
+      }
+      continue;
+    }
+    if (event.type === "executor.message_started") {
+      openExecutorMessages.add(event.body.itemId);
+      continue;
+    }
+    if (event.type === "executor.message") {
+      openExecutorMessages.delete(event.body.itemId);
+      if (isBalanced()) {
+        lastBalancedSeq = event.seq;
+        lastBalancedOpenTurnId = currentOpenTurnId;
+      }
+      continue;
+    }
+    if (event.type === "executor.activity_started") {
+      openExecutorActivities.add(event.body.itemId);
+      continue;
+    }
+    if (event.type === "executor.activity_ended") {
+      openExecutorActivities.delete(event.body.itemId);
+      if (isBalanced()) {
         lastBalancedSeq = event.seq;
         lastBalancedOpenTurnId = currentOpenTurnId;
       }
@@ -133,7 +164,7 @@ export function findLatestBalancedPrefixSeq(
           }
         }
       }
-      if (pendingCallIds.size === 0) {
+      if (isBalanced()) {
         lastBalancedSeq = event.seq;
         lastBalancedOpenTurnId = currentOpenTurnId;
       }
@@ -143,14 +174,14 @@ export function findLatestBalancedPrefixSeq(
       if (activeCallIds.has(event.body.callId)) {
         pendingCallIds.delete(event.body.callId);
       }
-      if (pendingCallIds.size === 0) {
+      if (isBalanced()) {
         lastBalancedSeq = event.seq;
         lastBalancedOpenTurnId = currentOpenTurnId;
       }
       continue;
     }
     if (event.type === "plan.adopted") {
-      if (pendingCallIds.size === 0) {
+      if (isBalanced()) {
         if (event.body.clearContext) activeCallIds.clear();
         lastBalancedSeq = event.seq;
         lastBalancedOpenTurnId = currentOpenTurnId;
@@ -160,12 +191,14 @@ export function findLatestBalancedPrefixSeq(
     if (event.type === "compaction.completed" && event.body.status === "completed") {
       pendingCallIds.clear();
       activeCallIds.clear();
+      openExecutorMessages.clear();
+      openExecutorActivities.clear();
       lastBalancedSeq = event.seq;
       lastBalancedOpenTurnId = currentOpenTurnId;
       continue;
     }
     if (
-      pendingCallIds.size === 0 &&
+      isBalanced() &&
       (event.type === "session.created" ||
         event.type === "system.snapshot" ||
         event.type === "tools.declared" ||

@@ -978,6 +978,7 @@ export type TurnErrorCode = (typeof TurnErrorCode)[keyof typeof TurnErrorCode];
 /** `code` values of the `SokamiError` about queued messages. */
 export const QueueErrorCode = {
   notFound: "queue.not_found",
+  limitExceeded: "queue.limit_exceeded",
 } as const;
 export type QueueErrorCode = (typeof QueueErrorCode)[keyof typeof QueueErrorCode];
 

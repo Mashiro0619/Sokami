@@ -933,6 +933,12 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
     },
     enqueueMessage(sessionId, input) {
       return storage.transaction(() => {
+        const currentCount = selectAllQueue.all(sessionId).length;
+        if (currentCount >= 64) {
+          throw new SokamiError(QueueErrorCode.limitExceeded, "session message queue limit (64) exceeded", {
+            details: { sessionId, limit: 64 },
+          });
+        }
         const maxRow = selectMaxPos.get(sessionId, input.mode) as { max_pos?: unknown } | undefined;
         const position = (typeof maxRow?.max_pos === "number" ? maxRow.max_pos : -1) + 1;
         const id = newId("que", input.now);

@@ -65,6 +65,8 @@ function byStatus(status: number): ClassifiedCode | undefined {
   if (status === 401 || status === 403) return ModelErrorCode.unauthorized;
   if (status === 404) return ModelErrorCode.notFound;
   if (status === 402) return ModelErrorCode.quotaExceeded;
+  if (status === 408) return ModelErrorCode.timeout;
+  if (status === 409) return ModelErrorCode.serverError;
   if (status === 429) return ModelErrorCode.rateLimited;
   if (status === 400 || status === 413 || status === 422) return ModelErrorCode.invalidRequest;
   if (status >= 500) return ModelErrorCode.serverError;

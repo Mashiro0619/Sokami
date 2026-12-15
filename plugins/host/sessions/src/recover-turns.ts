@@ -54,6 +54,10 @@ export function recoverTurns(store: SessionStore, now: () => number): number {
     const resolvedCallKeys = new Set<string>();
     const proposedPlans = new Map<string, EventOf<"plan.proposed">>();
     const resolvedPlanIds = new Set<string>();
+    const pendingApprovals = new Map<string, EventOf<"approval.requested">>();
+    const resolvedApprovalIds = new Set<string>();
+    const pendingClarifications = new Map<string, EventOf<"clarification.requested">>();
+    const resolvedClarificationIds = new Set<string>();
     const startedExecutorMsgs = new Map<ItemId, EventOf<"executor.message_started">>();
     const completedExecutorMsgs = new Set<ItemId>();
     const startedExecutorActivities = new Map<ItemId, EventOf<"executor.activity_started">>();
@@ -75,6 +79,14 @@ export function recoverTurns(store: SessionStore, now: () => number): number {
         proposedPlans.set(event.body.planId, event);
       } else if (event.type === "plan.resolved") {
         resolvedPlanIds.add(event.body.planId);
+      } else if (event.type === "approval.requested") {
+        pendingApprovals.set(event.body.approvalId, event);
+      } else if (event.type === "approval.resolved") {
+        resolvedApprovalIds.add(event.body.approvalId);
+      } else if (event.type === "clarification.requested") {
+        pendingClarifications.set(event.body.clarificationId, event);
+      } else if (event.type === "clarification.resolved") {
+        resolvedClarificationIds.add(event.body.clarificationId);
       } else if (event.type === "executor.message_started") {
         startedExecutorMsgs.set(event.body.itemId, event);
       } else if (event.type === "executor.message") {
@@ -168,7 +180,32 @@ export function recoverTurns(store: SessionStore, now: () => number): number {
         }
       }
 
-      // 3. Close any dangling plan proposals.
+      // 3. Close any dangling approvals, clarifications, and plan proposals.
+      for (const [approvalId, req] of pendingApprovals) {
+        if (resolvedApprovalIds.has(approvalId)) continue;
+        append({
+          type: "approval.resolved",
+          turnId: turn.id,
+          body: {
+            approvalId: req.body.approvalId,
+            decision: "cancelled",
+            reason: "host_restarted",
+          },
+        });
+      }
+      for (const [clarificationId, req] of pendingClarifications) {
+        if (resolvedClarificationIds.has(clarificationId)) continue;
+        append({
+          type: "clarification.resolved",
+          turnId: turn.id,
+          body: {
+            clarificationId: req.body.clarificationId,
+            cancelled: true,
+            skippedAll: true,
+            answerCount: 0,
+          },
+        });
+      }
       for (const [planId, proposal] of proposedPlans) {
         if (resolvedPlanIds.has(planId)) continue;
         append({
