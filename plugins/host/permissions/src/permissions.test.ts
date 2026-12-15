@@ -25,12 +25,13 @@ import type { AssistantOutput, Model, ModelProvider, ModelStreamEvent } from "@s
 import * as storagePlugin from "@sokami/host-storage";
 import * as toolsPlugin from "@sokami/host-tools";
 import { askUserArgsSchema, createAskUserTool } from "./ask-user.ts";
-import { analyzeCommand, extractCommandPathArgs, isBannedPrefix } from "./command-parser.ts";
+import { analyzeCommand, extractCommandPathArgs, isBannedPrefix, unescapeCommandForShell } from "./command-parser.ts";
 import {
   createGuardianReviewer,
   evaluateGuardianMatrix,
   hasDuplicateJsonKeys,
   parseGuardianResponse,
+  trimGuardianHistory,
 } from "./guardian.ts";
 import { initial } from "./migrations/0001-initial.ts";
 import { createProposePlanTool } from "./plan.ts";
@@ -69,7 +70,8 @@ test("command parser: safe read-only PowerShell & Bash commands pass cleanly wit
     ["git log -n 5 | head -n 3", "bash"],
     ["ls -la && pwd", "bash"],
     ["cat README.md | wc -l", "bash"],
-    ["grep -rn hello src | sort | uniq", "bash"],
+    ["grep -n hello src/index.ts | sort | uniq", "bash"],
+    ["grep -L secret src/index.ts", "bash"],
     ["date +%Y-%m-%d", "bash"],
   ];
 
@@ -482,7 +484,12 @@ class FakePlatform extends Service {
   }
 }
 
-async function mountTestEnv(t: test.TestContext) {
+async function mountTestEnv(
+  t: test.TestContext,
+  options?: {
+    models?: ReturnType<ConstructorParameters<typeof PermissionService>[1]["getModels"]>;
+  },
+) {
   const dir = mkdtempSync(join(tmpdir(), "sokami-perm-test-"));
   const workspaceDir = join(dir, "workspace");
   const dataDir = join(dir, "data");
@@ -526,7 +533,7 @@ async function mountTestEnv(t: test.TestContext) {
         settingsMap.set(key, val);
       },
     },
-    getModels: () => undefined,
+    getModels: () => options?.models,
     getSessions: () => ({
       getSummary: (sid) =>
         knownSessions.has(sid)
@@ -574,6 +581,7 @@ async function mountTestEnv(t: test.TestContext) {
     dataDir,
     ctx,
     service,
+    settingsMap,
     notifications,
     contextMessages,
     adoptedPlans,
@@ -2627,5 +2635,513 @@ test("F-P0-04: PermissionService denies fullscreen desktop_screenshot in plan mo
     assert.equal(first.riskLevel, "high");
     env.service.respondApproval({ approvalId: first.id, decision: "deny" });
     assert.equal((await pendingPromise).decision, "deny");
+  }
+});
+
+test("F-P1-25: rg/grep read-only analysis blocks ignore/symlink/recursive bypasses without falsely blocking grep -L or -- patterns", async (t) => {
+  const blocked: Array<[string, "bash" | "powershell"]> = [
+    ['rg -uuu -L "" .', "bash"],
+    ["rg -u secret .", "bash"],
+    ["rg -uu secret .", "bash"],
+    ["rg -nL secret .", "bash"],
+    ["rg -ru secret .", "bash"],
+    ["rg --no-ignore secret .", "bash"],
+    ["rg --no-ignore-vcs secret .", "bash"],
+    ["rg --unrestricted secret .", "bash"],
+    ["rg --follow secret .", "bash"],
+    ["rg --hidden secret .", "bash"],
+    ["rg -. secret .", "bash"],
+    ['grep -R "" .', "bash"],
+    ["grep -r secret src", "bash"],
+    ["grep -rn hello src", "bash"],
+    ["grep -iR secret .", "bash"],
+    ["grep --recursive secret src", "bash"],
+    ["grep --dereference-recursive secret src", "bash"],
+    ["grep -d recurse secret src", "bash"],
+    ["grep --directories=recurse secret src", "bash"],
+    ["egrep -r secret src", "bash"],
+    ["fgrep -R secret src", "bash"],
+  ];
+  for (const [cmd, shell] of blocked) {
+    const a = await analyzeCommand(cmd, shell);
+    assert.equal(a.allSafeReadOnly, false, `expected allSafeReadOnly=false: ${cmd}`);
+    assert.equal(a.suggestedPrefix, null, `expected suggestedPrefix=null: ${cmd}`);
+  }
+
+  // Positive non-regression: `grep -L` (`--files-without-match`), `-e` patterns containing `u`/`r`, and `--` stop-flags stay safe.
+  const allowed: Array<[string, "bash" | "powershell"]> = [
+    ["grep -L secret src/index.ts", "bash"],
+    ["grep -n hello src/index.ts", "bash"],
+    ["grep -eregex src/index.ts", "bash"],
+    ["grep -- -R src/index.ts", "bash"],
+    ["rg -euser src", "bash"],
+    ["rg -e -u src", "bash"],
+    ["rg -- -u src", "bash"],
+    ["rg -n TODO src", "powershell"],
+  ];
+  for (const [cmd, shell] of allowed) {
+    const a = await analyzeCommand(cmd, shell);
+    assert.equal(a.allSafeReadOnly, true, `expected allSafeReadOnly=true: ${cmd}`);
+  }
+
+  const env = await mountTestEnv(t);
+  const sessionId = newId("ses");
+  env.knownSessions.add(sessionId);
+  env.service.setMode("plan", sessionId);
+  const guard = env.service.createGuard();
+  for (const cmd of ['rg -uuu -L "" .', 'grep -R "" .']) {
+    const res = await guard({
+      tool: { name: "shell", description: "shell", category: "execute" } as never,
+      args: { command: cmd, shell: "bash" },
+      target: { kind: "shell_command", command: cmd, shell: "bash", summary: cmd, paths: [env.workspaceDir] } as never,
+      ctx: {
+        sessionId,
+        turnId: newId("trn"),
+        projectId: null,
+        cwd: env.workspaceDir,
+        workspaceRoot: env.workspaceDir,
+        sokamiDataRoot: env.dataDir,
+        signal: new AbortController().signal,
+      } as never,
+    });
+    assert.equal(res.decision, "deny", `plan mode must deny ${cmd}`);
+  }
+});
+
+test("F-P1-26: shell-specific unescaping & deny-only nested recursion preserve PowerShell/CMD backslashes and block obfuscated deny bypasses", async (t) => {
+  // Red line #6: PowerShell and CMD MUST preserve `\` so `C:\` root-deletion danger stays `critical`!
+  assert.equal(
+    unescapeCommandForShell("Remove-Item -Recurse -Force C:\\", "powershell"),
+    "Remove-Item -Recurse -Force C:\\",
+  );
+  assert.equal(
+    unescapeCommandForShell("Remove-`Item -Re`curse -For`ce C:\\", "powershell"),
+    "Remove-Item -Recurse -Force C:\\",
+  );
+  assert.equal(unescapeCommandForShell("d^el /f C:\\foo", "cmd"), "del /f C:\\foo");
+  assert.equal(unescapeCommandForShell("r\\m -rf /tmp/x", "bash"), "rm -rf /tmp/x");
+  assert.equal(unescapeCommandForShell("echo 'r\\m' && r\\m -rf /", "bash"), "echo 'r\\m' && rm -rf /");
+
+  // Obfuscated danger detection across Bash, PowerShell, and CMD:
+  const psRoot = await analyzeCommand("Remove-Item -Recurse -Force C:\\", "powershell");
+  assert.equal(psRoot.danger.dangerous, true);
+  assert.equal(psRoot.danger.severity, "critical");
+
+  const psBacktickRoot = await analyzeCommand("Remove-`Item -Re`curse -For`ce C:\\", "powershell");
+  assert.equal(psBacktickRoot.danger.dangerous, true);
+  assert.equal(psBacktickRoot.danger.severity, "critical");
+
+  const bashEscapedRoot = await analyzeCommand("r\\m -rf /", "bash");
+  assert.equal(bashEscapedRoot.danger.dangerous, true);
+  assert.equal(bashEscapedRoot.danger.severity, "critical");
+
+  const bashNestedEscaped = await analyzeCommand("bash -c 'r\\m -rf /'", "bash");
+  assert.equal(bashNestedEscaped.danger.dangerous, true);
+  assert.equal(bashNestedEscaped.danger.severity, "critical");
+
+  const cmdCaret = await analyzeCommand("d^el /f C:\\foo", "cmd");
+  assert.equal(cmdCaret.danger.dangerous, true);
+
+  for (const cmd of [
+    "$(rm -rf /tmp/x)",
+    "(rm -rf /tmp/x)",
+    "FOO=1 rm -rf /tmp/x",
+    "r\\m -rf /tmp/x",
+    'bash -c "rm -rf /tmp/x"',
+  ]) {
+    const a = await analyzeCommand(cmd, "bash");
+    assert.equal(a.danger.dangerous, true, `expected dangerous=true for ${cmd}`);
+  }
+
+  // Deny rules MUST catch all 5 SEC-11 forms + PowerShell/CMD nested forms, while NEVER propagating `allow`!
+  const env = await mountTestEnv(t);
+  const sessionId = newId("ses");
+  env.knownSessions.add(sessionId);
+  env.service.setMode("workspace_auto", sessionId);
+  env.service.addRule({
+    scope: "global",
+    projectId: null,
+    toolName: "shell",
+    pattern: { kind: "command_prefix", tokens: ["rm"] },
+    decision: "deny",
+    note: "deny rm",
+  });
+  env.service.addRule({
+    scope: "global",
+    projectId: null,
+    toolName: "shell",
+    pattern: { kind: "command_prefix", tokens: ["del"] },
+    decision: "deny",
+    note: "deny del",
+  });
+  env.service.addRule({
+    scope: "global",
+    projectId: null,
+    toolName: "shell",
+    pattern: { kind: "command_prefix", tokens: ["remove-item"] },
+    decision: "deny",
+    note: "deny remove-item",
+  });
+  env.service.addRule({
+    scope: "global",
+    projectId: null,
+    toolName: "shell",
+    pattern: { kind: "command_prefix", tokens: ["pnpm", "test"] },
+    decision: "allow",
+    note: "allow pnpm test",
+  });
+
+  const guard = env.service.createGuard();
+  const runShellGuard = (command: string, shell: "bash" | "powershell" | "pwsh" | "cmd") =>
+    guard({
+      tool: { name: "shell", description: "shell", category: "execute" } as never,
+      args: { command, shell },
+      target: { kind: "shell_command", command, shell, summary: command, paths: [env.workspaceDir] } as never,
+      ctx: {
+        sessionId,
+        turnId: newId("trn"),
+        projectId: null,
+        cwd: env.workspaceDir,
+        workspaceRoot: env.workspaceDir,
+        sokamiDataRoot: env.dataDir,
+        signal: new AbortController().signal,
+      } as never,
+    });
+
+  for (const [cmd, shell] of [
+    ["$(rm -rf /tmp/x)", "bash"],
+    ["(rm -rf /tmp/x)", "bash"],
+    ["FOO=1 rm -rf /tmp/x", "bash"],
+    ["r\\m -rf /tmp/x", "bash"],
+    ['bash -c "rm -rf /tmp/x"', "bash"],
+    ["bash -c 'r\\m -rf /tmp/x'", "bash"],
+    ["Remove-`Item -Recurse -Force C:\\", "powershell"],
+    ['pwsh -Command "Remove-Item -Recurse -Force C:\\\\"', "pwsh"],
+    ["d^el /f C:\\foo", "cmd"],
+    ['cmd /c "d^el /f C:\\foo"', "cmd"],
+  ] as const) {
+    const res = await runShellGuard(cmd, shell);
+    assert.equal(res.decision, "deny", `deny rule must block [${shell}] ${cmd}`);
+  }
+
+  // Deny-only recursion: `allow ["pnpm", "test"]` MUST NEVER auto-allow `bash -c "pnpm test"` or `pwsh -Command "pnpm test"`!
+  for (const [cmd, shell] of [
+    ['bash -c "pnpm test"', "bash"],
+    ['pwsh -Command "pnpm test"', "pwsh"],
+  ] as const) {
+    const pendingPromise = runShellGuard(cmd, shell);
+    await new Promise((r) => setTimeout(r, 25));
+    const approvals = env.service.listPending(sessionId).approvals;
+    assert.equal(approvals.length, 1, `allow rule must NOT propagate into nested shell: ${cmd}`);
+    const first = approvals[0];
+    assert.ok(first !== undefined);
+    env.service.respondApproval({ approvalId: first.id, decision: "deny" });
+    assert.equal((await pendingPromise).decision, "deny");
+  }
+});
+
+test("F-P1-21: saved command_prefix and workspace session allow keys never auto-allow shell commands outside workspace cwd", async (t) => {
+  const env = await mountTestEnv(t);
+  const outsideA = mkdtempSync(join(tmpdir(), "sokami-outside-a-"));
+  const outsideB = mkdtempSync(join(tmpdir(), "sokami-outside-b-"));
+  t.after(() => {
+    rmSync(outsideA, { recursive: true, force: true });
+    rmSync(outsideB, { recursive: true, force: true });
+  });
+
+  const sessionId = newId("ses");
+  env.knownSessions.add(sessionId);
+  env.service.setMode("workspace_auto", sessionId);
+  env.service.addRule({
+    scope: "global",
+    projectId: null,
+    toolName: "shell",
+    pattern: { kind: "command_prefix", tokens: ["pnpm", "test"] },
+    decision: "allow",
+    note: "allow pnpm test inside workspace",
+  });
+
+  const guard = env.service.createGuard();
+  const callShell = (cwd: string) =>
+    guard({
+      tool: { name: "shell", description: "shell", category: "execute" } as never,
+      args: { command: "pnpm test", shell: "powershell", cwd },
+      target: {
+        kind: "shell_command",
+        command: "pnpm test",
+        shell: "powershell",
+        summary: "pnpm test",
+        paths: [cwd],
+      } as never,
+      ctx: {
+        sessionId,
+        turnId: newId("trn"),
+        projectId: null,
+        cwd: env.workspaceDir,
+        workspaceRoot: env.workspaceDir,
+        sokamiDataRoot: env.dataDir,
+        signal: new AbortController().signal,
+      } as never,
+    });
+
+  // Inside workspace -> saved prefix rule auto-allows.
+  assert.equal((await callShell(env.workspaceDir)).decision, "allow");
+
+  // Outside workspace (`outsideA`) -> MUST NOT auto-allow despite saved prefix rule!
+  const pendingA = callShell(outsideA);
+  await new Promise((r) => setTimeout(r, 25));
+  const listA = env.service.listPending(sessionId).approvals;
+  assert.equal(listA.length, 1);
+  const firstA = listA[0];
+  assert.ok(firstA !== undefined);
+  assert.equal(firstA.canAlwaysAllow, false);
+  assert.equal(firstA.riskLevel, "high");
+  // Approve `allow_session` for `outsideA` ONLY.
+  env.service.respondApproval({ approvalId: firstA.id, decision: "allow_session" });
+  assert.equal((await pendingA).decision, "allow");
+
+  // Re-running the exact same command in `outsideA` honors that outside-scoped session grant...
+  assert.equal((await callShell(outsideA)).decision, "allow");
+
+  // ...while running the same command in a DIFFERENT outside dir `outsideB` STILL requires approval!
+  const pendingB = callShell(outsideB);
+  await new Promise((r) => setTimeout(r, 25));
+  const listB = env.service.listPending(sessionId).approvals;
+  assert.equal(listB.length, 1);
+  const firstB = listB[0];
+  assert.ok(firstB !== undefined);
+  env.service.respondApproval({ approvalId: firstB.id, decision: "deny" });
+  assert.equal((await pendingB).decision, "deny");
+});
+
+test("F-P1-23 & F-P1-24: Guardian manual-denial circuit breaker trips after 3 policy escalations, preserves even-pair history, and forwards redacted write/MCP previews", async (t) => {
+  // 1. Even-pair history trimming preserves initial (user, assistant) pair + last 9 pairs with strict alternation.
+  const longHistory = Array.from({ length: 44 }, (_, idx) =>
+    idx % 2 === 0
+      ? { role: "user" as const, text: idx === 0 ? "INITIAL_USER_CONSTRAINT" : `msg_${idx}` }
+      : {
+          role: "assistant" as const,
+          output: { blocks: [{ type: "text" as const, text: `reply_${idx}` }], outcome: "completed" as const },
+          source: { providerId: newId("mpr"), modelId: "m" },
+        },
+  );
+  const trimmed = trimGuardianHistory(longHistory);
+  assert.equal(trimmed.length, 20);
+  assert.equal(trimmed[0]?.role, "user");
+  assert.equal(trimmed[0]?.role === "user" ? trimmed[0].text : "", "INITIAL_USER_CONSTRAINT");
+  assert.equal(trimmed[trimmed.length - 1]?.role, "assistant");
+  for (let i = 0; i < trimmed.length; i += 1) {
+    assert.equal(trimmed[i]?.role, i % 2 === 0 ? "user" : "assistant");
+  }
+
+  // 2. End-to-end PermissionService auto_review:
+  //    - Guardian receives redacted write content_preview (<=4 KiB) & MCP tool_arguments (<=2 KiB).
+  //    - 3 consecutive manual denials after policy_escalation trip the Guardian circuit breaker on the 4th call!
+  const capturedPrompts: string[] = [];
+  let modelCallCount = 0;
+  const modelId = newId("mdl");
+  const providerId = newId("mpr");
+  const model: Model = {
+    id: modelId,
+    providerId,
+    modelId: "guardian-test",
+    name: "Guardian Test",
+    protocol: "openai-completions",
+    protocols: null,
+    baseUrl: null,
+    fullUrl: false,
+    contextWindow: 128_000,
+    maxOutputTokens: 2048,
+    reasoningLevels: [],
+    reasoningOffParam: null,
+    input: ["text"],
+    compat: null,
+    authMode: null,
+    cacheRetention: null,
+    revision: "1",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const provider: ModelProvider = {
+    id: providerId,
+    name: "Test Provider",
+    protocol: "openai-completions",
+    baseUrl: "https://api.example.com/v1",
+    fullUrl: false,
+    apiKey: { set: true, hint: "1234", envVar: null, envSet: false, unreadable: false },
+    authMode: "bearer",
+    cacheRetention: "short",
+    headers: {},
+    compat: null,
+    proxy: { mode: "inherit" },
+    models: [model],
+    revision: "1",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  const env = await mountTestEnv(t, {
+    models: {
+      getModel: (id: ModelId) => (id === modelId ? model : undefined),
+      getProvider: (id) => (id === providerId ? provider : undefined),
+      resolveProtocols: () => ({ supported: ["openai-completions"], defaultProtocol: "openai-completions" }),
+      stream: async function* (req): AsyncIterable<ModelStreamEvent> {
+        modelCallCount += 1;
+        const lastMsg = req.messages[req.messages.length - 1];
+        if (lastMsg?.role === "user") capturedPrompts.push(lastMsg.text);
+        const output: AssistantOutput = {
+          blocks: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                risk_level: "high",
+                user_authorization: "low",
+                outcome: "deny",
+                rationale: "Unrequested sensitive write",
+              }),
+            },
+          ],
+          outcome: "completed",
+        };
+        yield { type: "end", output };
+      },
+    },
+  });
+
+  const outsideDir = mkdtempSync(join(tmpdir(), "sokami-guardian-preview-"));
+  t.after(() => rmSync(outsideDir, { recursive: true, force: true }));
+  const outsideFile = join(outsideDir, "note.txt");
+
+  const sessionId = newId("ses");
+  env.knownSessions.add(sessionId);
+  env.service.setMode("auto_review", sessionId);
+  env.settingsMap.set("permissions.guardianModel", modelId);
+  const guard = env.service.createGuard();
+  const turnId = newId("trn");
+
+  // Call 1: File write outside workspace -> Guardian receives redacted content_preview (<=4 KiB), escalates to manual (`policy_escalation`), user denies (#1).
+  const longContent = `SECRET=sk-proj-1234567890abcdef1234567890\n${"X".repeat(6000)}`;
+  const p1 = guard({
+    tool: { name: "write", description: "write", category: "write" } as never,
+    args: { path: outsideFile, content: longContent },
+    target: { kind: "write_file", summary: `write ${outsideFile}`, paths: [outsideFile] } as never,
+    ctx: {
+      sessionId,
+      turnId,
+      projectId: null,
+      cwd: env.workspaceDir,
+      workspaceRoot: env.workspaceDir,
+      sokamiDataRoot: env.dataDir,
+      signal: new AbortController().signal,
+    } as never,
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  const a1 = env.service.listPending(sessionId).approvals[0];
+  assert.ok(a1 !== undefined);
+  assert.equal(a1.guardian?.fallbackToManual, true);
+  assert.equal(a1.guardian?.fallbackReason, "policy_escalation");
+  assert.ok(capturedPrompts[0]?.includes("content_preview"));
+  assert.equal(capturedPrompts[0]?.includes("sk-proj-1234567890abcdef1234567890"), false, "secret must be redacted");
+  assert.ok((capturedPrompts[0]?.length ?? 0) < 5500, "write preview must be bounded around 4 KiB");
+  env.service.respondApproval({ approvalId: a1.id, decision: "deny" });
+  assert.equal((await p1).decision, "deny");
+
+  // Call 2: MCP tool -> Guardian receives redacted tool_arguments (<=2 KiB), user denies (#2).
+  const p2 = guard({
+    tool: { name: "mcp__srv__run", description: "mcp", category: "write" } as never,
+    args: { query: "DROP TABLE users", token: "ghp_1234567890abcdefghijklmnopqrstuvwxyz", pad: "Z".repeat(4000) },
+    target: { kind: "mcp_tool", mcpServer: "srv", summary: "mcp run" } as never,
+    ctx: {
+      sessionId,
+      turnId,
+      projectId: null,
+      cwd: env.workspaceDir,
+      workspaceRoot: env.workspaceDir,
+      sokamiDataRoot: env.dataDir,
+      signal: new AbortController().signal,
+    } as never,
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  const a2 = env.service.listPending(sessionId).approvals[0];
+  assert.ok(a2 !== undefined);
+  assert.ok(capturedPrompts[1]?.includes("tool_arguments"));
+  assert.ok(capturedPrompts[1]?.includes("DROP TABLE users"));
+  assert.equal(capturedPrompts[1]?.includes("ghp_1234567890abcdefghijklmnopqrstuvwxyz"), false);
+  assert.ok((capturedPrompts[1]?.length ?? 0) < 3500, "MCP args preview must be bounded around 2 KiB");
+  env.service.respondApproval({ approvalId: a2.id, decision: "deny" });
+  assert.equal((await p2).decision, "deny");
+
+  // Call 3: User denies (#3) -> circuit breaker hits CONSECUTIVE_DENY_LIMIT = 3!
+  const p3 = guard({
+    tool: { name: "mcp__srv__run", description: "mcp", category: "write" } as never,
+    args: { query: "DELETE FROM items" },
+    target: { kind: "mcp_tool", mcpServer: "srv", summary: "mcp delete" } as never,
+    ctx: {
+      sessionId,
+      turnId,
+      projectId: null,
+      cwd: env.workspaceDir,
+      workspaceRoot: env.workspaceDir,
+      sokamiDataRoot: env.dataDir,
+      signal: new AbortController().signal,
+    } as never,
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  const a3 = env.service.listPending(sessionId).approvals[0];
+  assert.ok(a3 !== undefined);
+  env.service.respondApproval({ approvalId: a3.id, decision: "deny" });
+  assert.equal((await p3).decision, "deny");
+
+  // Call 4: MUST be hard-denied immediately by circuit breaker WITHOUT hitting the Guardian model or opening a prompt!
+  const callsBeforeTrip = modelCallCount;
+  const r4 = await guard({
+    tool: { name: "mcp__srv__run", description: "mcp", category: "write" } as never,
+    args: { query: "TRUNCATE logs" },
+    target: { kind: "mcp_tool", mcpServer: "srv", summary: "mcp truncate" } as never,
+    ctx: {
+      sessionId,
+      turnId,
+      projectId: null,
+      cwd: env.workspaceDir,
+      workspaceRoot: env.workspaceDir,
+      sokamiDataRoot: env.dataDir,
+      signal: new AbortController().signal,
+    } as never,
+  });
+  assert.equal(r4.decision, "deny");
+  assert.equal(modelCallCount, callsBeforeTrip, "circuit breaker must short-circuit without calling Guardian model");
+  assert.equal(env.service.listPending(sessionId).approvals.length, 0);
+  const guardianDetails = (r4.details as { guardian?: { circuitTripped?: boolean } } | undefined)?.guardian;
+  assert.equal(guardianDetails?.circuitTripped, true);
+
+  // 3. Contrast: when reviewer is unavailable (`fallbackReason: "reviewer_unavailable"`), manual denials MUST NOT trip policy circuit breaker!
+  const missingModelId = newId("mdl");
+  const unavailSession = newId("ses");
+  env.knownSessions.add(unavailSession);
+  env.service.setMode("auto_review", unavailSession);
+  env.settingsMap.set("permissions.guardianModel", missingModelId);
+  const unavailTurn = newId("trn");
+  for (let i = 0; i < 4; i += 1) {
+    const p = guard({
+      tool: { name: "mcp__srv__run", description: "mcp", category: "write" } as never,
+      args: { query: `select ${i}` },
+      target: { kind: "mcp_tool", mcpServer: "srv", summary: `mcp ${i}` } as never,
+      ctx: {
+        sessionId: unavailSession,
+        turnId: unavailTurn,
+        projectId: null,
+        cwd: env.workspaceDir,
+        workspaceRoot: env.workspaceDir,
+        sokamiDataRoot: env.dataDir,
+        signal: new AbortController().signal,
+      } as never,
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    const pending = env.service.listPending(unavailSession).approvals[0];
+    assert.ok(pending !== undefined, `attempt ${i} should still open manual approval, never trip circuit breaker`);
+    assert.equal(pending.guardian?.fallbackToManual, true);
+    assert.equal(pending.guardian?.fallbackReason, "reviewer_unavailable");
+    env.service.respondApproval({ approvalId: pending.id, decision: "deny" });
+    assert.equal((await p).decision, "deny");
   }
 });

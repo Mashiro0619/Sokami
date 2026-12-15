@@ -6,7 +6,15 @@ import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import { isId, newId, type PermissionRuleId, type ProjectId, type SessionId, SokamiError } from "@sokami/contracts";
 import type { StorageService } from "@sokami/host-storage";
 import { z } from "zod";
-import { isBannedPrefix, normalizeCommandToken, type ParsedCommandSegment } from "./command-parser.ts";
+import {
+  decodeNestedShellPayload,
+  extractNestedShellPayload,
+  extractOpaqueSubcommands,
+  isBannedPrefix,
+  normalizeCommandToken,
+  type ParsedCommandSegment,
+  type ShellFlavor,
+} from "./command-parser.ts";
 import {
   PERMISSION_MODES,
   PermissionErrorCode,
@@ -118,39 +126,6 @@ function segmentMatchesPrefix(segment: ParsedCommandSegment, prefixTokens: reado
   return tokensMatchPrefix(segment.tokens, segment.executable, prefixTokens);
 }
 
-/** Splits an opaque raw shell command into coarse candidate sub-commands to match explicit user `deny` rules. */
-function tokenizeRawSubcommands(rawCommand: string): Array<{ executable: string; tokens: string[] }> {
-  const parts = rawCommand.split(/(?:&&|\|\||[|;\r\n])+/);
-  const out: Array<{ executable: string; tokens: string[] }> = [];
-  for (const part of parts) {
-    const raw = part.trim().split(/\s+/).filter(Boolean);
-    if (raw.length === 0) continue;
-    // Strip leading invocation operators (`&`, `.`) or wrappers (`sudo`, `env`, `nohup`, `command`).
-    let idx = 0;
-    while (idx < raw.length && (raw[idx] === "&" || raw[idx] === ".")) idx += 1;
-    const slice = raw.slice(idx);
-    if (slice.length === 0) continue;
-    const exe = normalizeCommandToken(slice[0] ?? "");
-    if (exe === "") continue;
-    out.push({ executable: exe, tokens: [exe, ...slice.slice(1)] });
-    // Also inspect unwrapped command after `sudo`/`nohup`/`env`/`time`/`nice`.
-    if (exe === "sudo" || exe === "nohup" || exe === "env" || exe === "time" || exe === "nice" || exe === "command") {
-      let innerIdx = 1;
-      while (
-        innerIdx < slice.length &&
-        ((slice[innerIdx] ?? "").startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(slice[innerIdx] ?? ""))
-      ) {
-        innerIdx += 1;
-      }
-      const innerExe = normalizeCommandToken(slice[innerIdx] ?? "");
-      if (innerExe !== "") {
-        out.push({ executable: innerExe, tokens: [innerExe, ...slice.slice(innerIdx + 1)] });
-      }
-    }
-  }
-  return out;
-}
-
 export type RuleMatchVerdict = "allow" | "deny" | "none";
 
 export interface PermissionStore {
@@ -185,7 +160,7 @@ export interface PermissionStore {
     sessionKey: string,
   ): RuleMatchVerdict;
 
-  matchOpaqueCommandDeny(rawCommand: string, projectId: ProjectId | null): boolean;
+  matchOpaqueCommandDeny(rawCommand: string, projectId: ProjectId | null, shell?: ShellFlavor): boolean;
 
   matchPath(
     toolName: string,
@@ -476,6 +451,19 @@ export function createPermissionStore(storage: StorageService): PermissionStore 
             segAllow = true;
           }
         }
+        // Recursively inspect nested shell invocations (`bash -c`, `pwsh -Command`, `cmd /c`, `-EncodedCommand`)
+        // for DENY rules ONLY — NEVER propagate `allow` from inner payloads!
+        const nested = extractNestedShellPayload(segment.executable, segment.tokens);
+        if (nested !== null) {
+          const decoded = decodeNestedShellPayload(nested);
+          if (
+            decoded !== undefined &&
+            decoded.trim() !== "" &&
+            this.matchOpaqueCommandDeny(decoded, projectId, nested.childShell)
+          ) {
+            return "deny";
+          }
+        }
         if (!segAllow) allAllowed = false;
       }
 
@@ -484,12 +472,12 @@ export function createPermissionStore(storage: StorageService): PermissionStore 
       return "none";
     },
 
-    matchOpaqueCommandDeny(rawCommand, projectId) {
+    matchOpaqueCommandDeny(rawCommand, projectId, shell = "bash") {
       const denyRules = listRules(projectId).filter(
         (r) => r.decision === "deny" && (r.toolName === "shell" || r.toolName === "*"),
       );
       if (denyRules.length === 0) return false;
-      const candidates = tokenizeRawSubcommands(rawCommand);
+      const candidates = extractOpaqueSubcommands(rawCommand, shell);
       for (const rule of denyRules) {
         if (rule.pattern.kind === "tool" && (rule.pattern.toolName === "shell" || rule.pattern.toolName === "*")) {
           return true;

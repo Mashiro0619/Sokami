@@ -16,6 +16,7 @@ import {
   type PermissionRuleId,
   type ProjectId,
   type ResourceId,
+  redactText,
   type SessionId,
   SokamiError,
   type TurnId,
@@ -212,6 +213,7 @@ export interface PermissionSessionsBridge
       cancelled: boolean;
       skippedAll: boolean;
       answerCount: number;
+      answers?: ClarificationAnswer[];
     },
   ): void;
 }
@@ -230,6 +232,63 @@ export interface PermissionServiceDeps {
   onPendingChanged?: (sessionId: SessionId) => void;
   now?: () => number;
   warn?: (message: string, fields: Record<string, unknown>) => void;
+}
+
+const GUARDIAN_WRITE_PREVIEW_MAX_CHARS = 4096;
+const GUARDIAN_TOOL_ARGS_PREVIEW_MAX_CHARS = 2048;
+
+function buildWriteContentPreview(args: JsonObject | undefined): string | undefined {
+  if (args === undefined) return undefined;
+  let raw: string | undefined;
+  if (typeof args.patch === "string" && args.patch !== "") {
+    raw = args.patch;
+  } else if (typeof args.input === "string" && args.input !== "") {
+    raw = args.input;
+  } else if (typeof args.content === "string") {
+    raw = args.content;
+  } else if (typeof args.old_string === "string" || typeof args.new_string === "string") {
+    const oldStr = typeof args.old_string === "string" ? args.old_string : "";
+    const newStr = typeof args.new_string === "string" ? args.new_string : "";
+    raw = `--- old\n${oldStr}\n+++ new\n${newStr}`;
+  } else if (typeof args.oldText === "string" || typeof args.newText === "string") {
+    const oldStr = typeof args.oldText === "string" ? args.oldText : "";
+    const newStr = typeof args.newText === "string" ? args.newText : "";
+    raw = `--- old\n${oldStr}\n+++ new\n${newStr}`;
+  } else if (Array.isArray(args.edits) && args.edits.length > 0) {
+    const parts: string[] = [];
+    for (const edit of args.edits) {
+      if (edit === null || typeof edit !== "object" || Array.isArray(edit)) continue;
+      const e = edit as Record<string, unknown>;
+      const oldStr = typeof e.oldText === "string" ? e.oldText : typeof e.old_string === "string" ? e.old_string : "";
+      const newStr = typeof e.newText === "string" ? e.newText : typeof e.new_string === "string" ? e.new_string : "";
+      if (oldStr !== "" || newStr !== "") {
+        parts.push(`--- old\n${oldStr}\n+++ new\n${newStr}`);
+      }
+    }
+    if (parts.length > 0) raw = parts.join("\n");
+  }
+  if (raw === undefined) {
+    try {
+      const serialized = JSON.stringify(args);
+      if (serialized !== undefined && serialized !== "{}") raw = serialized;
+    } catch {
+      return undefined;
+    }
+  }
+  if (raw === undefined || raw === "") return undefined;
+  return redactText(raw, { maxLength: GUARDIAN_WRITE_PREVIEW_MAX_CHARS });
+}
+
+function buildToolArgumentsPreview(args: JsonObject | undefined): string | undefined {
+  if (args === undefined) return undefined;
+  let serialized: string | undefined;
+  try {
+    serialized = JSON.stringify(args);
+  } catch {
+    return undefined;
+  }
+  if (serialized === undefined || serialized === "" || serialized === "{}") return undefined;
+  return redactText(serialized, { maxLength: GUARDIAN_TOOL_ARGS_PREVIEW_MAX_CHARS });
 }
 
 const META_EXEMPT_TOOLS = new Set(["ask_user", "propose_plan", "todo_write"]);
@@ -736,7 +795,10 @@ export class PermissionService extends Service {
 
     if (input.decision !== "deny") {
       this.guardian.recordManualApproval(pending.sessionId);
-    } else if (pending.guardian !== undefined && pending.guardian.fallbackToManual !== true) {
+    } else if (
+      pending.guardian !== undefined &&
+      (pending.guardian.fallbackReason === "policy_escalation" || pending.guardian.fallbackToManual !== true)
+    ) {
       this.guardian.recordManualDenial(pending.sessionId);
     }
 
@@ -775,6 +837,7 @@ export class PermissionService extends Service {
       cancelled: false,
       skippedAll: input.skippedAll === true,
       answerCount: answers.length,
+      answers,
     });
     this.pendingClarifications.delete(input.clarificationId);
     this.deps.rpc.notify("clarification/resolved", {
@@ -1336,7 +1399,7 @@ export class PermissionService extends Service {
         });
       }
       if (target.kind === "network_fetch") {
-        return this.guardNetworkFetch({ ...base, sessionModelId, url: target.url ?? "" });
+        return this.guardNetworkFetch({ ...base, sessionModelId, url: target.url ?? "", toolArgs: args });
       }
       if (target.kind === "mcp_tool") {
         return this.guardMcpTool({
@@ -1345,6 +1408,7 @@ export class PermissionService extends Service {
           category: tool.category,
           mcpServer: target.mcpServer ?? "unknown",
           ...(target.mcpAnnotations === undefined ? {} : { annotations: target.mcpAnnotations }),
+          toolArgs: args,
         });
       }
       if (target.kind === "subagent") {
@@ -1379,6 +1443,7 @@ export class PermissionService extends Service {
           ...(effectiveForceAskReason === undefined ? {} : { forceAskReason: effectiveForceAskReason }),
           sessionModelId,
           isWrite,
+          toolArgs: args,
           ...(isExecute || isFullscreenDesktopShot ? { forceAskRiskLevel: "high", askRiskLevel: "high" } : {}),
           ...(isFullscreenDesktopShot
             ? {
@@ -1404,6 +1469,7 @@ export class PermissionService extends Service {
         sessionModelId,
         isWrite: tool.category === "write" || target.kind === "write_file",
         rawPaths: target.paths ?? [],
+        toolArgs: args,
         ...(target.resourceId === undefined ? {} : { resourceId: target.resourceId }),
       });
     };
@@ -1454,6 +1520,7 @@ export class PermissionService extends Service {
     askRiskLevel?: RiskLevel;
     askReason?: string;
     command?: string;
+    toolArgs?: JsonObject;
   }): Promise<ToolGuardDecision> {
     const { toolName, isWrite, summary, forceAsk, forceAskReason, mode, projectId, execCtx } = input;
     const sessionKey = `meta:${toolName}`;
@@ -1489,11 +1556,13 @@ export class PermissionService extends Service {
     const isDesktopMutation = isWrite && (toolName === "desktop_act" || toolName === "desktop_batch");
     if (isDesktopMutation && ruleVerdict !== "allow") {
       if (mode === "auto_review" && this.resolveGuardianModelId(input.sessionModelId) !== undefined) {
+        const toolArgumentsPreview = buildToolArgumentsPreview(input.toolArgs);
         return this.reviewWithGuardian({
           execCtx,
           sessionModelId: input.sessionModelId,
           toolName,
           summary,
+          ...(toolArgumentsPreview === undefined ? {} : { toolArgumentsPreview }),
           denyPrefix: "Guardian denied desktop automation",
           manualApproval: (guardianSummary) => ({
             execCtx,
@@ -1528,11 +1597,13 @@ export class PermissionService extends Service {
       ruleVerdict !== "allow" &&
       this.resolveGuardianModelId(input.sessionModelId) !== undefined
     ) {
+      const toolArgumentsPreview = buildToolArgumentsPreview(input.toolArgs);
       return this.reviewWithGuardian({
         execCtx,
         sessionModelId: input.sessionModelId,
         toolName,
         summary,
+        ...(toolArgumentsPreview === undefined ? {} : { toolArgumentsPreview }),
         denyPrefix: "Guardian denied browser interaction",
         manualApproval: (guardianSummary) => ({
           execCtx,
@@ -1630,8 +1701,10 @@ export class PermissionService extends Service {
     projectId: ProjectId | null;
     sessionModelId: ModelId | undefined;
     execCtx: Parameters<ToolGuard>[0]["ctx"];
+    toolArgs?: JsonObject;
   }): Promise<ToolGuardDecision> {
-    const { toolName, url, summary, forceAsk, forceAskReason, mode, projectId, sessionModelId, execCtx } = input;
+    const { toolName, url, summary, forceAsk, forceAskReason, mode, projectId, sessionModelId, execCtx, toolArgs } =
+      input;
     let domain = "";
     try {
       domain = new URL(url).hostname
@@ -1664,11 +1737,13 @@ export class PermissionService extends Service {
       return { decision: "allow" };
     }
     if (mode === "auto_review" && this.resolveGuardianModelId(sessionModelId) !== undefined) {
+      const toolArgumentsPreview = buildToolArgumentsPreview(toolArgs ?? { url });
       return this.reviewWithGuardian({
         execCtx,
         sessionModelId,
         toolName,
         summary,
+        ...(toolArgumentsPreview === undefined ? {} : { toolArgumentsPreview }),
         denyPrefix: "Guardian denied network fetch",
         manualApproval: (guardianSummary) => ({
           execCtx,
@@ -1714,6 +1789,7 @@ export class PermissionService extends Service {
     projectId: ProjectId | null;
     sessionModelId: ModelId | undefined;
     execCtx: Parameters<ToolGuard>[0]["ctx"];
+    toolArgs?: JsonObject;
   }): Promise<ToolGuardDecision> {
     const {
       toolName,
@@ -1727,6 +1803,7 @@ export class PermissionService extends Service {
       projectId,
       sessionModelId,
       execCtx,
+      toolArgs,
     } = input;
     const sessionKey = `mcp:${mcpServer}:${toolName}`;
     const ruleVerdict = this.deps.store.matchMcpTool(toolName, mcpServer, projectId, execCtx.sessionId, sessionKey);
@@ -1803,11 +1880,13 @@ export class PermissionService extends Service {
       : `MCP tool "${toolName}" on server "${mcpServer}" requires confirmation in "${mode}" mode`;
 
     if (mode === "auto_review" && this.resolveGuardianModelId(sessionModelId) !== undefined) {
+      const toolArgumentsPreview = buildToolArgumentsPreview(toolArgs);
       return this.reviewWithGuardian({
         execCtx,
         sessionModelId,
         toolName,
         summary,
+        ...(toolArgumentsPreview === undefined ? {} : { toolArgumentsPreview }),
         ...(isDestructive ? { dangerReasons: [`Destructive MCP tool on server "${mcpServer}"`] } : {}),
         denyPrefix: "Guardian denied MCP tool",
         manualApproval: (guardianSummary) => ({
@@ -1852,6 +1931,7 @@ export class PermissionService extends Service {
     projectId: ProjectId | null;
     sessionModelId: ModelId | undefined;
     execCtx: Parameters<ToolGuard>[0]["ctx"];
+    toolArgs?: JsonObject;
   }): Promise<ToolGuardDecision> {
     const {
       toolName,
@@ -1865,6 +1945,7 @@ export class PermissionService extends Service {
       projectId,
       sessionModelId,
       execCtx,
+      toolArgs,
     } = input;
     const access: "read" | "write" = isWrite ? "write" : "read";
 
@@ -2086,12 +2167,14 @@ export class PermissionService extends Service {
     const riskLevel: RiskLevel = protectedReason !== undefined ? "high" : outsideWorkspace ? "high" : "medium";
 
     if (mode === "auto_review" && this.resolveGuardianModelId(sessionModelId) !== undefined) {
+      const contentPreview = isWrite ? buildWriteContentPreview(toolArgs) : undefined;
       return this.reviewWithGuardian({
         execCtx,
         sessionModelId,
         toolName,
         summary,
         paths: resolvedPaths,
+        ...(contentPreview === undefined ? {} : { contentPreview }),
         ...(protectedReason === undefined ? {} : { dangerReasons: [protectedReason] }),
         denyPrefix: `Guardian denied ${toolName}`,
         manualApproval: (guardianSummary) => ({
@@ -2174,22 +2257,26 @@ export class PermissionService extends Service {
     }
 
     const analysis = await analyzeCommand(command, shell);
+    const normalizedOutsideCwd = process.platform === "win32" ? effectiveCwd.toLowerCase() : effectiveCwd;
+    const effectiveSessionKey = outsideWorkspaceCwd
+      ? `${analysis.sessionKey}@outside:${normalizedOutsideCwd}`
+      : analysis.sessionKey;
 
-    // Opaque commands MUST still honor explicit user `deny` rules!
+    // Opaque commands MUST still honor explicit user `deny` rules (with shell-specific unescaping)!
     let ruleVerdict: "allow" | "deny" | "none";
     if (analysis.opaque) {
-      if (this.deps.store.matchOpaqueCommandDeny(command, projectId)) {
+      if (this.deps.store.matchOpaqueCommandDeny(command, projectId, shell)) {
         ruleVerdict = "deny";
       } else if (
         !analysis.danger.dangerous &&
-        this.deps.store.hasSessionAllowKey(execCtx.sessionId, analysis.sessionKey)
+        this.deps.store.hasSessionAllowKey(execCtx.sessionId, effectiveSessionKey)
       ) {
         ruleVerdict = "allow";
       } else {
         ruleVerdict = "none";
       }
     } else {
-      ruleVerdict = this.deps.store.matchCommand(analysis.segments, projectId, execCtx.sessionId, analysis.sessionKey);
+      ruleVerdict = this.deps.store.matchCommand(analysis.segments, projectId, execCtx.sessionId, effectiveSessionKey);
     }
 
     if (ruleVerdict === "deny") {
@@ -2256,7 +2343,7 @@ export class PermissionService extends Service {
           summary,
           command,
           reason: forceAskReason ?? "Hook requested confirmation for shell command",
-          sessionKey: analysis.sessionKey,
+          sessionKey: effectiveSessionKey,
         });
       }
       const detail =
@@ -2281,7 +2368,7 @@ export class PermissionService extends Service {
         riskLevel: analysis.danger.dangerous ? analysis.danger.severity : "medium",
         ...(analysis.danger.dangerous ? { dangerousReason: analysis.danger.reasons.join("; ") } : {}),
         reason: forceAskReason ?? "Lifecycle hook requested manual confirmation",
-        sessionKey: analysis.sessionKey,
+        sessionKey: effectiveSessionKey,
       });
     }
 
@@ -2297,16 +2384,19 @@ export class PermissionService extends Service {
           riskLevel: "critical",
           dangerousReason: analysis.danger.reasons.join("; "),
           reason: "Critical destructive command requires explicit confirmation even in Full Access mode",
-          sessionKey: analysis.sessionKey,
+          sessionKey: effectiveSessionKey,
           canAlwaysAllow: false,
         });
       }
       return { decision: "allow" };
     }
 
-    // Only honor saved allow rules when the command is non-dangerous and didn't target protected paths/cwd.
+    // Only honor saved allow rules inside the workspace (never bypass `outsideWorkspaceCwd` with a saved `command_prefix`!).
+    // An explicit session-scoped approval for this exact outside-workspace command+cwd is still honored via `effectiveSessionKey`.
+    const hasExactOutsideSessionAllow =
+      outsideWorkspaceCwd && this.deps.store.hasSessionAllowKey(execCtx.sessionId, effectiveSessionKey);
     if (
-      ruleVerdict === "allow" &&
+      ((ruleVerdict === "allow" && !outsideWorkspaceCwd) || hasExactOutsideSessionAllow) &&
       !analysis.danger.dangerous &&
       protectedCwdReason === undefined &&
       safeReadPathIssue === undefined
@@ -2380,7 +2470,7 @@ export class PermissionService extends Service {
             ? { suggestedPrefix: analysis.suggestedPrefix }
             : {}),
           ...(commandTokens === undefined ? {} : { commandTokens }),
-          sessionKey: analysis.sessionKey,
+          sessionKey: effectiveSessionKey,
           canAlwaysAllow: canSuggestPrefix,
         }),
       });
@@ -2397,7 +2487,7 @@ export class PermissionService extends Service {
       reason,
       ...(canSuggestPrefix && analysis.suggestedPrefix !== null ? { suggestedPrefix: analysis.suggestedPrefix } : {}),
       ...(commandTokens === undefined ? {} : { commandTokens }),
-      sessionKey: analysis.sessionKey,
+      sessionKey: effectiveSessionKey,
       canAlwaysAllow: canSuggestPrefix,
     });
   }
@@ -2446,6 +2536,7 @@ export class PermissionService extends Service {
         userAuthorization: summary.userAuthorization,
         rationale: summary.rationale,
         ...(summary.fallbackToManual === true ? { fallbackToManual: true } : {}),
+        ...(summary.fallbackReason === undefined ? {} : { fallbackReason: summary.fallbackReason }),
         ...(extra?.circuitTripped === true ? { circuitTripped: true } : {}),
         ...(extra?.manualDecision === undefined ? {} : { manualDecision: extra.manualDecision }),
         ...(extra?.modelName === undefined ? {} : { modelName: extra.modelName }),
@@ -2462,6 +2553,8 @@ export class PermissionService extends Service {
     command?: string;
     paths?: readonly string[];
     dangerReasons?: readonly string[];
+    contentPreview?: string;
+    toolArgumentsPreview?: string;
     denyPrefix: string;
     manualApproval: (guardian: GuardianReviewSummary) => Parameters<PermissionService["requestManualApproval"]>[0];
   }): Promise<ToolGuardDecision> {
@@ -2473,6 +2566,8 @@ export class PermissionService extends Service {
       ...(input.command === undefined ? {} : { command: input.command }),
       ...(input.paths === undefined ? {} : { paths: input.paths }),
       ...(input.dangerReasons === undefined ? {} : { dangerReasons: input.dangerReasons }),
+      ...(input.contentPreview === undefined ? {} : { contentPreview: input.contentPreview }),
+      ...(input.toolArgumentsPreview === undefined ? {} : { toolArgumentsPreview: input.toolArgumentsPreview }),
     });
     const telemetry = {
       ...(reviewed.modelName === undefined ? {} : { modelName: reviewed.modelName }),
@@ -2537,6 +2632,8 @@ export class PermissionService extends Service {
     command?: string;
     paths?: readonly string[];
     dangerReasons?: readonly string[];
+    contentPreview?: string;
+    toolArgumentsPreview?: string;
   }) {
     const rawGuardianModel = this.deps.settings.get(PermissionSettingsKey.guardianModel);
     const guardianModelId =
@@ -2567,6 +2664,8 @@ export class PermissionService extends Service {
         ...(input.command === undefined ? {} : { command: input.command }),
         ...(input.paths === undefined ? {} : { paths: input.paths }),
         ...(input.dangerReasons === undefined ? {} : { dangerReasons: input.dangerReasons }),
+        ...(input.contentPreview === undefined ? {} : { contentPreview: input.contentPreview }),
+        ...(input.toolArgumentsPreview === undefined ? {} : { toolArgumentsPreview: input.toolArgumentsPreview }),
         signal: effectiveSignal,
       });
     } finally {

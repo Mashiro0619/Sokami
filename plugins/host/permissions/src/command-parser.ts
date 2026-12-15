@@ -1100,13 +1100,131 @@ function isSafeReadOnlySegment(
     });
   }
   if (executable === "rg" || executable === "grep" || executable === "egrep" || executable === "fgrep") {
-    // Reject ripgrep `--pre` / `--pre-glob` (executes arbitrary preprocessor command!).
-    return !args.some((a) => {
+    // Reject ripgrep `--pre` / `--pre-glob` (executes arbitrary preprocessor command!),
+    // ripgrep ignore/hidden/symlink bypasses (`-u`/`-uu`/`-uuu`, `--unrestricted`, `--no-ignore*`, `-L`/`--follow`,
+    // `-.`/`--hidden`), and GNU grep recursive/symlink-dereferencing traversal (`-r`, `-R`, `--recursive`,
+    // `--dereference-recursive`, `-d recurse`, `--directories=recurse`).
+    // Stop flag scanning at `--`, skip values of separate value-taking flags, and do NOT block `grep -L`
+    // (`--files-without-match`, which does not follow symlinks).
+    const rgValueShortFlags = new Set(["e", "f", "g", "t", "T", "E", "m", "A", "B", "C", "d", "j", "M"]);
+    const rgValueLongFlags = new Set([
+      "--regexp",
+      "--file",
+      "--glob",
+      "--iglob",
+      "--type",
+      "--type-not",
+      "--type-add",
+      "--type-clear",
+      "--encoding",
+      "--max-count",
+      "--max-depth",
+      "--max-filesize",
+      "--max-columns",
+      "--after-context",
+      "--before-context",
+      "--context",
+      "--threads",
+      "--replace",
+      "--color",
+      "--colors",
+      "--engine",
+      "--sort",
+      "--sortr",
+    ]);
+    const grepValueShortFlags = new Set(["e", "f", "m", "A", "B", "C", "D", "d"]);
+    const grepValueLongFlags = new Set([
+      "--regexp",
+      "--file",
+      "--max-count",
+      "--after-context",
+      "--before-context",
+      "--context",
+      "--devices",
+      "--binary-files",
+      "--label",
+      "--color",
+      "--colour",
+      "--include",
+      "--exclude",
+      "--exclude-from",
+      "--exclude-dir",
+    ]);
+
+    for (let i = 0; i < args.length; i += 1) {
+      const a = args[i] ?? "";
+      if (a === "--") break;
+      if (!a.startsWith("-") || a === "-") continue;
       const lower = a.toLowerCase();
-      return (
-        lower === "--pre" || lower.startsWith("--pre=") || lower === "--pre-glob" || lower.startsWith("--pre-glob=")
-      );
-    });
+
+      if (executable === "rg") {
+        if (
+          lower === "--pre" ||
+          lower.startsWith("--pre=") ||
+          lower === "--pre-glob" ||
+          lower.startsWith("--pre-glob=") ||
+          lower === "--no-ignore" ||
+          lower.startsWith("--no-ignore-") ||
+          lower.startsWith("--no-ignore=") ||
+          lower === "--unrestricted" ||
+          lower.startsWith("--unrestricted=") ||
+          lower === "--follow" ||
+          lower.startsWith("--follow=") ||
+          lower === "--hidden" ||
+          lower.startsWith("--hidden=")
+        ) {
+          return false;
+        }
+        if (a.startsWith("--")) {
+          if (rgValueLongFlags.has(lower)) i += 1;
+          continue;
+        }
+        const cluster = a.slice(1);
+        for (let k = 0; k < cluster.length; k += 1) {
+          const ch = cluster[k] ?? "";
+          if (ch === "u" || ch === "L" || ch === ".") return false;
+          if (rgValueShortFlags.has(ch)) {
+            if (k === cluster.length - 1) i += 1;
+            break;
+          }
+        }
+        continue;
+      }
+
+      // grep / egrep / fgrep
+      if (
+        lower === "--recursive" ||
+        lower === "--dereference-recursive" ||
+        lower === "--directories=recurse" ||
+        lower === "-drecurse"
+      ) {
+        return false;
+      }
+      if ((lower === "-d" || lower === "--directories") && (args[i + 1] ?? "").toLowerCase() === "recurse") {
+        return false;
+      }
+      if (a.startsWith("--")) {
+        if (grepValueLongFlags.has(lower) || lower === "--directories") i += 1;
+        continue;
+      }
+      const cluster = a.slice(1);
+      for (let k = 0; k < cluster.length; k += 1) {
+        const ch = cluster[k] ?? "";
+        if (ch === "r" || ch === "R") return false;
+        if (ch === "d") {
+          const rest = cluster.slice(k + 1).toLowerCase();
+          if (rest === "recurse") return false;
+          if (rest === "" && (args[i + 1] ?? "").toLowerCase() === "recurse") return false;
+          if (k === cluster.length - 1) i += 1;
+          break;
+        }
+        if (grepValueShortFlags.has(ch)) {
+          if (k === cluster.length - 1) i += 1;
+          break;
+        }
+      }
+    }
+    return true;
   }
   if (executable === "get-content" || executable === "gc" || executable === "cat" || executable === "type") {
     // Reject PowerShell `-Wait` (incl. abbreviations `-w`, `-wa`, `-wai`) and `-Stream` (`-st`, `-str`, `-stream`).
@@ -1880,31 +1998,512 @@ function findGitSubcommand(lowerArgs: readonly string[]): { sub: string; rest: s
   return { sub: lowerArgs[i] ?? "", rest: lowerArgs.slice(i + 1) };
 }
 
-function extractNestedShellPayload(
-  exe: string,
-  tokens: readonly string[],
-): { encoded: boolean; payload: string | undefined } | null {
+const MAX_NESTED_SHELL_DEPTH = 3;
+const OPAQUE_WRAPPERS = new Set(["sudo", "doas", "nohup", "env", "time", "nice", "command", "builtin", "exec"]);
+
+/**
+ * Unescapes shell-specific obfuscation strictly according to `shell`:
+ * - PowerShell (`powershell` / `pwsh`): strips backtick `` ` `` escapes outside single quotes; NEVER strips `\`.
+ * - CMD (`cmd`): strips caret `^` escapes outside double quotes and adjacent empty `""`; NEVER strips `\`.
+ * - POSIX/Bash (`bash` / `wsl` / other): strips backslash `\` escapes outside single quotes (and POSIX double-quote escapes).
+ */
+export function unescapeCommandForShell(raw: string, shell: ShellFlavor): string {
+  const isPowerShell = shell === "powershell" || shell === "pwsh";
+  const isCmd = shell === "cmd";
+  let out = "";
+  let inSingle = false;
+  let inDouble = false;
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i] ?? "";
+    if (isPowerShell) {
+      if (ch === "'" && !inDouble) {
+        if (inSingle && raw[i + 1] === "'") {
+          out += "''";
+          i += 1;
+        } else {
+          inSingle = !inSingle;
+          out += ch;
+        }
+        continue;
+      }
+      if (ch === '"' && !inSingle) {
+        inDouble = !inDouble;
+        out += ch;
+        continue;
+      }
+      if (ch === "`" && !inSingle) {
+        const next = raw[i + 1];
+        if (next === "\r" && raw[i + 2] === "\n") {
+          i += 2;
+          continue;
+        }
+        if (next === "\n") {
+          i += 1;
+          continue;
+        }
+        if (next !== undefined) {
+          out += next;
+          i += 1;
+          continue;
+        }
+      }
+      out += ch;
+      continue;
+    }
+
+    if (isCmd) {
+      if (ch === '"') {
+        inDouble = !inDouble;
+        out += ch;
+        continue;
+      }
+      if (ch === "^" && !inDouble) {
+        const next = raw[i + 1];
+        if (next === "\r" && raw[i + 2] === "\n") {
+          i += 2;
+          continue;
+        }
+        if (next === "\n") {
+          i += 1;
+          continue;
+        }
+        if (next !== undefined) {
+          out += next;
+          i += 1;
+          continue;
+        }
+      }
+      out += ch;
+      continue;
+    }
+
+    // POSIX / Bash / WSL
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      out += ch;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      out += ch;
+      continue;
+    }
+    if (ch === "\\" && !inSingle) {
+      const next = raw[i + 1];
+      if (next === "\r" && raw[i + 2] === "\n") {
+        i += 2;
+        continue;
+      }
+      if (next === "\n") {
+        i += 1;
+        continue;
+      }
+      if (inDouble) {
+        if (next === '"' || next === "\\" || next === "$" || next === "`") {
+          out += next;
+          i += 1;
+          continue;
+        }
+        out += ch;
+        continue;
+      }
+      if (next !== undefined) {
+        out += next;
+        i += 1;
+        continue;
+      }
+    }
+    out += ch;
+  }
+
+  if (isCmd) {
+    return out.replace(/(?<=[^\s;|&()])""|""(?=[^\s;|&()])/g, "");
+  }
+  if (!isPowerShell) {
+    return out.replace(/(?<=[^\s;|&()])(?:""|'')|(?:""|'')(?=[^\s;|&()])/g, "");
+  }
+  return out;
+}
+
+function findMatchingDelimiter(
+  raw: string,
+  openIdx: number,
+  openChar: string,
+  closeChar: string,
+  shell: ShellFlavor,
+): number {
+  const isPowerShell = shell === "powershell" || shell === "pwsh";
+  const isCmd = shell === "cmd";
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+
+  for (let i = openIdx; i < raw.length; i += 1) {
+    const ch = raw[i] ?? "";
+    if (isPowerShell) {
+      if (ch === "'" && !inDouble) {
+        if (inSingle && raw[i + 1] === "'") {
+          i += 1;
+        } else {
+          inSingle = !inSingle;
+        }
+        continue;
+      }
+      if (ch === '"' && !inSingle) {
+        inDouble = !inDouble;
+        continue;
+      }
+      if (ch === "`" && !inSingle) {
+        i += 1;
+        continue;
+      }
+    } else if (isCmd) {
+      if (ch === '"') {
+        inDouble = !inDouble;
+        continue;
+      }
+      if (ch === "^" && !inDouble) {
+        i += 1;
+        continue;
+      }
+    } else {
+      if (ch === "'" && !inDouble) {
+        inSingle = !inSingle;
+        continue;
+      }
+      if (ch === '"' && !inSingle) {
+        inDouble = !inDouble;
+        continue;
+      }
+      if (ch === "\\" && !inSingle) {
+        i += 1;
+        continue;
+      }
+    }
+
+    if (inSingle || inDouble) continue;
+    if (ch === openChar) {
+      depth += 1;
+    } else if (ch === closeChar) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function splitTopLevelCommandParts(raw: string, shell: ShellFlavor): { parts: string[]; embedded: string[] } {
+  const isPowerShell = shell === "powershell" || shell === "pwsh";
+  const isCmd = shell === "cmd";
+  const parts: string[] = [];
+  const embedded: string[] = [];
+  let current = "";
+  let inSingle = false;
+  let inDouble = false;
+
+  const flush = (): void => {
+    const trimmed = current.trim();
+    if (trimmed !== "") parts.push(trimmed);
+    current = "";
+  };
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i] ?? "";
+    const next = raw[i + 1];
+
+    if (isPowerShell) {
+      if (ch === "'" && !inDouble) {
+        if (inSingle && next === "'") {
+          current += "''";
+          i += 1;
+        } else {
+          inSingle = !inSingle;
+          current += ch;
+        }
+        continue;
+      }
+      if (ch === '"' && !inSingle) {
+        inDouble = !inDouble;
+        current += ch;
+        continue;
+      }
+      if (ch === "`" && !inSingle) {
+        current += ch;
+        if (next !== undefined) {
+          current += next;
+          i += 1;
+        }
+        continue;
+      }
+    } else if (isCmd) {
+      if (ch === '"') {
+        inDouble = !inDouble;
+        current += ch;
+        continue;
+      }
+      if (ch === "^" && !inDouble) {
+        current += ch;
+        if (next !== undefined) {
+          current += next;
+          i += 1;
+        }
+        continue;
+      }
+    } else {
+      if (ch === "'" && !inDouble) {
+        inSingle = !inSingle;
+        current += ch;
+        continue;
+      }
+      if (ch === '"' && !inSingle) {
+        inDouble = !inDouble;
+        current += ch;
+        continue;
+      }
+      if (ch === "\\" && !inSingle) {
+        current += ch;
+        if (next !== undefined) {
+          current += next;
+          i += 1;
+        }
+        continue;
+      }
+    }
+
+    // Extract `$(...)` command substitutions outside single quotes (works in Bash & PowerShell, even inside `"..."`).
+    if (!inSingle && !isCmd && ch === "$" && next === "(") {
+      const closeIdx = findMatchingDelimiter(raw, i + 1, "(", ")", shell);
+      if (closeIdx > i + 1) {
+        const inner = raw.slice(i + 2, closeIdx).trim();
+        if (inner !== "") embedded.push(inner);
+        current += raw.slice(i, closeIdx + 1);
+        i = closeIdx;
+        continue;
+      }
+    }
+
+    // Extract POSIX backtick command substitutions `` `...` `` outside single quotes (NEVER for PowerShell!).
+    if (!inSingle && !isPowerShell && !isCmd && ch === "`") {
+      let closeIdx = -1;
+      for (let j = i + 1; j < raw.length; j += 1) {
+        if (raw[j] === "\\") {
+          j += 1;
+          continue;
+        }
+        if (raw[j] === "`") {
+          closeIdx = j;
+          break;
+        }
+      }
+      if (closeIdx > i + 1) {
+        const inner = raw.slice(i + 1, closeIdx).trim();
+        if (inner !== "") embedded.push(inner);
+        current += raw.slice(i, closeIdx + 1);
+        i = closeIdx;
+        continue;
+      }
+    }
+
+    if (inSingle || inDouble) {
+      current += ch;
+      continue;
+    }
+
+    // Extract subshell `(...)` or brace group `{...}` when appearing at command/separator position.
+    if (ch === "(" || ch === "{") {
+      const closeChar = ch === "(" ? ")" : "}";
+      const closeIdx = findMatchingDelimiter(raw, i, ch, closeChar, shell);
+      if (closeIdx > i) {
+        const inner = raw.slice(i + 1, closeIdx).trim();
+        if (inner !== "") embedded.push(inner);
+        current += raw.slice(i, closeIdx + 1);
+        i = closeIdx;
+        continue;
+      }
+    }
+
+    if ((ch === "&" && next === "&") || (ch === "|" && next === "|")) {
+      flush();
+      i += 1;
+      continue;
+    }
+    if (ch === "|" || ch === ";" || ch === "\r" || ch === "\n") {
+      flush();
+      continue;
+    }
+    if (ch === "&" && raw[i - 1] !== ">" && next !== ">") {
+      flush();
+      continue;
+    }
+    current += ch;
+  }
+
+  flush();
+  return { parts, embedded };
+}
+
+function tokenizeShellWords(part: string, shell: ShellFlavor): string[] {
+  const isPowerShell = shell === "powershell" || shell === "pwsh";
+  const isCmd = shell === "cmd";
+  const words: string[] = [];
+  let cur = "";
+  let hasToken = false;
+  let inSingle = false;
+  let inDouble = false;
+
+  const push = (): void => {
+    if (hasToken) {
+      words.push(cur);
+      cur = "";
+      hasToken = false;
+    }
+  };
+
+  for (let i = 0; i < part.length; i += 1) {
+    const ch = part[i] ?? "";
+    const next = part[i + 1];
+
+    if (isPowerShell) {
+      if (ch === "'" && !inDouble) {
+        if (inSingle && next === "'") {
+          cur += "'";
+          hasToken = true;
+          i += 1;
+        } else {
+          inSingle = !inSingle;
+          hasToken = true;
+        }
+        continue;
+      }
+      if (ch === '"' && !inSingle) {
+        inDouble = !inDouble;
+        hasToken = true;
+        continue;
+      }
+      if (ch === "`" && !inSingle) {
+        if (next === "\r" && part[i + 2] === "\n") {
+          i += 2;
+          continue;
+        }
+        if (next === "\n") {
+          i += 1;
+          continue;
+        }
+        if (next !== undefined) {
+          cur += next;
+          hasToken = true;
+          i += 1;
+          continue;
+        }
+      }
+    } else if (isCmd) {
+      if (ch === '"') {
+        inDouble = !inDouble;
+        hasToken = true;
+        continue;
+      }
+      if (ch === "^" && !inDouble) {
+        if (next === "\r" && part[i + 2] === "\n") {
+          i += 2;
+          continue;
+        }
+        if (next === "\n") {
+          i += 1;
+          continue;
+        }
+        if (next !== undefined) {
+          cur += next;
+          hasToken = true;
+          i += 1;
+          continue;
+        }
+      }
+    } else {
+      if (ch === "'" && !inDouble) {
+        inSingle = !inSingle;
+        hasToken = true;
+        continue;
+      }
+      if (ch === '"' && !inSingle) {
+        inDouble = !inDouble;
+        hasToken = true;
+        continue;
+      }
+      if (ch === "\\" && !inSingle) {
+        if (next === "\r" && part[i + 2] === "\n") {
+          i += 2;
+          continue;
+        }
+        if (next === "\n") {
+          i += 1;
+          continue;
+        }
+        if (inDouble) {
+          if (next === '"' || next === "\\" || next === "$" || next === "`") {
+            cur += next;
+            hasToken = true;
+            i += 1;
+            continue;
+          }
+          cur += ch;
+          hasToken = true;
+          continue;
+        }
+        if (next !== undefined) {
+          cur += next;
+          hasToken = true;
+          i += 1;
+          continue;
+        }
+      }
+    }
+
+    if (!inSingle && !inDouble && /\s/.test(ch)) {
+      push();
+      continue;
+    }
+    cur += ch;
+    hasToken = true;
+  }
+
+  push();
+  return words;
+}
+
+export interface NestedShellPayload {
+  encoded: boolean;
+  payload: string | undefined;
+  childShell: ShellFlavor;
+}
+
+export function extractNestedShellPayload(exe: string, tokens: readonly string[]): NestedShellPayload | null {
   const args = tokens.slice(1);
   if (exe === "iex" || exe === "invoke-expression") {
-    return { encoded: false, payload: args.join(" ") };
+    return { encoded: false, payload: args.join(" "), childShell: "powershell" };
   }
   if (exe === "pwsh" || exe === "powershell") {
+    const childShell: ShellFlavor = exe === "pwsh" ? "pwsh" : "powershell";
     for (let i = 0; i < args.length; i++) {
       const lower = (args[i] ?? "").toLowerCase();
       if (lower === "-e" || lower === "-ec" || (lower.length >= 3 && "-encodedcommand".startsWith(lower))) {
-        return { encoded: true, payload: args[i + 1] };
+        return { encoded: true, payload: args[i + 1], childShell };
       }
       if (lower === "-c" || (lower.length >= 4 && "-command".startsWith(lower))) {
-        return { encoded: false, payload: args.slice(i + 1).join(" ") };
+        return { encoded: false, payload: args.slice(i + 1).join(" "), childShell };
       }
     }
     return null;
   }
   if (exe === "cmd") {
     for (let i = 0; i < args.length; i++) {
-      const lower = (args[i] ?? "").toLowerCase();
+      const raw = args[i] ?? "";
+      const lower = raw.toLowerCase();
       if (lower === "/c" || lower === "/k") {
-        return { encoded: false, payload: args.slice(i + 1).join(" ") };
+        return { encoded: false, payload: args.slice(i + 1).join(" "), childShell: "cmd" };
+      }
+      if ((lower.startsWith("/c") || lower.startsWith("/k")) && raw.length > 2) {
+        return { encoded: false, payload: [raw.slice(2), ...args.slice(i + 1)].join(" "), childShell: "cmd" };
       }
     }
     return null;
@@ -1914,7 +2513,18 @@ function extractNestedShellPayload(
       const raw = args[i] ?? "";
       if (raw === "--") break;
       if (raw === "-c" || (raw.startsWith("-") && !raw.startsWith("--") && raw.includes("c"))) {
-        return { encoded: false, payload: args[i + 1] };
+        return { encoded: false, payload: args[i + 1], childShell: "bash" };
+      }
+    }
+    return null;
+  }
+  if (exe === "wsl") {
+    for (let i = 0; i < args.length; i++) {
+      const raw = args[i] ?? "";
+      const lower = raw.toLowerCase();
+      if (lower === "-e" || lower === "--exec" || raw === "--") {
+        const rest = args.slice(i + 1).join(" ");
+        return rest === "" ? null : { encoded: false, payload: rest, childShell: "bash" };
       }
     }
     return null;
@@ -1922,7 +2532,145 @@ function extractNestedShellPayload(
   return null;
 }
 
-function detectDanger(rawCommand: string, segments: readonly ParsedCommandSegment[]): DangerReport {
+/** Decodes PowerShell UTF-16LE base64 `-EncodedCommand` payload for deny/danger inspection (best-effort, fail-safe). */
+export function decodeNestedShellPayload(nested: NestedShellPayload): string | undefined {
+  if (nested.payload === undefined) return undefined;
+  if (!nested.encoded) return nested.payload;
+  const trimmed = nested.payload.trim();
+  if (trimmed === "" || !/^[A-Za-z0-9+/=]+$/.test(trimmed)) return nested.payload;
+  try {
+    const buf = Buffer.from(trimmed, "base64");
+    if (buf.length >= 2 && buf.length % 2 === 0) {
+      const decoded = buf.toString("utf16le").replace(/\0/g, "").trim();
+      if (decoded !== "") return decoded;
+    }
+  } catch {
+    // Fall back to raw string.
+  }
+  return nested.payload;
+}
+
+/**
+ * Extracts coarse candidate subcommands from an opaque raw shell command for explicit `deny`-rule matching
+ * and danger inspection: handles shell-specific unescaping, quote splicing, `$(...)`/`(...)`/`{...}`/`` `...` ``,
+ * leading `ENV=val` assignments, wrappers (`sudo`/`env`/`nohup`...), and nested `bash -c`/`pwsh -Command`/`cmd /c`.
+ */
+export function extractOpaqueSubcommands(
+  rawCommand: string,
+  shell: ShellFlavor,
+  depth = 0,
+): Array<{ executable: string; tokens: string[] }> {
+  if (depth > MAX_NESTED_SHELL_DEPTH || rawCommand.trim() === "") return [];
+  const { parts, embedded } = splitTopLevelCommandParts(rawCommand, shell);
+  const out: Array<{ executable: string; tokens: string[] }> = [];
+
+  for (const part of parts) {
+    const words = tokenizeShellWords(part, shell);
+    if (words.length === 0) continue;
+
+    // Strip leading invocation operators (`&`, `.`, `!`) and leading `ENV=val` assignments.
+    let idx = 0;
+    while (idx < words.length) {
+      const w = words[idx] ?? "";
+      if (w === "&" || w === "." || w === "!" || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) {
+        idx += 1;
+        continue;
+      }
+      break;
+    }
+    const slice = words.slice(idx);
+    if (slice.length === 0) continue;
+
+    const pushAndRecurse = (tokensSlice: string[]): void => {
+      if (tokensSlice.length === 0) return;
+      const exe = normalizeCommandToken(tokensSlice[0] ?? "");
+      if (exe === "") return;
+      const candidate = { executable: exe, tokens: [exe, ...tokensSlice.slice(1)] };
+      out.push(candidate);
+
+      if (depth < MAX_NESTED_SHELL_DEPTH) {
+        const nested = extractNestedShellPayload(exe, candidate.tokens);
+        if (nested !== null) {
+          const decoded = decodeNestedShellPayload(nested);
+          if (decoded !== undefined && decoded.trim() !== "") {
+            out.push(...extractOpaqueSubcommands(decoded, nested.childShell, depth + 1));
+          }
+        }
+      }
+    };
+
+    pushAndRecurse(slice);
+
+    // Unwrap stacked wrappers (`sudo`, `doas`, `nohup`, `env`, `time`, `nice`, `command`, `builtin`, `exec`).
+    let cursor = slice;
+    for (let wrap = 0; wrap < MAX_WRAPPER_DEPTH && cursor.length > 1; wrap += 1) {
+      const exe = normalizeCommandToken(cursor[0] ?? "");
+      if (!OPAQUE_WRAPPERS.has(exe)) break;
+      let innerIdx = 1;
+      while (innerIdx < cursor.length) {
+        const tok = cursor[innerIdx] ?? "";
+        if (tok === "--") {
+          innerIdx += 1;
+          break;
+        }
+        if (tok.startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+          innerIdx += 1;
+          continue;
+        }
+        break;
+      }
+      if (innerIdx >= cursor.length) break;
+      cursor = cursor.slice(innerIdx);
+      pushAndRecurse(cursor);
+    }
+  }
+
+  if (depth < MAX_NESTED_SHELL_DEPTH) {
+    for (const inner of embedded) {
+      out.push(...extractOpaqueSubcommands(inner, shell, depth + 1));
+    }
+  }
+
+  return out;
+}
+
+function scanRawForDanger(
+  raw: string,
+  shell: ShellFlavor,
+  add: (reason: string, sev: "high" | "critical") => void,
+  depth = 0,
+): void {
+  const unescaped = unescapeCommandForShell(raw, shell);
+  const candidates = unescaped === raw ? [raw] : [raw, unescaped];
+  for (const text of candidates) {
+    for (const { re, reason } of RAW_OPAQUE_CRITICAL_PATTERNS) {
+      if (re.test(text)) add(reason, "critical");
+    }
+    for (const { re, reason } of RAW_OPAQUE_HIGH_PATTERNS) {
+      if (re.test(text)) add(reason, "high");
+    }
+  }
+  if (depth >= MAX_NESTED_SHELL_DEPTH) return;
+  for (const sub of extractOpaqueSubcommands(raw, shell, depth)) {
+    const joined = sub.tokens.join(" ");
+    for (const { re, reason } of RAW_OPAQUE_CRITICAL_PATTERNS) {
+      if (re.test(joined)) add(reason, "critical");
+    }
+    for (const { re, reason } of RAW_OPAQUE_HIGH_PATTERNS) {
+      if (re.test(joined)) add(reason, "high");
+    }
+    const nested = extractNestedShellPayload(sub.executable, sub.tokens);
+    if (nested !== null) {
+      add("Encoded or nested shell execution", "high");
+      const decoded = decodeNestedShellPayload(nested);
+      if (decoded !== undefined && decoded.trim() !== "") {
+        scanRawForDanger(decoded, nested.childShell, add, depth + 1);
+      }
+    }
+  }
+}
+
+function detectDanger(rawCommand: string, segments: readonly ParsedCommandSegment[], shell: ShellFlavor): DangerReport {
   const reasons: string[] = [];
   let severity: "high" | "critical" = "high";
   const add = (reason: string, sev: "high" | "critical"): void => {
@@ -1931,13 +2679,8 @@ function detectDanger(rawCommand: string, segments: readonly ParsedCommandSegmen
   };
 
   if (segments.length === 0) {
-    // Opaque / CMD fallback: scan raw string with anchored patterns.
-    for (const { re, reason } of RAW_OPAQUE_CRITICAL_PATTERNS) {
-      if (re.test(rawCommand)) add(reason, "critical");
-    }
-    for (const { re, reason } of RAW_OPAQUE_HIGH_PATTERNS) {
-      if (re.test(rawCommand)) add(reason, "high");
-    }
+    // Opaque / CMD fallback: shell-specific unescaping + recursive nested shell scanning (NEVER strips `\` on PS/CMD!).
+    scanRawForDanger(rawCommand, shell, add, 0);
     return { dangerous: reasons.length > 0, severity, reasons };
   }
 
@@ -1956,13 +2699,9 @@ function detectDanger(rawCommand: string, segments: readonly ParsedCommandSegmen
     const nested = extractNestedShellPayload(exe, seg.tokens);
     if (nested !== null) {
       add("Encoded or nested shell execution", "high");
-      if (nested.payload !== undefined && nested.payload.trim() !== "") {
-        for (const { re, reason } of RAW_OPAQUE_CRITICAL_PATTERNS) {
-          if (re.test(nested.payload)) add(reason, "critical");
-        }
-        for (const { re, reason } of RAW_OPAQUE_HIGH_PATTERNS) {
-          if (re.test(nested.payload)) add(reason, "high");
-        }
+      const decoded = decodeNestedShellPayload(nested);
+      if (decoded !== undefined && decoded.trim() !== "") {
+        scanRawForDanger(decoded, nested.childShell, add, 1);
       }
     }
 
@@ -2122,7 +2861,7 @@ export async function analyzeCommand(command: string, shell: ShellFlavor): Promi
     opaqueReason: reason,
     segments: [],
     allSafeReadOnly: false,
-    danger: detectDanger(command, []),
+    danger: detectDanger(command, [], shell),
     suggestedPrefix: null,
     sessionKey,
   });
@@ -2183,7 +2922,7 @@ export async function analyzeCommand(command: string, shell: ShellFlavor): Promi
     });
   }
 
-  const danger = detectDanger(command, segments);
+  const danger = detectDanger(command, segments, shell);
   const allSafeReadOnly = segments.length > 0 && segments.every((s) => s.safeReadOnly) && !danger.dangerous;
   const suggestedPrefix = suggestSafePrefix(segments, danger);
 

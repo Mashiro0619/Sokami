@@ -51,6 +51,9 @@ export interface PermissionRule {
   updatedAt: number;
 }
 
+/** Why Guardian escalated a review to manual approval (distinguishes policy denial from reviewer outage). */
+export type GuardianFallbackReason = "policy_escalation" | "reviewer_unavailable";
+
 /** Structured summary produced by the Guardian auto-reviewer in `auto_review` mode. */
 export interface GuardianReviewSummary {
   riskLevel: RiskLevel;
@@ -58,6 +61,7 @@ export interface GuardianReviewSummary {
   outcome: "allow" | "deny";
   rationale: string;
   fallbackToManual?: boolean;
+  fallbackReason?: GuardianFallbackReason;
 }
 
 /** One custom approval option forwarded verbatim from an external executor (e.g. an ACP agent). */

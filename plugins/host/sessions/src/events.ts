@@ -232,6 +232,12 @@ export type NewEvent =
         cancelled: boolean;
         skippedAll: boolean;
         answerCount: number;
+        answers?: Array<{
+          questionId: string;
+          selected: string[];
+          customText?: string;
+          skipped?: boolean;
+        }>;
       };
     }
   | {
@@ -838,6 +844,16 @@ const eventSchema: z.ZodType<NewEvent> = z.discriminatedUnion("type", [
       cancelled: z.boolean(),
       skippedAll: z.boolean(),
       answerCount: z.number().int().min(0),
+      answers: z
+        .array(
+          z.strictObject({
+            questionId: z.string(),
+            selected: z.array(z.string()),
+            customText: z.string().exactOptional(),
+            skipped: z.boolean().exactOptional(),
+          }),
+        )
+        .exactOptional(),
     }),
   }),
   z.strictObject({

@@ -9,6 +9,7 @@ import {
   type ApprovalId,
   type ClarificationId,
   type ItemId,
+  type JsonObject,
   KeyedMutex,
   type ModelId,
   newId,
@@ -650,13 +651,20 @@ export class SessionService extends Service {
   recordClarificationResolved(
     sessionId: SessionId,
     turnId: TurnId,
-    input: { clarificationId: ClarificationId; cancelled: boolean; skippedAll: boolean; answerCount: number },
+    input: {
+      clarificationId: ClarificationId;
+      cancelled: boolean;
+      skippedAll: boolean;
+      answerCount: number;
+      answers?: Array<{ questionId: string; selected: string[]; customText?: string; skipped?: boolean }>;
+    },
   ): void {
     this.writeAuditEvent(sessionId, turnId, "clarification.resolved", {
       clarificationId: input.clarificationId,
       cancelled: input.cancelled,
       skippedAll: input.skippedAll,
       answerCount: input.answerCount,
+      ...(input.answers === undefined ? {} : { answers: input.answers }),
     });
   }
 
@@ -802,20 +810,93 @@ export class SessionService extends Service {
       return sessionKind === "root";
     };
 
+    /**
+     * Extracts ONLY genuine human clarification answer values (`selected` & `customText`),
+     * strictly excluding skipped answers and NEVER including model-authored question titles/IDs.
+     */
+    const formatClarificationAnswers = (
+      answers: ReadonlyArray<{ selected?: unknown; customText?: unknown; skipped?: unknown }>,
+    ): string => {
+      const lines: string[] = [];
+      for (const ans of answers) {
+        if (ans.skipped === true) continue;
+        const parts: string[] = [];
+        if (Array.isArray(ans.selected)) {
+          for (const v of ans.selected) {
+            if (typeof v === "string" && v.trim() !== "") {
+              parts.push(v.trim());
+            }
+          }
+        }
+        if (typeof ans.customText === "string" && ans.customText.trim() !== "") {
+          parts.push(ans.customText.trim());
+        }
+        if (parts.length > 0) {
+          lines.push(parts.join(", "));
+        }
+      }
+      return lines.join("\n").slice(0, 2000);
+    };
+
     const summary = this.parts.store.summary(sessionId);
     const sessionKind: "root" | "subagent" = summary?.kind ?? "root";
     const events = projectActiveEvents(this.parts.store.events(sessionId));
+    const emittedClarificationIds = new Set<string>();
     const items: Array<{ seq: number; tag: "user-instruction" | "constraint" | "fact"; text: string }> = [];
     for (const event of events) {
       if (event.seq <= afterSeq) continue;
       if (event.type === "user.message") {
         const tag = isHumanUserMessage(event, sessionKind) ? "user-instruction" : "fact";
         items.push({ seq: event.seq, tag, text: event.body.text.slice(0, 2000) });
+      } else if (event.type === "plan.adopted") {
+        const title = event.body.title.trim();
+        const body = event.body.markdown.slice(0, 2000);
+        items.push({
+          seq: event.seq,
+          tag: "constraint",
+          text: title === "" ? `Adopted plan:\n${body}` : `Adopted plan (${title}):\n${body}`,
+        });
+      } else if (event.type === "clarification.resolved") {
+        if (!event.body.cancelled && !event.body.skippedAll && Array.isArray(event.body.answers)) {
+          const answerText = formatClarificationAnswers(event.body.answers);
+          if (answerText !== "") {
+            emittedClarificationIds.add(event.body.clarificationId);
+            items.push({ seq: event.seq, tag: "user-instruction", text: answerText });
+          }
+        }
       } else if (event.type === "context.message") {
         const tag =
           event.body.source === "project-rules" || event.body.source === "permission-mode" ? "constraint" : "fact";
         items.push({ seq: event.seq, tag, text: event.body.text.slice(0, 1500) });
       } else if (event.type === "tool.result") {
+        if (
+          event.body.toolName === "ask_user" &&
+          !event.body.isError &&
+          event.body.outcome === "completed" &&
+          event.body.details !== undefined
+        ) {
+          const details = event.body.details;
+          const clrId = typeof details.clarificationId === "string" ? details.clarificationId : undefined;
+          const skippedAll = details.skippedAll === true;
+          const steered = details.steered === true;
+          if (
+            !skippedAll &&
+            !steered &&
+            Array.isArray(details.answers) &&
+            (clrId === undefined || !emittedClarificationIds.has(clrId))
+          ) {
+            const answerText = formatClarificationAnswers(
+              details.answers.filter(
+                (entry): entry is JsonObject => entry !== null && typeof entry === "object" && !Array.isArray(entry),
+              ),
+            );
+            if (answerText !== "") {
+              if (clrId !== undefined) emittedClarificationIds.add(clrId);
+              items.push({ seq: event.seq, tag: "user-instruction", text: answerText });
+              continue;
+            }
+          }
+        }
         const text = event.body.content
           .filter((p): p is Extract<typeof p, { type: "text" }> => p.type === "text")
           .map((p) => p.text)

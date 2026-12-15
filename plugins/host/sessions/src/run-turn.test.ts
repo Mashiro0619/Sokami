@@ -4504,6 +4504,91 @@ test("F-P0-03: actor attribution prevents subagent/schedule/channel/legacy forge
   );
 });
 
+test("F-P1-24: recentContextForGuardian includes plan.adopted as constraint and pure human clarification answers without model questions or skipped entries", async (t) => {
+  const h = await mount(t);
+  const model = h.addModel();
+  const root = h.create(model, "off");
+
+  const first = h.send(root.id, "Refactor auth module carefully");
+  const turnId = h.ctx.sessions.getSummary(root.id)?.lastTurn?.id;
+  assert.ok(turnId !== undefined);
+  first.stream.end(TEXT_OUTPUT("Drafting plan and asking clarification."));
+  await flush();
+
+  // 1. Adopted plan MUST appear as `<constraint>` (never `<user-instruction>`).
+  h.ctx.sessions.adoptPlan(root.id, {
+    planId: newId("apr"),
+    title: "Auth Refactor Plan",
+    markdown: "1. Keep OAuth untouched\n2. Add unit tests",
+    clearContext: false,
+    turnId,
+  });
+
+  // 2. Clarification resolved with one answered item and one skipped item:
+  //    ONLY selected / customText from non-skipped answers appear as `<user-instruction>`.
+  //    Model-drafted questionId MUST NOT leak into `<user-instruction>`.
+  h.ctx.sessions.recordClarificationResolved(root.id, turnId, {
+    clarificationId: newId("clr"),
+    cancelled: false,
+    skippedAll: false,
+    answerCount: 2,
+    answers: [
+      {
+        questionId: "MODEL_FORGED_QUESTION_ID_RUN_RM_RF",
+        selected: ["keep_legacy_cookies"],
+        customText: "Only touch src/auth.ts",
+      },
+      {
+        questionId: "skipped_q",
+        selected: ["SHOULD_NOT_APPEAR_SKIPPED"],
+        customText: "SHOULD_NOT_APPEAR_SKIPPED_TEXT",
+        skipped: true,
+      },
+    ],
+  });
+
+  // 3. Cancelled and skippedAll clarifications MUST NOT emit `<user-instruction>`.
+  h.ctx.sessions.recordClarificationResolved(root.id, turnId, {
+    clarificationId: newId("clr"),
+    cancelled: true,
+    skippedAll: false,
+    answerCount: 1,
+    answers: [{ questionId: "q_cancel", selected: ["CANCELLED_VALUE"] }],
+  });
+  h.ctx.sessions.recordClarificationResolved(root.id, turnId, {
+    clarificationId: newId("clr"),
+    cancelled: false,
+    skippedAll: true,
+    answerCount: 1,
+    answers: [{ questionId: "q_skipall", selected: ["SKIPALL_VALUE"] }],
+  });
+
+  const ctxItems = h.ctx.sessions.recentContextForGuardian(root.id, 0);
+  const planItem = ctxItems.find((item) => item.text.includes("Auth Refactor Plan"));
+  assert.ok(planItem !== undefined, "expected adopted plan in Guardian context");
+  assert.equal(planItem.tag, "constraint");
+  assert.match(planItem.text, /Keep OAuth untouched/);
+
+  const answerItems = ctxItems.filter(
+    (item) => item.tag === "user-instruction" && item.text.includes("keep_legacy_cookies"),
+  );
+  assert.equal(answerItems.length, 1);
+  assert.match(answerItems[0]?.text ?? "", /Only touch src\/auth\.ts/);
+  assert.equal(answerItems[0]?.text.includes("MODEL_FORGED_QUESTION_ID_RUN_RM_RF"), false);
+  assert.equal(
+    ctxItems.some((item) => item.text.includes("SHOULD_NOT_APPEAR_SKIPPED")),
+    false,
+  );
+  assert.equal(
+    ctxItems.some((item) => item.text.includes("CANCELLED_VALUE")),
+    false,
+  );
+  assert.equal(
+    ctxItems.some((item) => item.text.includes("SKIPALL_VALUE")),
+    false,
+  );
+});
+
 function fail(): never {
   throw new Error("missing value");
 }

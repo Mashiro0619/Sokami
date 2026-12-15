@@ -233,7 +233,14 @@ export function evaluateGuardianMatrix(parsed: GuardianParsedOutput): GuardianDe
   if (outcome === "deny") {
     return {
       action: "manual",
-      summary: { riskLevel, userAuthorization, outcome: "deny", rationale, fallbackToManual: true },
+      summary: {
+        riskLevel,
+        userAuthorization,
+        outcome: "deny",
+        rationale,
+        fallbackToManual: true,
+        fallbackReason: "policy_escalation",
+      },
     };
   }
   if (riskLevel === "high") {
@@ -252,6 +259,7 @@ export function evaluateGuardianMatrix(parsed: GuardianParsedOutput): GuardianDe
         outcome: "deny",
         rationale: `${rationale} (High-risk action requires stronger explicit user authorization.)`,
         fallbackToManual: true,
+        fallbackReason: "policy_escalation",
       },
     };
   }
@@ -289,7 +297,42 @@ export interface GuardianReviewInput {
   command?: string;
   paths?: readonly string[];
   dangerReasons?: readonly string[];
+  /** Truncated & redacted write/edit diff or content preview (up to 4 KiB). */
+  contentPreview?: string;
+  /** Truncated & redacted tool/MCP arguments JSON preview (up to 2 KiB). */
+  toolArgumentsPreview?: string;
   signal: AbortSignal;
+}
+
+/**
+ * Trims Guardian conversation history in complete `(user, assistant)` pairs so role alternation never breaks
+ * (preventing Anthropic HTTP 400) while preserving the opening exchange (initial `<user-instruction>` & `<constraint>`).
+ */
+export function trimGuardianHistory(
+  history: readonly ModelMessage[],
+  maxMessages = 40,
+  keepTailPairs = 9,
+): ModelMessage[] {
+  if (history.length <= maxMessages) {
+    return [...history];
+  }
+  const pairs: Array<[ModelMessage, ModelMessage]> = [];
+  for (let i = 0; i + 1 < history.length; ) {
+    const userMsg = history[i];
+    const assistantMsg = history[i + 1];
+    if (userMsg?.role === "user" && assistantMsg?.role === "assistant") {
+      pairs.push([userMsg, assistantMsg]);
+      i += 2;
+    } else {
+      i += 1;
+    }
+  }
+  if (pairs.length <= keepTailPairs + 1) {
+    return pairs.flat();
+  }
+  const head = pairs[0];
+  const tail = pairs.slice(-keepTailPairs);
+  return head === undefined ? tail.flat() : [...head, ...tail.flat()];
 }
 
 interface SessionCircuitState {
@@ -413,6 +456,7 @@ export function createGuardianReviewer(deps: {
           outcome: "deny",
           rationale,
           fallbackToManual: true,
+          fallbackReason: "reviewer_unavailable",
         },
       });
       return runSerialized(input.sessionId, async (state) => {
@@ -477,6 +521,12 @@ export function createGuardianReviewer(deps: {
           ...(input.paths !== undefined && input.paths.length > 0 ? { paths: input.paths } : {}),
           ...(input.dangerReasons !== undefined && input.dangerReasons.length > 0
             ? { static_danger_flags: input.dangerReasons }
+            : {}),
+          ...(input.contentPreview !== undefined && input.contentPreview !== ""
+            ? { content_preview: input.contentPreview }
+            : {}),
+          ...(input.toolArgumentsPreview !== undefined && input.toolArgumentsPreview !== ""
+            ? { tool_arguments: input.toolArgumentsPreview }
             : {}),
         };
         const reviewBlock = `<review-request>\n${escapeDelimitedText(JSON.stringify(reviewRequestObj, null, 2))}\n</review-request>`;
@@ -577,13 +627,10 @@ export function createGuardianReviewer(deps: {
           } else {
             state.sentContextCount = input.contextItems.length;
           }
-          state.history = [
+          state.history = trimGuardianHistory([
             ...candidateMessages,
             { role: "assistant", output, source: { providerId: model.providerId, modelId: model.modelId } },
-          ];
-          if (state.history.length > 40) {
-            state.history = state.history.slice(-20);
-          }
+          ]);
 
           const decision = evaluateGuardianMatrix(parsed.data);
           // Only hard Guardian denials (`critical` -> `"deny"`) strike the circuit breaker immediately;
@@ -621,6 +668,7 @@ export function createGuardianReviewer(deps: {
             outcome: "deny",
             rationale: `Guardian review failed closed (${lastFailure}); manual confirmation required.`,
             fallbackToManual: !tripped,
+            ...(tripped ? {} : { fallbackReason: "reviewer_unavailable" as const }),
           },
         });
       });
