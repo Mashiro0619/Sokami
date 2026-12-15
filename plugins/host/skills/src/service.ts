@@ -365,7 +365,10 @@ export class SkillsService extends Service {
    * Explicitly imports user-selected local folders, standalone `.md` skill files, or `.zip`/`.skill` archives
    * into Sokami's managed `<dataDir>/skills/<name>` directory.
    */
-  importLocal(paths: readonly string[], options?: { overwrite?: boolean }): { imported: string[]; skipped: string[] } {
+  async importLocal(
+    paths: readonly string[],
+    options?: { overwrite?: boolean },
+  ): Promise<{ imported: string[]; skipped: string[] }> {
     const targetSkillsDir = this.getManagedSkillsDir();
     if (targetSkillsDir === undefined) {
       throw new SokamiError(SkillErrorCode.readFailed, "Sokami data directory is unavailable");
@@ -379,7 +382,7 @@ export class SkillsService extends Service {
 
     try {
       for (const sourcePath of uniquePaths) {
-        const res = importLocalSkillPath({
+        const res = await importLocalSkillPath({
           sourcePath,
           targetSkillsDir,
           ...(options?.overwrite === undefined ? {} : { overwrite: options.overwrite }),
@@ -545,7 +548,7 @@ export class SkillsService extends Service {
       }
 
       for (const skill of candidates) {
-        const res = importLocalSkillPath({
+        const res = await importLocalSkillPath({
           sourcePath: skill.baseDir,
           targetSkillsDir,
           ...(params.overwrite === undefined ? {} : { overwrite: params.overwrite }),

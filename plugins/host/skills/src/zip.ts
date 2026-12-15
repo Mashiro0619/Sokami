@@ -1,18 +1,13 @@
-// Zero-dependency safe ZIP / `.skill` archive extractor with Zip-Slip, symlink, CRC-32, and decompression-bomb guards.
+// Streaming safe ZIP / `.skill` archive extractor built on `yauzl` with Zip-Slip, symlink, Windows ADS/reserved-name,
+// CRC-32, and decompression-bomb guards (F-P3-04).
 
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { crc32, inflateRawSync } from "node:zlib";
+import type { Readable } from "node:stream";
+import { crc32 } from "node:zlib";
 import { isWithinPath } from "@sokami/text-io";
+import yauzl from "yauzl";
 
-const EOCD_SIGNATURE = 0x06054b50;
-const ZIP64_EOCD_SIGNATURE = 0x06064b50;
-const ZIP64_LOCATOR_SIGNATURE = 0x07064b50;
-const ZIP64_EXTRA_ID = 0x0001;
-const CENTRAL_DIR_SIGNATURE = 0x02014b50;
-const LOCAL_HEADER_SIGNATURE = 0x04034b50;
-const EOCD_MIN_SIZE = 22;
-const EOCD_MAX_COMMENT = 65535;
 const UNIX_HOST_OS = 3;
 const DARWIN_HOST_OS = 19;
 const UNIX_SYMLINK_MODE = 0o120000;
@@ -27,7 +22,8 @@ export const MAX_ZIP_ENTRIES = 500;
 export const MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES = 20 * 1024 * 1024;
 
 const SKIPPED_SEGMENTS = new Set(["__MACOSX", ".git", "node_modules", "dist", "build", "target", ".references"]);
-const WINDOWS_RESERVED_SEGMENT_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+const WINDOWS_RESERVED_SEGMENT_RE =
+  /^(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])\s*(\.|$)/i;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject Windows reserved chars, NTFS ADS (`:`), and ASCII control chars.
 const WINDOWS_ILLEGAL_CHARS_RE = /[<>:"|?*\x00-\x1f]/;
 
@@ -74,7 +70,6 @@ function normalizeAndValidateEntryPath(
   if (slashNormalized.startsWith("/") || /^[a-zA-Z]:/.test(slashNormalized)) {
     return { ok: false, message: `ZIP archive contains absolute path: "${rawName}"` };
   }
-  // Directory entries carry a trailing slash OR DOS/POSIX directory mode bits and do not need file extraction.
   if (slashNormalized.endsWith("/") || isDirectoryAttr) {
     const trimmed = slashNormalized.replace(/\/+$/, "");
     const dirSegments = trimmed === "" ? [] : trimmed.split("/");
@@ -82,7 +77,12 @@ function normalizeAndValidateEntryPath(
       if (seg === "..") {
         return { ok: false, message: `ZIP archive entry escapes destination: "${rawName}"` };
       }
-      if (WINDOWS_ILLEGAL_CHARS_RE.test(seg)) {
+      if (
+        seg.endsWith(" ") ||
+        seg.endsWith(".") ||
+        WINDOWS_RESERVED_SEGMENT_RE.test(seg) ||
+        WINDOWS_ILLEGAL_CHARS_RE.test(seg)
+      ) {
         return { ok: false, message: `ZIP archive directory contains invalid filename: "${rawName}"` };
       }
     }
@@ -90,12 +90,9 @@ function normalizeAndValidateEntryPath(
   }
 
   const segments = slashNormalized.split("/");
-  if (segments.length === 0) {
-    return { ok: false, message: "ZIP archive contains an empty entry path" };
-  }
   for (const seg of segments) {
     if (seg === "" || seg === "." || seg === "..") {
-      return { ok: false, message: `ZIP archive entry contains unsafe path segment: "${rawName}"` };
+      return { ok: false, message: `ZIP archive contains unsafe path segment: "${rawName}"` };
     }
     if (
       seg.endsWith(" ") ||
@@ -103,319 +100,213 @@ function normalizeAndValidateEntryPath(
       WINDOWS_RESERVED_SEGMENT_RE.test(seg) ||
       WINDOWS_ILLEGAL_CHARS_RE.test(seg)
     ) {
-      return { ok: false, message: `ZIP archive entry contains invalid filename: "${rawName}"` };
+      return { ok: false, message: `ZIP archive contains invalid filename: "${rawName}"` };
     }
   }
-
-  // Skip macOS archive metadata and common build/VCS junk directories.
   if (segments.some((seg) => SKIPPED_SEGMENTS.has(seg))) {
     return { ok: true, rel: null };
   }
-  const fileName = segments[segments.length - 1] ?? "";
-  if (fileName === ".DS_Store" || fileName.startsWith("._")) {
+  const base = segments[segments.length - 1] ?? "";
+  if (base === ".DS_Store" || base.startsWith("._")) {
     return { ok: true, rel: null };
   }
-
   return { ok: true, rel: segments.join("/") };
 }
 
-function findEndOfCentralDirectory(buf: Buffer): number {
-  const minOffset = Math.max(0, buf.length - EOCD_MIN_SIZE - EOCD_MAX_COMMENT);
-  for (let pos = buf.length - EOCD_MIN_SIZE; pos >= minOffset; pos--) {
-    if (buf.readUInt32LE(pos) !== EOCD_SIGNATURE) continue;
-    const commentLen = buf.readUInt16LE(pos + 20);
-    if (pos + EOCD_MIN_SIZE + commentLen === buf.length) {
-      return pos;
-    }
-  }
-  return -1;
+function readStreamCapped(stream: Readable, remainingBudget: number, maxTotalBytes: number): Promise<Buffer> {
+  return new Promise<Buffer>((resolveBuf, rejectBuf) => {
+    const chunks: Buffer[] = [];
+    let read = 0;
+    let settled = false;
+    const fail = (err: Error): void => {
+      if (settled) return;
+      settled = true;
+      stream.destroy();
+      rejectBuf(err);
+    };
+    stream.on("data", (chunk: Buffer | Uint8Array | string) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      read += buf.length;
+      if (read > remainingBudget) {
+        fail(new Error(`ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)`));
+        return;
+      }
+      chunks.push(buf);
+    });
+    stream.on("error", (err) => fail(err instanceof Error ? err : new Error(String(err))));
+    stream.on("end", () => {
+      if (settled) return;
+      settled = true;
+      resolveBuf(Buffer.concat(chunks, read));
+    });
+  });
 }
 
-/** Parses and inflates all regular file entries from a ZIP buffer with strict safety bounds. */
+function readYauzlZip(
+  openZip: (cb: (err: Error | null, zipfile?: yauzl.ZipFile) => void) => void,
+  options?: {
+    maxEntries?: number;
+    maxTotalBytes?: number;
+  },
+): Promise<{ ok: true; entries: ZipEntry[]; totalBytes: number } | { ok: false; message: string }> {
+  const maxEntries = options?.maxEntries ?? MAX_ZIP_ENTRIES;
+  const maxTotalBytes = options?.maxTotalBytes ?? MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES;
+
+  return new Promise((resolveResult) => {
+    openZip((openErr, zipfile) => {
+      if (openErr !== null || zipfile === undefined) {
+        resolveResult({
+          ok: false,
+          message: openErr instanceof Error ? openErr.message : "Invalid ZIP archive",
+        });
+        return;
+      }
+
+      const entries: ZipEntry[] = [];
+      let totalBytes = 0;
+      let seenEntries = 0;
+      let done = false;
+
+      const finish = (
+        result: { ok: true; entries: ZipEntry[]; totalBytes: number } | { ok: false; message: string },
+      ): void => {
+        if (done) return;
+        done = true;
+        try {
+          zipfile.close();
+        } catch {
+          // Ignore double-close errors.
+        }
+        resolveResult(result);
+      };
+
+      zipfile.on("error", (err) => {
+        finish({ ok: false, message: err instanceof Error ? err.message : String(err) });
+      });
+
+      zipfile.on("end", () => {
+        finish({ ok: true, entries, totalBytes });
+      });
+
+      zipfile.on("entry", (entry: yauzl.Entry) => {
+        if (done) return;
+        seenEntries += 1;
+        if (seenEntries > maxEntries) {
+          finish({ ok: false, message: `ZIP archive exceeds maximum entry count (${maxEntries})` });
+          return;
+        }
+        if ((entry.generalPurposeBitFlag & 0x01) !== 0) {
+          finish({ ok: false, message: "Encrypted ZIP archives are not supported" });
+          return;
+        }
+        if (entry.compressionMethod !== 0 && entry.compressionMethod !== 8) {
+          finish({ ok: false, message: `Unsupported ZIP compression method (${entry.compressionMethod})` });
+          return;
+        }
+
+        const rawNameBuf = entry.fileName as unknown as Buffer;
+        const isUtf8 = (entry.generalPurposeBitFlag & 0x0800) !== 0;
+        const rawName = Buffer.isBuffer(rawNameBuf) ? decodeEntryName(rawNameBuf, isUtf8) : String(entry.fileName);
+
+        const hostOs = (entry.versionMadeBy >> 8) & 0xff;
+        const unixMode = (entry.externalFileAttributes >>> 16) & 0xffff;
+        const dosAttr = entry.externalFileAttributes & 0xff;
+        const hasUnixMode = (hostOs === UNIX_HOST_OS || hostOs === DARWIN_HOST_OS) && unixMode !== 0;
+        const isSymlink =
+          (hasUnixMode && (unixMode & UNIX_FILE_TYPE_MASK) === UNIX_SYMLINK_MODE) ||
+          (DOS_COMPAT_HOST_OS.has(hostOs) && (entry.externalFileAttributes & DOS_REPARSE_POINT_ATTR) !== 0);
+        if (isSymlink) {
+          finish({ ok: false, message: `ZIP archive contains symbolic link entry: "${rawName}"` });
+          return;
+        }
+        const isDirectoryAttr =
+          (hasUnixMode && (unixMode & UNIX_FILE_TYPE_MASK) === UNIX_DIR_MODE) ||
+          (DOS_COMPAT_HOST_OS.has(hostOs) && (dosAttr & DOS_DIR_ATTR) !== 0);
+
+        const validated = normalizeAndValidateEntryPath(rawName, isDirectoryAttr);
+        if (!validated.ok) {
+          finish({ ok: false, message: validated.message });
+          return;
+        }
+        if (validated.rel === null) {
+          zipfile.readEntry();
+          return;
+        }
+        const relPath = validated.rel;
+        const remainingBudget = maxTotalBytes - totalBytes;
+        if (entry.uncompressedSize > remainingBudget) {
+          finish({ ok: false, message: `ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)` });
+          return;
+        }
+
+        zipfile.openReadStream(entry, (streamErr, stream) => {
+          if (done) return;
+          if (streamErr !== null || stream === undefined) {
+            finish({
+              ok: false,
+              message: `Failed to decompress "${relPath}": ${streamErr instanceof Error ? streamErr.message : String(streamErr)}`,
+            });
+            return;
+          }
+          void readStreamCapped(stream, remainingBudget, maxTotalBytes).then(
+            (data) => {
+              if (done) return;
+              if (data.length !== entry.uncompressedSize) {
+                finish({ ok: false, message: `Corrupted ZIP archive: uncompressed size mismatch for "${relPath}"` });
+                return;
+              }
+              const actualCrc = crc32(data) >>> 0;
+              if (actualCrc !== entry.crc32 >>> 0) {
+                finish({ ok: false, message: `Corrupted ZIP archive: CRC-32 mismatch for "${relPath}"` });
+                return;
+              }
+              totalBytes += data.length;
+              entries.push({ path: relPath, data });
+              zipfile.readEntry();
+            },
+            (readErr: unknown) => {
+              finish({ ok: false, message: readErr instanceof Error ? readErr.message : String(readErr) });
+            },
+          );
+        });
+      });
+
+      zipfile.readEntry();
+    });
+  });
+}
+
+/** Parses and validates all entries from an in-memory ZIP buffer using `yauzl`. */
 export function parseZipEntries(
   buf: Buffer,
   options?: {
     maxEntries?: number;
     maxTotalBytes?: number;
   },
-):
-  | { readonly ok: true; readonly entries: ZipEntry[]; readonly totalBytes: number }
-  | { readonly ok: false; readonly message: string } {
-  const maxEntries = options?.maxEntries ?? MAX_ZIP_ENTRIES;
-  const maxTotalBytes = options?.maxTotalBytes ?? MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES;
-
-  if (buf.length < EOCD_MIN_SIZE) {
-    return { ok: false, message: "Invalid or truncated ZIP archive" };
-  }
-  const eocdPos = findEndOfCentralDirectory(buf);
-  if (eocdPos === -1) {
-    return { ok: false, message: "Invalid ZIP archive: end-of-central-directory record not found" };
-  }
-
-  let diskNumber = buf.readUInt16LE(eocdPos + 4);
-  let cdDisk = buf.readUInt16LE(eocdPos + 6);
-  let cdEntries = buf.readUInt16LE(eocdPos + 10);
-  let cdSize = buf.readUInt32LE(eocdPos + 12);
-  let cdOffset = buf.readUInt32LE(eocdPos + 16);
-  let cdLimit = eocdPos;
-
-  if (
-    diskNumber === 0xffff ||
-    cdDisk === 0xffff ||
-    cdEntries === 0xffff ||
-    cdSize === 0xffffffff ||
-    cdOffset === 0xffffffff
-  ) {
-    const locatorPos = eocdPos - 20;
-    if (locatorPos < 0 || buf.readUInt32LE(locatorPos) !== ZIP64_LOCATOR_SIGNATURE) {
-      return { ok: false, message: "Corrupted ZIP64 archive: missing ZIP64 end-of-central-directory locator" };
-    }
-    const totalDisks = buf.readUInt32LE(locatorPos + 16);
-    if (buf.readUInt32LE(locatorPos + 4) !== 0 || totalDisks > 1) {
-      return { ok: false, message: "Multi-disk ZIP archives are not supported" };
-    }
-    const z64OffsetBig = buf.readBigUInt64LE(locatorPos + 8);
-    if (z64OffsetBig > BigInt(locatorPos)) {
-      return { ok: false, message: "Corrupted ZIP64 archive: EOCD offset out of bounds" };
-    }
-    const z64Pos = Number(z64OffsetBig);
-    if (z64Pos + 56 > locatorPos || buf.readUInt32LE(z64Pos) !== ZIP64_EOCD_SIGNATURE) {
-      return { ok: false, message: "Corrupted ZIP64 archive: invalid ZIP64 EOCD record" };
-    }
-    const z64SizeBig = buf.readBigUInt64LE(z64Pos + 4);
-    if (z64SizeBig < 44n || BigInt(z64Pos) + 12n + z64SizeBig > BigInt(locatorPos)) {
-      return { ok: false, message: "Corrupted ZIP64 archive: invalid ZIP64 EOCD record size" };
-    }
-    diskNumber = buf.readUInt32LE(z64Pos + 16);
-    cdDisk = buf.readUInt32LE(z64Pos + 20);
-    const diskEntriesBig = buf.readBigUInt64LE(z64Pos + 24);
-    const totalEntriesBig = buf.readBigUInt64LE(z64Pos + 32);
-    if (diskEntriesBig !== totalEntriesBig) {
-      return { ok: false, message: "Multi-disk ZIP archives are not supported" };
-    }
-    const cdSizeBig = buf.readBigUInt64LE(z64Pos + 40);
-    const cdOffsetBig = buf.readBigUInt64LE(z64Pos + 48);
-    if (
-      totalEntriesBig > BigInt(maxEntries * 8 + 1024) ||
-      cdSizeBig > BigInt(buf.length) ||
-      cdOffsetBig > BigInt(buf.length)
-    ) {
-      return { ok: false, message: "ZIP64 archive exceeds supported bounds for skill import" };
-    }
-    cdEntries = Number(totalEntriesBig);
-    cdSize = Number(cdSizeBig);
-    cdOffset = Number(cdOffsetBig);
-    cdLimit = z64Pos;
-  }
-
-  if (diskNumber !== 0 || cdDisk !== 0) {
-    return { ok: false, message: "Multi-disk ZIP archives are not supported" };
-  }
-  if (cdOffset + cdSize > cdLimit) {
-    return { ok: false, message: "Corrupted ZIP archive: central directory exceeds archive bounds" };
-  }
-
-  const entries: ZipEntry[] = [];
-  const seenPaths = new Set<string>();
-  let totalBytes = 0;
-  let offset = cdOffset;
-  const cdEnd = cdOffset + cdSize;
-
-  for (let i = 0; i < cdEntries; i++) {
-    if (offset + 46 > cdEnd || buf.readUInt32LE(offset) !== CENTRAL_DIR_SIGNATURE) {
-      return { ok: false, message: "Corrupted ZIP archive: invalid central directory entry" };
-    }
-
-    const versionMadeBy = buf.readUInt16LE(offset + 4);
-    const hostOS = versionMadeBy >> 8;
-    const flags = buf.readUInt16LE(offset + 8);
-    const compressionMethod = buf.readUInt16LE(offset + 10);
-    const expectedCrc = buf.readUInt32LE(offset + 16);
-    let compressedSize = buf.readUInt32LE(offset + 20);
-    let uncompressedSize = buf.readUInt32LE(offset + 24);
-    const fileNameLen = buf.readUInt16LE(offset + 28);
-    const extraLen = buf.readUInt16LE(offset + 30);
-    const commentLen = buf.readUInt16LE(offset + 32);
-    let diskNumberStart = buf.readUInt16LE(offset + 34);
-    const externalAttr = buf.readUInt32LE(offset + 38);
-    let localHeaderOffset = buf.readUInt32LE(offset + 42);
-
-    const nextOffset = offset + 46 + fileNameLen + extraLen + commentLen;
-    if (nextOffset > cdEnd) {
-      return { ok: false, message: "Corrupted ZIP archive: entry header truncated" };
-    }
-
-    if (
-      uncompressedSize === 0xffffffff ||
-      compressedSize === 0xffffffff ||
-      localHeaderOffset === 0xffffffff ||
-      diskNumberStart === 0xffff
-    ) {
-      const extraStart = offset + 46 + fileNameLen;
-      const extraEnd = extraStart + extraLen;
-      let exPos = extraStart;
-      let foundZip64 = false;
-      while (exPos + 4 <= extraEnd) {
-        const headerId = buf.readUInt16LE(exPos);
-        const dataSize = buf.readUInt16LE(exPos + 2);
-        const fieldStart = exPos + 4;
-        const fieldEnd = fieldStart + dataSize;
-        if (fieldEnd > extraEnd) break;
-        if (headerId === ZIP64_EXTRA_ID) {
-          let cursor = fieldStart;
-          if (uncompressedSize === 0xffffffff) {
-            if (cursor + 8 > fieldEnd) {
-              return { ok: false, message: "Corrupted ZIP64 entry extra field (uncompressedSize)" };
-            }
-            const big = buf.readBigUInt64LE(cursor);
-            if (big > BigInt(maxTotalBytes)) {
-              return { ok: false, message: `ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)` };
-            }
-            uncompressedSize = Number(big);
-            cursor += 8;
-          }
-          if (compressedSize === 0xffffffff) {
-            if (cursor + 8 > fieldEnd) {
-              return { ok: false, message: "Corrupted ZIP64 entry extra field (compressedSize)" };
-            }
-            const big = buf.readBigUInt64LE(cursor);
-            if (big > BigInt(buf.length)) {
-              return { ok: false, message: "Corrupted ZIP64 archive: compressed entry exceeds archive bounds" };
-            }
-            compressedSize = Number(big);
-            cursor += 8;
-          }
-          if (localHeaderOffset === 0xffffffff) {
-            if (cursor + 8 > fieldEnd) {
-              return { ok: false, message: "Corrupted ZIP64 entry extra field (localHeaderOffset)" };
-            }
-            const big = buf.readBigUInt64LE(cursor);
-            if (big > BigInt(cdOffset)) {
-              return { ok: false, message: "Corrupted ZIP64 archive: local header offset out of bounds" };
-            }
-            localHeaderOffset = Number(big);
-            cursor += 8;
-          }
-          if (diskNumberStart === 0xffff) {
-            if (cursor + 4 > fieldEnd) {
-              return { ok: false, message: "Corrupted ZIP64 entry extra field (diskNumberStart)" };
-            }
-            diskNumberStart = buf.readUInt32LE(cursor);
-          }
-          foundZip64 = true;
-          break;
-        }
-        exPos = fieldEnd;
-      }
-      if (!foundZip64) {
-        return { ok: false, message: "Corrupted ZIP64 archive: missing 0x0001 extended info extra field" };
-      }
-    }
-
-    if (diskNumberStart !== 0) {
-      return { ok: false, message: "Multi-disk ZIP archives are not supported" };
-    }
-
-    const nameBytes = buf.subarray(offset + 46, offset + 46 + fileNameLen);
-    const rawName = decodeEntryName(nameBytes, (flags & 0x0800) !== 0);
-    offset = nextOffset;
-
-    const unixFileType = (externalAttr >>> 16) & UNIX_FILE_TYPE_MASK;
-    const isUnixHost = hostOS === UNIX_HOST_OS || hostOS === DARWIN_HOST_OS;
-    const isDosCompatHost = DOS_COMPAT_HOST_OS.has(hostOS);
-    if (
-      ((isUnixHost || hostOS === 0) && unixFileType === UNIX_SYMLINK_MODE) ||
-      (isDosCompatHost && (externalAttr & DOS_REPARSE_POINT_ATTR) !== 0)
-    ) {
-      return { ok: false, message: `ZIP archive contains symbolic link "${rawName}", which is not allowed` };
-    }
-    const isDirectoryAttr =
-      (isUnixHost && unixFileType === UNIX_DIR_MODE) || (isDosCompatHost && (externalAttr & DOS_DIR_ATTR) !== 0);
-
-    const validated = normalizeAndValidateEntryPath(rawName, isDirectoryAttr);
-    if (!validated.ok) return validated;
-    if (validated.rel === null) continue;
-
-    if ((flags & 0x0001) !== 0) {
-      return { ok: false, message: "Encrypted ZIP archives are not supported" };
-    }
-    if (compressionMethod !== 0 && compressionMethod !== 8) {
-      return { ok: false, message: `Unsupported ZIP compression method (${compressionMethod}) for "${validated.rel}"` };
-    }
-
-    const dedupeKey = process.platform === "win32" ? validated.rel.toLowerCase() : validated.rel;
-    if (seenPaths.has(dedupeKey)) {
-      return { ok: false, message: `ZIP archive contains duplicate entry "${validated.rel}"` };
-    }
-    seenPaths.add(dedupeKey);
-
-    if (entries.length >= maxEntries) {
-      return { ok: false, message: `ZIP archive exceeds maximum file count (${maxEntries})` };
-    }
-    const remainingBudget = maxTotalBytes - totalBytes;
-    if (uncompressedSize > remainingBudget) {
-      return { ok: false, message: `ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)` };
-    }
-
-    if (localHeaderOffset + 30 > cdOffset || buf.readUInt32LE(localHeaderOffset) !== LOCAL_HEADER_SIGNATURE) {
-      return { ok: false, message: `Corrupted ZIP archive: invalid local header for "${validated.rel}"` };
-    }
-    const localNameLen = buf.readUInt16LE(localHeaderOffset + 26);
-    const localExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
-    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
-    const dataEnd = dataStart + compressedSize;
-    if (dataEnd > cdOffset) {
-      return { ok: false, message: `Corrupted ZIP archive: entry data out of bounds for "${validated.rel}"` };
-    }
-
-    const compressed = buf.subarray(dataStart, dataEnd);
-    let data: Buffer;
-    if (compressionMethod === 0) {
-      if (compressed.length !== uncompressedSize) {
-        return { ok: false, message: `Corrupted ZIP archive: stored entry size mismatch for "${validated.rel}"` };
-      }
-      data = Buffer.from(compressed);
-    } else {
-      try {
-        data = inflateRawSync(compressed, { maxOutputLength: Math.max(1, remainingBudget) });
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code === "ERR_BUFFER_TOO_LARGE") {
-          return { ok: false, message: `ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)` };
-        }
-        return {
-          ok: false,
-          message: `Failed to decompress "${validated.rel}": ${error instanceof Error ? error.message : String(error)}`,
-        };
-      }
-      if (data.length > remainingBudget) {
-        return { ok: false, message: `ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)` };
-      }
-      if (data.length !== uncompressedSize) {
-        return { ok: false, message: `Corrupted ZIP archive: uncompressed size mismatch for "${validated.rel}"` };
-      }
-    }
-
-    const actualCrc = crc32(data) >>> 0;
-    if (actualCrc !== expectedCrc) {
-      return { ok: false, message: `Corrupted ZIP archive: CRC-32 mismatch for "${validated.rel}"` };
-    }
-
-    totalBytes += data.length;
-    if (totalBytes > maxTotalBytes) {
-      return { ok: false, message: `ZIP archive exceeds maximum uncompressed size (${maxTotalBytes} bytes)` };
-    }
-    entries.push({ path: validated.rel, data });
-  }
-
-  return { ok: true, entries, totalBytes };
+): Promise<{ ok: true; entries: ZipEntry[]; totalBytes: number } | { ok: false; message: string }> {
+  return readYauzlZip(
+    (cb) =>
+      yauzl.fromBuffer(
+        buf,
+        {
+          lazyEntries: true,
+          autoClose: false,
+          decodeStrings: false,
+          strictFileNames: false,
+          validateEntrySizes: false,
+        },
+        cb,
+      ),
+    options,
+  );
 }
 
 const isInsideRoot = (targetPath: string, rootReal: string): boolean =>
   isWithinPath(resolve(targetPath), resolve(rootReal), { strict: true });
 
-/** Extracts a validated ZIP / `.skill` archive file into a fresh directory `destDir`. */
-export function extractZipToDirectory(
+/** Extracts a validated ZIP / `.skill` archive file into a fresh directory `destDir` using `yauzl`. */
+export async function extractZipToDirectory(
   archivePath: string,
   destDir: string,
   options?: {
@@ -423,9 +314,8 @@ export function extractZipToDirectory(
     maxEntries?: number;
     maxTotalBytes?: number;
   },
-): ZipExtractResult {
+): Promise<ZipExtractResult> {
   const maxArchiveBytes = options?.maxArchiveBytes ?? MAX_ZIP_ARCHIVE_BYTES;
-  let archiveBuf: Buffer;
   try {
     const st = statSync(archivePath);
     if (!st.isFile()) {
@@ -438,7 +328,6 @@ export function extractZipToDirectory(
         message: `Archive exceeds maximum size (${maxArchiveBytes} bytes)`,
       };
     }
-    archiveBuf = readFileSync(archivePath);
   } catch (error) {
     return {
       ok: false,
@@ -447,10 +336,24 @@ export function extractZipToDirectory(
     };
   }
 
-  const parsed = parseZipEntries(archiveBuf, {
-    ...(options?.maxEntries === undefined ? {} : { maxEntries: options.maxEntries }),
-    ...(options?.maxTotalBytes === undefined ? {} : { maxTotalBytes: options.maxTotalBytes }),
-  });
+  const parsed = await readYauzlZip(
+    (cb) =>
+      yauzl.open(
+        archivePath,
+        {
+          lazyEntries: true,
+          autoClose: false,
+          decodeStrings: false,
+          strictFileNames: false,
+          validateEntrySizes: false,
+        },
+        cb,
+      ),
+    {
+      ...(options?.maxEntries === undefined ? {} : { maxEntries: options.maxEntries }),
+      ...(options?.maxTotalBytes === undefined ? {} : { maxTotalBytes: options.maxTotalBytes }),
+    },
+  );
   if (!parsed.ok) {
     return { ok: false, code: "invalid_source", message: parsed.message };
   }

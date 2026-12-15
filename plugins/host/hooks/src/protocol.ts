@@ -25,6 +25,8 @@ export interface HookRule {
   matcher?: string;
   /** Shell command to execute; receives JSON payload on stdin. */
   command: string;
+  /** Optional Windows-specific shell command override (preferred over `command` on `win32`, F-P2-16). */
+  command_windows?: string;
   /** Timeout in seconds for sync hooks (default 15, max 120). */
   timeoutSec?: number;
   /** Fire-and-forget background execution (cannot block or modify). */

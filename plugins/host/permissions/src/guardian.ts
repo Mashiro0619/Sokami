@@ -560,13 +560,17 @@ export function createGuardianReviewer(deps: {
           ...(accumulatedUsage === undefined ? {} : { usage: accumulatedUsage }),
         });
 
+        // Bound total Guardian wall-clock budget across all retries so timeouts never multiply 3x (F-P3-03).
+        const reviewDeadline = Date.now() + Math.max(1000, input.timeoutMs);
         for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
           if (input.signal.aborted) return withTelemetry(cancelledResult());
+          const remainingMs = reviewDeadline - Date.now();
+          if (remainingMs <= 0) break;
 
           const attemptController = new AbortController();
           const onParentAbort = (): void => attemptController.abort();
           input.signal.addEventListener("abort", onParentAbort, { once: true });
-          const timer = setTimeout(() => attemptController.abort(), Math.max(1000, input.timeoutMs));
+          const timer = setTimeout(() => attemptController.abort(), remainingMs);
 
           const desiredReasoning = input.reasoning ?? "off";
           const effectiveReasoning: ReasoningLevel =
@@ -621,7 +625,7 @@ export function createGuardianReviewer(deps: {
           }
           if (output.outcome === "interrupted") {
             lastFailure = `Guardian timed out after ${input.timeoutMs}ms`;
-            if (attempt < MAX_RETRIES) continue;
+            if (attempt < MAX_RETRIES && Date.now() < reviewDeadline) continue;
             break;
           }
 

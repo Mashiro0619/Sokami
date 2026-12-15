@@ -16,6 +16,7 @@ function isHookEvent(value: string): value is HookEventName {
 interface RawClaudeHookAction {
   type?: string;
   command?: string;
+  command_windows?: string;
   timeout?: number;
   timeoutSec?: number;
   async?: boolean;
@@ -38,7 +39,11 @@ function normalizeRule(raw: Partial<HookRule>, fallbackEvent?: HookEventName): H
   const event = typeof raw.event === "string" && isHookEvent(raw.event) ? raw.event : fallbackEvent;
   if (event === undefined) return null;
   const command = typeof raw.command === "string" ? raw.command.trim() : "";
-  if (command === "") return null;
+  const commandWindows =
+    typeof raw.command_windows === "string" && raw.command_windows.trim() !== ""
+      ? raw.command_windows.trim()
+      : undefined;
+  if (command === "" && commandWindows === undefined) return null;
   const matcher = typeof raw.matcher === "string" && raw.matcher.trim() !== "" ? raw.matcher.trim() : undefined;
   const timeoutSec =
     typeof raw.timeoutSec === "number" && Number.isFinite(raw.timeoutSec) && raw.timeoutSec > 0
@@ -48,7 +53,8 @@ function normalizeRule(raw: Partial<HookRule>, fallbackEvent?: HookEventName): H
     ...(typeof raw.id === "string" && raw.id.trim() !== "" ? { id: raw.id.trim() } : {}),
     event,
     ...(matcher === undefined ? {} : { matcher }),
-    command,
+    command: command || commandWindows || "",
+    ...(commandWindows === undefined ? {} : { command_windows: commandWindows }),
     ...(timeoutSec === undefined ? {} : { timeoutSec }),
     ...(raw.async === true ? { async: true } : {}),
     ...(raw.failClosed === true ? { failClosed: true } : {}),
@@ -91,6 +97,7 @@ export function parseHooksFile(filePath: string): { exists: boolean; rules: Hook
               event: eventKey,
               ...(matcher === undefined ? {} : { matcher }),
               ...(action.command === undefined ? {} : { command: action.command }),
+              ...(action.command_windows === undefined ? {} : { command_windows: action.command_windows }),
               ...(timeoutSec === undefined ? {} : { timeoutSec }),
               ...(action.async === undefined ? {} : { async: action.async }),
               ...(action.failClosed === undefined ? {} : { failClosed: action.failClosed }),
@@ -169,45 +176,49 @@ function collectReferencedScriptDigests(rules: readonly HookRule[], baseDir: str
 
   for (const rule of rules) {
     if (rule.enabled === false) continue;
-    for (const rawToken of tokenizeHookCommand(rule.command)) {
-      if (out.length >= MAX_HOOK_SCRIPT_HASH_FILES) break;
-      const expanded = rawToken.replace(PROJECT_DIR_TOKEN_VAR_RE, absBase).trim();
-      if (expanded === "" || expanded.startsWith("-") || /^[a-z][a-z0-9+.-]*:\/\//i.test(expanded)) continue;
-      // Handle `--flag=path/to/script.mjs` style arguments too.
-      const eqIdx = expanded.indexOf("=");
-      const candidate = eqIdx > 0 && expanded.startsWith("-") ? expanded.slice(eqIdx + 1) : expanded;
-      if (candidate === "") continue;
-      const looksLikePath = candidate.includes("/") || candidate.includes("\\") || SCRIPT_TOKEN_EXT_RE.test(candidate);
-      const resolvedPath = isAbsolute(candidate) ? resolve(candidate) : resolve(absBase, candidate);
-      const withinBase = isWithinPath(resolvedPath, absBase);
-      if (!looksLikePath && !withinBase) continue;
-      if (!existsSync(resolvedPath)) {
-        // Record missing local/script-shaped targets so creating the script later invalidates trust (F-P1-61).
-        if (!looksLikePath) continue;
-        const key = `missing:${resolvedPath}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push({ token: rawToken, resolved: resolvedPath, realPath: null, sha256: null, status: "missing" });
-        continue;
-      }
-      const key = `file:${resolvedPath}`;
-      if (seen.has(key)) continue;
-      try {
-        const lstat = lstatSync(resolvedPath);
-        const real = realpathSync(resolvedPath);
-        const targetStat = lstat.isSymbolicLink() ? lstatSync(real) : lstat;
-        if (!targetStat.isFile()) continue;
-        seen.add(key);
-        if (targetStat.size > MAX_HOOK_SCRIPT_HASH_BYTES) {
-          out.push({ token: rawToken, resolved: resolvedPath, realPath: real, sha256: null, status: "too_large" });
+    const ruleCommands = rule.command_windows !== undefined ? [rule.command, rule.command_windows] : [rule.command];
+    for (const rawCommand of ruleCommands) {
+      for (const rawToken of tokenizeHookCommand(rawCommand)) {
+        if (out.length >= MAX_HOOK_SCRIPT_HASH_FILES) break;
+        const expanded = rawToken.replace(PROJECT_DIR_TOKEN_VAR_RE, absBase).trim();
+        if (expanded === "" || expanded.startsWith("-") || /^[a-z][a-z0-9+.-]*:\/\//i.test(expanded)) continue;
+        // Handle `--flag=path/to/script.mjs` style arguments too.
+        const eqIdx = expanded.indexOf("=");
+        const candidate = eqIdx > 0 && expanded.startsWith("-") ? expanded.slice(eqIdx + 1) : expanded;
+        if (candidate === "") continue;
+        const looksLikePath =
+          candidate.includes("/") || candidate.includes("\\") || SCRIPT_TOKEN_EXT_RE.test(candidate);
+        const resolvedPath = isAbsolute(candidate) ? resolve(candidate) : resolve(absBase, candidate);
+        const withinBase = isWithinPath(resolvedPath, absBase);
+        if (!looksLikePath && !withinBase) continue;
+        if (!existsSync(resolvedPath)) {
+          // Record missing local/script-shaped targets so creating the script later invalidates trust (F-P1-61).
+          if (!looksLikePath) continue;
+          const key = `missing:${resolvedPath}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          out.push({ token: rawToken, resolved: resolvedPath, realPath: null, sha256: null, status: "missing" });
           continue;
         }
-        const bytes = readFileSync(real);
-        const sha256 = createHash("sha256").update(bytes).digest("hex");
-        out.push({ token: rawToken, resolved: resolvedPath, realPath: real, sha256, status: "hashed" });
-      } catch {
-        seen.add(key);
-        out.push({ token: rawToken, resolved: resolvedPath, realPath: null, sha256: null, status: "unreadable" });
+        const key = `file:${resolvedPath}`;
+        if (seen.has(key)) continue;
+        try {
+          const lstat = lstatSync(resolvedPath);
+          const real = realpathSync(resolvedPath);
+          const targetStat = lstat.isSymbolicLink() ? lstatSync(real) : lstat;
+          if (!targetStat.isFile()) continue;
+          seen.add(key);
+          if (targetStat.size > MAX_HOOK_SCRIPT_HASH_BYTES) {
+            out.push({ token: rawToken, resolved: resolvedPath, realPath: real, sha256: null, status: "too_large" });
+            continue;
+          }
+          const bytes = readFileSync(real);
+          const sha256 = createHash("sha256").update(bytes).digest("hex");
+          out.push({ token: rawToken, resolved: resolvedPath, realPath: real, sha256, status: "hashed" });
+        } catch {
+          seen.add(key);
+          out.push({ token: rawToken, resolved: resolvedPath, realPath: null, sha256: null, status: "unreadable" });
+        }
       }
     }
   }
@@ -224,6 +235,7 @@ export function computeHooksDigest(rules: readonly HookRule[], baseDir?: string)
     event: r.event,
     matcher: r.matcher ?? null,
     command: r.command,
+    ...(r.command_windows === undefined ? {} : { command_windows: r.command_windows }),
     timeoutSec: r.timeoutSec ?? null,
     async: r.async === true,
     failClosed: r.failClosed === true,
@@ -257,7 +269,12 @@ export function expandHookCommandVars(
     return command.replace(PROJECT_DIR_VAR_RE, "");
   }
   if (platform === "win32") {
-    return command.replace(PROJECT_DIR_VAR_RE, (_m, varName: string) => `!${varName}!`);
+    // Only use delayed `!VAR!` expansion (with `cmd /v:on`) when `projectDir` contains cmd metacharacters;
+    // otherwise `%VAR%` avoids mangling literal `!` characters in hook arguments (F-P2-16).
+    const needsDelayed = /[&|<>^%"\r\n!]/.test(projectDir);
+    return command.replace(PROJECT_DIR_VAR_RE, (_m, varName: string) =>
+      needsDelayed ? `!${varName}!` : `%${varName}%`,
+    );
   }
   return command.replace(PROJECT_DIR_VAR_RE, (_m, varName: string) => `$${varName}`);
 }

@@ -218,16 +218,37 @@ export function buildSkillRoots(options: {
   }
 
   // 4. Project roots (highest precedence; gated by Trust-by-Digest until explicitly approved).
+  // Walk upward from `cwd` to the nearest `.git` boundary (F-P2-16) so monorepo subdirectories inherit root skills,
+  // emitting ancestor roots before `cwd` so closer directories keep higher override precedence.
   if (options.cwd !== undefined && options.cwd.trim() !== "") {
     const cwd = resolve(options.cwd);
-    for (const pluginSkillDir of collectClaudePluginSkillDirs(cwd)) {
-      const relLabel = toPosixRel(cwd, pluginSkillDir) || ".claude-plugin";
-      push({ dir: pluginSkillDir, source: "project", label: relLabel });
+    const chain: string[] = [cwd];
+    let cursor = cwd;
+    for (let depth = 0; depth < 12; depth += 1) {
+      if (existsSync(join(cursor, ".git"))) break;
+      const parent = dirname(cursor);
+      if (parent === cursor) break;
+      cursor = parent;
+      if (existsSync(join(cursor, ".git"))) {
+        chain.push(cursor);
+        break;
+      }
+      chain.push(cursor);
     }
-    push({ dir: join(cwd, ".codex", "skills"), source: "project", label: ".codex/skills" });
-    push({ dir: join(cwd, ".claude", "skills"), source: "project", label: ".claude/skills" });
-    push({ dir: join(cwd, ".agents", "skills"), source: "project", label: ".agents/skills" });
-    push({ dir: join(cwd, ".sokami", "skills"), source: "project", label: ".sokami/skills" });
+    // Only include ancestor directories when a `.git` root was actually found above `cwd`.
+    const effectiveDirs =
+      chain.length > 1 && existsSync(join(chain[chain.length - 1] ?? "", ".git")) ? chain.reverse() : [cwd];
+    for (const dir of effectiveDirs) {
+      const prefixLabel = dir === cwd ? "" : `${toPosixRel(cwd, dir)}/`;
+      for (const pluginSkillDir of collectClaudePluginSkillDirs(dir)) {
+        const relLabel = toPosixRel(dir, pluginSkillDir) || ".claude-plugin";
+        push({ dir: pluginSkillDir, source: "project", label: `${prefixLabel}${relLabel}` });
+      }
+      push({ dir: join(dir, ".codex", "skills"), source: "project", label: `${prefixLabel}.codex/skills` });
+      push({ dir: join(dir, ".claude", "skills"), source: "project", label: `${prefixLabel}.claude/skills` });
+      push({ dir: join(dir, ".agents", "skills"), source: "project", label: `${prefixLabel}.agents/skills` });
+      push({ dir: join(dir, ".sokami", "skills"), source: "project", label: `${prefixLabel}.sokami/skills` });
+    }
   }
 
   return roots;
@@ -1083,13 +1104,14 @@ function installLocalSkillDirectory(options: {
  * - a standalone `.md` file (`SKILL.md` or `<name>.md`)
  * - a `.zip` or `.skill` archive (containing `SKILL.md` at root, in a single folder, or multiple skill folders)
  */
-export function importLocalSkillPath(options: {
+export async function importLocalSkillPath(options: {
   sourcePath: string;
   targetSkillsDir: string;
   overwrite?: boolean;
-}):
+}): Promise<
   | { ok: true; imported: string[]; skipped: string[] }
-  | { ok: false; code: "invalid_source" | "read_failed"; message: string } {
+  | { ok: false; code: "invalid_source" | "read_failed"; message: string }
+> {
   const trimmed = options.sourcePath.trim();
   if (trimmed === "") {
     return { ok: false, code: "invalid_source", message: "Import path is empty" };
@@ -1154,7 +1176,7 @@ export function importLocalSkillPath(options: {
     const targetRootReal = canonicalPath(options.targetSkillsDir);
     const extractDir = join(targetRootReal, `.extract-${randomUUID().slice(0, 8)}`);
     try {
-      const extracted = extractZipToDirectory(realSource, extractDir);
+      const extracted = await extractZipToDirectory(realSource, extractDir);
       if (!extracted.ok) return extracted;
       const archiveStem = basename(realSource, extname(realSource));
       return installLocalSkillDirectory({

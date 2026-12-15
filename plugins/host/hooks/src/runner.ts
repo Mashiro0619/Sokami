@@ -214,11 +214,16 @@ export async function runHookCommand(options: {
   const startedAt = Date.now();
   const timeoutSec = Math.min(MAX_TIMEOUT_SEC, Math.max(1, rule.timeoutSec ?? DEFAULT_TIMEOUT_SEC));
 
+  const rawCommand =
+    process.platform === "win32" && rule.command_windows !== undefined && rule.command_windows.trim() !== ""
+      ? rule.command_windows
+      : rule.command;
+
   const baseRecord = {
     id: runId,
     event: payload.event,
     source,
-    command: rule.command,
+    command: rawCommand,
     ...(payload.toolName === undefined ? {} : { toolName: payload.toolName }),
     ...(payload.sessionId === undefined ? {} : { sessionId: payload.sessionId }),
     startedAt,
@@ -243,8 +248,9 @@ export async function runHookCommand(options: {
     process.platform === "win32" &&
     effectiveProjectDir !== undefined &&
     effectiveProjectDir !== "" &&
-    hasHookProjectDirVar(rule.command);
-  const command = expandHookCommandVars(rule.command, effectiveProjectDir);
+    hasHookProjectDirVar(rawCommand) &&
+    /[&|<>^%"\r\n!]/.test(effectiveProjectDir);
+  const command = expandHookCommandVars(rawCommand, effectiveProjectDir);
 
   const baseEnv: Record<string, string> = {
     SOKAMI_HOOK_EVENT: payload.event,
