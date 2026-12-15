@@ -414,6 +414,73 @@ function renderLatex(tex: string, displayMode: boolean, renderer: typeof katex):
  * renders math spans outside code, and returns single-pass replacement tables (immune to nested/self-referential
  * expansion bombs and `$`-pattern interpolation!).
  */
+/**
+ * Replaces CommonMark inline code spans (exact matching opening/closing backtick run lengths) in strict O(N) time.
+ * Defeats cubic O(N^3) / quadratic O(N^2) regex backtracking on unmatched backtick runs while preserving math protection.
+ */
+export function stashInlineCodeSpans(input: string, stashCode: (match: string) => string): string {
+  const runs: Array<{ readonly start: number; readonly len: number }> = [];
+  const positionsByLen = new Map<number, number[]>();
+  const n = input.length;
+  let i = 0;
+  while (i < n) {
+    if (input.charCodeAt(i) === 96 /* '`' */) {
+      const start = i;
+      while (i < n && input.charCodeAt(i) === 96) i += 1;
+      const len = i - start;
+      const runIdx = runs.length;
+      runs.push({ start, len });
+      let list = positionsByLen.get(len);
+      if (list === undefined) {
+        list = [];
+        positionsByLen.set(len, list);
+      }
+      list.push(runIdx);
+    } else {
+      i += 1;
+    }
+  }
+  if (runs.length < 2) return input;
+
+  const cursorByLen = new Map<number, number>();
+  const out: string[] = [];
+  let pos = 0;
+  let runIdx = 0;
+
+  while (runIdx < runs.length) {
+    const run = runs[runIdx];
+    if (run === undefined) break;
+    if (run.start > pos) {
+      out.push(input.slice(pos, run.start));
+    }
+    const list = positionsByLen.get(run.len);
+    let cursor = cursorByLen.get(run.len) ?? 0;
+    if (list !== undefined) {
+      while (cursor < list.length && (list[cursor] ?? -1) <= runIdx) {
+        cursor += 1;
+      }
+      cursorByLen.set(run.len, cursor);
+    }
+    const closeRunIdx = list !== undefined && cursor < list.length ? list[cursor] : undefined;
+    const closeRun = closeRunIdx !== undefined ? runs[closeRunIdx] : undefined;
+    if (closeRunIdx !== undefined && closeRun !== undefined) {
+      const spanEnd = closeRun.start + closeRun.len;
+      out.push(stashCode(input.slice(run.start, spanEnd)));
+      pos = spanEnd;
+      runIdx = closeRunIdx + 1;
+    } else {
+      const runEnd = run.start + run.len;
+      out.push(input.slice(run.start, runEnd));
+      pos = runEnd;
+      runIdx += 1;
+    }
+  }
+  if (pos < n) {
+    out.push(input.slice(pos));
+  }
+  return out.join("");
+}
+
 function protectMath(
   source: string,
   renderer?: typeof katex,
@@ -442,8 +509,8 @@ function protectMath(
     /^([ \t]{0,3})(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]{0,3}\2[ \t]*(?=\n|$)|$)/gm,
     stashCode,
   );
-  // Match multi-backtick inline code spans (`` `foo` ``) including cross-line spans within a paragraph.
-  work = work.replace(/(`+)(?:(?!\1)[\s\S])*?\1/g, stashCode);
+  // Match multi-backtick inline code spans (`` `foo` ``) in linear O(N) time.
+  work = stashInlineCodeSpans(work, stashCode);
 
   let mathSeq = 0;
   const stashMath = (rawMatch: string, tex: string, displayMode: boolean): string => {
