@@ -470,7 +470,8 @@ async function detectVisualStudio(env: NodeJS.ProcessEnv): Promise<ExternalIde |
   if (!existsSync(vswhere)) return null;
   try {
     // Deliberately omit `-products *` so SQL Server Management Studio (SSMS.exe) is never falsely returned.
-    const { stdout } = await execFileAsync(vswhere, ["-latest", "-property", "productPath"], {
+    // Pass `-utf8` so Chinese/CJK Windows locales (CP936) decode non-ASCII install paths cleanly.
+    const { stdout } = await execFileAsync(vswhere, ["-latest", "-utf8", "-property", "productPath"], {
       timeout: VSWHERE_TIMEOUT_MS,
       windowsHide: true,
     });

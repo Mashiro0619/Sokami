@@ -376,7 +376,8 @@ const WINTRUST_ACTION_GENERIC_VERIFY_V2 = {
 async function getWinVerifyTrustBinding(): Promise<WinVerifyTrustBinding> {
   if (cachedWinVerifyTrust !== null) return cachedWinVerifyTrust;
   const koffiMod = (await import("koffi")).default;
-  const wintrust = koffiMod.load("wintrust.dll");
+  const systemRoot = process.env.SystemRoot || "C:\\Windows";
+  const wintrust = koffiMod.load(join(systemRoot, "System32", "wintrust.dll"));
   const GUID = koffiMod.struct("SOKAMI_WVT_GUID", {
     Data1: "uint32",
     Data2: "uint16",
@@ -636,12 +637,25 @@ export const GITHUB_RELEASE_REDIRECT_HOSTS: readonly string[] = [
   "release-assets.githubusercontent.com",
 ];
 
-function isTrustedNotesUrl(url: string, feedOrigin: string): boolean {
+function isTrustedNotesUrl(url: string, feedOrigin: string, releasePageUrl?: string): boolean {
   try {
     const parsed = new URL(url);
     if (parsed.username !== "" || parsed.password !== "") return false;
     if (parsed.origin === feedOrigin) return true;
-    return parsed.protocol === "https:" && parsed.hostname.toLowerCase() === "github.com";
+    if (releasePageUrl !== undefined) {
+      const releaseParsed = new URL(releasePageUrl);
+      if (
+        parsed.origin === releaseParsed.origin &&
+        parsed.pathname.startsWith(releaseParsed.pathname.replace(/\/releases.*$/u, "/"))
+      ) {
+        return true;
+      }
+    }
+    return (
+      parsed.protocol === "https:" &&
+      parsed.hostname.toLowerCase() === "github.com" &&
+      /^\/mashiro0619\/sokami(?:\/|$)/iu.test(parsed.pathname)
+    );
   } catch {
     return false;
   }
@@ -1022,7 +1036,7 @@ export function createUpdateController(options: UpdateControllerOptions): Update
           const notesUrl =
             pinnedPublicKey !== undefined &&
             parsed.releaseNotesUrl !== undefined &&
-            isTrustedNotesUrl(parsed.releaseNotesUrl, feedOrigin)
+            isTrustedNotesUrl(parsed.releaseNotesUrl, feedOrigin, downloadPageUrl)
               ? parsed.releaseNotesUrl
               : downloadPageUrl;
           candidate = { revision, parsed, notesUrl, downloadPageUrl };

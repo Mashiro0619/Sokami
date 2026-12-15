@@ -329,13 +329,13 @@ export async function atomicWriteBytes(
             return undefined;
           });
     const mode = existing?.isFile() ? existing.mode & 0o777 : undefined;
-    await writeFile(tempPath, data, { flag: "wx", mode });
+    await writeFile(tempPath, data, { flag: "wx", mode, flush: true });
     if (mode !== undefined) await chmod(tempPath, mode);
     if (options?.createOnly) {
       // Link publishes the complete file without replacing a concurrently recreated path.
       if (options.beforePublish) await options.beforePublish();
       await link(tempPath, targetPath);
-      await unlink(tempPath);
+      await unlink(tempPath).catch(() => {});
       return;
     }
     // Preserves `beforePublish` before EVERY retry attempt across the full 1,075 ms Defender lock backoff window!
@@ -364,7 +364,7 @@ export function atomicWriteUtf8Sync(filePath: string, content: string): void {
   try {
     const existing = process.platform === "win32" ? undefined : lstatSync(filePath, { throwIfNoEntry: false });
     const mode = existing?.isFile() ? existing.mode & 0o777 : undefined;
-    writeFileSync(tmp, content, { flag: "wx", mode });
+    writeFileSync(tmp, content, { flag: "wx", mode, flush: true });
     if (mode !== undefined) chmodSync(tmp, mode);
     renameWithRetrySync(tmp, filePath);
   } catch (error) {

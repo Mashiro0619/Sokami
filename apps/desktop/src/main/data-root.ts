@@ -15,13 +15,14 @@ import { basename, dirname, join, posix, win32 } from "node:path";
 import { renameWithRetrySync } from "@sokami/text-io";
 import { z } from "zod";
 
-/** Matches Windows reserved DOS device names (with optional extension after `.`). */
-export const WINDOWS_RESERVED_DEVICE_RE = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i;
+/** Matches Windows reserved DOS device names including superscript COM¹/LPT¹ variants (with optional extension after `.`). */
+export const WINDOWS_RESERVED_DEVICE_RE =
+  /^(?:con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])(?:\.|$)/i;
 
 /**
  * Checks whether `value` is a fully-qualified local absolute path. On Windows, accepts only local drive paths
  * (`C:\...` / `C:/...`), rejecting drive-relative paths (`\foo`, `C:foo`), UNC/device paths (`\\server\share`,
- * `\\?\`, `\\.\`), and reserved DOS device segments (`CON`, `NUL`, `COM1`, `LPT1`, etc.).
+ * `\\?\`, `\\.\`), ADS (`:`), trailing dots/spaces, and reserved DOS device segments (`CON`, `NUL`, `COM1`, `LPT1`, etc.).
  */
 export function isFullAbsolutePath(value: string, platform: NodeJS.Platform = process.platform): boolean {
   if (value === "" || value.includes("\0")) return false;
@@ -30,6 +31,8 @@ export function isFullAbsolutePath(value: string, platform: NodeJS.Platform = pr
     const rest = value.slice(3);
     for (const seg of rest.split(/[\\/]+/)) {
       if (seg === "") continue;
+      if (seg.includes(":")) return false;
+      if (seg !== "." && seg !== ".." && /[. ]$/.test(seg)) return false;
       const trimmed = seg.replace(/[. ]+$/u, "");
       if (trimmed !== "" && WINDOWS_RESERVED_DEVICE_RE.test(trimmed)) return false;
     }

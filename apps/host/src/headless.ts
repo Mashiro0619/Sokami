@@ -622,6 +622,9 @@ async function main(): Promise<void> {
     } else if (pendingSignal === undefined) {
       pendingSignal = signal;
       process.stdout.write(`sokami-headless: received ${signal} during startup, will shut down once ready...\n`);
+    } else {
+      writeSync(2, `sokami-headless: received second ${signal} during startup, forcing exit\n`);
+      process.exit(130);
     }
   };
   process.on("SIGINT", () => onSignal("SIGINT"));

@@ -367,8 +367,8 @@ function sanitizeWebRenderedSvg(rawSvg: string): string {
           continue;
         }
         if (attrLocal === "href") {
-          const ok = local === "a" ? /^(?:#|https?:\/\/)/iu.test(attr.value.trim()) : isSafeFragmentHref(attr.value);
-          if (!ok) el.removeAttribute(attr.name);
+          // Match desktop `rich-blocks.tsx`: keep only in-document `#` fragment refs so Mermaid nodes never navigate the SPA away.
+          if (!isSafeFragmentHref(attr.value)) el.removeAttribute(attr.name);
           continue;
         }
         if (attrLocal === "style" && !isSafeCssText(attr.value)) {

@@ -65,9 +65,11 @@ function pathApi(platform: NodeJS.Platform) {
 /** Strips `\\?\` verbatim drive prefix to a regular `C:\...` path and `\\?\UNC\` to `\\...`. */
 export function stripWindowsExtendedPrefix(raw: string): { path: string; blockedDevice: boolean } {
   const trimmed = raw;
-  // Win32 device namespace (`\\.\`, `//./`, `\/./`, etc.) or GLOBALROOT / Volume GUIDs are never normal workspace files.
+  // Win32 device namespace (`\\.\`, `//./`, `\/./`), NT object manager (`\??\`), or GLOBALROOT / Volume GUIDs
+  // are never normal workspace files.
   if (
     /^[\\/]{2}\.[\\/]/i.test(trimmed) ||
+    /^[\\/]\?\?[\\/]/i.test(trimmed) ||
     /^[\\/]{2}\?[\\/]globalroot(?:[\\/]|$)/i.test(trimmed) ||
     /^[\\/]{2}\?[\\/]volume\{/i.test(trimmed)
   ) {
@@ -85,9 +87,11 @@ export function stripWindowsExtendedPrefix(raw: string): { path: string; blocked
   return { path: trimmed, blockedDevice: false };
 }
 
-/** True when `raw` is a UNC path (`\\server\share`, `//server/share`, `\/server/share`, etc.). */
+/** True when `raw` is a UNC path (`\\server\share`, `\\.host\Shared Folders`, `//server/share`, etc.). */
 export function isUncPath(raw: string): boolean {
-  return /^[\\/]{2}[^\\/?.\s]/.test(raw);
+  // Exclude Win32 device namespace `\\.\` (handled by `stripWindowsExtendedPrefix`) while still catching `\\.host\...` MUP shares.
+  if (/^[\\/]{2}\.(?:[\\/]|$)/.test(raw)) return false;
+  return /^[\\/]{2}[^\\/?\s]/.test(raw);
 }
 
 const WSL_DISTRO_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
@@ -113,9 +117,10 @@ export function parseWslUncPath(
   };
 }
 
-/** True when `raw` is a Windows drive-relative path such as `\foo`, `/foo`, or `C:foo`. */
+/** True when `raw` is a Windows drive-relative path such as `\foo`, `/foo`, `\\\foo`, or `C:foo`. */
 export function isWindowsDriveRelative(raw: string): boolean {
   if (/^[a-z]:(?![\\/])/i.test(raw)) return true;
+  if (/^[\\/]{3,}/.test(raw)) return true;
   if (/^[\\/][^\\/]/.test(raw) || raw === "\\" || raw === "/") return true;
   return false;
 }
@@ -278,6 +283,13 @@ export function validateAndResolvePath(
       return { ok: false, reason: "device_path", message: `Win32 device path is not allowed: "${rawPath}"` };
     }
     lexicalPath = postStrip.path;
+    if (isWindowsDriveRelative(lexicalPath)) {
+      return {
+        ok: false,
+        reason: "drive_relative",
+        message: `Drive-relative path "${rawPath}" is ambiguous; use a relative path or full drive path`,
+      };
+    }
     if (!allowUnc && isUncPath(lexicalPath) && !(allowWslUnc && parseWslUncPath(lexicalPath) !== null)) {
       return { ok: false, reason: "unc_not_allowed", message: `UNC network path is not allowed: "${lexicalPath}"` };
     }
@@ -305,6 +317,8 @@ export function validateAndResolvePath(
         message: `Resolved path points to a UNC network share ("${realPath}"), which is blocked`,
       };
     }
+    const realSegCheck = validateWindowsSegments(realPath);
+    if (!realSegCheck.ok) return realSegCheck;
   }
 
   return { ok: true, lexicalPath, realPath, exists: resolved.exists };

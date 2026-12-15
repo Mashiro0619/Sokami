@@ -171,8 +171,8 @@ export async function computeFrameViewportOffset(
 /** Pure helper: verifies a downloaded file path stays strictly inside `downloadRoot` after symlink resolution. */
 export function isSafeDownloadPath(downloadRoot: string, candidatePath: string): boolean {
   try {
-    const canonRoot = realpathSync(downloadRoot);
-    const canonFile = realpathSync(candidatePath);
+    const canonRoot = realpathSync.native(downloadRoot);
+    const canonFile = realpathSync.native(candidatePath);
     const sep = process.platform === "win32" ? "\\" : "/";
     const normRoot = process.platform === "win32" ? canonRoot.toLowerCase() : canonRoot;
     const normFile = process.platform === "win32" ? canonFile.toLowerCase() : canonFile;

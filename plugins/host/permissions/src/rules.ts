@@ -117,7 +117,12 @@ function tokensMatchPrefix(tokens: readonly string[], executable: string, prefix
     const segTok = tokens[i];
     const ruleTok = prefixTokens[i];
     if (segTok === undefined || ruleTok === undefined) return false;
-    if (segTok.toLowerCase() !== ruleTok.toLowerCase()) return false;
+    // Keep CLI flags case-sensitive (`-d` vs `-D`, `-f` vs `-F`) so benign flag rules never match destructive flags.
+    if (ruleTok.startsWith("-") || segTok.startsWith("-")) {
+      if (segTok !== ruleTok) return false;
+    } else if (segTok.toLowerCase() !== ruleTok.toLowerCase()) {
+      return false;
+    }
   }
   return true;
 }
