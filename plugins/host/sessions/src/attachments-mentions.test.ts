@@ -328,9 +328,10 @@ test("non-vision model rejects image attachments with turn.images_unsupported; v
   assert.throws(
     () => ctx.sessions.setDraft(target, "stale", 0),
     (error) => {
-      const conflict = error as { code: string; details: { current: unknown } };
+      const conflict = error as { code: string; details: Record<string, unknown> };
       assert.equal(conflict.code, "draft.conflict");
-      assert.deepEqual(conflict.details.current, draft);
+      assert.equal(conflict.details.currentRevision, draft.revision);
+      assert.equal("current" in conflict.details, false);
       return true;
     },
   );

@@ -706,7 +706,7 @@ type DraftTarget =
 
 - 校验：会话位置的会话不存在返回 `session.not_found`；“新会话”位置的 `projectId` 不为 `null` 时必须是在册的项目，否则返回 `project.not_found`。
 - `quotes` 按输入顺序保存 `DraftQuote`。每项有唯一 ID、类型、显示标签和 Markdown 正文。审查批注还保留来源会话、轮次、路径、旧版或新版、行范围和意见起点，即使实际发给父会话也能定位。用户发送时，客户端按顺序把引用正文放在输入文本前，块间空一行。历史只记录最终送出的文本与附件。
-- 修订冲突返回 `draft.conflict`，`details.current` 包含当前正文、修订、附件和引用。客户端保留本机内容供选择。会话草稿提交后广播 `draft/updated { sessionId, revision }`，不广播正文。清空也会产生新修订，过期设备不能让已清空的草稿复活。
+- 修订冲突返回 `draft.conflict`，`details.currentRevision` 仅携带当前修订号（不在错误详情里回传草稿正文，避免经错误脱敏管道截断或改写代码草稿）；客户端收到冲突后重拉 `draft/get` 取得完整草稿并保留本机内容供选择。会话草稿提交后广播 `draft/updated { sessionId, revision }`，不广播正文。清空也会产生新修订，过期设备不能让已清空的草稿复活。
 - 发送被接受后，GUI 使用对应修订调用 `draft/set` 清理已发送的内容（[composer 的草稿](../../plugins/desktop/composer/README.md#草稿)）。
 - Host 自己只在一处写草稿：以 `before` [分叉](#分叉)时，在分叉的事务里把那条消息的文本存成新会话的草稿。GUI 打开新会话时照常经 `draft/get` 取到它。
 - 清理：删除会话时，它的草稿在删除事务里一并删除；项目被移除时，该项目“新会话”位置的草稿被删除。不使用项目的“新会话”位置的草稿不会被自动清理。

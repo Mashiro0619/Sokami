@@ -1,6 +1,6 @@
 import type { SessionId } from "@sokami/contracts";
 import type { DraftQuote, DraftRecord, UserAttachment } from "@sokami/host-sessions/protocol";
-import { businessCode, isRpcError } from "@sokami/rpc";
+import { businessCode } from "@sokami/rpc";
 import type { SokamiRemoteClient } from "./rpc-client.ts";
 
 export type DraftKey = SessionId | `new:${string}`;
@@ -272,14 +272,8 @@ export function createWebDrafts(origin: string, storage: () => DraftStorage, war
       if (epoch !== connection || writing.get(key) !== token || !data.has(key)) return;
       writing.delete(key);
       if (businessCode(error) === "draft.conflict") {
-        const details = isRpcError(error) ? error.data?.details : undefined;
-        const current = parseDraftRecord(details?.current);
-        const latest = read(key);
-        if (current && current.revision > (latest.revision ?? 0) && reconcile(key, current)) {
-          needRefresh = (pendingRevision.get(key) ?? 0) > current.revision;
-        } else {
-          needRefresh = true;
-        }
+        // Always re-fetch authoritative draft via `draft/get` instead of reading error details (which pass through `redact()`).
+        needRefresh = true;
       } else {
         warn(error);
         needRefresh = (pendingRevision.get(key) ?? 0) > knownRevision(read(key));

@@ -73,8 +73,9 @@ internal suspend fun RemoteDesktopBackend.writeSessionDraftImpl(
         })
     } catch (error: RemoteRpcException) {
         if (error.errorDataCode != "draft.conflict") throw error
-        val current = error.errorDetails?.get("current") as? JsonObject ?: throw error
-        throw DraftConflict(current.decodeDraft(origin, sessionId))
+        // Always re-fetch authoritative draft via `draft/get` (error details go through Host `redact()` and omit draft text).
+        val latest = readSessionDraftImpl(origin, sessionId)
+        throw DraftConflict(latest)
     }
     return draft.copy(attachments = staged, revision = response.revision())
 }

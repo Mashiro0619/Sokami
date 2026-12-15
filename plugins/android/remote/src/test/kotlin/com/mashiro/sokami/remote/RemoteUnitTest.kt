@@ -752,11 +752,15 @@ class RemoteUnitTest {
                                 "session/updateMeta" -> """{"session":{"id":"ses_1","title":"Main","modelId":"m1","createdAt":1,"lastActivityAt":10,"pinned":true}}"""
                                 "turn/retry", "turn/edit" -> """{"sessionId":"ses_1","turnId":"trn_2"}"""
                                 "turn/queuePromote" -> """{"messages":[{"id":"que_1","text":"Wait","mode":"steer"}]}"""
-                                "draft/get" -> """{"text":"saved host draft","revision":8,"quotes":[{"id":"ref","label":"a.kt:1","kind":"diff-comment","markdown":"review","review":{"side":"old"}}],"attachments":[{"resourceId":"paste_1","mimeType":"text/plain","filename":null,"kind":"paste","sizeBytes":3,"inlineText":"abc","lineCount":1}]}"""
+                                "draft/get" -> if (savedDraftParams.contains("stale")) {
+                                    """{"text":"changed elsewhere","revision":10,"quotes":[{"id":"ref","label":"a.kt:1","kind":"diff-comment","markdown":"new review"}]}"""
+                                } else {
+                                    """{"text":"saved host draft","revision":8,"quotes":[{"id":"ref","label":"a.kt:1","kind":"diff-comment","markdown":"review","review":{"side":"old"}}],"attachments":[{"resourceId":"paste_1","mimeType":"text/plain","filename":null,"kind":"paste","sizeBytes":3,"inlineText":"abc","lineCount":1}]}"""
+                                }
                                 "draft/set" -> {
                                     savedDraftParams = obj["params"].toString()
                                     if (savedDraftParams.contains("stale")) {
-                                        webSocket.send("""{"jsonrpc":"2.0","id":$id,"error":{"code":-32000,"message":"Conflict","data":{"code":"draft.conflict","details":{"current":{"text":"changed elsewhere","revision":10,"quotes":[{"id":"ref","label":"a.kt:1","kind":"diff-comment","markdown":"new review"}]}}}}}""")
+                                        webSocket.send("""{"jsonrpc":"2.0","id":$id,"error":{"code":-32000,"message":"Conflict","data":{"code":"draft.conflict","details":{"currentRevision":10}}}}""")
                                         return
                                     }
                                     """{"revision":9}"""

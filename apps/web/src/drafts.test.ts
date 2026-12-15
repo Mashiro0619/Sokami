@@ -568,7 +568,7 @@ test("stale revisions cannot bypass or downgrade an active conflict, and resolve
   assert.deepEqual(errors, []);
 });
 
-test("draft.conflict error details surface conflict immediately with attachments and quotes", async (t) => {
+test("F-P1-04: draft.conflict triggers authoritative draft/get refresh preserving >16 KiB and token-like code drafts intact", async (t) => {
   const { make, connect, errors } = setup();
   const id = newId("ses");
   const drafts = make();
@@ -587,22 +587,22 @@ test("draft.conflict error details surface conflict immediately with attachments
     markdown: "check null",
     review: { sessionId: id, turnId: newId("trn"), display: "a.ts:10", side: "new", commentOffset: 0 },
   };
+  const longCodeDraft = `${"A".repeat(20_000)}\nconst auth = "Bearer sk-proj-1234567890abcdef1234567890";\nTAIL_MARKER`;
   let getCalls = 0;
   connect(drafts, async (method) => {
     if (method === "draft/get") {
       getCalls++;
-      return { text: "base", revision: 2 };
+      if (getCalls === 1) return { text: "base", revision: 2 };
+      return {
+        text: longCodeDraft,
+        revision: 3,
+        attachments: [att],
+        quotes: [quote],
+      };
     }
     throw new RpcError(RPC_CODE.application, "Draft changed on another client", {
       code: "draft.conflict",
-      details: {
-        current: {
-          text: "desktop",
-          revision: 3,
-          attachments: [att],
-          quotes: [quote],
-        },
-      },
+      details: { currentRevision: 3 },
     });
   });
 
@@ -610,10 +610,14 @@ test("draft.conflict error details surface conflict immediately with attachments
   assert.equal(getCalls, 1);
   drafts.edit(id, "web");
   await drafts.save(id);
-  // Immediately conflicted from error details without requiring an extra round-trip.
-  assert.equal(getCalls, 1);
+  // Wait for triggered `draft/get` refresh after `draft.conflict`.
+  await flush();
+  await flush();
+  assert.equal(getCalls, 2);
   assert.equal(drafts.read(id).conflict?.revision, 3);
-  assert.equal(drafts.read(id).conflict?.text, "desktop");
+  assert.equal(drafts.read(id).conflict?.text, longCodeDraft);
+  assert.ok(drafts.read(id).conflict?.text.includes("TAIL_MARKER"));
+  assert.ok(drafts.read(id).conflict?.text.includes("Bearer sk-proj-1234567890abcdef1234567890"));
   assert.equal(drafts.read(id).conflict?.attachments?.[0]?.resourceId, att.resourceId);
   assert.deepEqual(drafts.read(id).conflict?.quotes?.[0], quote);
   drafts.connect(null);

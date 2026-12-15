@@ -839,14 +839,7 @@ export function createSessionStore(storage: StorageService, options?: SessionSto
         const current = readDraft(kind, targetId);
         if (current.revision !== expectedRevision) {
           throw new SokamiError("draft.conflict", "Draft changed on another client", {
-            details: {
-              current: {
-                text: current.text,
-                revision: current.revision,
-                attachments: (current.attachments ?? []).map((a) => ({ ...a })),
-                quotes: (current.quotes ?? []).map((q) => ({ ...q })),
-              },
-            },
+            details: { currentRevision: current.revision },
           });
         }
         attach();
