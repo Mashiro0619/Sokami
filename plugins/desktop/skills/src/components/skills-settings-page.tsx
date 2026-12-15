@@ -228,6 +228,10 @@ export function SkillsSettingsPage({
       setPreviewDetail(detail);
     } catch (error) {
       if (previewGenRef.current !== gen) return;
+      if (!connected) {
+        setPreviewName(null);
+        return;
+      }
       toast.error(
         t("skills.settings.previewFailed", {
           message: error instanceof Error ? error.message : String(error),

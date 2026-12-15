@@ -393,6 +393,15 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
         onOpenArtifact: (artifact) => void ctx.commands.run("artifacts.open", artifact),
         onDownloadArtifact: (filename, content) => downloadArtifact(filename, content),
         onOpenModelSettings: (providerId) => void ctx.commands.run("models.openSettings", { providerId }),
+        onCompactSession: async (sessionId) => {
+          try {
+            await host.request("session/compact", { sessionId });
+            toast.success(i18n.t("conversation.error.compactDone"));
+          } catch (error) {
+            if (isDisconnected(error)) return;
+            toast.error(i18n.t("conversation.error.compactFailed", { message: errorText(error) }));
+          }
+        },
         onNewSession: openNew,
       }),
     },

@@ -186,7 +186,7 @@ export const zhCN = {
   "conversation.error.rateLimited": "请求太频繁，被模型服务限流。稍后重试。",
   "conversation.error.quotaExceeded": "模型服务的额度已用完。到服务的账户里检查额度，或换一个模型后重试。",
   "conversation.error.contextOverflow":
-    "对话内容超过了这个模型的上下文容量。换一个容量更大的模型后重试，或开一个新会话。",
+    "对话内容超过了这个模型的上下文容量。可先压缩当前会话上下文，或切换更大容量的模型 / 开启新会话。",
   "conversation.error.invalidRequest": "模型服务不接受这次请求。原因见详情。",
   "conversation.error.imageUnavailable": "本次请求未发出。图片无法读取或超过图片总量上限，请检查或减少附件后重试。",
   "conversation.error.refused": "模型服务拒绝生成这段内容。",
@@ -198,6 +198,9 @@ export const zhCN = {
     "这个模型现在不可用：它或它的模型服务已被删除，或应用里没有启用这种协议的支持。重新选择一个模型后重试。",
   "conversation.error.unknown": "请求失败。原因见详情。",
   "conversation.error.openModelSettings": "打开模型设置",
+  "conversation.error.compactSession": "压缩上下文",
+  "conversation.error.compactDone": "上下文压缩已完成，可以继续对话。",
+  "conversation.error.compactFailed": "压缩上下文失败：{message}",
   "conversation.error.newSession": "新会话",
   "conversation.retry.modelUnavailable": "这个会话选定的模型已不存在。重新选择一个模型后再重试。",
   "conversation.retry.protocolUnsupported": "这个模型已不再启用当前的协议。重新选择后再重试。",

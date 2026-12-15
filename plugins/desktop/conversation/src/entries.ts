@@ -173,6 +173,8 @@ export interface AssistantItemInjected {
   onDownloadArtifact(filename: string, content: string, mime: string): void;
   /** Runs `models.openSettings` for the provider. */
   onOpenModelSettings(providerId: ModelProviderId): void;
+  /** Compacts the current session context (e.g. after `model.context_overflow`). */
+  onCompactSession?(sessionId: SessionId): Promise<void>;
   /** Runs `sessions.new` without arguments. */
   onNewSession(): void;
 }

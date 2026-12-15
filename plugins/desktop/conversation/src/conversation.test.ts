@@ -439,13 +439,16 @@ test("the rewrite action of a user message follows the fork that cuts before it"
 });
 
 test("every classification of a failed turn has its sentence, action and details", () => {
-  const expected: Record<ModelErrorCode, [string, "openModelSettings" | "newSession" | null, boolean]> = {
+  const expected: Record<
+    ModelErrorCode,
+    [string, "openModelSettings" | "newSession" | "compactOrNewSession" | null, boolean]
+  > = {
     "model.unauthorized": ["conversation.error.unauthorized", "openModelSettings", false],
     "model.credential_unavailable": ["conversation.error.credentialUnavailable", "openModelSettings", false],
     "model.not_found": ["conversation.error.notFound", "openModelSettings", false],
     "model.rate_limited": ["conversation.error.rateLimited", null, false],
     "model.quota_exceeded": ["conversation.error.quotaExceeded", null, false],
-    "model.context_overflow": ["conversation.error.contextOverflow", "newSession", false],
+    "model.context_overflow": ["conversation.error.contextOverflow", "compactOrNewSession", false],
     "model.invalid_request": ["conversation.error.invalidRequest", null, true],
     "model.image_unavailable": ["conversation.error.imageUnavailable", null, true],
     "model.refused": ["conversation.error.refused", null, false],

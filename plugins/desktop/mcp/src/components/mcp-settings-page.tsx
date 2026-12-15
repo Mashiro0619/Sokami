@@ -504,6 +504,7 @@ export function McpSettingsPage({
     try {
       await fn();
     } catch (error) {
+      if (!connected) return;
       setActionError(
         t("mcp.settings.actionFailed", { message: error instanceof Error ? error.message : String(error) }),
       );
@@ -585,6 +586,7 @@ export function McpSettingsPage({
       setAdding(false);
       resetForm();
     } catch (error) {
+      if (!connected) return;
       setActionError(
         t("mcp.settings.actionFailed", { message: error instanceof Error ? error.message : String(error) }),
       );
@@ -1149,12 +1151,21 @@ export function McpSettingsPage({
                   </div>
                 ) : null}
 
-                {/* Error Alert */}
+                {/* Error Alert with inline one-click reconnect recovery (F-P2-34) */}
                 {server.error !== undefined && server.error !== "" ? (
                   <div className="border-t border-border px-4 py-2">
                     <Alert variant="destructive">
-                      <AlertDescription className="font-mono text-xs whitespace-pre-wrap break-all">
-                        {server.error}
+                      <AlertDescription className="flex flex-col items-start gap-2">
+                        <span className="font-mono text-xs whitespace-pre-wrap break-all">{server.error}</span>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          disabled={!connected}
+                          onClick={() => void runAction(() => onReconnect(server.key))}
+                        >
+                          {t("mcp.settings.reconnect")}
+                        </Button>
                       </AlertDescription>
                     </Alert>
                   </div>

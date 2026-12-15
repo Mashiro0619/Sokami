@@ -30,7 +30,7 @@ export function errorText(error: unknown): string {
 export const isDisconnected = isDisconnectedError;
 
 /** What the alert of a failed turn offers besides its text. */
-export type FailureAction = "openModelSettings" | "newSession" | null;
+export type FailureAction = "openModelSettings" | "newSession" | "compactOrNewSession" | null;
 
 /** The alert of a failed assistant message. */
 export interface FailureNotice {
@@ -52,7 +52,7 @@ const FAILURE: Record<ModelErrorCode, { message: MessageKey; action?: FailureAct
   "model.not_found": { message: "conversation.error.notFound", action: "openModelSettings" },
   "model.rate_limited": { message: "conversation.error.rateLimited" },
   "model.quota_exceeded": { message: "conversation.error.quotaExceeded" },
-  "model.context_overflow": { message: "conversation.error.contextOverflow", action: "newSession" },
+  "model.context_overflow": { message: "conversation.error.contextOverflow", action: "compactOrNewSession" },
   "model.invalid_request": { message: "conversation.error.invalidRequest", open: true },
   "model.image_unavailable": { message: "conversation.error.imageUnavailable", open: true },
   "model.refused": { message: "conversation.error.refused" },

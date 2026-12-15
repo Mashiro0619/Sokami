@@ -323,6 +323,7 @@ export function HooksSettingsPage({
       setLastTestRun(rec);
       toast(t("hooks.settings.testDone", { outcome: rec.outcome, ms: rec.durationMs }));
     } catch (error) {
+      if (!connected) return;
       toast.error(
         t("hooks.settings.actionFailed", { message: error instanceof Error ? error.message : String(error) }),
       );

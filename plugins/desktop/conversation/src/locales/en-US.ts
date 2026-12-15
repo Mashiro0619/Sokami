@@ -193,7 +193,7 @@ export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"conversation
   "conversation.error.rateLimited": "Rate limited by provider. Please try again shortly.",
   "conversation.error.quotaExceeded": "Provider quota exhausted. Check your account or switch models.",
   "conversation.error.contextOverflow":
-    "Conversation exceeded this model's context window. Switch to a larger model or start a new session.",
+    "Conversation exceeded this model's context window. Compact the current session context, switch to a larger model, or start a new session.",
   "conversation.error.invalidRequest": "Provider rejected the request. See details.",
   "conversation.error.imageUnavailable":
     "Request not sent. An image could not be read or the image limit was exceeded. Check the attachments or send fewer images.",
@@ -206,6 +206,9 @@ export const enUS: Record<keyof typeof zhCN, Message> & Dictionary<"conversation
     "This model is unavailable (deleted or protocol disabled). Select another model and retry.",
   "conversation.error.unknown": "Request failed. See details.",
   "conversation.error.openModelSettings": "Open Model Settings",
+  "conversation.error.compactSession": "Compact Context",
+  "conversation.error.compactDone": "Context compacted. You can continue the conversation.",
+  "conversation.error.compactFailed": "Failed to compact context: {message}",
   "conversation.error.newSession": "New Session",
   "conversation.retry.modelUnavailable": "Selected model no longer exists. Pick another and retry.",
   "conversation.retry.protocolUnsupported": "Selected protocol is no longer enabled on this model.",

@@ -33,6 +33,7 @@ function rememberAnimatedMessage(id: string): void {
 export function AssistantMessage(props: AssistantItemProps) {
   const { sessionId, item, turn, streaming, showTraceIcons, renderMode = "all", t, useStore, actions } = props;
   const connected = props.useConnection((connection) => connection.state === "connected");
+  const [compacting, setCompacting] = useState(false);
   const [shouldAnimateEnter, setShouldAnimateEnter] = useState(
     () => streaming && connected && !animatedMessageIds.has(item.id),
   );
@@ -178,6 +179,29 @@ export function AssistantMessage(props: AssistantItemProps) {
                 <Button variant="outline" size="sm" onClick={() => props.onOpenModelSettings(item.request.provider.id)}>
                   {t("conversation.error.openModelSettings")}
                 </Button>
+              ) : null}
+              {action === "compactOrNewSession" ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  {props.onCompactSession !== undefined ? (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={!connected || compacting}
+                      onClick={() => {
+                        if (props.onCompactSession === undefined || compacting) return;
+                        setCompacting(true);
+                        void props.onCompactSession(sessionId).finally(() => setCompacting(false));
+                      }}
+                    >
+                      {t("conversation.error.compactSession")}
+                    </Button>
+                  ) : null}
+                  {canOpenNew ? (
+                    <Button variant="outline" size="sm" onClick={props.onNewSession}>
+                      {t("conversation.error.newSession")}
+                    </Button>
+                  ) : null}
+                </div>
               ) : null}
               {action === "newSession" && canOpenNew ? (
                 <Button variant="outline" size="sm" onClick={props.onNewSession}>
