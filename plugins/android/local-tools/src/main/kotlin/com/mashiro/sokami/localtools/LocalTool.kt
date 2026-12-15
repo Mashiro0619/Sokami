@@ -26,6 +26,15 @@ data class ToolExecutionContext(
     val recordFileBatch: suspend (FileOpBatch) -> Unit,
 )
 
+data class ToolImagePayload(
+    val mimeType: String,
+    val base64Data: String,
+    val originalWidth: Int,
+    val originalHeight: Int,
+    val scaledWidth: Int,
+    val scaledHeight: Int,
+)
+
 data class ToolExecutionResult(
     val text: String,
     val isError: Boolean = false,
@@ -33,6 +42,8 @@ data class ToolExecutionResult(
     /** When non-null, output text MUST be encrypted via Keystore before persisting into SQLite. */
     val sensitivePlaceholderLabel: String? = null,
     val fileBatch: FileOpBatch? = null,
+    /** In-memory visual outputs (never written raw to SQLite; hydrated via bounded session frame cache). */
+    val images: List<ToolImagePayload> = emptyList(),
 )
 
 interface LocalTool {

@@ -179,17 +179,20 @@ internal fun LocalAndroidBackend.rebuildMessagesFromStoreImpl(
                     // Only emit ToolResult for an emitted pending ToolCallRef (prevents duplicates/orphans, P1-31).
                     if (item.completedAt != null && pendingCalls.remove(item.callId) != null) {
                         val sens = item.sensitive
-                        fun result(raw: String): LlmMessage.ToolResult {
+                        fun result(raw: String, images: List<ToolResultImage> = emptyList()): LlmMessage.ToolResult {
                             val body = if (raw.isNotBlank() && isUntrustedOutputTool(item.toolName)) {
                                 LocalAndroidBackend.wrapUntrustedToolOutput(item.toolName, raw)
                             } else raw
-                            return LlmMessage.ToolResult(item.callId, item.toolName, body, item.isError)
+                            return LlmMessage.ToolResult(item.callId, item.toolName, body, item.isError, images)
                         }
                         if (sens != null && deferredReads != null) {
                             val placeholder = result(sens.placeholderLabel)
                             // The resolved value is scoped to this turn only, never attached to UI or disk state.
-                            val resolved by lazy(LazyThreadSafetyMode.NONE) { result(secrets.decrypt(sens.encryptedPayload)) }
-                            deferredReads.defer(placeholder) { resolved }
+                            val decrypted by lazy(LazyThreadSafetyMode.NONE) { secrets.decrypt(sens.encryptedPayload) }
+                            deferredReads.defer(placeholder) {
+                                val frames = if (forCompaction) emptyList() else toolFrameCache.get(sessionId, item.id)
+                                result(decrypted, frames)
+                            }
                             out.add(placeholder)
                             continue
                         }
@@ -203,7 +206,16 @@ internal fun LocalAndroidBackend.rebuildMessagesFromStoreImpl(
                         } else {
                             item.outputText.orEmpty()
                         }
-                        out.add(result(rawBody))
+                        if (deferredReads != null && !forCompaction && toolFrameCache.get(sessionId, item.id).isNotEmpty()) {
+                            val placeholder = result(rawBody)
+                            deferredReads.defer(placeholder) {
+                                placeholder.copy(images = toolFrameCache.get(sessionId, item.id))
+                            }
+                            out.add(placeholder)
+                            continue
+                        }
+                        val frames = if (forCompaction) emptyList() else toolFrameCache.get(sessionId, item.id)
+                        out.add(result(rawBody, frames))
                     }
                 }
                 else -> Unit

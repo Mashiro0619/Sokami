@@ -108,8 +108,9 @@ internal class ProtocolRequestBuilder(
                 if (req.systemPrompt.isNotBlank()) {
                     add(buildJsonObject { put("role", "system"); put("content", req.systemPrompt) })
                 }
-                for (msg in req.messages) {
-                    when (msg) {
+                var idx = 0
+                while (idx < req.messages.size) {
+                    when (val msg = req.messages[idx]) {
                         is LlmMessage.User -> add(
                             buildJsonObject {
                                 put("role", "user")
@@ -181,14 +182,65 @@ internal class ProtocolRequestBuilder(
                                 },
                             )
                         }
-                        is LlmMessage.ToolResult -> add(
-                            buildJsonObject {
-                                put("role", "tool")
-                                put("tool_call_id", msg.callId)
-                                put("content", msg.text)
-                            },
-                        )
+                        is LlmMessage.ToolResult -> {
+                            // Emit all consecutive `tool` messages before any synthetic `user` image message so
+                            // parallel tool calls never get split by an intervening user turn.
+                            val pendingImages = mutableListOf<ToolResultImage>()
+                            var j = idx
+                            while (j < req.messages.size && req.messages[j] is LlmMessage.ToolResult) {
+                                val tr = req.messages[j] as LlmMessage.ToolResult
+                                val contentText = if (tr.text.isNotEmpty()) {
+                                    tr.text
+                                } else if (tr.images.isNotEmpty()) {
+                                    "(see attached image)"
+                                } else {
+                                    ""
+                                }
+                                add(
+                                    buildJsonObject {
+                                        put("role", "tool")
+                                        put("tool_call_id", tr.callId)
+                                        put("content", contentText)
+                                    },
+                                )
+                                pendingImages.addAll(tr.images)
+                                j++
+                            }
+                            if (pendingImages.isNotEmpty()) {
+                                add(
+                                    buildJsonObject {
+                                        put("role", "user")
+                                        put(
+                                            "content",
+                                            buildJsonArray {
+                                                add(
+                                                    buildJsonObject {
+                                                        put("type", "text")
+                                                        put("text", "Attached image(s) from tool result:")
+                                                    },
+                                                )
+                                                for (img in pendingImages) {
+                                                    add(
+                                                        buildJsonObject {
+                                                            put("type", "image_url")
+                                                            put(
+                                                                "image_url",
+                                                                buildJsonObject {
+                                                                    put("url", "data:${img.mimeType};base64,${img.base64Data}")
+                                                                },
+                                                            )
+                                                        },
+                                                    )
+                                                }
+                                            },
+                                        )
+                                    },
+                                )
+                            }
+                            idx = j - 1
+                        }
                     }
+                    idx++
                 }
             },
         )
@@ -290,7 +342,27 @@ internal class ProtocolRequestBuilder(
                             buildJsonObject {
                                 put("type", "function_call_output")
                                 put("call_id", msg.callId)
-                                put("output", msg.text)
+                                if (msg.images.isEmpty()) {
+                                    put("output", msg.text)
+                                } else {
+                                    put(
+                                        "output",
+                                        buildJsonArray {
+                                            if (msg.text.isNotEmpty()) {
+                                                add(buildJsonObject { put("type", "input_text"); put("text", msg.text) })
+                                            }
+                                            for (img in msg.images) {
+                                                add(
+                                                    buildJsonObject {
+                                                        put("type", "input_image")
+                                                        put("detail", "auto")
+                                                        put("image_url", "data:${img.mimeType};base64,${img.base64Data}")
+                                                    },
+                                                )
+                                            }
+                                        },
+                                    )
+                                }
                             },
                         )
                     }
@@ -414,7 +486,33 @@ internal class ProtocolRequestBuilder(
                         buildJsonObject {
                             put("type", "tool_result")
                             put("tool_use_id", sanitizeToolCallId(cur.callId))
-                            put("content", cur.text)
+                            if (cur.images.isEmpty()) {
+                                put("content", cur.text)
+                            } else {
+                                put(
+                                    "content",
+                                    buildJsonArray {
+                                        if (cur.text.isNotEmpty()) {
+                                            add(buildJsonObject { put("type", "text"); put("text", cur.text) })
+                                        }
+                                        for (img in cur.images) {
+                                            add(
+                                                buildJsonObject {
+                                                    put("type", "image")
+                                                    put(
+                                                        "source",
+                                                        buildJsonObject {
+                                                            put("type", "base64")
+                                                            put("media_type", img.mimeType)
+                                                            put("data", img.base64Data)
+                                                        },
+                                                    )
+                                                },
+                                            )
+                                        }
+                                    },
+                                )
+                            }
                             if (cur.isError) put("is_error", true)
                         },
                     ),
@@ -549,20 +647,50 @@ internal class ProtocolRequestBuilder(
                         }
                     },
                 )
-                is LlmMessage.ToolResult -> appendGeminiTurn(
-                    "user",
-                    listOf(
+                is LlmMessage.ToolResult -> {
+                    val imageParts = cur.images.map { img ->
                         buildJsonObject {
                             put(
-                                "functionResponse",
+                                "inlineData",
                                 buildJsonObject {
-                                    put("name", cur.toolName)
-                                    put("response", buildJsonObject { put("output", cur.text); put("isError", cur.isError) })
+                                    put("mimeType", img.mimeType)
+                                    put("data", img.base64Data)
                                 },
                             )
-                        },
-                    ),
-                )
+                        }
+                    }
+                    val responseText = if (cur.text.isNotEmpty()) {
+                        cur.text
+                    } else if (imageParts.isNotEmpty()) {
+                        "(see attached image)"
+                    } else {
+                        ""
+                    }
+                    val fnResponsePart = buildJsonObject {
+                        put(
+                            "functionResponse",
+                            buildJsonObject {
+                                put("name", cur.toolName)
+                                put("response", buildJsonObject { put("output", responseText); put("isError", cur.isError) })
+                                if (imageParts.isNotEmpty() && !req.geminiToolImagesInUserPart) {
+                                    put("parts", buildJsonArray { imageParts.forEach(::add) })
+                                }
+                            },
+                        )
+                    }
+                    if (imageParts.isNotEmpty() && req.geminiToolImagesInUserPart) {
+                        appendGeminiTurn(
+                            "user",
+                            buildList {
+                                add(fnResponsePart)
+                                add(buildJsonObject { put("text", "Tool result image:") })
+                                addAll(imageParts)
+                            },
+                        )
+                    } else {
+                        appendGeminiTurn("user", listOf(fnResponsePart))
+                    }
+                }
             }
         }
         put(

@@ -105,7 +105,10 @@ object ContextCompactor {
                     (b.thoughtSignature?.let(::estimateTokens) ?: 0)
             }
         }
-        is LlmMessage.ToolResult -> 6 + estimateTokens(msg.toolName) + estimateTokens(msg.text)
+        is LlmMessage.ToolResult -> 6 +
+            estimateTokens(msg.toolName) +
+            estimateTokens(msg.text) +
+            msg.images.size * IMAGE_ATTACHMENT_TOKENS
     }
 
     private fun compact(messages: List<LlmMessage>, budget: Int): List<LlmMessage> {
@@ -174,7 +177,14 @@ object ContextCompactor {
         val minKeepLen = TRUNCATED_TOOL_HEAD_CHARS + TRUNCATED_TOOL_TAIL_CHARS + 64
         for (idx in passOrder) {
             if (current <= budget) break
-            val tr = result[idx] as? LlmMessage.ToolResult ?: continue
+            var tr = result[idx] as? LlmMessage.ToolResult ?: continue
+            if (tr.images.isNotEmpty()) {
+                val beforeImg = estimateMessageTokens(tr)
+                tr = tr.copy(images = emptyList())
+                result[idx] = tr
+                current -= (beforeImg - estimateMessageTokens(tr))
+                if (current <= budget) break
+            }
             if (tr.text.length <= minKeepLen) continue
             val before = estimateMessageTokens(tr)
             val omitted = tr.text.length - TRUNCATED_TOOL_HEAD_CHARS - TRUNCATED_TOOL_TAIL_CHARS

@@ -327,7 +327,10 @@ internal fun LocalAndroidBackend.buildContextInspectionSync(
                 }
                 is ConversationItem.ToolCall -> {
                     val txt = item.outputText ?: item.outputPreview.orEmpty()
-                    val t = ContextCompactor.estimateMessageTokens(LlmMessage.ToolResult(item.callId, item.toolName, txt, item.isError))
+                    val cachedFrames = toolFrameCache.get(sessionId, item.id)
+                    val t = ContextCompactor.estimateMessageTokens(
+                        LlmMessage.ToolResult(item.callId, item.toolName, txt, item.isError, cachedFrames),
+                    )
                     toolOutChars += txt.length
                     toolOutTok += t
                     if (isTail) tailTok += t

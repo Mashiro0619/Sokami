@@ -37,6 +37,7 @@ internal suspend fun LocalAndroidBackend.deleteSessionImpl(sessionId: String): R
         nextTurnQueues.remove(sessionId)
         pausedInputs.remove(sessionId)
         sessionAllowedTools.remove(sessionId)
+        toolFrameCache.clearSession(sessionId)
         cancelPendingForSession(sessionId)
         job?.cancelAndJoin()
         compJob?.cancelAndJoin()
@@ -269,6 +270,7 @@ internal suspend fun LocalAndroidBackend.compactSessionInternal(
                         completedAt = completedAt,
                     ),
                 )
+                toolFrameCache.clearSession(sessionId)
                 if (_state.value.activeSessionId == sessionId) {
                     loadSessionSync(sessionId, expectedSeq = selectionSeq.get(), onlyIfActive = true)
                 }
@@ -346,6 +348,7 @@ internal suspend fun LocalAndroidBackend.rewindToTurnImpl(turnId: String): Resul
             val removedIds = store.deleteTurnsFrom(sid, nextTurnId)
             for (iid in removedIds) {
                 attachmentStorage.removeCachedAttachments(sid, iid)
+                toolFrameCache.removeItem(sid, iid)
                 runCatching { attachmentStorage.attachmentFile(sid, iid).delete() }.getOrNull()
             }
             loadSessionSync(sid, expectedSeq = rewindSeq, onlyIfActive = true)

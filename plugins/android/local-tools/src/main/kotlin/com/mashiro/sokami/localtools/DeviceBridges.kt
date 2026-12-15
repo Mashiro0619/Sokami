@@ -199,6 +199,7 @@ class DeviceCapabilityManager(
 fun buildAndroidDeviceTools(
     context: Context,
     virtualDisplayController: VirtualDisplayController = VirtualDisplayController(context),
+    imageEncoder: ToolImageEncoder = ToolImageCodec,
 ): List<LocalTool> {
     val deviceInfoTool = object : LocalTool {
         override val name = "device_info"
@@ -752,10 +753,12 @@ fun buildAndroidDeviceTools(
                     ?: return@withLock ToolExecutionResult("Accessibility service disconnected", isError = true)
                 val png = driver.takeScreenshotPng()
                     ?: return@withLock ToolExecutionResult("Screenshot unavailable or blocked by protected/sensitive window.", isError = true)
-                val b64 = android.util.Base64.encodeToString(png, android.util.Base64.NO_WRAP)
+                val encoded = imageEncoder.encode(png, MAX_TOOL_IMAGE_EDGE)
+                    ?: return@withLock ToolExecutionResult("Failed to decode or encode captured screenshot.", isError = true)
                 ToolExecutionResult(
-                    text = "Captured screenshot (${png.size} bytes PNG, base64 prefix=${b64.take(64)}…)",
+                    text = "Captured screenshot (originalWidth=${encoded.originalWidth}, originalHeight=${encoded.originalHeight}, scaledWidth=${encoded.scaledWidth}, scaledHeight=${encoded.scaledHeight}, mimeType=${encoded.mimeType}).",
                     sensitivePlaceholderLabel = "screen",
+                    images = listOf(encoded),
                 )
             }
     }
@@ -789,9 +792,20 @@ fun buildAndroidDeviceTools(
             }
             val bytes = virtualDisplayController.captureFramePng()
                 ?: return ToolExecutionResult("No frame available on VirtualDisplay.", isError = true)
+            val encoded = imageEncoder.encode(bytes, MAX_TOOL_IMAGE_EDGE)
+                ?: return ToolExecutionResult("Failed to decode or encode VirtualDisplay frame.", isError = true)
+            virtualDisplayController.recordCaptureMapping(
+                CaptureCoordinateMapping(
+                    originalWidth = encoded.originalWidth,
+                    originalHeight = encoded.originalHeight,
+                    scaledWidth = encoded.scaledWidth,
+                    scaledHeight = encoded.scaledHeight,
+                ),
+            )
             return ToolExecutionResult(
-                text = "Captured VirtualDisplay frame (${bytes.size} bytes PNG).",
+                text = "Captured VirtualDisplay frame (originalWidth=${encoded.originalWidth}, originalHeight=${encoded.originalHeight}, scaledWidth=${encoded.scaledWidth}, scaledHeight=${encoded.scaledHeight}, mimeType=${encoded.mimeType}). Coordinates in the ${encoded.scaledWidth}x${encoded.scaledHeight} image are automatically remapped to physical display pixels by virtual_display_tap and virtual_display_swipe.",
                 sensitivePlaceholderLabel = "virtual_display",
+                images = listOf(encoded),
             )
         }
     }
@@ -821,8 +835,12 @@ fun buildAndroidDeviceTools(
         override suspend fun execute(arguments: JsonObject, ctx: ToolExecutionContext): ToolExecutionResult {
             val x = arguments["x"]?.jsonPrimitive?.intOrNull ?: error("Missing 'x'")
             val y = arguments["y"]?.jsonPrimitive?.intOrNull ?: error("Missing 'y'")
-            return virtualDisplayController.tap(x, y).fold(
-                onSuccess = { ToolExecutionResult("Tapped ($x, $y) on background VirtualDisplay.") },
+            val (px, py) = virtualDisplayController.mapCaptureCoordinates(x, y)
+            return virtualDisplayController.tap(px, py).fold(
+                onSuccess = {
+                    val mappedNote = if (px != x || py != y) " (mapped from ($x, $y))" else ""
+                    ToolExecutionResult("Tapped ($px, $py)$mappedNote on background VirtualDisplay.")
+                },
                 onFailure = { ToolExecutionResult(it.message ?: "VirtualDisplay tap failed", isError = true) },
             )
         }
@@ -865,8 +883,10 @@ fun buildAndroidDeviceTools(
             val x2 = arguments["x2"]?.jsonPrimitive?.intOrNull ?: error("Missing 'x2'")
             val y2 = arguments["y2"]?.jsonPrimitive?.intOrNull ?: error("Missing 'y2'")
             val dur = arguments["durationMs"]?.jsonPrimitive?.intOrNull ?: 300
-            return virtualDisplayController.swipe(x1, y1, x2, y2, dur).fold(
-                onSuccess = { ToolExecutionResult("Swiped ($x1,$y1)->($x2,$y2) on background VirtualDisplay.") },
+            val (px1, py1) = virtualDisplayController.mapCaptureCoordinates(x1, y1)
+            val (px2, py2) = virtualDisplayController.mapCaptureCoordinates(x2, y2)
+            return virtualDisplayController.swipe(px1, py1, px2, py2, dur).fold(
+                onSuccess = { ToolExecutionResult("Swiped ($px1,$py1)->($px2,$py2) on background VirtualDisplay.") },
                 onFailure = { ToolExecutionResult(it.message ?: "VirtualDisplay swipe failed", isError = true) },
             )
         }

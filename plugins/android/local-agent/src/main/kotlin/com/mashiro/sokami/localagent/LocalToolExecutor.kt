@@ -349,6 +349,23 @@ internal suspend fun LocalAndroidBackend.executeSingleToolCall(
             },
         )
         val execRes = toolRegistry.executeGuarded(call.name, argsObj, ctx)
+        if (!execRes.isError && execRes.images.isNotEmpty()) {
+            // Keep visual frames strictly in the bounded per-session memory cache (never persist raw base64 to SQLite).
+            toolFrameCache.put(
+                sessionId = sessionId,
+                itemId = itemId,
+                images = execRes.images.map { img ->
+                    ToolResultImage(
+                        mimeType = img.mimeType,
+                        base64Data = img.base64Data,
+                        originalWidth = img.originalWidth,
+                        originalHeight = img.originalHeight,
+                        scaledWidth = img.scaledWidth,
+                        scaledHeight = img.scaledHeight,
+                    )
+                },
+            )
+        }
         val sensitiveMeta = execRes.sensitivePlaceholderLabel?.let { label ->
             // Encrypt sensitive output via Android Keystore BEFORE persisting to SQLite!
             val cipher = secrets.encrypt(execRes.text)

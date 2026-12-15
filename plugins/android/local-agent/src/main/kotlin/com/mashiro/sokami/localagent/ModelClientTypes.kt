@@ -16,6 +16,15 @@ data class ToolDeclaration(
     val parameters: JsonObject,
 )
 
+data class ToolResultImage(
+    val mimeType: String,
+    val base64Data: String,
+    val originalWidth: Int? = null,
+    val originalHeight: Int? = null,
+    val scaledWidth: Int? = null,
+    val scaledHeight: Int? = null,
+)
+
 sealed interface LlmMessage {
     data class User(
         val text: String,
@@ -28,6 +37,7 @@ sealed interface LlmMessage {
         val toolName: String,
         val text: String,
         val isError: Boolean,
+        val images: List<ToolResultImage> = emptyList(),
     ) : LlmMessage
 }
 
@@ -40,6 +50,11 @@ data class LlmRequest(
     val tools: List<ToolDeclaration> = emptyList(),
     val reasoning: ReasoningLevel = ReasoningLevel.OFF,
     val maxOutputTokens: Int = model.maxOutputTokens,
+    /**
+     * Compatibility switch for Gemini proxies or older models that reject `inlineData` nested inside
+     * `functionResponse.parts`: when `true`, tool-result images are appended as trailing `user` `inlineData` parts.
+     */
+    val geminiToolImagesInUserPart: Boolean = false,
 )
 
 data class LlmOutput(

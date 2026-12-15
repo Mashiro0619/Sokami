@@ -375,8 +375,19 @@ class VirtualDisplayController(
     private val stateLock = Any()
     private val ioLock = Any()
     @Volatile private var boundDriverRef: VirtualDisplaySidecarDriver? = null
+    @Volatile private var lastCaptureMapping: CaptureCoordinateMapping? = null
     private val _status = MutableStateFlow(refreshStatusLocked(null, 0, 0, 0, VirtualDisplayRoutingMode.AUTO, null))
     val status: StateFlow<VirtualDisplayStatus> = _status.asStateFlow()
+
+    fun recordCaptureMapping(mapping: CaptureCoordinateMapping?) {
+        lastCaptureMapping = mapping
+    }
+
+    fun currentCaptureMapping(): CaptureCoordinateMapping? = lastCaptureMapping
+
+    /** Remaps model coordinates from the latest scaled capture back into physical VirtualDisplay pixels. */
+    fun mapCaptureCoordinates(x: Int, y: Int): Pair<Int, Int> =
+        lastCaptureMapping?.toPhysicalPoint(x, y) ?: (x to y)
 
     fun refresh(): VirtualDisplayStatus = synchronized(stateLock) {
         val cur = _status.value
@@ -384,8 +395,9 @@ class VirtualDisplayController(
         val alive = driver?.isBinderAlive == true
         // Reset stale displayId whenever sidecar died OR reconnected to a brand-new driver instance!
         val staleDriver = cur.displayId != null && (driver == null || !alive || (boundDriverRef != null && driver !== boundDriverRef))
-        if (staleDriver) {
+        if (staleDriver || !alive) {
             boundDriverRef = null
+            lastCaptureMapping = null
         }
         val next = if (!alive || staleDriver) {
             refreshStatusLocked(null, 0, 0, 0, cur.routingMode, null)
@@ -411,6 +423,7 @@ class VirtualDisplayController(
             if (driver == null || displayId == null || (boundDriverRef != null && driver !== boundDriverRef)) {
                 if (displayId != null) {
                     boundDriverRef = null
+                    lastCaptureMapping = null
                     _status.value = refreshStatusLocked(null, 0, 0, 0, cur.routingMode, null)
                 }
                 null
@@ -455,6 +468,7 @@ class VirtualDisplayController(
         synchronized(stateLock) {
             val cur = _status.value
             boundDriverRef = driver
+            lastCaptureMapping = null
             _status.value = refreshStatusLocked(displayId, w, h, dpi, cur.routingMode, cur.activePackage)
         }
         Result.success(displayId)
@@ -540,6 +554,7 @@ class VirtualDisplayController(
             val id = cur.displayId
             val drv = boundDriverRef ?: driverProvider()
             boundDriverRef = null
+            lastCaptureMapping = null
             _status.value = refreshStatusLocked(null, 0, 0, 0, cur.routingMode, null)
             id to drv
         }

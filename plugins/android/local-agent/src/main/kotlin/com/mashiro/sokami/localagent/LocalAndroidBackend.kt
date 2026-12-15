@@ -206,6 +206,7 @@ class LocalAndroidBackend(
     internal val pausedInputs = ConcurrentHashMap<String, ConcurrentLinkedQueue<LocalAgentStore.PendingInput>>()
     internal val selectionSeq = AtomicLong(0L)
     internal val attachmentStorage = LocalAttachmentStorage(attachmentsRootDir, json)
+    internal val toolFrameCache = SessionToolFrameCache()
     internal val workspaceReader = LocalWorkspaceReader(workspaceEngine)
 
     internal inline fun <T> suspendRunCatching(block: () -> T): Result<T> = try {
@@ -576,6 +577,9 @@ class LocalAndroidBackend(
             )
             store.listSessions()
         }
+        if (archived) {
+            toolFrameCache.clearSession(sessionId)
+        }
         val wasActive = _state.value.activeSessionId == sessionId && archived
         _state.update { it.copy(sessions = updated) }
         if (wasActive) {
@@ -724,6 +728,7 @@ class LocalAndroidBackend(
     private fun interruptSession(sessionId: String) {
         pausePendingInputs(sessionId)
         cancelPendingForSession(sessionId)
+        toolFrameCache.clearSession(sessionId)
         runningJobs[sessionId]?.cancel(CancellationException("Interrupted by user"))
     }
 
