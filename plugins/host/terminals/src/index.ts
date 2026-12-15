@@ -177,16 +177,49 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     params: listSchema,
     handler: ({ projectId, sessionId }) => ({ terminals: service.list(projectId, sessionId) }),
   });
+  const attachedByTerminal = new Map<TerminalId, Set<string>>();
+  const trackAttach = (terminalId: TerminalId, connId: string): number => {
+    let set = attachedByTerminal.get(terminalId);
+    if (set === undefined) {
+      set = new Set();
+      attachedByTerminal.set(terminalId, set);
+    }
+    set.add(connId);
+    return set.size;
+  };
+  const trackDetach = (terminalId: TerminalId, connId: string): number => {
+    const set = attachedByTerminal.get(terminalId);
+    if (set === undefined) return 0;
+    set.delete(connId);
+    if (set.size === 0) attachedByTerminal.delete(terminalId);
+    return set.size;
+  };
+  ctx.on("rpc/disconnected", (connId) => {
+    for (const [terminalId, set] of [...attachedByTerminal.entries()]) {
+      if (!set.delete(connId)) continue;
+      if (set.size === 0) attachedByTerminal.delete(terminalId);
+      service.setAttachedClients(terminalId, set.size);
+    }
+  });
+
   ctx.rpc.method("terminal/attach", {
     params: attachSchema,
     handler: ({ terminalId, cols, rows }, { connection }) =>
-      service.attach(terminalId, cols, rows, () => ctx.rpc.subscribe(connection, `terminal:${terminalId}`)),
+      service.attach(
+        terminalId,
+        cols,
+        rows,
+        () => ctx.rpc.subscribe(connection, `terminal:${terminalId}`),
+        trackAttach(terminalId, connection),
+      ),
   });
   ctx.rpc.method("terminal/detach", {
     params: idOnlySchema,
-    handler: ({ terminalId }, { connection }) => ({
-      detached: ctx.rpc.unsubscribe(connection, `terminal:${terminalId}`),
-    }),
+    handler: ({ terminalId }, { connection }) => {
+      const detached = ctx.rpc.unsubscribe(connection, `terminal:${terminalId}`);
+      service.setAttachedClients(terminalId, trackDetach(terminalId, connection));
+      return { detached };
+    },
   });
   ctx.rpc.method("terminal/write", {
     params: writeSchema,

@@ -24,7 +24,7 @@ export type PluginSourceKind = "local" | "link" | "archive" | "git" | "bundled";
 export type PluginSource =
   | { readonly kind: "local"; readonly path: string }
   | { readonly kind: "link"; readonly path: string }
-  | { readonly kind: "archive"; readonly path: string }
+  | { readonly kind: "archive"; readonly path: string; readonly sha256?: string }
   | {
       readonly kind: "git";
       readonly url: string;
@@ -38,7 +38,7 @@ export type PluginSource =
 export type PluginInstallSource =
   | { readonly kind: "local"; readonly path: string }
   | { readonly kind: "link"; readonly path: string }
-  | { readonly kind: "archive"; readonly path: string }
+  | { readonly kind: "archive"; readonly path: string; readonly expectedSha256?: string }
   | { readonly kind: "git"; readonly url: string; readonly ref?: string; readonly subdir?: string }
   | { readonly kind: "bundled"; readonly bundledId: string };
 

@@ -39,6 +39,7 @@ import {
   computeWorktreeHashPort,
   copyWorktreeIgnoredFiles,
   deleteBranchCas,
+  loadWorktreeHookPlan,
 } from "./worktree-extras.ts";
 import { removeRegisteredWorktree } from "./worktree-removal.ts";
 
@@ -1076,7 +1077,7 @@ export class GitService extends Service {
     const safeBranch = assertValidGitRef(input.branch, "worktree branch");
     const root = await this.requireRepoRoot(projectId);
     const leaseKey = await this.resolveLeaseKey(root);
-    return this.withRepoLease(leaseKey, async () => {
+    const created = await this.withRepoLease(leaseKey, async () => {
       const targetPath = isAbsolute(input.path) ? resolve(input.path) : resolve(dirname(root), input.path);
       const args =
         input.createBranch === true
@@ -1096,6 +1097,9 @@ export class GitService extends Service {
         ...(addedProjectId !== undefined ? { projectId: addedProjectId } : {}),
       };
     });
+    // Run `.worktreeinclude` prewarm copy outside the repository lease just like `createManagedWorktree` (F-P1-48).
+    await copyWorktreeIgnoredFiles(root, created.path).catch(() => {});
+    return created;
   }
 
   private async withRemovalLease<T>(
@@ -1248,12 +1252,15 @@ export class GitService extends Service {
       };
     });
 
-    // Run `.worktreeinclude` copy OUTSIDE the repository lease so large COW copies never starve parallel Git ops.
-    const copied = await copyWorktreeIgnoredFiles(mainRoot, created.path).catch(() => ({
-      copiedFiles: 0,
-      skippedEntries: 0,
-      truncated: false,
-    }));
+    // Run `.worktreeinclude` copy & discover optional worktree hook plan OUTSIDE the repo lease (F-P1-48).
+    const [copied, hookPlan] = await Promise.all([
+      copyWorktreeIgnoredFiles(mainRoot, created.path).catch(() => ({
+        copiedFiles: 0,
+        skippedEntries: 0,
+        truncated: false,
+      })),
+      loadWorktreeHookPlan(mainRoot).catch(() => null),
+    ]);
     if (copied.truncated) {
       this.ctx.logger.warn("worktreeinclude copy reached file limit and truncated remaining entries", {
         projectId,
@@ -1265,6 +1272,7 @@ export class GitService extends Service {
     return {
       ...created,
       copiedIgnoredFiles: copied.copiedFiles,
+      ...(hookPlan !== null ? { hookPlan } : {}),
     };
   }
 

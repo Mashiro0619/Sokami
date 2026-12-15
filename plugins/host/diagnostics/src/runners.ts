@@ -2,7 +2,7 @@
 
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { access } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { extname, join, relative } from "node:path";
 import {
   attachProcessTreeGuard,
@@ -377,6 +377,85 @@ function buildRuffArgs(authorization: RunnerExecutionAuthorization, target: stri
   ];
 }
 
+const BIOME_CONFIG_FILES = ["biome.json", "biome.jsonc"] as const;
+const OXLINT_CONFIG_FILES = [".oxlintrc.json", "oxlint.json"] as const;
+const ESLINT_CONFIG_FILES = [
+  "eslint.config.js",
+  "eslint.config.mjs",
+  "eslint.config.cjs",
+  "eslint.config.ts",
+  "eslint.config.mts",
+  "eslint.config.cts",
+  ".eslintrc",
+  ".eslintrc.js",
+  ".eslintrc.cjs",
+  ".eslintrc.json",
+  ".eslintrc.yml",
+  ".eslintrc.yaml",
+] as const;
+
+async function hasAnyFile(root: string, candidates: readonly string[]): Promise<boolean> {
+  const hits = await Promise.all(candidates.map((name) => fileExists(join(root, name))));
+  return hits.some(Boolean);
+}
+
+/**
+ * Ranks available JS/TS linters by project configuration & local installation so a global PATH `biome`
+ * never hijacks an ESLint/Oxlint repository (F-P1-50).
+ */
+export async function rankJsLinterOrder(
+  projectRoot: string,
+  resolved: Readonly<Record<string, ResolvedRunnerEntry>>,
+): Promise<Array<"biome" | "oxlint" | "eslint">> {
+  const [hasBiomeCfg, hasOxlintCfg, hasEslintCfg] = await Promise.all([
+    hasAnyFile(projectRoot, BIOME_CONFIG_FILES),
+    hasAnyFile(projectRoot, OXLINT_CONFIG_FILES),
+    hasAnyFile(projectRoot, ESLINT_CONFIG_FILES),
+  ]);
+  const candidates: Array<{
+    readonly id: "biome" | "oxlint" | "eslint";
+    readonly hasCfg: boolean;
+    readonly baseOrder: number;
+  }> = [
+    { id: "biome", hasCfg: hasBiomeCfg, baseOrder: 0 },
+    { id: "oxlint", hasCfg: hasOxlintCfg, baseOrder: 1 },
+    { id: "eslint", hasCfg: hasEslintCfg, baseOrder: 2 },
+  ];
+  return candidates
+    .filter((c) => resolved[c.id] !== undefined)
+    .sort((a, b) => {
+      const aEntry = resolved[a.id];
+      const bEntry = resolved[b.id];
+      const score = (hasCfg: boolean, entry: ResolvedRunnerEntry | undefined): number => {
+        const local = entry?.origin === "project" ? 1 : 0;
+        return (hasCfg ? 4 : 0) + local * 2;
+      };
+      return score(b.hasCfg, bEntry) - score(a.hasCfg, aEntry) || a.baseOrder - b.baseOrder;
+    })
+    .map((c) => c.id);
+}
+
+/** Detects solution-style `tsconfig.json` (`files: []` + non-empty `references`) requiring `tsc -b --noEmit` (F-P1-50). */
+export async function isSolutionTsConfig(projectRoot: string): Promise<boolean> {
+  try {
+    const raw = await readFile(join(projectRoot, "tsconfig.json"), "utf8");
+    // Strip JS line/block comments and trailing commas for JSONC parsing.
+    const stripped = raw
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "")
+      .replace(/,\s*([}\]])/g, "$1");
+    const parsed = JSON.parse(stripped) as { files?: unknown; references?: unknown };
+    return (
+      Array.isArray(parsed.references) &&
+      parsed.references.length > 0 &&
+      Array.isArray(parsed.files) &&
+      parsed.files.length === 0
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Runs fast single-file Tier 1 runners for a modified file (6s timeout per runner), enforcing execution authorization. */
 export async function runFastFileDiagnostics(
   projectRoot: string,
@@ -418,14 +497,22 @@ export async function runFastFileDiagnostics(
     else items.push(...outcome.items);
   };
 
-  if (BIOME_EXTS.has(ext) && detected.resolved.biome !== undefined) {
-    await runOne("biome", ["check", "--reporter=rdjson", "--no-errors-on-unmatched", "--", relFile], 6000, (res) =>
-      parseBiomeRdjson(res.stdout, absFilePath),
-    );
-  } else if (JS_TS_EXTS.has(ext) && detected.resolved.oxlint !== undefined) {
-    await runOne("oxlint", ["--format=json", "--", relFile], 6000, (res) => parseOxlintJson(res.stdout));
-  } else if (JS_TS_EXTS.has(ext) && detected.resolved.eslint !== undefined) {
-    await runOne("eslint", ["--format=json", "--", relFile], 8000, (res) => parseEslintJson(res.stdout));
+  const jsOrder = await rankJsLinterOrder(projectRoot, detected.resolved);
+  for (const linter of jsOrder) {
+    if (linter === "biome" && BIOME_EXTS.has(ext)) {
+      await runOne("biome", ["check", "--reporter=rdjson", "--no-errors-on-unmatched", "--", relFile], 6000, (res) =>
+        parseBiomeRdjson(res.stdout, absFilePath),
+      );
+      break;
+    }
+    if (linter === "oxlint" && JS_TS_EXTS.has(ext)) {
+      await runOne("oxlint", ["--format=json", "--", relFile], 6000, (res) => parseOxlintJson(res.stdout));
+      break;
+    }
+    if (linter === "eslint" && JS_TS_EXTS.has(ext)) {
+      await runOne("eslint", ["--format=json", "--", relFile], 8000, (res) => parseEslintJson(res.stdout));
+      break;
+    }
   }
   if (PY_EXTS.has(ext) && detected.resolved.ruff !== undefined) {
     await runOne("ruff", buildRuffArgs(authorization, relFile), 6000, (res) => parseRuffJson(res.stdout));
@@ -485,25 +572,35 @@ export async function runProjectDiagnostics(
     return true;
   };
 
-  // Prefer one primary JS/TS linter automatically; run every requested linter when `runnerIds` is explicitly specified.
-  let pickedAutoJsLinter = enqueue(
-    "biome",
-    ["check", "--reporter=rdjson", "--no-errors-on-unmatched", "."],
-    { timeoutMs: 25_000 },
-    (res) => parseBiomeRdjson(res.stdout),
-  );
-  if (filter !== null || !pickedAutoJsLinter) {
-    pickedAutoJsLinter =
-      enqueue("oxlint", ["--format=json", "."], { timeoutMs: 25_000 }, (res) => parseOxlintJson(res.stdout)) ||
-      pickedAutoJsLinter;
-  }
-  if (filter !== null || !pickedAutoJsLinter) {
-    enqueue("eslint", ["--format=json", "."], { timeoutMs: 25_000 }, (res) => parseEslintJson(res.stdout));
+  // Prefer one primary JS/TS linter ranked by project config/local install; run every requested linter when `runnerIds` is specified (F-P1-50).
+  const [jsOrder, solutionTs] = await Promise.all([
+    rankJsLinterOrder(projectRoot, detected.resolved),
+    detected.resolved.tsc !== undefined ? isSolutionTsConfig(projectRoot) : Promise.resolve(false),
+  ]);
+  let pickedAutoJsLinter = false;
+  for (const linter of jsOrder) {
+    if (filter === null && pickedAutoJsLinter) break;
+    if (linter === "biome") {
+      pickedAutoJsLinter =
+        enqueue(
+          "biome",
+          ["check", "--reporter=rdjson", "--no-errors-on-unmatched", "."],
+          { timeoutMs: 25_000 },
+          (res) => parseBiomeRdjson(res.stdout),
+        ) || pickedAutoJsLinter;
+    } else if (linter === "oxlint") {
+      pickedAutoJsLinter =
+        enqueue("oxlint", ["--format=json", "."], { timeoutMs: 25_000 }, (res) => parseOxlintJson(res.stdout)) ||
+        pickedAutoJsLinter;
+    } else if (linter === "eslint") {
+      pickedAutoJsLinter =
+        enqueue("eslint", ["--format=json", "."], { timeoutMs: 25_000 }, (res) => parseEslintJson(res.stdout)) ||
+        pickedAutoJsLinter;
+    }
   }
   enqueue("ruff", buildRuffArgs(authorization, "."), { timeoutMs: 25_000 }, (res) => parseRuffJson(res.stdout));
-  enqueue("tsc", ["--noEmit", "--pretty", "false"], { timeoutMs: 30_000 }, (res) =>
-    parseTscOutput(`${res.stdout}\n${res.stderr}`),
-  );
+  const tscArgs = solutionTs ? ["-b", "--noEmit", "--pretty", "false"] : ["--noEmit", "--pretty", "false"];
+  enqueue("tsc", tscArgs, { timeoutMs: 30_000 }, (res) => parseTscOutput(`${res.stdout}\n${res.stderr}`));
   enqueue("cargo", ["check", "--message-format=json"], { timeoutMs: 45_000 }, (res) => parseCargoJson(res.stdout));
   enqueue("go", ["vet", "./..."], { timeoutMs: 30_000 }, (res) => parseGoVetOutput(`${res.stdout}\n${res.stderr}`));
   enqueue("custom", [], { timeoutMs: 30_000, shell: true, extraPathDirs: projectLocalBinDirs(projectRoot) }, (res) =>

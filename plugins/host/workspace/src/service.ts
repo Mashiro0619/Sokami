@@ -619,7 +619,13 @@ export class WorkspaceService extends Service {
     };
   }
 
-  invalidateFiles(target: { project?: string; session?: string; root?: string; removed?: string }): void {
+  invalidateFiles(target: {
+    project?: string;
+    session?: string;
+    root?: string;
+    removed?: string;
+    added?: string;
+  }): void {
     this.index.invalidate(target);
   }
 

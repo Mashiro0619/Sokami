@@ -231,3 +231,23 @@ test("resource limits and failed enumeration cannot be mistaken for a complete l
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("F-P1-46: incremental invalidate({ root, added }) inserts new files without dropping catalog", async () => {
+  const root = mkdtempSync(join(tmpdir(), "sokami-inc-add-"));
+  const index = new WorkspaceFileIndex({ idleMs: 60_000 });
+  const query = { kind: "quick", query: "freshly-added", limit: 10 } as const;
+  try {
+    writeFileSync(join(root, "alpha.ts"), "");
+    assert.equal((await index.search(root, { project: null }, query)).entries.length, 0);
+    index.invalidate({ root, added: "src/freshly-added.ts" });
+    const res = await index.search(root, { project: null }, query);
+    assert.deepEqual(
+      res.entries.map((e) => e.path),
+      ["src/freshly-added.ts"],
+      "incremental added path must appear without full ripgrep drop",
+    );
+  } finally {
+    await index.dispose();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

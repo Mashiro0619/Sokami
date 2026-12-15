@@ -4,7 +4,7 @@
 
 import { createHash } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { copyFile, lstat, mkdir, readdir, readFile, realpath, utimes } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readdir, readFile, readlink, realpath, symlink, utimes } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { runGit } from "./runner.ts";
 
@@ -147,8 +147,52 @@ export async function copyWorktreeIgnoredFiles(
     const srcAbs = resolve(mainRoot, relPosix);
     const dstAbs = resolve(targetPath, relPosix);
     const st = await lstat(srcAbs).catch(() => null);
-    if (st === null || st.isSymbolicLink()) {
+    if (st === null) {
       skippedEntries += 1;
+      return;
+    }
+    if (st.isSymbolicLink()) {
+      // Preserve intra-repo symlinks (essential for pnpm `node_modules/.pnpm/...` layouts; F-P1-48)
+      // while strictly blocking links whose resolved target escapes `realMainRoot`.
+      const rawLink = await readlink(srcAbs).catch(() => null);
+      const realLinkTarget = await realpath(srcAbs).catch(() => null);
+      if (rawLink === null || realLinkTarget === null || !isInsideRoot(realMainRoot, realLinkTarget)) {
+        skippedEntries += 1;
+        return;
+      }
+      const dstParent = dirname(dstAbs);
+      await mkdir(dstParent, { recursive: true });
+      const realDstParent = await realpath(dstParent).catch(() => null);
+      if (realDstParent === null || !isInsideRoot(realTargetRoot, realDstParent)) {
+        skippedEntries += 1;
+        return;
+      }
+      const targetStat = await lstat(realLinkTarget).catch(() => null);
+      let remappedLink = rawLink;
+      if (isAbsolute(rawLink)) {
+        const relFromMain = relative(realMainRoot, realLinkTarget);
+        remappedLink = resolve(realTargetRoot, relFromMain);
+      }
+      try {
+        await symlink(
+          remappedLink,
+          dstAbs,
+          process.platform === "win32" ? (targetStat?.isDirectory() ? "junction" : "file") : undefined,
+        );
+        copiedFiles += 1;
+      } catch {
+        // Fallback on unprivileged Windows when file symlinks return EPERM: copy file content safely.
+        if (targetStat?.isFile()) {
+          try {
+            await copyFile(realLinkTarget, dstAbs, fsConstants.COPYFILE_FICLONE);
+            copiedFiles += 1;
+          } catch {
+            skippedEntries += 1;
+          }
+        } else {
+          skippedEntries += 1;
+        }
+      }
       return;
     }
     const realSrc = await realpath(srcAbs).catch(() => null);

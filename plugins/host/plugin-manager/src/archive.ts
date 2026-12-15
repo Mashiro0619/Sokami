@@ -1,6 +1,7 @@
 // Streaming safe `.zip` (`yauzl`) and `.tgz` / `.tar.gz` / `.tar` (`tar-stream`) plugin archive extractor
 // with strict Zip-Slip, symlink, Windows ADS/reserved-name, CRC-32, binary, and decompression-bomb guards.
 
+import { createHash, timingSafeEqual } from "node:crypto";
 import {
   createReadStream,
   existsSync,
@@ -43,12 +44,26 @@ export interface ArchiveLimits {
   readonly maxTotalBytes?: number;
   readonly maxEntries?: number;
   readonly forbidBinaries?: boolean;
+  /** Optional expected SHA-256 hex digest (64 hex chars) verified in constant time before extracting (F-P1-56). */
+  readonly expectedSha256?: string;
 }
 
 export interface ExtractedArchive {
   readonly rootDir: string;
   readonly fileCount: number;
   readonly totalBytes: number;
+  readonly sha256: string;
+}
+
+/** Computes streaming SHA-256 hex digest of an archive file on disk (F-P1-56). */
+export async function computeArchiveSha256(archivePath: string): Promise<string> {
+  return await new Promise<string>((resolvePromise, reject) => {
+    const hash = createHash("sha256");
+    const stream = createReadStream(archivePath);
+    stream.on("data", (chunk) => hash.update(chunk));
+    stream.on("error", reject);
+    stream.on("end", () => resolvePromise(hash.digest("hex")));
+  });
 }
 
 function invalidArchive(message: string): SokamiError {
@@ -376,6 +391,18 @@ export async function extractPluginArchive(
     throw invalidArchive(`archive exceeds maximum size (${maxArchiveBytes} bytes)`);
   }
 
+  const sha256 = await computeArchiveSha256(archivePath);
+  if (limits?.expectedSha256 !== undefined) {
+    const expected = limits.expectedSha256.trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(expected)) {
+      throw invalidArchive("expectedSha256 must be a 64-character SHA-256 hex digest");
+    }
+    const ok = timingSafeEqual(Buffer.from(sha256, "hex"), Buffer.from(expected, "hex"));
+    if (!ok) {
+      throw invalidArchive(`archive SHA-256 checksum mismatch (expected ${expected}, got ${sha256})`);
+    }
+  }
+
   const lower = archivePath.toLowerCase();
   let parsed: { readonly entries: ArchiveEntry[]; readonly totalBytes: number };
 
@@ -458,5 +485,5 @@ export async function extractPluginArchive(
     }
   }
 
-  return { rootDir, fileCount: parsed.entries.length, totalBytes: parsed.totalBytes };
+  return { rootDir, fileCount: parsed.entries.length, totalBytes: parsed.totalBytes, sha256 };
 }

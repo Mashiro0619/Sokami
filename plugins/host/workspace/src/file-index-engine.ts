@@ -177,6 +177,7 @@ export class FileCatalog {
   private slots = 0;
   private readonly dirs = new Set<string>();
   private readonly append;
+  private readonly exists;
   private readonly remove;
   private readonly prefix;
   bytes = 0;
@@ -184,6 +185,7 @@ export class FileCatalog {
   constructor() {
     this.db.exec("CREATE TABLE names(path TEXT PRIMARY KEY, slot INTEGER NOT NULL) WITHOUT ROWID");
     this.append = this.db.prepare("INSERT INTO names(path, slot) VALUES (?, ?)");
+    this.exists = this.db.prepare("SELECT 1 FROM names WHERE path = ?");
     this.remove = this.db.prepare("DELETE FROM names WHERE path = ? RETURNING slot");
     this.prefix = this.db.prepare("DELETE FROM names WHERE path >= ? AND path < ? RETURNING slot");
   }
@@ -220,6 +222,13 @@ export class FileCatalog {
       slash = parent.lastIndexOf("/");
     }
     this.add(path, "file");
+  }
+
+  /** Incrementally inserts a newly watched file path without dropping the entire catalog (F-P1-46). */
+  upsertFile(path: string): void {
+    const clean = process.platform === "win32" ? path.replaceAll("\\", "/") : path;
+    if (clean === "" || this.exists.get(clean) !== undefined) return;
+    this.addFile(clean);
   }
 
   private add(path: string, kind: IndexedPath["kind"]): void {

@@ -601,9 +601,10 @@ export class PluginManagerService extends Service {
         emit({ phase: "extracting", message: "正在校验并解压压缩包…", percent: 20 });
         const extracted = await extractPluginArchive(params.source.path, join(tempDir, "pkg"), {
           forbidBinaries: true,
+          ...(params.source.expectedSha256 !== undefined ? { expectedSha256: params.source.expectedSha256 } : {}),
         });
         stagedDir = extracted.rootDir;
-        storedSource = { kind: "archive", path: resolve(params.source.path) };
+        storedSource = { kind: "archive", path: resolve(params.source.path), sha256: extracted.sha256 };
       } else {
         if (this.installDriver === undefined) {
           throw new SokamiError(PluginErrorCode.toolUnavailable, "Git installation driver is not registered");
@@ -1854,7 +1855,10 @@ export class PluginManagerService extends Service {
     }
     if (source.kind === "archive") {
       // Allow inspection to report bundled binaries cleanly instead of aborting early with an opaque error.
-      const extracted = await extractPluginArchive(source.path, join(tempDir, "pkg"), { forbidBinaries: false });
+      const extracted = await extractPluginArchive(source.path, join(tempDir, "pkg"), {
+        forbidBinaries: false,
+        ...(source.expectedSha256 !== undefined ? { expectedSha256: source.expectedSha256 } : {}),
+      });
       return { pluginDir: extracted.rootDir };
     }
     if (this.installDriver === undefined) {

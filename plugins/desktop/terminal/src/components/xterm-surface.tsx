@@ -277,9 +277,38 @@ export default function XtermSurface({
         void callbacksRef.current.resize(terminalId, cols, rows).catch((error) => fail("terminal.resizeFailed", error));
     };
 
+    let resyncing = false;
+    let consecutiveGapResyncs = 0;
+    const resyncOnGap = async (): Promise<void> => {
+      if (disposed || resyncing) return;
+      if (consecutiveGapResyncs >= 5) {
+        fail("terminal.gap");
+        return;
+      }
+      resyncing = true;
+      consecutiveGapResyncs += 1;
+      try {
+        const { snapshot, seq } = await callbacksRef.current.attach(terminalId, lastSize?.cols, lastSize?.rows);
+        if (disposed) return;
+        term.reset();
+        attached = true;
+        stream.start(snapshot, seq);
+      } catch (error) {
+        fail("terminal.gap", error);
+      } finally {
+        resyncing = false;
+      }
+    };
+
     const stream = createTerminalStream(
-      (chunk) => term.write(chunk),
-      () => fail("terminal.gap"),
+      (chunk) => {
+        consecutiveGapResyncs = 0;
+        term.write(chunk);
+      },
+      () => {
+        // Self-heal stream sequence gaps via fresh full snapshot attach instead of permanently failing (F-P1-47).
+        void resyncOnGap();
+      },
     );
     const unsubscribeData = dataBus.subscribe(terminalId, stream.receive);
     const start = async () => {

@@ -26,6 +26,8 @@ import {
   buildSafeDiagnosticEnv,
   detectProjectRunners,
   detectRunnerError,
+  isSolutionTsConfig,
+  rankJsLinterOrder,
   resolveSafeSubprocessLaunch,
   runFastFileDiagnostics,
   runnerRequiresTrust,
@@ -953,6 +955,33 @@ describe("@sokami/host-diagnostics service post-edit enrichment", () => {
       const detected = await detectProjectRunners(dir, "");
       assert.equal(detected.resolved.ruff?.command, ruffBin);
       assert.equal(detected.resolved.ruff?.origin, "project");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("F-P1-50: ranks project-configured ESLint above global PATH Biome and detects solution-style tsconfig.json", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sokami-diag-f-p1-50-"));
+    try {
+      await writeFile(join(dir, "eslint.config.mjs"), "export default [];\n", "utf8");
+      await writeFile(
+        join(dir, "tsconfig.json"),
+        '// solution config\n{\n  "files": [],\n  "references": [{ "path": "./tsconfig.app.json" }],\n}\n',
+        "utf8",
+      );
+      const order = await rankJsLinterOrder(dir, {
+        biome: { command: "C:\\global\\biome.exe", origin: "path", requiresTrust: false },
+        eslint: { command: join(dir, "node_modules", ".bin", "eslint"), origin: "project", requiresTrust: true },
+      });
+      assert.equal(order[0], "eslint", "project-configured ESLint must outrank ambient global PATH Biome");
+      assert.equal(
+        await isSolutionTsConfig(dir),
+        true,
+        "solution-style tsconfig (files:[] + references) must be detected",
+      );
+
+      await writeFile(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true } }), "utf8");
+      assert.equal(await isSolutionTsConfig(dir), false);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

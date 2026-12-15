@@ -55,6 +55,73 @@ const MAX_SCOPED_REDIRECTS = 5;
 const MAX_MCP_RESPONSE_BYTES = 32 * 1024 * 1024;
 const OAUTH_FINISH_TIMEOUT_MS = 30_000;
 const FOLLOWABLE_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const TRANSIENT_HTTP_STATUSES = new Set([502, 503, 504]);
+const HTTP_RETRY_DELAYS_MS = [300, 900] as const;
+
+async function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) throw signal.reason ?? new Error("Aborted");
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new Error("Aborted"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/**
+ * Wraps an MCP Streamable HTTP `fetch` with bounded retry on transient 502/503/504 responses and network errors
+ * (F-P1-58). Never retries 4xx errors or aborted calls.
+ */
+export function createResilientMcpHttpFetch(
+  baseFetch: FetchLike,
+  delaysMs: readonly number[] = HTTP_RETRY_DELAYS_MS,
+): FetchLike {
+  return async (input, init) => {
+    const signal = init?.signal ?? undefined;
+    const isRetryableBody =
+      init?.body === undefined || typeof init.body === "string" || init.body instanceof Uint8Array;
+    for (let attempt = 0; attempt <= delaysMs.length; attempt += 1) {
+      try {
+        const res = await baseFetch(input, init);
+        if (!TRANSIENT_HTTP_STATUSES.has(res.status) || attempt >= delaysMs.length || !isRetryableBody) {
+          return res;
+        }
+        try {
+          await res.body?.cancel();
+        } catch {
+          // Ignore body cancel failure.
+        }
+      } catch (err) {
+        if (signal?.aborted || attempt >= delaysMs.length || !isRetryableBody) {
+          throw err;
+        }
+        // Only retry transient network/socket errors (never SSRF/protocol policy blocks).
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/^Blocked MCP/i.test(msg)) throw err;
+      }
+      await sleepWithAbort(delaysMs[attempt] ?? 300, signal ?? undefined);
+    }
+    return await baseFetch(input, init);
+  };
+}
+
+/** Detects MCP HTTP 404 Session Expired or dead-transport errors warranting transparent session re-initialization (F-P1-58). */
+export function isMcpSessionExpiredError(err: unknown): boolean {
+  if (typeof err === "object" && err !== null) {
+    const rec = err as { status?: unknown; code?: unknown };
+    if (rec.status === 404 || rec.code === 404) return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return /\b404\b|session(?:\s+id)?\s+(?:not\s+found|expired|invalid)|unknown\s+session|not\s+connected|transport\s+closed/i.test(
+    msg,
+  );
+}
 
 function stripIpBrackets(host: string): string {
   return host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
@@ -622,7 +689,9 @@ export class McpConnection {
           this.callbacks.isSecretAuthorized,
         );
         const serverUrl = new URL(urlStr);
-        const scopedFetch = createOriginScopedFetch(serverUrl, resolvedHeaders, undefined, this.callbacks.getProxy);
+        const scopedFetch = createResilientMcpHttpFetch(
+          createOriginScopedFetch(serverUrl, resolvedHeaders, undefined, this.callbacks.getProxy),
+        );
         const httpTransport = new StreamableHTTPClientTransport(serverUrl, {
           fetch: scopedFetch,
           ...(this.oauthProvider !== undefined ? { authProvider: this.oauthProvider.createPassiveAuthProvider() } : {}),
@@ -824,23 +893,65 @@ export class McpConnection {
     this.lastUpdatedAt = Date.now();
   }
 
+  private reconnecting: Promise<void> | undefined;
+
+  /**
+   * Executes an MCP operation with lazy auto-reconnect after `onclose` drops and 1x transparent session rebuild
+   * on Streamable HTTP 404 Session Expired (F-P1-58).
+   */
+  private async runWithAutoReconnect<T>(fn: (client: Client) => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const ensureConnected = async (): Promise<Client> => {
+      if (this.client !== undefined && this.status === "connected") return this.client;
+      if (this.closed || this.status === "auth_required") {
+        throw new Error(`MCP server "${this.config.name}" is not connected`);
+      }
+      if (this.reconnecting === undefined) {
+        this.reconnecting = this.connect().finally(() => {
+          this.reconnecting = undefined;
+        });
+      }
+      await this.reconnecting;
+      if (this.client === undefined || this.status !== "connected") {
+        throw new Error(`MCP server "${this.config.name}" is not connected`);
+      }
+      return this.client;
+    };
+
+    const client = await ensureConnected();
+    try {
+      return await fn(client);
+    } catch (err) {
+      if (signal?.aborted || this.closed || !isMcpSessionExpiredError(err)) {
+        throw err;
+      }
+      this.callbacks.warn("MCP session expired or dropped; re-initializing connection once", {
+        serverKey: this.serverKey,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      await this.cleanupTransportOnly();
+      if (this.status === "connected") this.status = "disconnected";
+      const freshClient = await ensureConnected();
+      return await fn(freshClient);
+    }
+  }
+
   async callTool(
     originalName: string,
     args: JsonObject,
     signal: AbortSignal,
   ): Promise<{ content: ModelContentPart[]; isError: boolean }> {
-    const client = this.client;
-    if (client === undefined || this.status !== "connected") {
-      throw new Error(`MCP server "${this.config.name}" is not connected`);
-    }
     const timeoutMs =
       this.config.toolTimeoutSec !== undefined ? this.config.toolTimeoutSec * 1000 : DEFAULT_TOOL_TIMEOUT_MS;
-    const raw = await client.callTool(
-      { name: originalName, arguments: args },
-      {
-        signal,
-        timeout: timeoutMs,
-      },
+    const raw = await this.runWithAutoReconnect(
+      (client) =>
+        client.callTool(
+          { name: originalName, arguments: args },
+          {
+            signal,
+            timeout: timeoutMs,
+          },
+        ),
+      signal,
     );
     const parts: ModelContentPart[] = [];
     const contentList = Array.isArray(raw.content) ? raw.content : [];
@@ -877,10 +988,6 @@ export class McpConnection {
     uri: string,
     options?: { readonly signal?: AbortSignal; readonly timeoutMs?: number },
   ): Promise<Array<{ uri: string; mimeType?: string; text?: string; blobBase64?: string }>> {
-    const client = this.client;
-    if (client === undefined || this.status !== "connected") {
-      throw new Error(`MCP server "${this.config.name}" is not connected`);
-    }
     const MAX_RESOURCE_ITEMS = 32;
     const MAX_BLOB_BASE64_CHARS = 2 * 1024 * 1024;
     const timeoutMs = options?.timeoutMs ?? Math.min(30_000, (this.config.toolTimeoutSec ?? 30) * 1000);
@@ -888,7 +995,7 @@ export class McpConnection {
       timeout: timeoutMs,
       ...(options?.signal !== undefined ? { signal: options.signal } : {}),
     };
-    const res = await client.readResource({ uri }, reqOpts);
+    const res = await this.runWithAutoReconnect((client) => client.readResource({ uri }, reqOpts), options?.signal);
     return res.contents.slice(0, MAX_RESOURCE_ITEMS).map((item) => {
       const rec = item as { uri: string; mimeType?: string; text?: string; blob?: string };
       const boundedBlob =
@@ -908,11 +1015,9 @@ export class McpConnection {
     promptName: string,
     args?: Record<string, string>,
   ): Promise<{ description?: string; messages: McpPromptMessage[] }> {
-    const client = this.client;
-    if (client === undefined || this.status !== "connected") {
-      throw new Error(`MCP server "${this.config.name}" is not connected`);
-    }
-    const res = await client.getPrompt({ name: promptName, ...(args === undefined ? {} : { arguments: args }) });
+    const res = await this.runWithAutoReconnect((client) =>
+      client.getPrompt({ name: promptName, ...(args === undefined ? {} : { arguments: args }) }),
+    );
     const messages: McpPromptMessage[] = res.messages.map((m) => {
       const role = m.role === "assistant" ? "assistant" : "user";
       const content = m.content as { type?: string; text?: string; resource?: { uri?: string; text?: string } };

@@ -679,9 +679,10 @@ describe("@sokami/host-swarm service", () => {
         h.mkSummary(outsiderId, { kind: "subagent", parentSessionId: h.rootId, agentRole: "researcher" }),
       );
 
-      // Non-Swarm spawn_agent subagent does not receive Swarm tools at all, and even direct tool invocation rejects spoofing.
+      // F-P1-55: Non-Swarm spawn_agent subagent keeps the same static Swarm tool definitions for Prompt Cache stability,
+      // while direct execution strictly rejects spoofing with `SwarmErrorCode.forbidden`.
       const outsiderTools = h.service.buildToolsForSession({ sessionId: outsiderId, projectId: h.projectId } as never);
-      assert.equal(outsiderTools.length, 0);
+      assert.equal(outsiderTools.length, 4);
 
       const tools = h.service.buildToolsForSession({ sessionId: alice.sessionId, projectId: h.projectId } as never);
       const manage = tools.find((t) => t.name === "swarm_manage");

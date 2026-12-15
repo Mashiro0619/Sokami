@@ -3047,15 +3047,8 @@ export class SwarmService extends Service {
 
   buildToolsForSession(scope: ToolScopeContext): ToolDefinition[] {
     if (!this.isEnabled()) return [];
-    // P3: Hide Swarm tools from non-Swarm `spawn_agent` subagents (they are forbidden from invoking Swarm mutations).
-    const scopeSummary = this.deps.sessions.getSummary(scope.sessionId);
-    if (
-      scopeSummary !== undefined &&
-      (scopeSummary.kind === "subagent" || scopeSummary.parentSessionId !== undefined) &&
-      this.getMembership(scope.sessionId) === null
-    ) {
-      return [];
-    }
+    // Keep the 4 `swarm_*` tool definitions statically stable across root & forked/subagent sessions so parent-child
+    // KV Prompt Cache prefixes never bust at byte 0; non-Swarm subagents are rejected at execution time in `resolveCaller` (F-P1-55).
 
     // Strict caller identity resolution — NEVER spoof `coordinator` for non-Swarm child sessions!
     const resolveCaller = (

@@ -111,7 +111,15 @@ const absPathSchema = z
 const installSourceSchema: z.ZodType<PluginInstallSource> = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("local"), path: absPathSchema }),
   z.strictObject({ kind: z.literal("link"), path: absPathSchema }),
-  z.strictObject({ kind: z.literal("archive"), path: absPathSchema }),
+  z.strictObject({
+    kind: z.literal("archive"),
+    path: absPathSchema,
+    expectedSha256: z
+      .string()
+      .trim()
+      .regex(/^[0-9a-f]{64}$/i, "must be a 64-character SHA-256 hex digest")
+      .exactOptional(),
+  }),
   z.strictObject({
     kind: z.literal("git"),
     url: z.string().trim().min(1).max(2048),

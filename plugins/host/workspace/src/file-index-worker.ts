@@ -9,7 +9,7 @@ if (!port) throw new Error("A file index must run in a worker");
 const limits = workerData as IndexOptions;
 const cache = new Map<string, Snapshot>();
 const pending = new Map<number, () => void>();
-const MAX_AGE_MS = 30000;
+const MAX_AGE_MS = 5 * 60 * 1000;
 
 class Snapshot {
   readonly catalog = new FileCatalog();
@@ -83,10 +83,16 @@ class Snapshot {
       this.done.resolve();
       if (this.error) this.drop();
       else if (!this.closed) {
-        clearTimeout(this.idle);
-        this.idle = setTimeout(() => this.drop(), MAX_AGE_MS);
+        this.touchIdle();
       }
     });
+  }
+
+  touchIdle(): void {
+    if (this.closed || !this.expires) return;
+    this.expires = Date.now() + MAX_AGE_MS;
+    clearTimeout(this.idle);
+    this.idle = setTimeout(() => this.drop(), MAX_AGE_MS);
   }
 
   drop(): void {
@@ -133,6 +139,7 @@ function acquire(request: Request): Snapshot {
   if (project) entry.projects.add(project);
   if (session) entry.sessions.add(session);
   if (!entry.expires) clearTimeout(entry.idle);
+  else entry.touchIdle();
   entry.users++;
   return entry;
 }
@@ -188,8 +195,15 @@ port.on("message", (message: IndexMessage) => {
           !(message.project && entry.projects.has(message.project))
         )
           continue;
-        if (message.removed && entry.expires) entry.catalog.removePath(message.removed);
-        else entry.drop();
+        if (message.removed && entry.expires) {
+          entry.catalog.removePath(message.removed);
+          entry.touchIdle();
+        } else if (message.added && entry.expires) {
+          entry.catalog.upsertFile(message.added);
+          entry.touchIdle();
+        } else {
+          entry.drop();
+        }
       }
       return;
     case "close":

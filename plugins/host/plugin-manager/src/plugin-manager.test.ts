@@ -10,7 +10,7 @@ import { crc32, gzipSync } from "node:zlib";
 import { Context, Service } from "@deepseek-ai/cordis";
 import { isSokamiError, SokamiError } from "@sokami/contracts";
 import type { ConnectionId } from "@sokami/host-rpc";
-import { extractPluginArchive, parseTarEntries, parseZipEntries } from "./archive.ts";
+import { computeArchiveSha256, extractPluginArchive, parseTarEntries, parseZipEntries } from "./archive.ts";
 import {
   buildPluginSources,
   compileDesktopPlugin,
@@ -731,4 +731,24 @@ test("F-P1-01: routes.json is atomically published before desktopBundles exposes
   await pm2.bootExternalPlugins();
   assert.equal(checkedDuringSecondPlugin, true);
   await pm2.disposeExternalPlugins();
+});
+
+test("F-P1-56: extractPluginArchive verifies expectedSha256 in constant time and rejects tampered archives", async (t) => {
+  const base = makeTempDir();
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const zipPath = join(base, "demo.zip");
+  writeFileSync(
+    zipPath,
+    buildZip([{ name: "package.json", content: JSON.stringify({ name: "demo", version: "1.0.0" }) }]),
+  );
+  const actualSha = await computeArchiveSha256(zipPath);
+  assert.match(actualSha, /^[0-9a-f]{64}$/);
+
+  const ok = await extractPluginArchive(zipPath, join(base, "ok"), { expectedSha256: actualSha });
+  assert.equal(ok.sha256, actualSha);
+
+  await assert.rejects(
+    () => extractPluginArchive(zipPath, join(base, "bad"), { expectedSha256: "0".repeat(64) }),
+    /SHA-256 checksum mismatch/,
+  );
 });

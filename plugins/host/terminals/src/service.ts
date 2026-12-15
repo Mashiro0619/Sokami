@@ -189,9 +189,13 @@ export class TerminalService extends Service {
     cols?: number,
     rows?: number,
     subscribe?: () => void,
+    attachedCount?: number,
   ): Promise<{ readonly terminal: TerminalInfo; readonly snapshot: string; readonly seq: number }> {
     const session = this.requireSession(terminalId);
     subscribe?.();
+    if (attachedCount !== undefined) {
+      session.setAttachedClients(attachedCount);
+    }
     if (cols !== undefined && rows !== undefined) {
       await session.resize(
         clamp(cols, TerminalLimits.minCols, TerminalLimits.maxCols, TerminalLimits.defaultCols),
@@ -200,6 +204,10 @@ export class TerminalService extends Service {
     }
     const { snapshot, seq } = await session.serializeSnapshot();
     return { terminal: session.getInfo(), snapshot, seq };
+  }
+
+  setAttachedClients(terminalId: TerminalId, count: number): void {
+    this.sessions.get(terminalId)?.setAttachedClients(count);
   }
 
   write(terminalId: TerminalId, data: string): Promise<void> {

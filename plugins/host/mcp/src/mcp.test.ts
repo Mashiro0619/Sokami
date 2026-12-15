@@ -10,7 +10,7 @@ import { Context } from "@deepseek-ai/cordis";
 import { newId, type ProjectId } from "@sokami/contracts";
 import type { StorageService } from "@sokami/host-storage";
 import * as toolsPlugin from "@sokami/host-tools";
-import { resolveSecretTemplate } from "./client-manager.ts";
+import { createResilientMcpHttpFetch, isMcpSessionExpiredError, resolveSecretTemplate } from "./client-manager.ts";
 import { computeServerTrustDigest, readMcpConfigFile, sanitizeMcpToolName } from "./config.ts";
 import { initial } from "./migrations/0001-initial.ts";
 import { secretAcl } from "./migrations/0002-secret-acl.ts";
@@ -1245,5 +1245,35 @@ describe("host-mcp", () => {
     } finally {
       await new Promise<void>((r) => proxySrv.close(() => r()));
     }
+  });
+
+  it("F-P1-58: createResilientMcpHttpFetch retries transient 503/network failures and classifies HTTP 404 session expiry", async () => {
+    let attempts = 0;
+    const flakyFetch = createResilientMcpHttpFetch(async () => {
+      attempts += 1;
+      if (attempts === 1) return new Response("bad gateway", { status: 502 });
+      if (attempts === 2) throw new TypeError("socket hang up");
+      return new Response('{"ok":true}', { status: 200 });
+    }, [5, 5]);
+    const res = await flakyFetch("https://mcp.example.test/mcp", { method: "POST", body: "{}" });
+    assert.equal(res.status, 200);
+    assert.equal(attempts, 3, "must retry transient 502 and network error before succeeding");
+
+    // 404 and SSRF policy errors are NEVER retried blindly at the fetch layer.
+    let policyAttempts = 0;
+    const blockedFetch = createResilientMcpHttpFetch(async () => {
+      policyAttempts += 1;
+      throw new Error("Blocked MCP SSRF request to metadata address");
+    }, [5, 5]);
+    await assert.rejects(
+      () => blockedFetch("https://mcp.example.test/mcp", { method: "POST", body: "{}" }),
+      /Blocked MCP/,
+    );
+    assert.equal(policyAttempts, 1);
+
+    assert.equal(isMcpSessionExpiredError({ status: 404 }), true);
+    assert.equal(isMcpSessionExpiredError(new Error("HTTP 404: Session not found")), true);
+    assert.equal(isMcpSessionExpiredError(new Error("Transport closed unexpectedly")), true);
+    assert.equal(isMcpSessionExpiredError(new Error("Invalid tool argument")), false);
   });
 });

@@ -98,7 +98,12 @@ export function apply(ctx: Context, config: z.output<typeof Config>): void {
   const logger = ctx.logger;
   const watcher = createWatchManager({
     onFailed: (payload) => ctx.rpc.notifyOrigin("local", "workspace/watchFailed", payload),
-    onNamesChanged: (root, removed) => service.invalidateFiles({ root, ...(removed ? { removed } : {}) }),
+    onNamesChanged: (root, change) =>
+      service.invalidateFiles({
+        root,
+        ...(change?.removed ? { removed: change.removed } : {}),
+        ...(change?.added ? { added: change.added } : {}),
+      }),
     onChanged: (payload) => {
       ctx.rpc.notifyOrigin("local", "workspace/changed", payload);
     },

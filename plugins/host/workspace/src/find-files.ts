@@ -45,7 +45,7 @@ export type IndexMessage =
       query: FileIndexQuery;
       cancelled: Int32Array;
     }
-  | { type: "invalidate"; root?: string; project?: string; session?: string; removed?: string }
+  | { type: "invalidate"; root?: string; project?: string; session?: string; removed?: string; added?: string }
   | { type: "cancel"; id: number }
   | { type: "close" };
 

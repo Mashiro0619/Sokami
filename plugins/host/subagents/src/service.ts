@@ -740,7 +740,7 @@ export class SubagentService extends Service {
    * the exact same `tools` KV-cache prefix. Depth caps (`delegationDepth >= maxDepth`) are enforced inside
    * `spawn_agent.execute()` and announced via the child's trailing `subagent-policy` context message.
    */
-  buildToolsForSession(scope: ToolScopeContext): ToolDefinition[] {
+  buildToolsForSession(_scope: ToolScopeContext): ToolDefinition[] {
     const toolError = (text: string, outcome: "error" | "denied" | "interrupted" = "error") => ({
       content: [{ type: "text" as const, text }],
       isError: true as const,
@@ -1350,20 +1350,9 @@ export class SubagentService extends Service {
       },
     );
 
-    const hasWorktreeChildren =
-      this.deps.getGit() !== undefined &&
-      this.deps.sessions
-        .list()
-        .some(
-          (s) =>
-            s.kind === "subagent" &&
-            s.parentSessionId === scope.sessionId &&
-            s.worktree !== undefined &&
-            s.worktree.inherited !== true &&
-            !isSwarmOwnedSubagent(s),
-        );
-
-    if (hasWorktreeChildren) {
+    // Keep `cleanup_agent_worktree` statically present whenever Git is available so parent KV Prompt Cache
+    // never invalidates twice as worktree children appear and get cleaned up (F-P1-55).
+    if (this.deps.getGit() !== undefined) {
       tools.push({
         name: "cleanup_agent_worktree",
         description:

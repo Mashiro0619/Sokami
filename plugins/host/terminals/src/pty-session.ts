@@ -125,6 +125,7 @@ export class ManagedPtySession {
   private emitQueue = "";
   private emitTimer: ReturnType<typeof setTimeout> | null = null;
   private paused = false;
+  private attachedClients = 0;
   private stopping: Promise<boolean> | null = null;
   private ptyKilled = false;
   private disposed = false;
@@ -150,6 +151,11 @@ export class ManagedPtySession {
     });
     this.serializer = new SerializeAddon();
     this.headless.loadAddon(this.serializer);
+    // Answer xterm DSR/DA terminal queries when no GUI client is attached so offscreen TUIs (Vim, etc.) never hang (F-P1-47).
+    this.headless.onData((response) => {
+      if (this.disposed || this.status !== "running" || this.attachedClients > 0 || response === "") return;
+      void this.write(response).catch(() => {});
+    });
 
     const spawnOpts: pty.IPtyForkOptions | pty.IWindowsPtyForkOptions = {
       name: "xterm-256color",
@@ -214,6 +220,10 @@ export class ManagedPtySession {
       createdAt: this.createdAt,
       exitedAt: this.exitedAt,
     };
+  }
+
+  setAttachedClients(count: number): void {
+    this.attachedClients = Math.max(0, count);
   }
 
   async write(data: string): Promise<void> {

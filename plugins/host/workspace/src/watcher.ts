@@ -9,7 +9,7 @@ export interface WatchManagerOptions {
   readonly debounceMs?: number;
   readonly maxDirsPerProject?: number;
   onChanged(notification: WorkspaceChangedNotification): void;
-  onNamesChanged?(root: string, removed?: string): void;
+  onNamesChanged?(root: string, change?: { readonly added?: string; readonly removed?: string }): void;
   onFailed?(notification: { projectId: ProjectId | null; sessionId?: SessionId; relPath: string }): void;
   logWarn(message: string, fields?: Record<string, unknown>): void;
 }
@@ -182,18 +182,20 @@ export function createWatchManager(options: WatchManagerOptions) {
       },
     };
     const current = () => projects.get(state.scopeKey) === state && state.watchers.get(key) === subscription;
-    const onEvent = (kind: "add" | "change" | "unlink") => (filePath: string) => {
+    const onEvent = (kind: "add" | "addDir" | "change" | "unlink") => (filePath: string) => {
       if (!current()) return;
       const path = relative(state.root, filePath).replaceAll("\\", "/");
       if (/(?:^|\/)(?:\.gitignore|\.ignore|\.rgignore)$/.test(path)) options.onNamesChanged?.(state.root);
-      else if (kind !== "change") options.onNamesChanged?.(state.root, kind === "unlink" ? path : undefined);
+      else if (kind === "unlink") options.onNamesChanged?.(state.root, { removed: path });
+      else if (kind === "add") options.onNamesChanged?.(state.root, { added: path });
+      else if (kind === "addDir") options.onNamesChanged?.(state.root);
       scheduleEmit(state, key, filePath);
     };
     watcher
       .on("add", onEvent("add"))
       .on("change", onEvent("change"))
       .on("unlink", onEvent("unlink"))
-      .on("addDir", onEvent("add"))
+      .on("addDir", onEvent("addDir"))
       .on("unlinkDir", onEvent("unlink"));
     watcher.once("ready", () => started.resolve(current()));
     watcher.on("error", (error: unknown) => {

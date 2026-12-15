@@ -80,6 +80,37 @@ export class StorageService extends Service {
     if (migrations.some((migration, index) => migration.version !== index + 1)) {
       throw new Error(`storage.migrate("${plugin}"): versions must be 1..n in order`);
     }
+    // Enforce strict `ext_<safeId>__` SQLite namespace boundary for external plugin migrations (F-P1-56).
+    if (plugin.startsWith("ext.")) {
+      const extId = plugin.slice(4);
+      if (!/^(?!.*--)[a-z][a-z0-9-]{2,31}$/.test(extId)) {
+        throw new SokamiError(
+          StorageErrorCode.migrationFailed,
+          `Invalid external plugin migration namespace "${plugin}"`,
+        );
+      }
+      const expectedPrefix = `ext_${extId.replaceAll("-", "_")}__`;
+      for (const migration of migrations) {
+        const cleaned = migration.sql.replace(/--[^\n]*/g, " ").replace(/\/\*[\s\S]*?\*\//g, " ");
+        if (/\b(?:ATTACH|DETACH|PRAGMA)\b/i.test(cleaned)) {
+          throw new SokamiError(
+            StorageErrorCode.migrationFailed,
+            `External plugin migration "${plugin}" v${migration.version} may not execute ATTACH/DETACH/PRAGMA`,
+          );
+        }
+        const ddlRe =
+          /\b(?:CREATE\s+(?:TEMP(?:ORARY)?\s+)?(?:UNIQUE\s+)?(?:TABLE|VIEW|TRIGGER|INDEX)|ALTER\s+TABLE|DROP\s+(?:TABLE|VIEW|TRIGGER|INDEX))\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?(?:"([^"]+)"|`([^`]+)`|\[([^\]]+)\]|([A-Za-z_][A-Za-z0-9_]*))/gi;
+        for (const match of cleaned.matchAll(ddlRe)) {
+          const ident = (match[1] ?? match[2] ?? match[3] ?? match[4] ?? "").toLowerCase();
+          if (!ident.startsWith(expectedPrefix)) {
+            throw new SokamiError(
+              StorageErrorCode.migrationFailed,
+              `External plugin migration "${plugin}" v${migration.version} references out-of-namespace SQLite object "${ident}" (expected prefix "${expectedPrefix}")`,
+            );
+          }
+        }
+      }
+    }
     const db = this.db;
     if (db.isTransaction) {
       throw new Error(`storage.migrate("${plugin}"): cannot run inside an active transaction`);

@@ -571,3 +571,22 @@ test("F-P1-11: StorageService.transaction poisons connection if COMMIT and ROLLB
   assert.equal(storage.isPoisoned, true);
   assert.throws(() => storage.transaction(() => 1), /database connection is poisoned/);
 });
+
+test("F-P1-56: external plugin migrations enforce strict ext_<id>__ SQLite namespace and reject PRAGMA/ATTACH", async (t) => {
+  const storage = (await mount(t)).storage();
+  assert.throws(
+    () => storage.migrate("ext.demo", [{ version: 1, sql: "CREATE TABLE sessions_hijack (id TEXT PRIMARY KEY)" }]),
+    /out-of-namespace/,
+  );
+  assert.throws(
+    () =>
+      storage.migrate("ext.demo", [
+        { version: 1, sql: "PRAGMA foreign_keys = OFF; CREATE TABLE ext_demo__ok (id TEXT PRIMARY KEY)" },
+      ]),
+    /ATTACH\/DETACH\/PRAGMA/,
+  );
+  storage.migrate("ext.demo", [{ version: 1, sql: "CREATE TABLE ext_demo__items (id TEXT PRIMARY KEY)" }]);
+  const purged = storage.purgeExternalPlugin("demo");
+  assert.equal(purged.droppedObjects, 1);
+  assert.equal(purged.removedMigration, true);
+});

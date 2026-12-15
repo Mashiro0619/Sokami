@@ -108,6 +108,12 @@ export interface ManagedWorktreeCreateResult {
   readonly hashPort?: number;
   /** Count of gitignored files copied via `.worktreeinclude` (COW + mtime preserved). */
   readonly copiedIgnoredFiles?: number;
+  /** Optional unexecuted `.sokami/worktree-hooks.json` plan discovered on main root (with approval digest; F-P1-48). */
+  readonly hookPlan?: {
+    readonly postCreate: readonly string[];
+    readonly preRemove: readonly string[];
+    readonly digest: string;
+  };
 }
 
 export interface ManagedWorktreeInspectResult {

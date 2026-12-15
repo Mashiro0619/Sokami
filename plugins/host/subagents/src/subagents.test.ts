@@ -929,10 +929,10 @@ describe("host-subagents", () => {
         onDelta: () => {},
       };
 
-      // Before spawning a worktree child, `cleanup_agent_worktree` is hidden.
+      // F-P1-55: `cleanup_agent_worktree` stays statically registered whenever Git is available (zero Prompt Cache bust!).
       assert.equal(
         ctx.tools.resolveModelDefinitions(scope).some((t) => t.name === "cleanup_agent_worktree"),
-        false,
+        true,
       );
 
       // Spawn a worktree child -> `cleanup_agent_worktree` becomes dynamically available.
@@ -1002,7 +1002,7 @@ describe("host-subagents", () => {
       assert.equal(listInfo[0]?.status, "failed");
       assert.equal(listInfo[0]?.errorMessage, "Upstream rate limit exceeded");
 
-      // Now clean up the worktree cleanly -> detaches `worktree` and hides `cleanup_agent_worktree` again!
+      // Now clean up the worktree cleanly -> detaches `worktree` while keeping `cleanup_agent_worktree` statically stable (F-P1-55)!
       const cleaned = await ctx.tools.execute("cleanup_agent_worktree", { agentSessionId: childId }, baseCtx);
       assert.equal(cleaned.isError, false);
       assert.equal(cleaned.details?.branchDeleted, true);
@@ -1011,7 +1011,7 @@ describe("host-subagents", () => {
       assert.equal(sessionsMap.get(childId)?.worktree, undefined);
       assert.equal(
         ctx.tools.resolveModelDefinitions(scope).some((t) => t.name === "cleanup_agent_worktree"),
-        false,
+        true,
       );
     } finally {
       service.dispose();

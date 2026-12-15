@@ -121,7 +121,7 @@ export const WorkspaceLimits = {
   maxReadBytes: 2 * 1024 * 1024,
   maxListEntries: 200,
   maxFindResults: 200,
-  maxWatchedDirsPerProject: 64,
+  maxWatchedDirsPerProject: 256,
 } as const;
 
 export const WorkspaceErrorCode = {
