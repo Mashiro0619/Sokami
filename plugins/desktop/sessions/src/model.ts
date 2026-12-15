@@ -354,7 +354,7 @@ interface LiveSubscription {
   refs: number;
   generation: number;
   live: boolean;
-  buffer: { seq: number; cursor: number | undefined; apply(): void }[] | null;
+  buffer: { seq: number; cursor: number | undefined; alwaysReplay?: boolean; apply(): void }[] | null;
   cursor: number;
 }
 
@@ -589,7 +589,11 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
           });
         for (const update of buffered) {
           if (entry.generation !== generation) break;
-          if (update.cursor !== undefined ? update.cursor > entry.cursor : update.seq > content.seq) update.apply();
+          if (
+            update.alwaysReplay === true ||
+            (update.cursor !== undefined ? update.cursor > entry.cursor : update.seq > content.seq)
+          )
+            update.apply();
         }
         if (entry.generation === generation && entry.pendingRead) {
           const target = entry.pendingRead;
@@ -1155,12 +1159,20 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
     return updated === current ? view.turns : view.turns.with(index, updated);
   }
 
-  function bufferUpdate(sessionId: SessionId, seq: number | undefined, apply: () => void, cursor?: number): boolean {
+  function bufferUpdate(
+    sessionId: SessionId,
+    seq: number | undefined,
+    apply: () => void,
+    cursor?: number,
+    alwaysReplay?: boolean,
+  ): boolean {
     const sub = liveSubs.get(sessionId);
     if (!sub) return false;
     if (!sub.live) {
       if (sub.buffer && sub.buffer.length < 512) {
-        if (cursor !== undefined || seq !== undefined) sub.buffer.push({ seq: seq ?? 0, cursor, apply });
+        if (cursor !== undefined || seq !== undefined || alwaysReplay === true) {
+          sub.buffer.push({ seq: seq ?? 0, cursor, ...(alwaysReplay ? { alwaysReplay: true } : {}), apply });
+        }
       } else sub.buffer = null;
       return true;
     }
@@ -1502,7 +1514,7 @@ export function createSessionsModel(options: SessionsModelOptions): SessionsMode
 
     applyStatsUpdated(payload) {
       const { sessionId, stats } = payload;
-      if (bufferUpdate(sessionId, undefined, () => client.applyStatsUpdated(payload))) return;
+      if (bufferUpdate(sessionId, undefined, () => client.applyStatsUpdated(payload), undefined, true)) return;
       const view = liveView(sessionId);
       if (view === undefined) return;
       setView({ ...view, stats });

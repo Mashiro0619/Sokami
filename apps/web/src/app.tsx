@@ -3,6 +3,7 @@ import type {
   ClarificationId,
   ModelId,
   ProjectId,
+  ResourceId,
   SessionId,
   SwarmId,
   SwarmTaskId,
@@ -990,6 +991,30 @@ export function App() {
   };
 
   const toggleLocale = (): void => setLocale((prev) => (prev === "zh-CN" ? "en-US" : "zh-CN"));
+  const imageCacheRef = useRef<Map<string, string>>(new Map());
+  const loadImageDataUrl = useCallback(async (resourceId: ResourceId): Promise<string | null> => {
+    const client = clientRef.current;
+    const sessionId = activeSessionRef.current;
+    if (!client || !sessionId) return null;
+    const cacheKey = `${sessionId}:${resourceId}`;
+    const cached = imageCacheRef.current.get(cacheKey);
+    if (cached !== undefined) return cached;
+    try {
+      const res = await client.request("resource/readImageDataUrl", { resourceId, sessionId });
+      if (res.dataUrl.startsWith("data:image/")) {
+        if (imageCacheRef.current.size >= 40) {
+          const oldest = imageCacheRef.current.keys().next().value;
+          if (oldest !== undefined) imageCacheRef.current.delete(oldest);
+        }
+        imageCacheRef.current.set(cacheKey, res.dataUrl);
+        return res.dataUrl;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }, []);
+
   const toggleTheme = (): void => setTheme((prev) => (prev === "dark" ? "light" : "dark"));
 
   if (creds === null) {
@@ -1066,6 +1091,37 @@ export function App() {
     setBannerError(null);
     try {
       await client.request("turn/retry", { sessionId, turnId });
+    } catch (error) {
+      if (clientRef.current === client && activeSessionRef.current === sessionId) {
+        setBannerError(sendErrorText(error, tRef.current));
+      }
+    }
+  };
+
+  const handleForkTurn = async (turnId: TurnId): Promise<void> => {
+    const client = clientRef.current;
+    const sessionId = activeSessionRef.current;
+    if (!client || !sessionId || !connected || runningTurn !== null) return;
+    setBannerError(null);
+    try {
+      const { session } = await client.request("session/fork", { sessionId, turnId, cut: "after" });
+      if (clientRef.current !== client) return;
+      setSessions(catalog.update(session));
+      selectSession(session.id, false);
+    } catch (error) {
+      if (clientRef.current === client && activeSessionRef.current === sessionId) {
+        setBannerError(sendErrorText(error, tRef.current));
+      }
+    }
+  };
+
+  const handleCompactSession = async (): Promise<void> => {
+    const client = clientRef.current;
+    const sessionId = activeSessionRef.current;
+    if (!client || !sessionId || !connected || runningTurn !== null) return;
+    setBannerError(null);
+    try {
+      await client.request("session/compact", { sessionId });
     } catch (error) {
       if (clientRef.current === client && activeSessionRef.current === sessionId) {
         setBannerError(sendErrorText(error, tRef.current));
@@ -1692,6 +1748,11 @@ export function App() {
                   followRequest={followRequest}
                   canRetryTurn={connected && runningTurn === null && activeCan("turn/retry")}
                   onRetryTurn={(tid) => void handleRetryTurn(tid)}
+                  canForkTurn={connected && runningTurn === null && !externalReadOnly && activeCan("session/fork")}
+                  onForkTurn={(tid) => void handleForkTurn(tid)}
+                  canCompact={connected && runningTurn === null && !externalReadOnly && activeCan("session/compact")}
+                  onCompact={() => void handleCompactSession()}
+                  onLoadImage={loadImageDataUrl}
                   t={t}
                 />
               ) : (

@@ -1,4 +1,4 @@
-import type { SessionId, TurnId } from "@sokami/contracts";
+import type { ResourceId, SessionId, TurnId } from "@sokami/contracts";
 import type { Item, SessionContent, Turn } from "@sokami/host-sessions/protocol";
 import { useVirtualRows } from "@sokami/ui-desktop/hooks/use-virtual-rows";
 import { ArrowDown, ChevronUp, Loader2, RotateCcw } from "lucide-react";
@@ -30,6 +30,11 @@ const HistoryItem = memo(function HistoryItem({
   timeline,
   canRetry,
   onRetry,
+  canFork,
+  onFork,
+  canCompact,
+  onCompact,
+  onLoadImage,
   t,
 }: {
   item: Item;
@@ -37,6 +42,11 @@ const HistoryItem = memo(function HistoryItem({
   timeline: SessionTimeline;
   canRetry?: boolean | undefined;
   onRetry?: (() => void) | undefined;
+  canFork?: boolean | undefined;
+  onFork?: (() => void) | undefined;
+  canCompact?: boolean | undefined;
+  onCompact?: (() => void) | undefined;
+  onLoadImage?: ((resourceId: ResourceId) => Promise<string | null>) | undefined;
   t: Translate;
 }) {
   const subscribe = useCallback((notify: () => void) => timeline.observe(item.id, notify), [timeline, item.id]);
@@ -66,7 +76,17 @@ const HistoryItem = memo(function HistoryItem({
   };
   return (
     <>
-      <MessageItemView item={full ?? live} t={t} canRetry={canRetry} onRetry={onRetry} />
+      <MessageItemView
+        item={full ?? live}
+        t={t}
+        canRetry={canRetry}
+        onRetry={onRetry}
+        canFork={canFork}
+        onFork={onFork}
+        canCompact={canCompact}
+        onCompact={onCompact}
+        onLoadImage={onLoadImage}
+      />
       {item.deferred && !full ? (
         <button
           type="button"
@@ -95,6 +115,11 @@ export const ChatHistory = memo(function ChatHistory({
   followRequest,
   canRetryTurn,
   onRetryTurn,
+  canForkTurn,
+  onForkTurn,
+  canCompact,
+  onCompact,
+  onLoadImage,
   t,
 }: {
   content: SessionContent;
@@ -104,6 +129,11 @@ export const ChatHistory = memo(function ChatHistory({
   followRequest: number;
   canRetryTurn?: boolean | undefined;
   onRetryTurn?: ((turnId: TurnId) => void) | undefined;
+  canForkTurn?: boolean | undefined;
+  onForkTurn?: ((turnId: TurnId) => void) | undefined;
+  canCompact?: boolean | undefined;
+  onCompact?: (() => void) | undefined;
+  onLoadImage?: ((resourceId: ResourceId) => Promise<string | null>) | undefined;
   t: Translate;
 }) {
   const root = useRef<HTMLDivElement | null>(null);
@@ -293,6 +323,11 @@ export const ChatHistory = memo(function ChatHistory({
                     timeline={timeline}
                     canRetry={canRetryTurn}
                     onRetry={onRetryTurn ? () => onRetryTurn(row.turnId) : undefined}
+                    canFork={canForkTurn}
+                    onFork={onForkTurn ? () => onForkTurn(row.turnId) : undefined}
+                    canCompact={canCompact}
+                    onCompact={onCompact}
+                    onLoadImage={onLoadImage}
                     t={t}
                   />
                 ) : row.turn.status === "interrupted" ? (

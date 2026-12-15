@@ -14,10 +14,11 @@ import type {} from "@sokami/host-models/protocol";
 import type {} from "@sokami/host-permissions/protocol";
 import type {} from "@sokami/host-projects/protocol";
 import type {} from "@sokami/host-remote/protocol";
+import type {} from "@sokami/host-resources/protocol";
 import type {} from "@sokami/host-rpc/protocol";
 import type {} from "@sokami/host-sessions/protocol";
 import type {} from "@sokami/host-swarm/protocol";
-import type { Connection } from "@sokami/rpc";
+import { CONNECTION_CLOSED, type Connection, RPC_CODE, RpcError } from "@sokami/rpc";
 import { createConnection, wsClientTransport } from "@sokami/rpc/browser";
 import webPackage from "../package.json" with { type: "json" };
 import { type AuthFailureReason, classifyTerminalHandshakeError } from "./lib/handshake.ts";
@@ -247,7 +248,7 @@ export class SokamiRemoteClient {
 
   async request<M extends MethodName>(method: M, params: ParamsOf<M>, signal?: AbortSignal): Promise<ResultOf<M>> {
     if (this.conn === null || this.snapshot.phase !== "connected") {
-      throw new Error("Not connected to Host");
+      throw new RpcError(RPC_CODE.application, "Not connected to Host", { code: CONNECTION_CLOSED });
     }
     return (await this.conn.request(method, params, signal ? { signal } : undefined)) as ResultOf<M>;
   }

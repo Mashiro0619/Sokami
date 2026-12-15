@@ -1,3 +1,4 @@
+import type { ResourceId } from "@sokami/contracts";
 import type { ExecutorActivityStatus, Item, PlanProposalStatus, ToolCallItem } from "@sokami/host-sessions/protocol";
 import {
   AlertCircle,
@@ -7,22 +8,37 @@ import {
   CircleDashed,
   CircleDot,
   FileText,
+  GitFork,
   ListTodo,
   Loader2,
+  Minimize2,
   RotateCcw,
   Wrench,
+  X,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { WebMessageKey } from "../i18n.ts";
 import { formatModelErrorKey } from "../lib/model-error.ts";
 import { extractTodoFromItem } from "../session-reducer.ts";
 import { MarkdownView } from "./markdown-view.tsx";
+
+const SAFE_RASTER_IMAGE_MIME = /^image\/(png|jpeg|webp|gif)$/i;
+
+function safeDataImageUri(mimeType: string, base64: string): string | null {
+  if (!SAFE_RASTER_IMAGE_MIME.test(mimeType) || base64.length === 0) return null;
+  return `data:${mimeType};base64,${base64}`;
+}
 
 interface ItemViewProps {
   readonly item: Item;
   readonly t: (key: WebMessageKey, params?: Record<string, string | number>) => string;
   readonly canRetry?: boolean | undefined;
   readonly onRetry?: (() => void) | undefined;
+  readonly canFork?: boolean | undefined;
+  readonly onFork?: (() => void) | undefined;
+  readonly canCompact?: boolean | undefined;
+  readonly onCompact?: (() => void) | undefined;
+  readonly onLoadImage?: ((resourceId: ResourceId) => Promise<string | null>) | undefined;
 }
 
 const PLAN_STATUS_KEY: Record<PlanProposalStatus, WebMessageKey> = {
@@ -164,25 +180,135 @@ function ToolCallCard({
         </span>
         <span className={`shrink-0 text-[11px] ${badge.cls}`}>{badge.label}</span>
       </button>
-      {open ? <ToolOutput item={item} /> : null}
+      {open ? <ToolOutput item={item} t={t} /> : null}
     </div>
   );
 }
 
-function ToolOutput({ item }: { item: ToolCallItem }) {
+function ImagePreviewButton({
+  src,
+  alt,
+  closeLabel,
+}: {
+  readonly src: string;
+  readonly alt: string;
+  readonly closeLabel: string;
+}) {
+  const [zoomed, setZoomed] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setZoomed(true)}
+        className="group relative overflow-hidden rounded-xl border border-border bg-bg transition hover:border-accent"
+        aria-label={alt}
+      >
+        <img src={src} alt={alt} className="max-h-48 max-w-[260px] object-contain" loading="lazy" />
+      </button>
+      {zoomed ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={alt}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          onClick={() => setZoomed(false)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setZoomed(false);
+          }}
+        >
+          <button
+            type="button"
+            aria-label={closeLabel}
+            onClick={() => setZoomed(false)}
+            className="absolute top-4 right-4 grid size-10 place-items-center rounded-full bg-surface/90 text-fg ring-1 ring-border hover:bg-surface"
+          >
+            <X className="size-4" aria-hidden="true" />
+          </button>
+          <img
+            src={src}
+            alt={alt}
+            className="max-h-[85vh] max-w-[92vw] rounded-xl object-contain shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => e.stopPropagation()}
+          />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function AttachmentImagePreview({
+  resourceId,
+  filename,
+  onLoadImage,
+  t,
+}: {
+  readonly resourceId: ResourceId;
+  readonly filename: string;
+  readonly onLoadImage?: ((resourceId: ResourceId) => Promise<string | null>) | undefined;
+  readonly t: ItemViewProps["t"];
+}) {
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    if (onLoadImage === undefined) return;
+    let active = true;
+    void onLoadImage(resourceId).then((url) => {
+      if (active && url !== null) setSrc(url);
+    });
+    return () => {
+      active = false;
+    };
+  }, [resourceId, onLoadImage]);
+
+  if (src === null) {
+    return (
+      <span className="max-w-full rounded-lg bg-surface px-2 py-0.5 text-[11px] text-muted [overflow-wrap:anywhere]">
+        {filename}
+      </span>
+    );
+  }
+  return <ImagePreviewButton src={src} alt={filename || t("chat.imagePreview")} closeLabel={t("chat.closePreview")} />;
+}
+
+function ToolOutput({ item, t }: { item: ToolCallItem; t: ItemViewProps["t"] }) {
   const formattedArgs = useMemo(() => JSON.stringify(item.arguments, null, 2), [item.arguments]);
-  const finalOutput = useMemo(
+  const textOutput = useMemo(
     () =>
-      item.content?.map((part) => (part.type === "text" ? part.text : `[image:${part.mimeType}]`)).join("\n") ||
-      item.outputPreview,
+      item.content
+        ?.filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join("\n") || item.outputPreview,
     [item.content, item.outputPreview],
   );
+  const images = useMemo(() => {
+    const out: { key: string; src: string; mimeType: string }[] = [];
+    if (!item.content) return out;
+    for (let i = 0; i < item.content.length; i += 1) {
+      const part = item.content[i];
+      if (part?.type !== "image") continue;
+      const src = safeDataImageUri(part.mimeType, part.data);
+      if (src !== null) out.push({ key: `${i}:${part.mimeType}`, src, mimeType: part.mimeType });
+    }
+    return out;
+  }, [item.content]);
   return (
     <div className="flex flex-col gap-2 border-t border-border bg-bg/60 p-2.5 font-mono text-[11px]">
       <div className="max-h-40 overflow-auto whitespace-pre-wrap text-muted">{formattedArgs}</div>
-      {finalOutput !== undefined && finalOutput.length > 0 ? (
+      {images.length > 0 ? (
+        <div className="flex flex-wrap gap-2">
+          {images.map((img) => (
+            <ImagePreviewButton
+              key={img.key}
+              src={img.src}
+              alt={`${item.toolName} (${img.mimeType})`}
+              closeLabel={t("chat.closePreview")}
+            />
+          ))}
+        </div>
+      ) : null}
+      {textOutput !== undefined && textOutput.length > 0 ? (
         <div className="max-h-60 overflow-auto rounded-xl border border-border bg-bg p-2.5 whitespace-pre-wrap text-fg">
-          {finalOutput}
+          {textOutput}
         </div>
       ) : null}
     </div>
@@ -199,7 +325,17 @@ function MissingResources({ count, t }: { count: number; t: ItemViewProps["t"] }
   );
 }
 
-export function MessageItemView({ item, t, canRetry, onRetry }: ItemViewProps) {
+export function MessageItemView({
+  item,
+  t,
+  canRetry,
+  onRetry,
+  canFork,
+  onFork,
+  canCompact,
+  onCompact,
+  onLoadImage,
+}: ItemViewProps) {
   if (item.type === "userMessage") {
     // Deferred previews omit attachments. Only count resources that can't be labelled on a file yet.
     const unlabelled = item.missingResourceIds?.filter((id) => !item.attachments?.some((a) => a.resourceId === id));
@@ -208,9 +344,20 @@ export function MessageItemView({ item, t, canRetry, onRetry }: ItemViewProps) {
         <div className="max-w-[88%] rounded-3xl rounded-br-lg bg-surface-2 px-4 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap text-fg">
           {item.text}
           {item.attachments && item.attachments.length > 0 ? (
-            <div className="mt-1.5 flex flex-wrap gap-1.5">
+            <div className="mt-1.5 flex flex-wrap items-start gap-1.5">
               {item.attachments.map((att) => {
                 const missing = item.missingResourceIds?.includes(att.resourceId);
+                if (!missing && att.kind === "image" && onLoadImage !== undefined) {
+                  return (
+                    <AttachmentImagePreview
+                      key={att.resourceId}
+                      resourceId={att.resourceId}
+                      filename={att.filename ?? att.kind}
+                      onLoadImage={onLoadImage}
+                      t={t}
+                    />
+                  );
+                }
                 return (
                   <span
                     key={att.resourceId}
@@ -288,22 +435,49 @@ export function MessageItemView({ item, t, canRetry, onRetry }: ItemViewProps) {
                   </p>
                 </details>
               </div>
-              {canRetry && onRetry ? (
-                <button
-                  type="button"
-                  onClick={onRetry}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-surface px-2.5 py-1 text-[11px] text-fg ring-1 ring-border transition hover:bg-surface-2"
-                >
-                  <RotateCcw className="size-3" aria-hidden="true" />
-                  <span>{t("chat.retry")}</span>
-                </button>
-              ) : null}
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                {item.error.code === "model.context_overflow" && canCompact && onCompact ? (
+                  <button
+                    type="button"
+                    onClick={onCompact}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-surface px-2.5 py-1 text-[11px] text-fg ring-1 ring-border transition hover:bg-surface-2"
+                  >
+                    <Minimize2 className="size-3" aria-hidden="true" />
+                    <span>{t("chat.compact")}</span>
+                  </button>
+                ) : null}
+                {canRetry && onRetry ? (
+                  <button
+                    type="button"
+                    onClick={onRetry}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-surface px-2.5 py-1 text-[11px] text-fg ring-1 ring-border transition hover:bg-surface-2"
+                  >
+                    <RotateCcw className="size-3" aria-hidden="true" />
+                    <span>{t("chat.retry")}</span>
+                  </button>
+                ) : null}
+              </div>
             </div>
           </div>
         ) : null}
-        {item.usage ? (
-          <div className="text-[11px] text-muted tabular-nums">
-            {item.request.model.name} · {t("chat.tokens", { in: item.usage.inputTokens, out: item.usage.outputTokens })}
+        {item.usage || (item.completedAt !== undefined && canFork && onFork) ? (
+          <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted tabular-nums">
+            {item.usage ? (
+              <span>
+                {item.request.model.name} ·{" "}
+                {t("chat.tokens", { in: item.usage.inputTokens, out: item.usage.outputTokens })}
+              </span>
+            ) : null}
+            {item.completedAt !== undefined && canFork && onFork ? (
+              <button
+                type="button"
+                onClick={onFork}
+                className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] text-muted transition hover:bg-surface-2 hover:text-fg"
+              >
+                <GitFork className="size-3" aria-hidden="true" />
+                <span>{t("chat.fork")}</span>
+              </button>
+            ) : null}
           </div>
         ) : null}
       </div>
