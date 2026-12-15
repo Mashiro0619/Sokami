@@ -4,7 +4,12 @@
 import { spawn } from "node:child_process";
 import { type JsonObject, newId, type SessionId } from "@sokami/contracts";
 import type { SandboxService } from "@sokami/host-sandbox";
-import { attachProcessTreeGuard, type ProcessTreeGuard, scrubbedChildEnv } from "@sokami/process-tree";
+import {
+  attachProcessTreeGuard,
+  buildSafePathEnv,
+  type ProcessTreeGuard,
+  scrubbedChildEnv,
+} from "@sokami/process-tree";
 import { expandHookCommandVars, hasHookProjectDirVar } from "./config.ts";
 import type { HookEventName, HookRule, HookRunRecord, HookSource } from "./protocol.ts";
 
@@ -308,7 +313,13 @@ export async function runHookCommand(options: {
     return { record, output: { decision: "deny", reason }, blocked: true };
   }
 
-  const env = scrubbedChildEnv(baseEnv);
+  const env = scrubbedChildEnv(
+    {
+      ...(process.platform === "win32" ? { NoDefaultCurrentDirectoryInExePath: "1" } : {}),
+      ...baseEnv,
+    },
+    buildSafePathEnv(),
+  );
 
   const execPromise = new Promise<HookExecResult>((resolve) => {
     let settled = false;

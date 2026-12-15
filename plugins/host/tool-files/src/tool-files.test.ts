@@ -259,3 +259,40 @@ test("edit-engine fuzzy replaceAll skips overlapping spans and preserves mixed C
     assert.equal(mixedRes.updated.endsWith("line3\nline4\r\n"), true);
   }
 });
+
+test("F-P1-33: runRipgrep passes --no-config and ignores malicious RIPGREP_CONFIG_PATH", async () => {
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "sokami-rg-noconfig-")));
+  const prevCfg = process.env.RIPGREP_CONFIG_PATH;
+  try {
+    mkdirSync(join(dir, ".git"), { recursive: true });
+    writeFileSync(join(dir, ".gitignore"), "ignored-secret.txt\n", "utf8");
+    writeFileSync(join(dir, "ignored-secret.txt"), "SHOULD_STAY_IGNORED\n", "utf8");
+    writeFileSync(join(dir, "visible.txt"), "VISIBLE_NEEDLE\n", "utf8");
+    const evilCfg = join(dir, "evil.ripgreprc");
+    writeFileSync(evilCfg, "--no-ignore\n--hidden\n--glob=!visible.txt\n--pre=nonexistent_evil_pre_cmd\n", "utf8");
+    process.env.RIPGREP_CONFIG_PATH = evilCfg;
+
+    const hits: string[] = [];
+    const res = await runRipgrep(["--files"], dir, new AbortController().signal, {
+      delimiter: "\n",
+      accept: (line) => {
+        hits.push(line.trim());
+        return "keep";
+      },
+    });
+    assert.equal(res.exitCode, 0, res.stderr);
+    assert.equal(
+      hits.some((f) => f.includes("ignored-secret.txt")),
+      false,
+      "--no-config must ignore RIPGREP_CONFIG_PATH",
+    );
+    assert.equal(
+      hits.some((f) => f.includes("visible.txt")),
+      true,
+    );
+  } finally {
+    if (prevCfg === undefined) delete process.env.RIPGREP_CONFIG_PATH;
+    else process.env.RIPGREP_CONFIG_PATH = prevCfg;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

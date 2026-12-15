@@ -3537,6 +3537,9 @@ importers:
       '@sokami/contracts':
         specifier: workspace:*
         version: link:../../../packages/contracts
+      '@sokami/process-tree':
+        specifier: workspace:*
+        version: link:../../../packages/process-tree
       '@sokami/text-io':
         specifier: workspace:*
         version: link:../../../packages/text-io

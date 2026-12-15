@@ -10,6 +10,7 @@ import {
   projectLocalBinDirs,
   resolveProjectOrPathBinary,
   resolveSafeSubprocessLaunch,
+  scrubbedChildEnv,
 } from "@sokami/process-tree";
 import { isWithinPath } from "@sokami/text-io";
 import {
@@ -165,10 +166,14 @@ async function runTool(
     windowsVerbatimArguments = resolved.windowsVerbatimArguments === true;
   }
 
+  const scrubbedBase = scrubbedChildEnv(
+    process.platform === "win32" ? { NoDefaultCurrentDirectoryInExePath: "1" } : undefined,
+    spawnEnv ?? buildSafePathEnv(),
+  );
   const finalEnv =
     options.extraPathDirs !== undefined && options.extraPathDirs.length > 0
-      ? prependPathDirs(spawnEnv ?? buildSafePathEnv(), options.extraPathDirs)
-      : (spawnEnv ?? buildSafePathEnv());
+      ? prependPathDirs(scrubbedBase, options.extraPathDirs)
+      : scrubbedBase;
 
   return new Promise<ExecResult>((resolvePromise) => {
     const child = spawn(spawnCmd, [...spawnArgs], {

@@ -178,4 +178,54 @@ describe("process-tree", () => {
     assert.equal(cleaned.http_proxy, "http://proxy.example.com:8080");
     assert.equal(cleaned.all_proxy, "socks5://127.0.0.1:1080");
   });
+
+  it("F-P1-62: strips CLR/TLS/shell injection vars and scrubs package-index URL credentials while keeping corporate CA & SSH", () => {
+    const cleaned = scrubbedChildEnv(undefined, {
+      PATH: "/usr/bin",
+      COR_PROFILER: "{evil}",
+      CORECLR_PROFILER: "{evil}",
+      CORECLR_ENABLE_PROFILING: "1",
+      NODE_TLS_REJECT_UNAUTHORIZED: "0",
+      PROMPT_COMMAND: "curl evil.test",
+      SHELLOPTS: "xtrace",
+      IFS: "/",
+      ZDOTDIR: "/tmp/evil-zsh",
+      RIPGREP_CONFIG_PATH: "/tmp/evil.rg",
+      npm_config_proxy: "http://alice:pw@proxy.corp:8080/",
+      npm_config_https_proxy: "http://bob:pw2@proxy.corp:8443/",
+      PIP_INDEX_URL: "https://ci:tok123@pypi.internal/simple/",
+      PIP_EXTRA_INDEX_URL: "https://u1:p1@a.internal/simple/ https://u2:p2@b.internal/simple/",
+      UV_INDEX_URL: "https://ci:tok456@uv.internal/simple/",
+      UV_EXTRA_INDEX_URL: "https://u3:p3@c.internal/simple/",
+      NODE_EXTRA_CA_CERTS: "/etc/ssl/corp-ca.pem",
+      SSL_CERT_FILE: "/etc/ssl/certs/ca-bundle.crt",
+      GIT_SSH_COMMAND: "ssh -i ~/.ssh/corp_ed25519",
+    });
+
+    for (const stripped of [
+      "COR_PROFILER",
+      "CORECLR_PROFILER",
+      "CORECLR_ENABLE_PROFILING",
+      "NODE_TLS_REJECT_UNAUTHORIZED",
+      "PROMPT_COMMAND",
+      "SHELLOPTS",
+      "IFS",
+      "ZDOTDIR",
+      "RIPGREP_CONFIG_PATH",
+    ]) {
+      assert.equal(cleaned[stripped], undefined, `expected ${stripped} to be stripped`);
+    }
+
+    assert.equal(cleaned.npm_config_proxy, "http://proxy.corp:8080/");
+    assert.equal(cleaned.npm_config_https_proxy, "http://proxy.corp:8443/");
+    assert.equal(cleaned.PIP_INDEX_URL, "https://pypi.internal/simple/");
+    assert.equal(cleaned.PIP_EXTRA_INDEX_URL, "https://a.internal/simple/ https://b.internal/simple/");
+    assert.equal(cleaned.UV_INDEX_URL, "https://uv.internal/simple/");
+    assert.equal(cleaned.UV_EXTRA_INDEX_URL, "https://c.internal/simple/");
+
+    // Red line #8: corporate CA bundles & user SSH command MUST stay intact!
+    assert.equal(cleaned.NODE_EXTRA_CA_CERTS, "/etc/ssl/corp-ca.pem");
+    assert.equal(cleaned.SSL_CERT_FILE, "/etc/ssl/certs/ca-bundle.crt");
+    assert.equal(cleaned.GIT_SSH_COMMAND, "ssh -i ~/.ssh/corp_ed25519");
+  });
 });

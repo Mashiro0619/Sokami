@@ -1169,3 +1169,46 @@ test("integrateWorktree patch rollback keeps tracked files on case-only file/dir
     }
   }
 });
+
+test("F-P1-62: runGit scrubs inherited host secrets instead of bypassing scrubbedChildEnv via buildSafePathEnv", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sokami-git-scrub-"));
+  const prevApiKey = process.env.OPENAI_API_KEY;
+  const prevSokami = process.env.SOKAMI_TEST_PROBE_SECRET;
+  const prevNodeOpts = process.env.NODE_OPTIONS;
+  const prevSshCmd = process.env.GIT_SSH_COMMAND;
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    process.env.OPENAI_API_KEY = "sk-git-leak-sentinel-1234567890";
+    process.env.SOKAMI_TEST_PROBE_SECRET = "sokami-internal-secret";
+    process.env.NODE_OPTIONS = "--inspect";
+    process.env.GIT_SSH_COMMAND = "ssh -o BatchMode=yes";
+    const probeScript = join(dir, "probe-env.mjs");
+    writeFileSync(
+      probeScript,
+      "console.log(JSON.stringify({ api: process.env.OPENAI_API_KEY ?? null, sokami: process.env.SOKAMI_TEST_PROBE_SECRET ?? null, nodeOpts: process.env.NODE_OPTIONS ?? null, sshCmd: process.env.GIT_SSH_COMMAND ?? null, noCwd: process.env.NoDefaultCurrentDirectoryInExePath ?? null }));\n",
+      "utf8",
+    );
+    const nodePosix = process.execPath.replaceAll("\\", "/");
+    const scriptPosix = probeScript.replaceAll("\\", "/");
+    const res = await runGit(["-c", `alias.envprobe=!"${nodePosix}" "${scriptPosix}"`, "envprobe"], { cwd: dir });
+    assert.equal(res.code, 0, res.stderr);
+    const parsed = JSON.parse(res.stdout.trim()) as Record<string, string | null>;
+    assert.equal(parsed.api, null, "OPENAI_API_KEY must be scrubbed");
+    assert.equal(parsed.sokami, null, "SOKAMI_* must be scrubbed");
+    assert.equal(parsed.nodeOpts, null, "NODE_OPTIONS must be scrubbed");
+    assert.equal(parsed.sshCmd, "ssh -o BatchMode=yes", "user GIT_SSH_COMMAND must be preserved");
+    if (process.platform === "win32") {
+      assert.equal(parsed.noCwd, "1");
+    }
+  } finally {
+    if (prevApiKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = prevApiKey;
+    if (prevSokami === undefined) delete process.env.SOKAMI_TEST_PROBE_SECRET;
+    else process.env.SOKAMI_TEST_PROBE_SECRET = prevSokami;
+    if (prevNodeOpts === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = prevNodeOpts;
+    if (prevSshCmd === undefined) delete process.env.GIT_SSH_COMMAND;
+    else process.env.GIT_SSH_COMMAND = prevSshCmd;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

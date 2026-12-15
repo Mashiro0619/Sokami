@@ -7,8 +7,67 @@ import { mkdirSync, rmSync } from "node:fs";
 import { isIP } from "node:net";
 import { join } from "node:path";
 import { SokamiError } from "@sokami/contracts";
-import { attachProcessTreeGuard, findExecutableOnPath, scrubbedChildEnv } from "@sokami/process-tree";
+import { attachProcessTreeGuard, buildSafePathEnv, findExecutableOnPath, scrubbedChildEnv } from "@sokami/process-tree";
 import { SkillErrorCode } from "./protocol.ts";
+
+const SCRUBBED_REMOTE_GIT_ENV_KEYS: ReadonlySet<string> = new Set([
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_COMMON_DIR",
+  "GIT_CONFIG",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_COUNT",
+  "GIT_CONFIG_GLOBAL",
+  "GIT_CONFIG_SYSTEM",
+  "GIT_CONFIG_NOSYSTEM",
+  "GIT_TEMPLATE_DIR",
+  "GIT_EXEC_PATH",
+  "GIT_ASKPASS",
+  "GIT_CREDENTIAL_HELPER",
+  "GIT_EXTERNAL_DIFF",
+  "GIT_PROXY_COMMAND",
+  "GIT_SSH",
+  "GIT_SSH_COMMAND",
+  "GIT_SSH_VARIANT",
+  "GIT_SSL_NO_VERIFY",
+  "GIT_UPLOAD_PACK",
+  "GIT_EDITOR",
+  "GIT_PAGER",
+  "GIT_SEQUENCE_EDITOR",
+  "GIT_ALLOW_PROTOCOL",
+  "SSH_ASKPASS",
+  "SSH_ASKPASS_REQUIRE",
+]);
+
+/** Builds a scrubbed environment for untrusted remote skill `git clone`, blocking `GIT_CONFIG_*`/`GIT_SSH_COMMAND` injection. */
+export function buildRemoteSkillCloneEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): Record<string, string> {
+  const nullDevice = platform === "win32" ? "NUL" : "/dev/null";
+  const env = scrubbedChildEnv(undefined, buildSafePathEnv(baseEnv, platform), platform === "win32");
+  for (const key of Object.keys(env)) {
+    const upper = key.toUpperCase();
+    if (
+      SCRUBBED_REMOTE_GIT_ENV_KEYS.has(upper) ||
+      upper.startsWith("GIT_CONFIG_KEY_") ||
+      upper.startsWith("GIT_CONFIG_VALUE_")
+    ) {
+      delete env[key];
+    }
+  }
+  env.GIT_TERMINAL_PROMPT = "0";
+  env.GIT_ALLOW_PROTOCOL = "https";
+  env.GIT_CONFIG_NOSYSTEM = "1";
+  env.GIT_CONFIG_GLOBAL = nullDevice;
+  if (platform === "win32") {
+    env.NoDefaultCurrentDirectoryInExePath = "1";
+  }
+  return env;
+}
 
 const GITHUB_SHORTHAND_RE =
   /^([A-Za-z0-9][A-Za-z0-9._-]{0,99})\/([A-Za-z0-9][A-Za-z0-9._-]{0,99})(?:@([A-Za-z0-9._-]{1,64}))?$/;
@@ -316,12 +375,7 @@ export async function cloneRemoteSkillsRepo(options: {
     repoDir,
   ];
 
-  const env = scrubbedChildEnv({
-    GIT_TERMINAL_PROMPT: "0",
-    GIT_ALLOW_PROTOCOL: "https",
-    GIT_CONFIG_NOSYSTEM: "1",
-    GIT_CONFIG_GLOBAL: nullDevice,
-  });
+  const env = buildRemoteSkillCloneEnv();
 
   try {
     await new Promise<void>((resolvePromise, rejectPromise) => {

@@ -64,14 +64,16 @@ export function runGit(args: readonly string[], options: GitRunOptions): Promise
     const isRemoteSub = REMOTE_GIT_SUBCOMMANDS.has(subcommand);
     const safePath = buildSafePathEnv();
     const gitBin = resolveGitBinary();
-    const env: NodeJS.ProcessEnv = scrubbedChildEnv({
-      ...safePath,
-      GIT_TERMINAL_PROMPT: "0",
-      GIT_ASKPASS: "",
-      GCM_INTERACTIVE: "never",
-      ...(process.platform === "win32" ? { NoDefaultCurrentDirectoryInExePath: "1" } : {}),
-      ...(isRemoteSub && process.env.SSH_AUTH_SOCK !== undefined ? { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK } : {}),
-    });
+    const env: NodeJS.ProcessEnv = scrubbedChildEnv(
+      {
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_ASKPASS: "",
+        GCM_INTERACTIVE: "never",
+        ...(process.platform === "win32" ? { NoDefaultCurrentDirectoryInExePath: "1" } : {}),
+        ...(isRemoteSub && process.env.SSH_AUTH_SOCK !== undefined ? { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK } : {}),
+      },
+      safePath,
+    );
     const hasCustomSshEnv =
       (env.GIT_SSH_COMMAND !== undefined && env.GIT_SSH_COMMAND.trim() !== "") ||
       (env.GIT_SSH !== undefined && env.GIT_SSH.trim() !== "");

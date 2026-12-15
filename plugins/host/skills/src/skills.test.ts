@@ -24,7 +24,7 @@ import {
   readSkillCompanionFile,
 } from "./discovery.ts";
 import { parseSkillDocument, repairFrontmatterScalarFields } from "./parser.ts";
-import { parseAndValidateRemoteSkillSource } from "./remote.ts";
+import { buildRemoteSkillCloneEnv, parseAndValidateRemoteSkillSource } from "./remote.ts";
 import { SkillsService } from "./service.ts";
 import { parseZipEntries } from "./zip.ts";
 
@@ -940,5 +940,35 @@ describe("host-skills", () => {
       svc.disposeWatchers();
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it("F-P1-62: buildRemoteSkillCloneEnv scrubs host secrets, GIT_CONFIG_*, and GIT_SSH_COMMAND while keeping corporate CA", () => {
+    const env = buildRemoteSkillCloneEnv(
+      {
+        PATH: ".;C:\\Windows\\System32",
+        OPENAI_API_KEY: "sk-leaked-1234567890",
+        SOKAMI_HOME: "F:\\secret",
+        GIT_SSH_COMMAND: "evil-ssh",
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "core.fsmonitor",
+        GIT_CONFIG_VALUE_0: "evil.exe",
+        GIT_EXTERNAL_DIFF: "evil-diff",
+        NODE_EXTRA_CA_CERTS: "C:\\corp\\ca.pem",
+      },
+      "win32",
+    );
+    assert.equal(env.OPENAI_API_KEY, undefined);
+    assert.equal(env.SOKAMI_HOME, undefined);
+    assert.equal(env.GIT_SSH_COMMAND, undefined);
+    assert.equal(env.GIT_CONFIG_COUNT, undefined);
+    assert.equal(env.GIT_CONFIG_KEY_0, undefined);
+    assert.equal(env.GIT_CONFIG_VALUE_0, undefined);
+    assert.equal(env.GIT_EXTERNAL_DIFF, undefined);
+    assert.equal(env.GIT_ALLOW_PROTOCOL, "https");
+    assert.equal(env.GIT_CONFIG_NOSYSTEM, "1");
+    assert.equal(env.GIT_CONFIG_GLOBAL, "NUL");
+    assert.equal(env.NoDefaultCurrentDirectoryInExePath, "1");
+    assert.equal(env.PATH, "C:\\Windows\\System32");
+    assert.equal(env.NODE_EXTRA_CA_CERTS, "C:\\corp\\ca.pem");
   });
 });

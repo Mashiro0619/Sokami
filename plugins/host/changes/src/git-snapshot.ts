@@ -16,13 +16,15 @@ import {
 import { createGitObjectReader } from "./git-batch.ts";
 
 function baseGitEnv(extra: Readonly<Record<string, string>> = {}): NodeJS.ProcessEnv {
-  return scrubbedChildEnv({
-    ...buildSafePathEnv(),
-    GIT_TERMINAL_PROMPT: "0",
-    GIT_OPTIONAL_LOCKS: "0",
-    ...(process.platform === "win32" ? { NoDefaultCurrentDirectoryInExePath: "1" } : {}),
-    ...extra,
-  });
+  return scrubbedChildEnv(
+    {
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_OPTIONAL_LOCKS: "0",
+      ...(process.platform === "win32" ? { NoDefaultCurrentDirectoryInExePath: "1" } : {}),
+      ...extra,
+    },
+    buildSafePathEnv(),
+  );
 }
 
 function resolveGitBinary(): string {
@@ -287,7 +289,7 @@ const chunkPaths = (paths: readonly string[], maxChars = GIT_ARGV_CHUNK_CHARS): 
  * - Fails closed (`null`) on any non-1 Git config error so custom filters never run silently.
  */
 async function collectDisabledFilterOverrides(topLevel: string): Promise<GitConfigOverride[] | null> {
-  const baseEnv: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" };
+  const baseEnv = baseGitEnv();
   const res = await runGitProcess(
     topLevel,
     [

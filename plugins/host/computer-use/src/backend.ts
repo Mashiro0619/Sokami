@@ -110,10 +110,10 @@ export class AgentDesktopCliBackend implements ComputerUseBackend {
     const timeoutMs = options.timeoutMs ?? DEFAULT_CLI_TIMEOUT_MS;
 
     return await new Promise<AgentDesktopEnvelope<T>>((resolvePromise) => {
-      const env = scrubbedChildEnv({
-        ...buildSafePathEnv(),
-        ...(process.platform === "win32" ? { NoDefaultCurrentDirectoryInExePath: "1" } : {}),
-      });
+      const env = scrubbedChildEnv(
+        process.platform === "win32" ? { NoDefaultCurrentDirectoryInExePath: "1" } : undefined,
+        buildSafePathEnv(),
+      );
       const child = spawn(binary, argv, {
         env,
         stdio: ["pipe", "pipe", "pipe"],

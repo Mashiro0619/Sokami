@@ -3,6 +3,7 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { normalize, relative } from "node:path";
+import { buildSafePathEnv, scrubbedChildEnv } from "@sokami/process-tree";
 import { rgPath } from "@vscode/ripgrep";
 
 export interface RipgrepRunResult {
@@ -39,8 +40,13 @@ export function runRipgrep(
       resolve({ stderr: "", exitCode: null, aborted: true, capped: false });
       return;
     }
-    const child = spawn(resolveRipgrepBinary(), args, {
+    const effectiveArgs = args[0] === "--no-config" ? [...args] : ["--no-config", ...args];
+    const child = spawn(resolveRipgrepBinary(), effectiveArgs, {
       cwd,
+      env: scrubbedChildEnv(
+        process.platform === "win32" ? { NoDefaultCurrentDirectoryInExePath: "1" } : undefined,
+        buildSafePathEnv(),
+      ),
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });

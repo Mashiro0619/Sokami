@@ -36,11 +36,12 @@ const SYNCHRONIZE = 0x00100000;
 const WAIT_OBJECT_0 = 0;
 
 const SCRUBBED_ENV_KEY_RE =
-  /^(?:SOKAMI_|ELECTRON_RUN_AS_NODE$|AWS_ACCESS_KEY_ID$|AWS_SESSION_TOKEN$|SSH_AUTH_SOCK$|GPG_AGENT_INFO$|KUBECONFIG$|DOCKER_AUTH_CONFIG$|DATABASE_URL$|DIRECT_URL$|REDIS_URL$|MONGODB_URI$|NODE_OPTIONS$|LD_PRELOAD$|LD_LIBRARY_PATH$|LD_AUDIT$|DYLD_INSERT_LIBRARIES$|DYLD_LIBRARY_PATH$|DYLD_FRAMEWORK_PATH$|PYTHONSTARTUP$|PYTHONPATH$|BASH_ENV$|ENV$|RUBYOPT$|PERL5OPT$|DOTNET_STARTUP_HOOKS$|JAVA_TOOL_OPTIONS$|_JAVA_OPTIONS$|PGPASSWORD$|MYSQL_PWD$|NPM_CONFIG__AUTH$|AUTHORIZATION$)|(?:^|_)(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|APIKEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIAL|CREDENTIALS|COOKIE|PAT)(?:_|$)/i;
+  /^(?:SOKAMI_|ELECTRON_RUN_AS_NODE$|AWS_ACCESS_KEY_ID$|AWS_SESSION_TOKEN$|SSH_AUTH_SOCK$|GPG_AGENT_INFO$|KUBECONFIG$|DOCKER_AUTH_CONFIG$|DATABASE_URL$|DIRECT_URL$|REDIS_URL$|MONGODB_URI$|NODE_OPTIONS$|NODE_TLS_REJECT_UNAUTHORIZED$|LD_PRELOAD$|LD_LIBRARY_PATH$|LD_AUDIT$|DYLD_INSERT_LIBRARIES$|DYLD_LIBRARY_PATH$|DYLD_FRAMEWORK_PATH$|PYTHONSTARTUP$|PYTHONPATH$|BASH_ENV$|ENV$|PROMPT_COMMAND$|SHELLOPTS$|IFS$|ZDOTDIR$|RUBYOPT$|PERL5OPT$|DOTNET_STARTUP_HOOKS$|COR_PROFILER$|CORECLR_PROFILER$|CORECLR_ENABLE_PROFILING$|JAVA_TOOL_OPTIONS$|_JAVA_OPTIONS$|RIPGREP_CONFIG_PATH$|PGPASSWORD$|MYSQL_PWD$|NPM_CONFIG__AUTH$|AUTHORIZATION$)|(?:^|_)(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|APIKEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIAL|CREDENTIALS|COOKIE|PAT)(?:_|$)/i;
 
-const PROXY_ENV_KEY_RE = /^(?:https?|all|ftp)_proxy$/i;
+const URL_CREDENTIAL_ENV_KEY_RE =
+  /^(?:(?:https?|all|ftp)_proxy|npm_config_(?:https?_)?proxy|(?:pip|uv)_(?:extra_)?index_url)$/i;
 
-function scrubProxyCredentials(value: string): string {
+function scrubSingleUrlCredentials(value: string): string {
   if (!value.includes("@")) return value;
   try {
     const parsed = new URL(value);
@@ -54,6 +55,12 @@ function scrubProxyCredentials(value: string): string {
     return value.replace(/^([a-z][a-z0-9+.-]*:\/\/)?[^@/\s]+@/i, "$1");
   }
   return value;
+}
+
+function scrubProxyCredentials(value: string): string {
+  if (!value.includes("@")) return value;
+  if (!/\s/.test(value)) return scrubSingleUrlCredentials(value);
+  return value.replace(/\S+/g, (token) => scrubSingleUrlCredentials(token));
 }
 
 let cachedBindings: Win32JobBindings | null | undefined;
@@ -155,7 +162,7 @@ function fallbackKillTree(pid: number): void {
     };
     try {
       const killer = spawn(taskkillExe, ["/F", "/T", "/PID", String(pid)], {
-        env: buildSafePathEnv(),
+        env: scrubbedChildEnv(undefined, buildSafePathEnv()),
         windowsHide: true,
         stdio: "ignore",
       });
@@ -308,7 +315,7 @@ export function scrubbedChildEnv(
   for (const [key, value] of Object.entries(baseEnv)) {
     if (value === undefined) continue;
     if (SCRUBBED_ENV_KEY_RE.test(key)) continue;
-    setEntry(key, PROXY_ENV_KEY_RE.test(key) ? scrubProxyCredentials(value) : value);
+    setEntry(key, URL_CREDENTIAL_ENV_KEY_RE.test(key) ? scrubProxyCredentials(value) : value);
   }
   if (extra !== undefined) {
     for (const [key, value] of Object.entries(extra)) {

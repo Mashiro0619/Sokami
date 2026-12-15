@@ -11,7 +11,12 @@ import type { ResourceMeta } from "@sokami/host-resources/protocol";
 import type { SessionSummary } from "@sokami/host-sessions/protocol";
 import type { ToolExecutionContext, ToolTargetDescriptor } from "@sokami/host-tools";
 import tarStream from "tar-stream";
-import { buildAgentDesktopArgv, type ComputerUseBackend, parseAgentDesktopEnvelope } from "./backend.ts";
+import {
+  AgentDesktopCliBackend,
+  buildAgentDesktopArgv,
+  type ComputerUseBackend,
+  parseAgentDesktopEnvelope,
+} from "./backend.ts";
 import { defaultReleaseAssetName, installAgentDesktopBinary } from "./binary-manager.ts";
 import {
   evaluateTargetPolicy,
@@ -584,6 +589,40 @@ describe("@sokami/host-computer-use", () => {
     } finally {
       service.dispose();
       rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("F-P1-62: AgentDesktopCliBackend scrubs inherited host secrets before spawning child binary", async () => {
+    const prevApiKey = process.env.OPENAI_API_KEY;
+    const prevSokami = process.env.SOKAMI_TEST_SECRET;
+    try {
+      process.env.OPENAI_API_KEY = "sk-cua-leak-1234567890";
+      process.env.SOKAMI_TEST_SECRET = "cua-internal-secret";
+      const backend = new AgentDesktopCliBackend(async () => process.execPath);
+      const res = await backend.runCommand<{
+        api: string | null;
+        sokami: string | null;
+        noCwd: string | null;
+      }>(
+        [
+          "-e",
+          "console.log(JSON.stringify({ ok: true, data: { api: process.env.OPENAI_API_KEY ?? null, sokami: process.env.SOKAMI_TEST_SECRET ?? null, noCwd: process.env.NoDefaultCurrentDirectoryInExePath ?? null } }));",
+        ],
+        { sessionId: "", timeoutMs: 10_000 },
+      );
+      assert.equal(res.ok, true);
+      if (res.ok) {
+        assert.equal(res.data?.api, null);
+        assert.equal(res.data?.sokami, null);
+        if (process.platform === "win32") {
+          assert.equal(res.data?.noCwd, "1");
+        }
+      }
+    } finally {
+      if (prevApiKey === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = prevApiKey;
+      if (prevSokami === undefined) delete process.env.SOKAMI_TEST_SECRET;
+      else process.env.SOKAMI_TEST_SECRET = prevSokami;
     }
   });
 });
