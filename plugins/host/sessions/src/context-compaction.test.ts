@@ -378,7 +378,8 @@ test("Manual compaction runs prefix_replay, guards fork(before) with turn.not_fo
     (err: unknown) => (err as { code?: string })?.code === TurnErrorCode.notForkable,
   );
 
-  // Next turn replays hoisted bootstrap `environment`, compacted summary, and new user message (static system omits volatile Date)!
+  // Next turn replays compacted summary, volatile `environment` reminder (kept after static prefix per F-P1-86),
+  // and new user message (static system omits volatile Date)!
   let postCompactReq: ModelRequest | undefined;
   models.enqueueOutput((req) => {
     postCompactReq = req;
@@ -391,16 +392,16 @@ test("Manual compaction runs prefix_replay, guards fork(before) with turn.not_fo
   assert.equal(
     postCompactReq.messages.length,
     3,
-    "expected hoisted environment + compacted summary + new user message",
+    "expected compacted summary + volatile environment reminder + new user message",
   );
   assert.ok(
-    postCompactReq.messages[0]?.role === "user" &&
-      postCompactReq.messages[0].text.includes('<system-reminder source="environment">'),
-    "first message must be hoisted environment bootstrap reminder",
+    postCompactReq.messages[0]?.role === "user" && postCompactReq.messages[0].text.includes("Implement feature X."),
+    "first message must be compacted summary reminder (volatile environment must not hoist ahead of static prefix)",
   );
   assert.ok(
-    postCompactReq.messages[1]?.role === "user" && postCompactReq.messages[1].text.includes("Implement feature X."),
-    "second message must be compacted summary reminder",
+    postCompactReq.messages[1]?.role === "user" &&
+      postCompactReq.messages[1].text.includes('<system-reminder source="environment">'),
+    "second message must be volatile environment reminder",
   );
   assert.equal(postCompactReq.messages[2]?.role === "user" ? postCompactReq.messages[2].text : "", "Continue");
 

@@ -440,9 +440,14 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
     name: "browser-proxy-sync",
     inject: ["models"],
     apply(inner: Context) {
-      const pushProxy = (): void => {
+      let pushedOnce = false;
+      const pushProxy = (initial = false): void => {
         if (ctx.platform.supportsBrowser === false) return;
         const proxy = resolveGlobalProxyFromSettings(inner.settings);
+        // Electron's browser partition defaults to system proxy; avoid an unnecessary startup IPC
+        // round-trip (and headless/test platform noise) until a non-default proxy is configured or changed.
+        if (initial && !pushedOnce && proxy.mode === "system" && proxy.noProxy === undefined) return;
+        pushedOnce = true;
         void ctx.platform
           .browserCall("setProxy", {
             mode: proxy.mode,
@@ -451,10 +456,10 @@ export function apply(ctx: Context, _config: z.output<typeof Config>): void {
           })
           .catch(() => {});
       };
-      pushProxy();
-      inner.settings.watch("models.proxyMode", pushProxy);
-      inner.settings.watch("models.proxyUrl", pushProxy);
-      inner.settings.watch("models.noProxy", pushProxy);
+      pushProxy(true);
+      inner.settings.watch("models.proxyMode", () => pushProxy(false));
+      inner.settings.watch("models.proxyUrl", () => pushProxy(false));
+      inner.settings.watch("models.noProxy", () => pushProxy(false));
     },
   });
 
