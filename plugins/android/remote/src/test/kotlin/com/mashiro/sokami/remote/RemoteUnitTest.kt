@@ -648,7 +648,7 @@ class RemoteUnitTest {
             backend.setSessionModel("gpt-5", com.mashiro.sokami.core.ReasoningLevel.HIGH).getOrThrow()
             assertFalse(capturedMethods.last { it.first == "session/setModel" }.second.contains("\"protocol\""))
             backend.compactSession("ses_c").getOrThrow()
-            backend.forkSession("ses_c").getOrThrow()
+            assertEquals("ses_forked", backend.forkSession("ses_c").getOrThrow().id)
             val forkCall = capturedMethods.firstOrNull { it.first == "session/fork" }
             assertTrue("session/fork must send turnId and cut=after", forkCall?.second?.contains("\"turnId\":\"t1\"") == true && forkCall.second.contains("\"cut\":\"after\""))
             assertTrue(capturedMethods.any { it.first == "session/setModel" })

@@ -216,10 +216,9 @@ internal suspend fun RemoteDesktopBackend.prepareDeleteSessionImpl(sessionId: St
 internal suspend fun RemoteDesktopBackend.deleteSessionImpl(sessionId: String): Result<Unit> = runRpc {
     requireConnected().request("session/delete", buildJsonObject { put("sessionId", sessionId) })
     cacheSessionChange(sessionId, null)
-    Unit
 }
 
-internal suspend fun RemoteDesktopBackend.renameSessionImpl(sessionId: String, title: String): Result<Unit> = runRpc {
+internal suspend fun RemoteDesktopBackend.renameSessionImpl(sessionId: String, title: String): Result<Unit> = runRpc<Unit> {
     requireConnected().request(
         "session/rename",
         buildJsonObject {
@@ -227,7 +226,6 @@ internal suspend fun RemoteDesktopBackend.renameSessionImpl(sessionId: String, t
             put("title", title.trim().take(100))
         },
     )
-    Unit
 }
 
 internal suspend fun RemoteDesktopBackend.pinSessionImpl(sessionId: String, pinned: Boolean): Result<Unit> = runRpc {
@@ -429,7 +427,7 @@ internal fun RemoteDesktopBackend.publishQueue(
     }
 }
 
-internal suspend fun RemoteDesktopBackend.removeQueuedMessageImpl(messageId: String): Result<Unit> = runRpc {
+internal suspend fun RemoteDesktopBackend.removeQueuedMessageImpl(messageId: String): Result<Unit> = runRpc<Unit> {
     val sock = requireConnected()
     val sid = _state.value.activeSessionId ?: error("No active session")
     sock.request(
@@ -439,7 +437,6 @@ internal suspend fun RemoteDesktopBackend.removeQueuedMessageImpl(messageId: Str
             put("messageId", messageId)
         },
     )
-    Unit
 }
 
 internal suspend fun RemoteDesktopBackend.promoteQueuedMessageImpl(messageId: String, mode: QueueMode): Result<Unit> = runRpc {

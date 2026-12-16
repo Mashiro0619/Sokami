@@ -118,7 +118,6 @@ internal suspend fun RemoteDesktopBackend.setSessionModelImpl(modelId: String, r
         },
     )
     launchContextUsageRefresh(sock, sid)
-    Unit
 }
 
 internal suspend fun RemoteDesktopBackend.forkSessionImpl(sessionId: String): Result<SessionSummary> = runRpc {
@@ -201,7 +200,6 @@ internal suspend fun RemoteDesktopBackend.compactSessionImpl(sessionId: String, 
             }
         }
     }
-    Unit
 }
 
 internal suspend fun RemoteDesktopBackend.inspectContextImpl(sessionId: String): Result<ContextInspection> = runRpc {
@@ -252,7 +250,7 @@ internal suspend fun RemoteDesktopBackend.rewindToTurnImpl(turnId: String): Resu
     removedCount
 }
 
-internal suspend fun RemoteDesktopBackend.interruptTurnImpl(): Result<Unit> = runRpc {
+internal suspend fun RemoteDesktopBackend.interruptTurnImpl(): Result<Unit> = runRpc<Unit> {
     val sock = requireConnected()
     val snap = _state.value
     val sid = snap.activeSessionId ?: return@runRpc
@@ -267,7 +265,6 @@ internal suspend fun RemoteDesktopBackend.interruptTurnImpl(): Result<Unit> = ru
             put("turnId", turnId)
         },
     )
-    Unit
 }
 
 
@@ -449,7 +446,6 @@ internal suspend fun RemoteDesktopBackend.respondApprovalImpl(
         _state.update { cur -> cur.copy(approvals = cur.approvals.filterNot { it.id == approvalId }) }
     }
     onApprovalResolved?.invoke(approvalId)
-    Unit
 }
 
 internal suspend fun RemoteDesktopBackend.respondClarificationImpl(
@@ -483,7 +479,6 @@ internal suspend fun RemoteDesktopBackend.respondClarificationImpl(
         recordPendingSeq(resolvedClarificationSeq, clarificationId, pendingEventSeq.incrementAndGet())
         _state.update { cur -> cur.copy(clarifications = cur.clarifications.filterNot { it.id == clarificationId }) }
     }
-    Unit
 }
 
 internal suspend fun RemoteDesktopBackend.respondPlanImpl(
@@ -510,7 +505,6 @@ internal suspend fun RemoteDesktopBackend.respondPlanImpl(
         recordPendingSeq(resolvedPlanSeq, planId, pendingEventSeq.incrementAndGet())
         _state.update { cur -> cur.copy(plans = cur.plans.filterNot { it.id == planId }) }
     }
-    Unit
 }
 
 internal suspend fun RemoteDesktopBackend.refreshSwarmImpl() {

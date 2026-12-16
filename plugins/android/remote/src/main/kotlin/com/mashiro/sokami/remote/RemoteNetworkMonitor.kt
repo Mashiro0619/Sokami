@@ -67,7 +67,13 @@ class RemoteNetworkMonitor(
     fun stop() {
         if (!registered.compareAndSet(true, false)) return
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
-        callback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
+        callback?.let {
+            try {
+                cm.unregisterNetworkCallback(it)
+            } catch (_: Exception) {
+                // Best-effort cleanup during teardown.
+            }
+        }
         callback = null
     }
 

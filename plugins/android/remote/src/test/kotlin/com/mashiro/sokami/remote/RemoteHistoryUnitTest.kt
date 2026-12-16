@@ -359,7 +359,7 @@ class RemoteHistoryUnitTest {
             repeat(3) { assertTrue(backend.readCompaction("s", checkpoint).isFailure) }
             assertEquals("🧩摘要 全文", backend.readCompaction("s", checkpoint).getOrThrow().summary)
             assertSame(checkpoint, backend.state.value.content!!.compactions.single())
-            backend.readFullItem("s", "t", items()[1] as ConversationItem.Deferred).getOrThrow()
+            assertEquals("long message 你好 🌍", (backend.readFullItem("s", "t", items()[1] as ConversationItem.Deferred).getOrThrow() as ConversationItem.UserMessage).text)
             assertEquals("long message 你好 🌍", (items()[1] as ConversationItem.UserMessage).text)
             socket.get().send(delta(4, "gap"))
             withTimeout(6_000) { while (backend.state.value.content?.olderCursor != cursor) delay(15) }

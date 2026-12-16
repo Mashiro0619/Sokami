@@ -385,7 +385,11 @@ class SqliteRemoteOfflineCache(
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
-        runCatching { db.enableWriteAheadLogging() }
+        try {
+            db.enableWriteAheadLogging()
+        } catch (_: Exception) {
+            // Fallback to default journal mode if WAL is unavailable.
+        }
     }
 
     private fun createSummaryTable(db: SQLiteDatabase) {
@@ -524,7 +528,7 @@ class SqliteRemoteOfflineCache(
 
     override fun clear() {
         synchronized(dbLock) {
-            runCatching {
+            try {
                 val db = writableDatabase
                 db.beginTransaction()
                 try {
@@ -534,6 +538,8 @@ class SqliteRemoteOfflineCache(
                 } finally {
                     db.endTransaction()
                 }
+            } catch (_: Exception) {
+                // Best-effort cache wipe.
             }
         }
     }

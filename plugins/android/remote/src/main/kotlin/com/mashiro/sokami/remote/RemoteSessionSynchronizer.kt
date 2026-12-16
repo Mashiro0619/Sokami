@@ -545,7 +545,7 @@ internal fun RemoteDesktopBackend.launchContextUsageRefresh(sock: SokamiRemoteSo
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
-            Unit
+            // Best-effort background refresh.
         }
     }
 }
@@ -564,7 +564,7 @@ internal fun RemoteDesktopBackend.refreshSessionChangesQuiet(sock: SokamiRemoteS
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
-            Unit
+            // Best-effort background refresh.
         }
     }
 }

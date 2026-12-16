@@ -149,7 +149,6 @@ internal fun RemoteDesktopBackend.handleNotification(sock: SokamiRemoteSocketCli
         }
         "remote/updated" -> {
             // Host remote server configuration/device status changed; connection stays healthy unless revoked.
-            Unit
         }
         "changes/updated", "changes/pruned" -> {
             val sid = (params["sessionId"] as? JsonPrimitive)?.contentOrNull ?: return

@@ -175,7 +175,11 @@ class SokamiRemoteSocketClient(
                     put("method", "$/cancelRequest")
                     put("params", buildJsonObject { put("id", id) })
                 }.toString()
-                runCatching { ws.send(cancelFrame) }
+                try {
+                    ws.send(cancelFrame)
+                } catch (_: Exception) {
+                    // Best-effort cancel frame.
+                }
             }
             throw t
         }
@@ -192,7 +196,11 @@ class SokamiRemoteSocketClient(
         val old = activeSocket
         activeSocket = null
         failAllPending("Connection closed")
-        runCatching { old?.close(1000, "Client closing") }
+        try {
+            old?.close(1000, "Client closing")
+        } catch (_: Exception) {
+            // Best-effort socket close.
+        }
     }
 
     private fun failAllPending(reason: String) {
@@ -236,7 +244,11 @@ class SokamiRemoteSocketClient(
                     }
                 }
                 if (!accepted) {
-                    runCatching { webSocket.close(1000, "Superseded") }
+                    try {
+                        webSocket.close(1000, "Superseded")
+                    } catch (_: Exception) {
+                        // Best-effort socket close.
+                    }
                     return
                 }
                 scope.launch {
@@ -293,7 +305,11 @@ class SokamiRemoteSocketClient(
                                 _snapshot.update { it.copy(lastError = msg) }
                             }
                         }
-                        runCatching { webSocket.cancel() }
+                        try {
+                            webSocket.cancel()
+                        } catch (_: Exception) {
+                            // Best-effort socket cancel.
+                        }
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (e: Exception) {
@@ -317,14 +333,22 @@ class SokamiRemoteSocketClient(
                                     )
                                 }
                             }
-                            runCatching { webSocket.close(1008, "Version mismatch") }
+                            try {
+                                webSocket.close(1008, "Version mismatch")
+                            } catch (_: Exception) {
+                                // Best-effort socket close.
+                            }
                         } else {
                             synchronized(lifecycleLock) {
                                 if (!disposed.get() && socketGen.get() == gen) {
                                     _snapshot.update { it.copy(lastError = msg) }
                                 }
                             }
-                            runCatching { webSocket.close(1008, "Handshake failed") }
+                            try {
+                                webSocket.close(1008, "Handshake failed")
+                            } catch (_: Exception) {
+                                // Best-effort socket close.
+                            }
                         }
                     }
                 }
@@ -339,7 +363,11 @@ class SokamiRemoteSocketClient(
                 receivedCloseCode.compareAndSet(-1, code)
                 // RFC 6455 §7.4 / OkHttp: exclude reserved status codes 1004, 1005, 1006, 1015, 1016..2999.
                 val replyCode = safeCloseReplyCode(code)
-                runCatching { webSocket.close(replyCode, "") }
+                try {
+                    webSocket.close(replyCode, "")
+                } catch (_: Exception) {
+                    // Best-effort close reply.
+                }
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -370,7 +398,11 @@ class SokamiRemoteSocketClient(
         if (socketGen.get() == gen && !disposed.get()) {
             activeSocket = socket
         } else {
-            runCatching { socket.close(1000, "Superseded") }
+            try {
+                socket.close(1000, "Superseded")
+            } catch (_: Exception) {
+                // Best-effort socket close.
+            }
         }
     }
 
@@ -403,7 +435,11 @@ class SokamiRemoteSocketClient(
 
         if (method != null && idEl == null) {
             val params = obj["params"] as? JsonObject ?: buildJsonObject {}
-            runCatching { onNotification(method, params) }
+            try {
+                onNotification(method, params)
+            } catch (_: Exception) {
+                // Keep socket loop alive if notification observer fails.
+            }
         }
     }
 
