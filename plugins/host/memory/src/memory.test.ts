@@ -18,11 +18,13 @@ import { newId, REDACTED, type SessionId } from "@sokami/contracts";
 import type { StorageService } from "@sokami/host-storage";
 import {
   clampMemoryIndexForContext,
+  deleteMemoryDocument,
   formatMemoryIndexLines,
   listMemoryFiles,
   MAX_INDEX_LINES,
   type MemorySummaryCache,
   normalizeMemorySlug,
+  writeMemoryDocument,
 } from "./files.ts";
 import { initial } from "./migrations/0001-initial.ts";
 import { tombstoneSummary } from "./migrations/0002-tombstone-summary.ts";
@@ -1047,6 +1049,63 @@ describe("host-memory", () => {
     } finally {
       service.dispose();
       close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("allows OS ancestor symlinks above dataDir (e.g. macOS /var -> /private/var) while rejecting symlinked dataDir", () => {
+    const root = mkdtempSync(join(tmpdir(), "sokami-mem-ancestor-link-"));
+    try {
+      const realParent = join(root, "real-parent");
+      const realData = join(realParent, "data");
+      mkdirSync(realData, { recursive: true });
+      const aliasParent = join(root, "alias-parent");
+      symlinkSync(realParent, aliasParent, process.platform === "win32" ? "junction" : "dir");
+
+      const aliasedData = join(aliasParent, "data");
+      const aliasedMemRoot = join(aliasedData, "memory");
+      const doc = writeMemoryDocument(
+        aliasedMemRoot,
+        {
+          scope: "global",
+          projectId: null,
+          slug: "macos-var-compat",
+          name: "macOS /var ancestor symlink",
+          description: "Verifies writeMemoryDocument and syncMemoryIndexFile under symlinked ancestor",
+          type: "reference",
+          body: "Ancestor symlink above dataDir must succeed.",
+          now: 1700000000000,
+        },
+        aliasedData,
+      );
+      assert.equal(doc.slug, "macos-var-compat");
+      assert.equal(existsSync(join(realData, "memory", "MEMORY.md")), true);
+
+      const deleted = deleteMemoryDocument(aliasedMemRoot, "global", null, "macos-var-compat", aliasedData);
+      assert.equal(deleted.slug, "macos-var-compat");
+
+      // Symlinked dataDir itself MUST still be rejected!
+      const symlinkData = join(root, "symlink-data");
+      symlinkSync(realData, symlinkData, process.platform === "win32" ? "junction" : "dir");
+      assert.throws(
+        () =>
+          writeMemoryDocument(
+            join(symlinkData, "memory"),
+            {
+              scope: "global",
+              projectId: null,
+              slug: "blocked",
+              name: "Blocked",
+              description: "Should reject symlinked dataDir",
+              type: "reference",
+              body: "nope",
+              now: 1700000000000,
+            },
+            symlinkData,
+          ),
+        (err: unknown) => (err as { code?: string })?.code === "memory.unsafe_path",
+      );
+    } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });

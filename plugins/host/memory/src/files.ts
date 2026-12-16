@@ -152,21 +152,31 @@ function expandWin83ShortPath(rawPath: string): string {
 function assertNoSymlinkAncestors(dataDir: string, rootDir: string): void {
   const absData = expandWin83ShortPath(dataDir);
   const absRoot = expandWin83ShortPath(rootDir);
-  if (!isWithinDir(absRoot, absData)) {
-    throw new SokamiError(MemoryErrorCode.unsafePath, `Memory root "${rootDir}" escapes data directory`);
-  }
+  let dataExists = false;
   try {
     const dataLst = lstatSync(absData);
     if (dataLst.isSymbolicLink()) {
       throw new SokamiError(MemoryErrorCode.unsafePath, `Data directory "${absData}" cannot be a symbolic link`);
     }
+    dataExists = true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
   }
-  const rel = relative(absData, absRoot);
+  let baseData = absData;
+  if (!isWithinDir(absRoot, absData)) {
+    // Allow OS-level symlinked ancestors above `dataDir` (e.g. macOS `/var` -> `/private/var`) when callers pass
+    // a realpathed `rootReal` alongside an un-realpathed `dataDir`, while still rejecting symlinked `dataDir` itself.
+    const realData = dataExists ? realpathSync.native(absData) : null;
+    if (realData !== null && isWithinDir(absRoot, realData)) {
+      baseData = realData;
+    } else {
+      throw new SokamiError(MemoryErrorCode.unsafePath, `Memory root "${rootDir}" escapes data directory`);
+    }
+  }
+  const rel = relative(baseData, absRoot);
   if (rel === "" || rel === ".") return;
   const segments = rel.split(/[\\/]+/).filter(Boolean);
-  let cursor = absData;
+  let cursor = baseData;
   for (const segment of segments) {
     cursor = join(cursor, segment);
     try {

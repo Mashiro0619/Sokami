@@ -346,7 +346,7 @@ export function resolveAsset(root: string, requestUrl: string): AssetResolution 
   } catch {
     return { status: 403 };
   }
-  if (pathname.includes("\0")) return { status: 403 };
+  if (pathname.includes("\0") || pathname.includes("\\")) return { status: 403 };
   const base = resolve(root);
   const target = resolve(join(base, pathname));
   if (target !== base && !target.startsWith(base + sep)) return { status: 403 };

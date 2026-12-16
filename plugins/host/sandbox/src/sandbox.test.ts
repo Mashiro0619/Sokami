@@ -138,6 +138,7 @@ describe("@sokami/host-sandbox", () => {
       mode: "workspace-write",
       workspaceRoot: "/tmp/ws",
       tempDir: "/tmp/priv-tmp",
+      homeDir: "/nonexistent-sandbox-home",
       executable: "/bin/bash",
       args: ["-lc", "echo hi"],
       unshareNet: true,
@@ -149,6 +150,26 @@ describe("@sokami/host-sandbox", () => {
     assert.ok(bwrap.args.includes("/tmp/ws/.gitmodules"));
     assert.ok(bwrap.args.includes("/tmp/ws/.sokami"));
     assert.ok(!bwrap.args.includes("/dev/null"));
+
+    if (process.platform !== "win32") {
+      const fakeHome = mkdtempSync(join(tmpdir(), "sokami-bwrap-home-"));
+      try {
+        mkdirSync(join(fakeHome, ".ssh"), { recursive: true });
+        writeFileSync(join(fakeHome, ".npmrc"), "//registry.npmjs.org/:_authToken=fake\n", "utf8");
+        const masked = buildLinuxBwrapArgs({
+          mode: "workspace-write",
+          workspaceRoot: "/tmp/ws",
+          tempDir: "/tmp/priv-tmp",
+          homeDir: fakeHome,
+          executable: "/bin/bash",
+          args: ["-lc", "echo hi"],
+        });
+        assert.ok(masked.args.includes("--tmpfs"), "bwrap must mask existing ~/.ssh with --tmpfs");
+        assert.ok(masked.args.includes("/dev/null"), "bwrap must mask existing ~/.npmrc with /dev/null");
+      } finally {
+        rmSync(fakeHome, { recursive: true, force: true });
+      }
+    }
   });
 
   it("preserves binary bytes and split multi-byte UTF-8 in CredentialSentinelRegistry.createBodyTransform", async () => {
