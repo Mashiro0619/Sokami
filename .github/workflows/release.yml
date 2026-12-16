@@ -363,7 +363,10 @@ jobs:
             ks="${RUNNER_TEMP}/sokami-release.jks"
             printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '[:space:]' | base64 --decode > "$ks"
             chmod 600 "$ks"
-            expected="$(keytool -exportcert -keystore "$ks" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" | sha256sum | cut -d' ' -f1)"
+            cert="${RUNNER_TEMP}/sokami-release.der"
+            keytool -exportcert -keystore "$ks" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" -file "$cert"
+            expected="$(sha256sum "$cert" | cut -d' ' -f1)"
+            rm -f "$cert"
             echo "certificate=$expected" >> "$GITHUB_OUTPUT"
             echo "signed=true" >> "$GITHUB_OUTPUT"
             echo "keystore_path=$ks" >> "$GITHUB_OUTPUT"
@@ -384,7 +387,7 @@ jobs:
 
       - name: Remove temporary Android keystore
         if: always()
-        run: rm -f "${RUNNER_TEMP}/sokami-release.jks"
+        run: rm -f "${RUNNER_TEMP}/sokami-release.jks" "${RUNNER_TEMP}/sokami-release.der"
 
       - name: Verify release APK identity, version and signature
         id: android_asset
@@ -416,8 +419,11 @@ jobs:
           fi
           if [ "$SIGNED" = "true" ]; then
             report="$("$tools/apksigner" verify --verbose --print-certs "$apk")"
-            actual="$(printf '%s\n' "$report" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
-            [[ "$actual" =~ ^[0-9a-f]{64}$ && "$actual" == "$EXPECTED_CERT" ]] || { echo "Unexpected APK signing identity"; exit 1; }
+            printf '%s\n' "$report" | grep -qE '^Number of signers: 1$' || { echo "Expected exactly 1 APK signer"; exit 1; }
+            digests="$(printf '%s\n' "$report" | sed -nE 's/^(Signer #1|V[0-9.]+ Signer:) certificate SHA-256 digest: ([0-9a-fA-F]{64})$/\2/p' | tr '[:upper:]' '[:lower:]' | sort -u)"
+            digest_count="$(printf '%s\n' "$digests" | sed '/^$/d' | wc -l | tr -d '[:space:]')"
+            actual="$(printf '%s\n' "$digests" | head -n 1)"
+            [[ "$digest_count" == "1" && "$actual" =~ ^[0-9a-f]{64}$ && "$actual" == "$EXPECTED_CERT" ]] || { echo "Unexpected APK signing identity"; exit 1; }
             if [[ -n "$PINNED_CERT" && "$actual" != "${PINNED_CERT,,}" ]]; then
               echo "APK certificate does not match the release pin"
               exit 1
