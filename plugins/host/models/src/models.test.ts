@@ -1491,7 +1491,7 @@ test("auto-retry retries transient errors with exponential/fixed backoff and Ret
             output: {
               blocks: [],
               outcome: "failed",
-              error: { code: "model.rate_limited", message: "Provider rate limit reached", retryAfterMs: 600 },
+              error: { code: "model.rate_limited", message: "Provider rate limit reached", retryAfterMs: 700 },
             },
           };
           return;
@@ -1505,14 +1505,15 @@ test("auto-retry retries transient errors with exponential/fixed backoff and Ret
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const running = collect(h.models.stream(request(model.id), new AbortController().signal));
   await settle();
-  t.mock.timers.tick(600);
+  // `retryAfterMs` (700) strictly exceeds `baseDelayMs * (1 + 0.25)` (625), so every jitter roll settles at 700 ms.
+  t.mock.timers.tick(700);
   await settle();
-  t.mock.timers.tick(600);
+  t.mock.timers.tick(700);
   const events = await running;
   assert.equal(calls, 3);
   const retries = events.filter((e) => e.type === "retrying");
   assert.equal(retries.length, 2);
-  assert.equal(retries[0]?.type === "retrying" ? retries[0].delayMs : 0, 600);
+  assert.equal(retries[0]?.type === "retrying" ? retries[0].delayMs : 0, 700);
   assert.equal(endOf(events).outcome, "completed");
 
   // Provider proxy & model reasoningOffParam round-trip through store + RPC.
