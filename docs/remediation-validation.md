@@ -663,14 +663,19 @@ Windows 安装包、便携版与解包主程序均未签名。安装包名称、
 - **`RiskOverlay` 焦点回归（`F-P2-35`）**：切换权限模式至 `自动审查` 弹出 `[role="alertdialog"]` 后点击取消，焦点稳定回到触发按钮（`activeTag = "BUTTON"`，`droppedToBody = false`）。
 - **最小视口与退出清理**：`720×480` 深浅双主题 `overflowX = 0`；全程 `consoleErrors = []`、`pageExceptions = []`；`window.close()` 干净退出（`exitCode = 0`，`0` 残留 `Sokami.exe`）；`host` 与 `main` 两份运行日志均录得 **0 ERROR / 0 WARN**。
 
-### 最新本地构建产物（`2e145346`）
+### 全平台 GitHub Actions CI 与预发布打包干跑验证
+
+- **四平台主干 CI 全绿（`cd726332`）**：[CI Run #49745106929](https://github.com/Mashiro0619/Sokami/actions/runs/49745106929) 4/4 全绿——`Desktop, Host & Web (Windows x64)`（3m00s）、`Desktop, Host & Web (Linux x64)`（2m01s）、`Desktop, Host & Web (macOS arm64)`（1m54s）、`Android Unit Tests & Debug APK`（47s）。跨平台 CI 首跑同时发现并根治了 POSIX 非绝对测试路径挂起（`77298fef`）、Windows 8.3 短路径规范化（`77298fef`）、Android 低核节点权限初始化竞态（`77298fef`）、POSIX `%5C` 资源拦截与 macOS `/var → /private/var` 祖先符号链接记忆写盘（`70089029`）以及 `models.test.ts` `auto-retry` 假时钟随机抖动死锁（`cd726332`）。
+- **四平台 `release.yml` 干跑打包（`workflow_dispatch`，不推标签、不发布 Release）**：首跑 [Release Dry-Run #49748979282](https://github.com/Mashiro0619/Sokami/actions/runs/49748979282) 验证了 `build-linux`（`Sokami-0.1.0-x86_64.AppImage` 143 MiB、`Sokami-0.1.0-amd64.deb` 116 MiB，1m27s）、`build-macos`（`Sokami-0.1.0-mac-arm64.dmg` 135 MiB、`Sokami-0.1.0-mac-arm64.zip` 131 MiB，1m52s）、`build-windows`（NSIS / Portable / Zip / `latest.yml`，9m33s）全部一次通过；`build-android` 成功产出 R8 压缩签名 Release APK，并在验签步骤提前捕获 Android Build-Tools `37.0.0` 的 `apksigner` 输出标签改为 `V2 Signer:` / `V3 Signer:` 导致旧正则漏匹配的问题，已在 `.github/workflows/release.yml` 修复并纳入复测。
+
+### 最新本地构建产物（桌面 `70089029` / Android `c3f383ae`）
 
 | 产物 | 字节 | SHA-256 |
 |---|---:|---|
-| `Sokami-Setup-0.1.0.exe` | 133,072,906 | `04ccfabfd171a3be8a119e73866697dbae491a95d5fdad4d7459a0920ce71623` |
-| `Sokami-0.1.0-Portable.exe` | 119,383,386 | `ea2e08d94a0c7e6459e7ecf5d8196286fd3dc6cc41e272d3a9304d149d441001` |
-| `Sokami-0.1.0-win.zip` | 167,582,374 | `1e877f65bac60ce0b82719e6ea6872af7b4af5081e2ca6870b02139697b244d1` |
-| `latest.yml` | 341 | `196dda17ddd4b77db13ca2a0edd5f7c70c4d0cac93b2085240ed7d2cf32d7a44` |
-| `app-debug.apk` | 67,085,782 | `135c41b219e30bb3380f60d9bc61a0860af09c14d69e64896a5a07611ccb25c9` |
+| `Sokami-Setup-0.1.0.exe` | 133,072,649 | `b14d1f5f6ada8639e31d1f38bf770d1dbaddcd29578aedbe4bfe11f1ef0a53dc` |
+| `Sokami-0.1.0-Portable.exe` | 119,397,145 | `5fda54f4f101ceff9b21b9193640dad5a0d142f4ba898d710c3d378e16102363` |
+| `Sokami-0.1.0-win.zip` | 167,582,440 | `89eda48a5ff8dcf606142383007b052c96b7ca66d59d7b9076a1979d6bdbc516` |
+| `latest.yml` | 341 | `c791bce55b823ea18f45427c5d9a660333eba740b6775bad5fc02a3f21e6a2a9` |
+| `app-debug.apk` | 67,085,782 | `a73a0eb53b70c12aa7acaff81b4246827237adc7fa0a40bddfe18e9a4a880b6c` |
 
 注：本机 `adb devices` 当前无连接实体 Android 设备；实体 Android 机、受限满盘测试卷、干净 Windows VM 安装向导及正式代码签名仍保留在物理/发布边界。
