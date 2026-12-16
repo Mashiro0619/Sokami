@@ -610,7 +610,15 @@ class RemoteUnitTest {
 
             backend.startIfPaired()
             var tries = 0
-            while ((!backend.state.value.ready || backend.state.value.isOfflineCache) && tries++ < 80) delay(50)
+            while (
+                (!backend.state.value.ready ||
+                    backend.state.value.isOfflineCache ||
+                    backend.state.value.permissionMode == null ||
+                    capturedMethods.none { it.first == "session/subscribe" }) &&
+                tries++ < 80
+            ) {
+                delay(50)
+            }
             assertEquals(true, backend.state.value.ready)
             assertEquals(false, backend.state.value.isOfflineCache)
 

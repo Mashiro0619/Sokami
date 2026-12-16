@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -24,7 +25,7 @@ import { GitService } from "./service.ts";
 import { stagedMessageContext, stagedSnapshot } from "./staged-message.ts";
 
 function makeRepoHarness(options?: { outcome?: AssistantOutcome | "eof"; onRequest?: () => void }) {
-  const root = mkdtempSync(join(tmpdir(), "sokami-git-test-"));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "sokami-git-test-")));
   const repoDir = join(root, "repo");
   const dataDir = join(root, "data");
   mkdirSync(repoDir, { recursive: true });

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { Context } from "@deepseek-ai/cordis";
 import { PROTOCOL_VERSION, SokamiError } from "@sokami/contracts";
@@ -16,15 +16,17 @@ import { memoryTransportPair } from "@sokami/rpc/testing";
 import { formatRecord } from "./console-log.ts";
 import { runHost } from "./host.ts";
 
+const TEST_ROOT = resolve("/sokami-host-test-root");
+
 const START = {
   type: "start",
   appVersion: "0.1.0",
   paths: {
-    root: "F:\\root",
-    data: "F:\\root\\data",
-    credentials: "F:\\root\\credentials",
-    logs: "F:\\root\\logs",
-    plugins: "F:\\root\\plugins",
+    root: TEST_ROOT,
+    data: join(TEST_ROOT, "data"),
+    credentials: join(TEST_ROOT, "credentials"),
+    logs: join(TEST_ROOT, "logs"),
+    plugins: join(TEST_ROOT, "plugins"),
   },
   patch: {},
   consoleLog: true,
@@ -72,7 +74,13 @@ function boot(entries: readonly ProfileEntry[] = []): Harness {
       });
       platformPeer = peer;
       opened.push(peer);
-      deliver({ ...START, ...overrides }, [hostEnd]);
+      try {
+        deliver({ ...START, ...overrides }, [hostEnd]);
+      } catch (error) {
+        peer.close();
+        hostEnd.close();
+        throw error;
+      }
       return peer;
     },
     client() {
